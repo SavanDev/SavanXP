@@ -489,6 +489,73 @@ void case_step_outside_the_lock() {
     check(block::sync_all() && sector_is(g_disk.image, 30, 0x53), "kept and written once the device recovers");
 }
 
+// The kernel's wait without the lock, as a test can see it: it runs the work
+// at once, after whatever a test wants the "other cores" to do meanwhile.
+struct FakeUnlockedWait {
+    bool allow = true;
+    size_t calls = 0;
+    bool saw_owner = false;
+    bool step_refused = false;
+    bool finish_other_command = false;
+} g_fake_wait;
+
+bool fake_unlocked_wait(void (*work)(void*), void* context) {
+    if (!g_fake_wait.allow) {
+        return false;
+    }
+    ++g_fake_wait.calls;
+    g_fake_wait.saw_owner = block::waiting_unlocked();
+    uint64_t ignored = 0;
+    g_fake_wait.step_refused = block::begin_writeback_step(ignored) == block::BackgroundStep::none;
+    if (g_fake_wait.finish_other_command) {
+        // The core running a writeback command ends it while the read waits.
+        block::run_writeback_step();
+    }
+    work(context);
+    return true;
+}
+
+void case_read_outside_the_lock() {
+    printf("case: a read waits for its disk without the kernel lock\n");
+    reset();
+    block::set_unlocked_wait(&fake_unlocked_wait);
+    g_fake_wait = {};
+    uint8_t data[kSectorSize];
+    uint8_t back[16 * kSectorSize];
+    fill(data, 0x61);
+    check(block::write_cached(0, 70, 1, data), "a write is queued");
+    check(block::read(0, 64, 16, back) && g_fake_wait.calls == 1, "a bulk read goes through the kernel's wait");
+    check(g_fake_wait.saw_owner, "the read owns storage while it waits");
+    check(g_fake_wait.step_refused, "no writeback command begins while it waits");
+    check(!block::waiting_unlocked(), "and gives storage back when it returns");
+    check(sector_is(back, 6, 0x61), "the queued write is laid over what the device returned");
+
+    printf("case: a read waits for the command another core is running\n");
+    (void)drain();
+    uint64_t command = 0;
+    fill(data, 0x62);
+    check(block::write_cached(0, 90, 1, data), "another write is queued");
+    check(block::begin_writeback_step(command) == block::BackgroundStep::in_flight, "an idle core begins it");
+    g_fake_wait = {};
+    g_fake_wait.finish_other_command = true;
+    const size_t reads_before = g_disk.reads;
+    check(block::read(0, 80, 16, back) && sector_is(back, 10, 0x62), "the read sees the write");
+    check(g_disk.reads == reads_before + 1 && sector_is(g_disk.image, 90, 0x62),
+          "it read the device after the write landed");
+    check(!block::writeback_pending(), "and completed the command once it had the lock again");
+    const size_t events_before = g_disk.event_count;
+    block::finish_writeback_step(command);
+    check(g_disk.event_count == events_before && !block::writeback_pending(),
+          "the late finish of a command the read completed changes nothing");
+
+    printf("case: outside a system call the read waits under the lock\n");
+    g_fake_wait = {};
+    g_fake_wait.allow = false;
+    check(block::read(0, 200, 16, back) && g_fake_wait.calls == 0, "the kernel said no: the read went ahead");
+    block::set_unlocked_wait(nullptr);
+    (void)drain();
+}
+
 } // namespace
 
 int main() {
@@ -507,6 +574,7 @@ int main() {
     case_aging_drains_without_idle();
     case_read_cache_is_coherent();
     case_step_outside_the_lock();
+    case_read_outside_the_lock();
     {
         reset();
         uint8_t data[256*kSectorSize]; fill(data,0x39,256);

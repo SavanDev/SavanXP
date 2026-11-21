@@ -128,8 +128,10 @@ direct-mapped cache, for the devices that queue their writes.
     device is given are the record's own or the step's staging buffer, which
     nobody else touches meanwhile.
   - Only the device is busy. Every path that calls into a driver under the
-    lock (a read that misses the cache, a write-through, `sync`, a writer
-    over the budget, power-off) settles the command first: it spins until
+    lock (a read that misses the cache outside a system call, a
+    write-through, `sync`, a writer over the budget, power-off) settles the
+    command first; a read from a system call waits for it without the lock
+    ([below](#reads-outside-the-kernel-lock)). Settling it spins until
     the device answers and applies the result itself. That wait is one
     command long, and ends on its own: the core running the command has its
     interrupts off and needs nothing from anyone.
@@ -151,6 +153,52 @@ direct-mapped cache, for the devices that queue their writes.
 - **No heap.** A write whose copy cannot be allocated drains the whole queue
   and goes through directly, which keeps the order because nothing is left in
   front of it.
+
+## Reads outside the kernel lock
+
+A read that misses the cache waits for its disk too, and before SMP slice 5.2
+it did so with the kernel lock held, so every core stopped for the length of
+the device command. Now a read of a disk that queues its writes waits without
+the lock when it comes from a system call on an SMP machine; elsewhere (boot,
+the tick, one core) it waits under it as before.
+
+- **The read owns storage while it waits.** `block::read` asks the kernel
+  (`block::set_unlocked_wait`, installed by `process.cpp`), which releases the
+  lock around the device command (`smp::run_system_call_without_kernel_lock`,
+  interrupts still off) and takes it back. The read's system call may be
+  halfway through the VFS, SxFS, FAT, or an ELF load, so for that long
+  `block::waiting_unlocked()` is true and nothing else may run storage code.
+- **The doors keep everyone else out.** A system call is checked at the door,
+  before it has done anything: unless its subsystem lists it as storage-free
+  (`subsystem::register_storage_free`), it parks (`WaitReason::storage`) with
+  its `rip` moved back over `int 0x80` or `syscall`, and starts again from the
+  beginning when the read ends. The lists hold what the desktop and audio call
+  in steady state: sleeping, the clock, waits and events, `poll`, sockets,
+  closing, the display, and reads, writes and requests on a handle that is no
+  file (`process::handle_avoids_storage`; `/dev/power` reaches storage and is
+  out). The Linux subsystem registers none: its calls all park.
+- **The other ways in wait too.** The idle neither steps the writeback queue
+  nor services USB (`umass` registers disks); the tick does no forced step.
+  The last release of a volume's node calls its driver, so `vfs::release`
+  keeps that reference and queues it; a power-button press that means
+  shutdown waits (`power::run_deferred`). Both run at the next point where no
+  storage code is halfway through anything: a system call's door or the BSP's
+  tick with no read waiting. The VFS's trim, which relies on nobody holding
+  an unretained node, is skipped while a read waits. Page faults never reach
+  storage: file sections are read when they are created.
+- **The device.** A writeback command another core is running ends first: the
+  read spins, without the lock, until its `done`; no command is begun while
+  the read waits, so the queue the read lays over the device data afterwards
+  is the one its device read saw. A partition forwards to its disk's read,
+  which does all this; only disks with `deferred_writes` take this path, the
+  same drivers the writeback runs without the lock.
+- **What became visible.** A thread is `ready` from `allocate_thread`, before
+  its creator gives it a context; a spawn that waits for its image in that gap
+  let another core resume a thread with no context. `runnable_here` now
+  refuses a thread without one. A process slot is `alive` from the start of
+  its spawn: nothing a storage-free call or another door does creates or ends
+  a relationship with a process that has no runnable thread yet, which is
+  what keeps that gap harmless.
 
 ## Failure
 
@@ -186,7 +234,10 @@ that log every command: deferral and read-through, order and flushes at ordering
 points, merging and splitting, durability of `write`, the budget, a failed write
 stopping the queue, write-through for memory and partitions, the age-based
 drain, a step split around its device wait (the tick leaving it alone, a
-read settling it, a failure in it stopping the queue), and the read cache: repeated reads that do not reach the disk, a queued
+read settling it, a failure in it stopping the queue, a second idle core leaving
+it running), a read waiting without the lock (owning storage, no command begun
+meanwhile, the queue laid over the device data, a command another core ran
+completed afterwards, the kernel refusing), and the read cache: repeated reads that do not reach the disk, a queued
 write seen through the cache before and after it lands, large reads and writes
 bypassing it, the slots a partition shares with its disk, and a new device at
 a reused index starting cold. The SxFS power-cut cases in `sxfs_volume_test` cover the ordering points

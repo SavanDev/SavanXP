@@ -80,4 +80,17 @@ using WaitRecheck = void (*)(process::Thread& thread, uint64_t now_ms, bool hono
 void register_wait_recheck(Id id, WaitRecheck fn);
 void recheck_parked_thread(process::Thread& thread, uint64_t now_ms, bool honour_deadline);
 
+// The calls that may run while a read waits for its disk without the kernel
+// lock (block::waiting_unlocked()). Every other call is parked at the door,
+// before it has done anything, and starts again once the read is over: one
+// that might reach storage code must not run while that code is halfway
+// through on another core. A subsystem says which of its calls never do: the
+// ones the desktop and audio make while somebody copies a file (sleeping,
+// waiting, pipes, devices). Unregistered, every call parks
+// (docs/kernel/BLOCK_WRITEBACK.md, "Reads outside the kernel lock").
+using StorageFree = bool (*)(process::Process& proc, const process::SavedContext& context);
+
+void register_storage_free(Id id, StorageFree fn);
+bool runs_without_storage(Id id, process::Process& proc, const process::SavedContext& context);
+
 } // namespace subsystem

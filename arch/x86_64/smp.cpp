@@ -919,6 +919,19 @@ bool kernel_locked_here() {
     return sync::held_by_this_cpu(g_kernel_lock);
 }
 
+bool lock_held_for_system_call() {
+    return kernel_locked_here() && g_hold_door == static_cast<uint32_t>(Door::syscall);
+}
+
+void run_system_call_without_kernel_lock(void (*work)(void*), void* context) {
+    const uint32_t tag = g_hold_tag;
+    run_without_kernel_lock(work, context);
+    // Taken again for the same call: its hold and its name go on counting
+    // against it, not against a wakeup.
+    reclassify_lock_hold(Door::syscall);
+    g_hold_tag = tag;
+}
+
 void run_without_kernel_lock(void (*work)(void*), void* context) {
     arch::disable_interrupts();
     if (!kernel_locked_here()) {

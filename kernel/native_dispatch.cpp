@@ -1029,6 +1029,42 @@ int install_io_object(Process& proc, object::IoObject* file) {
 // nada de POSIX.
 void initialize_native_subsystem() {
     subsystem::register_process_state_size(subsystem::Id::native, 0);
+    subsystem::register_storage_free(subsystem::Id::native, &native_call_avoids_storage);
+}
+
+/* What the desktop, its services and audio call in steady state, none of
+ * which reaches the VFS, a filesystem or the block layer: waits, events,
+ * the clock, the display, sockets, and reads, writes and requests on a
+ * handle that is no file (handle_avoids_storage). Closing is in: the last
+ * release of a file waits for the read on its own (vfs::release_deferred). */
+bool native_call_avoids_storage(Process& proc, const SavedContext& context) {
+    switch (context.rax) {
+        case SXN_SYS_LOG:
+        case SXN_SYS_EVENT_SET:
+        case SXN_SYS_EVENT_RESET:
+        case SXN_SYS_WAIT_ONE:
+        case SXN_SYS_WAIT_MANY:
+        case SXN_SYS_WAIT_IO:
+        case SXN_SYS_WAIT_ADDRESS:
+        case SXN_SYS_WAKE_ADDRESS:
+        case SXN_SYS_CLOCK:
+        case SXN_SYS_SYSTEM_TIME:
+        case SXN_SYS_GFX_INFO:
+        case SXN_SYS_GFX_ACQUIRE:
+        case SXN_SYS_GFX_RELEASE:
+        case SXN_SYS_GFX_PRESENT:
+        case SXN_SYS_SOCKET_STATUS:
+        case SXN_SYS_SOCKET_SENDTO:
+        case SXN_SYS_SOCKET_RECVFROM:
+        case SXN_SYS_CLOSE:
+            return true;
+        case SXN_SYS_READ:
+        case SXN_SYS_WRITE:
+        case SXN_SYS_DEVICE_CONTROL:
+            return handle_avoids_storage(proc, context.rdi);
+        default:
+            return false;
+    }
 }
 
 /* The native calls any subsystem's processes may make: the object floor

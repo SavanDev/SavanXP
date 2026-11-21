@@ -112,6 +112,9 @@ struct Vnode {
     // When the directory was last looked into, on the VFS's own clock: the
     // bounded cache gives back the ones unvisited longest first.
     uint32_t last_used;
+    // Its last release came while a read owned storage, and waits in
+    // release_deferred()'s list with that holder's reference still counted.
+    Vnode* deferred_release_next;
 };
 
 /* --- permissions ------------------------------------------------------------
@@ -197,6 +200,12 @@ void retain(Vnode& node);
 // One holder is gone. When it was the last one of an unlinked node, the file
 // is freed (fs::Driver::release) and the node invalidated.
 void release(Vnode& node);
+// The last release of a volume's node calls its driver, which a read waiting
+// for its disk without the kernel lock may be halfway through on another
+// core (block::waiting_unlocked). Such a release keeps its reference and is
+// put off; the kernel calls this where no storage code is halfway through
+// anything, and the releases happen then.
+void release_deferred();
 bool is_held(const Vnode& node);
 // The absolute path a node has now, rebuilt from its parents, so it follows
 // renames of the node and of the directories above it. False when it does not

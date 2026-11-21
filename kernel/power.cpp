@@ -26,9 +26,14 @@ device::Device g_device = {
     .ioctl = nullptr,
     .close = nullptr,
     .can_read = nullptr,
+    .reaches_storage = true,
 };
 
 bool g_ready = false;
+// A press that meant shutdown() while a read owned storage
+// (block::waiting_unlocked): run_deferred() turns the machine off at the
+// next point where no filesystem is halfway through anything.
+bool g_shutdown_deferred = false;
 
 // The process the power button tells (POWER_IOC_WATCH_BUTTON), and whether a
 // press is waiting for it to read. Both change only under the big kernel lock:
@@ -162,6 +167,10 @@ void button_pressed() {
     // answering, and a button that does nothing is worse than an abrupt
     // power-off.
     if (!watcher_alive() || g_button_pending) {
+        if (block::waiting_unlocked()) {
+            g_shutdown_deferred = true;
+            return;
+        }
         shutdown();
     }
     g_button_pending = true;
@@ -177,6 +186,13 @@ void initialize() {
 
 bool ready() {
     return g_ready;
+}
+
+void run_deferred() {
+    if (g_shutdown_deferred) {
+        g_shutdown_deferred = false;
+        shutdown();
+    }
 }
 
 } // namespace power

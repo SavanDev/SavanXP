@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 
+#include "kernel/block.hpp"
 #include "kernel/fs.hpp"
 #include "kernel/string.hpp"
 #include "abi/savanxp_abi.h"
@@ -1497,9 +1498,20 @@ bool is_held(const Vnode& node) {
     return node_is_held(node);
 }
 
+namespace {
+Vnode* g_deferred_releases = nullptr;
+} // namespace
+
 void release(Vnode& node) {
     // An unbalanced release must not wrap the count into "held forever".
     if (node.references == 0) {
+        return;
+    }
+    // The node stays held by this reference while it waits, so it is queued
+    // once and cannot be freed meanwhile.
+    if (node.references == 1 && node.backend == Backend::volume && block::waiting_unlocked()) {
+        node.deferred_release_next = g_deferred_releases;
+        g_deferred_releases = &node;
         return;
     }
     --node.references;
@@ -1517,6 +1529,15 @@ void release(Vnode& node) {
         node.volume_driver->release(node);
     }
     retire_node(node);
+}
+
+void release_deferred() {
+    while (g_deferred_releases != nullptr) {
+        Vnode& node = *g_deferred_releases;
+        g_deferred_releases = node.deferred_release_next;
+        node.deferred_release_next = nullptr;
+        release(node);
+    }
 }
 
 bool rmdir(const cred::Credentials& who, const char* path) {

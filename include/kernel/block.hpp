@@ -120,6 +120,16 @@ bool device_info(size_t index, DeviceInfo& info);
 // holds them all; the cache is refreshed by every write, so it never returns
 // older bytes than the device and the queue together would.
 bool read(size_t index, uint32_t lba, uint32_t sector_count, void* buffer);
+// How a read of a physical disk waits for it without the kernel lock. The
+// kernel installs `wait`, which runs `work` with the lock released and returns
+// true, or returns false having run nothing; the read then waits under the
+// lock, as on one core or outside a system call. While `work` runs, the read
+// owns storage: waiting_unlocked() is true, and nothing else may run storage
+// code until it ends (docs/kernel/BLOCK_WRITEBACK.md, "Reads outside the
+// kernel lock").
+using UnlockedWait = bool (*)(void (*work)(void* context), void* context);
+void set_unlocked_wait(UnlockedWait wait);
+bool waiting_unlocked();
 // Durable write: on the medium when it returns (write_cached + flush + sync).
 bool write(size_t index, uint32_t lba, uint32_t sector_count, const void* buffer);
 // Write that may land in any order relative to other writes until the next

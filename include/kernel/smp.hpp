@@ -43,9 +43,10 @@ struct Cpu {
     // Ya se le mando un IPI de replanificar y todavia no paso por el scheduler.
     // Evita repetirlo mientras el primero esta en vuelo.
     bool kicked;
-    // In smp::run_without_kernel_lock(): its idle is current, but the core
-    // waits for a device with interrupts off and takes up no thread until
-    // that ends. Written by the core itself.
+    // In smp::run_without_kernel_lock(): the core waits for a device with
+    // interrupts off and takes up no thread until that ends, whether its
+    // idle is current (a writeback step) or a system call's thread (a read).
+    // Written by the core itself.
     bool waiting_on_device;
 };
 
@@ -215,6 +216,13 @@ void wait_for_interrupt();
 // (console::begin_deferred_output). `work` must touch only state no other
 // core reaches while it runs, and no kernel memory that can be unmapped.
 void run_without_kernel_lock(void (*work)(void*), void* context);
+// This core holds the lock for a system call (handle_syscall, or a Linux
+// call once handle_invalid_opcode knew it for one), not for a tick, an
+// interrupt or a wakeup.
+bool lock_held_for_system_call();
+// run_without_kernel_lock() inside a system call: the hold taken again goes
+// on counting against the call and its name in smp-stats.
+void run_system_call_without_kernel_lock(void (*work)(void*), void* context);
 
 // Another scheduling core is in its idle and free to take up a thread now
 // (not waiting for a device); it is sent a reschedule IPI so it does so at
