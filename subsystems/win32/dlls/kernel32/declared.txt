@@ -1,0 +1,31 @@
+# kernel32.dll: entry points exported so that imports resolve, with no behaviour
+# yet (docs/userland/WIN32.md, "Declared entry points"). Name, argument
+# bytes popped (or cdecl, or data), and the value returned. A function moves
+# out of this table when it is written.
+
+CopyFileW                       12  0
+FormatMessageW                  28  0
+GetDiskFreeSpaceW               20  0
+GetPrivateProfileIntW           16  0
+GetPrivateProfileStringW        24  0
+GetShortPathNameW               12  0
+GetStringTypeExW                20  0
+GetTempFileNameW                16  0
+GetTempPathW                     8  0
+IsBadReadPtr                     8  0
+IsBadStringPtrA                  8  0
+IsBadStringPtrW                  8  0
+IsBadWritePtr                    8  0
+IsDBCSLeadByte                   4  0
+LockFile                        20  0
+OutputDebugStringA               4  0
+OutputDebugStringW               4  0
+SearchPathW                     24  0
+SetFileAttributesW               8  0
+SetFileTime                     16  0
+SetUnhandledExceptionFilter      4  0
+TerminateProcess                 8  0
+UnhandledExceptionFilter         4  0
+UnlockFile                      20  0
+VirtualProtect                  16  0
+WritePrivateProfileStringW      16  0

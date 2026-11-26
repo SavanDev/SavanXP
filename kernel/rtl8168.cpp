@@ -48,6 +48,7 @@
 #include "arch/cpu.hpp"
 #include "arch/x86/io.hpp"
 #include "kernel/console.hpp"
+#include "kernel/inventory.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/string.hpp"
@@ -661,6 +662,12 @@ int prepare() {
 bool bring_up() {
     int result;
     do { result = prepare(); asm volatile("pause"); } while (result == -SX_EAGAIN);
+    // Probed is taken; up or not is what the inventory shows from here.
+    if (result == 0) {
+        inventory::pci_started(g_pci_device);
+    } else {
+        inventory::pci_failed(g_pci_device);
+    }
     return result == 0;
 }
 
@@ -678,7 +685,7 @@ bool find_device(pci::DeviceInfo& found) {
     for (size_t index = 0; index < count; ++index) {
         pci::DeviceInfo info = {};
         if (pci::device_info(index, info) && info.vendor_id == kVendorRealtek &&
-            supported_device(info.device_id)) {
+            supported_device(info.device_id) && inventory::pci_available(info, "rtl8168")) {
             found = info;
             return true;
         }
@@ -695,6 +702,9 @@ bool map_registers() {
         if (!pci::bar_info(g_pci_device, bar_index, bar) || !bar.present || bar.io_space || bar.base == 0) {
             continue;
         }
+        if (!inventory::pci_claim_bar(g_pci_device, bar)) {
+            return false;
+        }
         void* virtual_base = nullptr;
         const size_t size = bar.size < memory::kPageSize ? memory::kPageSize : static_cast<size_t>(bar.size);
         if (vm::map_kernel_mmio(bar.base, size, vm::kPageWriteThrough | vm::kPageCacheDisable, &virtual_base)) {
@@ -703,7 +713,8 @@ bool map_registers() {
         }
     }
     pci::BarInfo io = {};
-    if (pci::bar_info(g_pci_device, 0, io) && io.present && io.io_space && io.base != 0) {
+    if (pci::bar_info(g_pci_device, 0, io) && io.present && io.io_space && io.base != 0 &&
+        inventory::pci_claim_bar(g_pci_device, io)) {
         g_io_base = static_cast<uint16_t>(io.base);
         return true;
     }
@@ -753,6 +764,9 @@ bool probe() {
     if (!find_device(g_pci_device)) {
         return false;
     }
+    if (!inventory::pci_claim(g_pci_device, "rtl8168")) {
+        return false;
+    }
 
     prepare_pci();
     if (!map_registers()) {
@@ -765,9 +779,16 @@ bool probe() {
     // walk bridges, so behind a PCIe root port it would resolve the wrong
     // line: route only devices on bus 0 and poll everything else.
     if (g_pci_device.bus == 0) {
+        uint32_t gsi = 0;
         const uint8_t vector = uacpi_glue::route_pci_intx(
-            g_pci_device.bus, g_pci_device.slot, g_pci_device.function, &irq_handler);
+            g_pci_device.bus, g_pci_device.slot, g_pci_device.function, &irq_handler, &gsi);
         g_irq_routed = vector != 0;
+        // A record for now: the handler is already chained, and there is no
+        // way yet to take it back if the line was refused.
+        if (g_irq_routed) {
+            (void)inventory::pci_claim_resource(g_pci_device, SXN_DEVICE_RESOURCE_IRQ, gsi, 1,
+                SXN_DEVICE_RESOURCE_SHARED);
+        }
     }
 
     uint16_t command = pci::read_config_u16(g_pci_device.bus, g_pci_device.slot, g_pci_device.function, kPciCommandOffset);
@@ -801,6 +822,11 @@ bool probe() {
         static_cast<unsigned>(g_mac[4]), static_cast<unsigned>(g_mac[5]),
         g_irq_routed ? "intx" : "polled");
     g_present = true;
+    // Recognized and set up; bring_up() brings the link when asked.
+    if (strcmp(g_revision_name, "unknown") != 0) {
+        inventory::pci_name(g_pci_device, g_revision_name);
+    }
+    inventory::pci_started(g_pci_device);
     return true;
 }
 

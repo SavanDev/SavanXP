@@ -20,12 +20,20 @@ __pycache__/
 # Official ports are versioned; local experiments remain ignored.
 ports/*
 !ports/README.md
+!ports/AGENTS.md
+!ports/CLAUDE.md
 !ports/doomgeneric/
 !ports/doomgeneric/**
 !ports/ffmpeg/
 !ports/ffmpeg/**
 !ports/ccleste/
 !ports/ccleste/**
+!ports/tinycc/
+!ports/tinycc/**
+!ports/openssl/
+!ports/openssl/**
+!ports/xash3d/
+!ports/xash3d/**
 ports/doomgeneric/wad/*.wad
 !ports/doomgeneric/wad/
 !ports/doomgeneric/wad/README.md

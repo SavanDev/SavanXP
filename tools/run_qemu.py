@@ -6,9 +6,16 @@ from __future__ import annotations
 import argparse
 import fcntl
 import os
+import secrets
 import shutil
+import socket
+import struct
 import subprocess
+import sys
+from contextlib import ExitStack
 from pathlib import Path
+
+from block_device import claim, configured_sudo, device_identity
 
 
 def find_qemu() -> str | None:
@@ -38,6 +45,8 @@ def find_ovmf(name: str) -> Path | None:
 
 
 DISK_BUSES = ("ahci", "ide", "nvme")
+SXFS_SECTOR_SIZE = 512
+SXFS_SUPERBLOCK_MAGIC = b"SXFS\0\0\0\0"
 
 # A tablet is what a QEMU window wants (the host pointer maps straight onto
 # it). Next to the PS/2 mouse it is wrong for relative scenarios: QEMU sends
@@ -110,6 +119,24 @@ def qemu_display_arg(*, headless: bool, gl: bool) -> str:
     return display + ",gl=on" if gl else display
 
 
+# A Unix socket path lives in sockaddr_un.sun_path: 108 bytes, the final NUL
+# included. Past that QEMU exits with "UNIX socket path ... is too long",
+# which a smoke run only reports as QEMU exiting with status 1.
+UNIX_SOCKET_PATH_MAX = 107
+
+
+def check_socket_path(path: Path | None) -> None:
+    if path is None:
+        return
+    length = len(os.fsencode(str(path)))
+    if length > UNIX_SOCKET_PATH_MAX:
+        raise SystemExit(
+            f"QEMU socket path is {length} bytes, over the {UNIX_SOCKET_PATH_MAX}-byte "
+            f"Unix socket limit: {path}\n"
+            "Run from a shorter directory (--out-dir, --log-dir, build/smoke-logs or "
+            "where it links to), for example build/shots-<name> or /dev/shm/<name>.")
+
+
 def build_qemu_args(
     *,
     image_root: Path,
@@ -131,6 +158,7 @@ def build_qemu_args(
     wav_path: Path | None = None,
     disk_bus: str | None = None,
     extra_disks: tuple[tuple[Path, str], ...] = (),
+    second_ahci: bool = False,
     usb: bool = False,
     usb_stick: Path | None = None,
     network: bool = True,
@@ -139,6 +167,9 @@ def build_qemu_args(
     usb_hub: bool = False,
     usb_host: str = "xhci",
     iommu: str = "none",
+    rng: bool = True,
+    disk_fds: tuple[int, ...] = (),
+    disk_snapshot: bool = False,
 ) -> list[str]:
     """Build the common QEMU command used by normal and smoke launches.
 
@@ -153,7 +184,8 @@ def build_qemu_args(
 
     extra_disks are (image, serial) pairs put on the next AHCI ports, for the
     scenarios that need a disk of their own to write (Disk Management's). The
-    serial is how the guest tells them from the system's disk.
+    serial is how the guest tells them from the system's disk. second_ahci puts
+    them on an AHCI controller of their own instead, for a machine with two HBAs.
 
     usb adds a USB host controller (xHCI unless usb_host says otherwise, see
     USB_HOSTS) with a keyboard and a pointer on it (a tablet, or a relative
@@ -168,6 +200,10 @@ def build_qemu_args(
     dma-remap=on. The board also gets QEMU's edu device, whose DMA engine the
     kernel's iommu-selftest points inside and outside the identity domain; its
     DMA mask is widened so that it does not clip the address that must fault.
+
+    rng adds virtio-rng-pci, the host's entropy for the kernel generator
+    (docs/kernel/RANDOM.md). Without it the CPU also loses RDRAND and RDSEED,
+    so the guest has no credited source at all and must say so.
     """
     if iommu not in IOMMUS:
         raise SystemExit(f"unknown IOMMU {iommu!r}; expected one of {', '.join(IOMMUS)}")
@@ -187,7 +223,7 @@ def build_qemu_args(
         "-smp",
         str(smp),
         "-cpu",
-        "host" if accel == "kvm" else "max",
+        ("host" if accel == "kvm" else "max") + ("" if rng else ",-rdrand,-rdseed"),
         "-audiodev",
         "none,id=audio0" if headless else "sdl,id=audio0",
         "-display",
@@ -216,6 +252,10 @@ def build_qemu_args(
     elif iommu == "intel":
         args_list += ["-device", "intel-iommu,intremap=on"]
     args_list += ["-netdev", "user,id=net0"] if network else ["-nic", "none"]
+    if rng:
+        args_list += ["-device", "virtio-rng-pci"]
+    for socket_path in (monitor_path, qmp_path):
+        check_socket_path(socket_path)
     if monitor_path is not None:
         args_list += ["-no-reboot", "-no-shutdown"]
         args_list += [
@@ -228,7 +268,14 @@ def build_qemu_args(
             f"unix:{qmp_path},server=on,wait=off",
         ]
 
-    drive = f"if=none,id=svdisk,media=disk,format=raw,file={disk_image}"
+    disk_path = str(disk_image).replace(",", ",,")
+    drive = f"if=none,id=svdisk,media=disk,format=raw,file={disk_path}"
+    if disk_fds:
+        for fd in disk_fds:
+            args_list += ["-add-fd", f"fd={fd},set=0"]
+        drive = "if=none,id=svdisk,media=disk,format=raw,file=/dev/fdset/0,file.driver=host_device"
+        if disk_snapshot:
+            drive += ",snapshot=on"
     if virtio and extra_disks:
         # virtio_blk drives a single device (vblk0) today.
         raise SystemExit("extra disks need the AHCI machine: run without --virtio")
@@ -275,12 +322,15 @@ def build_qemu_args(
             disk_devices = ["-drive", drive, *disk_devices]
         if extra_disks and disk_bus == "ide":
             raise SystemExit("extra disks go on the AHCI controller: run without SAVANXP_DISK_BUS=ide")
+        if second_ahci and extra_disks:
+            disk_devices += ["-device", "ahci,id=svahci"]
         for index, (path, serial) in enumerate(extra_disks):
+            bus = f"svahci.{index}" if second_ahci else f"ide.{2 + index}"
             disk_devices += [
                 "-drive",
                 f"if=none,id=svextra{index},media=disk,format=raw,file={path}",
                 "-device",
-                f"ide-hd,drive=svextra{index},bus=ide.{2 + index},serial={serial}",
+                f"ide-hd,drive=svextra{index},bus={bus},serial={serial}",
             ]
         args_list += [
             *(["-device", "rtl8139,netdev=net0"] if network else []),
@@ -381,10 +431,120 @@ def prepare_image(
     return code, vars_copy
 
 
+def claim_disk_fds(path: Path, writable: bool, resources: ExitStack) -> tuple[int, ...]:
+    fd = resources.enter_context(claim(path, writable=writable))
+    if not writable:
+        return (fd,)
+    # QEMU also requests a read-only descriptor for probes and reopening.
+    read_fd = os.open(f"/proc/self/fd/{fd}", os.O_RDONLY)
+    resources.callback(os.close, read_fd)
+    return fd, read_fd
+
+
+def check_sxfs(path: Path, fd: int) -> None:
+    # Match either superblock. The guest validates the volume at mount time.
+    header = os.pread(fd, 2 * SXFS_SECTOR_SIZE, 0)
+    if not (header.startswith(SXFS_SUPERBLOCK_MAGIC) or
+            header.startswith(SXFS_SUPERBLOCK_MAGIC, SXFS_SECTOR_SIZE)):
+        raise ValueError(f"{path} does not contain a raw SxFS volume. "
+                         "Select the SxFS partition on a partitioned disk.")
+
+
+def peer_uid(connection: socket.socket) -> int:
+    _, uid, _ = struct.unpack("iII", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    return uid
+
+
+def receive_disk_fds(connection: socket.socket, writable: bool, identity: str,
+                     resources: ExitStack) -> tuple[int, ...]:
+    modes = (os.O_RDWR, os.O_RDONLY) if writable else (os.O_RDONLY,)
+    message, fds, flags, _ = socket.recv_fds(connection, 1, len(modes))
+    for fd in fds:
+        resources.callback(os.close, fd)
+        os.set_inheritable(fd, False)
+    if message != b"D" or flags & socket.MSG_CTRUNC or len(fds) != len(modes):
+        raise ValueError("the device opener did not return the expected descriptors")
+    for fd, mode in zip(fds, modes):
+        if (fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE) != mode or device_identity(os.fstat(fd)) != identity:
+            raise ValueError("the device opener returned a different device or access mode")
+    return tuple(fds)
+
+
+def sudo_disk_fds(path: Path, writable: bool, sudo: str, resources: ExitStack) -> tuple[int, ...]:
+    identity = device_identity(path.stat())
+    address = "savanxp-qemu-" + secrets.token_hex(16)
+    command = [sudo, "--", sys.executable, "-E", "-S", "-B", str(Path(__file__).resolve()),
+               "--send-disk-fds", str(path), identity, address]
+    if writable:
+        command.append("--disk-write")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind("\0" + address)
+        listener.listen(1)
+        print(f"Requesting sudo to open QEMU disk device {path}", flush=True)
+        result = subprocess.run(command, check=False)
+        if result.returncode:
+            raise ValueError(f"sudo could not open the device (exit {result.returncode})")
+        listener.settimeout(2)
+        connection, _ = listener.accept()
+        with connection:
+            connection.settimeout(2)
+            if peer_uid(connection) != 0:
+                raise ValueError("the device opener is not running as root")
+            return receive_disk_fds(connection, writable, identity, resources)
+
+
+def send_disk_fds(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Open a QEMU disk device and pass it to the launcher.")
+    parser.add_argument("path", type=Path)
+    parser.add_argument("identity")
+    parser.add_argument("address")
+    parser.add_argument("--disk-write", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        uid = int(os.environ.get("SUDO_UID", "0"))
+        if os.geteuid() != 0 or uid <= 0:
+            raise ValueError("the device opener must be started by sudo")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection, ExitStack() as resources:
+            connection.connect("\0" + args.address)
+            if peer_uid(connection) != uid:
+                raise ValueError("the QEMU launcher is not owned by the sudo user")
+            fds = claim_disk_fds(args.path, args.disk_write, resources)
+            if device_identity(os.fstat(fds[0])) != args.identity:
+                raise ValueError(f"{args.path} changed while waiting for sudo")
+            check_sxfs(args.path, fds[0])
+            socket.send_fds(connection, [b"D"], fds)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"QEMU device opener: {error}\n")
+    return 0
+
+
+def open_disk_device(path: Path, writable: bool, resources: ExitStack, sudo: str = "") -> tuple[int, ...]:
+    """Hold the exclusive device open until QEMU exits."""
+    try:
+        try:
+            with ExitStack() as direct:
+                fds = claim_disk_fds(path, writable, direct)
+                resources.callback(direct.pop_all().close)
+        except PermissionError:
+            if not sudo or os.geteuid() == 0:
+                raise
+            fds = sudo_disk_fds(path, writable, sudo, resources)
+        check_sxfs(path, fds[0])
+        return fds
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"cannot open QEMU disk device {path}: {error}") from error
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["--send-disk-fds"]:
+        return send_disk_fds(sys.argv[2:])
     parser = argparse.ArgumentParser()
     parser.add_argument("--image-root", required=True, type=Path)
-    parser.add_argument("--disk-image", required=True, type=Path)
+    disk = parser.add_mutually_exclusive_group(required=True)
+    disk.add_argument("--disk-image", type=Path, help="a regular SxFS image file")
+    disk.add_argument("--disk-device", type=Path, help="an existing raw SxFS block device")
+    parser.add_argument("--disk-write", action="store_true",
+                        help="write to --disk-device instead of using a temporary overlay")
     parser.add_argument("--ovmf-code", type=Path)
     parser.add_argument("--ovmf-vars", type=Path)
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg")
@@ -395,6 +555,8 @@ def main() -> int:
     parser.add_argument("--disk-bus", choices=DISK_BUSES,
                         help="disk controller without --virtio (default: SAVANXP_DISK_BUS or ahci)")
     parser.add_argument("--no-network", action="store_true", help="omit every NIC and network backend")
+    parser.add_argument("--no-rng", action="store_true",
+                        help="omit virtio-rng and the CPU's RDRAND and RDSEED")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--qmp-path", type=Path, help="QMP Unix socket path")
@@ -418,12 +580,33 @@ def main() -> int:
     args = parser.parse_args()
     if not 1 <= args.smp <= 32:
         parser.error("--smp must be between 1 and 32")
+    if args.disk_write and args.disk_device is None:
+        parser.error("--disk-write requires --disk-device")
 
     qemu = find_qemu()
     if not qemu:
         raise SystemExit("qemu-system-x86_64 was not found in PATH")
     image_root = args.image_root.resolve()
-    disk_image = args.disk_image.resolve()
+    disk_image = (args.disk_device or args.disk_image).resolve()
+    with ExitStack() as resources:
+        if args.disk_device is not None:
+            sudo = configured_sudo(image_root.parent / "tools")
+            disk_fds = open_disk_device(disk_image, args.disk_write, resources, sudo)
+            mode = "persistent writes" if args.disk_write else "temporary overlay"
+            print(f"QEMU disk device: {disk_image} ({mode})", flush=True)
+        else:
+            if not disk_image.is_file():
+                raise SystemExit(f"QEMU disk image {disk_image} is not a regular file; "
+                                 "use --disk-device for a block device")
+            disk_fds = ()
+            lock_path = disk_image.with_name(disk_image.name + ".lock")
+            lock = resources.enter_context(lock_path.open("a+"))
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        return launch_qemu(qemu, args, image_root, disk_image, disk_fds)
+
+
+def launch_qemu(qemu: str, args: argparse.Namespace, image_root: Path,
+                disk_image: Path, disk_fds: tuple[int, ...]) -> int:
     code, vars_copy = prepare_image(
         image_root=image_root,
         disk_image=disk_image,
@@ -448,6 +631,7 @@ def main() -> int:
         monitor_path=args.monitor_path,
         serial_path=args.serial_log,
         network=not args.no_network,
+        rng=not args.no_rng,
         audio_device=args.audio_device,
         extra_disks=((args.extra_disk.resolve(), "SXBLANK0"),) if args.extra_disk else (),
         usb=args.usb,
@@ -455,14 +639,13 @@ def main() -> int:
         usb_pointer=args.usb_pointer,
         usb_host=args.usb_host,
         iommu=args.iommu,
+        disk_fds=disk_fds,
+        disk_snapshot=not args.disk_write,
     )
     args_list[0] = qemu
 
     print("qemu:", " ".join(args_list), flush=True)
-    lock_path = disk_image.with_name(disk_image.name + ".lock")
-    with lock_path.open("a+") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        return subprocess.run(args_list, check=False).returncode
+    return subprocess.run(args_list, pass_fds=disk_fds, check=False).returncode
 
 
 if __name__ == "__main__":

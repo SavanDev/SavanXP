@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import os
+import re
 import shutil
 import signal
 import socket
@@ -22,6 +23,11 @@ from shoot_session import run_scenario as run_shoot_scenario
 from taskbar_smoke import run_taskbar_actions
 from audio_wav import verify_tone, verify_duplex, verify_recording, verify_preferences
 from run_qemu import IOMMUS, USB_HOSTS, USB_POINTERS, build_qemu_args, usb_host_devices, find_qemu, prepare_image
+
+
+def quiet_output() -> bool:
+    """build.sh --quiet: leave what is already in the logs out of the console."""
+    return os.environ.get("SAVANXP_QUIET", "").lower() in ("1", "on", "true", "yes")
 
 
 def _die_with_parent() -> None:
@@ -79,11 +85,18 @@ def stop_process(process: subprocess.Popen[bytes], monitor_path: Path) -> None:
         process.wait()
 
 
-def tail(path: Path, limit: int = 120) -> str:
+ANSI_ESCAPE = re.compile(r"\x1b(\[[0-9;?=]*[ -/]*[@-~]|[@-Z\\-_])")
+
+
+def tail(path: Path, limit: int = 120, plain: bool = False) -> str:
     try:
         data = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return ""
+    if plain:
+        # The firmware and Limine draw on the serial console with cursor
+        # escapes, one character at a time: thousands of bytes per line.
+        data = [line for line in (ANSI_ESCAPE.sub("", l) for l in data) if line.strip()]
     return "\n".join(data[-limit:])
 
 
@@ -220,11 +233,16 @@ def main() -> int:
     parser.add_argument("--capture-fixture", action="store_true", help="deterministic ALSA file microphone, never host audio")
     parser.add_argument("--clean-audio-preferences", action="store_true", help="reset audio settings only on the disposable smoke image")
     parser.add_argument("--no-network", action="store_true", help="boot without a NIC")
+    parser.add_argument("--no-rng", action="store_true",
+                        help="boot without virtio-rng and without the CPU's RDRAND and RDSEED")
     parser.add_argument("--no-disk", action="store_true",
                         help="Boot with no disk attached: the rescue system's scenario.")
     parser.add_argument("--extra-disk-mib", type=int, default=0,
                         help="Attach a blank disk of this size (serial SXBLANK0) for the "
                              "scenario to write: Disk Management's.")
+    parser.add_argument("--second-ahci", action="store_true",
+                        help="Put the extra disks on a second AHCI controller instead of "
+                             "the board's: a machine with two HBAs.")
     parser.add_argument("--fat-disk-mib", type=int, default=0,
                         help="Attach a FAT disk of this size (serial SXFAT0), built by "
                              "--fat-image with /hello.txt on it: Disk Management's.")
@@ -413,10 +431,12 @@ def main() -> int:
         serial_path=log_path,
         qmp_path=qmp_path if (args.qmp_driver or args.qmp_callback) else None,
         network=not args.no_network,
+        rng=not args.no_rng,
         audio_device=args.audio_device,
         capture_fixture=args.capture_fixture,
         wav_path=wav_path,
         extra_disks=extra_disks,
+        second_ahci=args.second_ahci,
         usb=args.usb,
         usb_stick=usb_stick,
         ps2=not args.no_ps2,
@@ -443,7 +463,8 @@ def main() -> int:
         encoding="utf-8",
     )
     print(f"smoke: {args.scenario}: waiting for {args.success_token!r}", flush=True)
-    print("qemu:", " ".join(qemu_args), flush=True)
+    if not quiet_output():
+        print("qemu:", " ".join(qemu_args), flush=True)
 
     lock_path = run_disk.with_name(run_disk.name + ".lock")
     status = 1
@@ -622,7 +643,9 @@ def main() -> int:
             status = 1
             reason = f"recorded PCM assertion failed: {exc}"
     print(f"smoke: {args.scenario}: {reason}", flush=True)
-    excerpt = tail(log_path)
+    # A passing run's serial tail is only noise in quiet mode; a failing one
+    # always shows it.
+    excerpt = tail(log_path, plain=quiet_output()) if status != 0 or not quiet_output() else ""
     if excerpt:
         print("--- serial tail ---", flush=True)
         print(excerpt, flush=True)

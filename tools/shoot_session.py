@@ -361,6 +361,11 @@ class Session(object):
     def open_files(self):
         self.run("filesapp")
 
+    # Files with no folder opens My Computer; the scenarios that work in the
+    # user's folders start there by name.
+    def open_files_profile(self):
+        self.run("filesapp /users/user")
+
     def open_notepad(self):
         self.run("notepad")
 
@@ -855,7 +860,7 @@ def scenario_files(s):
     first arrow selects the first icon and the next one moves right, so the
     highlighted item is in view too.
     """
-    s.open_files()
+    s.open_files_profile()
     image = s.shot("files-raiz")
     if find_text(image, (0, 0, 1280, 770), "Type", TEXT, FACE)[0] is not None:
         raise Failure("Files does not open as Large Icons")
@@ -888,7 +893,7 @@ def scenario_filesmenu(s):
     folder.
     """
     WHITE = (255, 255, 255)
-    s.open_files()
+    s.open_files_profile()
     image = s.shot("files")
     origin = find_text(image, (0, 0, 1280, 770), "Desktop", TEXT, FIELD)[0]
     if origin is None:
@@ -957,7 +962,7 @@ def scenario_filestoolbar(s):
     root. With nothing selected, Properties describes the folder itself, and
     the Views button drops down the view menu.
     """
-    s.open_files()
+    s.open_files_profile()
     image = s.shot("toolbar")
     # Properties is always enabled: its caption gives the toolbar's row.
     caption = find_text(image, (0, 0, 1280, 770), "Properties", TEXT, FACE)[0]
@@ -1003,6 +1008,66 @@ def scenario_filestoolbar(s):
     files_click_text(s, image, "Details", "the Views button does not drop down the views")
     image = s.shot("views-details")
     expect_text(image, (0, 0, 1280, 770), "Type", TEXT, FACE, "Views > Details shows the column headers")
+
+
+def scenario_filescomputer(s):
+    """Files' My Computer (docs/desktop/FILES.md#my-computer).
+
+    Files with no folder shows My Computer in groups, as Windows XP does: the
+    user's folder under Files Stored on This Computer, the volumes under Hard
+    Disk Drives, with Up disabled. Down skips the headers: the first Down
+    selects the user's folder, the second the disk in the group below, and
+    Enter opens the root; Up from the root comes back. Enter on the user's
+    folder opens the profile. A volume's Properties give its capacity and free
+    space, and Details list the entries with no headers.
+    """
+    s.open_files()
+    image = s.shot("computer")
+    expect_text(image, (0, 0, 1280, 770), "My Computer", TEXT, FIELD, "Files opens on My Computer")
+    expect_text(image, (0, 0, 1280, 770), "Files Stored on This Computer", TEXT, FIELD,
+                "the user's folder has its group")
+    expect_text(image, (0, 0, 1280, 770), "Hard Disk Drives", TEXT, FIELD, "the volumes have their group")
+    expect_text(image, (0, 0, 1280, 770), "Local Disk (/)", TEXT, FIELD, "My Computer lists the root volume")
+    caption = find_text(image, (0, 0, 1280, 770), "Views", TEXT, FACE)[0]
+    if caption is None:
+        raise Failure("the toolbar has no Views")
+    toolbar = (0, caption[1] - 4, 1280, caption[1] + 20)
+    if find_text(image, toolbar, "Up", TEXT, FACE)[0] is not None:
+        raise Failure("Up is enabled in My Computer")
+
+    s.qmp.tap("down", pause=0.6)
+    s.qmp.tap("down", pause=0.6)
+    s.qmp.tap("ret", pause=1.5)
+    image = s.shot("computer-root")
+    expect_text(image, (0, 0, 1280, 770), "icons", TEXT, FIELD, "Down twice and Enter open the disk")
+    files_click_text(s, image, "Up", "Up is not enabled at the root", toolbar)
+    image = s.shot("computer-up")
+    expect_text(image, (0, 0, 1280, 770), "Local Disk (/)", TEXT, FIELD, "Up from the root is My Computer")
+
+    s.qmp.tap("down", pause=0.6)
+    s.qmp.tap("ret", pause=1.5)
+    image = s.shot("computer-documents")
+    expect_text(image, (0, 0, 1280, 770), "/users/user", TEXT, FIELD, "the user's folder opens the profile")
+    s.qmp.chord("alt", "left")
+    time.sleep(1.5)
+
+    s.qmp.tap("down", pause=0.6)
+    s.qmp.tap("down", pause=0.6)
+    s.qmp.chord("alt", "ret")
+    time.sleep(1.2)
+    image = s.shot("computer-properties")
+    expect_text(image, (0, 0, 1280, 770), "Capacity:", TEXT, FACE, "a volume's Properties give its capacity")
+    expect_text(image, (0, 0, 1280, 770), "Free space:", TEXT, FACE, "a volume's Properties give its free space")
+    s.qmp.tap("ret", pause=1.0)
+    image = files_choose_view(s, image, "Details")
+    if find_text(image, (0, 0, 1280, 770), "Hard Disk Drives", TEXT, FIELD)[0] is not None:
+        raise Failure("Details show the group headers")
+    header = find_text(image, (0, 0, 1280, 770), "Type", TEXT, FACE)[0]
+    if header is None:
+        raise Failure("Details in My Computer has no Type column")
+    # The volume is still selected from its Properties.
+    expect_text(image, (header[0] - 4, header[1] + 8, header[0] + 160, header[1] + 60), "Local Disk",
+                SELECT_TEXT, SELECT, "the Type column says Local Disk")
 
 
 def scenario_filesclipboard(s):
@@ -1066,6 +1131,44 @@ def scenario_filesclipboard(s):
     image = s.shot("clip-same-folder")
     expect_text(image, (0, 0, 1280, 770), "It is already in this folder.", TEXT, FACE,
                 "pasting a cut entry into its own folder does nothing")
+
+
+def scenario_filesdrag(s):
+    """An entry dragged from Files onto Notepad (docs/desktop/DRAG_AND_DROP.md).
+
+    Files opens on the Win32 fixtures' expected outputs, then Notepad on top
+    of it, which is moved right by its caption: the press on cards.out
+    raises Files, and Notepad's text must still show beside it. The entry is
+    dragged there and released, and Notepad opens it.
+    """
+    s.run("filesapp /system/win/drive_c/tests/expected")
+    s.run("notepad")
+    image = s.shot("drag-windows")
+    s.qmp.move_to(700, 211)
+    s.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": True, "button": "left"}}])
+    time.sleep(0.3)
+    for _ in range(5):
+        s.qmp._rel_step(60, 20)
+        time.sleep(0.1)
+    s.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": False, "button": "left"}}])
+    time.sleep(1.0)
+    image = s.shot("drag-start")
+    entry = find_text(image, (0, 0, 1280, 770), "cards.out", TEXT, FIELD)[0]
+    if entry is None:
+        raise Failure("Files does not show cards.out where Notepad leaves it uncovered")
+    s.qmp.move_to(entry[0] + 20, entry[1] - 25)
+    s.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": True, "button": "left"}}])
+    time.sleep(0.5)
+    s.qmp._rel_step(12, 0)
+    time.sleep(0.8)
+    s.qmp.move_to(1150, 450)
+    time.sleep(0.8)
+    s.shot("drag-over")
+    s.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": False, "button": "left"}}])
+    time.sleep(2.0)
+    image = s.shot("drag-dropped")
+    expect_text(image, (0, 0, 1280, 770), "cards.out", TEXT, FACE,
+                "Notepad opens the file dropped on it")
 
 
 def scenario_taskmgrmenu(s):
@@ -1286,11 +1389,11 @@ def scenario_system(s):
 
 
 def scenario_display(s):
-    """Display Properties, both tabs (docs/desktop/DISPLAY_PROPERTIES.md).
+    """Display Properties, its three tabs (docs/desktop/DISPLAY_PROPERTIES.md).
 
     Opened by name through the console. The focus starts on the wallpaper
     list; SHIFT+TAB takes it back to the tab control and the arrow walks to
-    Settings. ESC is Cancel, so nothing is written.
+    Appearance and Settings. ESC is Cancel, so nothing is written.
     """
     s.run("display")
     image = s.shot("display-desktop")
@@ -1298,6 +1401,10 @@ def scenario_display(s):
                 "the Desktop tab lists the wallpapers")
     s.qmp.chord("shift", "tab")
     time.sleep(1.0)
+    s.qmp.tap("right", pause=3.0)
+    image = s.shot("display-appearance")
+    expect_text(image, (0, 0, image.size[0], image.size[1]), "Menus and window text", TEXT, FIELD,
+                "the Appearance tab names the item whose font it shows")
     s.qmp.tap("right", pause=3.0)
     image = s.shot("display-settings")
     expect_text(image, (0, 0, image.size[0], image.size[1]), "Screen resolution", TEXT, FACE,
@@ -1757,7 +1864,8 @@ def scenario_effects(s):
         s.qmp.click()
         time.sleep(1)
 
-    def open_settings():
+    def open_appearance():
+        # Effects... is on the Appearance tab, as in the period's sheet.
         s.run("display")
         s.qmp.chord("shift", "tab")
         s.qmp.tap("right", pause=2)
@@ -1777,7 +1885,7 @@ def scenario_effects(s):
             if tick != checked:
                 raise Failure("unexpected checkbox state: %s = %s" % (label, tick))
 
-    open_settings()
+    open_appearance()
     open_effects((True, True))
     click_text(labels[0])
     s.qmp.tap("esc", pause=1)
@@ -1785,7 +1893,7 @@ def scenario_effects(s):
     click_text(labels[0])
     s.qmp.tap("ret", pause=1)
     s.qmp.tap("esc", pause=2)  # Outer Cancel discards staged edits.
-    open_settings()
+    open_appearance()
     open_effects((True, True))
     current = (True, True)
     applied = {}
@@ -1835,17 +1943,149 @@ def scenario_effects(s):
             raise Failure("effects persistence: machine did not restart")
         time.sleep(0.5)
     time.sleep(75)
-    open_settings()
+    open_appearance()
     open_effects((False, False))
     s.qmp.tap("esc", pause=1)
     s.qmp.tap("esc", pause=1)
 
 
+def scenario_appearance(s):
+    """The interface's fonts change while programs run (docs/desktop/DISPLAY_PROPERTIES.md#appearance).
+
+    Notepad holds a line of text. Display Properties' Appearance tab, by
+    keyboard: TAB to the item, TAB to the font, UP to the face before MS Sans
+    Serif in the list (a Liberation one), then TAB through Size, Effects...,
+    OK and Cancel to Apply. windowd says it took the new faces, the sheet
+    redraws itself with them, and once it closes Notepad's line is drawn in
+    them too: the baked body face no longer matches either. A Display
+    Properties opened afterwards reads appearance.cfg and starts in them. DOWN
+    puts MS Sans Serif back and OK applies it: Notepad's line matches the
+    baked face again, pixel for pixel. Last, smoothing: title bars in
+    Liberation Sans at 20 pixels per em, 1-bit, then Smooth edges of screen
+    fonts from Effects, which draws their edges grey.
+    """
+    screen = (0, 0, 1280, 800)
+    sample = "fontsample"
+    item = "Menus and window text"
+    marker = "windowd: interface faces changed, 2 from files"
+
+    def changes():
+        with io.open(s.serial, encoding="utf-8", errors="replace") as log:
+            return log.read().count(marker)
+
+    def open_appearance():
+        s.run("display")
+        s.qmp.chord("shift", "tab")
+        time.sleep(1.0)
+        s.qmp.tap("right", pause=3.0)
+
+    def to_font():
+        s.qmp.tap("tab", pause=0.5)   # item
+        s.qmp.tap("tab", pause=0.5)   # font
+
+    def wait_change(count, what):
+        deadline = time.time() + 30
+        while changes() < count:
+            if time.time() > deadline:
+                raise Failure("windowd did not announce the new faces after " + what)
+            time.sleep(0.5)
+        time.sleep(3.0)
+
+    if s.serial is None:
+        raise Failure("the scenario reads windowd's line from the serial log")
+    s.open_notepad()
+    s.qmp.type_text(sample)
+    time.sleep(1.0)
+    expect_text(s.shot("notepad-baked"), screen, sample, TEXT, FIELD, "Notepad's line in the default face")
+
+    open_appearance()
+    image = s.shot("appearance-default")
+    expect_text(image, screen, item, TEXT, FIELD, "the item list in the default face")
+    before = changes()
+    to_font()
+    s.qmp.tap("up", pause=2.0)
+    for _ in range(5):                # size, Effects..., OK, Cancel, Apply
+        s.qmp.tap("tab", pause=0.5)
+    s.qmp.tap("spc")
+    wait_change(before + 1, "Apply")
+    image = s.shot("appearance-applied")
+    if find_text(image, screen, item, TEXT, FIELD)[0] is not None:
+        raise Failure("the sheet still draws its item list in the baked face after Apply")
+    s.qmp.tap("esc", pause=3.0)
+    image = s.shot("notepad-new-face")
+    if find_text(image, screen, sample, TEXT, FIELD)[0] is not None:
+        raise Failure("Notepad still draws its line in the baked face after the change")
+
+    open_appearance()
+    image = s.shot("appearance-reopened")
+    if find_text(image, screen, item, TEXT, FIELD)[0] is not None:
+        raise Failure("a sheet opened after the change does not start in the new face")
+    to_font()
+    s.qmp.tap("down", pause=2.0)
+    s.qmp.tap("ret")
+    wait_change(before + 2, "OK")
+    expect_text(s.shot("notepad-restored"), screen, sample, TEXT, FIELD,
+                "Notepad's line in the default face once it is back")
+
+    # Smoothing. Title bars in Liberation Sans at 20 pixels per em, whose
+    # gasp table asks for grey there: applied 1-bit first, then with Smooth
+    # edges of screen fonts. Every title bar is drawn again, and the pixels
+    # that changed take colours the 1-bit screen had nowhere: the grey edges.
+    # The list is the fonts staged in /system/fonts by name: RetroSans is
+    # last and Liberation Sans ninth from it.
+    open_appearance()
+    s.qmp.tap("tab", pause=0.5)       # item
+    s.qmp.tap("down", pause=1.0)      # Title bars
+    s.qmp.tap("tab", pause=0.5)       # font
+    for _ in range(9):
+        s.qmp.tap("up", pause=0.3)
+    s.qmp.tap("tab", pause=0.5)       # size, 17
+    for _ in range(3):
+        s.qmp.tap("down", pause=0.3)
+    for _ in range(4):                # Effects..., OK, Cancel, Apply
+        s.qmp.tap("tab", pause=0.5)
+    s.qmp.tap("spc")
+    wait_change(before + 3, "Apply with Liberation Sans in the title bars")
+    # The pointer's shadow blends too: it sits in the same place in both
+    # shots, so it is no difference.
+    s.qmp.move_to(1100, 400)
+    time.sleep(1.0)
+    mono = s.shot("captions-1bit")
+    origin = find_text(mono, screen, "Effects...", TEXT, FACE)[0]
+    if origin is None:
+        raise Failure("the Effects... button is not on the Appearance tab")
+    s.qmp.move_to(origin[0] + 8, origin[1] + 5)
+    s.qmp.click()
+    time.sleep(2.0)
+    image = s.shot("effects-smoothing")
+    origin = find_text(image, screen, "Smooth edges of screen fonts", TEXT, FACE)[0]
+    if origin is None:
+        raise Failure("Effects has no Smooth edges of screen fonts")
+    s.qmp.move_to(origin[0] + 8, origin[1] + 5)
+    s.qmp.click()
+    time.sleep(1.0)
+    s.qmp.tap("ret", pause=1.0)       # the dialog's OK
+    image = s.shot("smoothing-staged")
+    origin = find_text(image, screen, "Apply", TEXT, FACE)[0]
+    if origin is None:
+        raise Failure("Apply is not enabled once smoothing is staged")
+    s.qmp.move_to(origin[0] + 8, origin[1] + 5)
+    s.qmp.click()
+    wait_change(before + 4, "Apply with smoothing")
+    s.qmp.move_to(1100, 400)
+    time.sleep(1.0)
+    smooth = s.shot("captions-smooth")
+    colours = set(mono.getdata())
+    grey = sum(1 for a, b in zip(mono.getdata(), smooth.getdata()) if a != b and b not in colours)
+    if grey < 40:
+        raise Failure("smoothing drew %d new edge pixels in the title bars; expected grey edges" % grey)
+
+
 def scenario_resolution(s):
     """Changing the resolution (docs/desktop/DISPLAY_PROPERTIES.md).
 
-    Display Properties' Settings tab, by keyboard: SHIFT+TAB to the tabs, the
-    arrow to Settings, TAB to the slider, Home and two steps right is
+    Display Properties' Settings tab, by keyboard: SHIFT+TAB to the tabs, two
+    arrows to Settings, TAB to the slider, Home and two steps right is
     1024x768, Enter is OK. The screen changes mode at once and asks whether to
     keep it; Enter is Yes. Then once more to 800x600 with Apply, and no answer:
     after the countdown the screen is back at 1024x768. Last, a restart: the
@@ -1855,6 +2095,7 @@ def scenario_resolution(s):
         s.run("display")
         s.qmp.chord("shift", "tab")
         time.sleep(1.0)
+        s.qmp.tap("right", pause=2.0)
         s.qmp.tap("right", pause=2.0)
         s.qmp.tap("tab", pause=1.0)
 
@@ -1881,7 +2122,6 @@ def scenario_resolution(s):
     open_settings()
     s.qmp.tap("left", pause=2.0)
     s.qmp.tap("tab", pause=0.5)   # colour quality
-    s.qmp.tap("tab", pause=0.5)   # Effects
     s.qmp.tap("tab", pause=0.5)   # OK
     s.qmp.tap("tab", pause=0.5)   # Cancel
     s.qmp.tap("tab", pause=0.5)   # Apply
@@ -2094,6 +2334,69 @@ def scenario_sxgldiag(s):
         raise Failure("Save All Information did not save the report")
     if find_text(image, whole, "Where to look next:", TEXT, FACE)[0] is None:
         raise Failure("Next Page did not reach More Help")
+
+
+def scenario_devmgmt(s):
+    """Device Manager (docs/userland/DEVICE_MANAGER.md): the tree by type with
+    the groups that hold a problem open, the same machine by connection, and
+    a device's Properties on its General and Resources tabs."""
+    def settle(name):
+        image = s.shot(name)
+        for _ in range(5):
+            time.sleep(2.0)
+            again = s.shot(name)
+            if list(again.getdata()) == list(image.getdata()):
+                break
+            image = again
+        return image
+
+    s.run("devmgmt")
+    image = settle("devmgmt")
+    expect_text(image, (0, 0, 1280, 770), "Computer", SELECT_TEXT, SELECT,
+                "the tree starts at the computer, selected")
+    expect_text(image, (0, 0, 1280, 770), "System devices", TEXT, FIELD, "the devices are grouped by type")
+    expect_text(image, (0, 0, 1280, 770), "Storage controllers", TEXT, FIELD,
+                "the disk controller has its group")
+
+    # View > Devices by connection: every branch open, the controllers under
+    # the computer.
+    view = find_text(image, (0, 0, 1280, 770), "View", TEXT, FACE)[0]
+    if view is None:
+        raise Failure("Device Manager has no View menu")
+    s.qmp.move_to(view[0] + 4, view[1] + 4)
+    s.qmp.click()
+    time.sleep(1.5)
+    image = s.shot("devmgmt-view-menu")
+    item = find_text(image, (0, 0, 1280, 770), "Devices by connection", TEXT, FACE)[0]
+    if item is None:
+        raise Failure("the View menu has no Devices by connection")
+    s.qmp.move_to(item[0] + 4, item[1] + 4)
+    s.qmp.click()
+    time.sleep(2.0)
+    image = settle("devmgmt-connection")
+    row = find_text(image, (0, 0, 1280, 770), "Intel SATA AHCI controller", TEXT, FIELD)[0]
+    if row is None:
+        raise Failure("by connection does not list the AHCI controller under the computer")
+
+    # Its Properties: General, then Resources.
+    s.qmp.move_to(row[0] + 4, row[1] + 4)
+    s.qmp.click()
+    time.sleep(1.5)
+    s.qmp.chord("alt", "ret")
+    time.sleep(3.0)
+    image = s.shot("devmgmt-properties")
+    expect_text(image, (0, 0, 1280, 800), "This device is working properly.", TEXT, FACE,
+                "Properties says the controller works")
+    tab = find_text(image, (0, 0, 1280, 800), "Resources", TEXT, FACE)[0]
+    if tab is None:
+        raise Failure("Properties has no Resources tab")
+    s.qmp.move_to(tab[0] + 4, tab[1] + 4)
+    s.qmp.click()
+    time.sleep(1.5)
+    image = s.shot("devmgmt-resources")
+    expect_text(image, (0, 0, 1280, 800), "Memory range:", TEXT, FACE,
+                "Resources lists the controller's memory range")
+    s.qmp.tap("esc", pause=2.0)
 
 
 def scenario_diskmgmt(s):
@@ -2543,7 +2846,10 @@ def check_submenu_arrows(s, opened):
     down_y = work - 2 - SUBMENU_SCROLL_STRIP_HEIGHT + 4
     row = [opened.getpixel((x, down_y)) for x in range(SUBMENU_X + 4, min(width, SUBMENU_X + SUBMENU_MAX_WIDTH))]
     live = [index for index, pixel in enumerate(row) if pixel == TEXT]
-    if opened.getpixel((SUBMENU_X + 1, 1)) == opened.getpixel((SUBMENU_X - 20, 1)) or not live:
+    # A cascade that reaches y 0 shows its up strip, in face grey, inside the
+    # frame. Comparing with the desktop beside it instead fails on a gradient
+    # wallpaper, whose neighbouring pixels differ.
+    if opened.getpixel((SUBMENU_X + 4, 4)) != FACE or not live:
         print("startmenu: the Programs cascade fits, no arrow strips to check")
         return
     # The arrow's 7px base row; its middle is the arrow's centre.
@@ -3095,7 +3401,12 @@ def scenario_webview_http(s):
     dns = subprocess.Popen(
         [sys.executable, str(root / "webview_dns_server.py")],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    # The https:// steps need the host's openssl for the fixture's PKI; a
+    # host without it fails here rather than skipping them.
+    from tls_fixture import TlsFixture
+    tls = None
     try:
+        tls = TlsFixture().start()
         ready = server.stdout.readline().split()
         if len(ready) != 2 or ready[0] != "READY":
             raise Failure("el fixture HTTP no anuncio su puerto: %r" % ready)
@@ -3172,6 +3483,26 @@ def scenario_webview_http(s):
                     "el color de font", solid_only=True)
         expect_text(styled, (0, 0, width, height), "underline", (51, 51, 51), CREAM,
                     "el subrayado propio", solid_only=True)
+        # The toolbar: glyphs over captions, Stop greyed while nothing loads.
+        for caption in ("Back", "Refresh", "Home", "Source"):
+            expect_text(styled, (0, 0, width, height), caption, TEXT, FACE,
+                        "the toolbar's %s caption" % caption, solid_only=True)
+        # A link under the pointer shows in the status bar, absolute.
+        linked = expect_text(styled, (0, 0, width, height), "linked", LINK, CREAM,
+                             "the link to hover", solid_only=True)
+        s.qmp.move_to(linked[0] + 10, linked[1] + 6)
+        time.sleep(1.5)
+        hovered = s.shot("webview-ui-hover")
+        expect_text(hovered, (0, 0, *hovered.size), "%s/second.html" % hostport, TEXT, FACE,
+                    "the hovered link's absolute URL in the status bar", solid_only=True)
+        # A right click on the page opens its context menu; Esc closes it.
+        s.qmp.move_to(linked[0] + 200, linked[1] + 120)
+        s.qmp.click("right")
+        time.sleep(1.0)
+        menu = s.shot("webview-ui-context-menu")
+        expect_text(menu, (0, 0, *menu.size), "View Source", TEXT, FACE,
+                    "the page's context menu", solid_only=True)
+        s.qmp.tap("esc", pause=1.0)
         # Change the resolver in the open window, then load by name. Enter
         # leaves address focus, so Tab returns to it before each new location.
         def type_dns_url(url):
@@ -3213,6 +3544,128 @@ def scenario_webview_http(s):
         width, height = nxdomain.size
         expect_text(nxdomain, (0, 0, width, height), "No such host", TEXT, FACE,
                     "el aviso de NXDOMAIN", solid_only=True)
+        # A failed load keeps the page that was on screen.
+        expect_text(nxdomain, (0, 0, *nxdomain.size), "It works over HTTP", TEXT, FIELD,
+                    "the page kept after NXDOMAIN", which="title", solid_only=True)
+        # N3: loads run on the window's network worker. A request the server
+        # never answers leaves the window repainting (the status follows the
+        # worker, Go reads Stop) and taking input (Ctrl+U shows the source of
+        # the page still on screen); Stop drops it and keeps that page.
+        s.qmp.chord("ctrl", "u")
+        time.sleep(2.0)
+        s.qmp.tap("tab", pause=1.0)
+        s.qmp.chord("ctrl", "a")
+        type_http_url(s, hostport, "/stall")
+        s.qmp.tap("ret", pause=4.0)
+        stalled = s.shot("webview-n3-stalled")
+        expect_text(stalled, (0, 0, *stalled.size), "Waiting for", TEXT, FACE,
+                    "the worker's progress while the server stalls", solid_only=True)
+        expect_text(stalled, (0, 0, *stalled.size), "Stop", TEXT, FACE,
+                    "Go reads Stop during a load", solid_only=True)
+        expect_text(stalled, (0, 0, *stalled.size), "<p>This page arrived", TEXT, FIELD,
+                    "the source of the page on screen, during the load", solid_only=True)
+        s.qmp.chord("ctrl", "u")
+        time.sleep(2.0)
+        responsive = s.shot("webview-n3-input")
+        expect_text(responsive, (0, 0, *responsive.size), "It works over HTTP", TEXT, FIELD,
+                    "Ctrl+U back to the page while the load waits", which="title", solid_only=True)
+        s.qmp.tap("esc", pause=2.0)
+        stopped = s.shot("webview-n3-stopped")
+        expect_text(stopped, (0, 0, *stopped.size), "Stopped.", TEXT, FACE,
+                    "Esc stops the load", solid_only=True)
+        expect_text(stopped, (0, 0, *stopped.size), "It works over HTTP", TEXT, FIELD,
+                    "the page kept after Stop", which="title", solid_only=True)
+        # A name the server never answers: Stop cancels the resolver itself,
+        # well before its four seconds of budget run out.
+        s.qmp.tap("tab", pause=1.0)
+        s.qmp.chord("ctrl", "a")
+        type_http_url(s, "silent.savanxp:" + ready[1], "/index.html")
+        s.qmp.tap("ret", pause=1.0)
+        resolving = s.shot("webview-n3-resolving")
+        expect_text(resolving, (0, 0, *resolving.size), "Resolving silent", TEXT, FACE,
+                    "the worker resolving a silent name", solid_only=True)
+        s.qmp.tap("esc", pause=1.0)
+        dns_stopped = s.shot("webview-n3-dns-stopped")
+        expect_text(dns_stopped, (0, 0, *dns_stopped.size), "Stopped.", TEXT, FACE,
+                    "Stop during name resolution", solid_only=True)
+        # A newer navigation replaces one in flight: the stalled request is
+        # dropped, and only the page asked for last appears.
+        s.qmp.tap("tab", pause=1.0)
+        s.qmp.chord("ctrl", "a")
+        type_http_url(s, hostport, "/stall")
+        s.qmp.tap("ret", pause=2.0)
+        s.qmp.tap("tab", pause=1.0)
+        s.qmp.chord("ctrl", "a")
+        type_http_url(s, hostport, "/second.html")
+        s.qmp.tap("ret", pause=6.0)
+        replaced = s.shot("webview-n3-replaced")
+        expect_text(replaced, (0, 0, *replaced.size), "Second page", TEXT, FIELD,
+                    "the newer navigation wins over the stalled one", which="title", solid_only=True)
+        # N4: a chunked page sent in small pieces renders; a response with
+        # contradictory framing and one cut short fail and keep the page.
+        s.qmp.tap("tab", pause=1.0)
+        s.qmp.chord("ctrl", "a")
+        type_http_url(s, hostport, "/chunked.html")
+        s.qmp.tap("ret", pause=6.0)
+        chunked = s.shot("webview-n4-chunked")
+        expect_text(chunked, (0, 0, *chunked.size), "Chunked page", TEXT, FIELD,
+                    "a chunked page reassembled from pieces", which="title", solid_only=True)
+        s.qmp.tap("tab", pause=1.0)
+        s.qmp.chord("ctrl", "a")
+        type_http_url(s, hostport, "/contradictory")
+        s.qmp.tap("ret", pause=5.0)
+        contradictory = s.shot("webview-n4-contradictory")
+        expect_text(contradictory, (0, 0, *contradictory.size), "contradictory", TEXT, FACE,
+                    "contradictory framing refused", solid_only=True)
+        expect_text(contradictory, (0, 0, *contradictory.size), "Chunked page", TEXT, FIELD,
+                    "the page kept after a refused response", which="title", solid_only=True)
+        s.qmp.tap("tab", pause=1.0)
+        s.qmp.chord("ctrl", "a")
+        type_http_url(s, hostport, "/truncated")
+        s.qmp.tap("ret", pause=5.0)
+        truncated = s.shot("webview-n4-truncated")
+        expect_text(truncated, (0, 0, *truncated.size), "dropped before the page ended", TEXT, FACE,
+                    "a truncated body refused", solid_only=True)
+        expect_text(truncated, (0, 0, *truncated.size), "Chunked page", TEXT, FIELD,
+                    "the page kept after a truncated response", which="title", solid_only=True)
+        # N5: https:// through the TLS fixture (tools/tls_fixture.py). Web
+        # Viewer trusts the system store only, so the fixture's certificates,
+        # valid or not, all fail as untrusted -- the chain is checked before
+        # names and dates -- and there is nothing to click through: the page
+        # on screen stays. (Each failure's own error is https-smoke's.)
+        s.qmp.tap("tab", pause=1.0)
+        s.qmp.chord("ctrl", "a")
+        type_http_url(s, "good.tls.savanxp:%d" % tls.port, "/", "https")
+        s.qmp.tap("ret", pause=6.0)
+        untrusted = s.shot("webview-n5-untrusted")
+        expect_text(untrusted, (0, 0, *untrusted.size), "not from a trusted authority", TEXT, FACE,
+                    "a test root the system does not trust", solid_only=True)
+        expect_text(untrusted, (0, 0, *untrusted.size), "Chunked page", TEXT, FIELD,
+                    "the page kept after a refused certificate", which="title", solid_only=True)
+        webview_downloads(s, hostport)
+        # Home, clicked on the toolbar, opens the home page.
+        home_at = expect_text(replaced, (0, 0, *replaced.size), "Home", TEXT, FACE,
+                              "the Home button", solid_only=True)
+        s.qmp.move_to(home_at[0] + 8, home_at[1] - 12)
+        s.qmp.click()
+        time.sleep(4.0)
+        home = s.shot("webview-ui-home")
+        expect_text(home, (0, 0, *home.size), "Welcome to SavanXP", TEXT, FIELD,
+                    "Home opens the home page", which="title")
+        # D1: a download still running when the browser closes leaves no
+        # file behind (checked on the disk below). The page window is
+        # clicked, so the next step's Alt+F4 closes it, not the download's.
+        start_download(s, hostport, "/close.bin", "close.bin")
+        address = expect_text(s.shot("webview-d1-close-running"), (0, 0, 1280, 800), "Address", TEXT, FACE,
+                              "the address label", solid_only=True)
+        s.qmp.move_to(address[0] + 10, address[1] + 6)  # a label: it activates, it takes no focus
+        s.qmp.click()
+        time.sleep(1.0)
+        # Closing the window in the middle of a load (the next step's Alt+F4).
+        s.qmp.tap("tab", pause=1.0)
+        s.qmp.chord("ctrl", "a")
+        type_http_url(s, hostport, "/stall")
+        s.qmp.tap("ret", pause=2.0)
         # N1 also preserves launch arguments, DNS overrides and reload on SUN.
         s.qmp.chord("alt", "f4")
         time.sleep(2.0)
@@ -3237,20 +3690,204 @@ def scenario_webview_http(s):
         file_url = s.shot("webview-sun-file-url")
         expect_text(file_url, (0, 0, *file_url.size), "Going further", TEXT, FIELD,
                     "SUN file URL", which="title")
+        s.qmp.tap("tab", pause=1.0)
+        s.qmp.chord("ctrl", "a")
+        type_http_url(s, hostport, "/large.html")
+        s.qmp.tap("ret", pause=6.0)
+        large = s.shot("webview-e2-large")
+        expect_text(large, (0, 0, *large.size), "Large document", TEXT, FIELD,
+                    "the large HTML document opened", which="title", solid_only=True)
+        s.qmp.tap("end", pause=2.0)
+        last = s.shot("webview-e2-last-link")
+        expect_text(last, (0, 0, *last.size), "Last paragraph &", TEXT, FIELD,
+                    "the DOM decoded the entity at the end of the large document", solid_only=True)
+        target = expect_text(last, (0, 0, *last.size), "Last link", LINK, FIELD,
+                             "the link after 1100 paragraphs", solid_only=True)
+        s.qmp.move_to(target[0] + 4, target[1] + 4)
+        s.qmp.click()
+        time.sleep(5.0)
+        followed = s.shot("webview-e2-followed")
+        expect_text(followed, (0, 0, *followed.size), "Second page", TEXT, FIELD,
+                    "the last link navigated", which="title", solid_only=True)
+        webview_e3_styles(s, hostport)
+        check_downloads_on_disk()
     finally:
+        if tls is not None:
+            tls.pki.close()
         server.terminate()
         server.wait()
         dns.terminate()
         dns.wait()
 
 
-def type_http_url(s, hostport, path):
-    """Tipea http://hostport/path con el layout ES del guest.
+def webview_e3_styles(s, hostport):
+    """Checks the CSS cascade on the rendered page, including linked sheets."""
+    s.qmp.tap("tab", pause=1.0)
+    s.qmp.chord("ctrl", "a")
+    type_http_url(s, hostport, "/cascade.html")
+    s.qmp.tap("ret", pause=6.0)
+    page = s.shot("webview-e3-cascade")
+    area = (0, 0, *page.size)
+    for text, color in (
+        ("First child", (128, 96, 0)),
+        ("Direct child", (0, 96, 48)),
+        ("Nested descendant", (160, 48, 112)),
+        ("External sheet", (35, 75, 160)),
+        ("Later sheet", (0, 85, 102)),
+        ("Inline wins", (85, 34, 136)),
+        ("Styled link", (128, 16, 128)),
+    ):
+        expect_text(page, area, text, color, FIELD, "E3 " + text, solid_only=True)
+    if find_text(page, area, "Hidden by CSS", TEXT, FIELD, solid_only=True)[0] is not None:
+        raise Failure("display:none did not hide its subtree")
+    s.qmp.chord("ctrl", "u")
+    time.sleep(2.0)
+    source = s.shot("webview-e3-source")
+    expect_text(source, area, "e3-redirect.css", TEXT, FIELD, "the original source", solid_only=True)
+    s.qmp.chord("ctrl", "u")
+    time.sleep(2.0)
+    rendered = s.shot("webview-e3-restyled")
+    link = expect_text(rendered, area, "Styled link", (128, 16, 128), FIELD,
+                       "linked CSS survives View Source", solid_only=True)
+    s.qmp.move_to(link[0] + 8, link[1] + 4)
+    s.qmp.click()
+    time.sleep(5.0)
+    expect_text(s.shot("webview-e3-link"), area, "Second page", TEXT, FIELD,
+                "the CSS-styled link is clickable", which="title", solid_only=True)
+    s.qmp.tap("tab", pause=1.0)
+    s.qmp.chord("ctrl", "a")
+    type_http_url(s, hostport, "/pending-style.html")
+    s.qmp.tap("ret", pause=2.0)
+    wait_for_text(s, "webview-e3-loading", "Loading stylesheets...", "the CSS worker is waiting", 8)
+    s.qmp.tap("esc", pause=2.0)
+    stopped = s.shot("webview-e3-stopped")
+    expect_text(stopped, area, "Stopped.", TEXT, FACE, "Stop cancels the CSS fetch", solid_only=True)
+    expect_text(stopped, area, "Second page", TEXT, FIELD,
+                "the previous page stays after a cancelled stylesheet fetch", which="title", solid_only=True)
 
-    Los simbolos van por su combinacion en el layout activo (ver type_text):
-    "/" es Shift+7 y ":" es Shift+punto.
+
+def wait_for_text(s, name, text, label, timeout, colour=None, background=None):
+    """Shots until `text` is drawn (TEXT on FACE unless told), or fails."""
+    deadline = time.time() + timeout
+    while True:
+        image = s.shot(name)
+        origin = find_text(image, (0, 0, *image.size), text, colour or TEXT, background or FACE,
+                           solid_only=True)[0]
+        if origin is not None:
+            return image, origin
+        if time.time() >= deadline:
+            expect_text(image, (0, 0, *image.size), text, colour or TEXT, background or FACE, label,
+                        solid_only=True)
+        time.sleep(3.0)
+
+
+def start_download(s, hostport, path, name):
+    """Asks the page window for `path`; Save As offers `name`; Enter saves it."""
+    s.qmp.tap("tab", pause=1.0)
+    s.qmp.chord("ctrl", "a")
+    type_http_url(s, hostport, path)
+    s.qmp.tap("ret", pause=4.0)
+    ask = s.shot("webview-d1-save-as")
+    expect_text(ask, (0, 0, *ask.size), name, TEXT, FIELD, "Save As suggesting %s" % name, solid_only=True)
+    s.qmp.tap("ret", pause=3.0)
+
+
+def webview_downloads(s, hostport):
+    """D1 (docs/desktop/WEBVIEWER.md#downloads): files are saved, not shown.
+
+    A slow file downloads in the modeless download window while the page
+    window, clicked, loads another page; the 3 MiB attachment arrives under
+    the server's name; Esc cancels a download; one cut short fails. What is
+    on the disk is checked at the end of the scenario (check_downloads_on_disk).
     """
-    s.qmp.type_text("http")
+    full = (0, 0, 1280, 800)
+    start_download(s, hostport, "/slow.bin", "slow.bin")
+    running = s.shot("webview-d1-running")
+    expect_text(running, full, "Saving slow.bin from 10.0.2.2", TEXT, FACE, "the download window",
+                solid_only=True)
+    expect_text(running, full, "Cancel", TEXT, FACE, "the download's Cancel", solid_only=True)
+    address = expect_text(running, full, "Address", TEXT, FACE, "the address label", solid_only=True)
+    s.qmp.move_to(address[0] + 160, address[1] + 6)
+    s.qmp.click()
+    time.sleep(1.0)
+    s.qmp.chord("ctrl", "a")
+    type_http_url(s, hostport, "/second.html")
+    s.qmp.tap("ret", pause=5.0)
+    both = s.shot("webview-d1-page-while-downloading")
+    expect_text(both, full, "Second page", TEXT, FIELD, "a page loaded while the download runs",
+                which="title", solid_only=True)
+    expect_text(both, full, "copied", TEXT, FACE, "the download still running beside it", solid_only=True)
+    done, _ = wait_for_text(s, "webview-d1-complete", "Download complete: slow.bin",
+                            "the slow download completing", 60.0)
+    expect_text(done, full, "Open Folder", TEXT, FACE, "Open Folder once complete", solid_only=True)
+    close = expect_text(done, full, "Close", TEXT, FACE, "the download window's Close", solid_only=True)
+    s.qmp.move_to(close[0] + 8, close[1] + 6)
+    s.qmp.click()
+    time.sleep(1.5)
+
+    start_download(s, hostport, "/blob-attachment", "savanxp blob.bin")
+    wait_for_text(s, "webview-d1-blob", "Download complete: savanxp blob.bin",
+                  "the 3 MiB attachment completing", 120.0)
+    s.qmp.tap("esc", pause=1.5)
+
+    start_download(s, hostport, "/cancel.bin", "cancel.bin")
+    s.qmp.tap("esc", pause=3.0)
+    cancelled = s.shot("webview-d1-cancelled")
+    if find_text(cancelled, full, "Saving cancel.bin from", TEXT, FACE, solid_only=True)[0] is not None:
+        raise Failure("Esc did not cancel the download and close its window")
+
+    start_download(s, hostport, "/short.bin", "short.bin")
+    failed, _ = wait_for_text(s, "webview-d1-truncated", "Download failed: short.bin",
+                              "a download cut short failing", 40.0)
+    expect_text(failed, full, "dropped before the page ended", TEXT, FACE, "why it failed", solid_only=True)
+    s.qmp.tap("esc", pause=1.5)
+
+
+def check_downloads_on_disk():
+    """Reads the guest's disk back: the downloads are byte-exact, and nothing
+    cancelled, cut short or abandoned left a file or a .part behind."""
+    import hashlib
+    import shutil
+    import subprocess
+    import tempfile
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from http_fixture import BLOB_SHA256, blob_bytes
+    from webview_http_server import DOWNLOAD_SLOW_SIZE
+
+    disk = os.environ.get("SAVANXP_SHOOT_DISK")
+    cli = os.environ.get("SAVANXP_SXFS_CLI")
+    if not disk or not cli:
+        raise Failure("the downloads cannot be checked: no SAVANXP_SHOOT_DISK/SAVANXP_SXFS_CLI (run tools/shoot.sh)")
+    root = tempfile.mkdtemp(prefix="savanxp-downloads-")
+    try:
+        subprocess.run([cli, "extract", disk, root], check=True, stdout=subprocess.DEVNULL)
+        found = {}
+        for directory, _, names in os.walk(os.path.join(root, "users")):
+            for name in names:
+                found.setdefault(name, os.path.join(directory, name))
+        blob = found.get("savanxp blob.bin")
+        if blob is None or hashlib.sha256(open(blob, "rb").read()).hexdigest() != BLOB_SHA256:
+            raise Failure("the 3 MiB download is missing or not byte-exact: %s" % blob)
+        slow = found.get("slow.bin")
+        if slow is None or open(slow, "rb").read() != blob_bytes()[:DOWNLOAD_SLOW_SIZE]:
+            raise Failure("the slow download is missing or not byte-exact: %s" % slow)
+        for name in ("cancel.bin", "short.bin", "close.bin"):
+            for left in (name, name + ".part"):
+                if left in found:
+                    raise Failure("a download that did not finish left %s behind" % found[left])
+        print("  downloads on disk: byte-exact, nothing left behind")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def type_http_url(s, hostport, path, scheme="http"):
+    """Types scheme://hostport/path with the guest's Spanish layout.
+
+    Symbols go through their combination in the active layout (see
+    type_text): "/" is Shift+7, ":" is Shift+period, and "-" is the key US
+    keyboards have "/" on.
+    """
+    s.qmp.type_text(scheme)
     s.qmp.chord("shift", "dot")
     s.qmp.chord("shift", "7")
     s.qmp.chord("shift", "7")
@@ -3261,6 +3898,8 @@ def type_http_url(s, hostport, path):
             s.qmp.chord("shift", "dot")
         elif ch == "/":
             s.qmp.chord("shift", "7")
+        elif ch == "-":
+            s.qmp.tap("slash", pause=0.12)
         else:
             s.qmp.tap(ch, pause=0.12)
 
@@ -3584,6 +4223,37 @@ def _wav_residue_s(path, seconds=6.0, rate=48000, window_s=0.02, min_crossings=8
             last_nonzero = index + 1
             break
     return (last_nonzero - last_active) / float(rate)
+
+
+def wait_xash3d_swatches(s, name, colors):
+    row = bytes(3 * 32).join(bytes(color) * 64 for color in colors)
+    deadline = time.monotonic() + 25
+    while time.monotonic() < deadline:
+        image = s.shot(name)
+        offset = image.tobytes().find(row)
+        if offset >= 0 and offset % 3 == 0:
+            y, x = divmod(offset // 3, image.width)
+            region = image.crop((x, y, x + 256, y + 64))
+            if region.tobytes() == row * 64:
+                return
+        time.sleep(1)
+    raise Failure("%s: ref_soft did not paint the expected color swatches" % name)
+
+
+def scenario_xash3d_renderer(s):
+    """Check ref_soft pixels and POSIX pointer capture on the composited desktop."""
+    s.run("/bin/xash3d-refprobe --capture", wait=0)
+    # ref_soft quantizes RGB to five red, six green and five blue bits before blitting.
+    red, green, blue = (222, 0, 0), (0, 223, 0), (0, 0, 222)
+    wait_xash3d_swatches(s, "xash3d-renderer", (red, green, blue))
+    print("  ref_soft: verified red, green and blue swatches and black spacing")
+
+    s.qmp._rel_step(40, -24)
+    s.qmp.click()
+    s.qmp.wheel(1)
+    s.qmp.tap("m")
+    wait_xash3d_swatches(s, "xash3d-captured-motion", (blue, green, red))
+    print("  POSIX capture: verified relative motion, button and wheel after reading keys")
 
 
 def scenario_doom(s):
@@ -4271,6 +4941,7 @@ SCENARIOS = {
     "sxgldiag": scenario_sxgldiag,
     "sound_capture": scenario_sound_capture,
     "doom": scenario_doom,
+    "xash3d-renderer": scenario_xash3d_renderer,
     "audio_ports_offline": scenario_audio_ports_offline,
     "desktop": scenario_desktop,
     "mediaplayer_unavailable": scenario_mediaplayer_unavailable,
@@ -4293,6 +4964,7 @@ SCENARIOS = {
     "wallpaperpng": scenario_wallpaperpng,
     "wallpaperjpeg": scenario_wallpaperjpeg,
     "effects": scenario_effects,
+    "appearance": scenario_appearance,
     "resolution": scenario_resolution,
     "taskbar": scenario_taskbar,
     "startmenu": scenario_startmenu,
@@ -4306,8 +4978,11 @@ SCENARIOS = {
     "filesmenu": scenario_filesmenu,
     "filestoolbar": scenario_filestoolbar,
     "filesclipboard": scenario_filesclipboard,
+    "filesdrag": scenario_filesdrag,
+    "filescomputer": scenario_filescomputer,
     "taskmgrmenu": scenario_taskmgrmenu,
     "diskmgmt": scenario_diskmgmt,
+    "devmgmt": scenario_devmgmt,
     "bench": scenario_bench,
     "saturate": scenario_saturate,
     "spin": scenario_spin,

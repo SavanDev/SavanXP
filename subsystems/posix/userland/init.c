@@ -66,6 +66,18 @@ static const char* automation_label_for_spec(const char* spec) {
     if (spec != 0 && text_contains(spec, "sxbide")) {
         return "SXBIDE SMOKE";
     }
+    if (spec != 0 && text_contains(spec, "tinycc")) {
+        return "TINYCC SMOKE";
+    }
+    if (spec != 0 && strcmp(spec, "xash3d-module") == 0) {
+        return "XASH3D MODULE";
+    }
+    if (spec != 0 && strcmp(spec, "xash3d-filesystem") == 0) {
+        return "XASH3D FILESYSTEM";
+    }
+    if (spec != 0 && strcmp(spec, "xash3d-dedicated") == 0) {
+        return "XASH3D DEDICATED";
+    }
     if (spec != 0 && text_contains(spec, "ccleste")) {
         return "CCLESTE SELFTEST";
     }
@@ -89,6 +101,9 @@ static const char* automation_label_for_spec(const char* spec) {
     }
     if (spec != 0 && text_contains(spec, "logview")) {
         return "LOGVIEW SMOKE";
+    }
+    if (spec != 0 && text_contains(spec, "devmgmt")) {
+        return "DEVMGMT SMOKE";
     }
     if (spec != 0 && text_contains(spec, "imgview-selftest")) {
         return "IMGVIEW SELFTEST";
@@ -144,6 +159,9 @@ static const char* automation_label_for_spec(const char* spec) {
     if (spec != 0 && text_contains(spec, "nativepower")) {
         return "NATIVE POWER";
     }
+    if (spec != 0 && text_contains(spec, "nativerandom")) {
+        return "NATIVE RANDOM UNSEEDED";
+    }
     if (spec != 0 && (text_contains(spec, "nativetest") || text_contains(spec, "nativecapture") || text_contains(spec, "nativedevices") || text_contains(spec, "nativepreferences"))) {
         return "NATIVE TEST";
     }
@@ -152,6 +170,21 @@ static const char* automation_label_for_spec(const char* spec) {
     }
     if (spec != 0 && text_contains(spec, "linuxtest")) {
         return "LINUX TEST";
+    }
+    if (spec != 0 && text_contains(spec, "httpstest")) {
+        return "HTTPS TEST";
+    }
+    if (spec != 0 && text_contains(spec, "sunssltest")) {
+        return "SUN SSL TEST";
+    }
+    if (spec != 0 && text_contains(spec, "ssltest")) {
+        return "SSL TEST";
+    }
+    if (spec != 0 && text_contains(spec, "enginetest")) {
+        return "ENGINE TEST";
+    }
+    if (spec != 0 && text_contains(spec, "fonttest")) {
+        return "FONT TEST";
     }
     if (spec != 0 && text_contains(spec, "sunlibtest")) {
         return "SUN LIBRARY TEST";
@@ -180,6 +213,12 @@ static const char* automation_label_for_spec(const char* spec) {
     if (spec != 0 && text_contains(spec, "win32dialog")) {
         return "WIN32 DIALOG";
     }
+    if (spec != 0 && text_contains(spec, "win32controls")) {
+        return "WIN32 CONTROLS";
+    }
+    if (spec != 0 && text_contains(spec, "win32drop")) {
+        return "WIN32 DROP";
+    }
     if (spec != 0 && text_contains(spec, "win32solitaire")) {
         return "WIN32 SOLITAIRE";
     }
@@ -201,6 +240,7 @@ static int run_automation_spec(const char* spec) {
     const char* taskmgr_selftest_argv[] = {"/system/taskmgr.sxe", "--selftest", 0};
     const char* diskmgmt_selftest_argv[] = {"/system/diskmgmt.sxe", "--selftest", 0};
     const char* logview_selftest_argv[] = {"/system/logview.sxe", "--selftest", 0};
+    const char* devmgmt_selftest_argv[] = {"/system/devmgmt.sxe", "--selftest", "usb", 0};
     const char* imgview_selftest_argv[] = {"/system/imgview.sxe", "--selftest", 0};
     const char* calc_selftest_argv[] = {"/bin/calc", "--selftest", 0};
     const char* mines_selftest_argv[] = {"/bin/mines", "--selftest", 0};
@@ -258,11 +298,17 @@ static int run_automation_spec(const char* spec) {
     const char* nativedevices_argv[] = {"/bin/nativetest.sxe", "audio-devices", 0};
     const char* nativepreferences_argv[] = {"/bin/nativetest.sxe", "audio-preferences", 0};
     const char* nativepower_argv[] = {"/bin/nativetest.sxe", "power", 0};
+    const char* nativerandom_argv[] = {"/bin/nativetest.sxe", "random-unseeded", 0};
     const char* nightwood_argv[] = {"/system/nightwood.sxe", "--selftest", 0};
     const char* sxgltest_argv[] = {"/system/sxgltest.sxe", 0};
     const char* win32test_argv[] = {"/system/win32test.sxe", 0};
     const char* linuxtest_argv[] = {"/system/linuxtest.sxe", 0};
     const char* sunlibtest_argv[] = {"/system/sunlibtest.sxe", 0};
+    const char* enginetest_argv[] = {"/system/enginetest.sxe", 0};
+    const char* fonttest_argv[] = {"/system/fonttest.sxe", 0};
+    const char* ssltest_argv[] = {"/bin/ssltest", 0};
+    const char* sunssltest_argv[] = {"/system/sunssltest.sxe", 0};
+    const char* httpstest_argv[] = {"/system/httpstest.sxe", 0, 0};
     const char* sonametest_argv[] = {"/system/sonametest.sxe", 0};
     const char* ldfailtest_argv[] = {"/system/ldfailtest.sxe", 0};
     const char* ldstatictest_argv[] = {"/system/ldstatictest.sxe", 0};
@@ -277,7 +323,9 @@ static int run_automation_spec(const char* spec) {
     const char* win32window_argv[] = {"/system/win32test.sxe", "--window", 0};
     const char* win32cards_argv[] = {"/system/win32test.sxe", "--cards", 0};
     const char* win32dialog_argv[] = {"/system/win32test.sxe", "--dialog", 0};
+    const char* win32controls_argv[] = {"/system/win32test.sxe", "--controls", 0};
     const char* win32solitaire_argv[] = {"/system/win32test.sxe", "--solitaire", 0};
+    const char* win32drop_argv[] = {"/system/win32test.sxe", "--drop", 0};
     const char* pthreadtest_argv[] = {"/bin/pthreadtest", 0};
     const char* sessiontest_argv[] = {"/bin/sessiontest", 0};
     const char* elevtest_argv[] = {"/bin/elevtest", 0};
@@ -285,6 +333,13 @@ static int run_automation_spec(const char* spec) {
     const char* panictest_argv[] = {"/bin/panictest", 0};
     const char* panicdisplay_argv[] = {"/bin/panictest", "--display", 0, 0};
     const char* ccleste_argv[] = {"/bin/ccleste", "--selftest", 0};
+    const char* tinycc_argv[] = {"/bin/tccsmoke.sxe", 0};
+    const char* xash3d_argv[] = {"/bin/xash3d-probe", 0};
+    const char* xash3d_fs_argv[] = {"/bin/xash3d-fsprobe", "--selftest", 0};
+    const char* xash3d_server_argv[] = {
+        "/bin/xash3d-dedicated", "-basedir", "/games/xash3d-smoke", "-dev", "2",
+        "+sv_lan", "1", "+map", "c0a0", 0,
+    };
     const char* kbdtest_argv[] = {"/bin/kbdtest", "--selftest", 0};
     const char* mousetest_argv[] = {"/bin/mousetest", "--selftest", 0};
     /* Three paths: audio only (WAV), video only with no container (raw MJPEG),
@@ -338,6 +393,11 @@ static int run_automation_spec(const char* spec) {
             path = "/system/logview.sxe";
             argv = logview_selftest_argv;
             argc = 2;
+        } else if (strcmp(spec, "devmgmt-selftest") == 0 || strcmp(spec, "devmgmt") == 0) {
+            /* The scenario attaches USB devices: the inventory must list them. */
+            path = "/system/devmgmt.sxe";
+            argv = devmgmt_selftest_argv;
+            argc = 3;
         } else if (strcmp(spec, "imgview-selftest") == 0) {
             path = "/system/imgview.sxe";
             argv = imgview_selftest_argv;
@@ -488,6 +548,12 @@ static int run_automation_spec(const char* spec) {
             path = "/bin/nativetest.sxe";
             argv = nativepower_argv;
             argc = 2;
+        } else if (strcmp(spec, "nativerandom") == 0) {
+            /* A machine with no entropy source: the generator must refuse
+             * (docs/kernel/RANDOM.md). */
+            path = "/bin/nativetest.sxe";
+            argv = nativerandom_argv;
+            argc = 2;
         } else if (strcmp(spec, "nativepreferences") == 0) {
             path = "/bin/nativetest.sxe";
             argv = nativepreferences_argv;
@@ -521,6 +587,31 @@ static int run_automation_spec(const char* spec) {
             /* The Linux fixtures through the launcher (docs/userland/LINUX.md). */
             path = "/system/linuxtest.sxe";
             argv = linuxtest_argv;
+            argc = 1;
+        } else if (text_starts_with(spec, "httpstest ")) {
+            /* sxnhttp's https:// (docs/net/HTTP.md): the echo server's port,
+             * which knows the TLS fixture's, or "unseeded". */
+            path = "/system/httpstest.sxe";
+            httpstest_argv[1] = skip_spaces(spec + strlen("httpstest"));
+            argv = httpstest_argv;
+            argc = 2;
+        } else if (strcmp(spec, "ssltest") == 0 || strcmp(spec, "sunssltest") == 0) {
+            /* The OpenSSL port from POSIX and from SUN (ports/openssl); the
+             * scenario installs the port first. */
+            const int native = strcmp(spec, "sunssltest") == 0;
+            path = native ? "/system/sunssltest.sxe" : "/bin/ssltest";
+            argv = native ? sunssltest_argv : ssltest_argv;
+            argc = 1;
+        } else if (strcmp(spec, "enginetest") == 0) {
+            /* NetSurf's libraries in a SUN program
+             * (docs/desktop/WEBVIEWER_ENGINE.md). */
+            path = "/system/enginetest.sxe";
+            argv = enginetest_argv;
+            argc = 1;
+        } else if (strcmp(spec, "fonttest") == 0) {
+            /* libsxfont in a SUN program (docs/desktop/FONT_LIBRARY.md). */
+            path = "/system/fonttest.sxe";
+            argv = fonttest_argv;
             argc = 1;
         } else if (strcmp(spec, "sunlibtest") == 0) {
             /* A SUN program mapping libmath through the shared loader
@@ -586,11 +677,38 @@ static int run_automation_spec(const char* spec) {
             path = "/system/win32test.sxe";
             argv = win32dialog_argv;
             argc = 2;
+        } else if (strcmp(spec, "win32controls") == 0) {
+            /* Win32's standard controls under windowd, driven over QMP. */
+            path = "/system/win32test.sxe";
+            argv = win32controls_argv;
+            argc = 2;
+        } else if (strcmp(spec, "win32drop") == 0) {
+            /* A drag from a SUN window onto a Win32 one, driven over QMP. */
+            path = "/system/win32test.sxe";
+            argv = win32drop_argv;
+            argc = 2;
         } else if (strcmp(spec, "win32solitaire") == 0) {
             /* The user's sol.exe, which the scenario copies in, driven over QMP. */
             path = "/system/win32test.sxe";
             argv = win32solitaire_argv;
             argc = 2;
+        } else if (strcmp(spec, "tinycc-selftest") == 0) {
+            /* Installed by ports/tinycc/build.sh, with /bin/tcc. */
+            path = "/bin/tccsmoke.sxe";
+            argv = tinycc_argv;
+            argc = 1;
+        } else if (strcmp(spec, "xash3d-module") == 0) {
+            path = xash3d_argv[0];
+            argv = xash3d_argv;
+            argc = 1;
+        } else if (strcmp(spec, "xash3d-filesystem") == 0) {
+            path = xash3d_fs_argv[0];
+            argv = xash3d_fs_argv;
+            argc = 2;
+        } else if (strcmp(spec, "xash3d-dedicated") == 0) {
+            path = xash3d_server_argv[0];
+            argv = xash3d_server_argv;
+            argc = sizeof(xash3d_server_argv) / sizeof(xash3d_server_argv[0]) - 1;
         } else if (strcmp(spec, "ccleste-selftest") == 0 || strcmp(spec, "ccleste") == 0) {
             path = "/bin/ccleste";
             argv = ccleste_argv;

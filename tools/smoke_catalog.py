@@ -34,8 +34,12 @@ class Scenario:
     visual_scenario: str = ""
     requires_virtio: bool = False
     no_network: bool = False
+    # No virtio-rng and a CPU without RDRAND or RDSEED: a machine whose kernel
+    # generator can never be seeded (docs/kernel/RANDOM.md).
+    no_rng: bool = False
     no_disk: bool = False
     extra_disk_mib: int = 0
+    second_ahci: bool = False
     fat_disk_mib: int = 0
     usb: bool = False
     usb_stick_mib: int = 0
@@ -78,8 +82,10 @@ def _qemu_scenario(
     visual_scenario: str = "",
     requires_virtio: bool = False,
     no_network: bool = False,
+    no_rng: bool = False,
     no_disk: bool = False,
     extra_disk_mib: int = 0,
+    second_ahci: bool = False,
     fat_disk_mib: int = 0,
     usb: bool = False,
     usb_stick_mib: int = 0,
@@ -114,8 +120,10 @@ def _qemu_scenario(
         visual_scenario=visual_scenario,
         requires_virtio=requires_virtio,
         no_network=no_network,
+        no_rng=no_rng,
         no_disk=no_disk,
         extra_disk_mib=extra_disk_mib,
+        second_ahci=second_ahci,
         fat_disk_mib=fat_disk_mib,
         usb=usb,
         usb_stick_mib=usb_stick_mib,
@@ -314,6 +322,144 @@ SCENARIOS: dict[str, Scenario] = {
         "LOGVIEW SMOKE FAIL",
         "Log Viewer: reads the system log and files it by subsystem and program",
     ),
+    "devmgmt-smoke": _qemu_scenario(
+        "devmgmt-selftest",
+        "DEVMGMT SMOKE PASS",
+        "DEVMGMT SMOKE FAIL",
+        "Device Manager: its tree, names and Properties against fixtures of every state, then the live "
+        "inventory with USB devices attached",
+        usb=True,
+    ),
+    # D3: PCI ownership is exclusive. The kernel's self-test runs once every
+    # driver has started, on the inventory's records alone.
+    "inventory-claims": _qemu_scenario(
+        "uname",
+        "inventory: selftest passed",
+        "inventory: selftest failed",
+        "Exclusive PCI claims: a started function refuses a second driver, a free one is taken, "
+        "refused, retaken by its holder and given back",
+        boot_options="inventory-selftest",
+    ),
+    # D3: several supported instances stay independent. The board's AHCI
+    # controller holds the boot and system disks, a second one only the blank
+    # disk, which a driver that stops at its first HBA never sees.
+    "ahci-two-hba": _qemu_scenario(
+        "uname",
+        'serial "SXBLANK0"',
+        "inventory: ahci refused",
+        "Two AHCI controllers: the disk on the second one is found alongside the board's",
+        extra_disk_mib=16,
+        second_ahci=True,
+    ),
+    # D3: the RTL8139's start and stop (docs/kernel/DRIVER_LIFECYCLE.md). A
+    # failure injected at each start stage, then four starts and stops, each
+    # checked for pages, claims and the handler left behind; then the card is
+    # taken as usual and the network must work.
+    "lifecycle-rtl8139": _qemu_scenario(
+        "netsmoke",
+        "NET SMOKE PASS",
+        "lifecycle: selftest failed",
+        "RTL8139 start and stop: injected failures and repeated cycles leave nothing behind, then the network works",
+        180.0,
+        boot_options="lifecycle-selftest=rtl8139",
+    ),
+    # The same with AMD-Vi translating: every start creates the card's
+    # domain and every stop destroys it.
+    "lifecycle-rtl8139-iommu": _qemu_scenario(
+        "netsmoke",
+        "NET SMOKE PASS",
+        "lifecycle: selftest failed",
+        "RTL8139 start and stop with AMD-Vi: the card's domain comes and goes with it, then the network works",
+        180.0,
+        iommu="amd",
+        boot_options="iommu lifecycle-selftest=rtl8139",
+    ),
+    # The AC'97 on the same contracts: its fifth cycle-free check is that the
+    # stream still plays once audio:: takes the controller back.
+    "lifecycle-ac97": _qemu_scenario(
+        "audiostream",
+        "AUDIO STREAM PASS",
+        "lifecycle: selftest failed",
+        "AC'97 start and stop: injected failures and repeated cycles, one playing, leave nothing behind; "
+        "then a stream plays",
+        120.0,
+        audio_device="ac97",
+        boot_options="lifecycle-selftest=ac97",
+    ),
+    # virtio-rng, the first virtio driver on the contracts: its transport
+    # reset and its queue freed each cycle, one request filled in between.
+    # smoke then finds it started again with its claimed range.
+    "lifecycle-virtio-rng": _qemu_scenario(
+        "smoke",
+        "SMOKE PASS",
+        "lifecycle: selftest failed",
+        "virtio-rng start and stop: injected failures and repeated cycles leave nothing behind; "
+        "then the generator is seeded from it and smoke passes",
+        boot_options="lifecycle-selftest=virtio-rng",
+    ),
+    # virtio-net on the virtio machine (run with --virtio): queues created at
+    # bring_up and freed at stop, then the network must work over it.
+    "lifecycle-virtio-net": _qemu_scenario(
+        "netsmoke",
+        "NET SMOKE PASS",
+        "lifecycle: selftest failed",
+        "virtio-net start and stop: injected failures and repeated cycles, one brought up, leave nothing "
+        "behind; then the network works",
+        180.0,
+        requires_virtio=True,
+        boot_options="lifecycle-selftest=virtio-net",
+    ),
+    # virtio-blk on the virtio machine (run with --virtio), where it holds the
+    # system disk: a sector read in one cycle, then the system boots from it.
+    "lifecycle-virtio-blk": _qemu_scenario(
+        "smoke",
+        "SMOKE PASS",
+        "lifecycle: selftest failed",
+        "virtio-blk start and stop: injected failures and repeated cycles, one reading a sector, leave "
+        "nothing behind; then the system disk mounts from it and smoke passes",
+        180.0,
+        requires_virtio=True,
+        boot_options="lifecycle-selftest=virtio-blk",
+    ),
+    # virtio-sound: one cycle stops it with a stream playing silence; then a
+    # stream must play over the device audio:: took back.
+    "lifecycle-virtio-sound": _qemu_scenario(
+        "audiostream",
+        "AUDIO STREAM PASS",
+        "lifecycle: selftest failed",
+        "virtio-sound start and stop: injected failures and repeated cycles, one playing, leave nothing "
+        "behind; then a stream plays",
+        120.0,
+        audio_device="virtio",
+        boot_options="lifecycle-selftest=virtio-sound",
+    ),
+    # virtio-input on the virtio machine (run with --virtio): the tablet and
+    # the keyboard, each its own instance, then the pointer path must work.
+    "lifecycle-virtio-input": _qemu_scenario(
+        "mousetest --selftest",
+        "POINTER SMOKE PASS",
+        "lifecycle: selftest failed",
+        "virtio-input start and stop, tablet and keyboard: injected failures and repeated cycles leave "
+        "nothing behind; then the tablet drives the pointer",
+        120.0,
+        ready="POINTER SMOKE READY",
+        qmp_driver="pointer",
+        requires_virtio=True,
+        boot_options="lifecycle-selftest=virtio-input",
+    ),
+    # virtio-gpu on the virtio machine (run with --virtio): its MSI-X vector
+    # and queues come and go each cycle; then the display must come up on it
+    # and the desktop draw (sxgui-smoke's self-test).
+    "lifecycle-virtio-gpu": _qemu_scenario(
+        "smoke",
+        "SMOKE PASS",
+        "lifecycle: selftest failed",
+        "virtio-gpu start and stop up to DRIVER_OK: injected failures and repeated cycles, one querying "
+        "the display, leave nothing behind; then the display comes up on it and smoke passes",
+        180.0,
+        requires_virtio=True,
+        boot_options="lifecycle-selftest=virtio-gpu",
+    ),
     "diskmgmt-smoke": _qemu_scenario(
         "diskmgmt-selftest",
         "DISKMGMT SMOKE PASS",
@@ -398,6 +544,13 @@ SCENARIOS: dict[str, Scenario] = {
         "Display effects: independent shadows, Apply/Cancel and restart persistence",
         900.0, "handoff: starting /bin/init", "taskbar", completion="host",
         ready_wait=45.0, host_action="visual", visual_scenario="effects",
+    ),
+    "appearance-smoke": _qemu_scenario(
+        "", "APPEARANCE SMOKE PASS", "APPEARANCE SMOKE FAIL",
+        "Display Properties' Appearance tab: a new interface face reaches running windows and new ones, and back",
+        600.0, "handoff: starting /bin/init", "taskbar", completion="host",
+        ready_wait=45.0, host_action="visual", visual_scenario="appearance",
+        remove_paths=("/users/user/Settings/appearance.cfg",),
     ),
     "cursor-settings-smoke": _qemu_scenario(
         "", "CURSOR SETTINGS SMOKE PASS", "CURSOR SETTINGS SMOKE FAIL",
@@ -797,7 +950,7 @@ SCENARIOS: dict[str, Scenario] = {
         "tcptest {port}",
         "TCP SMOKE PASS",
         "TCP SMOKE FAIL",
-        "TCP loss, independent progress, concurrent close, FIN retries and TIME_WAIT",
+        "TCP loss, independent progress, concurrent close, FIN retries, TIME_WAIT and its reclamation",
         300.0,
         host_server="tcp",
     ),
@@ -914,6 +1067,12 @@ SCENARIOS: dict[str, Scenario] = {
         audio_device="hda", no_network=True,
         prepare=("./tools/build-user.sh --source sdk/nativetest --name nativetest --native",),
     ),
+    "random-unseeded": _qemu_scenario(
+        "nativerandom", "NATIVE RANDOM UNSEEDED PASS", "NATIVE RANDOM UNSEEDED FAIL",
+        "The kernel generator with no virtio-rng, RDRAND or RDSEED: unseeded, and it refuses",
+        no_rng=True,
+        prepare=("./tools/build-user.sh --source sdk/nativetest --name nativetest --native",),
+    ),
     "native-network-offline": _qemu_scenario(
         "nativenetwork offline", "NATIVE NETWORK OFFLINE PASS", "NATIVE NETWORK OFFLINE FAIL",
         "SUN socket initialization errors without a network card",
@@ -922,7 +1081,7 @@ SCENARIOS: dict[str, Scenario] = {
     ),
     "native-network": _qemu_scenario(
         "nativenetwork {port}", "NATIVE NETWORK PASS", "NATIVE NETWORK FAIL",
-        "SUN IPv4 routes/errors, independent retries, concurrent streams and close cancellation",
+        "SUN IPv4 routes/errors, independent retries, concurrent streams, close cancellation, sxndns and sxnhttp",
         host_server="tcp",
         prepare=("./tools/build-user.sh --source sdk/nativetest --name nativetest --native",),
     ),
@@ -1054,6 +1213,30 @@ SCENARIOS: dict[str, Scenario] = {
         300.0,
         ready="WIN32 DIALOG READY",
         qmp_callback="tools/win32_dialog_smoke.py",
+        usb=True,
+        no_ps2=True,
+        usb_pointer="tablet",
+    ),
+    "win32-controls": _qemu_scenario(
+        "win32controls",
+        "WIN32 CONTROLS PASS",
+        "WIN32 CONTROLS FAIL",
+        "Win32's Edit, ListBox, ComboBox and ScrollBar under windowd: messages against Windows XP, pixels against the golden images",
+        300.0,
+        ready="WIN32 CONTROLS READY",
+        qmp_callback="tools/win32_controls_smoke.py",
+        usb=True,
+        no_ps2=True,
+        usb_pointer="tablet",
+    ),
+    "win32-drop": _qemu_scenario(
+        "win32drop",
+        "WIN32 DROP PASS",
+        "WIN32 DROP FAIL",
+        "a drag of two files from a SUN window onto a Win32 one under windowd: WM_DROPFILES and the source's copy",
+        300.0,
+        ready="WIN32 DROP READY",
+        qmp_callback="tools/win32_drop_smoke.py",
         usb=True,
         no_ps2=True,
         usb_pointer="tablet",
@@ -1248,6 +1431,61 @@ SCENARIOS: dict[str, Scenario] = {
     # Cuanto tarda el cargador con libffmpeg: 6.8 MB, 2334 simbolos. Es lo unico
     # aqui que mide algo en vez de afirmar un resultado, y por eso es el escenario
     # que contesta si la busqueda lineal de simbolos es un problema.
+    # The OpenSSL port (ports/openssl): the libraries, the CA store and a
+    # ClientHello, from each subsystem. The port is built and installed first;
+    # the programs exist only in a tree configured after it was built.
+    "openssl-sun": _qemu_scenario(
+        "sunssltest",
+        "SUN SSL TEST PASS",
+        "SUN SSL TEST FAIL",
+        "OpenSSL 3.5.3 and the Mozilla CA store in a SUN program, no network",
+        240.0,
+        prepare=("./ports/openssl/build.sh",),
+    ),
+    "openssl-posix": _qemu_scenario(
+        "ssltest",
+        "SSL TEST PASS",
+        "SSL TEST FAIL",
+        "OpenSSL 3.5.3 and the Mozilla CA store in a POSIX program, no network",
+        240.0,
+        prepare=("./ports/openssl/build.sh",),
+    ),
+    # N5's gate (docs/net/HTTP.md, "HTTPS"): a valid certificate loads; wrong
+    # name, expired, not yet valid, self-signed, missing intermediate, an
+    # untrusted CA and TLS 1.1 fail apart; a stale clock and no entropy refuse.
+    # The fixture makes its PKI with the host's openssl command.
+    "https-smoke": _qemu_scenario(
+        "httpstest {port}",
+        "HTTPS TEST PASS",
+        "HTTPS TEST FAIL",
+        "sxnhttp https:// against the TLS fixture: valid and rejected certificates, clock",
+        240.0,
+        host_server="tcp",
+        prepare=("./ports/openssl/build.sh",),
+    ),
+    "webengine-test": _qemu_scenario(
+        "enginetest",
+        "ENGINE TEST PASS",
+        "ENGINE TEST FAIL",
+        "NetSurf's libraries in a SUN program: HTML to a DOM, styles through libcss",
+        180.0,
+    ),
+    "font-test": _qemu_scenario(
+        "fonttest",
+        "FONT TEST PASS",
+        "FONT TEST FAIL",
+        "libsxfont in a SUN program: the Liberation faces in /system/fonts, metrics, gasp, glyphs, matching",
+        180.0,
+    ),
+    "https-unseeded": _qemu_scenario(
+        "httpstest unseeded",
+        "HTTPS TEST PASS",
+        "HTTPS TEST FAIL",
+        "sxnhttp https:// with no entropy source refuses before connecting",
+        180.0,
+        no_rng=True,
+        prepare=("./ports/openssl/build.sh",),
+    ),
     "ffmpegload": _qemu_scenario(
         "ffmpegload",
         "FFMPEGLOAD OK",
@@ -1289,6 +1527,58 @@ SCENARIOS: dict[str, Scenario] = {
         failure="FFMPEG SMOKE FAIL",
         description="FFmpeg Media Player two-phase selftest and display smoke",
         port_command="./ports/ffmpeg/smoke.sh",
+    ),
+    # Installs the TinyCC port first (ports/tinycc), so the scenario needs its
+    # source fetch and builds on the host; the guest compiles, links and runs.
+    "tinycc-smoke": _qemu_scenario(
+        "tinycc-selftest",
+        "TINYCC SMOKE PASS",
+        "TINYCC SMOKE FAIL",
+        "TinyCC compiles, links and runs C programs on the system",
+        300.0,
+        prepare=("./ports/tinycc/build.sh",),
+    ),
+    "xash3d-module": _qemu_scenario(
+        "xash3d-module",
+        "XASH3D MODULE PASS",
+        "XASH3D MODULE FAIL",
+        "POSIX loads and initializes the HLSDK Portable server module",
+        prepare=("./ports/xash3d/build.sh",),
+    ),
+    "xash3d-filesystem": _qemu_scenario(
+        "xash3d-filesystem",
+        "XASH3D FILESYSTEM PASS",
+        "XASH3D FILESYSTEM FAIL",
+        "Xash3D filesystem_stdio loads and reads loose and PAK files on POSIX",
+        prepare=("./ports/xash3d/build.sh",),
+    ),
+    "xash3d-renderer": _qemu_scenario(
+        "",
+        "XASH3D RENDERER PASS",
+        "XASH3D RENDERER FAIL",
+        "Xash3D ref_soft draws RGB swatches and verifies POSIX pointer capture",
+        180.0,
+        "handoff: starting /bin/init",
+        "taskbar",
+        prepare=("./ports/xash3d/build.sh",),
+        completion="host",
+        ready_wait=45.0,
+        host_action="visual",
+        visual_scenario="xash3d-renderer",
+    ),
+    "xash3d-dedicated": Scenario(
+        command="port",
+        success="XASH3D DEDICATED PASS",
+        failure="XASH3D DEDICATED FAIL",
+        description="Xash3D loads Half-Life c0a0 and answers a POSIX UDP query (SAVANXP_XASH3D_VALVE)",
+        port_command="python3 -B ./ports/xash3d/dedicated_smoke.py",
+    ),
+    "xash3d-client": Scenario(
+        command="port",
+        success="XASH3D CLIENT PASS",
+        failure="XASH3D CLIENT FAIL",
+        description="Xash3D renders c0a0 and exercises Half-Life saves (SAVANXP_XASH3D_VALVE)",
+        port_command="python3 -B ./ports/xash3d/client_smoke.py",
     ),
     "ccleste-selftest": _qemu_scenario(
         "ccleste-selftest",
@@ -1346,8 +1636,10 @@ def main() -> int:
             "visual_scenario",
             "requires_virtio",
             "no_network",
+            "no_rng",
             "no_disk",
             "extra_disk_mib",
+            "second_ahci",
             "fat_disk_mib",
             "usb",
             "usb_stick_mib",

@@ -8,11 +8,15 @@
 #include "kernel/console.hpp"
 #include "kernel/device.hpp"
 #include "kernel/display.hpp"
+#include "kernel/file_lock.hpp"
 #include "kernel/heap.hpp"
+#include "kernel/inventory.hpp"
 #include "kernel/klog.hpp"
 #include "kernel/object.hpp"
 #include "kernel/net.hpp"
 #include "kernel/process_detail.hpp"
+#include "kernel/random.hpp"
+#include "kernel/random_crypto.hpp"
 #include "kernel/rtc.hpp"
 #include "kernel/string.hpp"
 #include "kernel/storage.hpp"
@@ -214,13 +218,14 @@ int native_wait_io(Thread& self, uint64_t user_entries, uint64_t count, int64_t 
     return detail::begin_object_wait(self, objects, count, false, timeout_ms, interests);
 }
 
-/* Open existing regular files only; query access never grants read access. */
+/* Open existing regular files only, never emptying them; query access never
+ * grants read access. */
 int native_open_file(Process& proc, uint64_t user_path, uint32_t access) {
     vfs::PathBuffer path;
     if (path == nullptr) {
         return sx::negative_error(SX_ENOMEM);
     }
-    if ((access & ~SXN_FILE_READ) != 0) {
+    if ((access & ~(SXN_FILE_READ | SXN_FILE_WRITE)) != 0) {
         return sx::negative_error(SX_EINVAL);
     }
     const sx_status copied = sx::copy_user_path_from(proc, user_path, path, path.capacity());
@@ -230,9 +235,19 @@ int native_open_file(Process& proc, uint64_t user_path, uint32_t access) {
     if (path[0] != '/') {
         return sx::negative_error(SX_EINVAL);
     }
+    if ((access & SXN_FILE_WRITE) != 0) {
+        // The type before the write open, which would give a memory node
+        // storage of its own.
+        const vfs::Vnode* existing = vfs::open(proc.credentials, path, 0, 0);
+        if (existing == nullptr) return sx::negative_error(static_cast<sx_status>(vfs::last_error()));
+        if (existing->type == vfs::NodeType::directory) return sx::negative_error(SX_EISDIR);
+        if (existing->type != vfs::NodeType::file || existing->backend == vfs::Backend::device)
+            return sx::negative_error(SX_EINVAL);
+    }
     object::IoObject* file = nullptr;
-    const sx_status status = sx::open_file(proc.credentials, path,
-        (access & SXN_FILE_READ) ? SAVANXP_OPEN_READ : 0u, 0, sx::open_accept_file, file);
+    const uint32_t flags = ((access & SXN_FILE_READ) ? SAVANXP_OPEN_READ : 0u) |
+        ((access & SXN_FILE_WRITE) ? SAVANXP_OPEN_WRITE : 0u);
+    const sx_status status = sx::open_file(proc.credentials, path, flags, 0, sx::open_accept_file, file);
     if (status != sx::kStatusOk) return sx::negative_error(status);
     const int handle = detail::allocate_fd(proc, &file->header,
         detail::object_access_for_open_flags(file->open_flags), object::handle_none);
@@ -395,7 +410,8 @@ int native_create_file(Process& proc, uint64_t user_path, uint64_t disposition) 
         return sx::negative_error(status);
     }
     const uint32_t mode = (disposition & SXN_CREATE_EXECUTABLE) != 0 ? 0700 : 0600;
-    disposition &= ~static_cast<uint64_t>(SXN_CREATE_EXECUTABLE);
+    const uint32_t read = (disposition & SXN_CREATE_READ) != 0 ? SAVANXP_OPEN_READ : 0u;
+    disposition &= ~static_cast<uint64_t>(SXN_CREATE_EXECUTABLE | SXN_CREATE_READ);
     if (disposition != SXN_CREATE_NEW && disposition != SXN_CREATE_ALWAYS) {
         return sx::negative_error(SX_EINVAL);
     }
@@ -411,7 +427,7 @@ int native_create_file(Process& proc, uint64_t user_path, uint64_t disposition) 
     }
     object::IoObject* file = nullptr;
     const sx_status opened = sx::open_file(proc.credentials, path,
-        SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE | SAVANXP_OPEN_TRUNCATE, mode, sx::open_accept_file, file);
+        read | SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE | SAVANXP_OPEN_TRUNCATE, mode, sx::open_accept_file, file);
     if (opened != sx::kStatusOk) {
         return sx::negative_error(opened);
     }
@@ -438,6 +454,201 @@ int native_flush_file(Process& proc, uint64_t handle) {
     const size_t mount = fs::owner_of(path);
     if (mount != fs::kInvalidMount && !fs::sync(mount)) return sx::negative_error(SX_EIO);
     return 0;
+}
+
+// A regular file handle of the caller, with at least `access`; nullptr for
+// any other handle.
+object::IoObject* file_handle(Process& proc, uint64_t handle, uint32_t access) {
+    object::IoObject* file = detail::fd_to_io_object(proc, handle, access);
+    if (file == nullptr || file->kind != HandleKind::vnode || file->node == nullptr) {
+        return nullptr;
+    }
+    return file;
+}
+
+// 64-bit: the position does not fit the int the other calls return.
+int64_t native_seek_file(Process& proc, uint64_t handle, uint64_t offset, uint64_t origin) {
+    object::IoObject* file = file_handle(proc, handle, object::access_query);
+    if (file == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    sx::SeekOrigin from = sx::SeekOrigin::start;
+    switch (origin) {
+        case SXN_SEEK_START:
+            break;
+        case SXN_SEEK_CURRENT:
+            from = sx::SeekOrigin::current;
+            break;
+        case SXN_SEEK_END:
+            from = sx::SeekOrigin::end;
+            break;
+        default:
+            return sx::negative_error(SX_EINVAL);
+    }
+    uint64_t position = 0;
+    const sx_status status = sx::seek_file(*file, static_cast<int64_t>(offset), from, position);
+    return status != sx::kStatusOk ? sx::negative_error(status) : static_cast<int64_t>(position);
+}
+
+int native_set_file_size(Process& proc, uint64_t handle, uint64_t size) {
+    object::IoObject* file = file_handle(proc, handle, object::access_write);
+    if (file == nullptr || file->node->type != vfs::NodeType::file || (file->open_flags & open_write) == 0) {
+        return sx::negative_error(SX_EBADF);
+    }
+    if (size > static_cast<uint64_t>(static_cast<size_t>(-1) >> 1)) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    vfs::PathBuffer path;
+    if (path == nullptr) {
+        return sx::negative_error(SX_ENOMEM);
+    }
+    // vfs::truncate works on a name; a file unlinked while open has none.
+    if (!vfs::path_of(*file->node, path, path.capacity())) {
+        return sx::negative_error(SX_EBADF);
+    }
+    if (!vfs::truncate(proc.credentials, path, static_cast<size_t>(size))) {
+        const int error = vfs::last_error();
+        return sx::negative_error(static_cast<sx_status>(error != 0 ? error : SX_EIO));
+    }
+    return 0;
+}
+
+int native_query_file(Process& proc, uint64_t handle, uint64_t user_out, size_t size) {
+    object::IoObject* file = file_handle(proc, handle, object::access_query);
+    if (file == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    if (size < SXN_FILE_INFO_V1_SIZE) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    sxn_file_info info;
+    fill_file_info(*file->node, info);
+    return copy_versioned_out(proc, user_out, size, info);
+}
+
+// The open file behind a SUN lock call: a regular file, open for reading or
+// writing (docs/kernel/FILE_LOCKS.md).
+object::IoObject* lockable_file(Process& proc, uint64_t handle) {
+    object::IoObject* file = detail::fd_to_io_object(proc, handle, object::access_query);
+    if (file == nullptr || file->kind != HandleKind::vnode || file->node == nullptr ||
+        file->node->type != vfs::NodeType::file || (file->open_flags & (open_read | open_write)) == 0) {
+        return nullptr;
+    }
+    return file;
+}
+
+// The last byte of [offset, offset + length), or false for no length or a
+// range past 2^64.
+bool lock_range_last(uint64_t offset, uint64_t length, uint64_t& last) {
+    if (length == 0 || length - 1 > ~0ULL - offset) {
+        return false;
+    }
+    last = offset + (length - 1);
+    return true;
+}
+
+int native_lock_file(Thread& self, uint64_t handle, uint64_t offset, uint64_t length, uint64_t flags) {
+    if ((flags & ~static_cast<uint64_t>(SXN_LOCK_EXCLUSIVE | SXN_LOCK_FAIL_IMMEDIATELY)) != 0) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    object::IoObject* file = lockable_file(*self.process, handle);
+    if (file == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    uint64_t last = 0;
+    if (!lock_range_last(offset, length, last)) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    const file_lock::Kind kind =
+        (flags & SXN_LOCK_EXCLUSIVE) != 0 ? file_lock::Kind::exclusive : file_lock::Kind::shared;
+    return file_lock::open_file_lock(self, *file, kind, offset, last, (flags & SXN_LOCK_FAIL_IMMEDIATELY) == 0);
+}
+
+// SXN_SYS_RANDOM_BYTES: the generator's bytes, copied out 256 at a time so
+// no request puts more than that on the kernel stack.
+int64_t native_random_bytes(uint64_t buffer, uint64_t length, uint64_t flags) {
+    uint8_t chunk[256];
+    uint64_t done = 0;
+
+    if (flags != 0 || length > random::kMaxRequest) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    if (length == 0) {
+        return 0;
+    }
+    if (!sx::validate_user_range(buffer, length, true)) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    if (!random::seeded()) {
+        return sx::negative_error(SX_EAGAIN);
+    }
+    while (done < length) {
+        const size_t take = length - done < sizeof(chunk) ? static_cast<size_t>(length - done) : sizeof(chunk);
+        if (!random::fill(chunk, take) || !sx::copy_to_user(buffer + done, chunk, take)) {
+            random_crypto::wipe(chunk, sizeof(chunk));
+            return sx::negative_error(SX_EINVAL);
+        }
+        done += take;
+    }
+    random_crypto::wipe(chunk, sizeof(chunk));
+    return static_cast<int64_t>(length);
+}
+
+int64_t native_random_status(uint64_t out) {
+    random::Status status = {};
+    sxn_random_status value = {};
+
+    random::status(status);
+    value.seeded = status.seeded ? 1u : 0u;
+    value.sources = status.sources;
+    value.pool_bits = status.pool_bits;
+    value.reseeds = status.reseeds;
+    return sx::validate_user_range(out, sizeof(value), true) && sx::copy_to_user(out, &value, sizeof(value))
+        ? 0
+        : sx::negative_error(SX_EINVAL);
+}
+
+static_assert(static_cast<uint32_t>(random::kSourceVirtioRng) == SXN_RANDOM_SOURCE_VIRTIO_RNG &&
+                  static_cast<uint32_t>(random::kSourceRdseed) == SXN_RANDOM_SOURCE_RDSEED &&
+                  static_cast<uint32_t>(random::kSourceRdrand) == SXN_RANDOM_SOURCE_RDRAND &&
+                  static_cast<uint32_t>(random::kSourceTiming) == SXN_RANDOM_SOURCE_TIMING,
+    "the native ABI names the kernel's sources");
+static_assert(random::kMaxRequest == SXN_RANDOM_MAX, "the native ABI states the kernel's limit");
+
+int64_t native_clock_status(uint64_t out) {
+    rtc::CivilStatus status = {};
+    sxn_clock_status value = {};
+
+    rtc::civil_status(status);
+    value.valid = status.valid ? 1u : 0u;
+    value.source = status.source;
+    value.reason = status.reason;
+    value.now = status.now;
+    value.floor = rtc::kCivilFloor;
+    return sx::validate_user_range(out, sizeof(value), true) && sx::copy_to_user(out, &value, sizeof(value))
+        ? 0
+        : sx::negative_error(SX_EINVAL);
+}
+
+static_assert(static_cast<uint32_t>(rtc::kCivilSourceNone) == SXN_CLOCK_SOURCE_NONE &&
+                  static_cast<uint32_t>(rtc::kCivilSourceRtc) == SXN_CLOCK_SOURCE_RTC &&
+                  static_cast<uint32_t>(rtc::kCivilSourceSet) == SXN_CLOCK_SOURCE_SET &&
+                  static_cast<uint32_t>(rtc::kCivilOk) == SXN_CLOCK_OK &&
+                  static_cast<uint32_t>(rtc::kCivilNoDate) == SXN_CLOCK_NO_DATE &&
+                  static_cast<uint32_t>(rtc::kCivilBeforeFloor) == SXN_CLOCK_BEFORE_FLOOR &&
+                  static_cast<uint32_t>(rtc::kCivilAfterCeiling) == SXN_CLOCK_AFTER_CEILING,
+    "the native ABI names the kernel's clock states");
+
+int native_unlock_file(Process& proc, uint64_t handle, uint64_t offset, uint64_t length) {
+    object::IoObject* file = lockable_file(proc, handle);
+    if (file == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    uint64_t last = 0;
+    if (!lock_range_last(offset, length, last)) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    return file_lock::open_file_unlock(*file, offset, last);
 }
 
 /* What a path call changed is on the disk before it returns, as a whole-file
@@ -468,6 +679,30 @@ int native_rename_path(Process& proc, uint64_t user_old, uint64_t user_new) {
     }
     const int renamed = process::rename_path(proc, old_path, new_path);
     return renamed != 0 ? renamed : sync_volume_of(new_path);
+}
+
+int native_delete_path(Process& proc, uint64_t user_path) {
+    vfs::PathBuffer path;
+    const sx_status status = native_absolute_path(proc, user_path, path);
+    if (status != sx::kStatusOk) {
+        return sx::negative_error(status);
+    }
+    const int deleted = process::unlink_path(proc, path);
+    return deleted != 0 ? deleted : sync_volume_of(path);
+}
+
+int native_delete_directory(Process& proc, uint64_t user_path) {
+    vfs::PathBuffer path;
+    const sx_status status = native_absolute_path(proc, user_path, path);
+    if (status != sx::kStatusOk) {
+        return sx::negative_error(status);
+    }
+    // The root is never removable; rmdir_path would call it busy.
+    if (path[1] == '\0') {
+        return sx::negative_error(SX_EINVAL);
+    }
+    const int removed = process::rmdir_path(proc, path);
+    return removed != 0 ? removed : sync_volume_of(path);
 }
 
 /* Devices live under /dev; a native process names them without the
@@ -791,6 +1026,37 @@ int native_storage_snapshot(uint64_t index, uint64_t user_out, uint64_t size) {
         return 0;
     }
     return sx::copy_to_user(user_out, &device, length) ? 1 : sx::negative_error(SX_EINVAL);
+}
+
+// The whole inventory in one call, under the kernel lock: every record of
+// it carries the same generation, and nothing can come or go halfway.
+struct DeviceCopy {
+    uint64_t user_out;
+    uint64_t capacity;
+    uint64_t record_size;
+    size_t length;
+};
+
+bool copy_device_record(const sxn_device_info& record, size_t index, void* context) {
+    const DeviceCopy& copy = *static_cast<const DeviceCopy*>(context);
+    if (index >= copy.capacity) {
+        return true;
+    }
+    return sx::copy_to_user(copy.user_out + index * copy.record_size, &record, copy.length);
+}
+
+int native_device_snapshot(uint64_t user_out, uint64_t capacity, uint64_t size) {
+    if (size < SXN_DEVICE_INFO_V1_SIZE || size > 0x10000u || capacity > 0x10000u) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    if (capacity != 0 && !sx::validate_user_range(user_out, static_cast<size_t>(capacity * size), true)) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    DeviceCopy copy = {user_out, capacity, size,
+        size < sizeof(sxn_device_info) ? static_cast<size_t>(size) : sizeof(sxn_device_info)};
+    inventory::Sink sink = {&copy_device_record, &copy, 0, 0, false};
+    const size_t total = inventory::snapshot(sink);
+    return sink.failed ? sx::negative_error(SX_EINVAL) : static_cast<int>(total);
 }
 
 // Raw sectors cross through here: user memory is never handed to a driver.
@@ -1565,6 +1831,26 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
         case SXN_SYS_FLUSH_FILE:
             context->rax = static_cast<uint64_t>(native_flush_file(*caller, context->rdi));
             return context;
+        case SXN_SYS_LOCK_FILE: {
+            const int result = native_lock_file(*self, context->rdi, context->rsi, context->rdx, context->r10);
+            if (result == kBlockedResult) {
+                return choose_next_context(context);
+            }
+            context->rax = static_cast<uint64_t>(result);
+            return context;
+        }
+        case SXN_SYS_UNLOCK_FILE:
+            context->rax = static_cast<uint64_t>(native_unlock_file(*caller, context->rdi, context->rsi, context->rdx));
+            return context;
+        case SXN_SYS_RANDOM_BYTES:
+            context->rax = static_cast<uint64_t>(native_random_bytes(context->rdi, context->rsi, context->rdx));
+            return context;
+        case SXN_SYS_RANDOM_STATUS:
+            context->rax = static_cast<uint64_t>(native_random_status(context->rdi));
+            return context;
+        case SXN_SYS_CLOCK_STATUS:
+            context->rax = static_cast<uint64_t>(native_clock_status(context->rdi));
+            return context;
         case SXN_SYS_MAKE_DIRECTORY:
             context->rax = static_cast<uint64_t>(native_make_directory(*caller, context->rdi));
             return context;
@@ -1579,6 +1865,21 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
         }
         case SXN_SYS_RENAME_PATH:
             context->rax = static_cast<uint64_t>(native_rename_path(*caller, context->rdi, context->rsi));
+            return context;
+        case SXN_SYS_DELETE_PATH:
+            context->rax = static_cast<uint64_t>(native_delete_path(*caller, context->rdi));
+            return context;
+        case SXN_SYS_DELETE_DIRECTORY:
+            context->rax = static_cast<uint64_t>(native_delete_directory(*caller, context->rdi));
+            return context;
+        case SXN_SYS_SEEK_FILE:
+            context->rax = static_cast<uint64_t>(native_seek_file(*caller, context->rdi, context->rsi, context->rdx));
+            return context;
+        case SXN_SYS_SET_FILE_SIZE:
+            context->rax = static_cast<uint64_t>(native_set_file_size(*caller, context->rdi, context->rsi));
+            return context;
+        case SXN_SYS_QUERY_FILE:
+            context->rax = static_cast<uint64_t>(native_query_file(*caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx)));
             return context;
         case SXN_SYS_OPEN_DEVICE:
             context->rax = static_cast<uint64_t>(native_open_device(*caller, context->rdi, static_cast<uint32_t>(context->rsi)));
@@ -1689,6 +1990,10 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
         case SXN_SYS_STORAGE_SNAPSHOT:
             context->rax = static_cast<uint64_t>(
                 native_storage_snapshot(context->rdi, context->rsi, context->rdx));
+            return context;
+        case SXN_SYS_DEVICE_SNAPSHOT:
+            context->rax = static_cast<uint64_t>(
+                native_device_snapshot(context->rdi, context->rsi, context->rdx));
             return context;
         case SXN_SYS_STORAGE_READ:
         case SXN_SYS_STORAGE_WRITE:

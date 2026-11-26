@@ -177,6 +177,94 @@ which is why both go into the registry.
 - Distributed in: `/lib/libffmpeg.so.0.4`, linked in as a static archive by
   `ports/ffmpeg/link.sh`. Built by `ports/ffmpeg/dav1d.sh` with Meson
 
+### NetSurf libraries
+
+- Origin: https://download.netsurf-browser.org/libs/releases/, the release
+  tarballs of libparserutils 0.2.5, libwapcaplet 0.4.3, libhubbub 0.3.8,
+  libdom 0.4.2 and libcss 0.9.2
+- Pinned version: those releases, each tarball's SHA-256 in
+  `vendor/netsurf/NETSURF_RELEASES.txt` (NetSurf publishes no checksums; the
+  hashes are of the archives as downloaded on 2026-11-22)
+- Versioned: yes, `vendor/netsurf/<library>/`, unmodified, without each
+  release's `test/` (and libhubbub's `perf/`, the `.github/` directories);
+  libdom's XML binding stays in the tree but is not built
+- License reviewed: MIT, each library's `COPYING` (J-M Bell, 2007-8; The
+  NetSurf Browser Project, 2009). NetSurf's GPL-2.0-only core is not
+  vendored and not used ([THIRD_PARTY_ADOPTION.md](THIRD_PARTY_ADOPTION.md#netsurf))
+- Decision: `Adopt`
+- Distributed in: static archives built by `cmake/NetSurf.cmake`, linked into
+  `/system/enginetest.sxe` and Web Viewer, including libcss from E3
+  ([WEBVIEWER_ENGINE.md](../desktop/WEBVIEWER_ENGINE.md)); notices
+  `assets/licenses/netsurf-*.notice`
+
+### FreeType
+
+- Origin: https://freetype.org, release `2.15.0`, from
+  https://download.savannah.gnu.org/releases/freetype/
+- Pinned version: `vendor/freetype/FREETYPE_RELEASE.txt`: the archive's
+  SHA-256 `93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5`,
+  2716928 bytes, and its `.sig`, a good signature by RSA key
+  `E30674707856409FF1948010BE6C3AAC63AD8E3F` (Werner Lemberg, the release
+  manager), fetched from keyserver.ubuntu.com. The key was not checked
+  through a second channel
+- Versioned: yes, `vendor/freetype/`, unmodified: `include/` (without
+  `include/dlg/`, Boost-licensed and used only with `FT_DEBUG_LOGGING`) and
+  the five modules built, `src/base`, `src/sfnt`, `src/truetype`,
+  `src/smooth` and `src/raster`. The configuration is
+  `system/font/freetype/ftoption.h`, upstream's file with its changed lines
+  marked, under the FreeType License like the original
+- License reviewed: FreeType is offered under the FreeType License (FTL) or
+  GPL-2.0; SavanXP takes the FTL, BSD-style with a clause that asks for a
+  credit in the product's documentation, which
+  [FONT_LIBRARY.md](../desktop/FONT_LIBRARY.md) and the notice carry. Text in
+  `vendor/freetype/docs/FTL.TXT`. Every built file is FTL except
+  `src/base/fthash.c`, which `ftbase.c` includes: an X11-style notice
+  (Computing Research Labs, New Mexico State University; Francesco Zappa
+  Nardelli), `assets/licenses/freetype-fthash.txt`. `src/base/md5.c`
+  (public domain) is compiled only with `FT_DEBUG_LEVEL_TRACE`, never here
+- Decision: `Adopt`. A word processor needs scalable text and SavanXP had no
+  rasterizer at run time; FreeType's TrueType interpreter v35 is the one
+  that draws as Windows XP without ClearType
+  ([WIN32_WORDPAD_ROADMAP.md](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md#d1-real-fonts-rasterized-at-run-time-by-a-system-library-2026-11-21))
+- Distributed in: `/lib/libsxfont.so.0.4`, statically linked and hidden
+  (`cmake/FreeType.cmake`); notice `assets/licenses/freetype.notice`
+
+### OpenSSL
+
+- Origin: https://github.com/openssl/openssl, release `openssl-3.5.3`, a 3.5
+  long-term-support release; chosen to match the Ladybird engine planned at
+  the time (commit `37ec6a08`, `vcpkg.json` override `openssl` `3.5.3#0`),
+  a plan since retired
+- Versioned: no source vendored; `ports/openssl/UPSTREAM` pins the release
+  archive, SHA-256
+  `c9489d2abcf943cdc8329a57092331c598a402938054dc3a22218aea8a8ec3bf`
+  (the same in the GitHub release's `.sha256` and openssl.org's), 53183370
+  bytes; `SAVANXP_VERIFY_SIGNATURE=1` also checks the release signature
+- Patches: one, `ports/openssl/patches/0001-no-file-system.patch`: directory
+  listing, the random seed file and the `file:` store answer "unsupported",
+  so the library reaches no file system
+- License reviewed: Apache-2.0, `ports/openssl/LICENSE.txt` (the release's
+  `LICENSE.txt`)
+- Decision: `Adopt`
+- Distributed in: `/lib/libcrypto.so.0.4` and `/lib/libssl.so.0.4`, linked by
+  `ports/openssl/link.sh` from the configuration in `ports/openssl/configure.sh`;
+  built only when the port is installed
+
+### Mozilla CA certificate store
+
+- Origin: Mozilla NSS `certdata.txt`, as extracted to PEM by curl,
+  https://curl.se/docs/caextract.html
+- Pinned version: the 2026-11-05 extract, `cacert-2026-11-05.pem`, SHA-256
+  `427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285`
+  (curl's published `cacert.pem.sha256` on that day), 200116 bytes, 118
+  roots; `ports/openssl/UPSTREAM`, checked by `ports/openssl/fetch.sh`
+- Versioned: no; downloaded by the port
+- License reviewed: MPL-2.0 (the certificate data),
+  `ports/openssl/licenses/MPL-2.0.txt`
+- Decision: `Adopt`, unchanged. Test CAs are never added to it
+- Distributed in: `/system/ssl/cert.pem`, OpenSSL's default file under
+  `--openssldir=/system/ssl`, installed with the port
+
 ### Celeste Classic (ccleste)
 
 - Origin: https://github.com/lemon32767/ccleste, commit
@@ -205,6 +293,65 @@ which is why both go into the registry.
   SDK has no Vorbis decoder
 - Credit for the original game: Maddy Thorson and Noel Berry, per upstream's
   README
+
+### TinyCC (Tiny C Compiler)
+
+- Origin: https://repo.or.cz/tinycc.git, branch `mob`, commit
+  `0f004a0883c640528d69a006706f867d56c809e5`
+- Versioned: no source vendored. `ports/tinycc/UPSTREAM` pins the commit, and
+  `ports/tinycc/build.sh` clones it, checks it out and applies
+  `patches/0001-savanxp-target.patch` and `overlay/`
+- License reviewed: LGPL-2.1-or-later for the compiler (`COPYING`, copied as
+  `ports/tinycc/licenses/TINYCC-COPYING.txt`). The runtime in `lib/` that
+  becomes `libtcc1.a` and `runmain.o` is GPL with a linking exception per
+  file, so programs `tcc` builds carry no GPL obligation from it
+- Decision: `Adopt`. The patch is the SavanXP target, the `-run` memory and
+  symbol table, and nothing else
+- Distributed in: `/bin/tcc` and `/system/tcc` (headers, `libtcc1.a`,
+  `runmain.o`, and copies of the SDK's `crt0.o`, `libc.a` and headers). Built
+  separately with `ports/tinycc/build.sh`, not by the main build
+
+### HLSDK Portable
+
+- Origin: [FWGS/hlsdk-portable](https://github.com/FWGS/hlsdk-portable), commit
+  `b562490665c48d273f352d62228577cd003c4d92`.
+- Versioned: the archive checksum and the SavanXP target patch are tracked under
+  `ports/xash3d/`. The source archive is fetched during the standalone port build.
+- License reviewed: Half-Life 1 SDK License, with free redistribution terms.
+  The upstream license accompanies the module.
+- Decision: `Adopt` for the optional Xash3D port.
+- Distributed in: `/games/xash3d/valve/dlls/hl_savanxp_amd64.so` when the
+  standalone port is installed. Half-Life game data is supplied separately.
+
+### Xash3D FWGS
+
+- Origin: [FWGS/xash3d-fwgs](https://github.com/FWGS/xash3d-fwgs), commit
+  `0119ead19d61f1064b996f26d17d2f3e1c075fd2`, with its pinned
+  [library-suffix](https://github.com/FWGS/library-suffix) submodule.
+- Versioned: archive checksums and SavanXP patches in `ports/xash3d/`.
+- License reviewed: GPL-3.0-or-later for the engine, filesystem and renderer, Unlicense for
+  library-suffix and MIT for miniz. The license texts accompany the module.
+- Decision: `Adopt` for the optional Xash3D port.
+- Distributed in: `/bin/xash3d-dedicated`, `/games/xash3d/filesystem_stdio.so` and
+  `/games/xash3d/ref_soft.so` when the standalone port is installed. Game data is
+  supplied separately.
+
+### Xash3D client libraries
+
+- Origin: [FreeVGUI](https://github.com/FWGS/freevgui) at
+  `73bfb4659f3d9eb28b79e5b26baea8c6b888d5eb`, BSD-3-Clause, for the HLSDK
+  client. [libcxxrt](https://github.com/libcxxrt/libcxxrt) at
+  `a6f71cbc3a1e1b8b9df241e081fa0ffdcde96249`, BSD-2-Clause, supplies type
+  metadata and dynamic casts for FreeVGUI.
+- Origin: [MainUI](https://github.com/FWGS/mainui_cpp) at
+  `93e89c780e795f07da9d14ec51529a04c712f913`, GPL-3.0-or-later, and its
+  [MiniUTL](https://github.com/FWGS/miniutl) dependency at
+  `048a416f4c54c501dfd728fd792bfdc9f2883f51`, BSD-3-Clause.
+- Versioned: archive checksums and SavanXP patches under `ports/xash3d/`.
+- Decision: `Adopt` the optional menu and FreeVGUI modules. `Selective port`
+  for the libcxxrt RTTI sources. The license notices travel with the modules.
+- Distributed in: `/bin/xash3d-client` and the libraries under
+  `/games/xash3d/valve/cl_dlls` from `ports/xash3d/build.sh --client`.
 
 ### Alpine Xlib profile libraries
 
@@ -338,11 +485,13 @@ musl from `https://musl.libc.org/releases/`, and util-linux (libuuid) from
   drawing, made as a free replacement for Microsoft's MS Sans Serif, which
   Wine does not ship
 - Decision: `Adopt`
-- Distributed in: `libsxgfx.so.0.4` and statically linked programs, as the
-  13px bitmap strike baked to a C table by `tools/font/genfont.py sfd`
-  (`gfx_font_noto.inc`). The source and the generator are both in the
-  repository, so the table can be regenerated from a modified `.sfd` and the
-  library rebuilt
+- Distributed in: `/system/fonts/MSSansSerif.ttf`, the 13px bitmap strike
+  written as TrueType pixel outlines by `tools/font/genfont.py sfdttf`, which
+  the interface loads at run time; and `libgfx2d.so.0.4`, statically linked
+  programs and `gdi32.dll`, as the same strike baked to a C table by
+  `genfont.py sfd` (`gfx_font_noto.inc`), the fallback. The source and the
+  generator are both in the repository, so both can be regenerated from a
+  modified `.sfd`
 - Reason: the Win9x/2000 UI face, drawn by hand at the pixel size the desktop
   uses; full Latin-1 including Spanish accents. See `docs/desktop/UI_FONTS.md`
 
@@ -359,6 +508,25 @@ musl from `https://musl.libc.org/releases/`, and util-linux (libuuid) from
   body face until Wine's MS Sans Serif replaced it
 - Reason: a smooth wordmark for the splash
 
+### Liberation Fonts (scalable document faces)
+
+- Origin: https://github.com/liberationfonts/liberation-fonts, release
+  `2.1.5`, `liberation-fonts-ttf-2.1.5.tar.gz` (SHA-256
+  `7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0`, as
+  downloaded on 2026-11-25; the project publishes no checksum). Copyright
+  (c) 2010 Google Corporation, with Reserved Font Arimo, Tinos and Cousine;
+  Copyright (c) 2012 Red Hat, Inc., with Reserved Font Name Liberation
+- Versioned: yes, `assets/fonts/liberation/`: the twelve TTF files, the
+  release's `LICENSE` and `AUTHORS`, unmodified
+- License reviewed: SIL OFL-1.1, `assets/fonts/liberation/LICENSE`. The
+  fonts are shipped unmodified, so the Reserved Font Names are kept
+- Decision: `Adopt`
+- Distributed in: `/system/fonts/`, staged by `savanxp_diskfs`; read at run
+  time by `libsxfont` ([FONT_LIBRARY.md](../desktop/FONT_LIBRARY.md))
+- Reason: Liberation Sans, Serif and Mono have the metrics of Arial, Times
+  New Roman and Courier New, so a document written on Windows XP lays out
+  the same; hinted, with gasp tables like those faces'
+
 ### SpicyGame pixel fonts (captions and spares)
 
 - Origin: Retro Sans, Pixel Sans and Impactful Bits by SpicyGame
@@ -368,9 +536,10 @@ musl from `https://musl.libc.org/releases/`, and util-linux (libuuid) from
   and `assets/desktop/fonts/readme.txt`
 - License reviewed: CC0, per `readme.txt`
 - Decision: `Adopt`
-- Distributed in: the binary, as a coverage table baked by
-  `tools/font/genfont.py`: RetroSans at 17px, its native pixel grid, for
-  window captions (`gfx_font_title.inc`). PixelSans and ImpactfulBits are baked at 13px as
+- Distributed in: `/system/fonts/RetroSans.ttf`, unmodified, which window
+  captions are drawn from at run time at 17px, its native pixel grid; and the
+  binary, as a coverage table baked from it by `tools/font/genfont.py`
+  (`gfx_font_title.inc`), the fallback. PixelSans and ImpactfulBits are baked at 13px as
   committed spares (`gfx_font_pixelsans.inc`, `gfx_font_impactfulbits.inc`)
   and are not linked into any binary yet
 - Reason: a pixel face for window captions; the spares cover future chrome

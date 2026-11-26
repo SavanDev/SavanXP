@@ -8,7 +8,11 @@
 #include "arch/cpu.hpp"
 #include "arch/x86/io.hpp"
 #include "kernel/console.hpp"
+#include "kernel/inventory.hpp"
+#include "kernel/ioapic.hpp"
 #include "kernel/iommu.hpp"
+#include "kernel/lifecycle.hpp"
+#include "kernel/lifecycle_selftest.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/string.hpp"
@@ -304,9 +308,11 @@ void set_up_dma() {
     }
 }
 
+// The reset in progress, across calls of prepare().
+unsigned g_phase = 0;
+uint64_t g_deadline = 0;
+
 int prepare() {
-    static unsigned phase;
-    static uint64_t deadline;
     if (!g_present || g_failed) {
         return -SX_EIO;
     }
@@ -314,43 +320,24 @@ int prepare() {
         return 0;
     }
 
-    if (phase == 0) {
-        if (g_io_base == 0) {
-            g_io_base = static_cast<uint16_t>(g_pci_device.bar[0] & ~0x3u);
-        }
-        if (g_io_base == 0) {
-            report(SAVANXP_NET_STATUS_BRING_UP_FAILED);
-            return -SX_EIO;
-        }
-
+    if (g_phase == 0) {
         uint16_t command = pci::read_config_u16(g_pci_device.bus, g_pci_device.slot, g_pci_device.function, kPciCommandOffset);
         command = static_cast<uint16_t>(command | kPciCommandIo | kPciCommandBusMaster);
         pci::write_config_u16(g_pci_device.bus, g_pci_device.slot, g_pci_device.function, kPciCommandOffset, command);
 
-        if (g_rx_allocation.physical_address == 0 &&
-            !memory::allocate_contiguous_pages((kRxBufferBytes + memory::kPageSize - 1) / memory::kPageSize, g_rx_allocation)) {
-            report(SAVANXP_NET_STATUS_BRING_UP_FAILED);
-            return -SX_EIO;
-        }
         memset(g_rx_allocation.virtual_address, 0, g_rx_allocation.page_count * memory::kPageSize);
-
         for (size_t index = 0; index < 4; ++index) {
-            if (g_tx_allocation[index].physical_address == 0 && !memory::allocate_page(g_tx_allocation[index])) {
-                report(SAVANXP_NET_STATUS_BRING_UP_FAILED);
-                return -SX_EIO;
-            }
             memset(g_tx_allocation[index].virtual_address, 0, memory::kPageSize);
         }
-        set_up_dma();
 
         out8(static_cast<uint16_t>(g_io_base + kRegConfig1), 0x00);
         out8(static_cast<uint16_t>(g_io_base + kRegCommand), kCommandReset);
-        deadline = timer::monotonic_ns() + 100000000ull;
-        phase = 1;
+        g_deadline = timer::monotonic_ns() + 100000000ull;
+        g_phase = 1;
         return -SX_EAGAIN;
     }
     if ((in8(static_cast<uint16_t>(g_io_base + kRegCommand)) & kCommandReset) != 0) {
-        if (timer::monotonic_ns() < deadline) return -SX_EAGAIN;
+        if (timer::monotonic_ns() < g_deadline) return -SX_EAGAIN;
         report(SAVANXP_NET_STATUS_BRING_UP_FAILED);
         return -SX_EIO;
     }
@@ -373,7 +360,7 @@ int prepare() {
     g_cur_rx = 0;
     g_up = true;
 
-    // Enable ROK/TOK/RER/TER when probe routed INTx; otherwise retain polling.
+    // Enable ROK/TOK/RER/TER when start routed INTx; otherwise retain polling.
     // The interrupt mask was cleared above before resetting the device.
     if (g_irq_routed) {
         out16(static_cast<uint16_t>(g_io_base + kRegImr), 0x000F);
@@ -396,24 +383,231 @@ int prepare() {
 bool bring_up() {
     int result;
     do { result = prepare(); asm volatile("pause"); } while (result == -SX_EAGAIN);
+    // Started is taken; up or not is what the inventory shows from here.
+    if (result == 0) {
+        inventory::pci_started(g_pci_device);
+    } else {
+        inventory::pci_failed(g_pci_device);
+    }
     return result == 0;
 }
 
-// Recognize hardware without starting it. NET_IOC_UP runs bring_up; native
-// socket calls advance reset and setup through prepare.
-bool probe() {
-    g_present = pci::find_device(kVendorRealtek, kDeviceRtl8139, g_pci_device);
-    if (!g_present) {
+// The first RTL8139 no other driver holds. One card: nic:: drives one NIC.
+bool find_card(pci::DeviceInfo& found) {
+    for (size_t index = 0; index < pci::device_count(); ++index) {
+        pci::DeviceInfo info = {};
+        if (pci::device_info(index, info) && info.vendor_id == kVendorRealtek && info.device_id == kDeviceRtl8139 &&
+            inventory::pci_available(info, "rtl8139")) {
+            found = info;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* ---- start and stop (docs/kernel/DRIVER_LIFECYCLE.md) ---------------------
+ *
+ * start() takes the card in stages, each pushing onto g_acquired how to give
+ * back what it took; a failed stage unwinds exactly that, and stop() unwinds
+ * the rest once quiesce() has proved the card quiet. The reset and the
+ * receive set-up stay in prepare(), which net:: runs on NET_IOC_UP. */
+
+constexpr char kDriverName[] = "rtl8139";
+// The stages of start(), for failure injection: claim, registers,
+// interrupt, buffers, translation.
+constexpr unsigned kStartStages = 5;
+
+lifecycle::Acquired g_acquired;
+bool g_started = false;
+// Set while a failed start unwinds: the function is then given back as a
+// failed start, not as a clean stop.
+bool g_start_failing = false;
+uint32_t g_gsi = 0;
+uint8_t g_vector = 0;
+
+void release_function(void*) {
+    if (g_start_failing) {
+        (void)inventory::pci_release_failed(g_pci_device, kDriverName);
+    } else {
+        (void)inventory::pci_release(g_pci_device, kDriverName);
+    }
+    g_io_base = 0;
+}
+
+void release_interrupt(void*) {
+    if (!ioapic::unroute_gsi(g_gsi, &irq_handler)) {
+        console::printf("rtl8139: the handler was not on GSI %u\n", static_cast<unsigned>(g_gsi));
+    }
+    g_irq_routed = false;
+    g_vector = 0;
+}
+
+void release_buffers(void*) {
+    if (g_rx_allocation.physical_address != 0) {
+        (void)memory::free_allocation(g_rx_allocation);
+        g_rx_allocation = {};
+    }
+    for (size_t index = 0; index < 4; ++index) {
+        if (g_tx_allocation[index].physical_address != 0) {
+            (void)memory::free_allocation(g_tx_allocation[index]);
+            g_tx_allocation[index] = {};
+        }
+    }
+}
+
+void release_translation(void*) {
+    // The card goes to the blocked domain and the tables are freed.
+    iommu::destroy_domain(g_domain);
+}
+
+bool stage_failed(unsigned stage, const char* name) {
+    if (!lifecycle::injected(kDriverName, stage)) {
         return false;
     }
-
-    g_io_base = static_cast<uint16_t>(g_pci_device.bar[0] & ~0x3u);
-    // Route INTx through _PRT/IOAPIC once at probe. The device asserts it
-    // only after prepare enables IMR; failed routing retains polling.
-    const uint8_t vec = uacpi_glue::route_pci_intx(
-        g_pci_device.bus, g_pci_device.slot, g_pci_device.function, &irq_handler);
-    g_irq_routed = (vec != 0);
+    console::printf("rtl8139: start stage %u (%s) failed by injection\n", stage, name);
     return true;
+}
+
+// The card's registers, interrupt line, DMA buffers and IOMMU domain, in
+// that order. False with everything given back; the card is left alone if
+// another driver holds it.
+bool start(const pci::DeviceInfo& card) {
+    g_pci_device = card;
+    unsigned stage = 1;
+    bool ok = !stage_failed(stage, "claim") && inventory::pci_claim(g_pci_device, kDriverName);
+    if (!ok) {
+        return false;
+    }
+    ok = g_acquired.push("claim", &release_function, nullptr);
+
+    pci::BarInfo io = {};
+    if (ok) {
+        ++stage;
+        ok = !stage_failed(stage, "registers") && pci::bar_info(g_pci_device, 0, io) && io.io_space &&
+            inventory::pci_claim_bar(g_pci_device, io);
+        if (ok) {
+            g_io_base = static_cast<uint16_t>(io.base);
+            // Port decoding, so quiesce() can reach the registers even if
+            // prepare() never ran; bus mastering waits for prepare().
+            const uint16_t command = pci::read_config_u16(g_pci_device.bus, g_pci_device.slot,
+                g_pci_device.function, kPciCommandOffset);
+            pci::write_config_u16(g_pci_device.bus, g_pci_device.slot, g_pci_device.function, kPciCommandOffset,
+                static_cast<uint16_t>(command | kPciCommandIo));
+        }
+    }
+    if (ok) {
+        // INTx through _PRT and the IOAPIC. The device asserts it only after
+        // prepare() enables IMR; a line that cannot be routed leaves polling.
+        ++stage;
+        ok = !stage_failed(stage, "interrupt");
+        if (ok) {
+            g_vector = uacpi_glue::route_pci_intx(
+                g_pci_device.bus, g_pci_device.slot, g_pci_device.function, &irq_handler, &g_gsi);
+            g_irq_routed = g_vector != 0;
+            if (g_irq_routed) {
+                ok = g_acquired.push("interrupt", &release_interrupt, nullptr);
+                if (!ok) {
+                    release_interrupt(nullptr);
+                }
+            }
+            if (ok && g_irq_routed) {
+                ok = inventory::pci_claim_resource(g_pci_device, SXN_DEVICE_RESOURCE_IRQ, g_gsi, 1,
+                    SXN_DEVICE_RESOURCE_SHARED);
+            }
+        }
+    }
+    if (ok) {
+        // Recorded first, so a partial allocation is freed too.
+        ++stage;
+        ok = !stage_failed(stage, "buffers") && g_acquired.push("buffers", &release_buffers, nullptr);
+        if (ok) {
+            ok = memory::allocate_contiguous_pages(
+                (kRxBufferBytes + memory::kPageSize - 1) / memory::kPageSize, g_rx_allocation);
+            for (size_t index = 0; index < 4 && ok; ++index) {
+                ok = memory::allocate_page(g_tx_allocation[index]);
+            }
+        }
+    }
+    if (ok) {
+        ++stage;
+        ok = !stage_failed(stage, "translation");
+        if (ok) {
+            set_up_dma();
+            if (g_domain.valid()) {
+                ok = g_acquired.push("translation", &release_translation, nullptr);
+                if (!ok) {
+                    release_translation(nullptr);
+                }
+            }
+        }
+    }
+    if (!ok) {
+        console::printf("rtl8139: could not start at %x:%x.%u (stage %u); everything it took is given back\n",
+            static_cast<unsigned>(card.bus), static_cast<unsigned>(card.slot),
+            static_cast<unsigned>(card.function), stage);
+        g_start_failing = true;
+        g_acquired.unwind();
+        g_start_failing = false;
+        return false;
+    }
+    g_failed = false;
+    g_started = true;
+    g_present = true;
+    inventory::pci_started(g_pci_device);
+    return true;
+}
+
+// Interrupts masked, receive and transmit off, bus mastering off, and read
+// back: true only when the card can neither raise an interrupt nor reach
+// memory.
+bool quiesce() {
+    g_up = false;
+    out16(static_cast<uint16_t>(g_io_base + kRegImr), 0x0000);
+    out8(static_cast<uint16_t>(g_io_base + kRegCommand), 0x00);
+    clear_interrupt_status();
+    const uint16_t command =
+        pci::read_config_u16(g_pci_device.bus, g_pci_device.slot, g_pci_device.function, kPciCommandOffset);
+    pci::write_config_u16(g_pci_device.bus, g_pci_device.slot, g_pci_device.function, kPciCommandOffset,
+        static_cast<uint16_t>(command & ~kPciCommandBusMaster));
+    const bool engines_off =
+        (in8(static_cast<uint16_t>(g_io_base + kRegCommand)) & (kCommandRxEnable | kCommandTxEnable)) == 0;
+    const bool masked = in16(static_cast<uint16_t>(g_io_base + kRegImr)) == 0;
+    const bool no_master = (pci::read_config_u16(g_pci_device.bus, g_pci_device.slot, g_pci_device.function,
+        kPciCommandOffset) & kPciCommandBusMaster) == 0;
+    return engines_off && masked && no_master;
+}
+
+// Quiet, then everything start() took given back. A card that will not
+// quiesce keeps all of it and is listed as failed: its buffers may still be
+// written.
+bool stop() {
+    if (!g_started) {
+        return true;
+    }
+    if (!quiesce()) {
+        console::write_line("rtl8139: the card did not quiesce; it keeps its buffers");
+        inventory::pci_failed(g_pci_device);
+        return false;
+    }
+    g_acquired.unwind();
+    g_started = false;
+    g_present = false;
+    g_phase = 0;
+    g_cur_rx = 0;
+    g_tx_index = 0;
+    for (bool& busy : g_tx_busy) {
+        busy = false;
+    }
+    return true;
+}
+
+// Recognizes the card and takes it, without bringing the link up: NET_IOC_UP
+// runs bring_up(), and native socket calls advance the reset through
+// prepare().
+bool probe() {
+    pci::DeviceInfo card = {};
+    g_present = find_card(card) && start(card);
+    return g_present;
 }
 
 const nic::Nic kNic = {
@@ -444,5 +638,51 @@ namespace rtl8139 {
 const nic::Driver& driver() { return kDriver; }
 
 void leave_transmit_buffer_unmapped(bool leave) { g_leave_tx_unmapped = leave; }
+
+namespace {
+
+bool idle() {
+    return !g_started && g_acquired.count() == 0 && !g_domain.valid();
+}
+
+uint8_t vector() {
+    return g_vector;
+}
+
+// One device each: the self-test's calls on that device.
+bool subject_find(size_t nth, pci::DeviceInfo& device) {
+    return nth == 0 && find_card(device);
+}
+
+bool subject_bring_up(const pci::DeviceInfo&) {
+    return bring_up();
+}
+
+bool subject_stop(const pci::DeviceInfo&) {
+    return stop();
+}
+
+bool subject_idle(const pci::DeviceInfo&) {
+    return idle();
+}
+
+uint8_t subject_vector(const pci::DeviceInfo&) {
+    return vector();
+}
+
+const lifecycle::Subject kSubject = {
+    kDriverName,
+    kStartStages,
+    &subject_find,
+    &start,
+    &subject_bring_up,
+    &subject_stop,
+    &subject_idle,
+    &subject_vector,
+};
+
+} // namespace
+
+const lifecycle::Subject& lifecycle_subject() { return kSubject; }
 
 } // namespace rtl8139

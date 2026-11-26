@@ -1,5 +1,100 @@
 #include "libc.h"
 
+/* The kernel generator's state through POSIX (docs/kernel/RANDOM.md): the
+ * smoke machine has virtio-rng, so it must be seeded from it. */
+static int random_is_seeded(void) {
+    struct savanxp_random_status status = {0};
+    if (random_status(&status) != 0 || status.seeded != 1 ||
+        (status.sources & SAVANXP_RANDOM_SOURCE_VIRTIO_RNG) == 0) {
+        puts_out("smoke: the kernel generator is not seeded from virtio-rng\n");
+        return 0;
+    }
+    return 1;
+}
+
+/* The storage devices through POSIX (docs/userland/DISK_MANAGEMENT.md), as
+ * Files lists the volumes: the root is a mounted SxFS volume with its sizes,
+ * the list ends, and a bad pointer is refused. */
+static int storage_lists_the_root(void) {
+    struct savanxp_storage_device device;
+    unsigned long index = 0;
+    int root_found = 0;
+    long result;
+
+    while (index < 64ul && (result = storage_snapshot(index, &device)) == 1) {
+        if ((device.flags & SAVANXP_STORAGE_MOUNTED) != 0 && strcmp(device.mount_point, "/") == 0) {
+            root_found = (device.flags & SAVANXP_STORAGE_SYSTEM) != 0 && strcmp(device.fs_name, "sxfs") == 0 &&
+                device.total_bytes != 0 && device.free_bytes <= device.total_bytes &&
+                device.used_bytes <= device.total_bytes;
+        }
+        ++index;
+    }
+    if (result != 0 || index == 0 || index == 64ul) {
+        printf("smoke: storage_snapshot listed %lu devices and ended with %ld\n", index, result);
+        return 0;
+    }
+    if (!root_found) {
+        puts_out("smoke: storage_snapshot has no mounted SxFS system volume at /\n");
+        return 0;
+    }
+    if (storage_snapshot(0, (struct savanxp_storage_device*)16) != -SAVANXP_EINVAL) {
+        puts_out("smoke: storage_snapshot took a bad pointer\n");
+        return 0;
+    }
+    printf("smoke: ok storage_snapshot devices=%lu\n", index);
+    return 1;
+}
+
+/* The hardware inventory through POSIX (docs/kernel/DEVICE_INVENTORY.md),
+ * SUN's DEVICE_SNAPSHOT: the computer first, every parent before its
+ * children, one generation, and the smoke machine's virtio-rng started with
+ * the memory range its driver claimed. */
+static int devices_list_the_machine(void) {
+    static struct savanxp_device_info devices[256];
+    long count = device_snapshot(devices, 256);
+    long index;
+    long other;
+    int rng_started = 0;
+
+    if (count < 2 || count > 256 || devices[0].bus != SAVANXP_DEVICE_BUS_ROOT) {
+        printf("smoke: device_snapshot returned %ld\n", count);
+        return 0;
+    }
+    for (index = 1; index < count; ++index) {
+        int parent_before = 0;
+        for (other = 0; other < index; ++other) {
+            if (devices[other].id == devices[index].parent_id) {
+                parent_before = 1;
+            }
+        }
+        if (!parent_before || devices[index].generation != devices[0].generation) {
+            printf("smoke: device_snapshot record %ld is out of order\n", index);
+            return 0;
+        }
+        if (strcmp(devices[index].driver, "virtio-rng") == 0 && devices[index].state == SAVANXP_DEVICE_STARTED) {
+            unsigned int resource;
+            for (resource = 0; resource < devices[index].resource_count &&
+                 resource < SAVANXP_DEVICE_MAX_RESOURCES; ++resource) {
+                const struct savanxp_device_resource* range = &devices[index].resources[resource];
+                if (range->kind == SAVANXP_DEVICE_RESOURCE_MEMORY &&
+                    (range->flags & SAVANXP_DEVICE_RESOURCE_CLAIMED) != 0u && range->length != 0u) {
+                    rng_started = 1;
+                }
+            }
+        }
+    }
+    if (!rng_started) {
+        puts_out("smoke: device_snapshot has no started virtio-rng with a claimed range\n");
+        return 0;
+    }
+    if (device_snapshot((struct savanxp_device_info*)16, 1) != -SAVANXP_EINVAL) {
+        puts_out("smoke: device_snapshot took a bad pointer\n");
+        return 0;
+    }
+    printf("smoke: ok device_snapshot devices=%ld\n", count);
+    return 1;
+}
+
 static int run_and_expect(const char* path, const char* const* argv, int argc, int expected_status) {
     int status = -1;
     long pid = spawn(path, argv, argc);
@@ -273,6 +368,7 @@ int main(void) {
     const char* seltest_argv[] = {"/bin/seltest", 0};
     const char* guicliptest_argv[] = {"/system/guicliptest.sxe", 0};
     const char* mmaptest_argv[] = {"/bin/mmaptest", 0};
+    const char* locktest_argv[] = {"/bin/locktest", 0};
     const char* heaptest_argv[] = {"/bin/heaptest", 0};
     const char* sh_argv[] = {"/bin/sh", "-c", "echo shell-redirect > /smoke/sh.txt", 0};
     /* A SUN program is console.sxe on disk; the shell finds it as `console`. */
@@ -339,6 +435,7 @@ int main(void) {
         !file_exists("/bin/seltest") ||
         !file_exists("/system/guicliptest.sxe") ||
         !file_exists("/bin/mmaptest") ||
+        !file_exists("/bin/locktest") ||
         !file_exists("/bin/heaptest") ||
         !file_exists("/bin/idtest") ||
         !file_exists("/bin/sh") ||
@@ -390,6 +487,8 @@ int main(void) {
         !run_and_expect("/bin/seltest", seltest_argv, 1, 0) ||
         !run_and_expect("/system/guicliptest.sxe", guicliptest_argv, 1, 0) ||
         !run_and_expect("/bin/mmaptest", mmaptest_argv, 1, 0) ||
+        /* fcntl record locks (docs/kernel/FILE_LOCKS.md). */
+        !run_and_expect("/bin/locktest", locktest_argv, 1, 0) ||
         !run_and_expect("/bin/heaptest", heaptest_argv, 1, 0) ||
         !validate_boot_volume() ||
         !prepare_smoke_directory() ||
@@ -419,6 +518,9 @@ int main(void) {
         !file_missing("/smoke/tree2") ||
         !run_and_expect("/bin/ps", ps_argv, 1, 0) ||
         !run_and_expect("/bin/libctest", libctest_argv, 1, 0) ||
+        !random_is_seeded() ||
+        !storage_lists_the_root() ||
+        !devices_list_the_machine() ||
         !run_and_expect("/bin/stacktest", stacktest_argv, 1, 0) ||
         !run_and_expect("/rescue/bin/imagetest", imagetest_argv, 1, 0) ||
         !run_and_expect("/bin/imagetest", imagetest_disk_argv, 1, 0) ||

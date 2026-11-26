@@ -27,6 +27,22 @@ is the neutral wire contract, `abi/savanxp_abi.h` (`savanxp_fb_info`,
 `savanxp_input_event`, `SAVANXP_KEY_*`, ...), plus the C library's `string.h`
 and `stdlib.h`.
 
+**Open: the check does not print nothing today** (found 2026-11-25, while
+`libsxfont` was added; to investigate). It prints two lines:
+
+- `system/gfx/wallpaper.c` includes `savanxp/img.h`, for `libsximg`'s
+  `sx_image_info` and `sx_image_decode_into`.
+- `system/gfx/mime_icon.c` includes `savanxp/sxe.h`, for the SXE icon reader
+  (`sxe_icons_open`, `_best`, `_pixels`).
+
+Both headers declare call-free code that SUN and POSIX share, so neither
+breaks the no-system-call rule. What breaks is where the headers live: under
+the POSIX SDK. Still to decide is whether such neutral headers move out of
+`subsystems/` or the rule names them as allowed. Until then the check has
+these two known lines, and a new one is still a violation: `libsxfont`'s
+adapter for the text primitives (`sx_font_gfx_face`) lives in `libsxfont`
+for that reason, not in `system/gfx`.
+
 ## Where each piece lives
 
 | Piece | Platform (`system/gfx`, `include/sxgfx`) | POSIX (`subsystems/posix/sdk/v1`) | SUN (`system/runtime`, `include/sxn`) |
@@ -83,8 +99,24 @@ POSIX loop sleeps 16 ms between passes, this one waits on the window's wake
 event and the dialogs' pipe with a timeout until the next tick, so an idle
 window does not wake up.
 
+A worker thread hands results back with `sxngui_app_wake`, callable from any
+thread: it sets a flag and an event of the frame's own, and the loop calls the
+app's `on_wake` hook on the UI thread and repaints. Wakes coalesce, so the hook
+drains whatever the worker queued; the hook, not the worker, touches widgets.
+The event lives until the process ends, so a worker that wakes a window
+already closed does no harm. Web Viewer's network worker is the consumer
+([WEBVIEWER.md](WEBVIEWER.md#native-frontend-and-io)). **Pending, POSIX
+parity:** `sxgui_app.c` has no `on_wake` yet; it is to gain one (a flag its
+16 ms poll reads) with the first POSIX program that loads in the background.
+
 Dialogs work the same way: `struct sxgui_dialog_host` gives them a window of
 their own, and each frame is the host that provides it.
+
+For pointer capture, POSIX provides `gfx_set_pointer_capture` and
+`gfx_poll_window_motion` for the main window. SUN uses
+`sxnwm_set_pointer_capture` and reads `SAVANXP_WM_EVENT_POINTER_MOTION` from
+its window event ring. [Window manager pointer capture](WM_SUBSYSTEM.md#pointer-capture)
+describes how capture follows focus.
 
 ### The clipboard's formats
 

@@ -84,6 +84,26 @@ What changed from 1.2 to 2.0 is listed in [`README.md`](README.md#breaking-chang
   `system_info`, `poll`, `select`, `raise`
 - real time: `realtime`, `set_realtime` (sets the RTC in UTC, years
   2000..2099)
+- randomness: `savanxp_getrandom`, `random_status` (the kernel CSPRNG's bytes
+  and state, `docs/kernel/RANDOM.md`)
+- the C library's platform hooks: `sx_clock_epoch_seconds`,
+  `sx_clock_monotonic_ns`, `sx_clock_sleep_ms`, `sx_entropy_fill`,
+  `sx_process_id`, `sx_identity_query` -- what `time`, `gettimeofday`,
+  `clock_gettime`, `nanosleep`, `getentropy`, `getrandom`, `getpid` and
+  `getuid` stand on, POSIX here and native in SUN's runtime
+  (`docs/userland/NATIVE_HEAP.md`). `gettimeofday` and `CLOCK_REALTIME` are
+  the date; `atexit` takes up to 32 handlers
+- clock validity: `clock_status` (whether the date can be believed, where it
+  came from and why not, `struct savanxp_clock_status`; `docs/kernel/TIME.md`)
+- storage devices: `storage_snapshot` (the index-th disk, partition or memory
+  volume and where it is mounted, `struct savanxp_storage_device`;
+  `docs/userland/DISK_MANAGEMENT.md`)
+- hardware inventory: `device_snapshot` (the computer, PCI functions,
+  platform devices and USB devices and interfaces with their driver, state
+  and recorded resources, `struct savanxp_device_info`; a resource its driver
+  claimed carries `SAVANXP_DEVICE_RESOURCE_CLAIMED` and its length, and
+  `SAVANXP_DEVICE_RESOURCE_SHARED` when other devices use it too;
+  `docs/kernel/DEVICE_INVENTORY.md`)
 - consistency: `fscheck` (a read-only report of the volume; see
   `docs/fs/SXFS_CHECK.md`)
 
@@ -172,7 +192,8 @@ Public helpers:
   `gfx_present`, `gfx_present_region`, `gfx_present_rects`,
   `gfx_should_close`, `gfx_set_title`
 - input: `gfx_poll_event`, `gfx_pointer_open`, `gfx_poll_pointer`,
-  `mouse_open`, `mouse_poll_event`
+  `gfx_set_pointer_capture`, `gfx_poll_window_motion`, `mouse_open`,
+  `mouse_poll_event`
 - software primitives: `gfx_rgb`, `gfx_stride_pixels`, `gfx_buffer_pixels`,
   `gfx_buffer_bytes`, `gfx_clear`, `gfx_pixel`, `gfx_hline`, `gfx_vline`,
   `gfx_rect`, `gfx_frame`, `gfx_text_width`, `gfx_text_height`,
@@ -192,6 +213,12 @@ The contract:
   descriptor from `gfx_pointer_open`) read the window manager's event channel,
   which carries both kinds. `mouse_open` and `mouse_poll_event` always read
   `/dev/mouse0`, which with `/dev/input0` is for low-level diagnostics.
+- `gfx_set_pointer_capture` requests relative mouse input for the main window.
+  The window manager hides the cursor and delivers deltas while that window
+  is active. Read them with `gfx_poll_window_motion`, which returns 1 for an
+  event, 0 when empty or a negative error. The keyboard and absolute pointer
+  readers save captured motion for this call. A full queue combines additional
+  deltas and wheel ticks into its last event and keeps the latest button state.
 - `gfx_should_close` returns 1 once the window manager asked the window to
   close.
 - Under QEMU the kernel may back `/dev/mouse0` with an absolute
@@ -226,7 +253,7 @@ Standard headers in `include/`:
 - `unistd.h`, `fcntl.h`, `poll.h`, `sys/select.h`, `signal.h`, `errno.h`
 - `stdio.h`, `stdlib.h`, `string.h`, `strings.h`, `ctype.h`, `math.h`, `time.h`
 - `dirent.h`, `sys/types.h`, `sys/stat.h`, `sys/wait.h`, `termios.h`
-- `sys/socket.h`, `sys/mman.h`, `netinet/in.h`, `arpa/inet.h`
+- `sys/socket.h`, `sys/mman.h`, `sys/random.h`, `netinet/in.h`, `arpa/inet.h`
 - `pthread.h`, `sched.h`, `dlfcn.h`, `syslog.h`
 
 The layer lives in `runtime/posix.c` (threads in `runtime/pthread.c`) and is
@@ -238,6 +265,9 @@ reached through the standard headers. Its practical limits:
 - `setsockopt` and `getsockopt` cover only timeouts and basic client flags.
 - `mmap` and `munmap` cover only anonymous mappings: no file-backed mappings,
   arbitrary offsets or real copy-on-write.
+- `getrandom` returns at most 4096 bytes per call and `getentropy` at most
+  256; both fail with `EAGAIN` while the kernel generator is unseeded, and
+  never block.
 - **Signals keep their default action.** The kernel delivers no signals.
   `signal`, `sigaction` and `sigprocmask` exist and record what they are
   given, but no handler is ever called. `sigsuspend` returns `-1` with
@@ -245,11 +275,32 @@ reached through the standard headers. Its practical limits:
 - `termios`: `tcgetattr` reports a fixed canonical mode with echo, and
   `tcsetattr` is accepted and ignored. There is no job control.
 - `chmod`, `fchmod`, `chown` and `umask` exist.
+- `realpath` is lexical: SxFS has no symbolic links and the VFS resolves
+  `.` and `..` by the text of the path, so the result is the canonical name.
+  The path must exist.
+- `freopen` needs a path: changing the mode of the open file (a null path)
+  fails with `EINVAL`. A reopened stdio stream keeps its descriptor number.
+- `strtold` parses with `strtod`'s double precision; `ldexpl` is exact in
+  the extended format. Both, like `strtod`, need `--sse`.
+- `math.h` works with a compiler without the GNU builtins (TCC): the
+  classification macros read the value's bits instead.
 - `dlfcn.h` is implemented by the loader, which only PIE programs carry
   (`build-user.sh --pie`). In a static program, using `dlopen` is a link
   error.
 - `select` and `poll` aim for consistent use rather than exhaustive POSIX
   compatibility; not every descriptor type has full Unix semantics.
+- `fcntl` takes `F_DUPFD`, `F_GETFL`/`F_SETFL` and the record locks
+  `F_GETLK`, `F_SETLK` and `F_SETLKW` with `struct flock`. `F_GETFD` and
+  `F_SETFD` are defined but refused with `EINVAL`.
+- Record locks are advisory and belong to the process, as POSIX has them:
+  closing any descriptor of the file releases all of the process's locks on
+  it, a child of `fork` holds none, and exit releases them all. A conflict is
+  `EAGAIN` under `F_SETLK`; `F_SETLKW` waits, and fails with `EDEADLK` when
+  waiting would close a cycle of processes waiting on each other. Only files
+  have locks: a pipe, a device or a socket is `EINVAL`. The table holds 128
+  ranges for the whole system, then `ENOLCK`
+  ([FILE_LOCKS.md](../../../../docs/kernel/FILE_LOCKS.md)). SUN has the
+  same locks as `sxn_lock_file`, owned by the open file as `LockFileEx`'s.
 - Threads (`pthread.h`): create, join, detach, exit, mutexes (normal,
   recursive, error-checking), condition variables, once and keys, plus
   `__thread` variables in the executable. No cancellation, read-write locks,
@@ -269,4 +320,5 @@ reached through the standard headers. Its practical limits:
 - a resolver API (`getaddrinfo`, `gethostbyname`)
 - job control and a configurable line discipline
 - `link`, `symlink`, `readlink`, `utime*`
+- mandatory locks, `flock` and `lockf` (record locks are `fcntl`'s, advisory)
 - audio capture and `mmap`/shared buffers for audio

@@ -111,6 +111,20 @@ void sx_process_exit(int code) __attribute__((noreturn));
  * system log when standard error is not the console), the system log in the
  * native one. */
 void sx_loader_report(const char* text, unsigned long length);
+/* What the C library's clocks, sleeps, randomness and identity stand on, the
+ * same way: weak and POSIX in the runtime, the native calls in SUN's, so
+ * time(), gettimeofday(), clock_gettime(), nanosleep(), getentropy(),
+ * getrandom(), getpid() and getuid() mean the same in both subsystems.
+ * epoch: seconds since 1970 UTC, 0 when the machine has no date. monotonic:
+ * nanoseconds since boot. sleep: 0 or -1. entropy: the bytes written (at
+ * most 4096) or a negative SAVANXP_E* code. pid: the process id. identity:
+ * 0 or a negative code. */
+unsigned long long sx_clock_epoch_seconds(void);
+unsigned long long sx_clock_monotonic_ns(void);
+int sx_clock_sleep_ms(unsigned long milliseconds);
+long sx_entropy_fill(void* buffer, unsigned long length);
+long sx_process_id(void);
+long sx_identity_query(struct savanxp_identity* out);
 /* Deja una seccion, evento, semaforo o timer en la cola de handles del pipe;
  * `pipe_fd` es el extremo de escritura. -SAVANXP_EAGAIN con la cola llena. */
 long pipe_send_handle(int pipe_fd, int handle);
@@ -132,6 +146,19 @@ long realtime(struct savanxp_realtime* value);
 long set_realtime(const struct savanxp_realtime* value);
 long savanxp_sync(void);
 long savanxp_fsync(int fd);
+/* The kernel's cryptographic generator (docs/kernel/RANDOM.md): bytes, or
+ * -EAGAIN while it is not seeded; and its state. getrandom(2) and
+ * getentropy(3) are the POSIX faces of the first. */
+long savanxp_getrandom(void* buffer, unsigned long length, unsigned flags);
+long random_status(struct savanxp_random_status* status);
+/* Whether the date can be believed (docs/kernel/TIME.md). 0 or -EINVAL. */
+long clock_status(struct savanxp_clock_status* status);
+/* The index-th storage device and where it is mounted
+ * (docs/userland/DISK_MANAGEMENT.md): 1 when written, 0 past the last one. */
+long storage_snapshot(unsigned long index, struct savanxp_storage_device* device);
+/* The hardware inventory (docs/kernel/DEVICE_INVENTORY.md), parents first:
+ * how many instances there are; at most `count` written. */
+long device_snapshot(struct savanxp_device_info* devices, unsigned long count);
 /* Informe de consistencia del volumen SxFS montado. Solo lectura: no repara y
  * no modifica nada. Negativo si el volumen no esta disponible. */
 long fscheck(struct savanxp_fscheck_report* report);
@@ -261,6 +288,13 @@ int clipboard_get_format(const char *name, void *buffer, int capacity);
  * them) and its length; -ENOENT past the last one. */
 int clipboard_enum_format(int index, char *name, int name_capacity);
 
+/* The same three on `/dev/dragdata`, the store a drag carries its formats in
+ * (docs/desktop/DRAG_AND_DROP.md): a source sets them before gfx_drag_start,
+ * a target reads them on the drop. */
+int dragdata_set_formats(const struct clipboard_format *formats, int count);
+int dragdata_get_format(const char *name, void *buffer, int capacity);
+int dragdata_enum_format(int index, char *name, int name_capacity);
+
 /* argv[0] as the program was started (0 if unknown), kept by crt0. */
 const char* sx_program_path(void);
 long gfx_open(struct savanxp_gfx_context* context);
@@ -315,11 +349,34 @@ int gfx_shell_window_list_fd(void);
 long gfx_desktop_set_cursor_shape(const struct savanxp_gfx_context* context, uint32_t shape);
 /* SetWindowText: a new window title; icon, accent and style stay as published
  * from the program's resources. Titles longer than
- * SAVANXP_WM_PRESENTATION_TITLE_CAPACITY - 1 are cut. The POSIX side of
+ * SAVANXP_WM_LONG_TITLE_CAPACITY - 1 are cut. The POSIX side of
  * sxnwm_set_title. 0, -EINVAL or -EIO. */
+/* The POSIX side of sxnwm_settings_changed: a setting every window draws
+ * with changed (SAVANXP_WM_SETTINGS_*), already saved; windowd tells every
+ * process. From a main window. 0, -EINVAL or the WM's answer. */
+long gfx_settings_changed(const struct savanxp_gfx_context* context, uint32_t changed);
+/* The SAVANXP_WM_SETTINGS_* the WM announced since the last call, 0 for
+ * none; reading clears them. sxgui_app reloads the interface faces and
+ * repaints on SAVANXP_WM_SETTINGS_FONTS; a program with its own loop calls
+ * it once a turn (the desktop does). */
+uint32_t gfx_take_settings_changed(void);
 /* Fullscreen at desktop resolution; restores window geometry when disabled. */
 long gfx_set_fullscreen(const struct savanxp_gfx_context* context, int enabled);
+/* Request relative pointer input while the main window is active. The WM
+ * suspends the capture when the window loses focus. */
+long gfx_set_pointer_capture(const struct savanxp_gfx_context* context, int enabled);
 long gfx_query_pointer(const struct savanxp_gfx_context* context, struct savanxp_wm_desktop_pointer* out);
+/* Drag and drop (docs/desktop/DRAG_AND_DROP.md), the POSIX side of
+ * sxnwm_drag_start and sxnwm_drag_reply. gfx_drag_start starts a drag from
+ * the main window, allowing SAVANXP_DRAG_EFFECT_* (set the formats with
+ * dragdata_set_formats first; the WM ignores it unless the left button is
+ * held on this process). gfx_poll_window_drag reads the next drag record of
+ * a window: ENTER, OVER, LEAVE and DROP as a target, END as the source; 1
+ * read, 0 none. gfx_drag_reply answers an ENTER or OVER with the effect the
+ * window would take there, 0 for none. */
+long gfx_drag_start(const struct savanxp_gfx_context* context, uint32_t effects);
+int gfx_poll_window_drag(const struct savanxp_gfx_context* context, struct savanxp_wm_drag_event* event);
+long gfx_drag_reply(const struct savanxp_gfx_context* context, uint32_t drag, uint32_t effect);
 long gfx_set_title(const struct savanxp_gfx_context* context, const char* title);
 /* Pide el tamano de area util que necesita el contenido de la ventana. Es una
  * sugerencia: el WM la recorta y solo la atiende mientras la ventana siga en
@@ -369,6 +426,9 @@ long gfx_set_display_mode(const struct savanxp_gfx_context* context, uint32_t wi
 /* Puntero de la ventana de `context`, sea la principal o una con dueno. Comparte
  * el pipe y el reparto con gfx_poll_event/gfx_poll_pointer. */
 int gfx_poll_window_pointer(const struct savanxp_gfx_context* context, struct savanxp_gui_pointer_event* event);
+/* Read a captured motion record from the main window without blocking.
+ * Returns 1 for an event, 0 while empty, or a negative error. */
+int gfx_poll_window_motion(const struct savanxp_gfx_context* context, struct savanxp_gui_pointer_motion* event);
 /* Pixel and text primitives are the platform's: sxgfx/pixels.h. */
 
 int result_is_error(long result);

@@ -738,6 +738,9 @@ int main(void)
 {
     unsigned long next_wallpaper_check_ms = 0;
 
+    /* The taskbar, the Start menu and the popups are drawn in the interface
+     * faces from /system/fonts, like every program's (docs/desktop/UI_FONTS.md). */
+    (void)sxgui_load_interface_faces();
     /* It closes its popups and taskbar itself when windowd goes away. */
     gfx_handle_close(1);
     if (gfx_open_shell(&g_background) < 0)
@@ -813,6 +816,17 @@ int main(void)
         if (desktop_view_tick())
         {
             g_background_repaint = 1;
+        }
+        /* The person picked other interface faces (Display Properties'
+         * Appearance tab): the icons' labels and the taskbar are drawn
+         * again with them, and an open menu, measured with the old ones,
+         * closes. */
+        if ((gfx_take_settings_changed() & SAVANXP_WM_SETTINGS_FONTS) != 0u)
+        {
+            (void)sxgui_reload_interface_faces();
+            desktop_close_popups();
+            g_background_repaint = 1;
+            g_taskbar_repaint = 1;
         }
 
         if (now >= next_wallpaper_check_ms)

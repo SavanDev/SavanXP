@@ -44,6 +44,7 @@ set(SAVANXP_ISO_IMAGE "${SAVANXP_OUTPUT_ROOT}/SavanXP.iso")
 set(SAVANXP_TOOLS_ROOT "${SAVANXP_OUTPUT_ROOT}/tools")
 set(SAVANXP_SXFS_CLI "${SAVANXP_TOOLS_ROOT}/sxfs-cli")
 set(SAVANXP_FAT_IMAGE "${SAVANXP_TOOLS_ROOT}/fat-image")
+set(SAVANXP_GPT_IMAGE "${SAVANXP_TOOLS_ROOT}/gpt-image")
 
 # Prefer the `python3` command on PATH, the one a developer runs. FindPython3
 # alone walks PATH directory by directory looking for versioned names, so a
@@ -62,6 +63,11 @@ find_program(SAVANXP_OBJCOPY NAMES llvm-objcopy REQUIRED)
 find_program(SAVANXP_READELF NAMES llvm-readelf REQUIRED)
 # The SDK sysroot's archives (tools/make-sdk.sh).
 find_program(SAVANXP_AR NAMES llvm-ar REQUIRED)
+find_program(SAVANXP_SUDO NAMES sudo)
+if(SAVANXP_SUDO)
+    set(SAVANXP_HOST_SUDO "${SAVANXP_SUDO}")
+endif()
+file(GENERATE OUTPUT "${SAVANXP_TOOLS_ROOT}/sudo.path" CONTENT "${SAVANXP_HOST_SUDO}\n")
 find_program(SAVANXP_XORRISO NAMES xorriso)
 if(NOT SAVANXP_XORRISO)
     set(SAVANXP_XORRISO xorriso)
@@ -238,7 +244,13 @@ set(SAVANXP_KERNEL_SOURCES
     kernel/rtl8139.cpp
     kernel/rtl8168.cpp
     kernel/virtio_net.cpp
+    kernel/virtio_rng.cpp
+    kernel/random.cpp
     kernel/pci.cpp
+    kernel/inventory.cpp
+    kernel/inventory_rules.cpp
+    kernel/lifecycle.cpp
+    kernel/lifecycle_selftest.cpp
     kernel/input.cpp
     kernel/keyboard.cpp
     kernel/tty.cpp
@@ -288,6 +300,7 @@ set(SAVANXP_KERNEL_SOURCES
     kernel/process.cpp
     kernel/native_dispatch.cpp
     kernel/sx.cpp
+    kernel/file_lock.cpp
     kernel/sx_file.cpp
     kernel/subsystem.cpp
     kernel/panic.cpp
@@ -505,6 +518,29 @@ else()
         "FFmpeg. Construi ports/ffmpeg primero. El registro lo descarta.")
 endif()
 
+# OpenSSL, like FFmpeg, is a port the tree consumes when it has been built
+# (ports/openssl): /lib/libcrypto.so.0.4 and /lib/libssl.so.0.4, with the
+# release's headers and the ones its configuration generates.
+set(SAVANXP_OPENSSL_SOURCE "${SAVANXP_OUTPUT_ROOT}/ports/openssl/work/openssl-3.5.3")
+set(SAVANXP_OPENSSL_BUILD "${SAVANXP_OUTPUT_ROOT}/ports/openssl/work/build")
+set(SAVANXP_HAVE_OPENSSL OFF)
+if(EXISTS "${SAVANXP_OUTPUT_ROOT}/external/libcrypto.so.0.4"
+   AND EXISTS "${SAVANXP_OUTPUT_ROOT}/external/libssl.so.0.4"
+   AND EXISTS "${SAVANXP_OPENSSL_SOURCE}/include/openssl/ssl3.h"
+   AND EXISTS "${SAVANXP_OPENSSL_BUILD}/include/openssl/ssl.h")
+    set(SAVANXP_HAVE_OPENSSL ON)
+    foreach(library IN ITEMS libcrypto libssl)
+        add_library(${library} SHARED IMPORTED GLOBAL)
+        set_target_properties(${library} PROPERTIES
+            IMPORTED_LOCATION "${SAVANXP_OUTPUT_ROOT}/external/${library}.so.0.4"
+            INTERFACE_INCLUDE_DIRECTORIES
+                "${SAVANXP_OPENSSL_BUILD}/include;${SAVANXP_OPENSSL_SOURCE}/include")
+    endforeach()
+    message(STATUS "openssl: the tree uses ${SAVANXP_OUTPUT_ROOT}/external/libssl.so.0.4")
+else()
+    message(STATUS "openssl: not built; run ports/openssl/build.sh for ssltest and sunssltest")
+endif()
+
 function(savanxp_runtime_variant)
     set(options PIC)
     set(oneValueArgs NAME)
@@ -644,6 +680,8 @@ add_custom_target(savanxp_build_number
 add_dependencies(savanxp_generated_headers savanxp_build_number)
 target_sources(savanxp_kernel_objects PRIVATE ${SAVANXP_GENERATED_HEADER_FILES})
 
+include("${CMAKE_SOURCE_DIR}/cmake/NetSurf.cmake")
+include("${CMAKE_SOURCE_DIR}/cmake/FreeType.cmake")
 include("${CMAKE_SOURCE_DIR}/cmake/UserPrograms.cmake")
 include("${CMAKE_SOURCE_DIR}/cmake/SystemServices.cmake")
 
@@ -679,7 +717,8 @@ endif()
 file(GLOB_RECURSE SAVANXP_SXE_MANIFESTS CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/subsystems/posix/userland/*.sxres"
     "${CMAKE_SOURCE_DIR}/system/*.sxres"
-    "${CMAKE_SOURCE_DIR}/subsystems/win32/host/*.sxres")
+    "${CMAKE_SOURCE_DIR}/subsystems/win32/host/*.sxres"
+    "${CMAKE_SOURCE_DIR}/subsystems/linux/x11/*.sxres")
 file(GLOB_RECURSE SAVANXP_SXE_ASSETS CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/assets/desktop/icons/*.png"
     "${CMAKE_SOURCE_DIR}/subsystems/posix/userland/*.png"
@@ -702,6 +741,7 @@ add_custom_command(OUTPUT "${SAVANXP_SXE_STAMP}"
             --manifest-dir "${CMAKE_SOURCE_DIR}/system/nightwood"
             --manifest-dir "${CMAKE_SOURCE_DIR}/system/taskmgr"
             --manifest-dir "${CMAKE_SOURCE_DIR}/system/diskmgmt"
+            --manifest-dir "${CMAKE_SOURCE_DIR}/system/devmgmt"
             --manifest-dir "${CMAKE_SOURCE_DIR}/system/sound"
             --manifest-dir "${CMAKE_SOURCE_DIR}/system/mouse"
             --manifest-dir "${CMAKE_SOURCE_DIR}/system/display"
@@ -712,6 +752,8 @@ add_custom_command(OUTPUT "${SAVANXP_SXE_STAMP}"
             --manifest-dir "${CMAKE_SOURCE_DIR}/system/sxbide"
             # The Win32 subsystem's host, whose sources live with the subsystem.
             --manifest-dir "${CMAKE_SOURCE_DIR}/subsystems/win32/host"
+            # SSL's X11 server, whose windows carry the Linux program icon.
+            --manifest-dir "${CMAKE_SOURCE_DIR}/subsystems/linux/x11"
             ${SAVANXP_SXE_ARGUMENTS}
     COMMAND "${CMAKE_COMMAND}" -E touch "${SAVANXP_SXE_STAMP}"
     DEPENDS
@@ -790,6 +832,13 @@ target_include_directories(savanxp-gfx2d-test PRIVATE
     "${CMAKE_SOURCE_DIR}/subsystems/posix/sdk/v1/include")
 set_target_properties(savanxp-gfx2d-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
 
+# The text primitives of pixels.c drawing for real, baked faces and installed
+# ones (docs/desktop/UI_FONTS.md, "Faces at run time"); gfx2d-test stubs them.
+add_executable(savanxp-pixels-text-test system/gfx/pixels.c tests/host/pixels_text_test.c)
+target_include_directories(savanxp-pixels-text-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
+target_compile_options(savanxp-pixels-text-test PRIVATE -O1 -Wall -Wextra)
+add_test(NAME pixels-text-test COMMAND savanxp-pixels-text-test)
+
 # Exercise the real call-free menu selector without retaining painting code.
 add_executable(savanxp-sxgui-menu-test system/gfx/sxgui.c tests/host/sxgui_menu_test.c)
 target_include_directories(savanxp-sxgui-menu-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
@@ -819,6 +868,17 @@ target_include_directories(savanxp-sxgui-propgrid-test PRIVATE
 target_compile_options(savanxp-sxgui-propgrid-test PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
 target_link_options(savanxp-sxgui-propgrid-test PRIVATE -Wl,--gc-sections)
 add_test(NAME sxgui-propgrid-test COMMAND savanxp-sxgui-propgrid-test)
+
+# The icon view's groups: rows, hits, keys and scrolling with headers.
+add_executable(savanxp-sxgui-iconview-test
+    system/gfx/sxgui.c system/gfx/gfx2d.c system/gfx/pixels.c system/gfx/sxchrome.c
+    tests/host/sxgui_iconview_test.c)
+target_include_directories(savanxp-sxgui-iconview-test PRIVATE
+    "${CMAKE_SOURCE_DIR}/include"
+    "${CMAKE_SOURCE_DIR}/subsystems/posix/sdk/v1/include")
+target_compile_options(savanxp-sxgui-iconview-test PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
+target_link_options(savanxp-sxgui-iconview-test PRIVATE -Wl,--gc-sections)
+add_test(NAME sxgui-iconview-test COMMAND savanxp-sxgui-iconview-test)
 
 # SXGUI's design surface: inert widgets, grab handles, the snap grid.
 add_executable(savanxp-sxgui-design-test
@@ -905,11 +965,103 @@ target_include_directories(savanxp-sximg-test PRIVATE
 target_compile_options(savanxp-sximg-test PRIVATE -O1 -Wall -Wextra)
 set_target_properties(savanxp-sximg-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
 
+# libsxfont over the host build of FreeType (docs/desktop/FONT_LIBRARY.md):
+# the self-test fonttest runs on SavanXP, over the Liberation faces in assets/.
+add_executable(savanxp-sxfont-test
+    system/font/sxfont.c
+    system/font/sxfont_selftest.c
+    system/gfx/pixels.c
+    tests/host/sxfont_test.c)
+target_include_directories(savanxp-sxfont-test PRIVATE
+    "${CMAKE_SOURCE_DIR}/system/font"
+    "${CMAKE_SOURCE_DIR}/include"
+    "${CMAKE_SOURCE_DIR}/subsystems/posix/sdk/v1/include")
+target_link_libraries(savanxp-sxfont-test PRIVATE freetype_host)
+target_compile_definitions(savanxp-sxfont-test PRIVATE
+    SAVANXP_FONT_DIR="${CMAKE_SOURCE_DIR}/assets/fonts/liberation")
+target_compile_options(savanxp-sxfont-test PRIVATE -O1 -Wall -Wextra)
+
+# The interface faces from files against the baked tables they replace
+# (docs/desktop/UI_FONTS.md, "Interface faces from files").
+add_executable(savanxp-ui-face-files-test
+    system/font/sxfont.c
+    tests/host/ui_face_files_test.c)
+target_include_directories(savanxp-ui-face-files-test PRIVATE
+    "${CMAKE_SOURCE_DIR}/include"
+    "${CMAKE_SOURCE_DIR}/system/gfx"
+    "${CMAKE_SOURCE_DIR}/subsystems/posix/sdk/v1/include")
+target_link_libraries(savanxp-ui-face-files-test PRIVATE freetype_host)
+target_compile_definitions(savanxp-ui-face-files-test PRIVATE
+    SAVANXP_UI_FONT_DIR="${CMAKE_SOURCE_DIR}/assets/desktop/fonts")
+target_compile_options(savanxp-ui-face-files-test PRIVATE -O1 -Wall -Wextra -Wno-unused-const-variable -Wno-unused-function)
+
+# appearance.cfg and the loader that installs its faces (include/sxfont/ui.h).
+add_executable(savanxp-sxfont-ui-test
+    system/font/sxfont.c
+    system/font/sxfont_ui.c
+    system/gfx/pixels.c
+    tests/host/sxfont_ui_test.c)
+target_include_directories(savanxp-sxfont-ui-test PRIVATE
+    "${CMAKE_SOURCE_DIR}/include"
+    "${CMAKE_SOURCE_DIR}/subsystems/posix/sdk/v1/include")
+target_link_libraries(savanxp-sxfont-ui-test PRIVATE freetype_host)
+target_compile_definitions(savanxp-sxfont-ui-test PRIVATE
+    SAVANXP_UI_FONT_DIR="${CMAKE_SOURCE_DIR}/assets/desktop/fonts"
+    SAVANXP_LIBERATION_DIR="${CMAKE_SOURCE_DIR}/assets/fonts/liberation")
+target_compile_options(savanxp-sxfont-ui-test PRIVATE -O1 -Wall -Wextra)
+
 # Pure viewport geometry used by the native image viewer.
 add_executable(savanxp-imgview-test system/imgview/view.c tests/host/imgview_test.c)
 target_include_directories(savanxp-imgview-test PRIVATE "${CMAKE_SOURCE_DIR}/system/imgview")
 target_compile_options(savanxp-imgview-test PRIVATE -O1 -Wall -Wextra)
 add_test(NAME imgview-view-test COMMAND savanxp-imgview-test)
+
+# SUN's DNS wire format (include/sxn/sxndns.h): replies that belong to someone
+# else, replies whose bytes lie, every cut of a good reply and TCP framing.
+add_executable(savanxp-sxndns-message-test system/runtime/sxndns_message.c
+    tests/host/sxndns_message_test.c)
+target_include_directories(savanxp-sxndns-message-test PRIVATE "${CMAKE_SOURCE_DIR}/system/runtime")
+target_compile_options(savanxp-sxndns-message-test PRIVATE -O1 -Wall -Wextra)
+add_test(NAME sxndns-message-test COMMAND savanxp-sxndns-message-test)
+
+# SUN's HTTP wire format (include/sxn/sxnhttp.h): URLs and their resolution,
+# and the response parser fed whole, split at every byte and byte by byte.
+add_executable(savanxp-sxnhttp-message-test system/runtime/sxnhttp_message.c
+    tests/host/sxnhttp_message_test.c)
+target_include_directories(savanxp-sxnhttp-message-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
+target_compile_options(savanxp-sxnhttp-message-test PRIVATE -O1 -Wall -Wextra)
+add_test(NAME sxnhttp-message-test COMMAND savanxp-sxnhttp-message-test)
+
+# Web Viewer's engine libraries (docs/desktop/WEBVIEWER_ENGINE.md): NetSurf's
+# MIT libraries built for the host, the engine's self-test, and every page of
+# the corpus parsed and styled.
+add_executable(savanxp-webengine-test
+    system/webview/engine/webengine.c
+    system/webview/engine/webengine_html.c
+    system/webview/engine/webengine_select.c
+    system/webview/engine/webengine_selftest.c
+    tests/host/webengine_test.c)
+target_include_directories(savanxp-webengine-test PRIVATE "${CMAKE_SOURCE_DIR}/system/webview/engine")
+target_link_libraries(savanxp-webengine-test PRIVATE netsurf_css_host netsurf_dom_host)
+target_compile_options(savanxp-webengine-test PRIVATE -O1 -Wall -Wextra)
+# With AddressSanitizer where the host has it: its leak checker sees every
+# malloc in the process, the libraries' too, so a reference the glue keeps by
+# mistake -- which keeps a whole document alive -- fails the test.
+include(CheckCSourceCompiles)
+# The toolchain makes try_compile build a static library; the probe must link.
+set(SAVANXP_SAVED_TRY_COMPILE_TYPE "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
+set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+set(CMAKE_REQUIRED_FLAGS -fsanitize=address)
+set(CMAKE_REQUIRED_LINK_OPTIONS -fsanitize=address)
+check_c_source_compiles("int main(void) { return 0; }" SAVANXP_HOST_LINKS_ASAN)
+unset(CMAKE_REQUIRED_FLAGS)
+unset(CMAKE_REQUIRED_LINK_OPTIONS)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE "${SAVANXP_SAVED_TRY_COMPILE_TYPE}")
+if(SAVANXP_HOST_LINKS_ASAN)
+    target_compile_options(savanxp-webengine-test PRIVATE -fsanitize=address -fno-omit-frame-pointer)
+    target_link_options(savanxp-webengine-test PRIVATE -fsanitize=address)
+endif()
+add_test(NAME webengine-test COMMAND savanxp-webengine-test "${CMAKE_SOURCE_DIR}/tools/webview-test-www")
 
 # The SxBASIC core (docs/userland/SXBASIC.md): programs and what they print,
 # compile and runtime errors, and the console sample against its expected output.
@@ -1190,6 +1342,14 @@ target_compile_options(savanxp-kernel-memory-compare-test PRIVATE -O1 -Wall -Wex
 set_target_properties(savanxp-kernel-memory-compare-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
 add_test(NAME kernel-memory-compare-test COMMAND savanxp-kernel-memory-compare-test)
 
+# The kernel generator's ChaCha20 and BLAKE2s (docs/kernel/RANDOM.md) against
+# RFC 8439, RFC 7693 and hashlib's digests at every block boundary.
+add_executable(savanxp-random-crypto-test tests/host/random_crypto_test.cpp)
+target_include_directories(savanxp-random-crypto-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
+target_compile_options(savanxp-random-crypto-test PRIVATE -O1 -Wall -Wextra -Werror)
+set_target_properties(savanxp-random-crypto-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
+add_test(NAME random-crypto-test COMMAND savanxp-random-crypto-test)
+
 # The relative pointer speed (docs/kernel/INPUT.md#pointer-speed): plain
 # arithmetic, compiled as the kernel compiles it.
 add_executable(savanxp-pointer-motion-test tests/host/pointer_motion_test.cpp)
@@ -1215,6 +1375,20 @@ target_compile_options(savanxp-framebuffer-layout-test PRIVATE -O1 -Wall -Wextra
 set_target_properties(savanxp-framebuffer-layout-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
 add_test(NAME framebuffer-layout-test COMMAND savanxp-framebuffer-layout-test)
 
+# D1 of docs/roadmaps/open/DRIVERS_ROADMAP.md: the pure half of the hardware
+# inventory (docs/kernel/DEVICE_INVENTORY.md), compiled as the kernel compiles it.
+add_executable(savanxp-device-inventory-test kernel/inventory_rules.cpp tests/host/device_inventory_test.cpp)
+target_include_directories(savanxp-device-inventory-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
+target_compile_options(savanxp-device-inventory-test PRIVATE -O1 -Wall -Wextra -Werror)
+set_target_properties(savanxp-device-inventory-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
+add_test(NAME device-inventory-test COMMAND savanxp-device-inventory-test)
+
+add_executable(savanxp-lifecycle-test kernel/lifecycle.cpp tests/host/lifecycle_test.cpp)
+target_include_directories(savanxp-lifecycle-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
+target_compile_options(savanxp-lifecycle-test PRIVATE -O1 -Wall -Wextra -Werror)
+set_target_properties(savanxp-lifecycle-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
+add_test(NAME lifecycle-test COMMAND savanxp-lifecycle-test)
+
 add_test(NAME audio-wav-test COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_SOURCE_DIR}/tests/host/audio_wav_test.py")
 
@@ -1229,6 +1403,10 @@ add_test(NAME cursor-cur-test COMMAND savanxp-cursor-cur-test "${CMAKE_SOURCE_DI
 # (docs/third-party/LICENSE_NOTICES.md).
 add_test(NAME license-notices-test COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_SOURCE_DIR}/tools/stage_licenses.py" check --root "${CMAKE_SOURCE_DIR}")
+
+# The .sxmeta SUBSYSTEM mirror follows the build (docs/userland/SXE_FORMAT.md).
+add_test(NAME sxe-resources-test COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_SOURCE_DIR}/tests/host/sxe_resources_test.py" --root "${CMAKE_SOURCE_DIR}")
 
 # The shell's `help` lists every installed command (docs/desktop/CONSOLE.md).
 add_test(NAME shell-help-test COMMAND "${Python3_EXECUTABLE}"
@@ -1246,7 +1424,7 @@ target_link_options(savanxp-compositor-effects-test PRIVATE -Wl,--gc-sections)
 add_test(NAME compositor-effects-test COMMAND savanxp-compositor-effects-test)
 
 add_custom_target(savanxp_tests
-    DEPENDS savanxp-sxgui-menu-test savanxp-sxgui-textedit-test savanxp-sxgui-propgrid-test savanxp-sxgui-design-test savanxp-imgview-test savanxp-sxbasic-test savanxp-sxjpeg-test savanxp-compositor-effects-test savanxp-cursor-cur-test savanxp-audio-preference-io-test savanxp-kernel-memory-compare-test savanxp-pointer-motion-test savanxp-region-list-test savanxp-framebuffer-layout-test savanxp-audio-preferences-test savanxp-audio-peak-meter-test savanxp-audio-devices-test savanxp-azalia-capture-test savanxp-jack-policy-test savanxp-sxmidi-fm-test savanxp-azalia-test savanxp-gfx2d-test savanxp-sxgl-test savanxp-audio-test savanxp-partition-test savanxp-acpi-tables-test savanxp-iommu-tables-test savanxp-amd-vi-tables-test savanxp-sxdisk-test savanxp-block-writeback-test savanxp-sxfs-volume-test savanxp-sxfs-namespace-test savanxp-sxfs-vfs-test savanxp-sxfs-recovery-test savanxp-fs-registry-test savanxp-fat-volume-test savanxp-fat-vfs-test savanxp-kernel-audio-gain-test savanxp-ccleste-wav-test savanxp-sxmidi-test savanxp-doom-mus-test savanxp-sximg-test
+    DEPENDS savanxp-sxgui-menu-test savanxp-sxgui-textedit-test savanxp-sxgui-propgrid-test savanxp-sxgui-iconview-test savanxp-sxgui-design-test savanxp-imgview-test savanxp-sxndns-message-test savanxp-sxnhttp-message-test savanxp-webengine-test savanxp-sxbasic-test savanxp-sxjpeg-test savanxp-compositor-effects-test savanxp-cursor-cur-test savanxp-audio-preference-io-test savanxp-kernel-memory-compare-test savanxp-random-crypto-test savanxp-pointer-motion-test savanxp-region-list-test savanxp-framebuffer-layout-test savanxp-device-inventory-test savanxp-lifecycle-test savanxp-audio-preferences-test savanxp-audio-peak-meter-test savanxp-audio-devices-test savanxp-azalia-capture-test savanxp-jack-policy-test savanxp-sxmidi-fm-test savanxp-azalia-test savanxp-gfx2d-test savanxp-sxgl-test savanxp-audio-test savanxp-partition-test savanxp-acpi-tables-test savanxp-iommu-tables-test savanxp-amd-vi-tables-test savanxp-sxdisk-test savanxp-block-writeback-test savanxp-sxfs-volume-test savanxp-sxfs-namespace-test savanxp-sxfs-vfs-test savanxp-sxfs-recovery-test savanxp-fs-registry-test savanxp-fat-volume-test savanxp-fat-vfs-test savanxp-kernel-audio-gain-test savanxp-ccleste-wav-test savanxp-sxmidi-test savanxp-doom-mus-test savanxp-sximg-test savanxp-sxfont-test savanxp-pixels-text-test savanxp-ui-face-files-test savanxp-sxfont-ui-test
     COMMENT "Building SavanXP host tests")
 add_test(NAME gfx2d-test COMMAND savanxp-gfx2d-test)
 add_test(NAME sxgl-test COMMAND savanxp-sxgl-test)
@@ -1255,6 +1433,9 @@ add_test(NAME kernel-audio-gain-test COMMAND savanxp-kernel-audio-gain-test)
 add_test(NAME ccleste-wav-test COMMAND savanxp-ccleste-wav-test)
 add_test(NAME sxmidi-test COMMAND savanxp-sxmidi-test)
 add_test(NAME sximg-test COMMAND savanxp-sximg-test)
+add_test(NAME sxfont-test COMMAND savanxp-sxfont-test)
+add_test(NAME ui-face-files-test COMMAND savanxp-ui-face-files-test)
+add_test(NAME sxfont-ui-test COMMAND savanxp-sxfont-ui-test)
 add_test(NAME doom-mus-test COMMAND savanxp-doom-mus-test)
 add_test(NAME partition-test COMMAND savanxp-partition-test)
 add_test(NAME acpi-tables-test COMMAND savanxp-acpi-tables-test)
@@ -1316,6 +1497,23 @@ add_custom_command(OUTPUT "${SAVANXP_FAT_IMAGE}"
     VERBATIM
 )
 add_custom_target(savanxp_fat_image DEPENDS "${SAVANXP_FAT_IMAGE}")
+add_custom_command(OUTPUT "${SAVANXP_GPT_IMAGE}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${SAVANXP_TOOLS_ROOT}"
+    COMMAND "${SAVANXP_HOST_CC}" -std=c11 -O2 -Wall -Wextra
+            -I "${CMAKE_SOURCE_DIR}/include"
+            "${CMAKE_SOURCE_DIR}/tools/gpt_image.c"
+            "${CMAKE_SOURCE_DIR}/libsxdisk/sxdisk.c" -o "${SAVANXP_GPT_IMAGE}"
+    DEPENDS tools/gpt_image.c libsxdisk/sxdisk.c include/sxdisk/sxdisk.h include/shared/crc32.h
+    COMMENT "Building gpt-image"
+    VERBATIM
+)
+add_custom_target(savanxp_gpt_image DEPENDS "${SAVANXP_GPT_IMAGE}")
+add_custom_target(savanxp_install_files)
+add_dependencies(savanxp_install_files savanxp_sxfs_cli savanxp_fat_image savanxp_gpt_image)
+add_dependencies(savanxp_tests savanxp_gpt_image savanxp_fat_image)
+add_test(NAME prepare-disk-test
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_SOURCE_DIR}/tests/host/prepare_disk_test.py" --tools "${SAVANXP_TOOLS_ROOT}")
 add_test(NAME sxfs-compaction-test
     COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/tests/host/sxfs_compaction_test.py"
@@ -1356,6 +1554,19 @@ add_test(NAME smoke-runner-layout-test
     COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/tests/host/smoke_runner_layout_test.py"
             --root "${CMAKE_SOURCE_DIR}")
+# build.sh --quiet (docs/build/BUILD_CMAKE.md, "Quiet output").
+add_test(NAME build-log-summary-test
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_SOURCE_DIR}/tests/host/build_log_summary_test.py"
+            --root "${CMAKE_SOURCE_DIR}")
+# The commit hooks (docs/build/BUILD_CMAKE.md, "Commit checks").
+add_test(NAME check-commit-test
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_SOURCE_DIR}/tests/host/check_commit_test.py"
+            --root "${CMAKE_SOURCE_DIR}")
+add_test(NAME qemu-disk-test
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_SOURCE_DIR}/tests/host/qemu_disk_test.py")
 add_test(NAME tcp-echo-server-test
     COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/tests/host/tcp_echo_server_test.py"
@@ -1394,7 +1605,8 @@ foreach(target IN LISTS SAVANXP_RESCUE_PROGRAMS)
                 "${SAVANXP_ROOTFS_ROOT}/bin/$<TARGET_FILE_NAME:${target}>"
     )
 endforeach()
-if(SAVANXP_SMOKE_COMMAND)
+# Compared as a string: if(VAR) would read a command named false, off or no as unset.
+if(NOT SAVANXP_SMOKE_COMMAND STREQUAL "")
     list(APPEND SAVANXP_STAGE_COMMANDS
         COMMAND "${CMAKE_COMMAND}" -E rm -f "${SAVANXP_ROOTFS_ROOT}/SMOKE"
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/write_smoke_spec.py"
@@ -1502,6 +1714,15 @@ add_custom_target(savanxp_diskfs
     ${SAVANXP_LIB_COPY_COMMANDS}
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
             "${CMAKE_SOURCE_DIR}/diskfs" "${SAVANXP_DISKFS_ROOT}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${SAVANXP_DISKFS_ROOT}/system/fonts"
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory
+            "${CMAKE_SOURCE_DIR}/assets/fonts/liberation" "${SAVANXP_DISKFS_ROOT}/system/fonts"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f
+            "${SAVANXP_DISKFS_ROOT}/system/fonts/LICENSE" "${SAVANXP_DISKFS_ROOT}/system/fonts/AUTHORS"
+    COMMAND "${CMAKE_COMMAND}" -E copy
+            "${CMAKE_SOURCE_DIR}/assets/desktop/fonts/MSSansSerif.ttf"
+            "${CMAKE_SOURCE_DIR}/assets/desktop/fonts/RetroSans.ttf"
+            "${SAVANXP_DISKFS_ROOT}/system/fonts/"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${SAVANXP_DISKFS_ROOT}/system/cursors"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
             "${CMAKE_SOURCE_DIR}/assets/desktop/cursors" "${SAVANXP_DISKFS_ROOT}/system/cursors"
@@ -1715,6 +1936,7 @@ add_custom_target(savanxp_sdk
 # The sysroot ships the system's shared libraries (runtime/libraries.txt) from
 # the staged disk tree, which savanxp_diskfs wipes and refills: it must be done.
 add_dependencies(savanxp_sdk savanxp_diskfs)
+add_dependencies(savanxp_install_files savanxp_image savanxp_sdk)
 
 add_custom_target(savanxp
     DEPENDS savanxp_image savanxp_disk savanxp_sdk

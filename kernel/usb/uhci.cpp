@@ -18,6 +18,7 @@
 #include "arch/cpu.hpp"
 #include "arch/x86/io.hpp"
 #include "kernel/console.hpp"
+#include "kernel/inventory.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/string.hpp"
@@ -343,9 +344,16 @@ RunResult run(Controller& controller, size_t count, uint32_t timeout_ms) {
 bool start_controller(const pci::DeviceInfo& info, Controller& controller) {
     controller = {};
     controller.pci = info;
+    // Before bar_info(), which sizes the BAR on the device itself.
+    if (!usb::hc::claim_pci(info, "uhci")) {
+        return false;
+    }
     pci::BarInfo bar = {};
     if (!pci::bar_info(info, 4, bar) || !bar.io_space || bar.base == 0 || bar.base > 0xffff) {
         console::write_line("uhci: controller without an I/O BAR");
+        return false;
+    }
+    if (!inventory::pci_claim_bar(info, bar)) {
         return false;
     }
     controller.io = static_cast<uint16_t>(bar.base);
@@ -807,7 +815,7 @@ size_t start() {
             return g_controller_count;
         }
         if (start_controller(info, g_controllers[g_controller_count]) &&
-            hc::add_controller(kOps, static_cast<uint8_t>(g_controller_count))) {
+            hc::add_controller(kOps, static_cast<uint8_t>(g_controller_count), info)) {
             ++g_controller_count;
         }
     }

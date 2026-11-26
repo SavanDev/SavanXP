@@ -17,6 +17,7 @@
 
 #include "arch/cpu.hpp"
 #include "kernel/console.hpp"
+#include "kernel/inventory.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/string.hpp"
@@ -357,9 +358,16 @@ void release_from_firmware(Controller& controller) {
 bool start_controller(const pci::DeviceInfo& info, Controller& controller) {
     controller = {};
     controller.pci = info;
+    // Before bar_info(), which sizes the BAR on the device itself.
+    if (!usb::hc::claim_pci(info, "ohci")) {
+        return false;
+    }
     pci::BarInfo bar = {};
     if (!pci::bar_info(info, 0, bar) || bar.io_space || bar.base == 0) {
         console::write_line("ohci: controller without a memory BAR");
+        return false;
+    }
+    if (!inventory::pci_claim_bar(info, bar)) {
         return false;
     }
     usb::hc::prepare_pci(info, "ohci", false);
@@ -839,7 +847,7 @@ size_t start() {
             return g_controller_count;
         }
         if (start_controller(info, g_controllers[g_controller_count]) &&
-            hc::add_controller(kOps, static_cast<uint8_t>(g_controller_count))) {
+            hc::add_controller(kOps, static_cast<uint8_t>(g_controller_count), info)) {
             ++g_controller_count;
         }
     }

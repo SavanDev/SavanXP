@@ -1,22 +1,56 @@
 # Web Viewer: the rendering contract
 
-> Web Viewer runs on SUN as `/system/webview.sxe` (N1). Remote loads still
-> block the UI: the worker and shared DNS/HTTP/validated HTTPS are later network
-> stages, before replacing this renderer with the pinned Ladybird engine.
-> See the [roadmap checkpoint](../roadmaps/open/WEBVIEWER_ROADMAP.md#implementation-checkpoint--2026-11-15).
+> Web Viewer runs on SUN as `/system/webview.sxe` (N1), loads remote pages on a
+> network worker with Stop (N3) through SUN's HTTP loader (N4), over validated
+> HTTPS (N5), and saves what it does not show (D1). It parses HTML through
+> libhubbub and libdom (E2) and computes styles with libcss (E3). See the
+> [roadmap](../roadmaps/open/WEBVIEWER_ROADMAP.md).
+>
+> It is built only when the OpenSSL port is (`ports/openssl/build.sh`, then
+> `./build.sh build`); without it the image has no Web Viewer and the registry
+> drops it.
 
 `/system/webview.sxe` ("Web Viewer", also launched as `webview`) is the in-tree
-browser prototype, in the spirit of IE 1.1: chrome (address bar, Back/Forward
-history, menus), local files and HTTP fetching by name or IP, and the rendering
-pipeline `parse → cascade → wrap → paint` in `system/webview/webview.c`.
+browser prototype, in the spirit of IE 1.1, with an address bar, history, menus,
+local files and HTTP fetching by name or IP. libhubbub builds a libdom tree.
+libcss selects and composes the styles. Web Viewer projects the styled tree
+onto paragraphs and inline runs, then wraps and paints the text.
 
 This document pins what it renders and what it openly ignores, so later
 milestones extend a contract instead of rediscovering it.
 
+## The window
+
+Laid out after Internet Explorer 5 on Windows 2000, in bands ruled off by
+etched lines as in Files:
+
+- **Toolbar**: Back, Forward | Stop, Refresh, Home | Open, Source, each a
+  20x20 glyph over its caption. Back and Forward are the shared glyphs of
+  `system/gfx/toolbar_glyphs/`; the rest are Web Viewer's own, drawn by
+  `system/webview/gen_icons.py` ([ICON_STYLE.md](ICON_STYLE.md)). Buttons that
+  do not fit a narrow window are hidden, not squeezed.
+- **Address bar**: the `Address` label, the field and Go.
+- **The page**, and under it the **status bar**: the status line and a
+  progress pane the worker fills while it resolves, connects and waits. When
+  the response has a Content-Length, the progress bar tracks the bytes received.
+
+One function (`webview_refresh_commands`) enables the toolbar and the menus,
+so a grey button and a grey menu item never disagree: Stop only while a page
+loads, Refresh and Source once there is a page, Back and Forward with the
+history. Menus: File (Open, Exit), Go (Back, Forward, Home Page), View (Stop,
+Refresh, Top and End of page, View Source), Help. A right click on the page
+opens its context menu (Back, Forward, Refresh, View Source). Home opens
+`file:///system/samples/welcome.html`.
+
+The window title names the page (`<title> - Web Viewer`), and so does its
+taskbar button. With the pointer on a link the status bar shows where it
+leads, as an absolute URL; the next status message takes the bar back, and
+the link shows again when the pointer moves.
+
 ## Native frontend and I/O
 
 The frontend uses SUN's `sxngui_app` frame and compiled presentation resources;
-its title, icon, menus and renderer stay the same. Local files use
+its icon and renderer stay the same. Local files use
 `sxn_query_path`, `sxn_open_file` and partial `sxn_read` operations. TCP/UDP
 handles use `sxn_socket_*`, `sxn_read`/`sxn_write` and `sxn_wait_io`; a pending
 connection is checked with `sxn_socket_status` after readiness. These paths
@@ -24,59 +58,157 @@ make no POSIX calls.
 
 The migration retains the optional initial path/URL, `--dns HOST:PORT`, the
 `dns://` override, `file://`, history, links, redirects, Reload and View Source.
-Socket retries use monotonic budgets (route setup six seconds, DNS replies two
-seconds per attempt, TCP connect and writes five seconds, reads ten seconds idle). This is still synchronous
-loading on the UI thread; cancellation/Stop and worker ownership belong to N3.
 The build installs only `/system/webview.sxe` and retires its old `/bin` copies,
 while preserving external applications and game assets.
 
+### Loading in the background (N3)
+
+Local files load on the UI thread; they are on the disk. An `http://` load runs
+on the window's **network worker**, one thread that owns the window's DNS
+resolver, its sockets and a body buffer of its own:
+
+- The UI thread and the worker meet in single-slot mailboxes under one lock:
+  the request, the latest progress line and the result. The worker wakes the
+  window with `sxngui_app_wake`; `on_wake` takes the result on the UI thread,
+  which alone touches widgets, the document and the history.
+- Every navigation has an ID. A result or progress line for any other ID is
+  dropped, so an obsolete page can never replace a newer one.
+- A new navigation (typed, a link, Back/Forward, Reload), **Stop** and closing
+  the window set the worker's cancel event, which every wait of the worker
+  checks first: DNS, connect, write and read. Stop is the toolbar's Stop,
+  Esc, and View > Stop.
+- A failed or stopped navigation keeps the page on screen. The worker
+  transfers the complete body through the mailbox. The UI parses the DOM
+  and, if needed, submits a batch of stylesheet requests to the worker
+  before committing the new document. The address bar goes back to the
+  previous page after a failure, unless the person is typing in it.
+- The status line follows the worker: `Resolving <host>...`, `Connecting to
+  <host>...`, `Waiting for <host>...`. History moves (a push, or Back/Forward's
+  target) are applied only when the page arrives.
+
+The worker loads through `sxnhttp_get` ([HTTP.md](../net/HTTP.md)), which
+owns the request, the framing, redirects and the budgets: DNS as `sxndns`
+sets them, connect and writes five seconds, ten seconds idle between reads,
+thirty for the whole navigation. What Web Viewer adds:
+
+- A failure shows the loader's sentence in the status bar, `No such host:
+  <name>.` for NXDOMAIN, and keeps the page on screen. A response with
+  contradictory framing, a body cut short or a malformed head is a failure,
+  never a short page.
+- A status other than 200 renders its page with `(HTTP <status>)` after the
+  title in the status bar. Web Viewer accumulates the response through
+  `sxnhttp`'s body sink and keeps the 30-second navigation budget.
+- `text/plain` is shown line by line, as the source view shows HTML.
+- Redirects go only to other `http://` or `https://` URLs: one to `file://` is
+  refused (an http page could otherwise open local files), and so is one from
+  https down to http.
+- `https://` is validated against the system's trust store
+  ([HTTP.md](../net/HTTP.md#https)). A page that arrived over it shows a lock
+  in the status bar's pane between the text and the progress bar, and
+  `(secure, TLSv1.3)` after its title. A certificate or handshake failure
+  says which in the status bar -- untrusted, another site's, expired, the
+  clock, no randomness -- with the host and the verifier's words, and the
+  page on screen stays. There is nothing to click through.
+- Links resolve against an http page by RFC 3986 through `sxnhttp_resolve`,
+  dot segments and ports included; local paths keep Web Viewer's own rules.
+
+## Downloads
+
+Web Viewer's first role is the browser that downloads another one (D1 in the
+[roadmap](../roadmaps/open/WEBVIEWER_ROADMAP.md)). `system/webview/download.c`.
+
+- **Show or save.** The page worker's `sxnhttp` request carries a head
+  callback ([HTTP.md](../net/HTTP.md#downloads-the-head-and-the-sink)): a 2xx
+  that is an attachment (`Content-Disposition`), or whose type is anything
+  but `text/html` or `text/plain`, is a file. A response without a type is
+  shown, as before; an error page is always shown. A file stops the load at
+  its head; the page on screen stays.
+- **Where.** Save As (`sxnfiledlg`) asks, in the person's profile folder,
+  with the name `sxnhttp_file_name` makes from `Content-Disposition` or the
+  URL. It asks before replacing a file.
+- **The transfer** runs on a **download worker**, a second thread with its
+  own resolver and HTTP client, so the page worker keeps loading pages. It
+  asks for the URL again -- the page worker stopped at the head -- and
+  streams the body through the loader's sink into `<name>.part`, written in
+  64 KiB pieces. Only a whole body is flushed and renamed over `<name>`; a
+  failure, a body cut short, Cancel, the download window's X or the browser
+  closing deletes the `.part` (`sxn_delete_path`). A server answering
+  anything but 2xx the second time saves nothing. The navigation's 30
+  seconds do not apply to the body; ten seconds of silence still do.
+- **The window** is a modeless window
+  ([OWNED_WINDOWS.md](OWNED_WINDOWS.md#modeless-windows)) after IE5's File
+  Download: `Saving <name> from <host>`, a bar when the length is known,
+  `<received> of <total> copied`, the transfer rate, where it goes, and
+  Cancel (or Esc). When it is done: `Download complete`, Open Folder (Files
+  on the folder) and Close; when it fails, why, and `Nothing was saved.` The
+  page window stays usable throughout.
+- **One download at a time.** A file asked for while one runs is not saved,
+  and the status bar says so. A download is a second request for the same
+  URL: a link that works only once would not survive it.
+
 ## Selectors and origins
 
-- Tag selectors from `<style>` blocks (`h1`, `p`, `h1, h2`), later rules win.
-- `style=""` on any element, winning over tag rules per property.
-- `<body bgcolor text link>` attributes, winning over `body` rules.
-- `body` rules set the page colours directly; there are no body paragraphs.
-- Skipped, block-aware, never half parsed: classes, ids, pseudo-classes,
-  `@`-rules, `<link rel=stylesheet>`.
+libcss combines the browser's default stylesheet, the HTML color hints
+(`body bgcolor/text/link` and `font color`), the author's `<style>` and
+`<link rel="stylesheet">` sheets in their DOM order, and `style=""`. The
+cascade accounts for selector specificity, `!important`, origins and
+inheritance. Tag, class, ID, attribute, descendant, child and sibling
+selectors and static pseudo-classes such as `:link` and `:first-child` can
+affect the page.
+
+Linked sheets resolve against the document's final URL. The network worker
+loads HTTP and HTTPS sheets within the navigation's remaining budget.
+Local documents can use relative CSS files on disk. A remote document can
+load HTTP(S) sheets, with HTTPS documents restricted to HTTPS; the loader
+validates certificates and redirects. A missing sheet, an attachment or a
+response with a non-CSS media type is skipped. Cancel or navigate away to
+drop the candidate document and its pending loads. View Source and the
+return to the rendered page reuse the current document's stylesheet bytes.
+
+Sheets honor their `media` attribute and libcss evaluates `@media` for a
+screen at 800×600 CSS pixels. Alternate stylesheets, `@import`, the
+interactive states (`:hover`, `:visited`, `:active`, `:focus`, `:target`)
+and quirks mode are deferred.
 
 ## Properties
 
-| Property | Renders as |
+| Computed property | Paragraph renderer |
 |---|---|
-| `color`, `<font color>`, `<body text>` | Text colour: `#rgb`, `#rrggbb`, the 16 CSS1 names plus `grey` and `orange` |
-| `background-color`, `background` (single colour), `<body bgcolor>` | Viewport background for `body`, block-width band behind other elements |
-| `text-align: left/center/right` | Paragraph alignment (`justify` falls back to left) |
-| `font-weight: bold` (or `>= 700`), `<b>`, `<strong>` | Double-strike bold, one pixel over, counted into wrap widths |
-| `text-decoration: underline`, `<u>` | Underline in the run's own colour |
-| `font-size` keywords | Bitmap faces quantize: `small` and below → UI, `large` and above → title; px/pt stay ignored |
-| `<a href>` | Link blue (or `<body link>`), underlined, clickable |
+| `color` | Text and links use the computed color |
+| `background-color` | Page background or a paragraph-width color band |
+| `text-align` | Left, center or right; justified text aligns left |
+| `font-weight` | Bold text gets a one-pixel double strike, counted in wrapping |
+| `text-decoration` | Underlines propagate to descendant text |
+| `font-size` | Paragraphs use the title face at 18 CSS pixels or more and the UI face otherwise |
+| `display` | `none` hides a subtree; blocks, list items and table cells feed the paragraph model |
 
-Inline runs nest (`<b>a<span style="...">b</span></span>`) through a mark
-system; explicit `normal`/`none` inside bold/underline undoes it. Links never
-lose to run colours. `font-size` is paragraph-level only: runs do not change
-faces. `font-style`, `line-through`, `blink`, `url()` and `rgb()` values are
-parsed past and ignored.
+An `<a href>` remains clickable under author styling. The default UA sheet
+uses blue, underlined links and a larger face for the first three heading
+levels. Backgrounds and text with an alpha channel blend over the painted
+background. The box tree, geometry from CSS and per-run fonts are future
+layout work.
 
 ## Names
 
-Numeric IPv4 never touches the network. Anything else resolves through the
-minimal DNS client documented in [`NETWORKING.md`](../net/NETWORKING.md#name-resolution-the-minimal-dns-client):
-one A/IN question over UDP to the network's DNS (10.0.2.3 under QEMU slirp),
-with CNAME chasing, NXDOMAIN told apart from other failures, and every
-overrun a rejection. Transaction IDs mix uptime with a counter (the tree has
-no kernel RNG yet), and answers are trusted past TXID plus the echoed
-question — fine on a host bridge, not against an adversary. No cache, no
-AAAA, no TCP fallback: each gap says so in the status line.
+Names resolve through SUN's shared resolver, `sxndns`, documented in
+[`NETWORKING.md`](../net/NETWORKING.md#name-resolution-sxndns): numeric IPv4
+never touches the network; anything else is one A/IN question to the window's
+DNS server (10.0.2.3 under QEMU slirp), with CNAME chains, a TCP retry for a
+truncated reply, replies believed only from the server's address and port, and
+answers cached for their TTL. NXDOMAIN reads `No such host: <name>.`; every
+other failure reads `Cannot resolve <name>:` and the resolver's own sentence
+for it.
 
 Two overrides exist for tests: `webview --dns 10.0.2.2:5353` at launch, and
-`dns://10.0.2.2:5353` typed in the address bar (config, never history).
+`dns://10.0.2.2:5353` typed in the address bar (config, never history). A new
+server empties the window's DNS cache.
 
 ## What it is not (yet)
 
-No TLS, no images (an `[image]` marker), tables
-degrade to stacked lines, fragments reload the page top, fetches block the UI,
-documents cap at 32 KiB / 256 paragraphs / 64 links / 256 runs / 32 rules /
-4 KiB of CSS. Errors say which of these bit.
+Images use an `[image]` marker, tables stack their cells, and fragments reload
+the page top. The raw document, paragraphs, runs and links grow with the
+page. View Source keeps the
+original bytes, and long lines wrap in both views.
 
 ## Verification
 
@@ -87,9 +219,37 @@ the platform font tables. Glyph asserts use `solid_only` where anti-aliased edge
 of neighbouring glyphs overlap: the harness blends against the background
 while the painter blends in sequence (see the scenario comments).
 
+The window's own steps check the toolbar captions, the absolute URL of a
+hovered link in the status bar, the page's context menu, and the Home button
+clicked on the toolbar. The N5 step loads `https://` from
+`tools/tls_fixture.py`, whose test root the system does not trust, and checks
+that it fails as untrusted and keeps the page. The N4 steps check that a page sent chunked in pieces of 11 bytes renders, and
+that a response with contradictory framing and one cut short each fail with
+their message while the previous page stays. The N3 steps load `/stall`, a download that never
+finishes, and check that the window repaints the worker's progress and enables
+`Stop`, takes Ctrl+U during the
+load, and keeps its page when Esc stops it; Stop during the resolution of a
+name the DNS fixture never answers; a newer navigation replacing a stalled
+one; and closing the window in the middle of a load.
+
+The D1 steps download from `tools/webview_http_server.py`: a slow file in
+the download window while the page window, clicked, loads another page;
+the 3 MiB attachment from `tools/http_fixture.py` under its server-given name;
+one cancelled with Esc; one cut short, which fails; and one abandoned by
+closing the browser. At the end the scenario extracts the guest's disk
+(`sxfs-cli extract`, the disposable copy `tools/shoot.sh` passes in
+`SAVANXP_SHOOT_DISK`) and checks the two downloads byte-exact against the
+blob, the 3 MiB one by its SHA-256, and that the other three left neither a
+file nor a `.part`.
+
 The visual scenario also launches `webview --dns HOST:PORT URL`, checks F5,
 launches `/system/webview.sxe /system/samples/welcome.html`, and opens a
-`file://` URL.
+`file://` URL. Its E2 page exceeds 32 KiB and 1100 paragraphs. The scenario
+scrolls to the end, checks a decoded HTML entity and follows the last link.
+The E3 page asserts glyph colors from linked CSS, selector matches,
+cascade order, media and inline declarations. The scenario follows a
+styled link, checks the rendered page after View Source, and stops a
+navigation waiting for a stylesheet.
 The SUN socket contract is checked by `smoke native-network` and
 `smoke native-network-offline`, including pending ARP, cancellation,
 initialization without a NIC, route timeout and TCP refusal/reset/retry errors.

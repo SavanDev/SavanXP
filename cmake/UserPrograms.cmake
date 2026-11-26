@@ -231,6 +231,36 @@ savanxp_program(NAME sunlibtest TEST NATIVE DEPENDS libmath LINK_PROFILE PIE
 # (docs/desktop/CLIPBOARD.md); the core smoke runs it.
 savanxp_program(NAME guicliptest TEST NATIVE DEPENDS libsxgui libgfx2d LINK_PROFILE PIE
     SOURCES system/runtime/guicliptest.c)
+# The OpenSSL port from both subsystems, one source (ports/openssl/README.md):
+# built only when the port is.
+if(SAVANXP_HAVE_OPENSSL)
+    savanxp_program(NAME ssltest TEST DEPENDS libssl libcrypto LINK_PROFILE PIE
+        SOURCES system/runtime/ssltest.c)
+    savanxp_program(NAME sunssltest TEST NATIVE DEPENDS libssl libcrypto LINK_PROFILE PIE
+        SOURCES system/runtime/ssltest.c)
+    target_compile_definitions(sunssltest PRIVATE SSLTEST_NATIVE)
+    # sxnhttp's https:// against tools/tls_fixture.py (docs/net/HTTP.md).
+    savanxp_program(NAME httpstest TEST NATIVE DEPENDS libssl libcrypto LINK_PROFILE PIE
+        SOURCES system/runtime/httpstest.c system/runtime/sxnhttp_tls.c)
+endif()
+# Web Viewer's engine libraries in a SUN program (docs/desktop/WEBVIEWER_ENGINE.md):
+# NetSurf's libraries as built for SUN, and the engine's self-test the host test
+# also runs; the webengine-test scenario.
+savanxp_program(NAME enginetest TEST NATIVE DEPENDS netsurf_css netsurf_dom LINK_PROFILE PIE
+    SOURCES system/webview/engine/enginetest.c
+            system/webview/engine/webengine.c
+            system/webview/engine/webengine_html.c
+            system/webview/engine/webengine_select.c
+            system/webview/engine/webengine_selftest.c)
+if(TARGET enginetest)
+    target_include_directories(enginetest PRIVATE "${CMAKE_SOURCE_DIR}/system/webview/engine")
+    add_dependencies(enginetest netsurf_symbols)
+endif()
+# libsxfont in a SUN program (docs/desktop/FONT_LIBRARY.md): the self-test the
+# host test also runs, over the faces in /system/fonts, drawing also through
+# the mapped libgfx2d's face slots; the font-test scenario.
+savanxp_program(NAME fonttest TEST NATIVE DEPENDS libsxfont libgfx2d LINK_PROFILE PIE
+    SOURCES system/font/fonttest.c system/font/sxfont_selftest.c)
 # How a DT_NEEDED resolves: the exact file, else the highest newer minor of the
 # same ABI (docs/kernel/SHARED_LIBRARIES.md, "DT_SONAME resolution"). One
 # source, one library per version; the program links against the 0.4s, and
@@ -376,6 +406,14 @@ savanxp_library(NAME libsxmidi SONAME libsxmidi.so.0.4
 # consumer today is Paint, which maps it from /lib.
 savanxp_library(NAME libsximg SONAME libsximg.so.0.4
     SOURCES subsystems/posix/sdk/v1/runtime/sximg.c)
+# Scalable TrueType fonts (docs/desktop/FONT_LIBRARY.md): libsxfont over
+# FreeType, memory only. FreeType is linked in whole and hidden
+# (--exclude-libs), so the library exports only sx_font_*; like libsximg it
+# asks the program for its C library, which cmake/FreeType.cmake checks.
+savanxp_library(NAME libsxfont SONAME libsxfont.so.0.4 DEPENDS freetype_sun
+    SOURCES system/font/sxfont.c)
+target_link_options(libsxfont PRIVATE "-Wl,--exclude-libs,ALL")
+add_dependencies(libsxfont freetype_symbols)
 # The toolkit is split by subsystem (docs/kernel/SHARED_LIBRARIES.md, "The
 # toolkit, split into neutral and host"). What draws is neutral and shared by
 # SUN and POSIX programs alike; what talks to the window system is each
@@ -468,7 +506,7 @@ savanxp_program(NAME audiotest TEST SOURCES subsystems/posix/userland/audiotest.
 # The desktop: background, taskbar, Start menu and the taskbar's popups, as
 # windows of one process (docs/desktop/DESKTOP_ARCHITECTURE.md). windowd starts
 # it as the shell. No .sxres, so it stays out of the launcher.
-savanxp_program(NAME desktop DEPENDS libgfx2d libsxgui libsxgfx libsximg LINK_PROFILE PIE SOURCES
+savanxp_program(NAME desktop DEPENDS libgfx2d libsxfont libsxgui libsxgfx libsximg LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/desktop/desktop.c
     subsystems/posix/userland/desktop/desktop_taskbar.c
     subsystems/posix/userland/desktop/desktop_startmenu.c
@@ -495,16 +533,16 @@ savanxp_program(NAME desktop DEPENDS libgfx2d libsxgui libsxgfx libsximg LINK_PR
     system/gfx/pe_resource.c
     system/gfx/pe_icon.c
     subsystems/posix/userland/mime_icon_posix.c)
-savanxp_program(NAME progman DEPENDS libgfx2d libsxgui libsxgfx LINK_PROFILE PIE SOURCES
+savanxp_program(NAME progman DEPENDS libgfx2d libsxfont libsxgui libsxgfx LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/progman.c
     subsystems/posix/userland/progman_registry.c
     subsystems/posix/userland/desktop_icons.c)
-savanxp_program(NAME appwiz DEPENDS libgfx2d libsxgui libsxgfx LINK_PROFILE PIE SOURCES
+savanxp_program(NAME appwiz DEPENDS libgfx2d libsxfont libsxgui libsxgfx LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/appwiz.c
     subsystems/posix/userland/appwiz_catalog.c)
-savanxp_program(NAME aboutapp DEPENDS libgfx2d libsxgui libsxgfx LINK_PROFILE PIE SOURCES
+savanxp_program(NAME aboutapp DEPENDS libgfx2d libsxfont libsxgui libsxgfx LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/aboutapp.c)
-savanxp_program(NAME filesapp DEPENDS libgfx2d libsxgui libsxgfx LINK_PROFILE PIE SOURCES
+savanxp_program(NAME filesapp DEPENDS libgfx2d libsxfont libsxgui libsxgfx LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/filesapp.c
     subsystems/posix/userland/file_copy.c
     subsystems/posix/userland/file_assoc.c
@@ -523,12 +561,12 @@ savanxp_program(NAME filesapp DEPENDS libgfx2d libsxgui libsxgfx LINK_PROFILE PI
 #
 # That scenario is what was missing to say SxGUI works as a library: no
 # self-test reaches the drawing path.
-savanxp_program(NAME notepad DEPENDS libgfx2d libsxgui libsxgfx LINK_PROFILE PIE SOURCES
+savanxp_program(NAME notepad DEPENDS libgfx2d libsxfont libsxgui libsxgfx LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/notepad.c)
-savanxp_program(NAME mines DEPENDS libgfx2d libsxgui libsxgfx LINK_PROFILE PIE SOURCES
+savanxp_program(NAME mines DEPENDS libgfx2d libsxfont libsxgui libsxgfx LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/mines.c
     subsystems/posix/userland/mines_board.c)
-savanxp_program(NAME paint DEPENDS libgfx2d libsxgui libsxgfx libsximg LINK_PROFILE PIE SOURCES
+savanxp_program(NAME paint DEPENDS libgfx2d libsxfont libsxgui libsxgfx libsximg LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/paint.c)# La calculadora va como ET_DYN. Es la primera aplicacion real fuera de las
 # pruebas en el perfil PIE: depende de SxGUI y se dibuja, asi que si el perfil
 # serviriera para algo mas que para mover sqrt, este es el programa que lo
@@ -555,18 +593,18 @@ if(SAVANXP_HAVE_FFMPEG)
         subsystems/posix/userland/mediaplayer/mediaplayer.c
         subsystems/posix/userland/mediaplayer/playback.c
         subsystems/posix/userland/mediaplayer/selftest.c)
-    savanxp_program(NAME mediaplayer DEPENDS libgfx2d libffmpeg libmath libsxgui libsxgfx
+    savanxp_program(NAME mediaplayer DEPENDS libgfx2d libsxfont libffmpeg libmath libsxgui libsxgfx
         LINK_PROFILE PIE
         SOURCES ${SAVANXP_MEDIA_PLAYER_SOURCES})
 endif()
 
-savanxp_program(NAME calc DEPENDS libgfx2d libmath libsxgui libsxgfx LINK_PROFILE PIE
+savanxp_program(NAME calc DEPENDS libgfx2d libsxfont libmath libsxgui libsxgfx LINK_PROFILE PIE
     SOURCES
     subsystems/posix/userland/calc.c)# Galeria de controles: el usuario mas amplio de SxGUI, con 20 funciones, y la
 # app que mas conviene mirar a ojo porque esta hecha para eso. Es la que prueba
 # a mano si SxGUI dibuja bien cuando viene de una libreria, que ninguna
 # comprobacion automatica cubre hoy.
-savanxp_program(NAME widgetsdemo DEPENDS libgfx2d libsxgui libsxgfx TEST LINK_PROFILE PIE SOURCES
+savanxp_program(NAME widgetsdemo DEPENDS libgfx2d libsxfont libsxgui libsxgfx TEST LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/widgetsdemo.c)
 savanxp_program(NAME gfxdemo DEPENDS libsxgfx TEST LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/gfxdemo.c)
@@ -611,6 +649,7 @@ savanxp_program(NAME cliptest TEST SOURCES subsystems/posix/userland/cliptest.c)
 savanxp_program(NAME seltest DEPENDS libgfx2d libsxgui libsxgfx TEST LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/seltest.c)
 savanxp_program(NAME mmaptest TEST SOURCES subsystems/posix/userland/mmaptest.c)
+savanxp_program(NAME locktest TEST SOURCES subsystems/posix/userland/locktest.c)
 savanxp_program(NAME libctest TEST SOURCES subsystems/posix/userland/libctest.c)
 savanxp_program(NAME stacktest TEST SOURCES subsystems/posix/userland/stacktest.c)
 savanxp_program(NAME imagetest TEST SOURCES subsystems/posix/userland/imagetest.c)

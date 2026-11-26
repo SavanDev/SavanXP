@@ -1,6 +1,74 @@
 #include "savanxp/sxgui.h"
+#include "sxfont/ui.h"
 
+#include <fcntl.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* A whole file for the interface faces' loader (sxfont/ui.h). */
+static void *sxgui_app_read_file(const char *path, size_t *size)
+{
+    struct stat info;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+    {
+        return 0;
+    }
+    void *data = 0;
+    if (fstat(fd, &info) == 0 && info.st_size > 0 && info.st_size < 16 * 1024 * 1024)
+    {
+        size_t done = 0;
+        data = malloc((size_t)info.st_size);
+        while (data != 0 && done < (size_t)info.st_size)
+        {
+            ssize_t got = read(fd, (char *)data + done, (size_t)info.st_size - done);
+            if (got <= 0)
+            {
+                break;
+            }
+            done += (size_t)got;
+        }
+        if (data != 0 && done != (size_t)info.st_size)
+        {
+            free(data);
+            data = 0;
+        }
+        *size = done;
+    }
+    close(fd);
+    return data;
+}
+
+/* The interface faces from /system/fonts, for a POSIX program that draws
+ * without sxgui_app (the desktop): sxgui_app_init calls it too. */
+/* The person's appearance.cfg; a process with no profile of its own draws
+ * for the session and reads the session's. */
+static const char *sxgui_app_appearance_path(char *path, size_t capacity)
+{
+    const char *profile = savanxp_profile_dir();
+
+    if (profile == 0 || strcmp(profile, "/") == 0)
+    {
+        return SXFONT_UI_SESSION_SETTINGS;
+    }
+    return savanxp_settings_path(SXFONT_UI_SETTINGS_NAME, 0, path, capacity) == 0 ? path : 0;
+}
+
+int sxgui_load_interface_faces(void)
+{
+    char path[SXFONT_UI_PATH_MAX];
+
+    return sxfont_ui_load(sxgui_app_read_file, sxgui_app_appearance_path(path, sizeof(path)));
+}
+
+int sxgui_reload_interface_faces(void)
+{
+    char path[SXFONT_UI_PATH_MAX];
+
+    return sxfont_ui_reload(sxgui_app_read_file, sxgui_app_appearance_path(path, sizeof(path)));
+}
 
 /* The toolkit's host for every POSIX program, whether it runs sxgui_app or
  * drives the widgets itself (seltest). The toolkit core defines none
@@ -163,6 +231,7 @@ int sxgui_app_init(struct sxgui_app *app, const char *name, struct sxgui_widget 
     }
     memset(app, 0, sizeof(*app));
     app->pointer_fd = -1;
+    (void)sxgui_load_interface_faces();
 
     if (gfx_open(&app->gfx) < 0)
     {
@@ -378,10 +447,86 @@ static void sxgui_app_shutdown(struct sxgui_app *app)
     gfx_close(&app->gfx);
 }
 
+int sxgui_app_drag_start(struct sxgui_app *app, const struct sxgui_clipboard_format *formats, int count,
+                         uint32_t effects)
+{
+    struct clipboard_format stored[SAVANXP_CLIPBOARD_MAX_FORMATS];
+    int index;
+    int result;
+
+    if (app == 0 || formats == 0 || count <= 0 || count > (int)SAVANXP_CLIPBOARD_MAX_FORMATS)
+    {
+        return -SAVANXP_EINVAL;
+    }
+    for (index = 0; index < count; ++index)
+    {
+        stored[index].name = formats[index].name;
+        stored[index].data = formats[index].data;
+        stored[index].length = formats[index].length;
+    }
+    result = dragdata_set_formats(stored, count);
+    if (result < 0)
+    {
+        return result;
+    }
+    return (int)gfx_drag_start(&app->gfx, effects);
+}
+
+/* A drag record for the main window (docs/desktop/DRAG_AND_DROP.md). */
+static void sxgui_app_drag_event(struct sxgui_app *app, const struct savanxp_wm_drag_event *drag)
+{
+    switch (drag->phase)
+    {
+    case SAVANXP_WM_DRAG_ENTER:
+    case SAVANXP_WM_DRAG_OVER: {
+        uint32_t effect = app->on_drag_over != 0 ? app->on_drag_over(app, drag->x, drag->y, drag->effects) : 0u;
+        (void)gfx_drag_reply(&app->gfx, drag->drag, effect & drag->effects);
+        app->needs_repaint = 1;
+        break;
+    }
+    case SAVANXP_WM_DRAG_LEAVE:
+        if (app->on_drag_leave != 0)
+        {
+            app->on_drag_leave(app);
+        }
+        app->needs_repaint = 1;
+        break;
+    case SAVANXP_WM_DRAG_DROP:
+        if (app->on_drop != 0)
+        {
+            app->on_drop(app, drag->x, drag->y, drag->effect);
+        }
+        app->needs_repaint = 1;
+        break;
+    case SAVANXP_WM_DRAG_END: {
+        /* The window manager kept the button's release: the toolkit and the
+         * app's hook hear it now, off the window, so nothing takes it for a
+         * click. */
+        struct savanxp_gui_pointer_event release;
+        memset(&release, 0, sizeof(release));
+        release.x = -1;
+        release.y = -1;
+        if (app->on_pointer == 0 || !app->on_pointer(app, &release))
+        {
+            (void)sxgui_handle_pointer(&app->ui, &release);
+        }
+        if (app->on_drag_end != 0)
+        {
+            app->on_drag_end(app, drag->effect);
+        }
+        app->needs_repaint = 1;
+        break;
+    }
+    default:
+        break;
+    }
+}
+
 int sxgui_app_run(struct sxgui_app *app)
 {
     struct savanxp_input_event event;
     struct savanxp_gui_pointer_event pointer_event;
+    struct savanxp_wm_drag_event drag_event;
     unsigned long next_tick_ms = 0;
 
     if (app == 0)
@@ -559,6 +704,39 @@ int sxgui_app_run(struct sxgui_app *app)
                 {
                     app->last_sent_cursor_shape = shape;
                 }
+            }
+        }
+
+        while (gfx_poll_window_drag(&app->gfx, &drag_event) > 0)
+        {
+            sxgui_app_drag_event(app, &drag_event);
+        }
+
+        /* The person changed a setting every window draws with: the faces
+         * first, then everything measured and painted with them again. A
+         * context menu was measured with the old faces and is closed. */
+        {
+            uint32_t changed = gfx_take_settings_changed();
+
+            if (changed != 0u)
+            {
+                if ((changed & SAVANXP_WM_SETTINGS_FONTS) != 0u)
+                {
+                    (void)sxgui_reload_interface_faces();
+                    if (sxgui_context_menu_active(&app->ui))
+                    {
+                        sxgui_context_menu_close(&app->ui);
+                    }
+                }
+                if (app->on_resize != 0)
+                {
+                    app->on_resize(app);
+                }
+                if (app->on_settings != 0)
+                {
+                    app->on_settings(app, changed);
+                }
+                app->needs_repaint = 1;
             }
         }
 

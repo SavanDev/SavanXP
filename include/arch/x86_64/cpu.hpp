@@ -31,6 +31,12 @@ void initialize_cpu();
 // advertises it; the TSC fallback exists so old machines still boot, not for
 // cryptography.
 uint64_t random_u64();
+// The CPU's own random sources, for the kernel generator (docs/kernel/
+// RANDOM.md), with no fallback: false when the CPU lacks the instruction or
+// it kept failing. RDSEED gives conditioned entropy; RDRAND, the output of a
+// generator the CPU seeds from it.
+bool hardware_seed_u64(uint64_t& value);
+bool hardware_random_u64(uint64_t& value);
 
 /* --- SMP ---------------------------------------------------------------------
  * Bringing up the application processors, and per-core state.
@@ -121,6 +127,17 @@ bool send_nmi(uint32_t destination_lapic_id);
 
 bool register_irq_handler(uint8_t irq, IrqHandler handler);
 bool register_interrupt_handler(uint8_t vector, IrqHandler handler, InterruptEoi eoi);
+// Takes `handler` off the vector's chain; false when it was not on it. The
+// dispatcher reads the chain under the kernel lock, so called with that lock
+// held, or during boot on the BSP before the APs run, the handler is not
+// running anywhere when this returns and never runs again
+// (docs/kernel/DRIVER_LIFECYCLE.md).
+bool unregister_interrupt_handler(uint8_t vector, IrqHandler handler);
+// How many handlers the vector's chain holds.
+uint8_t interrupt_handler_count(uint8_t vector);
+// register_irq_handler undone, with the same guarantee: the PIC line's
+// handler off its vector, and the line masked once no handler is left.
+bool unregister_irq_handler(uint8_t irq, IrqHandler handler);
 bool initialize_local_apic();
 bool local_apic_ready();
 bool local_apic_x2apic_mode();

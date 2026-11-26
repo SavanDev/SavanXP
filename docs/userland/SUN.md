@@ -54,11 +54,16 @@ the name of the layer, not a rename of its symbols.
 | Piece | Header / source | Role | Windows analogue |
 |---|---|---|---|
 | Base | `include/sxn/sxn.h` | processes, handles, events, waits, sections and views, pipes, devices, ports, the clock | `kernel32` |
-| Windowing | `include/sxn/sxnwm.h` | connect to `windowd`, present the whole surface or rectangles, read input from the ring, ask for a size, follow resizes and closing, publish the title and icon, capture the pointer | `user32` (window + message loop) |
+| Windowing | `include/sxn/sxnwm.h` | connect to `windowd`, present the whole surface or rectangles, read input from the ring, ask for a size, follow resizes and closing, publish the title and icon, capture the pointer, start and answer a drag ([DRAG_AND_DROP.md](../desktop/DRAG_AND_DROP.md)) | `user32` (window + message loop) |
+| Clipboard | `include/sxn/sxnclip.h` | the clipboard's set of formats: its sequence, setting the whole set, one format by name, the formats in order ([CLIPBOARD.md](../desktop/CLIPBOARD.md)); the same calls on a drag's formats, `sxn_dragdata_open` | `OpenClipboard` to `GetClipboardData` |
 | Pointer speed | `include/sxn/sxnpointer.h` | read and set the speed the kernel applies to relative mice ([INPUT.md](../kernel/INPUT.md#pointer-speed)) | `SPI_GETMOUSESPEED` / `SPI_SETMOUSESPEED` |
 | Sound | `include/sxn/sxnaudio.h` | PCM streams, master gain/mute, and native `audiod` control snapshots with per-stream gain, mute and levels | `waveOut`, XAudio2's source voice |
 | Widget seed | `include/sxn/sxnwidgets.h` | Label, Button, Field with a 5x7 font; a proof, not a toolkit | — |
-| Toolkit frame | `include/sxn/sxngui.h`, `system/runtime/sxngui.c` | SXGUI-C on a SUN window: the toolkit's host, the loop, dialogs in owned windows | `comctl32` + the message loop |
+| Toolkit frame | `include/sxn/sxngui.h`, `system/runtime/sxngui.c` | SXGUI-C on a SUN window: the toolkit's host, the loop, dialogs in owned windows, `sxngui_app_wake` from worker threads | `comctl32` + the message loop |
+| Name resolution | `include/sxn/sxndns.h`, `system/runtime/sxndns.c` | host names to IPv4: a resolver with its own cache, UDP with a TCP retry, cancellable ([NETWORKING.md](../net/NETWORKING.md#name-resolution-sxndns)) | `getaddrinfo`, `DnsQuery` |
+| Randomness | `include/sxn/sxn.h` (`sxn_random_bytes`, `sxn_random_status`) | the kernel CSPRNG's bytes and state; refuses while unseeded ([RANDOM.md](../kernel/RANDOM.md)) | `BCryptGenRandom` |
+| Clock validity | `include/sxn/sxn.h` (`sxn_clock_status`) | whether the date can be believed, its source and why not ([TIME.md](../kernel/TIME.md#can-the-date-be-believed)) | -- |
+| HTTP | `include/sxn/sxnhttp.h`, `system/runtime/sxnhttp.c` | GET over HTTP/1.1 and validated HTTPS: strict framing, redirects, budgets, cancellable; downloads of any length through a sink ([HTTP.md](../net/HTTP.md)) | WinINet's `InternetOpenUrl` |
 | Runtime | `system/runtime/sxn_runtime.c` | start-up, `malloc` over SXN sections, `exit` and returning from `main` ([NATIVE_HEAP.md](NATIVE_HEAP.md)) | the CRT |
 | Resources | `<program>.sunres.h`, generated | the program's `.sxres` compiled in: title, accent, window style, 16x16 icon | `.rsrc`, `LoadIcon` |
 | Shared rendering | SXGFX, SXCHROME, SXGUI-C (`system/gfx`, `include/sxgfx`) | 2D painting, system bevels, the Win9x toolkit; call-free code, usable from SUN | GDI, `DrawEdge`, `comctl32` |
@@ -178,6 +183,7 @@ the Win32 API belongs to the planned Win32 subsystem, not to this table.
 | `GetExitCodeProcess` | `sxn_process_query` | done |
 | Toolhelp (`CreateToolhelp32Snapshot`, `Process32Next`), `GlobalMemoryStatus`, `GetSystemInfo` | `sxn_process_snapshot`, `sxn_system_info` | done (slice 27) |
 | `SetupDiGetClassDevs`, `IOCTL_DISK_GET_DRIVE_LAYOUT_EX`, `GetVolumeInformation` | `sxn_storage_snapshot` | done (slice 28, Disk Management) |
+| `SetupDiGetClassDevs` + `SetupDiGetDeviceRegistryProperty` (every device class) | `sxn_device_snapshot` | done (slice 30, Device Manager; [DEVICE_INVENTORY.md](../kernel/DEVICE_INVENTORY.md)) |
 | `ReadFile`/`WriteFile` on `\\.\PhysicalDriveN`, `IOCTL_DISK_UPDATE_PROPERTIES` | `sxn_storage_read`, `sxn_storage_write`, `sxn_storage_rescan` (system only) | done (slice 28) |
 | `SetVolumeMountPoint`, `DeleteVolumeMountPoint` | `sxn_storage_mount`, `sxn_storage_mount_flags` (`SXN_STORAGE_MOUNT_READ_ONLY`), `sxn_storage_unmount` (system only, under `/mnt`) | done (slice 28; read-only with SxFS V2-C, consumer Disk Management) |
 | `ShellExecute` with `runas` | `sxn_elevate` (`sxn/sxnelevate.h`), through the elevation broker | done |
@@ -205,16 +211,23 @@ the Win32 API belongs to the planned Win32 subsystem, not to this table.
 | `.rsrc` resources | `<program>.sunres.h` (above) | done |
 | Console API (`GenerateConsoleCtrlEvent`, `FillConsoleOutputCharacter`) | the console control channel ([CONSOLE.md](../desktop/CONSOLE.md#the-control-channel)) | done |
 | Clipboard | `/dev/clipboard` through `sxn_open_device`, wrapped by the toolkit's SUN host: text, and formats through `sxgui_clipboard_*` ([CLIPBOARD.md](../desktop/CLIPBOARD.md)) | text done (Task Manager's Run box); formats done in the toolkit, used by Files (POSIX), no SUN program yet |
-| `CreateFile` and the file API | `sxn_open_file`, `sxn_read`, `sxn_close`, `sxn_write_file`; `sxn_create_file`, `sxn_write`, `sxn_flush_file` | Existing regular files, sequential reads, durable whole-file saves up to 4 KiB, and streaming writes from offset 0 of any size; no seek. |
+| `DoDragDrop`, `RegisterDragDrop`, `WM_DROPFILES` | `sxnwm_drag_start`, `sxnwm_drag_reply`, `SAVANXP_WM_EVENT_DRAG`, `sxn_dragdata_open`; `on_drag_over`, `on_drop`, `on_drag_end` and `sxngui_app_drag_start` in the frame ([DRAG_AND_DROP.md](../desktop/DRAG_AND_DROP.md)) | done (consumers: `winhost` as a target, `win32test --source`; `nativetest`) |
+| `CreateFile` and the file API | `sxn_open_file`, `sxn_read`, `sxn_close`, `sxn_write_file`; `sxn_create_file`, `sxn_write`, `sxn_flush_file` | Existing regular files read or written in place, durable whole-file saves up to 4 KiB, and streaming writes of any size |
+| `SetFilePointerEx`, `SetEndOfFile`, `GetFileInformationByHandle` | `sxn_seek_file`, `sxn_set_file_size`, `sxn_query_file` | done (consumer: `winhost`, WP4 of the WordPad roadmap) |
 | `GetFileAttributesEx`, `FindFirstFile`/`FindNextFile` | `sxn_query_path`, `sxn_open_directory`, `sxn_read_directory` | done (the file dialog) |
+| `LockFileEx`, `UnlockFileEx` | `sxn_lock_file` (`SXN_LOCK_EXCLUSIVE`, `SXN_LOCK_FAIL_IMMEDIATELY`), `sxn_unlock_file` | done; advisory, owned by the open file ([FILE_LOCKS.md](../kernel/FILE_LOCKS.md)); consumer: `nativetest`, for parity with POSIX's `fcntl` locks |
 | `CreateDirectory`, `MoveFileEx` | `sxn_make_directory`, `sxn_rename_path` | done (SxBASIC's IDE: New Project, and Save as a rename over the old file; the file dialog's Create New Folder); durable when they return |
+| `DeleteFile` | `sxn_delete_path` (`SXN_SYS_DELETE_PATH`; files only) | done (Web Viewer deletes a download's `.part`); durable when it returns |
+| `RemoveDirectory` | `sxn_delete_directory` (`SXN_SYS_DELETE_DIRECTORY`; an empty directory) | done (consumer: `winhost`); durable when it returns |
 | `GetOpenFileName`, `GetSaveFileName` | `sxn_file_dialog_begin` ([FILE_DIALOG.md](../desktop/FILE_DIALOG.md)) | done (Log Viewer's Save Log..., Display Properties' Browse...); one filter, Create New Folder |
 | `OpenProcessToken` + `GetTokenInformation(TokenUser)` | `sxn_query_identity` (`SXN_SYS_QUERY_IDENTITY`: uid, euid, gid, as POSIX's `GET_IDENTITY`) | done (consumer: `sxn_settings_path`) |
 | `SHGetFolderPath(CSIDL_APPDATA)`, the per-user half of the registry | `sxn_profile_directory`, `sxn_settings_path` (`sxn/sxnprofile.h`), the same rules as POSIX's `savanxp_settings_path` ([USERS_AND_PERMISSIONS.md](../kernel/USERS_AND_PERMISSIONS.md#settings-the-users-and-the-machines)) | done (Display Properties); an elevated SUN program does not make a missing `Settings` folder, since SUN has no chown yet |
 | Registry / profile settings | `sxncursor_query`, `sxncursor_select`, `sxneffects_request` | Cursor and visual-effects preferences supplied by compositord; no general registry service. |
 | Owned windows and dialogs | `sxnwm_window_open`, `sxnwm_popup_open`, `sxnwm_window_close`, `sxnwm_poll_owned_input`; the `sxngui` frame hosts SXGUI dialogs and context menus in them | done (Task Manager) |
+| `CreateDialog` (modeless) | `struct sxngui_window`: `sxngui_window_open`, `sxngui_window_close` (`SAVANXP_WM_WINDOW_MODELESS`, [OWNED_WINDOWS.md](../desktop/OWNED_WINDOWS.md#modeless-windows)) | done (Web Viewer's download window); POSIX's frame pending |
 | `SetCursor` | `sxnwm_set_cursor_shape` | done |
 | `ChangeDisplaySettings` | `sxnwm_set_display_mode` (a main window asks `windowd`; saving the mode is the caller's) | done (Display Properties, [DISPLAY_PROPERTIES.md](../desktop/DISPLAY_PROPERTIES.md#changing-the-resolution)); POSIX has `gfx_set_display_mode` |
+| `SystemParametersInfo(SPI_SETNONCLIENTMETRICS)` + `WM_SETTINGCHANGE` | `sxnwm_settings_changed` (`SAVANXP_WM_SETTINGS_FONTS`), `SAVANXP_WM_EVENT_SETTINGS`; `on_settings` in the frame, which reloads the interface faces (`sxngui_reload_interface_faces`) | done (Display Properties' Appearance tab, [DISPLAY_PROPERTIES.md](../desktop/DISPLAY_PROPERTIES.md#appearance)); POSIX has `gfx_settings_changed`, `gfx_take_settings_changed` |
 | `EnumWindows`, `SetForegroundWindow`, `PostMessage(WM_CLOSE)` | `sxnwm_task_list_open`/`_read`, `sxnwm_task_activate`, `sxnwm_task_close` (same user or the system) | done (Task Manager's Applications) |
 | `comctl32` + a message loop | `sxngui_app_init`, `sxngui_app_run` (`sxn/sxngui.h`) | done (Task Manager) |
 | Event Log (`OpenEventLog`, `ReadEventLog`) | `sxn_log_read` over the kernel's line ring ([SYSTEM_LOG.md](../kernel/SYSTEM_LOG.md)) | done (slice 29, Log Viewer); lines, not typed events |
@@ -264,9 +277,9 @@ none of them a kernel slice: everything they need was already open to SUN.
 
 A registry, signals (the kernel
 has none; see Isolation D in [KERNEL_NATIVE_API.md](../kernel/KERNEL_NATIVE_API.md)),
-a native `fork`, and the rest of the file surface below: seek, positioned
-or appending writes, and unlink and rmdir
-([VFS-A](../roadmaps/open/VFS_ROADMAP.md#vfs-a--common-io-results-and-the-native-file-surface)).
+a native `fork`, and the rest of the file surface below: positioned or
+appending writes in one call, and setting a file's time, which POSIX lacks
+too ([VFS-A](../roadmaps/open/VFS_ROADMAP.md#vfs-a--common-io-results-and-the-native-file-surface)).
 Each one waits for a consumer, by rule 1.
 
 ## Files and small profile saves
@@ -277,9 +290,20 @@ permits reading. Directories return `-EISDIR`; devices, relative paths and
 unknown access flags return `-EINVAL`. Missing files return `-ENOENT` and
 permission failures `-EACCES`. `sxn_read` advances the offset, may return a
 partial read and returns 0 at EOF. Duplicates share the offset. Close with
-`sxn_close`; process teardown also releases the handle. Seeking is still
-missing. Compositord's cursor catalog is the first consumer; `nativetest`
-covers the contract.
+`sxn_close`; process teardown also releases the handle. Compositord's cursor
+catalog is the first consumer; `nativetest` covers the contract.
+
+`SXN_FILE_WRITE`, alone or with `SXN_FILE_READ`, opens an existing file to
+write it in place without emptying it, and `sxn_create_file` with
+`SXN_CREATE_READ` or'd in gives a handle that reads too. `sxn_seek_file`
+moves a handle's position from the start, the current position or the end,
+past the end included (a write there leaves zeros in the gap), and returns
+the new one, 64 bits wide. `sxn_set_file_size` cuts or grows a file open for
+writing, leaving the position where it is; `sxn_query_file` answers what
+`sxn_query_path` does for an open handle. `sxn_delete_directory` removes an
+empty directory: `-ENOTEMPTY`, `-ENOTDIR`, `-EBUSY` while it is held.
+`winhost`'s files are the consumer (WIN32.md, "Files"); `nativetest` covers
+the contract.
 
 `sxn_query_path(path, &info)` says what is at a path (type, size, date, owner,
 permission bits) and needs only to reach it, as `stat`. `sxn_open_directory`
@@ -373,9 +397,14 @@ with both SUN and POSIX socket operations by the kernel's global lock. FIN uses
 the same retained single segment as data; close waits for accepted data to be
 acknowledged before queuing FIN. Active close retains `TIME_WAIT` for 60 seconds;
 unfinished orphan closes expire within 60 seconds. The 32-slot socket budget
-includes detached close state, so rapid closes can temporarily return `ENOMEM`.
+includes detached close state; a full table reclaims the `TIME_WAIT` slot closest
+to expiry, and returns `ENOMEM` only when every slot is live or still closing.
 See [NETWORKING.md](../net/NETWORKING.md#closing-keeps-protocol-state-alive).
-Shared DNS and TLS remain later browser milestones.
+Names resolve through `sxn/sxndns.h`: a caller-owned resolver with a TTL
+cache, source-checked UDP, a TCP retry for truncated replies and a cancel
+event ([NETWORKING.md](../net/NETWORKING.md#name-resolution-sxndns)); the
+`native-network` scenario asserts it against `tools/dns_fixture.py`. TLS
+remains a later browser milestone.
 
 `./build.sh smoke native-network` exercises native UDP loopback, source
 addresses, handle lifetime, cancellation, pending ARP, route timeout, TCP

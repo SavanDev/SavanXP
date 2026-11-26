@@ -21,8 +21,8 @@ object/process factoring, not before.
   scheduling stay identical; only the call path moves.
 - The native dispatcher only uses the `sx::` surface
   ([`sx.hpp`](../../include/kernel/sx.hpp): current process, user-memory copy,
-  errors) plus `display::*`, `console::*` and `storage::*`. It never reaches into
-  `process.cpp` internals.
+  errors) plus `display::*`, `console::*`, `storage::*` and `inventory::*`. It
+  never reaches into `process.cpp` internals.
 - `kernel/process.cpp` no longer implements user-memory copy itself: the
   single implementation lives in `kernel/sx.cpp`, and the `process::`
   wrappers exist only so drivers and the translation layer keep compiling
@@ -73,6 +73,8 @@ object/process factoring, not before.
   `SXN_SYS_SYSTEM_INFO`), and `SXN_SYS_TERMINATE` under kill's rule.
 - Slice 28: storage for Disk Management (`SXN_SYS_STORAGE_*`).
 - Slice 29: `SXN_SYS_LOG_READ`, the system log for Log Viewer.
+- Slice 30: `SXN_SYS_DEVICE_SNAPSHOT`, the hardware inventory for Device
+  Manager.
 - Files (VFS-A step 1): `sx::open_file`, `read_file`, `write_file`,
   `seek_file`, `close_handle` in `kernel/sx_file.cpp`, with `sx::IoResult`;
   native dispatch and POSIX translation both call them
@@ -259,6 +261,60 @@ Two things stayed on purpose, and the guard says so:
 - The constant names are shared wire vocabulary. Only the *ownership*
   inverted; renaming 345 call sites to a name nobody else uses would be
   cosmetics, not isolation.
+
+## Slice 31: positions, sizes and directories
+
+What `winhost`'s files need (WP4 of
+[WIN32_WORDPAD_ROADMAP.md](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md)),
+over the `sx::` file path POSIX translation uses too. POSIX already has each
+of them (`lseek`, `ftruncate`, `fstat`, `rmdir`).
+
+- `SXN_SYS_OPEN_FILE` (`0x1033`) takes `SXN_FILE_WRITE` as well: an existing
+  regular file opened to write in place, never emptied; its type is checked
+  before the open. `SXN_SYS_CREATE_FILE` takes `SXN_CREATE_READ` or'd in for
+  a handle that reads too.
+- `SXN_SYS_SEEK_FILE` (`0x104F`): rdi = handle, rsi = signed offset, rdx =
+  `SXN_SEEK_START`, `_CURRENT` or `_END`. The new position, 64 bits wide,
+  through `sx::seek_file`; `-EINVAL` before 0 or past 2^63, `-EBADF`,
+  `-EISDIR`.
+- `SXN_SYS_SET_FILE_SIZE` (`0x1050`): rdi = a handle open for writing, rsi =
+  size. `vfs::truncate` on the file's path: cut, or grown with zeros; the
+  position stays. `-EBADF` for any other handle or a file unlinked while
+  open.
+- `SXN_SYS_QUERY_FILE` (`0x1051`): rdi = handle (query access is enough), rsi
+  = `struct sxn_file_info`, rdx = its size. `QUERY_PATH`'s answer for the
+  open file.
+- `SXN_SYS_DELETE_DIRECTORY` (`0x1052`): rdi = absolute path. An empty
+  directory, through POSIX's `rmdir_path`, then the volume is synced; the
+  root is `-EINVAL`.
+
+`nativetest` writes, seeks and reads back a file, past its end, grows and
+cuts it, opens it to write in place, refuses the size change and a write to
+a read handle, queries a query-only handle, and removes a directory only once
+it is empty.
+
+## Slice 30: the hardware inventory
+
+What Device Manager needs ([DEVICE_MANAGER.md](../userland/DEVICE_MANAGER.md)),
+D1 of [DRIVERS_ROADMAP.md](../roadmaps/open/DRIVERS_ROADMAP.md). The dispatcher
+reaches the inventory through `inventory::` only.
+
+- `SXN_SYS_DEVICE_SNAPSHOT` (`0x104E`): rdi = `struct sxn_device_info[]`
+  (written), rsi = how many fit, rdx = the record size. The whole inventory in
+  one call under the kernel lock, parents first, one generation; returns how
+  many instances there are, writing at most rsi of them (rsi = 0 only counts).
+  `-EINVAL` below `SXN_DEVICE_INFO_V1_SIZE`, above 64 KiB per record or 65536
+  records, or for a bad buffer. Any process may read it. The records, the
+  states and how drivers fill them are in
+  [DEVICE_INVENTORY.md](DEVICE_INVENTORY.md).
+- POSIX has the same call as `SAVANXP_SYS_DEVICE_SNAPSHOT` (78),
+  `device_snapshot()` in libc, over a struct of the same layout.
+
+`nativetest` checks the computer comes first, ids are unique, the generation is
+one, every parent precedes its children, each state carries its reason and a
+started instance its driver, PCI locations match their numbers, a storage
+controller is started, and that a short buffer returns the count while a short
+record size and a bad pointer are `-EINVAL`.
 
 ## Slice 29: reading the system log
 
@@ -858,3 +914,48 @@ device; a listing of `/system` that finds the fixture and no dot entries; a
 3-byte one; `CREATE_NEW` over an existing file; the refusals above; and, as
 user 1001, a query through a directory it cannot search and a refused
 `CREATE_ALWAYS` that leaves the fixture's size as it was.
+
+File locks ([FILE_LOCKS.md](FILE_LOCKS.md)), owned by the open file:
+
+- `SXN_SYS_LOCK_FILE` (`0x1048`): rdi = a regular file handle open for
+  reading or writing, rsi = offset, rdx = length (not 0), r10 =
+  `SXN_LOCK_EXCLUSIVE` and `SXN_LOCK_FAIL_IMMEDIATELY`. Shared unless
+  exclusive; an exclusive range conflicts with every other lock over it, the
+  same open file's included. Waits for the range to free, or `-EAGAIN` at
+  once. `-EBADF`, `-EINVAL` (no length, past 2^64, unknown flags),
+  `-ENOLCK`. `LockFileEx`.
+- `SXN_SYS_UNLOCK_FILE` (`0x1049`): rdi = handle, rsi = offset, rdx =
+  length, exactly a range the open file locked; `-ENOENT` when it holds none
+  there. The open file's last handle releases whatever is left.
+  `UnlockFileEx`.
+
+`nativetest` asserts the conflicts between two opens of one file, shared
+ranges, the exact-range unlock, a duplicate as the same owner, the release
+with the last handle, a second thread waiting until the unlock, and the
+refusals.
+
+Random bytes ([RANDOM.md](RANDOM.md)), from the kernel's CSPRNG:
+
+- `SXN_SYS_RANDOM_BYTES` (`0x104A`): rdi = buffer, rsi = length (at most
+  `SXN_RANDOM_MAX`, 4096), rdx = flags (0). The length, `-EAGAIN` while the
+  generator is unseeded, `-EINVAL`. Never a weaker fallback.
+  `BCryptGenRandom`.
+- `SXN_SYS_RANDOM_STATUS` (`0x104B`): rdi = `struct sxn_random_status*`:
+  seeded, `SXN_RANDOM_SOURCE_*`, credited bits waiting, reseeds.
+
+`nativetest` checks both on a seeded machine; `nativetest random-unseeded`
+runs on one with no source (`smoke random-unseeded`).
+
+- `SXN_SYS_CLOCK_STATUS` (`0x104C`): rdi = `struct sxn_clock_status*`:
+  whether the date can be believed (`valid`), where it came from
+  (`SXN_CLOCK_SOURCE_NONE`/`RTC`/`SET`), why not (`SXN_CLOCK_NO_DATE`,
+  `BEFORE_FLOOR`, `AFTER_CEILING`), the date and the floor. What TLS checks
+  certificate dates against ([TIME.md](TIME.md#can-the-date-be-believed)).
+  `nativetest` checks it on QEMU's RTC; `date-smoke` checks it through POSIX
+  as the date is set, set stale and restored.
+- `SXN_SYS_DELETE_PATH` (`0x104D`): rdi = absolute path. Deletes a file, not
+  a directory, and syncs its volume; a handle still open to it keeps what it
+  had. `0`, `-ENOENT`, `-EISDIR`, `-EINVAL` (relative), `-EACCES`, `-EROFS`,
+  `-EBUSY`. `DeleteFile`; the POSIX `unlink` underneath. Web Viewer deletes a
+  download's `.part` with it; `nativetest` checks a file, a missing one, a
+  directory and a relative path.

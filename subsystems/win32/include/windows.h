@@ -7,12 +7,15 @@
 #define SAVANXP_WIN32_WINDOWS_H
 
 #define WINAPI __stdcall
+#define CALLBACK __stdcall
 #define DECLSPEC_IMPORT __declspec(dllimport)
 #define DECLSPEC_EXPORT __declspec(dllexport)
 
 typedef int BOOL;
 typedef long LONG;
 typedef unsigned int UINT;
+typedef int INT;
+typedef int *LPINT;
 typedef unsigned long ULONG_PTR;
 typedef ULONG_PTR SIZE_T;
 typedef char CHAR;
@@ -26,6 +29,7 @@ typedef BYTE *LPBYTE;
 typedef unsigned short WORD;
 typedef unsigned long DWORD;
 typedef void *HANDLE;
+typedef HANDLE *LPHANDLE;
 typedef void *HINSTANCE;
 typedef void *HMODULE;
 typedef void *HLOCAL;
@@ -38,6 +42,59 @@ typedef const void *LPCVOID;
 typedef DWORD *LPDWORD;
 typedef struct _OVERLAPPED OVERLAPPED, *LPOVERLAPPED;
 typedef struct _SECURITY_ATTRIBUTES SECURITY_ATTRIBUTES, *LPSECURITY_ATTRIBUTES;
+
+#define EXCEPTION_MAXIMUM_PARAMETERS 15
+#define EXCEPTION_NONCONTINUABLE 0x1u
+#define EXCEPTION_UNWINDING 0x2u
+#define EXCEPTION_EXIT_UNWIND 0x4u
+#define EXCEPTION_STACK_INVALID 0x8u
+#define EXCEPTION_NESTED_CALL 0x10u
+#define EXCEPTION_NONCONTINUABLE_EXCEPTION 0xc0000025u
+#define EXCEPTION_INVALID_DISPOSITION 0xc0000026u
+#define EXCEPTION_CONTINUE_EXECUTION (-1)
+#define EXCEPTION_CONTINUE_SEARCH 0
+#define EXCEPTION_EXECUTE_HANDLER 1
+
+typedef struct _EXCEPTION_RECORD {
+    DWORD ExceptionCode;
+    DWORD ExceptionFlags;
+    struct _EXCEPTION_RECORD *ExceptionRecord;
+    void *ExceptionAddress;
+    DWORD NumberParameters;
+    ULONG_PTR ExceptionInformation[EXCEPTION_MAXIMUM_PARAMETERS];
+} EXCEPTION_RECORD;
+
+typedef enum _EXCEPTION_DISPOSITION {
+    ExceptionContinueExecution,
+    ExceptionContinueSearch,
+    ExceptionNestedException,
+    ExceptionCollidedUnwind,
+} EXCEPTION_DISPOSITION;
+
+#define CONTEXT_CONTROL 0x10001u
+#define CONTEXT_INTEGER 0x10002u
+
+typedef struct _FLOATING_SAVE_AREA {
+    DWORD ControlWord, StatusWord, TagWord;
+    DWORD ErrorOffset, ErrorSelector, DataOffset, DataSelector;
+    BYTE RegisterArea[80];
+    DWORD Cr0NpxState;
+} FLOATING_SAVE_AREA;
+
+typedef struct _CONTEXT {
+    DWORD ContextFlags;
+    DWORD Dr0, Dr1, Dr2, Dr3, Dr6, Dr7;
+    FLOATING_SAVE_AREA FloatSave;
+    DWORD SegGs, SegFs, SegEs, SegDs;
+    DWORD Edi, Esi, Ebx, Edx, Ecx, Eax;
+    DWORD Ebp, Eip, SegCs, EFlags, Esp, SegSs;
+    BYTE ExtendedRegisters[512];
+} CONTEXT;
+
+typedef struct _EXCEPTION_POINTERS {
+    EXCEPTION_RECORD *ExceptionRecord;
+    CONTEXT *ContextRecord;
+} EXCEPTION_POINTERS;
 
 typedef struct _STARTUPINFOA {
     DWORD cb;
@@ -63,6 +120,117 @@ typedef unsigned int WPARAM;
 typedef long LPARAM;
 typedef long LRESULT;
 typedef WORD ATOM;
+typedef void *HGLOBAL;
+typedef void *HRSRC;
+typedef DWORD LCID;
+typedef LONG *LPLONG;
+
+typedef struct tagLOGFONTW {
+    LONG lfHeight;
+    LONG lfWidth;
+    LONG lfEscapement;
+    LONG lfOrientation;
+    LONG lfWeight;
+    BYTE lfItalic;
+    BYTE lfUnderline;
+    BYTE lfStrikeOut;
+    BYTE lfCharSet;
+    BYTE lfOutPrecision;
+    BYTE lfClipPrecision;
+    BYTE lfQuality;
+    BYTE lfPitchAndFamily;
+    WCHAR lfFaceName[32];
+} LOGFONTW;
+
+typedef struct _STARTUPINFOW {
+    DWORD cb;
+    LPWSTR lpReserved;
+    LPWSTR lpDesktop;
+    LPWSTR lpTitle;
+    DWORD dwX;
+    DWORD dwY;
+    DWORD dwXSize;
+    DWORD dwYSize;
+    DWORD dwXCountChars;
+    DWORD dwYCountChars;
+    DWORD dwFillAttribute;
+    DWORD dwFlags;
+    WORD wShowWindow;
+    WORD cbReserved2;
+    LPBYTE lpReserved2;
+    HANDLE hStdInput;
+    HANDLE hStdOutput;
+    HANDLE hStdError;
+} STARTUPINFOW, *LPSTARTUPINFOW;
+
+typedef struct _RTL_CRITICAL_SECTION {
+    void *DebugInfo;
+    LONG LockCount;      /* -1 when free */
+    LONG RecursionCount;
+    HANDLE OwningThread; /* the owner's thread id */
+    HANDLE LockSemaphore;
+    ULONG_PTR SpinCount;
+} CRITICAL_SECTION, *LPCRITICAL_SECTION;
+
+typedef struct _OSVERSIONINFOA {
+    DWORD dwOSVersionInfoSize;
+    DWORD dwMajorVersion;
+    DWORD dwMinorVersion;
+    DWORD dwBuildNumber;
+    DWORD dwPlatformId;
+    CHAR szCSDVersion[128];
+} OSVERSIONINFOA, *LPOSVERSIONINFOA;
+
+typedef struct _OSVERSIONINFOEXA {
+    DWORD dwOSVersionInfoSize;
+    DWORD dwMajorVersion;
+    DWORD dwMinorVersion;
+    DWORD dwBuildNumber;
+    DWORD dwPlatformId;
+    CHAR szCSDVersion[128];
+    WORD wServicePackMajor;
+    WORD wServicePackMinor;
+    WORD wSuiteMask;
+    BYTE wProductType;
+    BYTE wReserved;
+} OSVERSIONINFOEXA;
+
+typedef struct _FILETIME {
+    DWORD dwLowDateTime;
+    DWORD dwHighDateTime;
+} FILETIME, *LPFILETIME;
+
+typedef struct _SYSTEMTIME {
+    WORD wYear;
+    WORD wMonth;
+    WORD wDayOfWeek;
+    WORD wDay;
+    WORD wHour;
+    WORD wMinute;
+    WORD wSecond;
+    WORD wMilliseconds;
+} SYSTEMTIME, *LPSYSTEMTIME;
+
+typedef struct _WIN32_FIND_DATAW {
+    DWORD dwFileAttributes;
+    FILETIME ftCreationTime;
+    FILETIME ftLastAccessTime;
+    FILETIME ftLastWriteTime;
+    DWORD nFileSizeHigh;
+    DWORD nFileSizeLow;
+    DWORD dwReserved0;
+    DWORD dwReserved1;
+    WCHAR cFileName[260];
+    WCHAR cAlternateFileName[14];
+} WIN32_FIND_DATAW, *LPWIN32_FIND_DATAW;
+
+typedef union _LARGE_INTEGER {
+    struct {
+        DWORD LowPart;
+        LONG HighPart;
+    } u;
+    long long QuadPart;
+} LARGE_INTEGER;
 typedef DWORD COLORREF;
 typedef struct HWND__ *HWND;
 typedef struct HDC__ *HDC;
@@ -230,6 +398,132 @@ typedef struct tagTEXTMETRICW {
     BYTE tmCharSet;
 } TEXTMETRICW, *LPTEXTMETRICW;
 
+typedef struct tagPANOSE {
+    BYTE bFamilyType;
+    BYTE bSerifStyle;
+    BYTE bWeight;
+    BYTE bProportion;
+    BYTE bContrast;
+    BYTE bStrokeVariation;
+    BYTE bArmStyle;
+    BYTE bLetterform;
+    BYTE bMidline;
+    BYTE bXHeight;
+} PANOSE;
+
+typedef struct _OUTLINETEXTMETRICW {
+    UINT otmSize;
+    TEXTMETRICW otmTextMetrics;
+    BYTE otmFiller;
+    PANOSE otmPanoseNumber;
+    UINT otmfsSelection;
+    UINT otmfsType;
+    int otmsCharSlopeRise;
+    int otmsCharSlopeRun;
+    int otmItalicAngle;
+    UINT otmEMSquare;
+    int otmAscent;
+    int otmDescent;
+    UINT otmLineGap;
+    UINT otmsCapEmHeight;
+    UINT otmsXHeight;
+    RECT otmrcFontBox;
+    int otmMacAscent;
+    int otmMacDescent;
+    UINT otmMacLineGap;
+    UINT otmusMinimumPPEM;
+    POINT otmptSubscriptSize;
+    POINT otmptSubscriptOffset;
+    POINT otmptSuperscriptSize;
+    POINT otmptSuperscriptOffset;
+    UINT otmsStrikeoutSize;
+    int otmsStrikeoutPosition;
+    int otmsUnderscoreSize;
+    int otmsUnderscorePosition;
+    char *otmpFamilyName; /* offsets from the structure's start */
+    char *otmpFaceName;
+    char *otmpStyleName;
+    char *otmpFullName;
+} OUTLINETEXTMETRICW, *LPOUTLINETEXTMETRICW;
+
+typedef struct tagFONTSIGNATURE {
+    DWORD fsUsb[4];
+    DWORD fsCsb[2];
+} FONTSIGNATURE, *LPFONTSIGNATURE;
+
+typedef struct tagCHARSETINFO {
+    UINT ciCharset;
+    UINT ciACP;
+    FONTSIGNATURE fs;
+} CHARSETINFO;
+
+typedef struct tagNEWTEXTMETRICW {
+    LONG tmHeight;
+    LONG tmAscent;
+    LONG tmDescent;
+    LONG tmInternalLeading;
+    LONG tmExternalLeading;
+    LONG tmAveCharWidth;
+    LONG tmMaxCharWidth;
+    LONG tmWeight;
+    LONG tmOverhang;
+    LONG tmDigitizedAspectX;
+    LONG tmDigitizedAspectY;
+    WCHAR tmFirstChar;
+    WCHAR tmLastChar;
+    WCHAR tmDefaultChar;
+    WCHAR tmBreakChar;
+    BYTE tmItalic;
+    BYTE tmUnderlined;
+    BYTE tmStruckOut;
+    BYTE tmPitchAndFamily;
+    BYTE tmCharSet;
+    DWORD ntmFlags;
+    UINT ntmSizeEM;
+    UINT ntmCellHeight;
+    UINT ntmAvgWidth;
+} NEWTEXTMETRICW;
+
+typedef struct tagNEWTEXTMETRICEXW {
+    NEWTEXTMETRICW ntmTm;
+    FONTSIGNATURE ntmFontSig;
+} NEWTEXTMETRICEXW;
+
+typedef struct tagENUMLOGFONTEXW {
+    LOGFONTW elfLogFont;
+    WCHAR elfFullName[64];
+    WCHAR elfStyle[32];
+    WCHAR elfScript[32];
+} ENUMLOGFONTEXW;
+
+typedef int(CALLBACK *FONTENUMPROCW)(const LOGFONTW *, const TEXTMETRICW *, DWORD, LPARAM);
+
+typedef struct tagRGBQUAD {
+    BYTE rgbBlue;
+    BYTE rgbGreen;
+    BYTE rgbRed;
+    BYTE rgbReserved;
+} RGBQUAD;
+
+typedef struct tagBITMAPINFOHEADER {
+    DWORD biSize;
+    LONG biWidth;
+    LONG biHeight;
+    WORD biPlanes;
+    WORD biBitCount;
+    DWORD biCompression;
+    DWORD biSizeImage;
+    LONG biXPelsPerMeter;
+    LONG biYPelsPerMeter;
+    DWORD biClrUsed;
+    DWORD biClrImportant;
+} BITMAPINFOHEADER;
+
+typedef struct tagBITMAPINFO {
+    BITMAPINFOHEADER bmiHeader;
+    RGBQUAD bmiColors[1];
+} BITMAPINFO;
+
 typedef struct tagBITMAP {
     LONG bmType;
     LONG bmWidth;
@@ -257,6 +551,7 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
     DWORD Characteristics;
 } IMAGE_TLS_DIRECTORY32;
 
+#define MAX_PATH 260
 #define TRUE 1
 #define FALSE 0
 #define NULL ((void *)0)
@@ -268,13 +563,50 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 
 #define ERROR_SUCCESS 0L
 #define ERROR_FILE_NOT_FOUND 2L
+#define ERROR_PATH_NOT_FOUND 3u
 #define ERROR_ACCESS_DENIED 5L
 #define ERROR_INVALID_HANDLE 6u
 #define ERROR_NOT_ENOUGH_MEMORY 8u
+#define ERROR_NO_MORE_FILES 18u
+#define ERROR_SHARING_VIOLATION 32u
+#define ERROR_FILE_EXISTS 80u
 #define ERROR_INVALID_PARAMETER 87u
+#define ERROR_INVALID_NAME 123u
+#define ERROR_NEGATIVE_SEEK 131u
+#define ERROR_DIR_NOT_EMPTY 145u
+#define ERROR_ALREADY_EXISTS 183u
+#define ERROR_FILENAME_EXCED_RANGE 206u
+#define ERROR_DIRECTORY 267u
+
+#define GENERIC_READ 0x80000000u
+#define GENERIC_WRITE 0x40000000u
+#define FILE_SHARE_READ 0x1u
+#define FILE_SHARE_WRITE 0x2u
+#define FILE_SHARE_DELETE 0x4u
+#define CREATE_NEW 1u
+#define CREATE_ALWAYS 2u
+#define OPEN_EXISTING 3u
+#define OPEN_ALWAYS 4u
+#define TRUNCATE_EXISTING 5u
+#define FILE_ATTRIBUTE_READONLY 0x01u
+#define FILE_ATTRIBUTE_HIDDEN 0x02u
+#define FILE_ATTRIBUTE_SYSTEM 0x04u
+#define FILE_ATTRIBUTE_DIRECTORY 0x10u
+#define FILE_ATTRIBUTE_ARCHIVE 0x20u
+#define FILE_ATTRIBUTE_NORMAL 0x80u
+#define INVALID_FILE_ATTRIBUTES ((DWORD)-1)
+#define INVALID_FILE_SIZE ((DWORD)0xffffffff)
+#define INVALID_SET_FILE_POINTER ((DWORD)-1)
+#define FILE_BEGIN 0u
+#define FILE_CURRENT 1u
+#define FILE_END 2u
+#define FS_CASE_SENSITIVE 0x1u
+#define FS_CASE_IS_PRESERVED 0x2u
+#define FS_UNICODE_STORED_ON_DISK 0x4u
 #define ERROR_MOD_NOT_FOUND 126u
 #define ERROR_PROC_NOT_FOUND 127u
 #define ERROR_MORE_DATA 234L
+#define ERROR_NO_MORE_ITEMS 259u
 
 #define LMEM_FIXED 0x0000u
 #define LMEM_MOVEABLE 0x0002u
@@ -282,6 +614,35 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 #define LMEM_NODISCARD 0x0020u
 #define LMEM_ZEROINIT 0x0040u
 #define LPTR (LMEM_FIXED | LMEM_ZEROINIT)
+#define LMEM_MODIFY 0x0080u
+#define LMEM_DISCARDABLE 0x0F00u
+#define LMEM_INVALID_HANDLE 0x8000u
+#define GMEM_FIXED 0x0000u
+#define GMEM_MOVEABLE 0x0002u
+#define GMEM_NOCOMPACT 0x0010u
+#define GMEM_NODISCARD 0x0020u
+#define GMEM_ZEROINIT 0x0040u
+#define GMEM_MODIFY 0x0080u
+#define GMEM_DISCARDABLE 0x0100u
+#define GMEM_NOT_BANKED 0x1000u
+#define GMEM_SHARE 0x2000u
+#define GMEM_DDESHARE 0x2000u
+#define GMEM_NOTIFY 0x4000u
+#define GMEM_INVALID_HANDLE 0x8000u
+#define GPTR (GMEM_FIXED | GMEM_ZEROINIT)
+#define GHND (GMEM_MOVEABLE | GMEM_ZEROINIT)
+#define TLS_OUT_OF_INDEXES 0xffffffffu
+#define ERROR_INSUFFICIENT_BUFFER 122u
+#define ERROR_NOT_LOCKED 158u
+#define ERROR_RESOURCE_DATA_NOT_FOUND 1812u
+#define ERROR_RESOURCE_TYPE_NOT_FOUND 1813u
+#define ERROR_RESOURCE_NAME_NOT_FOUND 1814u
+#define ERROR_NO_UNICODE_TRANSLATION 1113u
+#define CP_ACP 0u
+#define CP_OEMCP 1u
+#define CP_THREAD_ACP 3u
+#define CP_UTF8 65001u
+#define MB_ERR_INVALID_CHARS 0x08u
 
 #define STARTF_USESHOWWINDOW 0x00000001u
 #define SW_SHOWDEFAULT 10
@@ -305,6 +666,8 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 
 #define DLL_PROCESS_DETACH 0
 #define DLL_PROCESS_ATTACH 1
+#define DLL_THREAD_ATTACH 2
+#define DLL_THREAD_DETACH 3
 
 /* ---- user32 and gdi32 constants ------------------------------------------ */
 
@@ -412,6 +775,7 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 #define DM_GETDEFID 0x0400
 #define DM_SETDEFID 0x0401
 #define WM_USER 0x0400
+#define HWND_MESSAGE ((HWND)(long)-3)
 
 #define WS_OVERLAPPED 0x00000000L
 #define WS_TABSTOP 0x00010000L
@@ -596,6 +960,7 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 #define PM_REMOVE 0x0001
 #define QS_ALLINPUT 0x04ff
 #define WAIT_TIMEOUT 258L
+#define WAIT_FAILED ((DWORD)0xffffffff)
 
 #define VK_LBUTTON 0x01
 #define VK_RBUTTON 0x02
@@ -686,6 +1051,67 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 #define DEFAULT_CHARSET 1
 #define ANSI_CHARSET 0
 
+/* WP6: text and pictures (WIN32_WORDPAD_ROADMAP.md). */
+#define SRCAND 0x008800c6u
+#define SRCINVERT 0x00660046u
+#define SRCPAINT 0x00ee0086u
+#define SYMBOL_CHARSET 2
+#define MAC_CHARSET 77
+#define SHIFTJIS_CHARSET 128
+#define HANGEUL_CHARSET 129
+#define GB2312_CHARSET 134
+#define CHINESEBIG5_CHARSET 136
+#define GREEK_CHARSET 161
+#define TURKISH_CHARSET 162
+#define VIETNAMESE_CHARSET 163
+#define HEBREW_CHARSET 177
+#define ARABIC_CHARSET 178
+#define BALTIC_CHARSET 186
+#define RUSSIAN_CHARSET 204
+#define THAI_CHARSET 222
+#define EASTEUROPE_CHARSET 238
+#define OEM_CHARSET 255
+#define DEFAULT_PITCH 0
+#define FIXED_PITCH 1
+#define VARIABLE_PITCH 2
+#define FF_DONTCARE 0x00
+#define FF_ROMAN 0x10
+#define FF_SWISS 0x20
+#define FF_MODERN 0x30
+#define FF_SCRIPT 0x40
+#define FF_DECORATIVE 0x50
+#define DEFAULT_QUALITY 0
+#define DRAFT_QUALITY 1
+#define PROOF_QUALITY 2
+#define NONANTIALIASED_QUALITY 3
+#define ANTIALIASED_QUALITY 4
+#define TMPF_FIXED_PITCH 0x01
+#define TMPF_VECTOR 0x02
+#define TMPF_TRUETYPE 0x04
+#define TMPF_DEVICE 0x08
+#define RASTER_FONTTYPE 0x0001
+#define DEVICE_FONTTYPE 0x0002
+#define TRUETYPE_FONTTYPE 0x0004
+#define NTM_ITALIC 0x00000001
+#define NTM_BOLD 0x00000020
+#define NTM_REGULAR 0x00000040
+#define ETO_OPAQUE 0x0002
+#define ETO_CLIPPED 0x0004
+#define ETO_GLYPH_INDEX 0x0010
+#define TA_NOUPDATECP 0
+#define TA_UPDATECP 1
+#define TA_LEFT 0
+#define TA_RIGHT 2
+#define TA_CENTER 6
+#define TA_TOP 0
+#define TA_BOTTOM 8
+#define TA_BASELINE 24
+#define GDI_ERROR 0xffffffffu
+#define PS_SOLID 0
+#define PS_NULL 5
+#define BI_RGB 0
+#define DIB_RGB_COLORS 0
+
 #define DT_TOP 0x0000
 #define DT_LEFT 0x0000
 #define DT_CENTER 0x0001
@@ -714,6 +1140,505 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 #define FSHIFT 0x04
 #define FCONTROL 0x08
 #define FALT 0x10
+/* ---- WP5: user32 for MFC (WIN32_WORDPAD_ROADMAP.md) ------------------------ */
+typedef struct HHOOK__ *HHOOK;
+typedef struct HDWP__ *HDWP;
+typedef struct HRGN__ *HRGN;
+typedef HANDLE HDROP;
+typedef LRESULT(CALLBACK *HOOKPROC)(int code, WPARAM wParam, LPARAM lParam);
+typedef BOOL(CALLBACK *WNDENUMPROC)(HWND, LPARAM);
+typedef struct tagCBT_CREATEWNDW {
+    CREATESTRUCTW *lpcs;
+    HWND hwndInsertAfter;
+} CBT_CREATEWNDW;
+typedef struct tagCBTACTIVATESTRUCT {
+    BOOL fMouse;
+    HWND hWndActive;
+} CBTACTIVATESTRUCT;
+typedef struct tagCWPSTRUCT {
+    LPARAM lParam;
+    WPARAM wParam;
+    UINT message;
+    HWND hwnd;
+} CWPSTRUCT;
+typedef struct tagCWPRETSTRUCT {
+    LRESULT lResult;
+    LPARAM lParam;
+    WPARAM wParam;
+    UINT message;
+    HWND hwnd;
+} CWPRETSTRUCT;
+typedef struct tagSTYLESTRUCT {
+    DWORD styleOld;
+    DWORD styleNew;
+} STYLESTRUCT;
+typedef struct tagNCCALCSIZE_PARAMS {
+    RECT rgrc[3];
+    WINDOWPOS *lppos;
+} NCCALCSIZE_PARAMS;
+typedef struct tagSCROLLINFO {
+    UINT cbSize;
+    UINT fMask;
+    int nMin;
+    int nMax;
+    UINT nPage;
+    int nPos;
+    int nTrackPos;
+} SCROLLINFO, *LPSCROLLINFO;
+typedef struct tagWINDOWPLACEMENT {
+    UINT length;
+    UINT flags;
+    UINT showCmd;
+    POINT ptMinPosition;
+    POINT ptMaxPosition;
+    RECT rcNormalPosition;
+} WINDOWPLACEMENT;
+typedef struct tagMEASUREITEMSTRUCT {
+    UINT CtlType;
+    UINT CtlID;
+    UINT itemID;
+    UINT itemWidth;
+    UINT itemHeight;
+    ULONG_PTR itemData;
+} MEASUREITEMSTRUCT;
+typedef struct tagDELETEITEMSTRUCT {
+    UINT CtlType;
+    UINT CtlID;
+    UINT itemID;
+    HWND hwndItem;
+    ULONG_PTR itemData;
+} DELETEITEMSTRUCT;
+typedef struct tagCOMPAREITEMSTRUCT {
+    UINT CtlType;
+    UINT CtlID;
+    HWND hwndItem;
+    UINT itemID1;
+    ULONG_PTR itemData1;
+    UINT itemID2;
+    ULONG_PTR itemData2;
+    DWORD dwLocaleId;
+} COMPAREITEMSTRUCT;
+typedef struct _DROPFILES {
+    DWORD pFiles;
+    POINT pt;
+    BOOL fNC;
+    BOOL fWide;
+} DROPFILES;
+#pragma pack(push, 2)
+typedef struct {
+    DWORD style;
+    DWORD dwExtendedStyle;
+    WORD cdit;
+    short x;
+    short y;
+    short cx;
+    short cy;
+} DLGTEMPLATE;
+#pragma pack(pop)
+#define WH_MSGFILTER (-1)
+#define WH_KEYBOARD 2
+#define WH_GETMESSAGE 3
+#define WH_CALLWNDPROC 4
+#define WH_CBT 5
+#define WH_MOUSE 7
+#define WH_CALLWNDPROCRET 12
+#define HC_ACTION 0
+#define HCBT_MOVESIZE 0
+#define HCBT_MINMAX 1
+#define HCBT_QS 2
+#define HCBT_CREATEWND 3
+#define HCBT_DESTROYWND 4
+#define HCBT_ACTIVATE 5
+#define HCBT_CLICKSKIPPED 6
+#define HCBT_KEYSKIPPED 7
+#define HCBT_SYSCOMMAND 8
+#define HCBT_SETFOCUS 9
+#define MSGF_DIALOGBOX 0
+#define MSGF_MESSAGEBOX 1
+#define MSGF_MENU 2
+#define MSGF_SCROLLBAR 5
+#define GWL_WNDPROC (-4)
+#define GWL_HINSTANCE (-6)
+#define GWL_HWNDPARENT (-8)
+#define GWL_ID (-12)
+#define GWL_STYLE (-16)
+#define GWL_EXSTYLE (-20)
+#define GWL_USERDATA (-21)
+#define DWL_MSGRESULT 0
+#define DWL_DLGPROC 4
+#define DWL_USER 8
+#define DLGWINDOWEXTRA 30
+#define ERROR_INVALID_INDEX 1413u
+#define ERROR_INVALID_WINDOW_HANDLE 1400u
+#define ERROR_INVALID_MENU_HANDLE 1401u
+#define ERROR_INVALID_HOOK_HANDLE 1404u
+#define ERROR_CLASS_DOES_NOT_EXIST 1411u
+#define ERROR_CLASS_HAS_WINDOWS 1412u
+#define ERROR_HOOK_NEEDS_HMOD 1428u
+#define ERROR_INVALID_HOOK_FILTER 1426u
+#define ERROR_CLIPBOARD_NOT_OPEN 1418u
+#define ERROR_HOTKEY_NOT_REGISTERED 1419u
+#define ERROR_NOT_FOUND 1168u
+#define GW_HWNDFIRST 0
+#define GW_HWNDLAST 1
+#define GW_HWNDNEXT 2
+#define GW_HWNDPREV 3
+#define GW_OWNER 4
+#define GW_CHILD 5
+#define GW_ENABLEDPOPUP 6
+#define SWP_NOSIZE 0x0001
+#define SWP_NOMOVE 0x0002
+#define SWP_NOZORDER 0x0004
+#define SWP_NOREDRAW 0x0008
+#define SWP_NOACTIVATE 0x0010
+#define SWP_FRAMECHANGED 0x0020
+#define SWP_SHOWWINDOW 0x0040
+#define SWP_HIDEWINDOW 0x0080
+#define SWP_NOCOPYBITS 0x0100
+#define SWP_NOOWNERZORDER 0x0200
+#define SWP_NOSENDCHANGING 0x0400
+#define SWP_DEFERERASE 0x2000
+#define SWP_ASYNCWINDOWPOS 0x4000
+#define HWND_TOP ((HWND)0)
+#define HWND_BOTTOM ((HWND)1)
+#define HWND_TOPMOST ((HWND)(long)-1)
+#define HWND_NOTOPMOST ((HWND)(long)-2)
+#define WM_SETREDRAW 0x000b
+#define WM_CHILDACTIVATE 0x0022
+#define WM_SETICON 0x0080
+#define WM_MEASUREITEM 0x002c
+#define WM_DELETEITEM 0x002d
+#define WM_VKEYTOITEM 0x002e
+#define WM_CHARTOITEM 0x002f
+#define WM_COMPAREITEM 0x0039
+#define WM_NOTIFY 0x004e
+#define WM_STYLECHANGING 0x007c
+#define WM_STYLECHANGED 0x007d
+#define WM_NCRBUTTONDOWN 0x00a4
+#define WM_NCRBUTTONUP 0x00a5
+#define WM_HSCROLL 0x0114
+#define WM_VSCROLL 0x0115
+#define WM_MOUSEWHEEL 0x020a
+#define WM_DROPFILES 0x0233
+#define WM_CUT 0x0300
+#define WM_COPY 0x0301
+#define WM_PASTE 0x0302
+#define WM_CLEAR 0x0303
+#define WM_UNDO 0x0304
+#define WM_RENDERFORMAT 0x0305
+#define WM_RENDERALLFORMATS 0x0306
+#define WM_DESTROYCLIPBOARD 0x0307
+#define WM_DRAWCLIPBOARD 0x0308
+#define WM_CHANGECBCHAIN 0x030d
+#define WM_CLIPBOARDUPDATE 0x031d
+#define WM_CTLCOLOR_FIRST WM_CTLCOLORMSGBOX
+#define WS_EX_TOPMOST 0x00000008L
+#define WS_EX_ACCEPTFILES 0x00000010L
+#define WS_EX_TRANSPARENT 0x00000020L
+#define WS_EX_TOOLWINDOW 0x00000080L
+#define WS_EX_WINDOWEDGE 0x00000100L
+#define WS_EX_CLIENTEDGE 0x00000200L
+#define WS_EX_STATICEDGE 0x00020000L
+#define WS_EX_APPWINDOW 0x00040000L
+#define SB_HORZ 0
+#define SB_VERT 1
+#define SB_CTL 2
+#define SB_BOTH 3
+#define SB_LINEUP 0
+#define SB_LINELEFT 0
+#define SB_LINEDOWN 1
+#define SB_LINERIGHT 1
+#define SB_PAGEUP 2
+#define SB_PAGELEFT 2
+#define SB_PAGEDOWN 3
+#define SB_PAGERIGHT 3
+#define SB_THUMBPOSITION 4
+#define SB_THUMBTRACK 5
+#define SB_TOP 6
+#define SB_LEFT 6
+#define SB_BOTTOM 7
+#define SB_RIGHT 7
+#define SB_ENDSCROLL 8
+#define SBS_HORZ 0x0000L
+#define SBS_VERT 0x0001L
+#define SIF_RANGE 0x0001
+#define SIF_PAGE 0x0002
+#define SIF_POS 0x0004
+#define SIF_DISABLENOSCROLL 0x0008
+#define SIF_TRACKPOS 0x0010
+#define SIF_ALL (SIF_RANGE | SIF_PAGE | SIF_POS | SIF_TRACKPOS)
+#define ESB_ENABLE_BOTH 0x0000
+#define ESB_DISABLE_LTUP 0x0001
+#define ESB_DISABLE_RTDN 0x0002
+#define ESB_DISABLE_BOTH 0x0003
+#define SW_SCROLLCHILDREN 0x0001
+#define SW_INVALIDATE 0x0002
+#define SW_ERASE 0x0004
+#define RDW_INVALIDATE 0x0001
+#define RDW_INTERNALPAINT 0x0002
+#define RDW_ERASE 0x0004
+#define RDW_VALIDATE 0x0008
+#define RDW_NOINTERNALPAINT 0x0010
+#define RDW_NOERASE 0x0020
+#define RDW_NOCHILDREN 0x0040
+#define RDW_ALLCHILDREN 0x0080
+#define RDW_UPDATENOW 0x0100
+#define RDW_ERASENOW 0x0200
+#define RDW_FRAME 0x0400
+#define RDW_NOFRAME 0x0800
+#define NULLREGION 1
+#define SIMPLEREGION 2
+#define COMPLEXREGION 3
+#define ERROR_REGION 0
+#define HTERROR (-2)
+#define HTTRANSPARENT (-1)
+#define HTNOWHERE 0
+#define HTCAPTION 2
+#define HTSYSMENU 3
+#define HTMENU 5
+#define HTHSCROLL 6
+#define HTVSCROLL 7
+#define HTBORDER 18
+#define MF_STRING 0x0000L
+#define MF_UNCHECKED 0x0000L
+#define MF_BITMAP 0x0004L
+#define MF_DEFAULT 0x1000L
+#define MF_RIGHTJUSTIFY 0x4000L
+#define TPM_LEFTBUTTON 0x0000
+#define TPM_RIGHTBUTTON 0x0002
+#define TPM_LEFTALIGN 0x0000
+#define TPM_CENTERALIGN 0x0004
+#define TPM_RIGHTALIGN 0x0008
+#define TPM_TOPALIGN 0x0000
+#define TPM_VCENTERALIGN 0x0010
+#define TPM_BOTTOMALIGN 0x0020
+#define TPM_NONOTIFY 0x0080
+#define TPM_RETURNCMD 0x0100
+#define ES_LEFT 0x0000L
+#define ES_CENTER 0x0001L
+#define ES_RIGHT 0x0002L
+#define ES_MULTILINE 0x0004L
+#define ES_UPPERCASE 0x0008L
+#define ES_LOWERCASE 0x0010L
+#define ES_PASSWORD 0x0020L
+#define ES_AUTOVSCROLL 0x0040L
+#define ES_AUTOHSCROLL 0x0080L
+#define ES_NOHIDESEL 0x0100L
+#define ES_READONLY 0x0800L
+#define ES_WANTRETURN 0x1000L
+#define ES_NUMBER 0x2000L
+#define EM_GETSEL 0x00b0
+#define EM_SETSEL 0x00b1
+#define EM_GETRECT 0x00b2
+#define EM_SCROLLCARET 0x00b7
+#define EM_GETMODIFY 0x00b8
+#define EM_SETMODIFY 0x00b9
+#define EM_GETLINECOUNT 0x00ba
+#define EM_LINEINDEX 0x00bb
+#define EM_LINELENGTH 0x00c1
+#define EM_REPLACESEL 0x00c2
+#define EM_GETLINE 0x00c4
+#define EM_LIMITTEXT 0x00c5
+#define EM_SETLIMITTEXT EM_LIMITTEXT
+#define EM_CANUNDO 0x00c6
+#define EM_UNDO 0x00c7
+#define EM_LINEFROMCHAR 0x00c9
+#define EM_SETPASSWORDCHAR 0x00cc
+#define EM_EMPTYUNDOBUFFER 0x00cd
+#define EM_GETFIRSTVISIBLELINE 0x00ce
+#define EM_SETREADONLY 0x00cf
+#define EM_GETPASSWORDCHAR 0x00d2
+#define EM_SETMARGINS 0x00d3
+#define EM_GETMARGINS 0x00d4
+#define EM_GETLIMITTEXT 0x00d5
+#define EM_POSFROMCHAR 0x00d6
+#define EM_CHARFROMPOS 0x00d7
+#define EC_LEFTMARGIN 0x0001
+#define EC_RIGHTMARGIN 0x0002
+#define EC_USEFONTINFO 0xffff
+#define EN_SETFOCUS 0x0100
+#define EN_KILLFOCUS 0x0200
+#define EN_CHANGE 0x0300
+#define EN_UPDATE 0x0400
+#define EN_ERRSPACE 0x0500
+#define EN_MAXTEXT 0x0501
+#define EN_HSCROLL 0x0601
+#define EN_VSCROLL 0x0602
+#define LBS_NOTIFY 0x0001L
+#define LBS_SORT 0x0002L
+#define LBS_NOREDRAW 0x0004L
+#define LBS_MULTIPLESEL 0x0008L
+#define LBS_OWNERDRAWFIXED 0x0010L
+#define LBS_OWNERDRAWVARIABLE 0x0020L
+#define LBS_HASSTRINGS 0x0040L
+#define LBS_USETABSTOPS 0x0080L
+#define LBS_NOINTEGRALHEIGHT 0x0100L
+#define LBS_MULTICOLUMN 0x0200L
+#define LBS_WANTKEYBOARDINPUT 0x0400L
+#define LBS_EXTENDEDSEL 0x0800L
+#define LBS_DISABLENOSCROLL 0x1000L
+#define LBS_NODATA 0x2000L
+#define LBS_COMBOBOX 0x8000L
+#define LB_OKAY 0
+#define LB_ERR (-1)
+#define LB_ERRSPACE (-2)
+#define LB_ADDSTRING 0x0180
+#define LB_INSERTSTRING 0x0181
+#define LB_DELETESTRING 0x0182
+#define LB_RESETCONTENT 0x0184
+#define LB_SETSEL 0x0185
+#define LB_SETCURSEL 0x0186
+#define LB_GETSEL 0x0187
+#define LB_GETCURSEL 0x0188
+#define LB_GETTEXT 0x0189
+#define LB_GETTEXTLEN 0x018a
+#define LB_GETCOUNT 0x018b
+#define LB_SELECTSTRING 0x018c
+#define LB_GETTOPINDEX 0x018e
+#define LB_FINDSTRING 0x018f
+#define LB_GETSELCOUNT 0x0190
+#define LB_GETSELITEMS 0x0191
+#define LB_SETTOPINDEX 0x0197
+#define LB_GETITEMRECT 0x0198
+#define LB_GETITEMDATA 0x0199
+#define LB_SETITEMDATA 0x019a
+#define LB_SETCARETINDEX 0x019e
+#define LB_GETCARETINDEX 0x019f
+#define LB_SETITEMHEIGHT 0x01a0
+#define LB_GETITEMHEIGHT 0x01a1
+#define LB_FINDSTRINGEXACT 0x01a2
+#define LB_INITSTORAGE 0x01a8
+#define LB_ITEMFROMPOINT 0x01a9
+#define LBN_ERRSPACE (-2)
+#define LBN_SELCHANGE 1
+#define LBN_DBLCLK 2
+#define LBN_SELCANCEL 3
+#define LBN_SETFOCUS 4
+#define LBN_KILLFOCUS 5
+#define CBS_SIMPLE 0x0001L
+#define CBS_DROPDOWN 0x0002L
+#define CBS_DROPDOWNLIST 0x0003L
+#define CBS_OWNERDRAWFIXED 0x0010L
+#define CBS_OWNERDRAWVARIABLE 0x0020L
+#define CBS_AUTOHSCROLL 0x0040L
+#define CBS_OEMCONVERT 0x0080L
+#define CBS_SORT 0x0100L
+#define CBS_HASSTRINGS 0x0200L
+#define CBS_NOINTEGRALHEIGHT 0x0400L
+#define CBS_DISABLENOSCROLL 0x0800L
+#define CBS_UPPERCASE 0x2000L
+#define CBS_LOWERCASE 0x4000L
+#define CB_OKAY 0
+#define CB_ERR (-1)
+#define CB_ERRSPACE (-2)
+#define CB_GETEDITSEL 0x0140
+#define CB_LIMITTEXT 0x0141
+#define CB_SETEDITSEL 0x0142
+#define CB_ADDSTRING 0x0143
+#define CB_DELETESTRING 0x0144
+#define CB_GETCOUNT 0x0146
+#define CB_GETCURSEL 0x0147
+#define CB_GETLBTEXT 0x0148
+#define CB_GETLBTEXTLEN 0x0149
+#define CB_INSERTSTRING 0x014a
+#define CB_RESETCONTENT 0x014b
+#define CB_FINDSTRING 0x014c
+#define CB_SELECTSTRING 0x014d
+#define CB_SETCURSEL 0x014e
+#define CB_SHOWDROPDOWN 0x014f
+#define CB_GETITEMDATA 0x0150
+#define CB_SETITEMDATA 0x0151
+#define CB_GETDROPPEDCONTROLRECT 0x0152
+#define CB_SETITEMHEIGHT 0x0153
+#define CB_GETITEMHEIGHT 0x0154
+#define CB_SETEXTENDEDUI 0x0155
+#define CB_GETEXTENDEDUI 0x0156
+#define CB_GETDROPPEDSTATE 0x0157
+#define CB_FINDSTRINGEXACT 0x0158
+#define CB_GETTOPINDEX 0x015b
+#define CB_SETTOPINDEX 0x015c
+#define CB_GETDROPPEDWIDTH 0x015f
+#define CB_SETDROPPEDWIDTH 0x0160
+#define CB_INITSTORAGE 0x0161
+#define CBN_ERRSPACE (-1)
+#define CBN_SELCHANGE 1
+#define CBN_DBLCLK 2
+#define CBN_SETFOCUS 3
+#define CBN_KILLFOCUS 4
+#define CBN_EDITCHANGE 5
+#define CBN_EDITUPDATE 6
+#define CBN_DROPDOWN 7
+#define CBN_CLOSEUP 8
+#define CBN_SELENDOK 9
+#define CBN_SELENDCANCEL 10
+#define ODT_LISTBOX 2
+#define ODT_COMBOBOX 3
+#define ODS_COMBOBOXEDIT 0x1000
+#define CF_TEXT 1
+#define CF_BITMAP 2
+#define CF_METAFILEPICT 3
+#define CF_OEMTEXT 7
+#define CF_DIB 8
+#define CF_UNICODETEXT 13
+#define CF_ENHMETAFILE 14
+#define CF_HDROP 15
+#define CF_LOCALE 16
+#define CF_DIBV5 17
+#define CF_PRIVATEFIRST 0x0200
+#define CF_GDIOBJFIRST 0x0300
+#define VK_PRIOR 0x21
+#define VK_NEXT 0x22
+#define VK_END 0x23
+#define VK_HOME 0x24
+#define VK_INSERT 0x2d
+#define VK_DELETE 0x2e
+#define VK_F3 0x72
+#define VK_F4_KEY VK_F4
+#define MB_ICONWARNING MB_ICONEXCLAMATION
+#define IDC_SIZEALL MAKEINTRESOURCEW(32646)
+#define COLOR_INFOTEXT 23
+#define COLOR_INFOBK 24
+#define SM_CXSCREEN 0
+#define SM_CYSCREEN 1
+#define SM_CXVSCROLL 2
+#define SM_CYHSCROLL 3
+#define SM_CYCAPTION 4
+#define SM_CXBORDER 5
+#define SM_CYBORDER 6
+#define SM_CXDLGFRAME 7
+#define SM_CYDLGFRAME 8
+#define SM_CYVTHUMB 9
+#define SM_CXHTHUMB 10
+#define SM_CXICON 11
+#define SM_CYICON 12
+#define SM_CYMENU 15
+#define SM_CYVSCROLL 20
+#define SM_CXHSCROLL 21
+#define SM_CXFRAME 32
+#define SM_CYFRAME 33
+#define SM_CXDOUBLECLK 36
+#define SM_CYDOUBLECLK 37
+#define SM_CXEDGE 45
+#define SM_CYEDGE 46
+#define SM_CYMENUCHECK 72
+#define BDR_RAISEDOUTER 0x0001
+#define BDR_SUNKENOUTER 0x0002
+#define BDR_RAISEDINNER 0x0004
+#define BDR_SUNKENINNER 0x0008
+#define EDGE_RAISED (BDR_RAISEDOUTER | BDR_RAISEDINNER)
+#define EDGE_SUNKEN (BDR_SUNKENOUTER | BDR_SUNKENINNER)
+#define EDGE_ETCHED (BDR_SUNKENOUTER | BDR_RAISEDINNER)
+#define EDGE_BUMP (BDR_RAISEDOUTER | BDR_SUNKENINNER)
+#define BF_LEFT 0x0001
+#define BF_TOP 0x0002
+#define BF_RIGHT 0x0004
+#define BF_BOTTOM 0x0008
+#define BF_RECT (BF_LEFT | BF_TOP | BF_RIGHT | BF_BOTTOM)
+#define BF_MIDDLE 0x0800
+#define BF_SOFT 0x1000
+#define BF_ADJUST 0x2000
+#define BF_FLAT 0x4000
+#define BF_MONO 0x8000
 
 #ifndef SXW_BUILDING_KERNEL32
 #define SXW_KERNEL32_API DECLSPEC_IMPORT
@@ -723,6 +1648,7 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 
 SXW_KERNEL32_API HANDLE WINAPI GetStdHandle(DWORD nStdHandle);
 SXW_KERNEL32_API LPWSTR WINAPI GetCommandLineW(void);
+SXW_KERNEL32_API DWORD WINAPI GetModuleFileNameW(HMODULE hModule, LPWSTR lpFilename, DWORD nSize);
 SXW_KERNEL32_API void WINAPI GetStartupInfoA(LPSTARTUPINFOA lpStartupInfo);
 SXW_KERNEL32_API HMODULE WINAPI GetModuleHandleA(LPCSTR lpModuleName);
 SXW_KERNEL32_API HMODULE WINAPI LoadLibraryA(LPCSTR lpLibFileName);
@@ -734,6 +1660,66 @@ SXW_KERNEL32_API int WINAPI MulDiv(int nNumber, int nNumerator, int nDenominator
 SXW_KERNEL32_API BOOL WINAPI WriteFile(HANDLE hFile, LPCVOID lpBuffer, DWORD nNumberOfBytesToWrite,
                                        LPDWORD lpNumberOfBytesWritten, LPOVERLAPPED lpOverlapped);
 SXW_KERNEL32_API __declspec(noreturn) void WINAPI ExitProcess(unsigned int uExitCode);
+SXW_KERNEL32_API void WINAPI RaiseException(DWORD code, DWORD flags, DWORD count, const ULONG_PTR *arguments);
+SXW_KERNEL32_API DWORD WINAPI GetLastError(void);
+SXW_KERNEL32_API DWORD WINAPI GetCurrentThreadId(void);
+SXW_KERNEL32_API DWORD WINAPI GetCurrentProcessId(void);
+SXW_KERNEL32_API void WINAPI SetLastError(DWORD dwErrCode);
+SXW_KERNEL32_API HGLOBAL WINAPI GlobalAlloc(UINT uFlags, SIZE_T dwBytes);
+SXW_KERNEL32_API HGLOBAL WINAPI GlobalReAlloc(HGLOBAL hMem, SIZE_T dwBytes, UINT uFlags);
+SXW_KERNEL32_API LPVOID WINAPI GlobalLock(HGLOBAL hMem);
+SXW_KERNEL32_API BOOL WINAPI GlobalUnlock(HGLOBAL hMem);
+SXW_KERNEL32_API SIZE_T WINAPI GlobalSize(HGLOBAL hMem);
+SXW_KERNEL32_API UINT WINAPI GlobalFlags(HGLOBAL hMem);
+SXW_KERNEL32_API HGLOBAL WINAPI GlobalHandle(LPCVOID pMem);
+SXW_KERNEL32_API HGLOBAL WINAPI GlobalFree(HGLOBAL hMem);
+SXW_KERNEL32_API HLOCAL WINAPI LocalReAlloc(HLOCAL hMem, SIZE_T uBytes, UINT uFlags);
+SXW_KERNEL32_API LPVOID WINAPI LocalLock(HLOCAL hMem);
+SXW_KERNEL32_API BOOL WINAPI LocalUnlock(HLOCAL hMem);
+SXW_KERNEL32_API int WINAPI MultiByteToWideChar(UINT CodePage, DWORD dwFlags, LPCSTR lpMultiByteStr,
+                                                int cbMultiByte, LPWSTR lpWideCharStr, int cchWideChar);
+SXW_KERNEL32_API void WINAPI GetSystemTimeAsFileTime(LPFILETIME lpSystemTimeAsFileTime);
+SXW_KERNEL32_API void WINAPI GetSystemTime(LPSYSTEMTIME lpSystemTime);
+SXW_KERNEL32_API void WINAPI GetLocalTime(LPSYSTEMTIME lpSystemTime);
+SXW_KERNEL32_API BOOL WINAPI FileTimeToSystemTime(const FILETIME *lpFileTime, LPSYSTEMTIME lpSystemTime);
+SXW_KERNEL32_API BOOL WINAPI SystemTimeToFileTime(const SYSTEMTIME *lpSystemTime, LPFILETIME lpFileTime);
+SXW_KERNEL32_API BOOL WINAPI FileTimeToLocalFileTime(const FILETIME *lpFileTime, LPFILETIME lpLocalFileTime);
+SXW_KERNEL32_API BOOL WINAPI LocalFileTimeToFileTime(const FILETIME *lpLocalFileTime, LPFILETIME lpFileTime);
+SXW_KERNEL32_API HANDLE WINAPI CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
+                                           LPSECURITY_ATTRIBUTES lpSecurityAttributes, DWORD dwCreationDisposition,
+                                           DWORD dwFlagsAndAttributes, HANDLE hTemplateFile);
+SXW_KERNEL32_API BOOL WINAPI ReadFile(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead,
+                                      LPDWORD lpNumberOfBytesRead, LPOVERLAPPED lpOverlapped);
+SXW_KERNEL32_API DWORD WINAPI SetFilePointer(HANDLE hFile, LONG lDistanceToMove, LONG *lpDistanceToMoveHigh,
+                                             DWORD dwMoveMethod);
+SXW_KERNEL32_API DWORD WINAPI GetFileSize(HANDLE hFile, LPDWORD lpFileSizeHigh);
+SXW_KERNEL32_API BOOL WINAPI GetFileTime(HANDLE hFile, LPFILETIME lpCreationTime, LPFILETIME lpLastAccessTime,
+                                         LPFILETIME lpLastWriteTime);
+SXW_KERNEL32_API BOOL WINAPI SetEndOfFile(HANDLE hFile);
+SXW_KERNEL32_API BOOL WINAPI FlushFileBuffers(HANDLE hFile);
+SXW_KERNEL32_API BOOL WINAPI CloseHandle(HANDLE hObject);
+SXW_KERNEL32_API DWORD WINAPI GetFileAttributesW(LPCWSTR lpFileName);
+SXW_KERNEL32_API BOOL WINAPI DeleteFileW(LPCWSTR lpFileName);
+SXW_KERNEL32_API BOOL WINAPI CreateDirectoryW(LPCWSTR lpPathName, LPSECURITY_ATTRIBUTES lpSecurityAttributes);
+SXW_KERNEL32_API BOOL WINAPI RemoveDirectoryW(LPCWSTR lpPathName);
+SXW_KERNEL32_API BOOL WINAPI MoveFileW(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName);
+SXW_KERNEL32_API HANDLE WINAPI FindFirstFileW(LPCWSTR lpFileName, LPWIN32_FIND_DATAW lpFindFileData);
+SXW_KERNEL32_API BOOL WINAPI FindNextFileW(HANDLE hFindFile, LPWIN32_FIND_DATAW lpFindFileData);
+SXW_KERNEL32_API BOOL WINAPI FindClose(HANDLE hFindFile);
+SXW_KERNEL32_API DWORD WINAPI GetFullPathNameW(LPCWSTR lpFileName, DWORD nBufferLength, LPWSTR lpBuffer,
+                                               LPWSTR *lpFilePart);
+SXW_KERNEL32_API DWORD WINAPI GetCurrentDirectoryW(DWORD nBufferLength, LPWSTR lpBuffer);
+SXW_KERNEL32_API BOOL WINAPI SetCurrentDirectoryW(LPCWSTR lpPathName);
+SXW_KERNEL32_API BOOL WINAPI GetVolumeInformationW(LPCWSTR lpRootPathName, LPWSTR lpVolumeNameBuffer,
+                                                   DWORD nVolumeNameSize, LPDWORD lpVolumeSerialNumber,
+                                                   LPDWORD lpMaximumComponentLength, LPDWORD lpFileSystemFlags,
+                                                   LPWSTR lpFileSystemNameBuffer, DWORD nFileSystemNameSize);
+#define NORM_IGNORECASE 0x1u
+SXW_KERNEL32_API int WINAPI CompareStringW(LCID Locale, DWORD dwCmpFlags, LPCWSTR lpString1, int cchCount1,
+                                          LPCWSTR lpString2, int cchCount2);
+SXW_KERNEL32_API int WINAPI WideCharToMultiByte(UINT CodePage, DWORD dwFlags, LPCWSTR lpWideCharStr,
+                                                int cchWideChar, LPSTR lpMultiByteStr, int cbMultiByte,
+                                                LPCSTR lpDefaultChar, BOOL *lpUsedDefaultChar);
 
 
 #ifndef SXW_BUILDING_ADVAPI32
@@ -794,6 +1780,8 @@ SXW_USER32_API HDC WINAPI BeginPaint(HWND hWnd, LPPAINTSTRUCT lpPaint);
 SXW_USER32_API BOOL WINAPI EndPaint(HWND hWnd, const PAINTSTRUCT *lpPaint);
 SXW_USER32_API HDC WINAPI GetDC(HWND hWnd);
 SXW_USER32_API int WINAPI ReleaseDC(HWND hWnd, HDC hDC);
+SXW_USER32_API BOOL WINAPI SystemParametersInfoA(UINT uiAction, UINT uiParam, LPVOID pvParam, UINT fWinIni);
+SXW_USER32_API BOOL WINAPI SystemParametersInfoW(UINT uiAction, UINT uiParam, LPVOID pvParam, UINT fWinIni);
 SXW_USER32_API BOOL WINAPI InvalidateRect(HWND hWnd, const RECT *lpRect, BOOL bErase);
 SXW_USER32_API int WINAPI DrawTextW(HDC hdc, LPCWSTR lpchText, int cchText, LPRECT lprc, UINT format);
 SXW_USER32_API int WINAPI FrameRect(HDC hDC, const RECT *lprc, HBRUSH hbr);
@@ -830,6 +1818,158 @@ SXW_USER32_API UINT WINAPI IsDlgButtonChecked(HWND hDlg, int nIDButton);
 SXW_USER32_API BOOL WINAPI CheckRadioButton(HWND hDlg, int nIDFirstButton, int nIDLastButton, int nIDCheckButton);
 SXW_USER32_API int WINAPI MessageBoxW(HWND hWnd, LPCWSTR lpText, LPCWSTR lpCaption, UINT uType);
 SXW_USER32_API BOOL WINAPI WinHelpW(HWND hWndMain, LPCWSTR lpszHelp, UINT uCommand, ULONG_PTR dwData);
+/* WP5: hooks, subclassing, the window tree, positions, carets, scrolling,
+ * menus made at run time, modeless dialogs, the standard controls' helpers
+ * and the clipboard. */
+SXW_USER32_API HHOOK WINAPI SetWindowsHookExW(int idHook, HOOKPROC lpfn, HINSTANCE hmod, DWORD dwThreadId);
+SXW_USER32_API BOOL WINAPI UnhookWindowsHookEx(HHOOK hhk);
+SXW_USER32_API LRESULT WINAPI CallNextHookEx(HHOOK hhk, int nCode, WPARAM wParam, LPARAM lParam);
+SXW_USER32_API BOOL WINAPI CallMsgFilterW(LPMSG lpMsg, int nCode);
+SXW_USER32_API LONG WINAPI GetWindowLongW(HWND hWnd, int nIndex);
+SXW_USER32_API LONG WINAPI SetWindowLongW(HWND hWnd, int nIndex, LONG dwNewLong);
+SXW_USER32_API LRESULT WINAPI CallWindowProcW(WNDPROC lpPrevWndFunc, HWND hWnd, UINT Msg, WPARAM wParam,
+                                              LPARAM lParam);
+SXW_USER32_API BOOL WINAPI SetPropW(HWND hWnd, LPCWSTR lpString, HANDLE hData);
+SXW_USER32_API HANDLE WINAPI GetPropW(HWND hWnd, LPCWSTR lpString);
+SXW_USER32_API HANDLE WINAPI RemovePropW(HWND hWnd, LPCWSTR lpString);
+SXW_USER32_API HWND WINAPI GetParent(HWND hWnd);
+SXW_USER32_API HWND WINAPI SetParent(HWND hWndChild, HWND hWndNewParent);
+SXW_USER32_API HWND WINAPI GetWindow(HWND hWnd, UINT uCmd);
+SXW_USER32_API HWND WINAPI GetTopWindow(HWND hWnd);
+SXW_USER32_API BOOL WINAPI IsChild(HWND hWndParent, HWND hWnd);
+SXW_USER32_API BOOL WINAPI IsWindow(HWND hWnd);
+SXW_USER32_API BOOL WINAPI IsWindowVisible(HWND hWnd);
+SXW_USER32_API BOOL WINAPI IsWindowEnabled(HWND hWnd);
+SXW_USER32_API BOOL WINAPI IsZoomed(HWND hWnd);
+SXW_USER32_API BOOL WINAPI EnumChildWindows(HWND hWndParent, WNDENUMPROC lpEnumFunc, LPARAM lParam);
+SXW_USER32_API BOOL WINAPI EnumWindows(WNDENUMPROC lpEnumFunc, LPARAM lParam);
+SXW_USER32_API int WINAPI GetClassNameW(HWND hWnd, LPWSTR lpClassName, int nMaxCount);
+SXW_USER32_API BOOL WINAPI GetClassInfoW(HINSTANCE hInstance, LPCWSTR lpClassName, WNDCLASSW *lpWndClass);
+SXW_USER32_API BOOL WINAPI UnregisterClassW(LPCWSTR lpClassName, HINSTANCE hInstance);
+SXW_USER32_API int WINAPI GetWindowTextW(HWND hWnd, LPWSTR lpString, int nMaxCount);
+SXW_USER32_API int WINAPI GetWindowTextLengthW(HWND hWnd);
+SXW_USER32_API BOOL WINAPI SetWindowTextW(HWND hWnd, LPCWSTR lpString);
+SXW_USER32_API int WINAPI GetDlgCtrlID(HWND hWnd);
+SXW_USER32_API BOOL WINAPI GetWindowRect(HWND hWnd, LPRECT lpRect);
+SXW_USER32_API BOOL WINAPI ScreenToClient(HWND hWnd, LPPOINT lpPoint);
+SXW_USER32_API int WINAPI MapWindowPoints(HWND hWndFrom, HWND hWndTo, LPPOINT lpPoints, UINT cPoints);
+SXW_USER32_API HWND WINAPI WindowFromPoint(POINT Point);
+SXW_USER32_API HWND WINAPI ChildWindowFromPoint(HWND hWndParent, POINT Point);
+SXW_USER32_API BOOL WINAPI SetWindowPos(HWND hWnd, HWND hWndInsertAfter, int X, int Y, int cx, int cy,
+                                        UINT uFlags);
+SXW_USER32_API HDWP WINAPI BeginDeferWindowPos(int nNumWindows);
+SXW_USER32_API HDWP WINAPI DeferWindowPos(HDWP hWinPosInfo, HWND hWnd, HWND hWndInsertAfter, int x, int y, int cx,
+                                          int cy, UINT uFlags);
+SXW_USER32_API BOOL WINAPI EndDeferWindowPos(HDWP hWinPosInfo);
+SXW_USER32_API BOOL WINAPI BringWindowToTop(HWND hWnd);
+SXW_USER32_API BOOL WINAPI GetWindowPlacement(HWND hWnd, WINDOWPLACEMENT *lpwndpl);
+SXW_USER32_API BOOL WINAPI SetWindowPlacement(HWND hWnd, const WINDOWPLACEMENT *lpwndpl);
+SXW_USER32_API HWND WINAPI GetFocus(void);
+SXW_USER32_API HWND WINAPI GetActiveWindow(void);
+SXW_USER32_API HWND WINAPI SetActiveWindow(HWND hWnd);
+SXW_USER32_API HWND WINAPI GetForegroundWindow(void);
+SXW_USER32_API BOOL WINAPI SetForegroundWindow(HWND hWnd);
+SXW_USER32_API HWND WINAPI GetLastActivePopup(HWND hWnd);
+SXW_USER32_API BOOL WINAPI ShowOwnedPopups(HWND hWnd, BOOL fShow);
+SXW_USER32_API BOOL WINAPI RedrawWindow(HWND hWnd, const RECT *lprcUpdate, HRGN hrgnUpdate, UINT flags);
+SXW_USER32_API BOOL WINAPI ValidateRect(HWND hWnd, const RECT *lpRect);
+SXW_USER32_API BOOL WINAPI InvalidateRgn(HWND hWnd, HRGN hRgn, BOOL bErase);
+SXW_USER32_API BOOL WINAPI GetUpdateRect(HWND hWnd, LPRECT lpRect, BOOL bErase);
+SXW_USER32_API HDC WINAPI GetWindowDC(HWND hWnd);
+SXW_USER32_API HDC WINAPI GetDCEx(HWND hWnd, HRGN hrgnClip, DWORD flags);
+SXW_USER32_API HWND WINAPI WindowFromDC(HDC hDC);
+SXW_USER32_API BOOL WINAPI LockWindowUpdate(HWND hWndLock);
+SXW_USER32_API LRESULT WINAPI SendMessageW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
+SXW_USER32_API LRESULT WINAPI SendMessageTimeoutW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, UINT fuFlags,
+                                                  UINT uTimeout, ULONG_PTR *lpdwResult);
+SXW_USER32_API BOOL WINAPI InSendMessage(void);
+SXW_USER32_API BOOL WINAPI WaitMessage(void);
+SXW_USER32_API DWORD WINAPI GetMessagePos(void);
+SXW_USER32_API LONG WINAPI GetMessageTime(void);
+SXW_USER32_API short WINAPI GetAsyncKeyState(int vKey);
+SXW_USER32_API BOOL WINAPI MessageBeep(UINT uType);
+SXW_USER32_API int WINAPI GetSystemMetrics(int nIndex);
+SXW_USER32_API BOOL WINAPI CreateCaret(HWND hWnd, HBITMAP hBitmap, int nWidth, int nHeight);
+SXW_USER32_API BOOL WINAPI DestroyCaret(void);
+SXW_USER32_API BOOL WINAPI ShowCaret(HWND hWnd);
+SXW_USER32_API BOOL WINAPI HideCaret(HWND hWnd);
+SXW_USER32_API BOOL WINAPI SetCaretPos(int X, int Y);
+SXW_USER32_API BOOL WINAPI GetCaretPos(LPPOINT lpPoint);
+SXW_USER32_API UINT WINAPI GetCaretBlinkTime(void);
+SXW_USER32_API BOOL WINAPI SetCaretBlinkTime(UINT uMSeconds);
+SXW_USER32_API int WINAPI ScrollWindowEx(HWND hWnd, int dx, int dy, const RECT *prcScroll, const RECT *prcClip,
+                                         HRGN hrgnUpdate, LPRECT prcUpdate, UINT flags);
+SXW_USER32_API BOOL WINAPI ScrollWindow(HWND hWnd, int XAmount, int YAmount, const RECT *lpRect,
+                                        const RECT *lpClipRect);
+SXW_USER32_API int WINAPI SetScrollInfo(HWND hwnd, int nBar, const SCROLLINFO *lpsi, BOOL redraw);
+SXW_USER32_API BOOL WINAPI GetScrollInfo(HWND hwnd, int nBar, LPSCROLLINFO lpsi);
+SXW_USER32_API int WINAPI SetScrollPos(HWND hWnd, int nBar, int nPos, BOOL bRedraw);
+SXW_USER32_API int WINAPI GetScrollPos(HWND hWnd, int nBar);
+SXW_USER32_API BOOL WINAPI SetScrollRange(HWND hWnd, int nBar, int nMinPos, int nMaxPos, BOOL bRedraw);
+SXW_USER32_API BOOL WINAPI GetScrollRange(HWND hWnd, int nBar, int *lpMinPos, int *lpMaxPos);
+SXW_USER32_API BOOL WINAPI ShowScrollBar(HWND hWnd, int wBar, BOOL bShow);
+SXW_USER32_API BOOL WINAPI EnableScrollBar(HWND hWnd, UINT wSBflags, UINT wArrows);
+SXW_USER32_API HMENU WINAPI CreateMenu(void);
+SXW_USER32_API HMENU WINAPI CreatePopupMenu(void);
+SXW_USER32_API BOOL WINAPI DestroyMenu(HMENU hMenu);
+SXW_USER32_API BOOL WINAPI IsMenu(HMENU hMenu);
+SXW_USER32_API HMENU WINAPI LoadMenuW(HINSTANCE hInstance, LPCWSTR lpMenuName);
+SXW_USER32_API BOOL WINAPI AppendMenuW(HMENU hMenu, UINT uFlags, UINT_PTR uIDNewItem, LPCWSTR lpNewItem);
+SXW_USER32_API BOOL WINAPI InsertMenuW(HMENU hMenu, UINT uPosition, UINT uFlags, UINT_PTR uIDNewItem,
+                                       LPCWSTR lpNewItem);
+SXW_USER32_API BOOL WINAPI ModifyMenuW(HMENU hMnu, UINT uPosition, UINT uFlags, UINT_PTR uIDNewItem,
+                                       LPCWSTR lpNewItem);
+SXW_USER32_API BOOL WINAPI DeleteMenu(HMENU hMenu, UINT uPosition, UINT uFlags);
+SXW_USER32_API BOOL WINAPI RemoveMenu(HMENU hMenu, UINT uPosition, UINT uFlags);
+SXW_USER32_API DWORD WINAPI CheckMenuItem(HMENU hMenu, UINT uIDCheckItem, UINT uCheck);
+SXW_USER32_API UINT WINAPI GetMenuState(HMENU hMenu, UINT uId, UINT uFlags);
+SXW_USER32_API int WINAPI GetMenuStringW(HMENU hMenu, UINT uIDItem, LPWSTR lpString, int cchMax, UINT flags);
+SXW_USER32_API int WINAPI GetMenuItemCount(HMENU hMenu);
+SXW_USER32_API UINT WINAPI GetMenuItemID(HMENU hMenu, int nPos);
+SXW_USER32_API HMENU WINAPI GetSubMenu(HMENU hMenu, int nPos);
+SXW_USER32_API BOOL WINAPI SetMenu(HWND hWnd, HMENU hMenu);
+SXW_USER32_API BOOL WINAPI DrawMenuBar(HWND hWnd);
+SXW_USER32_API HMENU WINAPI GetSystemMenu(HWND hWnd, BOOL bRevert);
+SXW_USER32_API LONG WINAPI GetMenuCheckMarkDimensions(void);
+SXW_USER32_API BOOL WINAPI SetMenuItemBitmaps(HMENU hMenu, UINT uPosition, UINT uFlags, HBITMAP hBitmapUnchecked,
+                                              HBITMAP hBitmapChecked);
+SXW_USER32_API BOOL WINAPI TrackPopupMenu(HMENU hMenu, UINT uFlags, int x, int y, int nReserved, HWND hWnd,
+                                          const RECT *prcRect);
+SXW_USER32_API HWND WINAPI CreateDialogIndirectParamW(HINSTANCE hInstance, const DLGTEMPLATE *lpTemplate,
+                                                      HWND hWndParent, DLGPROC lpDialogFunc, LPARAM dwInitParam);
+SXW_USER32_API HWND WINAPI CreateDialogParamW(HINSTANCE hInstance, LPCWSTR lpTemplateName, HWND hWndParent,
+                                              DLGPROC lpDialogFunc, LPARAM dwInitParam);
+SXW_USER32_API INT_PTR WINAPI DialogBoxIndirectParamW(HINSTANCE hInstance, const DLGTEMPLATE *hDialogTemplate,
+                                                      HWND hWndParent, DLGPROC lpDialogFunc, LPARAM dwInitParam);
+SXW_USER32_API BOOL WINAPI IsDialogMessageW(HWND hDlg, LPMSG lpMsg);
+SXW_USER32_API LRESULT WINAPI DefDlgProcW(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lParam);
+SXW_USER32_API BOOL WINAPI MapDialogRect(HWND hDlg, LPRECT lpRect);
+SXW_USER32_API LONG WINAPI GetDialogBaseUnits(void);
+SXW_USER32_API HWND WINAPI GetNextDlgTabItem(HWND hDlg, HWND hCtl, BOOL bPrevious);
+SXW_USER32_API HWND WINAPI GetNextDlgGroupItem(HWND hDlg, HWND hCtl, BOOL bPrevious);
+SXW_USER32_API LRESULT WINAPI SendDlgItemMessageW(HWND hDlg, int nIDDlgItem, UINT Msg, WPARAM wParam,
+                                                  LPARAM lParam);
+SXW_USER32_API BOOL WINAPI SetDlgItemTextW(HWND hDlg, int nIDDlgItem, LPCWSTR lpString);
+SXW_USER32_API UINT WINAPI GetDlgItemTextW(HWND hDlg, int nIDDlgItem, LPWSTR lpString, int cchMax);
+SXW_USER32_API BOOL WINAPI SetDlgItemInt(HWND hDlg, int nIDDlgItem, UINT uValue, BOOL bSigned);
+SXW_USER32_API UINT WINAPI GetDlgItemInt(HWND hDlg, int nIDDlgItem, BOOL *lpTranslated, BOOL bSigned);
+SXW_USER32_API int WINAPI FillRect(HDC hDC, const RECT *lprc, HBRUSH hbr);
+SXW_USER32_API BOOL WINAPI DrawEdge(HDC hdc, LPRECT qrc, UINT edge, UINT grfFlags);
+SXW_USER32_API BOOL WINAPI DrawFocusRect(HDC hDC, const RECT *lprc);
+SXW_USER32_API HBRUSH WINAPI GetSysColorBrush(int nIndex);
+SXW_USER32_API BOOL WINAPI OpenClipboard(HWND hWndNewOwner);
+SXW_USER32_API BOOL WINAPI CloseClipboard(void);
+SXW_USER32_API BOOL WINAPI EmptyClipboard(void);
+SXW_USER32_API HANDLE WINAPI SetClipboardData(UINT uFormat, HANDLE hMem);
+SXW_USER32_API HANDLE WINAPI GetClipboardData(UINT uFormat);
+SXW_USER32_API BOOL WINAPI IsClipboardFormatAvailable(UINT format);
+SXW_USER32_API UINT WINAPI EnumClipboardFormats(UINT format);
+SXW_USER32_API int WINAPI CountClipboardFormats(void);
+SXW_USER32_API UINT WINAPI RegisterClipboardFormatW(LPCWSTR lpszFormat);
+SXW_USER32_API int WINAPI GetClipboardFormatNameW(UINT format, LPWSTR lpszFormatName, int cchMaxCount);
+SXW_USER32_API DWORD WINAPI GetClipboardSequenceNumber(void);
+SXW_USER32_API HWND WINAPI GetClipboardOwner(void);
+SXW_USER32_API HWND WINAPI GetOpenClipboardWindow(void);
 
 #ifndef SXW_BUILDING_SHELL32
 #define SXW_SHELL32_API DECLSPEC_IMPORT
@@ -838,6 +1978,10 @@ SXW_USER32_API BOOL WINAPI WinHelpW(HWND hWndMain, LPCWSTR lpszHelp, UINT uComma
 #endif
 
 SXW_SHELL32_API int WINAPI ShellAboutW(HWND hWnd, LPCWSTR szApp, LPCWSTR szOtherStuff, HICON hIcon);
+SXW_SHELL32_API void WINAPI DragAcceptFiles(HWND hWnd, BOOL fAccept);
+SXW_SHELL32_API UINT WINAPI DragQueryFileW(HDROP hDrop, UINT iFile, LPWSTR lpszFile, UINT cch);
+SXW_SHELL32_API BOOL WINAPI DragQueryPoint(HDROP hDrop, LPPOINT ppt);
+SXW_SHELL32_API void WINAPI DragFinish(HDROP hDrop);
 
 #ifndef SXW_BUILDING_COMCTL32
 #define SXW_COMCTL32_API DECLSPEC_IMPORT
@@ -884,5 +2028,33 @@ SXW_GDI32_API BOOL WINAPI StretchBlt(HDC hdcDest, int xDest, int yDest, int wDes
                                      int ySrc, int wSrc, int hSrc, DWORD rop);
 SXW_GDI32_API int WINAPI GetObjectA(HANDLE h, int c, LPVOID pv);
 SXW_GDI32_API BOOL WINAPI GetDCOrgEx(HDC hdc, LPPOINT lppt);
+SXW_GDI32_API int WINAPI SetBkMode(HDC hdc, int mode);
+SXW_GDI32_API COLORREF WINAPI GetBkColor(HDC hdc);
+SXW_GDI32_API COLORREF WINAPI GetTextColor(HDC hdc);
+SXW_GDI32_API HFONT WINAPI CreateFontIndirectW(const LOGFONTW *lplf);
+SXW_GDI32_API int WINAPI AddFontResourceW(LPCWSTR name);
+SXW_GDI32_API int WINAPI GetObjectW(HANDLE h, int c, LPVOID pv);
+SXW_GDI32_API BOOL WINAPI ExtTextOutW(HDC hdc, int x, int y, UINT options, const RECT *lprect, LPCWSTR lpString,
+                                     UINT c, const INT *lpDx);
+SXW_GDI32_API BOOL WINAPI ExtTextOutA(HDC hdc, int x, int y, UINT options, const RECT *lprect, LPCSTR lpString,
+                                     UINT c, const INT *lpDx);
+SXW_GDI32_API BOOL WINAPI GetCharWidthW(HDC hdc, UINT iFirst, UINT iLast, LPINT lpBuffer);
+SXW_GDI32_API BOOL WINAPI GetCharWidthA(HDC hdc, UINT iFirst, UINT iLast, LPINT lpBuffer);
+SXW_GDI32_API BOOL WINAPI GetTextExtentPoint32A(HDC hdc, LPCSTR lpString, int c, LPSIZE psizl);
+SXW_GDI32_API int WINAPI GetTextFaceW(HDC hdc, int c, LPWSTR lpName);
+SXW_GDI32_API UINT WINAPI GetOutlineTextMetricsW(HDC hdc, UINT cjCopy, LPOUTLINETEXTMETRICW potm);
+SXW_GDI32_API int WINAPI GetTextCharsetInfo(HDC hdc, LPFONTSIGNATURE lpSig, DWORD dwFlags);
+SXW_GDI32_API int WINAPI EnumFontFamiliesExW(HDC hdc, LOGFONTW *lpLogfont, FONTENUMPROCW lpProc, LPARAM lParam,
+                                            DWORD dwFlags);
+SXW_GDI32_API UINT WINAPI SetTextAlign(HDC hdc, UINT align);
+SXW_GDI32_API UINT WINAPI GetTextAlign(HDC hdc);
+SXW_GDI32_API BOOL WINAPI GetCurrentPositionEx(HDC hdc, LPPOINT lppt);
+SXW_GDI32_API BOOL WINAPI Rectangle(HDC hdc, int left, int top, int right, int bottom);
+SXW_GDI32_API HPEN WINAPI CreatePen(int iStyle, int cWidth, COLORREF color);
+SXW_GDI32_API HBITMAP WINAPI CreateBitmap(int nWidth, int nHeight, UINT nPlanes, UINT nBitCount,
+                                         const void *lpBits);
+SXW_GDI32_API int WINAPI StretchDIBits(HDC hdc, int xDest, int yDest, int DestWidth, int DestHeight, int xSrc,
+                                      int ySrc, int SrcWidth, int SrcHeight, const void *lpBits,
+                                      const BITMAPINFO *lpbmi, UINT iUsage, DWORD rop);
 
 #endif

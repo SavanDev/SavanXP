@@ -126,7 +126,8 @@ static inline long sxn_write(long handle, const void* buffer, unsigned long coun
     return sxn_trap(SXN_SYS_WRITE, (unsigned long)handle, (unsigned long)buffer, count);
 }
 
-/* Existing regular files only. No desired access means query, never read. */
+/* Existing regular files only, never emptied: SXN_FILE_READ, SXN_FILE_WRITE
+ * or both. No desired access means query, never read. */
 static inline long sxn_open_file(const char* path, unsigned access) {
     return sxn_trap(SXN_SYS_OPEN_FILE, (unsigned long)path, access, 0);
 }
@@ -162,9 +163,54 @@ static inline long sxn_flush_file(long handle) {
     return sxn_trap(SXN_SYS_FLUSH_FILE, (unsigned long)handle, 0, 0);
 }
 
+/* Moves a file handle's position (SXN_SEEK_START, _CURRENT or _END); the
+ * new position, or -errno. */
+static inline long sxn_seek_file(long handle, int64_t offset, unsigned origin) {
+    return sxn_trap(SXN_SYS_SEEK_FILE, (unsigned long)handle, (unsigned long)offset, origin);
+}
+
+/* Cuts or grows (with zeros) a file open for writing to `size` bytes. */
+static inline long sxn_set_file_size(long handle, uint64_t size) {
+    return sxn_trap(SXN_SYS_SET_FILE_SIZE, (unsigned long)handle, (unsigned long)size, 0);
+}
+
+/* What sxn_query_path says, for an open file. 0 or -errno. */
+static inline long sxn_query_file(long handle, struct sxn_file_info* out) {
+    return sxn_trap(SXN_SYS_QUERY_FILE, (unsigned long)handle, (unsigned long)out, sizeof(*out));
+}
+
+/* LockFileEx and UnlockFileEx: a byte range of the open file, shared or
+ * SXN_LOCK_EXCLUSIVE, waiting unless SXN_LOCK_FAIL_IMMEDIATELY. Unlock names
+ * exactly the range that was locked. */
+static inline long sxn_lock_file(long handle, uint64_t offset, uint64_t length, unsigned flags) {
+    return sxn_trap4(SXN_SYS_LOCK_FILE, (unsigned long)handle, offset, length, flags);
+}
+
+static inline long sxn_unlock_file(long handle, uint64_t offset, uint64_t length) {
+    return sxn_trap(SXN_SYS_UNLOCK_FILE, (unsigned long)handle, offset, length);
+}
+
 /* Who this process is: the person (uid) and whom it acts as (euid). */
 static inline long sxn_query_identity(struct sxn_identity* out) {
     return sxn_trap(SXN_SYS_QUERY_IDENTITY, (unsigned long)out, 0, 0);
+}
+
+/* Cryptographically secure random bytes (docs/kernel/RANDOM.md): the length
+ * (at most SXN_RANDOM_MAX), -EAGAIN while the kernel generator is not seeded,
+ * -EINVAL. BCryptGenRandom. */
+static inline long sxn_random_bytes(void* buffer, unsigned long length) {
+    return sxn_trap(SXN_SYS_RANDOM_BYTES, (unsigned long)buffer, length, 0);
+}
+
+/* Whether the generator is seeded, and from what. 0 or -EINVAL. */
+static inline long sxn_random_status(struct sxn_random_status* out) {
+    return sxn_trap(SXN_SYS_RANDOM_STATUS, (unsigned long)out, 0, 0);
+}
+
+/* Whether the date can be believed -- what certificate dates are checked
+ * against -- where it came from, and why not. 0 or -EINVAL. */
+static inline long sxn_clock_status(struct sxn_clock_status* out) {
+    return sxn_trap(SXN_SYS_CLOCK_STATUS, (unsigned long)out, 0, 0);
 }
 
 /* A new directory, 0700, durable when it returns. */
@@ -176,6 +222,16 @@ static inline long sxn_make_directory(const char* path) {
  * returns. Save to a temporary name, then rename it over the old file. */
 static inline long sxn_rename_path(const char* old_path, const char* new_path) {
     return sxn_trap(SXN_SYS_RENAME_PATH, (unsigned long)old_path, (unsigned long)new_path, 0);
+}
+
+/* Delete a file (not a directory); durable when it returns. 0 or -errno. */
+static inline long sxn_delete_path(const char* path) {
+    return sxn_trap(SXN_SYS_DELETE_PATH, (unsigned long)path, 0, 0);
+}
+
+/* Delete an empty directory; durable when it returns. 0 or -errno. */
+static inline long sxn_delete_directory(const char* path) {
+    return sxn_trap(SXN_SYS_DELETE_DIRECTORY, (unsigned long)path, 0, 0);
 }
 
 static inline long sxn_open_device(const char* name, unsigned access) {
@@ -278,6 +334,14 @@ static inline long sxn_system_info(struct savanxp_system_info* out) {
  * on each and where it is mounted. 1 when filled, 0 past the last one. */
 static inline long sxn_storage_snapshot(unsigned long index, struct sxn_storage_device* out) {
     return sxn_trap(SXN_SYS_STORAGE_SNAPSHOT, index, (unsigned long)out, sizeof(*out));
+}
+
+/* The hardware inventory, parents before children, in one consistent view
+ * (docs/kernel/DEVICE_INVENTORY.md): how many instances there are, of which
+ * at most `capacity` were written. More than `capacity` means it did not fit:
+ * call again with room. 0 for capacity only counts. */
+static inline long sxn_device_snapshot(struct sxn_device_info* out, unsigned long capacity) {
+    return sxn_trap(SXN_SYS_DEVICE_SNAPSHOT, (unsigned long)out, capacity, sizeof(*out));
 }
 
 /* Raw sectors of a storage device, by its snapshot id; at most

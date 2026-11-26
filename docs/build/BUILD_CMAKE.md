@@ -17,6 +17,9 @@ pacman -S clang lld llvm cmake ninja make python-pillow \
   qemu-system-x86 edk2-ovmf libisoburn
 ```
 
+`sudo` is optional for physical disk preparation, port installation and QEMU
+device access. CMake finds it as `SAVANXP_SUDO`.
+
 The Win32 subsystem's DLLs and test fixtures are PE32 images: Clang compiles
 them for `i686-pc-windows-msvc` (a target every LLVM build includes) and
 `lld-link`, from the same `lld` package as `ld.lld`, links them, and `llvm-rc`,
@@ -87,6 +90,159 @@ the persistent image remain under the shared `build/` root. The default target
 is `savanxp`; `savanxp_iso` adds the hybrid BIOS/UEFI ISO. `build.sh clean`
 removes generated CMake outputs but preserves `build/disk.img` and
 `build/external/`.
+
+### Quiet output
+
+`--quiet`, or `SAVANXP_QUIET=1` in the environment, sends the output of each
+configure, `cmake --build` and `ctest` step to `build/build-logs/` (`configure.log`,
+`build-<target>.log`, `ctest.log`) and prints a summary from
+`tools/build_log_summary.py` instead:
+
+```text
+==> configure (Debug): OK, 0 warnings, 1s (log: build/build-logs/configure.log)
+==> build savanxp: OK, 1732 steps, 17 warnings, 34s (log: build/build-logs/build-savanxp.log)
+```
+
+followed by the distinct compiler warnings (up to 10). A failed build prints
+Ninja's `FAILED:` blocks with the compiler errors, a failed configure prints
+from the first `CMake Error`, and `ctest` prints its total, the output of each
+failed test and the tests that did not run, skipped ones included. The exit
+status is the step's own. The smoke runner leaves out the QEMU command line and,
+when the scenario passes, the serial tail; both are in `build/smoke-logs/`
+anyway (`*.qemu.log`, `*.serial.log`), and a failing scenario still prints the
+tail. `--verbose` prints everything
+even when `SAVANXP_QUIET` is set.
+
+In quiet mode Ninja also runs with `-d explain`, so the log records why each
+step ran, and a build of 300 steps or more ends its summary with the three
+most frequent causes, grouped (the newer input, a changed command line,
+missing dependency records). A commit alone costs about 145 steps: the 7
+objects that include `build_number.h`, and every program relinked because its
+SXE resources carry the commit as `BUILD_ID` ([SXE_FORMAT.md](../userland/SXE_FORMAT.md)).
+Anything far past that has a cause worth reading.
+
+It exists for AI agents, which pay for every line they read: a full Ninja build
+prints about 1,800 lines. The repository's `.claude/settings.json` sets
+`SAVANXP_QUIET=1` for Claude Code; other agents should set it the same way.
+People and CI see the full output unless they ask for less.
+
+### Commit checks
+
+`tools/git-hooks/` holds a `pre-commit` and a `commit-msg` hook that run
+`tools/check_commit.py` over the rules of `AGENTS.md` a script can decide.
+Git does not take hooks from a repository by itself; each clone enables them
+once:
+
+```bash
+git config core.hooksPath tools/git-hooks
+```
+
+A commit stops when it:
+
+- adds or changes an `.exe`, `.dll`, `.wad` or `.log` file;
+- adds a line naming a home directory (`/home/<user>/`, `/Users/<user>/`) to
+  `build.sh`, the CMake files or a tools or ports shell script;
+- adds or edits a changelog entry longer than 6 lines or not opening in bold,
+  or leaves `[Unreleased]` with a subsection repeated or out of order;
+- changes the text of a released version's notes in `docs/changelog/` (a link
+  target may change) or removes one;
+- carries a link to an agent's session in its message.
+
+A commit that changes code without touching `CHANGELOG.md` gets a warning
+only: a refactor or a comment translation needs no entry, and only a person
+can tell. `git commit --no-verify` skips the hooks; an agent uses it only when
+the user says so. `check-commit-test` covers each rule.
+
+### Preparing an installed disk
+
+`prepare-disk` builds a fresh GPT disk with a FAT32 EFI partition and a 1 GiB
+SxFS root. The EFI partition contains Limine, the kernel and the initramfs.
+The installed boot entry identifies its root by GPT partition UUID. The
+command builds the SDK and populates the root from the base system tree.
+
+```bash
+./build.sh prepare-disk --output build/savanxp-installed.img
+```
+
+The image is a standalone UEFI hard disk for QEMU with OVMF. To prepare a
+dedicated USB drive instead, select the **whole disk**, unmount all its
+volumes in Linux, and run `build.sh` as your regular user. If the device
+requires more permissions, the command asks for `sudo` after building and
+staging the data. Only the device write runs with elevated permissions.
+`--erase` authorizes replacing its partition table and the filesystems in the
+new layout. Use the stable device link, without a partition suffix.
+
+```bash
+./build.sh prepare-disk --device /dev/disk/by-id/usb-YOUR_DEVICE --erase
+```
+
+This requires 512-byte logical sectors and a disk between 1122 MiB and 2 TiB,
+exclusive of the upper bound. Boot the drive
+from the PC's 64-bit UEFI menu with Secure Boot off. For development QEMU
+sessions, use the SxFS partition path printed by `prepare-disk`.
+
+```bash
+ROOT_VOLUME=/dev/disk/by-partuuid/YOUR_ROOT_UUID
+./build.sh run --disk-device "$ROOT_VOLUME" --disk-write
+```
+
+### Installing ports to a personal volume
+
+`SAVANXP_DISK_IMAGE` selects the destination for the official ports and
+`tools/build-user.sh`. It accepts an existing SxFS image file or the SxFS
+partition. Close QEMU before installing to a device. If the installer needs
+more permissions, it asks for `sudo` to open the partition for writing. The
+compiler and filesystem validation run as your user, who also owns any
+recovery files. An image file uses the caller's permissions throughout.
+
+```bash
+SAVANXP_DISK_IMAGE="$ROOT_VOLUME" ./ports/doomgeneric/build.sh --wad /path/to/doom1.wad
+```
+
+The port installer stages and validates its update before writing the
+partition. It holds the partition exclusively and keeps a recovery image on
+the build host during the write, under `build/device-recovery/` by default.
+On an I/O failure it attempts to restore the old volume. If restoration fails
+or the installer is interrupted, the recovery image is available for offline
+restoration. `SAVANXP_DEVICE_RECOVERY_DIR` can place it on another persistent
+host filesystem. The port destination defaults to the usual `build/disk.img`.
+
+### Personal volumes in QEMU
+
+`run` and `debug` can build the local kernel and initramfs and boot with an
+existing SxFS root of your choice. For a USB drive with a mounted FAT volume,
+shut down the development VM and copy its image to a file on the drive once.
+The guest's writes go to the copy. This example uses `/media/usb` as the
+mount point.
+
+```bash
+./build.sh build
+cp -i build/disk.img /media/usb/savanxp.img
+./build.sh run --disk-image /media/usb/savanxp.img
+```
+
+For direct block access, use a USB drive already formatted with raw SxFS or
+select its SxFS partition. Use a stable link from `/dev/disk/by-id` (including
+the partition suffix if needed), since device names like `/dev/sde` can
+change. Unmount the volume in Linux first. The launcher asks for `sudo` if it
+lacks permission to open the device. It holds the device exclusively for the
+lifetime of QEMU, which runs as your user. Guest writes go to a temporary
+overlay by default. Add `--disk-write` to keep them on the device.
+
+```bash
+./build.sh run --disk-device /dev/disk/by-id/usb-YOUR_DEVICE
+./build.sh run --disk-device /dev/disk/by-id/usb-YOUR_DEVICE --disk-write
+```
+
+Both options use the applications and libraries already on the selected
+volume. To refresh the internal userland on a personal **image file**, close
+QEMU and run the same additive update as the normal build.
+
+```bash
+./build.sh build
+python3 tools/sxfs_sync.py --image /media/usb/savanxp.img \
+    --source build/diskfs --cli build/tools/sxfs-cli
+```
 
 ## External applications
 

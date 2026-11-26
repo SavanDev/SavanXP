@@ -1,10 +1,17 @@
 # Drivers, Plug and Play, and Device Manager
 
 > **Status: open.** Native drivers, per-class registries and USB hotplug exist.
-> A common device manager, general Plug and Play lifecycle and the Device Manager
-> application below are planned, not implemented. The application is a SUN
-> program inspired by Windows XP's Device Manager; it does not depend on the
-> Win32 subsystem, MMC or Windows driver compatibility.
+> **D1 and the initial D2 window landed 2026-11-24**: the hardware inventory
+> ([DEVICE_INVENTORY.md](../../kernel/DEVICE_INVENTORY.md)) and a read-only
+> Device Manager ([DEVICE_MANAGER.md](../../userland/DEVICE_MANAGER.md)).
+> **D3 is in progress (2026-11-24/25)**: exclusive PCI ownership, several
+> instances per driver, resource claims, and the start/quiesce/stop contracts
+> ([DRIVER_LIFECYCLE.md](../../kernel/DRIVER_LIFECYCLE.md)) with the RTL8139,
+> the AC'97 and every virtio driver on them; the other drivers, references,
+> `remove` and `recover` are still open ([D3](#d3--instance-binding-resources-and-lifecycle)).
+> D4-D7 are planned, not implemented. The application is a SUN program
+> inspired by Windows XP's Device Manager; it does not depend on the Win32
+> subsystem, MMC or Windows driver compatibility.
 
 The goal is a common foundation for discovering hardware, binding drivers,
 owning resources, submitting I/O and safely removing devices. Preserve the
@@ -16,8 +23,13 @@ driver implement its own version of Plug and Play.
 
 Drivers are compiled and linked into the kernel by `CMakeLists.txt`, registered
 explicitly during `kernel/kernel_main.cpp`, and selected/enumerated through
-interfaces of function pointers. There is no runtime driver-module loader,
-external driver ABI or general device graph. `device::Device` is the small
+interfaces of function pointers. There is no runtime driver-module loader or
+external driver ABI. The hardware inventory (D1) lists every instance with its
+parent and the driver using it, and since D3 it also decides who owns a PCI
+function and the ranges inside it: a driver claims before it touches the
+hardware, and a second driver is refused. Each driver still finds its own
+device; nothing binds drivers to instances from a central match table.
+`device::Device` is the small
 read/write/ioctl/close interface used to publish `/dev` nodes, not a global
 hardware manager. A device whose answers depend on the descriptor gets one
 word of per-descriptor state through its `ioctl_state` and `can_read_state`
@@ -26,13 +38,13 @@ node can aggregate several hardware instances.
 
 | Layer / class | What exists |
 | --- | --- |
-| PCI | Boot-time enumeration into a flat table of 64 functions; IDs, class codes, BAR/capability helpers and configuration-space access |
+| PCI | Boot-time enumeration into a flat table of 256 functions; IDs, class codes, BAR/capability helpers and configuration-space access |
 | ACPI and architecture | uACPI namespace/routing integration, IOAPIC/legacy IRQ registration, MMIO mappings and `arch::` operations; parts remain PC/x86-shaped |
 | Shared virtio transport | Modern virtio-pci configuration, feature negotiation, queues and MSI-X support shared by net, block, GPU, input and sound |
-| Storage | All registered enumerators run; AHCI, ATA, virtio-blk, ramdisk, USB storage and partition devices coexist; block writeback is class-specific |
+| Storage | All registered enumerators run; AHCI, ATA, NVMe, virtio-blk, ramdisk, USB storage and partition devices coexist; block writeback is class-specific |
 | Display | One selected backend by priority: virtio-gpu or the boot framebuffer |
 | Audio | Multiple backends/instances, separate playback/capture defaults and endpoints: virtio-sound, AC'97 and HDA/azalia |
-| Network | One selected NIC by priority: virtio-net or RTL8139 |
+| Network | One selected NIC by priority: virtio-net, RTL8139 or the RTL8111/8168 family |
 | Input | PS/2, virtio-input and USB HID report through the input core, with selection/coexistence policy |
 | Filesystems | SxFS/FAT register format drivers; filesystem lookup, lifetime and mount contracts have their own VFS roadmap |
 | Driver execution | Kernel-resident, with mixed IRQ/polling paths; storage and USB mainly poll, while PS/2, RTL8139 and virtio-gpu have interrupt paths |
@@ -111,7 +123,18 @@ that failed to start must not all appear as "working properly" or "no driver".
 
 ## D1 — common inventory and the first management API
 
-**Open, first phase.** Add a shared device inventory fed by PCI, USB and current
+**Landed 2026-11-24, first cut** ([DEVICE_INVENTORY.md](../../kernel/DEVICE_INVENTORY.md)):
+`SXN_SYS_DEVICE_SNAPSHOT` and POSIX's `device_snapshot()` list the computer,
+every PCI function, platform devices and every USB device and interface with
+their parent, driver, state and reason, recorded resources and a generation,
+in one consistent copy under the kernel lock. Drivers report what they took
+(`inventory::pci_claim` and its kin); listing never touches the hardware.
+Still open from the paragraphs below: disks, codecs and other class endpoints
+as child instances; the class associations of an instance with its `/dev`
+nodes; persistent best-effort identity; an event stream instead of polling the
+generation.
+
+Add a shared device inventory fed by PCI, USB and current
 class bindings. Include unbound hardware and supported synthetic instances;
 registration must not require a successful driver start. Track parent/child and
 endpoint associations with explicit budgets and cleanup. Agree ownership of
@@ -140,12 +163,16 @@ the native API slice.
 
 ## D2 — a Windows XP-style Device Manager, read-only first
 
-**Planned; consumes D1 and can ship before general driver lifecycle work.**
-Proposed command/image: `devmgmt` / `/bin/devmgmt.sxe`, source under
-`system/devmgmt/`. It is a C/SUN application using the existing SXGUI-C host,
-desktop services and resource/icon conventions. Its title is **Device Manager**
-and it appears in the Start menu's System group. This specifies the planned
-program, not a command or path already installed.
+**Initial window landed 2026-11-24** ([DEVICE_MANAGER.md](../../userland/DEVICE_MANAGER.md)):
+both views, problem marks, the four Properties tabs, selection by instance id,
+its fixture self-test (`devmgmt-smoke`) and `shoot.sh --scenario devmgmt`.
+Still open: the compact toolbar, a live USB insertion/removal scenario with the
+window open, and disconnected-device history.
+Command/image: `devmgmt` / `/system/devmgmt.sxe` (preinstalled SUN programs
+live under `/system`), source under `system/devmgmt/`. It is a C/SUN
+application using the existing SXGUI-C host, desktop services and
+resource/icon conventions. Its title is **Device Manager** and it appears in
+the Start menu's System group.
 
 Use the familiar XP management layout within SavanXP's desktop style:
 
@@ -186,7 +213,44 @@ rule for a drawing program change.
 
 ## D3 — instance binding, resources and lifecycle
 
-**Open design work; builds on D1, independent of the D2 window.** Bind a driver
+**First slice landed 2026-11-24: exclusive PCI ownership**
+([DEVICE_INVENTORY.md](../../kernel/DEVICE_INVENTORY.md#ownership)).
+`inventory::pci_claim` refuses a function another driver holds, every driver
+claims before it touches the function and backs off a refusal, and
+`pci_release` gives one back (`ata` when no disk answers on the legacy ports).
+`smoke inventory-claims` proves it on the records. **Second slice, same day:
+several instances.** Drivers pass over held functions (`pci_available`) and go
+on to the next match; `ahci` drives every free HBA (`smoke ahci-two-hba`), and
+`ac97` no longer matches virtio-sound. Single-instance drivers stay single
+where their class core selects one device (`rtl8139`, `rtl8168`) or their
+state is one controller's (`ac97`, `virtio-blk`). **Third slice, same day:
+resource claims** ([DEVICE_INVENTORY.md](../../kernel/DEVICE_INVENTORY.md#claims)).
+Drivers claim the BARs they map, the INTx lines they route and the legacy
+ports they drive; an overlapping exclusive range is refused, and the listing
+shows each claim with its length. Interrupt claims are records until handlers
+can be taken back. **Fourth slice, same day: start and stop**
+([DRIVER_LIFECYCLE.md](../../kernel/DRIVER_LIFECYCLE.md)). The start, quiesce
+and stop contracts, a record of what a start acquired given back in reverse,
+failure injection per stage, and interrupt handlers taken back with the
+guarantee that none runs afterwards; the RTL8139 is the first driver on them
+(`smoke lifecycle-rtl8139`, `lifecycle-rtl8139-iommu`). Still open:
+
+1. Every other driver on the same contracts, one at a time, and their
+   interrupt claims made to fail a start as the RTL8139's does. Done: the
+   RTL8139, the AC'97 and the whole virtio family (rng, net, blk, sound,
+   input, gpu)
+   ([the list](../../kernel/DRIVER_LIFECYCLE.md#drivers-on-the-contracts)), on one
+   shared self-test; register windows are
+   kept across a stop (`vm::map_device_registers`), and the virtio transport
+   can quiesce and release for the rest of its family.
+2. References held by handles, class sessions, queued operations and
+   callbacks, so a stop can refuse or wait while a device is in use.
+3. `remove` (surprise removal, with D5) and `recover`.
+
+**The design the slices above follow; builds on D1, independent of the D2
+window.** What is still open in it is the list above, plus central binding:
+drivers still find their own device rather than being matched to an
+instance by a table. Bind a driver
 to a specific discovered instance rather than letting unrelated probes find the
 same device independently. Define match priority, exclusivity and multi-function
 ownership. Bus drivers enumerate; function drivers match instances; class cores

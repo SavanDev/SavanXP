@@ -13,11 +13,13 @@
 #include "kernel/device.hpp"
 #include "kernel/display.hpp"
 #include "kernel/elf.hpp"
+#include "kernel/file_lock.hpp"
 #include "kernel/fs.hpp"
 #include "kernel/heap.hpp"
 #include "kernel/input.hpp"
 #include "kernel/iommu.hpp"
 #include "kernel/net.hpp"
+#include "kernel/random.hpp"
 #include "kernel/panic.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/pcspeaker.hpp"
@@ -360,6 +362,7 @@ bool inherit_handle(process::Process& child, int child_fd, const process::Proces
 void release_all_handles(process::Process& proc) {
     for (process::HandleEntry& entry : proc.handles) {
         if (entry.object != nullptr) {
+            file_lock::handle_dropped(proc, entry.object);
             object::release(entry.object);
             entry.granted_access = object::access_none;
             entry.flags = object::handle_none;
@@ -912,9 +915,11 @@ void recheck_parked_threads(uint64_t current_tick, bool honour_deadline) {
         if (thread.state != process::State::blocked_wait) {
             continue;
         }
-        // Only a wake or its deadline ends an address wait; it is no
-        // subsystem's park either.
+        // Only a wake or its deadline ends an address wait, only a grant a
+        // file-lock wait, and only the end of the read a storage park; none
+        // is a subsystem's park.
         if (thread.wait_reason == process::WaitReason::address ||
+            thread.wait_reason == process::WaitReason::file_lock ||
             thread.wait_reason == process::WaitReason::storage) {
             continue;
         }
@@ -1123,6 +1128,7 @@ void reset_process_slot(process::Process& proc) {
     // A creation that failed after its state was copied: free it, and what it
     // holds, instead of losing it to the memset. A no-op once freed.
     process::free_subsystem_state(proc);
+    file_lock::process_ended(proc);
     memset(&proc, 0, sizeof(proc));
     proc.idle = idle;
     proc.life = process::Lifecycle::unused;
@@ -1146,6 +1152,12 @@ process::Thread* allocate_thread(process::Process& proc) {
             thread_object->header.destroy(&thread_object->header);
             return nullptr;
         }
+        // The frames held anything before, another process's code included: a
+        // new stack carries none of it. Under QEMU's TCG it matters for speed
+        // too: a frame that still holds translated code makes every write to
+        // it take the self-modifying-code path, and a stack is written all the
+        // time (docs/kernel/KERNEL_SECURITY.md, F2).
+        memset(kernel_stack.virtual_address, 0, kKernelStackPages * memory::kPageSize);
         if (tid == g_next_pid) {
             g_next_pid += 1;
         }
@@ -1302,6 +1314,7 @@ int install_handle(process::Process& proc, int fd, object::Header* handle_object
     }
 
     if (proc.handles[fd].object != nullptr) {
+        file_lock::handle_dropped(proc, proc.handles[fd].object);
         object::release(proc.handles[fd].object);
     }
     object::retain(handle_object);
@@ -1582,6 +1595,9 @@ void destroy_io_object(object::Header* header) {
     if (file == nullptr) {
         return;
     }
+    if (file->kind == process::HandleKind::vnode) {
+        file_lock::open_file_destroyed(*file);
+    }
 
     if (file->kind == process::HandleKind::pipe && file->pipe != nullptr) {
         if ((file->open_flags & process::open_read) != 0) {
@@ -1611,6 +1627,27 @@ void destroy_io_object(object::Header* header) {
     if (released != nullptr) {
         vfs::release(*released);
     }
+}
+int park_on_file_lock(process::Thread& self, const file_lock::Request& request) {
+    clear_wait_state(self);
+    self.wait_reason = process::WaitReason::file_lock;
+    self.lock_request = request;
+    self.state = process::State::blocked_wait;
+    return process::kBlockedResult;
+}
+
+process::Thread* file_lock_waiter_after(uint64_t ticket) {
+    process::Thread* next = nullptr;
+    for (process::Thread& thread : used_thread_slots()) {
+        if (thread.state != process::State::blocked_wait || thread.wait_reason != process::WaitReason::file_lock ||
+            thread.lock_request.ticket <= ticket) {
+            continue;
+        }
+        if (next == nullptr || thread.lock_request.ticket < next->lock_request.ticket) {
+            next = &thread;
+        }
+    }
+    return next;
 }
 } // namespace detail
 } // namespace process
@@ -1782,6 +1819,7 @@ void clear_wait_state(process::Thread& thread) {
     thread.wait_status_address = 0;
     thread.wait_address = 0;
     thread.wait_ticket = 0;
+    memset(&thread.lock_request, 0, sizeof(thread.lock_request));
     for (size_t index = 0; index < process::kMaxWaitHandles; ++index) {
         thread.waited_objects[index] = nullptr;
         thread.wait_io_interests[index] = 0;
@@ -3387,6 +3425,7 @@ SavedContext* handle_timer_tick(SavedContext* context) {
         const uint64_t current_tick = process::detail::now_ms();
         object::poll_timers(current_tick, process::detail::wake_waiters_for_object);
         net::tick();
+        random::tick(current_tick);
         wake_sleepers(current_tick);
         wake_wait_timeouts(current_tick);
         wake_parked_waiters(current_tick);

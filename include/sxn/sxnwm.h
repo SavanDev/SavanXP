@@ -476,17 +476,31 @@ static inline long sxnwm_decline_close(struct sxnwm_client* ctx) {
     return sxnwm_notify(ctx);
 }
 
-/* Copies `title` into a presentation title field, cut to fit. */
-static inline void sxnwm_copy_title(char* out, const char* title) {
+/* Copies `title` into a field of `capacity` bytes, cut to fit and padded
+ * with zeros. */
+static inline void sxnwm_copy_text(char* out, uint32_t capacity, const char* title) {
     uint32_t index = 0;
 
-    for (index = 0; index < SAVANXP_WM_PRESENTATION_TITLE_CAPACITY; index += 1) {
+    for (index = 0; index < capacity; index += 1) {
         out[index] = 0;
     }
-    for (index = 0; title != 0 && title[index] != '\0' &&
-            index + 1u < SAVANXP_WM_PRESENTATION_TITLE_CAPACITY; index += 1) {
+    for (index = 0; title != 0 && title[index] != '\0' && index + 1u < capacity; index += 1) {
         out[index] = title[index];
     }
+}
+
+/* Copies `title` into a presentation title field, cut to fit. */
+static inline void sxnwm_copy_title(char* out, const char* title) {
+    sxnwm_copy_text(out, SAVANXP_WM_PRESENTATION_TITLE_CAPACITY, title);
+}
+
+/* Writes the title both ways, inside the caller's presentation seqlock: whole
+ * in the header's tail (up to SAVANXP_WM_LONG_TITLE_CAPACITY - 1) and cut in
+ * the presentation itself. */
+static inline void sxnwm_write_title(struct savanxp_gpu_client_surface_header* header, const char* title) {
+    sxnwm_copy_text(header->long_title.text, SAVANXP_WM_LONG_TITLE_CAPACITY, title);
+    sxnwm_copy_title(header->requests.presentation.title, title);
+    header->requests.presentation.flags |= SAVANXP_WM_PRESENTATION_HAS_LONG_TITLE;
 }
 
 /* Publish what the window says about itself (see struct
@@ -511,7 +525,7 @@ static inline long sxnwm_set_presentation(struct sxnwm_client* ctx, const struct
     out->accent = source->accent;
     out->window_style = source->window_style;
     out->icon_extent = source->icon_extent;
-    sxnwm_copy_title(out->title, source->title);
+    sxnwm_write_title(ctx->header, source->title);
     pixels = source->icon_extent * source->icon_extent;
     for (index = 0; index < SAVANXP_WM_PRESENTATION_ICON_EXTENT * SAVANXP_WM_PRESENTATION_ICON_EXTENT; index += 1) {
         out->icon_pixels[index] = index < pixels ? source->icon_pixels[index] : 0u;
@@ -546,6 +560,40 @@ static inline long sxnwm_set_cursor_shape(struct sxnwm_client* ctx, uint32_t sha
         return -SAVANXP_EINVAL;
     }
     ctx->header->requests.cursor_shape = shape;
+    __asm__ volatile("" ::: "memory");
+    return sxnwm_notify(ctx);
+}
+
+/* ---- drag and drop (docs/desktop/DRAG_AND_DROP.md) ------------------------
+ *
+ * A source writes its formats to /dev/dragdata (sxn_dragdata_open) and then
+ * starts the drag while the left button is held on its window; the WM takes
+ * the pointer and sends SAVANXP_WM_EVENT_DRAG records (payload.drag): ENTER,
+ * OVER, LEAVE and DROP to the windows under it, END to the source. */
+
+/* Starts a drag from this main window, allowing `effects`
+ * (SAVANXP_DRAG_EFFECT_*). Ignored by the WM unless the left button is held
+ * on this process. */
+static inline long sxnwm_drag_start(struct sxnwm_client* ctx, uint32_t effects) {
+    if (ctx == 0 || ctx->header == 0 || effects == 0u || (effects & ~SAVANXP_DRAG_EFFECTS) != 0u) {
+        return -SAVANXP_EINVAL;
+    }
+    ctx->header->drag.effects = effects;
+    __asm__ volatile("" ::: "memory");
+    ctx->header->drag.start_sequence += 1u;
+    __asm__ volatile("" ::: "memory");
+    return sxnwm_notify(ctx);
+}
+
+/* A target's answer to the ENTER or OVER of drag `drag`: the effect it
+ * would take there, or 0 for none. On the window the record went to. */
+static inline long sxnwm_drag_reply(struct sxnwm_client* ctx, uint32_t drag, uint32_t effect) {
+    if (ctx == 0 || ctx->header == 0 || drag == 0u || (effect & ~SAVANXP_DRAG_EFFECTS) != 0u) {
+        return -SAVANXP_EINVAL;
+    }
+    ctx->header->drag.reply_effect = effect;
+    __asm__ volatile("" ::: "memory");
+    ctx->header->drag.reply_drag = drag;
     __asm__ volatile("" ::: "memory");
     return sxnwm_notify(ctx);
 }
@@ -638,6 +686,19 @@ static inline long sxnwm_set_fullscreen(struct sxnwm_client* owner, int enabled)
     }
     return sxnwm_window_request_ex(owner, SAVANXP_WM_WINDOW_ACTION_SET_FULLSCREEN,
         0, enabled != 0, 0, 0, SAVANXP_WM_WINDOW_ROLE_NORMAL, 0, 0, 0, 2000);
+}
+
+/* The user changed a setting every window draws with (SAVANXP_WM_SETTINGS_*),
+ * already saved: windowd applies it to its own drawing and tells every
+ * process with a window, this one included, with a SAVANXP_WM_EVENT_SETTINGS
+ * record. From a main window (Display Properties' Appearance tab;
+ * docs/desktop/DISPLAY_PROPERTIES.md#appearance). */
+static inline long sxnwm_settings_changed(struct sxnwm_client* owner, uint32_t changed) {
+    if (owner == 0 || owner->header == 0 || changed == 0) {
+        return -SAVANXP_EINVAL;
+    }
+    return sxnwm_window_request_ex(owner, SAVANXP_WM_WINDOW_ACTION_SETTINGS_CHANGED, 0, changed, 0, 0,
+        SAVANXP_WM_WINDOW_ROLE_NORMAL, 0u, 0, 0, 2000);
 }
 
 /* windowd may relay the whole desktop before it answers a new display mode. */
@@ -855,7 +916,7 @@ static inline long sxnwm_poll_owned_input(struct sxnwm_client* owner, struct sav
 }
 
 /* SetWindowText: a new title, everything else as last published. Titles
- * longer than SAVANXP_WM_PRESENTATION_TITLE_CAPACITY - 1 are cut. */
+ * longer than SAVANXP_WM_LONG_TITLE_CAPACITY - 1 are cut. */
 static inline long sxnwm_set_title(struct sxnwm_client* ctx, const char* title) {
     struct savanxp_wm_presentation* out = 0;
     uint32_t sequence = 0;
@@ -867,7 +928,7 @@ static inline long sxnwm_set_title(struct sxnwm_client* ctx, const char* title) 
     sequence = out->sequence | 1u;
     out->sequence = sequence;
     __asm__ volatile("" ::: "memory");
-    sxnwm_copy_title(out->title, title);
+    sxnwm_write_title(ctx->header, title);
     __asm__ volatile("" ::: "memory");
     out->sequence = sequence + 1u;
     return sxnwm_notify(ctx);

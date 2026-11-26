@@ -50,10 +50,17 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "abi/savanxp_native_abi.h"
 #include "savanxp/syscall.h"
 #include "sxn/sxn.h"
+#include "sxn/sxnclip.h"
+#include "sxn/sxndns.h"
+#include "sxn/sxnhttp.h"
 #include "sxn/sxnwm.h"
 #include "sxn/sxnaudio.h"
 #include "sxn/sxncapture.h"
@@ -233,6 +240,64 @@ static void test_system_time(void) {
     check(first > 1704067200ull && first < 4102444800ull);
     check(second >= first && second - first < 5u);
     check(sxn_log("nativetest: system time done") == 0);
+}
+
+/* SXN_SYS_CLOCK_STATUS: QEMU's RTC holds the host's date, which is after
+ * this system's release, so the date can be believed and came from the
+ * chip -- nothing in nativetest sets it. The status's date is the system
+ * time's. A bad pointer is refused. */
+static void test_clock_status(void) {
+    struct sxn_clock_status status;
+    const uint64_t now = sxn_system_time();
+
+    memset(&status, 0xA5, sizeof(status));
+    check(sxn_clock_status(&status) == 0);
+    check(status.valid == 1 && status.reason == SXN_CLOCK_OK);
+    check(status.source == SXN_CLOCK_SOURCE_RTC);
+    check(status.floor == 1793491200ull);
+    check(status.now >= status.floor && status.now >= now && status.now - now < 5u);
+    check(sxn_clock_status((struct sxn_clock_status*)1) == -SAVANXP_EINVAL);
+    check(sxn_log("nativetest: the date can be believed") == 0);
+}
+
+/* The C library's clocks, sleep, randomness and identity in a native
+ * program: the runtime's hooks (system/runtime/sxn_runtime.c) put them on
+ * the native calls, where POSIX's calls would be ENOSYS. */
+static void test_libc_platform(void) {
+    struct timeval tv;
+    struct timespec ts;
+    struct timespec nap = {0, 50 * 1000000L};
+    struct sxn_native_info info;
+    struct sxn_identity identity;
+    unsigned char bytes[32];
+    uint64_t before, after, date = sxn_system_time();
+    unsigned i, nonzero = 0;
+
+    check(date != 0);
+    check((uint64_t)time(0) >= date && (uint64_t)time(0) - date < 3u);
+    check(gettimeofday(&tv, 0) == 0 && (uint64_t)tv.tv_sec >= date && (uint64_t)tv.tv_sec - date < 3u);
+    check(tv.tv_usec >= 0 && tv.tv_usec < 1000000L);
+    check(clock_gettime(CLOCK_REALTIME, &ts) == 0 && (uint64_t)ts.tv_sec - date < 3u);
+    before = sxn_clock_ns();
+    check(clock_gettime(CLOCK_MONOTONIC, &ts) == 0);
+    after = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    check(after >= before && after - before < 1000000000ull);
+
+    before = sxn_clock_ns();
+    check(nanosleep(&nap, 0) == 0);
+    after = sxn_clock_ns();
+    check(after - before >= 45ull * 1000000ull && after - before < 2000ull * 1000000ull);
+
+    memset(bytes, 0, sizeof(bytes));
+    check(getentropy(bytes, sizeof(bytes)) == 0);
+    for (i = 0; i < sizeof(bytes); ++i) nonzero += bytes[i] != 0;
+    check(nonzero > 16u);
+    check(getentropy(bytes, 257) == -1);
+
+    check(sxn_info(&info) == 0 && getpid() == (pid_t)info.pid);
+    check(sxn_query_identity(&identity) == 0 && getuid() == (uid_t)identity.uid &&
+          geteuid() == (uid_t)identity.euid && getgid() == (gid_t)identity.gid);
+    check(sxn_log("nativetest: libc clocks, sleep, entropy and identity") == 0);
 }
 
 /* The pointer speed (sxn/sxnpointer.h, docs/kernel/INPUT.md#pointer-speed):
@@ -1257,6 +1322,12 @@ static void test_syscall_trap(void) {
     check(sxn_log("nativetest: syscall trap done") == 0);
 }
 
+/* atexit-order: the second handler registered runs first; the first then
+ * ends the process with a status that says whether it did. */
+static int g_atexit_second_ran;
+static void atexit_second(void) { g_atexit_second_ran = 1; }
+static void atexit_first(void) { sxn_exit(g_atexit_second_ran ? 24 : 25); }
+
 /* The stack protector's failure path, called here directly. */
 void __stack_chk_fail(void) __attribute__((noreturn));
 
@@ -1273,6 +1344,9 @@ static void test_runtime_exit(void) {
         {"return-main", 21},
         {"libc-exit", 22},
         {"stack-check", 134},
+        /* atexit: newest first when main returns, and never on abort. */
+        {"atexit-order", 24},
+        {"atexit-abort", 1},
     };
     char* child_argv[2];
     long index;
@@ -2451,6 +2525,204 @@ static void test_file_listing(void) {
     check(sxn_rename_path("/users/native-dir-test/new.tmp", "/users/native-dir-test/x") == -SAVANXP_ENOENT);
     check(sxn_rename_path("old", "/users/native-dir-test/x") == -SAVANXP_EINVAL);
     check(sxn_rename_path("/users/native-dir-test/old", "/users/native-dir-test") != 0);
+    /* Deleting: a file goes, durably; a directory, a missing file and a
+     * relative path do not. */
+    check(sxn_write_file("/users/native-dir-test/gone", "x", 1) == 0);
+    check(sxn_delete_path("/users/native-dir-test/gone") == 0);
+    check(sxn_query_path("/users/native-dir-test/gone", &info) == -SAVANXP_ENOENT);
+    check(sxn_delete_path("/users/native-dir-test/gone") == -SAVANXP_ENOENT);
+    check(sxn_delete_path("/users/native-dir-test") == -SAVANXP_EISDIR);
+    check(sxn_query_path("/users/native-dir-test", &info) == 0 && info.type == SXN_FILE_TYPE_DIRECTORY);
+    check(sxn_delete_path("gone") == -SAVANXP_EINVAL);
+}
+
+/* Positions, sizes and directories (SEEK_FILE, SET_FILE_SIZE, QUERY_FILE,
+ * DELETE_DIRECTORY, and OPEN_FILE/CREATE_FILE for reading and writing): what
+ * winhost's CreateFile, SetFilePointer, SetEndOfFile, GetFileSize and
+ * RemoveDirectory stand on. */
+static void test_file_positions(void) {
+    struct sxn_file_info info;
+    char back[16];
+    long handle;
+    long result;
+
+    handle = sxn_create_file("/users/native-seek-test", SXN_CREATE_ALWAYS | SXN_CREATE_READ);
+    check(handle >= 0);
+    if (handle >= 0) {
+        check(sxn_write(handle, "hello world", 11) == 11);
+        check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == 11);
+        check(sxn_seek_file(handle, 6, SXN_SEEK_START) == 6);
+        check(sxn_read(handle, back, 5) == 5 && file_bytes_equal(back, "world", 5));
+        check(sxn_read(handle, back, 5) == 0);
+        check(sxn_seek_file(handle, -5, SXN_SEEK_END) == 6);
+        check(sxn_write(handle, "WORLD", 5) == 5);
+        check(sxn_seek_file(handle, -1, SXN_SEEK_START) == -SAVANXP_EINVAL);
+        check(sxn_seek_file(handle, 0, 3) == -SAVANXP_EINVAL);
+        check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == 11);
+        /* Past the end: the gap a write leaves reads as zeros. */
+        check(sxn_seek_file(handle, 20, SXN_SEEK_START) == 20);
+        check(sxn_write(handle, "!", 1) == 1);
+        check(sxn_query_file(handle, &info) == 0 && info.type == SXN_FILE_TYPE_FILE && info.size == 21u);
+        check(sxn_seek_file(handle, 11, SXN_SEEK_START) == 11);
+        check(sxn_read(handle, back, 10) == 10 && back[0] == 0 && back[8] == 0 && back[9] == '!');
+        /* Growing and cutting leave the position where it was. */
+        check(sxn_set_file_size(handle, 100) == 0);
+        check(sxn_query_file(handle, &info) == 0 && info.size == 100u);
+        check(sxn_set_file_size(handle, 4) == 0);
+        check(sxn_query_file(handle, &info) == 0 && info.size == 4u);
+        check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == 21);
+        check(sxn_trap(SXN_SYS_QUERY_FILE, (unsigned long)handle, (unsigned long)&info,
+                       SXN_FILE_INFO_V1_SIZE - 1u) == -SAVANXP_EINVAL);
+        check(sxn_close(handle) == 0);
+    }
+    check(sxn_query_path("/users/native-seek-test", &info) == 0 && info.size == 4u);
+    /* An existing file opened to write keeps its bytes. */
+    handle = sxn_open_file("/users/native-seek-test", SXN_FILE_READ | SXN_FILE_WRITE);
+    check(handle >= 0);
+    if (handle >= 0) {
+        check(sxn_seek_file(handle, 0, SXN_SEEK_END) == 4);
+        check(sxn_write(handle, "o", 1) == 1);
+        check(sxn_seek_file(handle, 0, SXN_SEEK_START) == 0);
+        check(sxn_read(handle, back, 8) == 5 && file_bytes_equal(back, "hello", 5));
+        check(sxn_close(handle) == 0);
+    }
+    /* A read handle cannot change the size; a query handle still answers. */
+    handle = sxn_open_file("/users/native-seek-test", SXN_FILE_READ);
+    check(handle >= 0);
+    if (handle >= 0) {
+        check(sxn_set_file_size(handle, 0) == -SAVANXP_EBADF);
+        check(sxn_write(handle, "x", 1) == -SAVANXP_EBADF);
+        (void)sxn_close(handle);
+    }
+    handle = sxn_open_file("/users/native-seek-test", 0);
+    check(handle >= 0);
+    if (handle >= 0) {
+        check(sxn_query_file(handle, &info) == 0 && info.size == 5u);
+        (void)sxn_close(handle);
+    }
+    check(sxn_open_file("/system", SXN_FILE_WRITE) == -SAVANXP_EISDIR);
+    check(sxn_open_file("/users/native-seek-test", 4) == -SAVANXP_EINVAL);
+    check(sxn_seek_file(1000, 0, SXN_SEEK_START) == -SAVANXP_EBADF);
+    check(sxn_query_file(1000, &info) == -SAVANXP_EBADF);
+    check(sxn_delete_path("/users/native-seek-test") == 0);
+
+    /* Directories: only an empty one goes. */
+    result = sxn_make_directory("/users/native-rmdir-test");
+    check(result == 0 || result == -SAVANXP_EEXIST);
+    check(sxn_write_file("/users/native-rmdir-test/inside", "x", 1) == 0);
+    check(sxn_delete_directory("/users/native-rmdir-test") == -SAVANXP_ENOTEMPTY);
+    check(sxn_delete_directory("/users/native-rmdir-test/inside") == -SAVANXP_ENOTDIR);
+    check(sxn_delete_path("/users/native-rmdir-test/inside") == 0);
+    check(sxn_delete_directory("/users/native-rmdir-test") == 0);
+    check(sxn_query_path("/users/native-rmdir-test", &info) == -SAVANXP_ENOENT);
+    check(sxn_delete_directory("/users/native-rmdir-test") == -SAVANXP_ENOENT);
+    check(sxn_delete_directory("relative") == -SAVANXP_EINVAL);
+    check(sxn_delete_directory("/") == -SAVANXP_EINVAL);
+}
+
+/* SXN_SYS_LOCK_FILE and UNLOCK_FILE (docs/kernel/FILE_LOCKS.md). A lock belongs
+ * to the open file, so two opens of one file are two owners inside this
+ * process, and a duplicate is the same owner. A second thread waits on a held
+ * range until the main thread unlocks it. */
+static long g_lock_wait_handle = -1;
+static volatile uint32_t g_lock_wait_state;
+
+static void lock_waiter(void* argument) {
+    long result;
+
+    (void)argument;
+    __atomic_store_n(&g_lock_wait_state, 1u, __ATOMIC_SEQ_CST);
+    result = sxn_lock_file(g_lock_wait_handle, 0, 10, SXN_LOCK_EXCLUSIVE);
+    __atomic_store_n(&g_lock_wait_state, result == 0 ? 2u : 3u, __ATOMIC_SEQ_CST);
+    sxn_thread_exit(result == 0 ? 0 : 1);
+}
+
+static void test_file_locks(void) {
+    const char* path = "/users/native-lock-test";
+    long first = -1;
+    long second = -1;
+    long twin = -1;
+    long pause = sxn_event_create(SXN_EVENT_MANUAL_RESET);
+    int32_t pipe_handles[2] = {-1, -1};
+    long waiter;
+    int32_t code = -1;
+    int tries;
+
+    check(sxn_write_file(path, "0123456789abcdefghij0123456789", 30) == 0);
+    first = sxn_open_file(path, SXN_FILE_READ);
+    second = sxn_open_file(path, SXN_FILE_READ);
+    check(first >= 0 && second >= 0 && pause >= 0);
+    if (first < 0 || second < 0 || pause < 0) {
+        return;
+    }
+
+    /* An exclusive range blocks the other open file, and its own: locks are
+     * not reentrant. */
+    check(sxn_lock_file(first, 0, 10, SXN_LOCK_EXCLUSIVE) == 0);
+    check(sxn_lock_file(second, 5, 1, SXN_LOCK_FAIL_IMMEDIATELY) == -SAVANXP_EAGAIN);
+    check(sxn_lock_file(first, 5, 1, SXN_LOCK_EXCLUSIVE | SXN_LOCK_FAIL_IMMEDIATELY) == -SAVANXP_EAGAIN);
+    /* Shared ranges share, the same open file's too. */
+    check(sxn_lock_file(first, 20, 10, SXN_LOCK_FAIL_IMMEDIATELY) == 0);
+    check(sxn_lock_file(second, 25, 10, SXN_LOCK_FAIL_IMMEDIATELY) == 0);
+    check(sxn_lock_file(first, 25, 1, SXN_LOCK_FAIL_IMMEDIATELY) == 0);
+    check(sxn_lock_file(second, 22, 1, SXN_LOCK_EXCLUSIVE | SXN_LOCK_FAIL_IMMEDIATELY) == -SAVANXP_EAGAIN);
+    /* An unlock names exactly a range that was locked. */
+    check(sxn_unlock_file(first, 0, 5) == -SAVANXP_ENOENT);
+    check(sxn_unlock_file(second, 0, 10) == -SAVANXP_ENOENT);
+    check(sxn_unlock_file(first, 0, 10) == 0);
+    check(sxn_lock_file(second, 0, 10, SXN_LOCK_EXCLUSIVE | SXN_LOCK_FAIL_IMMEDIATELY) == 0);
+
+    /* A duplicate is the same open file: it is blocked by the lock too, and
+     * may unlock it. */
+    twin = sxn_duplicate(second);
+    check(twin >= 0);
+    check(sxn_lock_file(twin, 0, 1, SXN_LOCK_FAIL_IMMEDIATELY) == -SAVANXP_EAGAIN);
+    check(sxn_unlock_file(twin, 0, 10) == 0);
+    check(sxn_lock_file(twin, 0, 10, SXN_LOCK_EXCLUSIVE | SXN_LOCK_FAIL_IMMEDIATELY) == 0);
+    /* The lock outlives one handle and goes with the open file's last. */
+    check(sxn_close(second) == 0);
+    second = -1;
+    check(sxn_lock_file(first, 0, 1, SXN_LOCK_FAIL_IMMEDIATELY) == -SAVANXP_EAGAIN);
+    check(sxn_close(twin) == 0);
+    twin = -1;
+    check(sxn_lock_file(first, 0, 10, SXN_LOCK_EXCLUSIVE | SXN_LOCK_FAIL_IMMEDIATELY) == 0);
+
+    /* Without FAIL_IMMEDIATELY the call waits until the range frees. */
+    g_lock_wait_handle = sxn_open_file(path, SXN_FILE_READ);
+    g_lock_wait_state = 0u;
+    check(g_lock_wait_handle >= 0);
+    waiter = g_lock_wait_handle >= 0 ? sxn_thread_create(lock_waiter, 0, thread_stack(), 0) : -1;
+    check(waiter >= 0);
+    if (waiter >= 0) {
+        for (tries = 0; tries < 500 && __atomic_load_n(&g_lock_wait_state, __ATOMIC_SEQ_CST) == 0u; ++tries) {
+            (void)sxn_wait_one(pause, 2);
+        }
+        (void)sxn_wait_one(pause, 300);
+        check(__atomic_load_n(&g_lock_wait_state, __ATOMIC_SEQ_CST) == 1u);
+        check(sxn_unlock_file(first, 0, 10) == 0);
+        check(sxn_wait_one(waiter, 10000) == 0);
+        check(sxn_thread_exit_code(waiter, &code) == 0 && code == 0);
+        check(__atomic_load_n(&g_lock_wait_state, __ATOMIC_SEQ_CST) == 2u);
+        (void)sxn_close(waiter);
+    }
+
+    /* Refusals. */
+    check(sxn_lock_file(first, 40, 0, 0) == -SAVANXP_EINVAL);
+    check(sxn_lock_file(first, ~0ULL, 2, 0) == -SAVANXP_EINVAL);
+    check(sxn_lock_file(first, 0, 1, 4u) == -SAVANXP_EINVAL);
+    check(sxn_lock_file(99, 0, 1, 0) == -SAVANXP_EBADF);
+    check(sxn_unlock_file(first, 0, 0) == -SAVANXP_EINVAL);
+    if (sxn_pipe_create(pipe_handles) == 0) {
+        check(sxn_lock_file(pipe_handles[0], 0, 1, SXN_LOCK_FAIL_IMMEDIATELY) == -SAVANXP_EBADF);
+        (void)sxn_close(pipe_handles[0]);
+        (void)sxn_close(pipe_handles[1]);
+    }
+
+    (void)sxn_close(g_lock_wait_handle);
+    g_lock_wait_handle = -1;
+    (void)sxn_close(first);
+    (void)sxn_close(pause);
+    check(sxn_log("nativetest: file locks done") == 0);
 }
 
 /* SXN_SYS_SECTION_OPEN_RANGE (docs/kernel/SECTIONS.md): a section over a range
@@ -2602,6 +2874,99 @@ static void test_clipboard(void) {
     check(sxn_log("nativetest: clipboard done") == 0);
 }
 
+/* The same set through sxnclip.h's typed calls (winhost's): set, info,
+ * the formats in order, a format by name with its length when the buffer is
+ * short, a missing one, and an empty set. */
+static void test_clipboard_calls(void) {
+    static const char rtf[] = "{\\rtf1 x}";
+    static const char text[] = "typed";
+    struct savanxp_clipboard_entry entries[2];
+    struct savanxp_clipboard_info info = {0};
+    char name[SAVANXP_CLIPBOARD_NAME_CAPACITY];
+    char buffer[4];
+    uint32_t length = 0;
+    unsigned index;
+    long handle = sxn_clipboard_open(1);
+
+    check(handle >= 0);
+    if (handle < 0) {
+        return;
+    }
+    for (index = 0; index < sizeof(entries); ++index) {
+        ((char*)entries)[index] = 0;
+    }
+    for (index = 0; index < sizeof("text/rtf"); ++index) {
+        entries[0].name[index] = "text/rtf"[index];
+    }
+    entries[0].data = (uint64_t)(uintptr_t)rtf;
+    entries[0].length = sizeof(rtf) - 1;
+    for (index = 0; index < sizeof(SAVANXP_CLIPBOARD_TEXT); ++index) {
+        entries[1].name[index] = SAVANXP_CLIPBOARD_TEXT[index];
+    }
+    entries[1].data = (uint64_t)(uintptr_t)text;
+    entries[1].length = sizeof(text) - 1;
+    check(sxn_clipboard_set(handle, entries, 2) == 0);
+    check(sxn_clipboard_info(handle, &info) == 0 && info.format_count == 2u && info.length == sizeof(text) - 1);
+    check(sxn_clipboard_format(handle, 0, name, &length) == 0 && name[5] == 'r' && length == sizeof(rtf) - 1);
+    check(sxn_clipboard_format(handle, 2, name, &length) == -SAVANXP_ENOENT);
+    length = 0;
+    check(sxn_clipboard_get(handle, "text/rtf", buffer, sizeof(buffer), &length) == (long)sizeof(buffer));
+    check(length == sizeof(rtf) - 1 && buffer[0] == '{');
+    check(sxn_clipboard_get(handle, "image/png", buffer, sizeof(buffer), &length) == -SAVANXP_ENOENT);
+    check(sxn_clipboard_set(handle, entries, 0) == 0);
+    check(sxn_clipboard_info(handle, &info) == 0 && info.format_count == 0u);
+    (void)sxn_close(handle);
+    check(sxn_log("nativetest: clipboard calls done") == 0);
+}
+
+/* The drag's store, /dev/dragdata (docs/desktop/DRAG_AND_DROP.md): the
+ * clipboard's calls on a set of its own, which a drag never shares with the
+ * clipboard; and the drag requests' refusals without a window. */
+static void test_drag_calls(void) {
+    static const char uris[] = "file:///users/user/a.txt\r\n";
+    struct savanxp_clipboard_entry entry;
+    struct savanxp_clipboard_info before = {0};
+    struct savanxp_clipboard_info info = {0};
+    struct sxnwm_client nothing;
+    char buffer[64];
+    uint32_t length = 0;
+    unsigned index;
+    long clipboard = sxn_clipboard_open(0);
+    long handle = sxn_dragdata_open(1);
+
+    check(clipboard >= 0 && handle >= 0);
+    if (clipboard < 0 || handle < 0) {
+        return;
+    }
+    check(sxn_clipboard_info(clipboard, &before) == 0);
+    for (index = 0; index < sizeof(entry); ++index) {
+        ((char*)&entry)[index] = 0;
+    }
+    for (index = 0; index < sizeof(SAVANXP_CLIPBOARD_URI_LIST); ++index) {
+        entry.name[index] = SAVANXP_CLIPBOARD_URI_LIST[index];
+    }
+    entry.data = (uint64_t)(uintptr_t)uris;
+    entry.length = sizeof(uris) - 1;
+    check(sxn_clipboard_set(handle, &entry, 1) == 0);
+    check(sxn_clipboard_info(handle, &info) == 0 && info.format_count == 1u && info.length == 0u);
+    check(sxn_clipboard_get(handle, SAVANXP_CLIPBOARD_URI_LIST, buffer, sizeof(buffer), &length) ==
+          (long)sizeof(uris) - 1);
+    check(length == sizeof(uris) - 1 && buffer[0] == 'f');
+    check(sxn_clipboard_info(clipboard, &info) == 0 && info.sequence == before.sequence);
+    check(sxn_clipboard_set(handle, &entry, 0) == 0);
+    (void)sxn_close(handle);
+    (void)sxn_close(clipboard);
+
+    for (index = 0; index < sizeof(nothing); ++index) {
+        ((char*)&nothing)[index] = 0;
+    }
+    check(sxnwm_drag_start(0, SAVANXP_DRAG_EFFECT_COPY) == -SAVANXP_EINVAL);
+    check(sxnwm_drag_start(&nothing, SAVANXP_DRAG_EFFECT_COPY) == -SAVANXP_EINVAL);
+    check(sxnwm_drag_reply(&nothing, 1, SAVANXP_DRAG_EFFECT_COPY) == -SAVANXP_EINVAL);
+    check(sizeof(struct savanxp_wm_drag_event) == 24u && sizeof(struct savanxp_wm_event) == 32u);
+    check(sxn_log("nativetest: drag calls done") == 0);
+}
+
 /* The child of test_clipboard_changes: copies after a pause, so the parent is
  * already asleep on its descriptor. */
 static void clipboard_copy_child(void) {
@@ -2679,7 +3044,8 @@ static void test_files(void) {
     check(sxn_open_file("/system/no-such-native-fixture", SXN_FILE_READ) == -SAVANXP_ENOENT);
     check(sxn_open_file("relative", SXN_FILE_READ) == -SAVANXP_EINVAL);
     check(sxn_open_file((const char*)1, SXN_FILE_READ) == -SAVANXP_EINVAL);
-    check(sxn_open_file("/system/native-file-test.txt", 2) == -SAVANXP_EINVAL);
+    /* 2 is SXN_FILE_WRITE since the seek slice; 4 is no access flag. */
+    check(sxn_open_file("/system/native-file-test.txt", 4) == -SAVANXP_EINVAL);
     {
         struct sxn_identity user = {1001u, 1001u, 100u, 0u};
         struct sxn_spawn_request request;
@@ -2715,6 +3081,7 @@ static void test_files(void) {
     check(handle >= 0);
     if (handle >= 0) { check(sxn_read(handle, bytes, 1) == 0); (void)sxn_close(handle); }
     test_file_listing();
+    test_file_positions();
     check(sxn_log("nativetest: files done") == 0);
 }
 
@@ -3123,6 +3490,740 @@ static void test_native_tcp(unsigned port) {
     check(sxn_close(socket) == 0);
 }
 
+/* sxndns (include/sxn/sxndns.h) against tools/dns_fixture.py, which the echo
+ * server starts: its DNS command gives the port, DNSCOUNT <name> how many
+ * questions about a name reached it, which tells a cached answer apart. */
+static unsigned dns_control_number(long control, const char* command) {
+    struct sxn_io_interest interest = {(int32_t)control, SXN_IO_WRITE | SXN_IO_ERROR};
+    unsigned long length = 0;
+    unsigned value = 0, digits = 0;
+    char byte = 0;
+    while (command[length] != '\0') length += 1;
+    if (sxn_wait_io(&interest, 1, 5000) != 0 || sxn_write(control, command, length) != (long)length) return 0xFFFFFFFFu;
+    interest.interests = SXN_IO_READ | SXN_IO_ERROR;
+    while (digits < 8) {
+        if (sxn_wait_io(&interest, 1, 5000) != 0 || sxn_read(control, &byte, 1) != 1) return 0xFFFFFFFFu;
+        if (byte == '\n') break;
+        if (byte < '0' || byte > '9') return 0xFFFFFFFFu;
+        value = value * 10u + (unsigned)(byte - '0');
+        ++digits;
+    }
+    return byte == '\n' && digits > 0 ? value : 0xFFFFFFFFu;
+}
+
+struct dns_cancel_test { long cancel, delay; };
+static unsigned char g_dns_cancel_stack[16384] __attribute__((aligned(16)));
+static void dns_cancel_worker(void* argument) {
+    struct dns_cancel_test* test = (struct dns_cancel_test*)argument;
+    (void)sxn_wait_one(test->delay, 300);
+    sxn_thread_exit(sxn_event_set(test->cancel) == 0 ? 0 : 1);
+}
+
+static struct sxndns_resolver g_dns_resolver;
+
+static void test_native_dns(unsigned port) {
+    struct sxn_ipv4_endpoint peer = {0x0a000202u, (uint16_t)port, 0};
+    struct sxn_ipv4_endpoint server, other;
+    struct sxndns_resolver* resolver = &g_dns_resolver;
+    long control = sxn_socket_create(SXN_SOCKET_TCP);
+    long cancel = sxn_event_create(SXN_EVENT_MANUAL_RESET);
+    long delay = sxn_event_create(0);
+    struct sxn_io_interest interest = {(int32_t)control, SXN_IO_WRITE | SXN_IO_ERROR};
+    unsigned dns_port;
+    uint32_t ipv4 = 0;
+    uint64_t started;
+    long result;
+
+    /* Parsing, no network. */
+    check(sxndns_parse_ipv4("10.0.2.15", &ipv4) == 0 && ipv4 == 0x0a00020fu);
+    check(sxndns_parse_ipv4("10.0.2.256", &ipv4) == -SAVANXP_EINVAL);
+    check(sxndns_parse_ipv4("10.0.2", &ipv4) == -SAVANXP_EINVAL);
+    check(sxndns_parse_ipv4("10.0.2.1.", &ipv4) == -SAVANXP_EINVAL);
+    check(sxndns_parse_server("10.0.2.3", &server) == 0 && server.ipv4 == 0x0a000203u && server.port == 53);
+    check(sxndns_parse_server("10.0.2.2:5353", &server) == 0 && server.port == 5353);
+    check(sxndns_parse_server("10.0.2.2:0", &server) == -SAVANXP_EINVAL);
+    check(sxndns_parse_server("10.0.2.2:65536", &server) == -SAVANXP_EINVAL);
+    check(sxndns_parse_server(":53", &server) == -SAVANXP_EINVAL);
+    check(sxndns_parse_server("name:53", &server) == -SAVANXP_EINVAL);
+
+    check(control >= 0 && cancel >= 0 && delay >= 0);
+    if (control < 0 || cancel < 0 || delay < 0) goto cleanup;
+    result = sxn_socket_connect(control, &peer);
+    check(result == 0 || result == -SAVANXP_EAGAIN);
+    check(sxn_wait_io(&interest, 1, 5000) == 0 && sxn_socket_status(control) == 0);
+    dns_port = dns_control_number(control, "DNS\n");
+    check(dns_port > 0 && dns_port <= 65535);
+    if (dns_port == 0 || dns_port > 65535) goto cleanup;
+
+    sxndns_init(resolver);
+    check(resolver->server.ipv4 == SXNDNS_DEFAULT_SERVER && resolver->server.port == 53);
+    server.ipv4 = 0x0a000202u;
+    server.port = (uint16_t)dns_port;
+    server.reserved = 0;
+    sxndns_set_server(resolver, &server);
+
+    /* Numeric addresses and bad names never reach the server. */
+    check(sxndns_resolve(resolver, "10.1.2.3", -1, &ipv4) == 0 && ipv4 == 0x0a010203u);
+    check(sxndns_resolve(resolver, "a..savanxp", -1, &ipv4) == SXNDNS_ERROR_BAD_NAME);
+    check(sxndns_resolve(resolver, "a b.savanxp", -1, &ipv4) == SXNDNS_ERROR_BAD_NAME);
+
+    /* An answer, then the same name from the cache in another spelling. */
+    ipv4 = 0;
+    check(sxndns_resolve(resolver, "test.savanxp", -1, &ipv4) == 0 && ipv4 == 0x0a000202u);
+    check(dns_control_number(control, "DNSCOUNT test.savanxp\n") == 1);
+    ipv4 = 0;
+    check(sxndns_resolve(resolver, "TEST.SavanXP.", -1, &ipv4) == 0 && ipv4 == 0x0a000202u);
+    check(dns_control_number(control, "DNSCOUNT test.savanxp\n") == 1);
+    sxn_log("nativetest: sxndns answers and caches by normalized name");
+
+    /* Aliases: in one reply, across two questions, and a loop. */
+    ipv4 = 0;
+    check(sxndns_resolve(resolver, "alias.savanxp", -1, &ipv4) == 0 && ipv4 == 0x0a000202u);
+    ipv4 = 0;
+    check(sxndns_resolve(resolver, "chain.savanxp", -1, &ipv4) == 0 && ipv4 == 0x0a000202u);
+    check(dns_control_number(control, "DNSCOUNT chain.savanxp\n") == 1);
+    check(sxndns_resolve(resolver, "loop1.savanxp", -1, &ipv4) == SXNDNS_ERROR_BAD_REPLY);
+    sxn_log("nativetest: sxndns follows CNAME chains and refuses loops");
+
+    /* Truncated over UDP, assembled over TCP from pieces. */
+    ipv4 = 0;
+    check(sxndns_resolve(resolver, "big.savanxp", -1, &ipv4) == 0 && ipv4 == 0x0a00020au);
+    check(dns_control_number(control, "DNSCOUNT big.savanxp\n") == 2);
+    sxn_log("nativetest: sxndns falls back to TCP for a truncated reply");
+
+    /* A forged reply from another port loses to the server's own. */
+    ipv4 = 0;
+    check(sxndns_resolve(resolver, "spoof.savanxp", -1, &ipv4) == 0 && ipv4 == 0x0a00020bu);
+    sxn_log("nativetest: sxndns believes only the server's address and port");
+
+    /* Each failure says what it is. */
+    check(sxndns_resolve(resolver, "nosuch.savanxp", -1, &ipv4) == SXNDNS_ERROR_NO_SUCH_NAME);
+    check(sxndns_resolve(resolver, "servfail.savanxp", -1, &ipv4) == SXNDNS_ERROR_SERVER_FAILURE);
+    check(sxndns_resolve(resolver, "empty.savanxp", -1, &ipv4) == SXNDNS_ERROR_NO_ADDRESS);
+    check(sxndns_resolve(resolver, "garbage.savanxp", -1, &ipv4) == SXNDNS_ERROR_BAD_REPLY);
+    started = sxn_clock_ns();
+    check(sxndns_resolve(resolver, "silent.savanxp", -1, &ipv4) == SXNDNS_ERROR_TIMEOUT);
+    check(sxn_clock_ns() - started >= 3500000000ull && sxn_clock_ns() - started < 6000000000ull);
+    check(dns_control_number(control, "DNSCOUNT silent.savanxp\n") == 2);
+    sxn_log("nativetest: sxndns reports NXDOMAIN, SERVFAIL, no address, bad replies and timeouts");
+
+    /* A one-second TTL expires; an answer kept until then is not asked again. */
+    check(sxndns_resolve(resolver, "short.savanxp", -1, &ipv4) == 0 && ipv4 == 0x0a000209u);
+    check(sxndns_resolve(resolver, "short.savanxp", -1, &ipv4) == 0);
+    check(dns_control_number(control, "DNSCOUNT short.savanxp\n") == 1);
+    check(sxn_wait_one(delay, 1500) == -SAVANXP_ETIMEDOUT);
+    check(sxndns_resolve(resolver, "short.savanxp", -1, &ipv4) == 0 && ipv4 == 0x0a000209u);
+    check(dns_control_number(control, "DNSCOUNT short.savanxp\n") == 2);
+
+    /* The same server keeps the cache; another one empties it. */
+    sxndns_set_server(resolver, &server);
+    check(sxndns_resolve(resolver, "test.savanxp", -1, &ipv4) == 0);
+    check(dns_control_number(control, "DNSCOUNT test.savanxp\n") == 1);
+    other = server;
+    other.port = (uint16_t)(dns_port == 65535 ? 65534 : dns_port + 1);
+    sxndns_set_server(resolver, &other);
+    sxndns_set_server(resolver, &server);
+    check(sxndns_resolve(resolver, "test.savanxp", -1, &ipv4) == 0 && ipv4 == 0x0a000202u);
+    check(dns_control_number(control, "DNSCOUNT test.savanxp\n") == 2);
+    sxn_log("nativetest: sxndns honours TTLs and empties its cache for a new server");
+
+    /* Cancellation: a set event stops a question before it is sent, still
+     * lets a cached answer through, and interrupts one already waiting. */
+    check(sxn_event_set(cancel) == 0);
+    check(sxndns_resolve(resolver, "test.savanxp", cancel, &ipv4) == 0);
+    check(sxndns_resolve(resolver, "nosuch2.savanxp", cancel, &ipv4) == SXNDNS_ERROR_CANCELLED);
+    check(dns_control_number(control, "DNSCOUNT nosuch2.savanxp\n") == 0);
+    check(sxn_event_reset(cancel) == 0);
+    {
+        struct dns_cancel_test test = {cancel, delay};
+        long worker = sxn_thread_create(dns_cancel_worker, &test,
+                g_dns_cancel_stack + sizeof(g_dns_cancel_stack), 0);
+        int32_t status = -1;
+        check(worker >= 0);
+        if (worker >= 0) {
+            started = sxn_clock_ns();
+            check(sxndns_resolve(resolver, "silent.savanxp", cancel, &ipv4) == SXNDNS_ERROR_CANCELLED);
+            check(sxn_clock_ns() - started < 1500000000ull);
+            check(sxn_wait_one(worker, 5000) == 0);
+            check(sxn_thread_exit_code(worker, &status) == 0 && status == 0);
+            check(sxn_close(worker) == 0);
+        }
+    }
+    sxn_log("nativetest: sxndns cancels through a manual-reset event");
+cleanup:
+    if (control >= 0) check(sxn_close(control) == 0);
+    if (cancel >= 0) check(sxn_close(cancel) == 0);
+    if (delay >= 0) check(sxn_close(delay) == 0);
+}
+
+/* sxnhttp (include/sxn/sxnhttp.h) against tools/http_fixture.py, which the
+ * echo server starts: one path per case, every response sent in pieces. */
+static struct sxnhttp_client g_http_client;
+static unsigned char g_http_body[4096];
+static struct sxnhttp_response g_http_response;
+static unsigned g_http_phases;
+
+static void http_progress(void* user, enum sxnhttp_phase phase, const char* host, uint64_t received,
+                          uint64_t expected) {
+    (void)user;
+    (void)host;
+    (void)received;
+    (void)expected;
+    g_http_phases |= 1u << phase;
+}
+
+static long http_fetch(unsigned port, const char* host, const char* path, long cancel,
+                       uint32_t total_ms, uint32_t idle_ms) {
+    char url[SXNHTTP_URL_CAP];
+    struct sxnhttp_request request;
+    long result;
+    snprintf(url, sizeof(url), "http://%s:%u%s", host, port, path);
+    memset(&request, 0, sizeof(request));
+    request.url = url;
+    request.cancel = cancel;
+    request.total_ms = total_ms;
+    request.idle_ms = idle_ms;
+    request.progress = http_progress;
+    memset(&g_http_response, 0, sizeof(g_http_response));
+    g_http_response.body = g_http_body;
+    g_http_response.body_capacity = sizeof(g_http_body) - 1;
+    result = sxnhttp_get(&g_http_client, &request, &g_http_response);
+    g_http_body[g_http_response.body_length] = 0;
+    return result;
+}
+
+static int http_body_is(const char* text) {
+    return g_http_response.body_length == strlen(text) &&
+           memcmp(g_http_body, text, g_http_response.body_length) == 0;
+}
+
+static int http_body_has(const char* text) {
+    return strstr((const char*)g_http_body, text) != 0;
+}
+
+/* Downloads: a body of several megabytes through a sink, byte-exact against
+ * the SHA-256 the host computed (tools/http_fixture.py's blob). The digest
+ * is here because nativetest links no OpenSSL. */
+struct sha256 {
+    uint32_t state[8];
+    uint64_t length;
+    unsigned char block[64];
+    size_t used;
+};
+
+static const uint32_t g_sha256_k[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+};
+
+static uint32_t sha256_rotr(uint32_t value, unsigned count) { return (value >> count) | (value << (32 - count)); }
+
+static void sha256_block(struct sha256* sha, const unsigned char* block) {
+    uint32_t w[64], v[8];
+    for (int i = 0; i < 16; ++i)
+        w[i] = (uint32_t)block[i * 4] << 24 | (uint32_t)block[i * 4 + 1] << 16 | (uint32_t)block[i * 4 + 2] << 8 |
+               block[i * 4 + 3];
+    for (int i = 16; i < 64; ++i) {
+        uint32_t s0 = sha256_rotr(w[i - 15], 7) ^ sha256_rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = sha256_rotr(w[i - 2], 17) ^ sha256_rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    memcpy(v, sha->state, sizeof(v));
+    for (int i = 0; i < 64; ++i) {
+        uint32_t t1 = v[7] + (sha256_rotr(v[4], 6) ^ sha256_rotr(v[4], 11) ^ sha256_rotr(v[4], 25)) +
+                      ((v[4] & v[5]) ^ (~v[4] & v[6])) + g_sha256_k[i] + w[i];
+        uint32_t t2 = (sha256_rotr(v[0], 2) ^ sha256_rotr(v[0], 13) ^ sha256_rotr(v[0], 22)) +
+                      ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
+        memmove(v + 1, v, 7 * sizeof(v[0]));
+        v[4] += t1;
+        v[0] = t1 + t2;
+    }
+    for (int i = 0; i < 8; ++i) sha->state[i] += v[i];
+}
+
+static void sha256_init(struct sha256* sha) {
+    static const uint32_t initial[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    memset(sha, 0, sizeof(*sha));
+    memcpy(sha->state, initial, sizeof(initial));
+}
+
+static void sha256_update(struct sha256* sha, const unsigned char* bytes, size_t length) {
+    sha->length += length;
+    while (length > 0) {
+        size_t take = 64 - sha->used < length ? 64 - sha->used : length;
+        memcpy(sha->block + sha->used, bytes, take);
+        sha->used += take;
+        bytes += take;
+        length -= take;
+        if (sha->used == 64) {
+            sha256_block(sha, sha->block);
+            sha->used = 0;
+        }
+    }
+}
+
+/* The digest as 64 lowercase hex digits. */
+static void sha256_hex(struct sha256* sha, char out[65]) {
+    const uint64_t bits = sha->length * 8u;
+    unsigned char pad = 0x80, zero = 0, size[8];
+    for (int i = 0; i < 8; ++i) size[i] = (unsigned char)(bits >> (56 - 8 * i));
+    sha256_update(sha, &pad, 1);
+    while (sha->used != 56) sha256_update(sha, &zero, 1);
+    sha256_update(sha, size, 8);
+    for (int i = 0; i < 8; ++i) snprintf(out + i * 8, 9, "%08x", (unsigned)sha->state[i]);
+}
+
+#define DOWNLOAD_BLOB_SIZE (3u * 1024u * 1024u + 517u) /* tools/http_fixture.py BLOB_SIZE */
+#define DOWNLOAD_SLOW_SIZE (256u * 1024u)
+
+struct download_test {
+    struct sha256 sha;
+    uint64_t taken;
+    unsigned sink_calls;
+    unsigned heads;
+    int stop_at_head;
+    long fail_after; /* the sink fails once it has taken this many bytes; 0 never */
+    int head_status;
+    uint64_t head_length;
+    unsigned head_flags;
+    int head_attachment;
+    char head_filename[SXNHTTP_FILENAME_CAP];
+    char head_url[SXNHTTP_URL_CAP];
+    uint64_t expected_seen;
+};
+
+static struct download_test g_download;
+static unsigned char g_slow_body[DOWNLOAD_SLOW_SIZE + 1];
+
+static long download_sink(void* user, const unsigned char* bytes, size_t length) {
+    struct download_test* test = user;
+    test->sink_calls += 1;
+    if (test->fail_after != 0 && test->taken >= (uint64_t)test->fail_after) return -1;
+    sha256_update(&test->sha, bytes, length);
+    test->taken += length;
+    return 0;
+}
+
+static int download_head(void* user, const struct sxnhttp_response* response) {
+    struct download_test* test = user;
+    test->heads += 1;
+    test->head_status = response->status;
+    test->head_length = response->content_length;
+    test->head_flags = response->flags;
+    test->head_attachment = response->attachment;
+    memcpy(test->head_filename, response->filename, sizeof(test->head_filename));
+    memcpy(test->head_url, response->url, sizeof(test->head_url));
+    return test->stop_at_head;
+}
+
+static void download_progress(void* user, enum sxnhttp_phase phase, const char* host, uint64_t received,
+                              uint64_t expected) {
+    struct download_test* test = user;
+    (void)host;
+    (void)received;
+    if (phase == SXNHTTP_PHASE_RECEIVING && expected != 0) test->expected_seen = expected;
+}
+
+/* GETs `path` into the sink, or with `buffered` into g_http_body (2: into
+ * g_slow_body, which holds /blob-slow whole), with the head callback; the
+ * digest of what the sink took goes into `hex`. */
+static long download(unsigned port, const char* path, int buffered, uint32_t total_ms, char hex[65]) {
+    char url[SXNHTTP_URL_CAP];
+    struct sxnhttp_request request;
+    long result;
+    struct download_test keep = g_download;
+
+    memset(&g_download, 0, sizeof(g_download));
+    g_download.stop_at_head = keep.stop_at_head;
+    g_download.fail_after = keep.fail_after;
+    sha256_init(&g_download.sha);
+    snprintf(url, sizeof(url), "http://10.0.2.2:%u%s", port, path);
+    memset(&request, 0, sizeof(request));
+    request.url = url;
+    request.cancel = -1;
+    request.total_ms = total_ms;
+    request.user = &g_download;
+    request.head = download_head;
+    request.progress = download_progress;
+    if (!buffered) request.sink = download_sink;
+    memset(&g_http_response, 0, sizeof(g_http_response));
+    if (buffered) {
+        g_http_response.body = buffered == 2 ? g_slow_body : g_http_body;
+        g_http_response.body_capacity = buffered == 2 ? sizeof(g_slow_body) : sizeof(g_http_body) - 1;
+    }
+    result = sxnhttp_get(&g_http_client, &request, &g_http_response);
+    sha256_hex(&g_download.sha, hex);
+    return result;
+}
+
+static void test_native_download(unsigned port) {
+    char expected[65], hex[65];
+    uint64_t started;
+
+    /* The host's word for what the blob is. */
+    check(http_fetch(port, "10.0.2.2", "/blob.sha256", -1, 0, 0) == 0 && g_http_response.body_length == 64);
+    memcpy(expected, g_http_body, 64);
+    expected[64] = 0;
+    {
+        struct sha256 empty;
+        sha256_init(&empty);
+        sha256_hex(&empty, hex);
+        check(strcmp(hex, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") == 0);
+    }
+
+    /* Every framing, past any buffer, byte-exact. */
+    check(download(port, "/blob", 0, 0, hex) == 0 && strcmp(hex, expected) == 0);
+    check(g_download.taken == DOWNLOAD_BLOB_SIZE && g_http_response.body_length == DOWNLOAD_BLOB_SIZE);
+    check(g_download.heads == 1 && g_download.head_status == 200 && g_download.head_length == DOWNLOAD_BLOB_SIZE);
+    check((g_download.head_flags & SXNHTTP_RESPONSE_LENGTH) != 0 && !g_download.head_attachment);
+    check((g_http_response.flags & (SXNHTTP_RESPONSE_CUT | SXNHTTP_RESPONSE_HEAD_ONLY)) == 0);
+    check(strcmp(g_http_response.content_type, "application/octet-stream") == 0);
+    check(g_download.expected_seen == DOWNLOAD_BLOB_SIZE && g_download.sink_calls > 1);
+    check(download(port, "/blob-close", 0, 0, hex) == 0 && strcmp(hex, expected) == 0);
+    check(g_download.taken == DOWNLOAD_BLOB_SIZE && (g_download.head_flags & SXNHTTP_RESPONSE_LENGTH) == 0);
+    check(g_download.expected_seen == 0);
+    check(download(port, "/blob-chunked", 0, 0, hex) == 0 && strcmp(hex, expected) == 0);
+    check(g_download.taken == DOWNLOAD_BLOB_SIZE && (g_download.head_flags & SXNHTTP_RESPONSE_LENGTH) == 0);
+    check(download(port, "/blob-attachment", 0, 0, hex) == 0 && strcmp(hex, expected) == 0);
+    check(g_download.head_attachment && strcmp(g_download.head_filename, "savanxp blob.bin") == 0);
+    check(g_http_response.attachment && strcmp(g_http_response.filename, "savanxp blob.bin") == 0);
+    check(strcmp(g_http_response.content_type, "text/plain") == 0);
+    sxn_log("nativetest: sxnhttp streams a multi-megabyte body byte-exact: length, close, chunked, attachment");
+
+    /* Cut short: the sink saw half, and the load says it was truncated. */
+    check(download(port, "/blob-short", 0, 0, hex) == SXNHTTP_ERROR_TRUNCATED);
+    check(g_download.taken == DOWNLOAD_BLOB_SIZE / 2);
+    /* The sink's refusal stops the load. */
+    g_download.fail_after = 100000;
+    check(download(port, "/blob", 0, 0, hex) == SXNHTTP_ERROR_SINK && g_download.taken >= 100000 &&
+          g_download.taken < DOWNLOAD_BLOB_SIZE);
+    g_download.fail_after = 0;
+    /* The head callback stops before any of the body: a page or a file? */
+    g_download.stop_at_head = 1;
+    started = sxn_clock_ns();
+    check(download(port, "/blob", 0, 0, hex) == 0 && g_download.heads == 1 && g_download.sink_calls == 0);
+    check((g_http_response.flags & SXNHTTP_RESPONSE_HEAD_ONLY) != 0 && g_http_response.body_length == 0);
+    check(g_http_response.content_length == DOWNLOAD_BLOB_SIZE && g_http_response.status == 200);
+    check(sxn_clock_ns() - started < 3000000000ull);
+    g_download.stop_at_head = 0;
+    /* Through redirects, the head is the last hop's, once. */
+    check(download(port, "/redirect-relative", 1, 0, hex) == 0 && g_download.heads == 1);
+    check(g_download.head_status == 200 && strstr(g_download.head_url, "/length?from=redirect") != 0);
+    check(g_http_response.body_length == 11 && memcmp(g_http_body, "length body", 11) == 0);
+    /* An error page has a head; a redirect that leads nowhere has none. */
+    check(download(port, "/redirect-none", 1, 0, hex) == SXNHTTP_ERROR_BAD_REDIRECT && g_download.heads == 0);
+    check(download(port, "/notfound", 1, 0, hex) == 0 && g_download.heads == 1 && g_download.head_status == 404);
+    sxn_log("nativetest: sxnhttp's head callback and sink: truncation, refusal, stop at the head, redirects");
+
+    /* The navigation total holds a page, not a download's body. */
+    check(download(port, "/blob-slow", 0, 1500, hex) == 0 && g_download.taken == DOWNLOAD_SLOW_SIZE);
+    started = sxn_clock_ns();
+    check(download(port, "/blob-slow", 2, 1500, hex) == SXNHTTP_ERROR_TIMEOUT);
+    check(sxn_clock_ns() - started < 3000000000ull);
+    sxn_log("nativetest: sxnhttp holds a page to the total budget and a download only to the idle one");
+}
+
+static void test_native_http(unsigned port) {
+    struct sxn_ipv4_endpoint peer = {0x0a000202u, (uint16_t)port, 0};
+    struct sxn_ipv4_endpoint dns = {0x0a000202u, 0, 0};
+    long control = sxn_socket_create(SXN_SOCKET_TCP);
+    long cancel = sxn_event_create(SXN_EVENT_MANUAL_RESET);
+    long delay = sxn_event_create(0);
+    struct sxn_io_interest interest = {(int32_t)control, SXN_IO_WRITE | SXN_IO_ERROR};
+    char expected[96];
+    unsigned http_port, refused_port;
+    uint64_t started;
+    long result;
+
+    check(control >= 0 && cancel >= 0 && delay >= 0);
+    if (control < 0 || cancel < 0 || delay < 0) goto cleanup;
+    result = sxn_socket_connect(control, &peer);
+    check(result == 0 || result == -SAVANXP_EAGAIN);
+    check(sxn_wait_io(&interest, 1, 5000) == 0 && sxn_socket_status(control) == 0);
+    http_port = dns_control_number(control, "HTTP\n");
+    dns.port = (uint16_t)dns_control_number(control, "DNS\n");
+    refused_port = dns_control_number(control, "REFUSE\n");
+    check(http_port > 0 && http_port <= 65535 && dns.port != 0 && refused_port > 0 && refused_port <= 65535);
+    if (http_port == 0 || http_port > 65535 || dns.port == 0) goto cleanup;
+    sxndns_init(&g_dns_resolver);
+    sxndns_set_server(&g_dns_resolver, &dns);
+    sxnhttp_client_init(&g_http_client, &g_dns_resolver);
+
+    /* Bodies framed every way, sent in pieces. */
+    g_http_phases = 0;
+    check(http_fetch(http_port, "10.0.2.2", "/length", -1, 0, 0) == 0);
+    check(g_http_response.status == 200 && http_body_is("length body"));
+    check(strcmp(g_http_response.content_type, "text/html") == 0);
+    snprintf(expected, sizeof(expected), "http://10.0.2.2:%u/length", http_port);
+    check(strcmp(g_http_response.url, expected) == 0 && g_http_response.redirects == 0);
+    check(g_http_phases == ((1u << SXNHTTP_PHASE_RESOLVING) | (1u << SXNHTTP_PHASE_CONNECTING) |
+                            (1u << SXNHTTP_PHASE_WAITING) | (1u << SXNHTTP_PHASE_RECEIVING)));
+    check(http_fetch(http_port, "10.0.2.2", "/chunked", -1, 0, 0) == 0 && http_body_is("chunked body"));
+    check(http_fetch(http_port, "10.0.2.2", "/close", -1, 0, 0) == 0 && http_body_is("close-delimited body"));
+    check(http_fetch(http_port, "10.0.2.2", "/interim", -1, 0, 0) == 0 && http_body_is("interim"));
+    check(http_fetch(http_port, "10.0.2.2", "/type", -1, 0, 0) == 0 &&
+          strcmp(g_http_response.content_type, "text/plain; charset=utf-8") == 0);
+    check(http_fetch(http_port, "10.0.2.2", "/notfound", -1, 0, 0) == 0 &&
+          g_http_response.status == 404 && http_body_is("missing"));
+    sxn_log("nativetest: sxnhttp reads length, chunked and close-delimited bodies in pieces");
+
+    /* The request this client sends. */
+    check(http_fetch(http_port, "10.0.2.2", "/echo", -1, 0, 0) == 0);
+    check(http_body_has("GET /echo HTTP/1.1\r\n") && http_body_has("Accept-Encoding: identity\r\n") &&
+          http_body_has("Connection: close\r\n"));
+    snprintf(expected, sizeof(expected), "Host: 10.0.2.2:%u\r\n", http_port);
+    check(http_body_has(expected));
+
+    /* The body cap: what fits is kept, and the response says it was cut. */
+    check(http_fetch(http_port, "10.0.2.2", "/big", -1, 0, 0) == 0);
+    check(g_http_response.body_length == sizeof(g_http_body) - 1 &&
+          (g_http_response.flags & SXNHTTP_RESPONSE_CUT) != 0);
+    {
+        size_t i;
+        for (i = 0; i < g_http_response.body_length; ++i)
+            if (g_http_body[i] != (unsigned char)((i * 31u + 7u) & 255u)) break;
+        check(i == g_http_response.body_length);
+    }
+    sxn_log("nativetest: sxnhttp sends Host, identity and close, and cuts at its capacity");
+
+    /* Responses that are wrong fail, each its own way. */
+    check(http_fetch(http_port, "10.0.2.2", "/both", -1, 0, 0) == SXNHTTP_ERROR_BAD_FRAMING);
+    check(http_fetch(http_port, "10.0.2.2", "/twolengths", -1, 0, 0) == SXNHTTP_ERROR_BAD_FRAMING);
+    check(http_fetch(http_port, "10.0.2.2", "/short", -1, 0, 0) == SXNHTTP_ERROR_TRUNCATED);
+    check(http_fetch(http_port, "10.0.2.2", "/chunk-short", -1, 0, 0) == SXNHTTP_ERROR_TRUNCATED);
+    check(http_fetch(http_port, "10.0.2.2", "/reset", -1, 0, 0) == SXNHTTP_ERROR_TRUNCATED);
+    check(http_fetch(http_port, "10.0.2.2", "/badchunk", -1, 0, 0) == SXNHTTP_ERROR_BAD_RESPONSE);
+    check(http_fetch(http_port, "10.0.2.2", "/bigheader", -1, 0, 0) == SXNHTTP_ERROR_HEADERS_TOO_LARGE);
+    check(http_fetch(http_port, "10.0.2.2", "/gzip", -1, 0, 0) == SXNHTTP_ERROR_UNSUPPORTED_ENCODING);
+    sxn_log("nativetest: sxnhttp refuses contradictory, truncated and malformed responses");
+
+    /* Redirects: relative, five allowed, the sixth refused; never to a file,
+     * never to https in a program without TLS (nativetest links no
+     * sxnhttp_tls.c; httpstest covers https), never without a Location. */
+    check(http_fetch(http_port, "10.0.2.2", "/redirect-relative", -1, 0, 0) == 0);
+    snprintf(expected, sizeof(expected), "http://10.0.2.2:%u/length?from=redirect", http_port);
+    check(strcmp(g_http_response.url, expected) == 0 && g_http_response.redirects == 1 &&
+          http_body_is("length body"));
+    check(http_fetch(http_port, "10.0.2.2", "/redirect-chain/5", -1, 0, 0) == 0 &&
+          g_http_response.redirects == 5 && http_body_is("chain end"));
+    check(http_fetch(http_port, "10.0.2.2", "/redirect-chain/6", -1, 0, 0) == SXNHTTP_ERROR_TOO_MANY_REDIRECTS);
+    check(http_fetch(http_port, "10.0.2.2", "/redirect-file", -1, 0, 0) == SXNHTTP_ERROR_BAD_REDIRECT);
+    check(http_fetch(http_port, "10.0.2.2", "/redirect-https", -1, 0, 0) == SXNHTTP_ERROR_UNSUPPORTED_SCHEME);
+    check(http_fetch(http_port, "10.0.2.2", "/redirect-none", -1, 0, 0) == SXNHTTP_ERROR_BAD_REDIRECT);
+    sxn_log("nativetest: sxnhttp follows relative redirects up to five and refuses the rest");
+
+    /* Names, refusals and URLs that are not http. */
+    check(http_fetch(http_port, "test.savanxp", "/length", -1, 0, 0) == 0 && http_body_is("length body"));
+    check(http_fetch(http_port, "nosuch.savanxp", "/", -1, 0, 0) == SXNHTTP_ERROR_DNS &&
+          g_http_response.dns_error == SXNDNS_ERROR_NO_SUCH_NAME);
+    check(http_fetch(refused_port, "10.0.2.2", "/", -1, 0, 0) == SXNHTTP_ERROR_CONNECT);
+    {
+        struct sxnhttp_request request;
+        memset(&request, 0, sizeof(request));
+        request.cancel = -1;
+        g_http_response.body = g_http_body;
+        g_http_response.body_capacity = sizeof(g_http_body) - 1;
+        request.url = "https://test.savanxp/";
+        check(sxnhttp_get(&g_http_client, &request, &g_http_response) == SXNHTTP_ERROR_UNSUPPORTED_SCHEME);
+        request.url = "ftp://test.savanxp/";
+        check(sxnhttp_get(&g_http_client, &request, &g_http_response) == SXNHTTP_ERROR_BAD_URL);
+    }
+
+    /* Budgets: the whole navigation, and the silence between two reads. */
+    started = sxn_clock_ns();
+    check(http_fetch(http_port, "10.0.2.2", "/trickle", -1, 2000, 0) == SXNHTTP_ERROR_TIMEOUT);
+    check(sxn_clock_ns() - started >= 1900000000ull && sxn_clock_ns() - started < 4000000000ull);
+    started = sxn_clock_ns();
+    check(http_fetch(http_port, "10.0.2.2", "/silent", -1, 0, 1500) == SXNHTTP_ERROR_TIMEOUT);
+    check(sxn_clock_ns() - started >= 1400000000ull && sxn_clock_ns() - started < 3500000000ull);
+    sxn_log("nativetest: sxnhttp keeps its total and idle budgets");
+
+    /* Cancellation from another thread, in the middle of a body. */
+    {
+        struct dns_cancel_test test = {cancel, delay};
+        long worker = sxn_thread_create(dns_cancel_worker, &test,
+                g_dns_cancel_stack + sizeof(g_dns_cancel_stack), 0);
+        int32_t status = -1;
+        check(worker >= 0);
+        if (worker >= 0) {
+            started = sxn_clock_ns();
+            check(http_fetch(http_port, "10.0.2.2", "/trickle", cancel, 0, 0) == SXNHTTP_ERROR_CANCELLED);
+            check(sxn_clock_ns() - started < 1500000000ull);
+            check(sxn_wait_one(worker, 5000) == 0);
+            check(sxn_thread_exit_code(worker, &status) == 0 && status == 0);
+            check(sxn_close(worker) == 0);
+        }
+    }
+    sxn_log("nativetest: sxnhttp cancels through a manual-reset event");
+    test_native_download(http_port);
+cleanup:
+    if (control >= 0) check(sxn_close(control) == 0);
+    if (cancel >= 0) check(sxn_close(cancel) == 0);
+    if (delay >= 0) check(sxn_close(delay) == 0);
+}
+
+/* The kernel generator (docs/kernel/RANDOM.md) on a machine with virtio-rng:
+ * seeded, its limits, and output that looks like noise. A statistical check
+ * proves little about a CSPRNG; it catches an output stuck on a pattern, a
+ * zeroed buffer or a copy that skipped bytes. */
+static unsigned char g_random_bytes[SXN_RANDOM_MAX + 1];
+
+static void test_random(void) {
+    struct sxn_random_status status;
+    unsigned counts[256];
+    unsigned char first[32], second[32];
+    unsigned i, round, zero = 0;
+
+    memset(&status, 0, sizeof(status));
+    check(sxn_random_status(&status) == 0);
+    check(status.seeded == 1 && (status.sources & SXN_RANDOM_SOURCE_VIRTIO_RNG) != 0);
+    check(status.reseeds >= 1);
+    check(sxn_random_status((struct sxn_random_status*)1) == -SAVANXP_EINVAL);
+
+    check(sxn_random_bytes(g_random_bytes, 0) == 0);
+    check(sxn_random_bytes(g_random_bytes, SXN_RANDOM_MAX) == (long)SXN_RANDOM_MAX);
+    check(sxn_random_bytes(g_random_bytes, SXN_RANDOM_MAX + 1) == -SAVANXP_EINVAL);
+    check(sxn_random_bytes((void*)1, 16) == -SAVANXP_EINVAL);
+    check(sxn_trap(SXN_SYS_RANDOM_BYTES, (unsigned long)g_random_bytes, 16, 1) == -SAVANXP_EINVAL);
+
+    check(sxn_random_bytes(first, sizeof(first)) == (long)sizeof(first));
+    check(sxn_random_bytes(second, sizeof(second)) == (long)sizeof(second));
+    check(memcmp(first, second, sizeof(first)) != 0);
+
+    /* 64 KiB: every byte value about 256 times. */
+    memset(counts, 0, sizeof(counts));
+    for (round = 0; round < 16; ++round) {
+        memset(g_random_bytes, 0, SXN_RANDOM_MAX);
+        check(sxn_random_bytes(g_random_bytes, SXN_RANDOM_MAX) == (long)SXN_RANDOM_MAX);
+        for (i = 0; i < SXN_RANDOM_MAX; ++i) counts[g_random_bytes[i]] += 1;
+    }
+    for (i = 0; i < 256; ++i) {
+        if (counts[i] < 150 || counts[i] > 370) zero += 1;
+    }
+    check(zero == 0);
+    sxn_log("nativetest: random bytes from a seeded generator");
+}
+
+/* `nativetest random-unseeded`: a machine with no entropy source at all. The
+ * generator must say so and hand out nothing. */
+/* DEVICE_SNAPSHOT (D1 of docs/roadmaps/open/DRIVERS_ROADMAP.md): the
+ * hardware inventory Device Manager lists. The scenario boots from a disk, so
+ * some storage controller is started, and since D3 it lists the range its
+ * driver claimed, with its length; whatever else QEMU attached only has to
+ * keep the inventory's rules. */
+static struct sxn_device_info g_devices[512];
+
+static void test_device_snapshot(void) {
+    long count = sxn_device_snapshot(0, 0);
+    long total;
+    long index;
+    long other;
+    int storage_started = 0;
+    int storage_claimed = 0;
+    int pci_seen = 0;
+
+    check(count >= 2);
+    if (count < 2 || count > 512) {
+        return;
+    }
+    memset(g_devices, 0xa5, sizeof(g_devices));
+    total = sxn_device_snapshot(g_devices, 512);
+    check(total == count);
+    if (total != count) {
+        return;
+    }
+    check(g_devices[0].bus == SXN_DEVICE_BUS_ROOT && g_devices[0].device_class == SXN_DEVICE_CLASS_COMPUTER &&
+        g_devices[0].parent_id == 0u && g_devices[0].state == SXN_DEVICE_STARTED);
+    for (index = 0; index < total; ++index) {
+        const struct sxn_device_info* device = &g_devices[index];
+        int parent_before = index == 0;
+
+        check(device->id != 0u && device->generation == g_devices[0].generation);
+        for (other = 0; other < total; ++other) {
+            if (other != index) {
+                check(g_devices[other].id != device->id);
+            }
+            if (other < index && g_devices[other].id == device->parent_id) {
+                parent_before = 1;
+            }
+        }
+        check(parent_before);
+        check(device->state == SXN_DEVICE_UNBOUND || device->state == SXN_DEVICE_STARTED ||
+            device->state == SXN_DEVICE_FAILED);
+        /* Everything started has a driver but the computer itself. */
+        check(device->state != SXN_DEVICE_STARTED || (device->reason == SXN_DEVICE_REASON_NONE &&
+            (device->driver[0] != '\0' || device->bus == SXN_DEVICE_BUS_ROOT)));
+        check(device->state != SXN_DEVICE_FAILED || device->reason == SXN_DEVICE_REASON_START_FAILED);
+        check(device->state != SXN_DEVICE_UNBOUND || device->reason != SXN_DEVICE_REASON_NONE);
+        check(device->resource_count <= SXN_DEVICE_MAX_RESOURCES);
+        for (other = 0; other < (long)device->resource_count && other < (long)SXN_DEVICE_MAX_RESOURCES; ++other) {
+            const struct sxn_device_resource* resource = &device->resources[other];
+
+            /* A claimed range has the length its driver measured. */
+            check((resource->flags & SXN_DEVICE_RESOURCE_CLAIMED) == 0u || resource->length != 0u);
+            if (device->device_class == SXN_DEVICE_CLASS_STORAGE && device->state == SXN_DEVICE_STARTED &&
+                (resource->flags & SXN_DEVICE_RESOURCE_CLAIMED) != 0u &&
+                resource->kind != SXN_DEVICE_RESOURCE_IRQ) {
+                storage_claimed = 1;
+            }
+        }
+        check(memchr(device->name, '\0', sizeof(device->name)) != 0 &&
+            memchr(device->driver, '\0', sizeof(device->driver)) != 0 &&
+            memchr(device->location, '\0', sizeof(device->location)) != 0);
+        if (device->bus == SXN_DEVICE_BUS_PCI) {
+            static const char digits[] = "0123456789abcdef";
+            char location[16];
+
+            pci_seen = 1;
+            check(device->vendor_id != 0xffffu && device->vendor_id != 0u);
+            memcpy(location, "PCI 00:00.0", 12);
+            location[4] = digits[device->bus_number >> 4];
+            location[5] = digits[device->bus_number & 15];
+            location[7] = digits[device->device_number >> 4];
+            location[8] = digits[device->device_number & 15];
+            location[10] = digits[device->function_number & 15];
+            check(streq(device->location, location));
+            if (device->device_class == SXN_DEVICE_CLASS_STORAGE && device->state == SXN_DEVICE_STARTED) {
+                storage_started = 1;
+            }
+        }
+    }
+    check(pci_seen && storage_started && storage_claimed);
+
+    /* Short of room: the count, and only what fits. */
+    memset(g_devices, 0xa5, sizeof(g_devices));
+    check(sxn_device_snapshot(g_devices, 1) == count);
+    check(g_devices[0].bus == SXN_DEVICE_BUS_ROOT && g_devices[1].id == 0xa5a5a5a5u);
+    check(sxn_trap(SXN_SYS_DEVICE_SNAPSHOT, (unsigned long)g_devices, 1, SXN_DEVICE_INFO_V1_SIZE - 1u) ==
+        -SAVANXP_EINVAL);
+    check(sxn_trap(SXN_SYS_DEVICE_SNAPSHOT, 16ul, 1, sizeof(g_devices[0])) == -SAVANXP_EINVAL);
+    check(sxn_trap(SXN_SYS_DEVICE_SNAPSHOT, 16ul, 0, sizeof(g_devices[0])) == count);
+    check(sxn_log("nativetest: device snapshot done") == 0);
+}
+
+static void test_random_unseeded(void) {
+    struct sxn_random_status status;
+    unsigned char bytes[16];
+
+    memset(&status, 0, sizeof(status));
+    check(sxn_random_status(&status) == 0);
+    check(status.seeded == 0);
+    check((status.sources & (SXN_RANDOM_SOURCE_VIRTIO_RNG | SXN_RANDOM_SOURCE_RDSEED)) == 0);
+    check(status.pool_bits < 256);
+    memset(bytes, 0xA5, sizeof(bytes));
+    check(sxn_random_bytes(bytes, sizeof(bytes)) == -SAVANXP_EAGAIN);
+    for (unsigned i = 0; i < sizeof(bytes); ++i) check(bytes[i] == 0xA5);
+    check(sxn_random_bytes(bytes, 0) == 0);
+    sxn_log("nativetest: an unseeded generator refuses");
+}
+
 /* LOG_READ: walks the whole system log this process may read. Finds the
  * record whose text contains `marker`, checks the sequences only grow and
  * says whether a kernel line was seen. */
@@ -3464,6 +4565,11 @@ int main(int argc, char** argv) {
     long section_handle;
     long base;
 
+    if (argc > 1 && streq(argv[1], "random-unseeded")) {
+        test_random_unseeded();
+        sxn_log(g_failures ? "NATIVE RANDOM UNSEEDED FAIL" : "NATIVE RANDOM UNSEEDED PASS");
+        sxn_exit(g_failures ? 1 : 0);
+    }
     if (argc > 2 && streq(argv[1], "network") && streq(argv[2], "offline")) {
         test_native_network_offline();
         sxn_log(g_failures ? "NATIVE NETWORK OFFLINE FAIL" : "NATIVE NETWORK OFFLINE PASS");
@@ -3479,6 +4585,8 @@ int main(int argc, char** argv) {
             check(port > 0 && port <= 65535 && *digit == 0);
             if (port && port <= 65535 && *digit == 0) {
                 test_native_tcp(port);
+                test_native_dns(port);
+                test_native_http(port);
                 test_native_tcp_progress(port);
                 test_native_connect_failures(port);
             }
@@ -3543,6 +4651,14 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && streq(argv[1], "stack-check")) {
         __stack_chk_fail();
+    }
+    if (argc > 1 && streq(argv[1], "atexit-order")) {
+        check(atexit(atexit_first) == 0 && atexit(atexit_second) == 0);
+        return 23;
+    }
+    if (argc > 1 && streq(argv[1], "atexit-abort")) {
+        (void)atexit(atexit_first);
+        abort();
     }
     if (argc > 1 && streq(argv[1],"audio-writer-busy")) audio_busy_child(0);
     if (argc > 1 && streq(argv[1],"audio-capture-busy")) audio_busy_child(1);
@@ -3647,6 +4763,27 @@ int main(int argc, char** argv) {
             header.requests.window.action == SAVANXP_WM_WINDOW_ACTION_SET_DISPLAY_MODE &&
             header.requests.window.window_id == 0u && header.requests.window.width == 1024u &&
             header.requests.window.height == 768u);
+    }
+
+    /* A settings change is a window request the same way: an empty mask
+     * never reaches windowd, and the request carries the mask. Staged in a
+     * header of our own, so no window is told; appearance-smoke drives the
+     * real one (docs/desktop/DISPLAY_PROPERTIES.md#appearance). */
+    {
+        static struct savanxp_gpu_client_surface_header header;
+        struct sxnwm_client window = {0};
+        check(sxnwm_settings_changed(0, SAVANXP_WM_SETTINGS_FONTS) == -SAVANXP_EINVAL);
+        check(sxnwm_settings_changed(&window, SAVANXP_WM_SETTINGS_FONTS) == -SAVANXP_EINVAL);
+        window.header = &header;
+        window.request_fd = -1;
+        check(sxnwm_settings_changed(&window, 0) == -SAVANXP_EINVAL);
+        check(header.requests.window_sequence == 0u);
+        header.requests.window_reply_sequence = 2u;
+        header.requests.window_reply_status = 0;
+        check(sxnwm_settings_changed(&window, SAVANXP_WM_SETTINGS_FONTS) == 0);
+        check(header.requests.window_sequence == 2u &&
+            header.requests.window.action == SAVANXP_WM_WINDOW_ACTION_SETTINGS_CHANGED &&
+            header.requests.window.window_id == 0u && header.requests.window.width == SAVANXP_WM_SETTINGS_FONTS);
     }
     check(sxn_info(&info) == 0);
     check(info.abi_version == SXN_ABI_VERSION);
@@ -4071,6 +5208,8 @@ int main(int argc, char** argv) {
         check(sxn_log("nativetest: log read done") == 0);
     }
 
+    test_device_snapshot();
+
     /* STORAGE_SNAPSHOT (slice 28): the devices Disk Management lists. The
      * scenario boots from a disk, so something is mounted at "/" and holds
      * SxFS, and every partition's parent is a listed disk. */
@@ -4357,7 +5496,13 @@ int main(int argc, char** argv) {
     }
 
     test_files();
+    test_file_locks();
+    test_random();
+    test_clock_status();
+    test_libc_platform();
     test_clipboard();
+    test_clipboard_calls();
+    test_drag_calls();
     test_clipboard_changes();
     test_view_at();
     test_file_sections();

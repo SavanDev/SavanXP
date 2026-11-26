@@ -49,7 +49,9 @@ endfunction()
 # libsxgui and libgfx2d are neutral, and the host part -- sxngui.c, the SUN
 # application frame -- is linked into each program (docs/kernel/
 # SHARED_LIBRARIES.md, "The toolkit, split into neutral and host").
-set(SAVANXP_SUN_TOOLKIT libsxgui libgfx2d)
+# libsxfont too: the frame loads the interface faces from /system/fonts
+# (docs/desktop/UI_FONTS.md, "Interface faces from files").
+set(SAVANXP_SUN_TOOLKIT libsxgui libgfx2d libsxfont)
 
 savanxp_system_service(NAME compositord SOURCES
     compositord.c
@@ -74,8 +76,10 @@ savanxp_system_service(NAME taskmgr LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLK
 # The window manager. Its sources are written against the POSIX SDK;
 # windowd_sys.h, included first by every unit, renames those calls onto SXN
 # (windowd_sys.c). The desktop's icons are shared with the desktop and Program
-# Manager, so they stay with them.
-savanxp_system_service(NAME windowd SOURCES
+# Manager, so they stay with them. PIE, mapping libgfx2d and libsxfont, so its
+# captions come from the interface faces in /system/fonts (docs/desktop/
+# UI_FONTS.md, "Interface faces from files").
+savanxp_system_service(NAME windowd LINK_PROFILE PIE DEPENDS libgfx2d libsxfont SOURCES
     windowd.c
     windowd_sys.c
     windowd_compositor_client.c
@@ -108,6 +112,10 @@ savanxp_system_service(NAME diskmgmt LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOL
     SHARED_SOURCES libsxdisk/sxdisk.c libsxfs/sxfs_core.c)
 target_include_directories(diskmgmt PRIVATE "${CMAKE_SOURCE_DIR}/libsxfs")
 
+# Device Manager (docs/userland/DEVICE_MANAGER.md): the consumer of the
+# hardware inventory, SXN_SYS_DEVICE_SNAPSHOT.
+savanxp_system_service(NAME devmgmt LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} SOURCES devmgmt.c)
+
 # Sound control panel: SUN consumer of audiod's native control port.
 savanxp_system_service(NAME sound LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} SOURCES sound.c)
 
@@ -133,17 +141,26 @@ target_include_directories(mouse PRIVATE "${CMAKE_SOURCE_DIR}/system/compositord
 
 # The Win32 subsystem's host (docs/userland/WIN32.md#winhost): a SUN program
 # that loads a PE32 executable and its DLLs below 4 GiB and runs it as 32-bit
-# code. Its sources live with the subsystem in subsystems/win32/.
+# code. Its sources live with the subsystem in subsystems/win32/. It stays a
+# static program at 0x400000, below where sol.exe must load, so libsxfont is
+# linked into it whole (system/font/sxfont.c over freetype_sun) rather than
+# mapped; gdi32's fonts come from it (loader/fonts.c).
 savanxp_program(NAME winhost NATIVE SOURCES
     subsystems/win32/host/winhost.c
     subsystems/win32/loader/loader.c
     subsystems/win32/loader/services.c
+    subsystems/win32/loader/files.c
+    subsystems/win32/loader/threads.c
+    subsystems/win32/loader/clipboard.c
+    subsystems/win32/loader/fonts.c
     subsystems/win32/loader/registry.c
-    subsystems/win32/pe/pe.c)
+    subsystems/win32/pe/pe.c
+    system/font/sxfont.c)
 target_include_directories(winhost PRIVATE
     "${CMAKE_SOURCE_DIR}/subsystems/win32/include"
     "${CMAKE_SOURCE_DIR}/subsystems/win32/loader"
     "${CMAKE_SOURCE_DIR}/subsystems/win32/pe")
+target_link_libraries(winhost PRIVATE freetype_sun)
 
 # SSL's launcher (docs/userland/LINUX.md#the-launcher): `linux GUEST_PATH`
 # starts a Linux program from the guest tree under /system/linux.
@@ -159,8 +176,16 @@ savanxp_program(NAME linuxtest TEST NATIVE SOURCES subsystems/linux/tests/linuxt
 # fixtures through winhost and compares their output with Windows XP's.
 savanxp_program(NAME win32test TEST NATIVE SOURCES subsystems/win32/tests/win32test.c)
 
-# Web Viewer retains its renderer while moving to the native application frame.
-savanxp_system_service(NAME webview LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} SOURCES webview.c)
+# Web Viewer parses HTML through libdom and hubbub and paints with SXGUI.
+# It opens https:// through sxnhttp's TLS (system/runtime/sxnhttp_tls.c) and
+# the OpenSSL port, so it is built only when the port is (ports/openssl); the
+# registry drops it otherwise.
+if(SAVANXP_HAVE_OPENSSL)
+    savanxp_system_service(NAME webview LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} libssl libcrypto netsurf_css netsurf_dom
+        SOURCES webview.c download.c engine/webengine_html.c engine/webengine.c engine/webengine_select.c
+        SHARED_SOURCES system/runtime/sxnhttp_tls.c)
+    add_dependencies(webview netsurf_symbols)
+endif()
 
 # Native image viewer over the common memory-only decoder.
 savanxp_system_service(NAME imgview LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} libsximg

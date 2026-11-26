@@ -42,14 +42,14 @@ disagree.
 | Open / Edit | — | Item context menu | Enter opens | Open follows the selected item; Edit needs an associated editor |
 | Back | Back | Go | Alt+Left | there is a folder to go back to |
 | Forward | Forward | Go | Alt+Right | after Back |
-| Up One Level | Up | Go, folder's context menu | Backspace | not at the root |
+| Up One Level | Up | Go, folder's context menu | Backspace | not in My Computer (from the root it goes there) |
 | Cut | Cut | Edit, item's context menu | Ctrl+X | an item is selected (not "..") |
 | Copy | Copy | Edit, item's context menu | Ctrl+C | an item is selected (not "..") |
 | Paste | Paste | Edit, folder's context menu | Ctrl+V | the clipboard holds one file or folder |
 | Delete | Delete | File, item's context menu | Delete | an item is selected (not "..") |
 | Rename... | — | File, item's context menu | — | an item is selected (not "..") |
 | New Folder... | — | File, folder's context menu | — | always |
-| Properties | Properties | File, both context menus | Alt+Enter | always |
+| Properties | Properties | File, both context menus | Alt+Enter | always, except in My Computer with nothing selected |
 | Views | Views (drops down) | View | — | always |
 | Refresh | — | View, folder's context menu | F5 | always |
 
@@ -73,6 +73,49 @@ is selected, as Explorer's File > Properties does: name, type, location and
 size, and for a folder what it contains. A folder's size and contents count
 only what is directly in it, not its subfolders: a recursive walk could take
 long on a big tree, and the window would hang meanwhile.
+
+## My Computer
+
+Files opened with no folder (the Start menu's Files) shows **My Computer**:
+the user's folder and one icon per mounted volume, grouped as Windows XP's
+My Computer shows them, without the web-view panel. A folder given on the
+command line still opens that folder.
+
+- **Groups.** Large Icons puts the user's folder under *Files Stored on This
+  Computer* and the volumes under *Hard Disk Drives*, each group under a
+  header ([below](#groups)); a group with nothing in it is not shown.
+  Details list the same entries with no headers, the user's folder first.
+  Removable storage gets its group when the kernel can tell a removable
+  volume (removable media roadmap, O1).
+- **The user's folder.** "<name>'s Documents", named after the profile
+  folder (`/users/user` gives "user's Documents"), as XP lists "Documents of
+  <user>". It opens the profile; its Properties are the folder's. It is
+  missing when there is no profile folder, as for the system.
+- **Where the list comes from.** POSIX `storage_snapshot`
+  ([DISK_MANAGEMENT.md](../userland/DISK_MANAGEMENT.md#why-calls-not-devdiskn)),
+  read on every load and Refresh: each device with a mount point. The EFI
+  System Partition mounted at `/boot` is left out, as Windows hides it; it is
+  the firmware's. Volumes are sorted by mount point, so the root comes first.
+- **Names.** A volume is named by its label, else "Local Disk", with the
+  mount point in brackets where Windows puts the drive letter:
+  `Local Disk (/)`, `Data (/mnt/data)`. Details show its capacity in the Size
+  column and "Local Disk" as its type; the status bar says how many volumes
+  and "My Computer".
+- **A place, not a folder.** Its "path" is the text `My Computer`, kept in
+  `g_current_path`, the history and the address bar like any folder. A real
+  path starts with `/`, so none can be mistaken for it; typing "My Computer"
+  in the address bar (any case) goes there. Up from `/` goes to My Computer,
+  as Up from `C:\` does; in My Computer, Up is disabled.
+- **What a volume takes.** Open (Enter, double click) goes to its mount
+  point. Its context menu (and the user's folder's) has only Open and
+  Properties; a volume's give its name, type, mount point, capacity and free
+  space. Cut, Copy, Paste, Delete,
+  Rename and New Folder are disabled there: a volume is not a file, and
+  nothing is pasted into My Computer. The folder menu keeps only Refresh.
+- **Icons.** `drive-harddisk` from `/icons`, house art next to
+  `drive-optical` and `drive-removable-media`, which wait for discs and
+  sticks to be mounted ([`assets/README.md`](../../assets/README.md#file-type-icons)).
+  A missing icon file falls back to the folder's.
 
 ### Toolbar widgets
 
@@ -134,6 +177,17 @@ away when anything else is copied, by any program, and Paste is enabled or
 disabled the same way. The fade is two pre-faded bitmaps handed to the
 widget through `item_icons`, not a toolkit feature: a per-item flag would
 have changed `struct sxgui_widget`.
+
+### Dragging
+
+A press on an entry and a move of more than four pixels with the button
+held (`FILESAPP_DRAG_DISTANCE`) drags the entry to another program
+([`DRAG_AND_DROP.md`](DRAG_AND_DROP.md)): its URI as `text/uri-list` and its
+path as plain text, the formats Copy writes, allowing a copy. Notepad opens
+a file dropped on it, and a Win32 window that takes files gets
+`WM_DROPFILES`. The status bar says when the drop was taken. Files is not a
+target yet: dropping onto a folder, which would copy or move there with the
+copy engine, is still to come.
 
 ### The copy engine and the progress dialog
 
@@ -206,12 +260,14 @@ The selection may be empty (`value` -1) because Files sets
 `SXGUI_FLAG_EMPTY_SELECTION` on the widget. The flag is opt-in so that the
 other listboxes (Task Manager's, for one) keep a selection always.
 
-The widget's items are `g_entries`, except that Large Icons leaves out
-"..". Since ".." is always entry 0 when present, the icon view's item *i*
-is entry *i* + 1: Files points `items` and `item_icons` one past the start
-of its arrays and converts with `filesapp_entry_of` / `filesapp_item_of`.
-Everything keyed on an entry (Open, the context menu, Rename, Delete) goes
-through that conversion, so it does not depend on the view. On a switch the
+The widget's items are built from `g_entries` for the view shown
+(`filesapp_bind_list`): Large Icons leaves out "..", and in My Computer it
+adds the group headers. `g_item_entry` says which entry each item is (-1 for
+a header), and `filesapp_entry_of` / `filesapp_item_of` convert. Everything
+keyed on an entry (Open, the context menu, Rename, Delete) goes through that
+conversion, so it does not depend on the view. The item icons are copied
+from the entry's of the view's size, again whenever they change (the cut
+fade). On a switch the
 selected entry stays selected if the new view shows it (a selected ".."
 ends with nothing selected in Large Icons), and `scroll` is reset to 0
 because its unit changes.
@@ -255,6 +311,33 @@ label lines).
 `sxgui_listbox_row_at` answers the item under a point for both kinds, and
 `sxgui_iconview_item_rect` gives an item's cell, which Files uses to open
 the keyboard's context menu (Shift+F10, Menu key) under the selected icon.
+
+### Groups
+
+An item whose text starts with `SXGUI_GROUP_HEADER` (byte `0x1E`, the
+record separator; `SXGUI_GROUP_HEADER_TEXT "Title"` in C) is a group's
+header in the icon view, as in Windows XP's grouped views:
+
+- It takes a row of its own, lower than a row of icons: its title (drawn
+  bold, by drawing it twice a pixel apart) over a rule in the selection
+  colour across two thirds of the row. The items after it start a new row.
+- It is never selected or hit, and the keys go over it: Left and Right step
+  through the items, Up and Down go to the item row above or below, to the
+  same column or that row's last item when it is shorter, Page Up/Down do
+  that a screenful of times, Home/End go to the first and last items.
+- `scroll` counts the rows of both kinds. The scroll that shows the
+  selected row whole is searched for, since rows differ in height, and
+  reaching a group's first row from below brings its header into view.
+- The listbox does not draw headers; a program gives them to the icon view
+  only, as Files does.
+
+The marker is in the item's text rather than in a flag because
+`struct sxgui_widget` must not change, and no file name starts with that
+byte in practice. An icon view without headers keeps the arithmetic grid
+above, untouched; the grouped one walks the items in order, which costs
+O(n) per question and is meant for short lists like My Computer.
+`tests/host/sxgui_iconview_test.c` (`sxgui-iconview-test`) checks the rows,
+hits, keys and scrolling with headers, and the plain grid without them.
 
 ## Icons by size and their RAM
 
@@ -300,6 +383,19 @@ programs that draw large icons list `mime_icon_large.c` in their sources.
   pastes it into the profile, asserts the progress dialog, cancels it with
   Esc, then cuts an entry and pastes it into its own folder.
 
+- `filesapp --selftest` also checks My Computer: volume names, capacities
+  past 32 bits, the live list (the root first, with its space; `/boot`
+  absent), printing each volume (`FILESAPP SMOKE computer volume ...`), and
+  the groups (each entry under its header, items mapped back to entries, no
+  headers in Details).
+- `./tools/shoot.sh --scenario filescomputer` opens Files with no folder,
+  asserts My Computer, both group headers and `Local Disk (/)` with Up
+  disabled, reaches the disk past a header with Down and opens the root,
+  comes back with Up, opens the profile from the user's folder, opens the
+  volume's Properties (Capacity, Free space) and checks Details: no headers,
+  and the Type column. The other Files
+  scenarios start in the profile by name (`filesapp /users/user`).
+
 The visual scenarios assume a 1280x800 session: their pointer mapping and
 text search are sized for it. A disk image whose profile saved another
 resolution (`display.cfg`) has to be run without that file.
@@ -328,6 +424,13 @@ is out of scope for now.
    dialog's animation, and a copy that leaves the window usable.
 
 ### Pending
+
+- **Removable drives in My Computer.** The *Devices with Removable
+  Storage* group, and groups in Details. Discs and sticks, with the
+  `drive-optical` and `drive-removable-media` icons already drawn, appear
+  once the
+  [removable media roadmap](../roadmaps/open/REMOVABLE_MEDIA_ROADMAP.md) mounts
+  them.
 
 5. **Recycle Bin.** Delete moves to a per-user bin instead of removing:
    the item goes into a folder in the profile together with a record of its

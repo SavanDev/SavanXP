@@ -83,6 +83,10 @@ enum sx_status {
     SX_ECANCELED = 125,
     // A name or a path longer than the VFS, or the volume's format, takes.
     SX_ENAMETOOLONG = 36,
+    // File locks (docs/kernel/FILE_LOCKS.md): a wait that would close a
+    // cycle of owners waiting on each other, and a full lock table.
+    SX_EDEADLK = 35,
+    SX_ENOLCK = 37,
 };
 
 // El nombre de POSIX para los mismos numeros, para userland. El kernel nunca
@@ -118,6 +122,8 @@ typedef enum sx_status savanxp_error_code;
 #define SAVANXP_EINTR SX_EINTR
 #define SAVANXP_ECANCELED SX_ECANCELED
 #define SAVANXP_ENAMETOOLONG SX_ENAMETOOLONG
+#define SAVANXP_EDEADLK SX_EDEADLK
+#define SAVANXP_ENOLCK SX_ENOLCK
 
 
 struct savanxp_stat {
@@ -370,6 +376,169 @@ enum savanxp_cpu_feature {
     SAVANXP_CPU_FEATURE_X2APIC = 1u << 4,
     SAVANXP_CPU_FEATURE_HYPERVISOR = 1u << 5,
 };
+
+/* SAVANXP_SYS_RANDOM_STATUS: the kernel generator's state, the same layout
+ * as SUN's struct sxn_random_status (docs/kernel/RANDOM.md). */
+struct savanxp_random_status {
+    uint32_t seeded;
+    uint32_t sources;   /* SAVANXP_RANDOM_SOURCE_* bits */
+    uint32_t pool_bits;
+    uint32_t reseeds;
+};
+#define SAVANXP_RANDOM_SOURCE_VIRTIO_RNG (1u << 0)
+#define SAVANXP_RANDOM_SOURCE_RDSEED (1u << 1)
+#define SAVANXP_RANDOM_SOURCE_RDRAND (1u << 2)
+#define SAVANXP_RANDOM_SOURCE_TIMING (1u << 3)
+
+/* SAVANXP_SYS_CLOCK_STATUS: whether the date can be believed, the same
+ * layout as SUN's struct sxn_clock_status (docs/kernel/TIME.md). */
+struct savanxp_clock_status {
+    uint32_t valid;
+    uint32_t source; /* SAVANXP_CLOCK_SOURCE_* */
+    uint32_t reason; /* SAVANXP_CLOCK_* */
+    uint32_t reserved;
+    uint64_t now;
+    uint64_t floor;
+};
+#define SAVANXP_CLOCK_SOURCE_NONE 0u
+#define SAVANXP_CLOCK_SOURCE_RTC 1u
+#define SAVANXP_CLOCK_SOURCE_SET 2u
+#define SAVANXP_CLOCK_OK 0u
+#define SAVANXP_CLOCK_NO_DATE 1u
+#define SAVANXP_CLOCK_BEFORE_FLOOR 2u
+#define SAVANXP_CLOCK_AFTER_CEILING 3u
+
+/* SAVANXP_SYS_STORAGE_SNAPSHOT: one storage device (a disk, a partition, the
+ * LiveCD's memory volume), what is on it and where it is mounted. The same
+ * layout as SUN's struct sxn_storage_device; grows at the end only
+ * (docs/userland/DISK_MANAGEMENT.md). */
+#define SAVANXP_STORAGE_NAME_CAPACITY 24u
+#define SAVANXP_STORAGE_MOUNT_CAPACITY 32u
+struct savanxp_storage_device {
+    uint32_t id;               /* stable for the device's life; never reused */
+    uint32_t generation;       /* bumps whenever any device or mount changes */
+    uint32_t kind;             /* SAVANXP_STORAGE_DISK and the rest */
+    uint32_t flags;            /* SAVANXP_STORAGE_WRITABLE and the rest */
+    uint32_t parent_id;        /* partitions: the disk's id; 0 otherwise */
+    uint32_t scheme;           /* SAVANXP_STORAGE_SCHEME_* */
+    uint32_t partition_number; /* 1-based table entry; 0 for a disk */
+    uint32_t mbr_type;         /* MBR partitions only */
+    uint64_t sector_count;     /* 512-byte sectors, as reachable */
+    uint64_t start_lba;        /* partitions: offset in the parent */
+    uint64_t device_sectors;   /* the size the device reports */
+    uint8_t type_guid[16];     /* GPT partitions: as stored on disk */
+    uint8_t unique_guid[16];   /* GPT partitions; GPT disks: the disk GUID */
+    char name[SAVANXP_STORAGE_NAME_CAPACITY]; /* "ahci1", "ahci1p2" */
+    char model[48];
+    char serial[24];
+    char label[40];            /* the GPT partition name, ASCII */
+    char fs_name[16];          /* "sxfs", "fat" or "" when unknown */
+    char mount_point[SAVANXP_STORAGE_MOUNT_CAPACITY]; /* "" when not mounted */
+    uint64_t total_bytes;      /* mounted volumes only */
+    uint64_t used_bytes;
+    uint64_t free_bytes;
+    uint32_t file_count;
+    uint32_t reserved;
+};
+#define SAVANXP_STORAGE_DEVICE_V1_SIZE ((uint32_t)sizeof(struct savanxp_storage_device))
+#define SAVANXP_STORAGE_DISK 1u
+#define SAVANXP_STORAGE_PARTITION 2u
+#define SAVANXP_STORAGE_MEMORY 3u
+#define SAVANXP_STORAGE_WRITABLE (1u << 0)
+#define SAVANXP_STORAGE_MOUNTED (1u << 1)
+#define SAVANXP_STORAGE_CHILD_MOUNTED (1u << 2)
+#define SAVANXP_STORAGE_SYSTEM (1u << 3)
+#define SAVANXP_STORAGE_ESP (1u << 4)
+#define SAVANXP_STORAGE_TRUNCATED (1u << 5)
+#define SAVANXP_STORAGE_GPT_BACKUP (1u << 6)
+#define SAVANXP_STORAGE_READ_ONLY (1u << 7)
+#define SAVANXP_STORAGE_SCHEME_NONE 0u
+#define SAVANXP_STORAGE_SCHEME_MBR 1u
+#define SAVANXP_STORAGE_SCHEME_GPT 2u
+#define SAVANXP_STORAGE_SCHEME_DAMAGED 3u
+
+/* SAVANXP_SYS_DEVICE_SNAPSHOT: one hardware instance of the inventory. The
+ * same layout and values as SUN's struct sxn_device_info; grows at the end
+ * only (docs/kernel/DEVICE_INVENTORY.md). */
+#define SAVANXP_DEVICE_BUS_ROOT 1u
+#define SAVANXP_DEVICE_BUS_PCI 2u
+#define SAVANXP_DEVICE_BUS_PLATFORM 3u
+#define SAVANXP_DEVICE_BUS_USB 4u
+#define SAVANXP_DEVICE_BUS_USB_INTERFACE 5u
+#define SAVANXP_DEVICE_CLASS_UNKNOWN 0u
+#define SAVANXP_DEVICE_CLASS_COMPUTER 1u
+#define SAVANXP_DEVICE_CLASS_SYSTEM 2u
+#define SAVANXP_DEVICE_CLASS_DISPLAY 3u
+#define SAVANXP_DEVICE_CLASS_SOUND 4u
+#define SAVANXP_DEVICE_CLASS_NETWORK 5u
+#define SAVANXP_DEVICE_CLASS_KEYBOARD 6u
+#define SAVANXP_DEVICE_CLASS_POINTER 7u
+#define SAVANXP_DEVICE_CLASS_INPUT 8u
+#define SAVANXP_DEVICE_CLASS_STORAGE 9u
+#define SAVANXP_DEVICE_CLASS_DISK 10u
+#define SAVANXP_DEVICE_CLASS_USB 11u
+#define SAVANXP_DEVICE_CLASS_USB_DEVICE 12u
+#define SAVANXP_DEVICE_DISCOVERED 1u
+#define SAVANXP_DEVICE_UNBOUND 2u
+#define SAVANXP_DEVICE_STARTING 3u
+#define SAVANXP_DEVICE_STARTED 4u
+#define SAVANXP_DEVICE_QUIESCING 5u
+#define SAVANXP_DEVICE_DISABLED 6u
+#define SAVANXP_DEVICE_FAILED 7u
+#define SAVANXP_DEVICE_REMOVED 8u
+#define SAVANXP_DEVICE_REASON_NONE 0u
+#define SAVANXP_DEVICE_REASON_NOT_CLAIMED 1u
+#define SAVANXP_DEVICE_REASON_START_FAILED 2u
+#define SAVANXP_DEVICE_REASON_BOOT_OPTION 3u
+#define SAVANXP_DEVICE_REASON_UNSUPPORTED 4u
+#define SAVANXP_DEVICE_SYNTHETIC (1u << 0)
+#define SAVANXP_DEVICE_FIRMWARE (1u << 1)
+#define SAVANXP_DEVICE_REMOVABLE (1u << 2)
+#define SAVANXP_DEVICE_RESOURCE_MEMORY 1u
+#define SAVANXP_DEVICE_RESOURCE_IO_PORT 2u
+#define SAVANXP_DEVICE_RESOURCE_IRQ 3u
+#define SAVANXP_DEVICE_RESOURCE_64BIT (1u << 0)
+#define SAVANXP_DEVICE_RESOURCE_PREFETCHABLE (1u << 1)
+#define SAVANXP_DEVICE_RESOURCE_CLAIMED (1u << 2)
+#define SAVANXP_DEVICE_RESOURCE_SHARED (1u << 3)
+#define SAVANXP_DEVICE_MAX_RESOURCES 8u
+struct savanxp_device_resource {
+    uint32_t kind;
+    uint32_t flags;
+    uint64_t start;
+    uint64_t length;           /* 0 = not recorded */
+};
+struct savanxp_device_info {
+    uint32_t id;               /* stable for the instance's life; never reused */
+    uint32_t parent_id;        /* 0 for the computer */
+    uint32_t generation;       /* the same in every record of one snapshot */
+    uint32_t bus;              /* SAVANXP_DEVICE_BUS_* */
+    uint32_t device_class;     /* SAVANXP_DEVICE_CLASS_* */
+    uint32_t state;            /* SAVANXP_DEVICE_STARTED and the rest */
+    uint32_t reason;           /* SAVANXP_DEVICE_REASON_* */
+    uint32_t flags;            /* SAVANXP_DEVICE_SYNTHETIC and the rest */
+    uint16_t vendor_id;
+    uint16_t product_id;
+    uint16_t subsystem_vendor_id;
+    uint16_t subsystem_id;
+    uint8_t class_code;
+    uint8_t subclass;
+    uint8_t protocol;
+    uint8_t revision;
+    uint8_t bus_number;
+    uint8_t device_number;
+    uint8_t function_number;
+    uint8_t usb_speed;
+    uint16_t usb_version;
+    uint16_t device_version;
+    uint32_t resource_count;
+    char name[48];
+    char manufacturer[32];
+    char driver[16];
+    char location[32];
+    struct savanxp_device_resource resources[SAVANXP_DEVICE_MAX_RESOURCES];
+};
+#define SAVANXP_DEVICE_INFO_V1_SIZE ((uint32_t)sizeof(struct savanxp_device_info))
 
 struct savanxp_realtime {
     uint16_t year;
@@ -1266,7 +1435,18 @@ enum savanxp_wm_window_action {
     SAVANXP_WM_WINDOW_ACTION_SET_DISPLAY_MODE = 6,
     /* Main window fullscreen at desktop resolution; width is 0/1 (off/on). */
     SAVANXP_WM_WINDOW_ACTION_SET_FULLSCREEN = 7,
+    /* The user changed a setting every window draws with: `width` is a mask
+     * of SAVANXP_WM_SETTINGS_*. The WM applies it to what it draws itself
+     * and sends a SAVANXP_WM_EVENT_SETTINGS record to every process with a
+     * window, the asker included. Whoever asks saved the setting first. Only
+     * from a main window; -EINVAL for an empty or unknown mask. */
+    SAVANXP_WM_WINDOW_ACTION_SETTINGS_CHANGED = 8,
 };
+
+/* What changed (SAVANXP_WM_WINDOW_ACTION_SETTINGS_CHANGED,
+ * savanxp_wm_settings_event.changed). */
+#define SAVANXP_WM_SETTINGS_FONTS 0x00000001u /* appearance.cfg: the interface faces (sxfont/ui.h) */
+#define SAVANXP_WM_SETTINGS_ALL 0x00000001u
 
 /*
  * Window roles (docs/desktop/DESKTOP_ARCHITECTURE.md#window-roles). A role is a
@@ -1288,6 +1468,12 @@ enum savanxp_wm_window_role {
      * whose popup stacks above its owner. Never takes keyboard focus. */
     SAVANXP_WM_WINDOW_ROLE_POPUP = 2,
 };
+
+/* role_flags for SAVANXP_WM_WINDOW_ROLE_NORMAL. A modeless window
+ * (CreateDialog's, not DialogBox's): framed and above its owner like a
+ * dialog, but the owner stays enabled and a click on the owner makes the
+ * owner active (docs/desktop/OWNED_WINDOWS.md#modeless-windows). */
+#define SAVANXP_WM_WINDOW_MODELESS 0x00000001u
 
 /* role_flags for SAVANXP_WM_WINDOW_ROLE_PANEL: the edge it sits on. */
 #define SAVANXP_WM_PANEL_EDGE_BOTTOM 0x00000000u
@@ -1338,6 +1524,9 @@ struct savanxp_wm_window_request {
 #define SAVANXP_WM_PRESENTATION_TITLE_CAPACITY 32u
 #define SAVANXP_WM_PRESENTATION_ICON_EXTENT 16u
 #define SAVANXP_WM_PRESENTATION_HAS_ACCENT 0x00000001u
+/* The whole title is in the header's long_title tail; `title` holds it cut
+ * to fit, for a WM that predates the tail. Set by the client runtime. */
+#define SAVANXP_WM_PRESENTATION_HAS_LONG_TITLE 0x00000002u
 
 struct savanxp_wm_presentation {
     uint32_t sequence;     /* written only by the client */
@@ -1395,6 +1584,36 @@ struct savanxp_wm_desktop_pointer {
     uint32_t width, height;
 };
 
+/* A window title longer than the presentation's 31 characters, written under
+ * the presentation's seqlock together with SAVANXP_WM_PRESENTATION_HAS_LONG_TITLE.
+ * It lives at the end of the header because the presentation sits in the
+ * middle of the requests, where it cannot grow. */
+#define SAVANXP_WM_LONG_TITLE_CAPACITY 128u
+struct savanxp_wm_long_title {
+    char text[SAVANXP_WM_LONG_TITLE_CAPACITY];
+};
+
+/*
+ * Drag and drop (docs/desktop/DRAG_AND_DROP.md). The source leaves its
+ * formats in /dev/dragdata, sets `effects`, then adds one to
+ * `start_sequence` while the left button is held; windowd then sends the
+ * windows under the pointer SAVANXP_WM_EVENT_DRAG records. A target answers
+ * each ENTER and OVER by writing the drag's number in `reply_drag` and the
+ * effect it would take there in `reply_effect` (0: none), in the header of
+ * the window the record went to. windowd only reads these fields.
+ */
+#define SAVANXP_DRAG_EFFECT_COPY 0x00000001u
+#define SAVANXP_DRAG_EFFECT_MOVE 0x00000002u
+#define SAVANXP_DRAG_EFFECT_LINK 0x00000004u
+#define SAVANXP_DRAG_EFFECTS (SAVANXP_DRAG_EFFECT_COPY | SAVANXP_DRAG_EFFECT_MOVE | SAVANXP_DRAG_EFFECT_LINK)
+
+struct savanxp_wm_drag {
+    uint32_t start_sequence; /* the source: one more starts a drag */
+    uint32_t effects;        /* the source: SAVANXP_DRAG_EFFECT_* it allows */
+    uint32_t reply_drag;     /* a target: the drag it answers */
+    uint32_t reply_effect;   /* a target: the effect it would take, 0 for none */
+};
+
 struct savanxp_gpu_client_surface_header {
     uint32_t magic;
     uint32_t pixels_offset;
@@ -1414,6 +1633,12 @@ struct savanxp_gpu_client_surface_header {
     /* Optional v5 tail, identified by reserved1 == DESKTOP_POINTER_MAGIC.
      * Existing field offsets and the pixel/command offsets stay valid. */
     struct savanxp_wm_desktop_pointer desktop_pointer;
+    /* Appended after the pointer. The WM sizes the header and puts the
+     * commands after it, and a client checks command_offset >= the header it
+     * was built with, so one built before this simply never writes here. */
+    struct savanxp_wm_long_title long_title;
+    /* Appended after the long title, the same way. */
+    struct savanxp_wm_drag drag;
 };
 
 enum savanxp_mouse_button {
@@ -1565,6 +1790,35 @@ enum savanxp_wm_event_kind {
     SAVANXP_WM_EVENT_WELCOME = 3,
     /* Relative motion while the pointer is captured. payload.motion. */
     SAVANXP_WM_EVENT_POINTER_MOTION = 4,
+    /* A drag over the window, dropped on it, or ended (the source).
+     * payload.drag. docs/desktop/DRAG_AND_DROP.md */
+    SAVANXP_WM_EVENT_DRAG = 5,
+    /* A setting every window draws with changed: read it again, measure
+     * again and repaint. Sent to each process's main window (window_id 0)
+     * once, for all its windows. payload.settings. A client that does not
+     * know the kind skips the record, as any unknown one. */
+    SAVANXP_WM_EVENT_SETTINGS = 6,
+};
+
+struct savanxp_wm_settings_event {
+    uint32_t changed; /* SAVANXP_WM_SETTINGS_* */
+};
+
+enum savanxp_wm_drag_phase {
+    SAVANXP_WM_DRAG_ENTER = 1, /* the drag came over the window */
+    SAVANXP_WM_DRAG_OVER = 2,  /* the pointer moved over it */
+    SAVANXP_WM_DRAG_LEAVE = 3, /* it left, was cancelled, or was let go without the window's acceptance */
+    SAVANXP_WM_DRAG_DROP = 4,  /* dropped here with `effect`: read /dev/dragdata now */
+    SAVANXP_WM_DRAG_END = 5,   /* to the source: over, `effect` is what the drop took, 0 for nothing */
+};
+
+struct savanxp_wm_drag_event {
+    uint32_t phase;   /* enum savanxp_wm_drag_phase */
+    int32_t x;        /* the window's client coordinates */
+    int32_t y;
+    uint32_t drag;    /* the drag's number, never 0 */
+    uint32_t effects; /* what the source allows */
+    uint32_t effect;  /* DROP and END: the effect taken */
 };
 
 /*
@@ -1637,6 +1891,8 @@ struct savanxp_wm_event {
         struct savanxp_gui_pointer_event pointer;
         struct savanxp_gui_pointer_motion motion;
         struct savanxp_wm_welcome welcome;
+        struct savanxp_wm_drag_event drag;
+        struct savanxp_wm_settings_event settings;
         uint8_t bytes[24];
     } payload;
 };

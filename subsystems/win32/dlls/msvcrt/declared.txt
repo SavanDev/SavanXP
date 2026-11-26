@@ -1,0 +1,24 @@
+# msvcrt.dll: entry points exported so that imports resolve, with no behaviour
+# yet (docs/userland/WIN32.md, "Declared entry points"). Name, argument
+# bytes popped (or cdecl, or data), and the value returned. A function moves
+# out of this table when it is written.
+
+__doserrno            cdecl  0
+_fdopen               cdecl  0
+_get_osfhandle        cdecl  -1
+_open_osfhandle       cdecl  -1
+_wfullpath            cdecl  0
+_wsplitpath           cdecl  0
+clearerr              cdecl  0
+fclose                cdecl  -1
+fflush                cdecl  -1
+fgetws                cdecl  0
+fputws                cdecl  -1
+fread                 cdecl  0
+fseek                 cdecl  -1
+ftell                 cdecl  -1
+fwrite                cdecl  0
+gmtime                cdecl  0
+localtime             cdecl  0
+mktime                cdecl  0
+wcsftime              cdecl  0

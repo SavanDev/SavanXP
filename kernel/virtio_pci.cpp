@@ -2,11 +2,18 @@
 
 #include "arch/cpu.hpp"
 #include "kernel/console.hpp"
+#include "kernel/inventory.hpp"
 #include "kernel/iommu.hpp"
 #include "kernel/string.hpp"
 #include "kernel/vmm.hpp"
 
 namespace virtio_pci {
+
+namespace {
+// Register reads to wait for a reset to read back: generous, since each is a
+// VM exit under virtualization.
+constexpr uint32_t kResetSpins = 1000000u;
+} // namespace
 
 void memory_barrier() {
     arch::memory_barrier();
@@ -69,12 +76,15 @@ static bool map_bar(Device& device, uint8_t bar_index, MappedBar*& mapped) {
         return true;
     }
 
-    if (!pci::bar_info(device.pci_device, bar_index, bar.info) || bar.info.io_space) {
+    if (!pci::bar_info(device.pci_device, bar_index, bar.info) || bar.info.io_space ||
+        !inventory::pci_claim_bar(device.pci_device, bar.info)) {
         return false;
     }
 
+    // Kept for the rest of the boot and given back on the next start
+    // (docs/kernel/DRIVER_LIFECYCLE.md).
     void* virtual_base = nullptr;
-    if (!vm::map_kernel_mmio(
+    if (!vm::map_device_registers(
             bar.info.base,
             static_cast<size_t>(bar.info.size),
             vm::kPageWriteThrough | vm::kPageCacheDisable,
@@ -114,8 +124,36 @@ static bool resolve_capability(Device& device, uint8_t cfg_type, bool required, 
     return true;
 }
 
+// The driver's name in the hardware inventory, from the virtio device type:
+// the modern ID's offset from 0x1040, or a transitional device's subsystem.
+static const char* inventory_driver_name(const pci::DeviceInfo& info, uint32_t& device_class) {
+    const uint16_t type = info.device_id >= 0x1040u ? static_cast<uint16_t>(info.device_id - 0x1040u)
+                                                    : info.subsystem_device_id;
+    device_class = SXN_DEVICE_CLASS_UNKNOWN;
+    switch (type) {
+        case 1: return "virtio-net";
+        case 2: return "virtio-blk";
+        case 4:
+            // Its class code (0xff) says nothing; it is an entropy source.
+            device_class = SXN_DEVICE_CLASS_SYSTEM;
+            return "virtio-rng";
+        case 16: return "virtio-gpu";
+        case 18: return "virtio-input";
+        case 25: return "virtio-sound";
+        default: return "virtio";
+    }
+}
+
 bool initialize_device(const pci::DeviceInfo& pci_device, bool require_device_cfg, Device& device) {
+    // Taken from here on: DRIVER_OK says it started, fail_device() that it
+    // did not. Refused, `device` stays cleared, so a fail_device() on it
+    // reports nothing about a function another driver holds.
     memset(&device, 0, sizeof(device));
+    uint32_t device_class = SXN_DEVICE_CLASS_UNKNOWN;
+    const char* driver = inventory_driver_name(pci_device, device_class);
+    if (!inventory::pci_claim(pci_device, driver, device_class)) {
+        return false;
+    }
     device.pci_device = pci_device;
     device.msix_vector = kVirtioMsiNoVector;
 
@@ -135,6 +173,46 @@ bool initialize_device(const pci::DeviceInfo& pci_device, bool require_device_cf
     pci::write_config_u16(device.pci_device.bus, device.pci_device.slot, device.pci_device.function, kPciCommandOffset, command);
     device.ready = true;
     return true;
+}
+
+bool quiesce_device(Device& device) {
+    if (!device.ready) {
+        return true;
+    }
+    // A reset stops every queue: the device uses no buffer after it reads
+    // back 0 (virtio 1.x, 2.4 and 4.1.4.3.2).
+    common_cfg(device)->device_status = 0;
+    bool reset = false;
+    for (uint32_t spin = 0; spin < kResetSpins && !reset; ++spin) {
+        memory_barrier();
+        reset = common_cfg(device)->device_status == 0;
+    }
+    const pci::DeviceInfo& pci_device = device.pci_device;
+    const uint16_t command = pci::read_config_u16(pci_device.bus, pci_device.slot, pci_device.function, kPciCommandOffset);
+    pci::write_config_u16(pci_device.bus, pci_device.slot, pci_device.function, kPciCommandOffset,
+        static_cast<uint16_t>(command & ~kPciCommandBusMaster));
+    const bool no_master = (pci::read_config_u16(pci_device.bus, pci_device.slot, pci_device.function,
+        kPciCommandOffset) & kPciCommandBusMaster) == 0;
+    device.ready = false;
+    return reset && no_master;
+}
+
+void release_device(Device& device, const char* driver, bool failed) {
+    if (device.pci_device.present) {
+        if (failed) {
+            (void)inventory::pci_release_failed(device.pci_device, driver);
+        } else {
+            (void)inventory::pci_release(device.pci_device, driver);
+        }
+    }
+    memset(&device, 0, sizeof(device));
+}
+
+void release_queue(Queue& queue) {
+    if (queue.allocation.physical_address != 0) {
+        (void)memory::free_allocation(queue.allocation);
+    }
+    memset(&queue, 0, sizeof(queue));
 }
 
 bool enable_msix(Device& device, uint8_t apic_vector) {
@@ -188,6 +266,30 @@ bool enable_msix(Device& device, uint8_t apic_vector) {
     return true;
 }
 
+void disable_msix(Device& device) {
+    uint8_t cap = 0;
+    if (device.msix_vector == kVirtioMsiNoVector || !pci::find_capability(device.pci_device, kPciCapabilityMsix, cap)) {
+        device.msix_vector = kVirtioMsiNoVector;
+        return;
+    }
+    const uint8_t bus = device.pci_device.bus;
+    const uint8_t slot = device.pci_device.slot;
+    const uint8_t function = device.pci_device.function;
+    const uint16_t control = pci::read_config_u16(bus, slot, function, static_cast<uint8_t>(cap + 2));
+    const uint32_t table = pci::read_config_u32(bus, slot, function, static_cast<uint8_t>(cap + 4));
+    MappedBar* mapped_bar = nullptr;
+    if (map_bar(device, static_cast<uint8_t>(table & kMsixTableBirMask), mapped_bar) && mapped_bar != nullptr) {
+        // Entry 0's vector control: masked.
+        volatile uint32_t* entry =
+            reinterpret_cast<volatile uint32_t*>(mapped_bar->base + (table & ~kMsixTableBirMask));
+        entry[3] = 1u;
+        memory_barrier();
+    }
+    pci::write_config_u16(bus, slot, function, static_cast<uint8_t>(cap + 2),
+        static_cast<uint16_t>((control | kMsixControlFunctionMask) & ~kMsixControlEnable));
+    device.msix_vector = kVirtioMsiNoVector;
+}
+
 volatile CommonCfg* common_cfg(Device& device) {
     return reinterpret_cast<volatile CommonCfg*>(device.common_view.base);
 }
@@ -213,6 +315,9 @@ uint8_t read_isr_status(Device& device) {
 
 void set_device_status(Device& device, uint8_t status) {
     common_cfg(device)->device_status = status;
+    if ((status & kStatusFailed) == 0 && (status & kStatusDriverOk) != 0 && device.pci_device.present) {
+        inventory::pci_started(device.pci_device);
+    }
 }
 
 uint8_t device_status(const Device& device) {
@@ -252,6 +357,9 @@ void fail_device(Device& device) {
         set_device_status(device, static_cast<uint8_t>(device_status(device) | kStatusFailed));
     }
     device.ready = false;
+    if (device.pci_device.present) {
+        inventory::pci_failed(device.pci_device);
+    }
 }
 
 uint16_t choose_queue_size(uint16_t maximum, uint16_t limit) {

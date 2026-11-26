@@ -9,7 +9,8 @@ Win32 is the API it implements. What exists so far is described in
 > under `winhost`, from Files and from the Start menu, and a recorded game is
 > won with the pixels Windows XP shows, described in
 > [WIN32.md](../../userland/WIN32.md#solitaire). Next: W7, each later
-> profile with its own consumer.** The
+> profile with its own consumer; the first is Windows XP WordPad, planned in
+> [WIN32_WORDPAD_ROADMAP.md](WIN32_WORDPAD_ROADMAP.md).** The
 > first application goal is unchanged: the original **Windows XP Solitaire
 > (`sol.exe`)**, x86/PE32, playable on the SavanXP desktop. This revision
 > replaces the plan of 2026-11-08. It chooses the architecture, reduces the
@@ -705,7 +706,10 @@ own inventory before any code:
 [WIN32_WORDPAD_PROFILE.md](../../userland/WIN32_WORDPAD_PROFILE.md): the
 user's `wordpad.exe` runs on the original MFC (`mfc42u.dll`) and RichEdit
 (`msftedit.dll`) libraries, which pulls several of the items below onto one
-path at once. Its phases are planned from that document.
+path at once. Its plan, phases WP1 to WP11, is
+[WIN32_WORDPAD_ROADMAP.md](WIN32_WORDPAD_ROADMAP.md): RichEdit is written
+here, OLE is kept to what start-up needs, and exceptions, a second thread,
+`comctl32` and `comdlg32` come with it.
 
 - S2 and S3 with their Windows consumers: `VirtualAlloc` semantics and
   structured exception handling.
@@ -715,6 +719,15 @@ path at once. Its phases are planned from that document.
 - Other applications of the same era. Those that also use `cards.dll` are
   the cheapest next step.
 - PE32+ on the same host, where the gate becomes an ordinary call.
+
+**The long-term target: a modern browser** (decided 2026-11-21). The modern
+web is a compatibility goal, shared with SSL: an unmodified Firefox or
+Chromium for Windows running under SSW, with the native Web Viewer left to
+grow at its own pace ([WEBVIEWER_ROADMAP.md](WEBVIEWER_ROADMAP.md#direction)).
+It needs far more of Win32 and NT than any profile so far -- threads,
+synchronization, virtual memory, sockets, PE32+, and the browser's own
+sandbox -- so it is approached by applications of growing size, each with its
+own inventory first. Whichever subsystem gets there first serves the goal.
 
 Not promised without a separate decision: general Windows compatibility,
 16-bit and DOS programs, kernel drivers, .NET, DirectX, COM at large,

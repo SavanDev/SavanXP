@@ -2,6 +2,10 @@
 
 #include "kernel/nic.hpp"
 
+namespace lifecycle {
+struct Subject;
+}
+
 namespace rtl8139 {
 
 // Driver del Realtek RTL8139 (PCI 10ec:8139), el NIC que emulan QEMU y
@@ -15,5 +19,9 @@ const nic::Driver& driver();
  * faults and the card ends blocked (docs/kernel/IOMMU.md#testing). Call
  * before the card is brought up. */
 void leave_transmit_buffer_unmapped(bool leave);
+
+/* Its start and stop, for `lifecycle-selftest=rtl8139`
+ * (docs/kernel/DRIVER_LIFECYCLE.md). */
+const lifecycle::Subject& lifecycle_subject();
 
 } // namespace rtl8139

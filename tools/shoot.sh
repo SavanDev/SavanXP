@@ -28,7 +28,7 @@ VIRTIO=0
 SMP=2
 BOOT_WAIT=45
 KEEP_RUNNING=0
-SCENARIOS="linux-xeyes linux-xclient mediaplayer_fullscreen desktop alttab clipboard calc mines paint files console sxbasic sxbide sxbide-debug appwiz system display imgview image-assoc wallpaperpng wallpaperjpeg effects resolution taskbar startmenu sound volume_popup kbdlayout contextmenu desktopicons filesmenu filestoolbar filesclipboard taskmgrmenu diskmgmt logview sxgldiag wheel notepadwheel notepadclose webview bench saturate spin gears nightwood ccleste"
+SCENARIOS="linux-xeyes linux-xclient mediaplayer_fullscreen desktop alttab clipboard calc mines paint files console sxbasic sxbide sxbide-debug appwiz system display imgview image-assoc wallpaperpng wallpaperjpeg effects resolution taskbar startmenu sound volume_popup kbdlayout contextmenu desktopicons filesmenu filestoolbar filesclipboard filesdrag filescomputer taskmgrmenu diskmgmt devmgmt logview sxgldiag wheel notepadwheel notepadclose webview bench saturate spin gears nightwood ccleste xash3d-renderer"
 
 usage() {
     cat <<'EOF'
@@ -203,7 +203,9 @@ session_args=(
     --boot-wait "$BOOT_WAIT"
 )
 if ((VIRTIO)) || [[ "$SCENARIO" == linux-xeyes ]]; then session_args+=(--abs-pointer); fi
-"${session_args[@]}"
+# A scenario may read back what the guest wrote to its disk (Web Viewer's
+# downloads): the disposable copy, and the tool that extracts it.
+SAVANXP_SHOOT_DISK="$run_disk" SAVANXP_SXFS_CLI="$SXFS_CLI" "${session_args[@]}"
 if ((KEEP_RUNNING)); then
     trap - EXIT
     echo "shoot.sh: QEMU still running (pid $qemu_pid); press Ctrl-C to stop it" >&2

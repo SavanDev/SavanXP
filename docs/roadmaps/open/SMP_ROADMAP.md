@@ -30,7 +30,7 @@
 >
 > Phase 3 keeps the other cores' TLBs honest when a kernel page is unmapped —
 > lazily, at lock acquisition, not with an IPI
-> ([why](#phase-3--tlb-shootdown)). A boot self-test catches an AP reading a
+> ([why](#phase-3--tlb-shootdown--done)). A boot self-test catches an AP reading a
 > stale translation and proves the flush removes it.
 >
 > Phase 4 paid the debt around the lock without splitting it: a panic stops
@@ -42,6 +42,15 @@
 > Phase 5 is the plan for what remains, with what the counters say today, the
 > conditions that start each slice, and what the lock quietly guarantees that a
 > split has to guarantee some other way.
+
+**What to read.** Changing kernel code that runs under the lock:
+[Known traps](#known-traps),
+[What the lock carries besides exclusion](#what-the-lock-carries-besides-exclusion)
+and [The rules every slice keeps](#the-rules-every-slice-keeps). Starting a
+phase 5 slice: [The slices](#the-slices). Reading the `smp-stats:` lines:
+[Reading `smp-stats`](#reading-smp-stats). Checking a change:
+[Verification](#verification). The phase sections before them record how each
+piece was built.
 
 The short version: **bringing up the other cores is the cheap part.** The
 kernel has around 450 mutable globals and no lock discipline at all, so the
@@ -285,7 +294,7 @@ emulates the disk, and `progman` measured more than 1.8 s of CPU without
 getting there. Nothing is lost or corrupted — it is phase 4's problem showing
 up early, and the reason not to size `--smp` to every host CPU.
 
-**Not done:** TLB shootdown, which became [phase 3](#phase-3--tlb-shootdown).
+**Not done:** TLB shootdown, which became [phase 3](#phase-3--tlb-shootdown--done).
 Also still pending: a `panic` on one core does not stop the others, and every
 device interrupt still goes to the BSP (phase 4).
 
@@ -348,7 +357,10 @@ What it actually took, against the plan below: **no IPI at all.**
   several silently reads freed memory. The generation check turns that back into
   a fault, and it keeps the system correct the day the window starts reusing
   addresses, which it will have to eventually: the window never gives back
-  address space, nor the page tables under ranges that were unmapped.
+  address space, nor the page tables under ranges that were unmapped. A
+  driver that stops and starts again does not grow it: its register windows
+  come from `vm::map_device_registers`, which keeps them and hands the same
+  window back ([DRIVER_LIFECYCLE.md](../../kernel/DRIVER_LIFECYCLE.md)).
 - **User space needs no mechanism, but the reasons are now rules.** The
   argument below holds, and is written down next to `sync_kernel_tlb()` in
   [`vmm.hpp`](../../../include/kernel/vmm.hpp): an address space is loaded on at most
@@ -1012,10 +1024,135 @@ loses no ticks.
   [BLOCK_WRITEBACK.md](../../kernel/BLOCK_WRITEBACK.md#draining)) still runs
   under the lock; one run showed a 143 ms tick hold before the copy started.
 
+**Reads outside the lock: built and measured, not merged.** Branch
+`smp-storage-owner` (910fa017) takes reads out the "single owner" way. A read
+of a disk from a system call on an SMP machine waits for the device with the
+lock released, and for that long it owns storage (`block::waiting_unlocked()`).
+The system call doors park every call its subsystem has not declared
+storage-free (`subsystem::register_storage_free`) and restart it from its
+`syscall` when the read ends; the tick and the idle skip their storage work;
+a volume node's last release and a power-button shutdown wait for a safe
+point. The branch's BLOCK_WRITEBACK.md, "Reads outside the kernel lock",
+describes it. The copy, measured as above:
+
+| | `held` | Ticks lost | Longest hold |
+| --- | --- | --- | --- |
+| Reads outside the lock, 2 cores (2 runs) | 13% | 1-3% | 4.2-4.4 ms, `SAVANXP_SYS_WRITE` |
+| Reads outside the lock, 4 cores (2 runs) | 13-15% | 0% | 4.4-4.9 ms, `SAVANXP_SYS_WRITE` |
+
+What the copy still holds the lock for is its writes into the queue, about
+100 ms in each 2 s window.
+
+It is not on master because `audio-preferences` regresses under 2-core TCG.
+Each variant ran in one worktree, interleaved run by run with `b04c1632` in
+another whose path has the same length (see the build-path trap in
+[Known traps](#known-traps)):
+
+| The branch, as | Runs with an HDA underrun | `b04c1632`, same batch |
+| --- | --- | --- |
+| Committed | 6 of 6 | 1 of 6 |
+| Without installing the wait (no read leaves the lock) | 6 of 6 | 0 of 6 |
+| With a partition's read settling first, as before | 2 of 4, 4 of 4 failing | 0 of 5 |
+
+The underruns land at the same two points every time: about 27 KB (140 ms)
+into the first `audiod`'s stream, and about 141 KB into the second
+`audiod`'s, during the capture checks. (The first was read as `audiod`'s
+startup, [AUDIO_DAEMON.md](../../media/AUDIO_DAEMON.md#who-holds-the-device);
+measured below, it is not.) The base's
+rare underruns land anywhere. Since the second row regresses with no read
+leaving the lock, the cause is in a part that should be inert then:
+- the door checks and the safe point;
+- the tick's and the idle's guards;
+- `runnable_here` refusing a thread with no context;
+- a partition's read no longer settling first;
+- two new struct fields;
+- a kernel 2.5 KB larger, with `.bss` 16 KB larger and one page further on.
+
+It is the last one. `b04c1632` with no code changed, but each object the
+branch grows padded by the same bytes in the same sections (an
+`__asm__(".pushsection .text.zz_layout_pad ... .skip N")` at the end of each
+source), builds a kernel whose sections have the branch's sizes and start
+addresses, with 4118 of 4491 common symbols at the branch's addresses (201
+without the padding). Interleaved in three worktrees of equal path length,
+6 rounds:
+
+| Kernel | Runs with an HDA underrun | Where |
+| --- | --- | --- |
+| `b04c1632` | 1 of 6 | 397 KB into the first stream |
+| `b04c1632`, padded | 6 of 6 | 25-27 KB into the first (4), 137-150 KB into the second (6) |
+| The branch | 6 of 6 | 140-153 KB into the second (6), and 255 and 300 KB |
+
+The padded base fails at the branch's two points, and fails at the first one
+more often than the branch does. The regression is how TCG runs a kernel laid
+out that way, not anything the branch does.
+
+**Under KVM the regression is gone.** Same two trees, no probes, run disks in
+`/dev/shm`, 6 interleaved rounds with `SAVANXP_ACCEL=kvm`:
+
+| Kernel | Booted | HDA underruns | `NATIVE PREFERENCES` | Host WAV check | Ticks lost in the test's window |
+| --- | --- | --- | --- | --- | --- |
+| `b04c1632` | 3 of 6 | 0 | 3 pass | 3 pass | 17-24 ms |
+| The branch | 3 of 6 | 0 | 3 pass | 3 pass | 20-37 ms |
+
+Under TCG the same window loses 350-710 ms of a 2 s window on every tree,
+because the vCPU running the BSP spends that long unable to take its
+interrupt. With the November runs, the branch has passed 5 of 5 KVM runs that
+booted. The six that did not boot are a separate problem, below.
+
+What `audiod` loses under TCG, and what was ruled out on the way (probes in
+`audiod`'s loop and in the kernel, none committed):
+- `audiod` goes 80-190 ms without running, either asleep in its 10 ms
+  `sleep_ms` or inside `audiod_drain_native`; with the driver's 128 ms lead and
+  a render cap of 100 ms, any such gap underruns. Its startup is not the
+  cause: the first mixed write lands 18-31 ms after the claim.
+- *The host's disk.* Run disks in `/dev/shm` instead of `build/smoke-logs` on
+  the host's HDD left base 0 of 6 and the branch 4 of 6 with underruns.
+- *Frames that held code* ([KERNEL_SECURITY.md, F2](../../kernel/KERNEL_SECURITY.md#found-while-porting-tinycc-2026-11-21)).
+  Clearing every frame
+  `physical_memory` hands out left the padded kernel at 6 of 6, at the same
+  two points.
+- *Long holds of the kernel lock.* Outside boot, holds over 15 ms are few and
+  15-20 ms long, and none lines up with `audiod`'s gaps.
+- *Late wakeups by the BSP's tick.* Only the BSP's tick checks deadlines, but
+  in the layout measured no sleeper woke 20 ms or more late, and letting the
+  first core to tick each millisecond check them changed nothing.
+- The probes themselves move the layout: the padded kernel with them failed
+  0 of 6. A comparison under TCG holds only between kernels that carry the
+  same probes.
+
+**Owed before it can merge:**
+1. *Bring the branch up to master* and run the area's scenarios on it, with
+   `audio-preferences` repeated under KVM.
+2. *`SXN_SYS_PORT_ACCEPT` and `PORT_ACCEPT_EX` are not storage-free.* `audiod`
+   calls one every turn of its loop, so it parks during every read, though
+   the call touches only handles and pipes.
+3. *The tick's forced step,* above, and the copy's writes.
+4. *`audio-preferences` itself.* Without any of this it fails about one run in
+   three under TCG, mostly on a gap of 22-43 ms with no underrun in the guest.
+
 Done when the 4 MB copy of the table above leaves `held` and the compositor's
 frame rate where an idle desktop has them, and the tick clock loses no time.
-Done also when `audio-preferences` passes repeatedly under TCG with no HDA
+Done also when `audio-preferences` passes repeatedly under KVM with no HDA
 underrun ([what storage under the lock sounds like](#what-storage-under-the-lock-sounds-like)).
+The criterion was TCG until the measurements above; it moved to KVM because
+under TCG the result follows the kernel's layout more than its code.
+
+**Future work under TCG.** `audio-preferences` under TCG is still where a
+slow machine shows first, and it should become a usable measure again:
+- find what the BSP's vCPU does for the 350-700 ms it cannot take its tick
+  (sampling QEMU's own threads, with gdb launching QEMU and `thread apply all
+  bt` on each stop, changes no guest layout);
+- a late-wakeup counter carried by every kernel in `timer-stats:`, so that a
+  control and a change share the same probe;
+- `audiod`'s margin: a lead longer than the 100 ms render cap, so one late
+  turn does not underrun.
+
+**Pending: KVM does not always boot.** Six of the twelve KVM runs above, on
+both trees alike, stopped before the kernel: five with no serial output at
+all, inside OVMF, and one after `BdsDxe: starting Boot0002`, as Limine began
+to draw. In November two of four did the same, then only on the branch's
+side. Not investigated; it makes a KVM batch need twice the runs.
+
 The power-off path's reliance on the lock is answered in the same slice,
 not after it.
 
@@ -1124,6 +1261,13 @@ Two stays the default: it is what the whole suite is verified on.
   idle process per core costs a real process slot each. The machine runs in
   512 MiB, and the boot log puts the usable figure at 368 MiB with another
   46 MiB reclaimable.
+- **Two worktrees of one commit are not one machine.** The binaries carry
+  their absolute build path (debug info, `__FILE__`), so worktrees at paths of
+  different lengths build images whose files differ in size and layout. With
+  identical code, `/mnt/proyectos/sxbase` failed `audio-preferences` 5 of 5
+  times in the batch where `/mnt/proyectos/sxnew` passed 5 of 5. Compare
+  worktrees whose paths have the same length, interleaved run by run, and
+  check the host is idle: TCG turns host load into guest time.
 - **`kMaxProcesses` and the fd budget** are unchanged by SMP, but a scheduler
   that actually runs four processes at once makes the existing ceilings easier
   to hit.

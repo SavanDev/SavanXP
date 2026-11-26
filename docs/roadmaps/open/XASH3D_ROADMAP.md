@@ -1,8 +1,10 @@
 # Xash3D FWGS — the port that pays for `dlopen` and SxGL
 
-> **Status: step 1 (`dlopen`) landed; the port itself is not started.** This
-> document is the order of work, written down before the work so that each piece
-> arrives with a consumer instead of ahead of one.
+> **Status: the dedicated server and graphical client run in step 2.**
+> The server loads the HLSDK and filesystem modules, starts Half-Life's
+> `c0a0` and answers IPv4 UDP queries through POSIX. The client opens MainUI
+> and plays `c0a0` with `ref_soft` in a POSIX window, with sound through
+> `audiod`.
 >
 > Reviewed 2026-11-14 against the rest of the system. Since it was written,
 > SxGL ([SXGL_ROADMAP.md](../done/SXGL_ROADMAP.md), batches 0–4), user-space
@@ -97,22 +99,64 @@ the port is abandoned: the next port with plugins needs exactly this.
 `ports/xash3d/`, following the [port layout](../../../ports/README.md): pinned
 upstream, small patches, the backend in `overlay/`.
 
-- `engine/platform/savanxp/`: video over `gfx_open`/`gfx_present_region`, input
-  from the window's key and mouse events, sound through `sx_audio_mixer` (which
-  reaches the shared mixer, [AUDIO_DAEMON.md](../../media/AUDIO_DAEMON.md), the
-  way Doom does), and the system hooks.
-- A C++ runtime in the SDK for the HLSDK modules (see above), with a test of
-  its own: a global object whose constructor runs under `dlopen`.
-- `hlsdk-portable` built with the same SDK, producing the client and server
-  libraries.
+The first slice builds the pinned HLSDK Portable server library
+`hl_savanxp_amd64.so` and loads it into a SavanXP POSIX process. The
+`xash3d-module` scenario checks constructors, the game API handshake and
+game initialization. The C++ ABI support lives in the port while the server
+and client establish what they need from a shared runtime. See the
+[port notes](../../../ports/xash3d/README.md).
+
+The next slice builds Xash3D's `filesystem_stdio.so` against the SavanXP POSIX
+SDK. `xash3d-filesystem` checks the module's interfaces, game metadata and loose
+and PAK reads from SxFS.
+
+The `xash3d-renderer` smoke loads `ref_soft.so` through `GetRefAPI`, renders
+color swatches through the software blitter and checks the composited pixels
+in a POSIX window. It also checks relative pointer motion, buttons and wheel
+input after polling the keyboard on the same window.
+
+- The client backend presents `ref_soft` using `gfx_open` and `gfx_present`
+  and reads the window's keyboard and mouse events. The sound backend
+  (`SOUND_SAVANXP`) resamples the engine's 44.1 kHz mix to the device rate
+  and sends it with `sx_audio_server_output`, the link Doom's mixer uses.
+  [Audio daemon](../../media/AUDIO_DAEMON.md)
+- `ports/xash3d/build.sh --client` builds HLSDK Portable, FreeVGUI and
+  MainUI with the POSIX SDK. The port's C++ runtime includes libcxxrt's RTTI
+  support for FreeVGUI. `dltest` checks the relocation addends used by C++
+  vtables and runs a shared library constructor under `dlopen`.
+- The POSIX SDK exposes [window pointer capture](../../desktop/WM_SUBSYSTEM.md#pointer-capture).
+  The client uses it for the in-game camera.
 - The game data (`valve/`) is the user's, installed under `/games`, like the
   Doom IWAD. Nothing proprietary is vendored or built.
 
-Build the dedicated server first, as upstream's porting guide recommends: it proves
-`dlopen` and the network stack with no video, input or sound in the way.
+**SxFS v2 inode limit.** A tested `valve/` copy has 4,269 files and 76
+directories, which exceeds the 4,096 inodes in a volume even when the data fits
+in bytes. The VFS loads and evicts directory entries on demand, so its resident
+node limit is a separate constraint. Use the assets needed by a single map to
+bring up the dedicated server. For a full install, package static assets such
+as `sound/` into an engine-readable `.pak` on the host and keep modules,
+configuration and saves as loose files. The POSIX probe mounted a 3,009-entry
+sound archive from this copy and read two sounds with matching checksums.
+See [SxFS](SXFS_ROADMAP.md#current-baseline-and-the-version-boundary) and
+[VFS limits](../../kernel/FILESYSTEMS.md#limits).
 
-**Done when:** the client reaches the main menu and loads a map with `ref_soft`,
-and a save game round-trips (which is the `dladdr` check, end to end).
+`ports/xash3d/build.sh --valve PATH` installs the user's game assets and packs
+loose sounds automatically. The client mounts the installed data read-only
+and uses the desktop profile for saves and settings. These are its defaults,
+because the Start menu launches a program without arguments. The client's
+`.sxres` lists it under Games in All Programs.
+[Port notes](../../../ports/xash3d/README.md#graphical-client)
+
+The `xash3d-dedicated` smoke starts the dedicated server with user-supplied
+data on a disposable disk. It checks the server's UDP reply names `c0a0` in
+`valve` and declares dedicated mode. The port uses nonblocking POSIX IPv4
+sockets. See the [port notes](../../../ports/xash3d/README.md) for the current
+network limits and the test command.
+
+**Client acceptance verified:** MainUI opens, `ref_soft` renders `c0a0`, and
+`xash3d-client` checks that the game restores server state and reconnects to
+the map after loading the saved slot. The smoke also checks the saved game
+and thumbnail headers on disk.
 
 ### Step 3 — `ref_gl` on SxGL
 
@@ -160,7 +204,10 @@ backend is what exercises the system's own interfaces.
   drop its custom backend.
 - **Threads in the engine** (upstream can mix sound or load on a thread) are
   optional. The port starts single-threaded, as the DOS backend is, and takes a
-  thread only where a measurement asks for it.
+  thread only where a measurement asks for it. Sound output was the first: sent
+  once per engine frame, the mix overflowed audiod's 40 ms pipe and lost its
+  tail, and QEMU's recording under TCG showed twice the dropouts of a thread
+  sending 10 ms slices. The engine still mixes on the main thread.
 
 **Done when:** SDL has a consumer that needs it. Then the port can move to
 upstream's SDL backend and delete its own.

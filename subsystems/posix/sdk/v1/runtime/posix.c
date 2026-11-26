@@ -1,6 +1,7 @@
 #include "savanxp/libc.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -89,7 +90,7 @@ uintptr_t __stack_chk_guard = 0;
 __attribute__((noreturn)) void __stack_chk_fail(void) {
     /* Do not route this through sx_abort: that path is libc and may itself have
      * a protected frame. Exit with the conventional abort status instead. */
-    exit(134);
+    sx_process_exit(134);
     for (;;) {
         __asm__ volatile("");
     }
@@ -281,6 +282,15 @@ struct sx_socket_state {
 __attribute__((weak)) _Alignas(SX_ALLOC_ALIGNMENT) unsigned char sx_heap_bootstrap[SX_HEAP_SIZE];
 __attribute__((weak)) const size_t sx_heap_bootstrap_size = SX_HEAP_SIZE;
 static sx_arena* g_arenas = 0;
+/* Every free block of every arena, the most recently freed first: malloc
+ * looks at these and not at the blocks in use, so its cost follows the
+ * fragmentation, not the size of the heap. A free block's links live in its
+ * payload, which it does not use (every block holds at least 16 bytes). */
+typedef struct sx_free_links {
+    struct sx_alloc_header* next;
+    struct sx_alloc_header* prev;
+} sx_free_links;
+static sx_alloc_header* g_free_blocks = 0;
 static size_t g_mapped_arena_count = 0;
 static size_t g_mapped_bytes = 0;
 static struct sx_FILE g_file_pool[SX_FILE_POOL_CAPACITY] = {};
@@ -342,6 +352,7 @@ int sx_posix_memalign(void** out_pointer, size_t alignment, size_t size);
 void* sx_aligned_alloc(size_t alignment, size_t size);
 void* sx_memalign(size_t alignment, size_t size);
 FILE* sx_fopen(const char* path, const char* mode);
+FILE* sx_freopen(const char* path, const char* mode, FILE* stream);
 int sx_fclose(FILE* stream);
 size_t sx_fread(void* buffer, size_t size, size_t count, FILE* stream);
 int sx_fseek(FILE* stream, long offset, int whence);
@@ -404,8 +415,34 @@ static size_t sx_arena_initial_block_size(const sx_arena* arena) {
     return arena->size - sx_arena_overhead();
 }
 
-/* Convierte un buffer crudo (BSS o vista de seccion) en una arena con un unico
- * bloque libre, y la publica al frente de la lista. */
+static sx_free_links* sx_free_links_of(sx_alloc_header* block) {
+    return (sx_free_links*)(block + 1);
+}
+
+static void sx_free_list_push(sx_alloc_header* block) {
+    sx_free_links* links = sx_free_links_of(block);
+    links->prev = 0;
+    links->next = g_free_blocks;
+    if (g_free_blocks != 0) {
+        sx_free_links_of(g_free_blocks)->prev = block;
+    }
+    g_free_blocks = block;
+}
+
+static void sx_free_list_remove(sx_alloc_header* block) {
+    sx_free_links* links = sx_free_links_of(block);
+    if (links->prev != 0) {
+        sx_free_links_of(links->prev)->next = links->next;
+    } else {
+        g_free_blocks = links->next;
+    }
+    if (links->next != 0) {
+        sx_free_links_of(links->next)->prev = links->prev;
+    }
+}
+
+/* Turns a raw buffer (the BSS or a section's view) into an arena with a single
+ * free block, and publishes it at the head of the list. */
 static sx_arena* sx_arena_stamp(void* base, size_t size, int mapped) {
     sx_arena* arena = 0;
     sx_alloc_header* block = 0;
@@ -428,6 +465,7 @@ static sx_arena* sx_arena_stamp(void* base, size_t size, int mapped) {
     arena->first_block = block;
     arena->next = g_arenas;
     g_arenas = arena;
+    sx_free_list_push(block);
     return arena;
 }
 
@@ -541,7 +579,8 @@ static int sx_arena_is_empty(const sx_arena* arena) {
         && block->size == sx_arena_initial_block_size(arena);
 }
 
-/* Devuelve al kernel una arena que quedo entera libre. La de BSS no se toca. */
+/* Gives an arena that became entirely free back to the kernel. The BSS one is
+ * never touched. */
 static void sx_arena_release(sx_arena* arena) {
     sx_arena** link = &g_arenas;
 
@@ -557,6 +596,7 @@ static void sx_arena_release(sx_arena* arena) {
     }
 
     *link = arena->next;
+    sx_free_list_remove(arena->first_block);
     --g_mapped_arena_count;
     g_mapped_bytes -= arena->size;
     sx_heap_pages_unmap(arena, arena->size);
@@ -575,10 +615,10 @@ static int sx_blocks_are_adjacent(const sx_alloc_header* left, const sx_alloc_he
         && ((const unsigned char*)(left + 1) + left->size) == (const unsigned char*)right;
 }
 
-/* Se come el bloque libre que sigue si es adyacente. Sirve tanto sobre bloques
- * libres (coalescing) como sobre uno OCUPADO, que es como realloc crece sin
- * mover los datos. Devuelve 1 si absorbio algo: quien itera necesita ese aviso
- * para poder terminar. */
+/* Swallows the next block when it is free and adjacent. It works on free
+ * blocks (coalescing) and on one IN USE, which is how realloc grows without
+ * moving the data. Returns 1 when it absorbed something: whoever iterates
+ * needs that to know when to stop. The absorbed block leaves the free list. */
 static int sx_absorb_next(sx_alloc_header* block) {
     sx_alloc_header* next = block != 0 ? block->next : 0;
 
@@ -586,6 +626,7 @@ static int sx_absorb_next(sx_alloc_header* block) {
         return 0;
     }
 
+    sx_free_list_remove(next);
     block->size += sizeof(sx_alloc_header) + next->size;
     block->next = next->next;
     if (block->next != 0) {
@@ -628,6 +669,7 @@ static void sx_split_block(sx_alloc_header* block, size_t size) {
 
     block->size = size;
     block->next = tail;
+    sx_free_list_push(tail);
     sx_merge_with_next(tail);
 }
 
@@ -637,11 +679,9 @@ static sx_alloc_header* sx_find_free_block(size_t size) {
 
     sx_allocator_init();
 
-    for (arena = g_arenas; arena != 0; arena = arena->next) {
-        for (block = arena->first_block; block != 0; block = block->next) {
-            if (block->free && block->size >= size) {
-                return block;
-            }
+    for (block = g_free_blocks; block != 0; block = sx_free_links_of(block)->next) {
+        if (block->size >= size) {
+            return block;
         }
     }
 
@@ -1166,6 +1206,7 @@ static void* sx_malloc_unlocked(size_t size) {
     }
 
     sx_split_block(header, aligned);
+    sx_free_list_remove(header);
     header->free = 0;
     return (void*)(header + 1);
 }
@@ -1322,6 +1363,7 @@ static void sx_free_unlocked(void* pointer) {
     }
 
     header->free = 1;
+    sx_free_list_push(header);
     sx_merge_with_next(header);
     if (header->prev != 0 && header->prev->free) {
         sx_merge_with_next(header->prev);
@@ -1841,6 +1883,12 @@ double sx_atof(const char* text) {
     return sx_strtod(text, 0);
 }
 
+/* The double parser widened: a long double literal gets double precision,
+ * not the extended format's 64-bit mantissa (REFERENCE.md). */
+long double sx_strtold(const char* text, char** endptr) {
+    return (long double)sx_strtod(text, endptr);
+}
+
 #else
 
 /* Sin SSE no hay como leer ni devolver un double: se deja el stub historico
@@ -1884,7 +1932,7 @@ int sx_system(const char* command) {
 }
 
 void sx_abort(void) {
-    exit(1);
+    sx_process_exit(1);
 }
 
 double sx_fabs(double value) {
@@ -2041,9 +2089,47 @@ int sx_pipe(int fds[2]) {
     return 0;
 }
 
+/* F_GETLK, F_SETLK and F_SETLKW: struct flock travels as the kernel's
+ * struct savanxp_flock, whose fields have fixed widths. */
+static int sx_fcntl_lock(int fd, int command, struct flock* lock) {
+    struct savanxp_flock raw;
+    long result;
+
+    if (lock == 0) {
+        errno = SAVANXP_EINVAL;
+        return -1;
+    }
+    raw.l_type = (int16_t)lock->l_type;
+    raw.l_whence = (int16_t)lock->l_whence;
+    raw.l_pid = 0;
+    raw.l_start = (int64_t)lock->l_start;
+    raw.l_len = (int64_t)lock->l_len;
+    result = savanxp_fcntl(fd, (unsigned long)command, (unsigned long)&raw);
+    if (result < 0) {
+        sx_set_errno_from_result(result);
+        return -1;
+    }
+    if (command == F_GETLK) {
+        lock->l_type = raw.l_type;
+        lock->l_whence = raw.l_whence;
+        lock->l_start = (off_t)raw.l_start;
+        lock->l_len = (off_t)raw.l_len;
+        lock->l_pid = (pid_t)raw.l_pid;
+    }
+    return 0;
+}
+
 int sx_fcntl(int fd, int command, ...) {
     unsigned long raw_value = 0;
     long result = 0;
+    if (command == F_GETLK || command == F_SETLK || command == F_SETLKW) {
+        struct flock* lock;
+        va_list args;
+        va_start(args, command);
+        lock = va_arg(args, struct flock*);
+        va_end(args);
+        return sx_fcntl_lock(fd, command, lock);
+    }
     if (command == F_DUPFD || command == F_SETFL) {
         va_list args;
         va_start(args, command);
@@ -2325,8 +2411,101 @@ char* sx_getcwd(char* buffer, size_t size) {
     return buffer;
 }
 
+/* realpath's buffer size: <limits.h>'s PATH_MAX, which a caller-supplied
+ * buffer must hold. */
+#define SX_REALPATH_CAPACITY 1024
+
+/* realpath. SxFS has no symbolic links, and the VFS resolves "." and ".."
+ * by the text of the path, so the lexical form of the absolute path is the
+ * canonical name; the path must exist, as POSIX asks. */
+char* sx_realpath(const char* path, char* resolved) {
+    char joined[SX_REALPATH_CAPACITY];
+    char canonical[SX_REALPATH_CAPACITY];
+    size_t joined_length = 0;
+    size_t length = 0;
+    size_t cursor = 0;
+    struct stat info;
+
+    if (path == 0) {
+        errno = SAVANXP_EINVAL;
+        return 0;
+    }
+    if (path[0] == 0) {
+        errno = SAVANXP_ENOENT;
+        return 0;
+    }
+    if (path[0] != '/') {
+        if (sx_getcwd(joined, sizeof(joined)) == 0) {
+            return 0;
+        }
+        joined_length = sx_strlen(joined);
+        if (joined_length + 1 >= sizeof(joined)) {
+            errno = SAVANXP_ENAMETOOLONG;
+            return 0;
+        }
+        joined[joined_length++] = '/';
+    }
+    if (joined_length + sx_strlen(path) >= sizeof(joined)) {
+        errno = SAVANXP_ENAMETOOLONG;
+        return 0;
+    }
+    memcpy(joined + joined_length, path, sx_strlen(path) + 1);
+
+    /* Copy the components across, dropping empty ones and ".", and taking
+     * the last one back off for "..". "/.." is "/". */
+    canonical[0] = '/';
+    length = 1;
+    while (joined[cursor] != 0) {
+        size_t start = 0;
+        size_t size = 0;
+        while (joined[cursor] == '/') {
+            ++cursor;
+        }
+        start = cursor;
+        while (joined[cursor] != 0 && joined[cursor] != '/') {
+            ++cursor;
+        }
+        size = cursor - start;
+        if (size == 0 || (size == 1 && joined[start] == '.')) {
+            continue;
+        }
+        if (size == 2 && joined[start] == '.' && joined[start + 1] == '.') {
+            while (length > 1 && canonical[length - 1] != '/') {
+                --length;
+            }
+            if (length > 1) {
+                --length;
+            }
+            continue;
+        }
+        if (length > 1) {
+            canonical[length++] = '/';
+        }
+        if (length + size >= sizeof(canonical)) {
+            errno = SAVANXP_ENAMETOOLONG;
+            return 0;
+        }
+        memcpy(canonical + length, joined + start, size);
+        length += size;
+    }
+    canonical[length] = 0;
+
+    if (sx_stat(canonical, &info) < 0) {
+        return 0;
+    }
+    if (resolved == 0) {
+        resolved = (char*)sx_malloc(length + 1);
+        if (resolved == 0) {
+            errno = SAVANXP_ENOMEM;
+            return 0;
+        }
+    }
+    memcpy(resolved, canonical, length + 1);
+    return resolved;
+}
+
 pid_t sx_getpid(void) {
-    long result = savanxp_getpid();
+    long result = sx_process_id();
     if (result < 0) {
         sx_set_errno_from_result(result);
         return -1;
@@ -2357,6 +2536,39 @@ pid_t sx_setsid(void) {
 
 int sx_sync(void) {
     long result = savanxp_sync();
+    if (result < 0) {
+        sx_set_errno_from_result(result);
+        return -1;
+    }
+    return 0;
+}
+
+ssize_t sx_getrandom(void* buffer, size_t length, unsigned int flags) {
+    long result;
+    if (length > 4096u) {
+        length = 4096u; /* a short read, as Linux gives past its own limit */
+    }
+    /* GRND_NONBLOCK and GRND_RANDOM change nothing (docs/kernel/RANDOM.md);
+     * anything else is refused, in either subsystem. */
+    if ((flags & ~3u) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    result = sx_entropy_fill(buffer, (unsigned long)length);
+    if (result < 0) {
+        sx_set_errno_from_result(result);
+        return -1;
+    }
+    return (ssize_t)result;
+}
+
+int sx_getentropy(void* buffer, size_t length) {
+    long result;
+    if (length > 256u) {
+        errno = EINVAL;
+        return -1;
+    }
+    result = sx_entropy_fill(buffer, (unsigned long)length);
     if (result < 0) {
         sx_set_errno_from_result(result);
         return -1;
@@ -2969,14 +3181,9 @@ static int sx_vformat(int (*emit)(char, void*), void* context, const char* forma
     return written;
 }
 
-static FILE* sx_fopen_unlocked(const char* path, const char* mode) {
+/* The open(2) flags an fopen mode string asks for. */
+static int sx_fopen_flags(const char* mode) {
     int flags = O_RDONLY;
-    int fd = -1;
-    FILE* stream = 0;
-    if (path == 0 || mode == 0) {
-        errno = SAVANXP_EINVAL;
-        return 0;
-    }
     if (mode[0] == 'w') {
         flags = O_WRONLY | O_CREAT | O_TRUNC;
     } else if (mode[0] == 'a') {
@@ -2986,6 +3193,23 @@ static FILE* sx_fopen_unlocked(const char* path, const char* mode) {
         flags &= ~O_WRONLY;
         flags |= O_RDWR;
     }
+    return flags;
+}
+
+static void sx_set_stream_access(FILE* stream, int flags) {
+    stream->can_read = (flags & O_RDWR) == O_RDWR || (flags & O_WRONLY) == 0;
+    stream->can_write = (flags & O_WRONLY) != 0 || (flags & O_RDWR) == O_RDWR;
+}
+
+static FILE* sx_fopen_unlocked(const char* path, const char* mode) {
+    int flags = O_RDONLY;
+    int fd = -1;
+    FILE* stream = 0;
+    if (path == 0 || mode == 0) {
+        errno = SAVANXP_EINVAL;
+        return 0;
+    }
+    flags = sx_fopen_flags(mode);
     /* sx_open reads a mode whenever O_CREAT is set: without one it took
      * whatever was in the register. 0666 less the umask, as in POSIX. */
     fd = sx_open(path, flags, 0666);
@@ -2999,8 +3223,70 @@ static FILE* sx_fopen_unlocked(const char* path, const char* mode) {
         return 0;
     }
     stream->fd = fd;
-    stream->can_read = (flags & O_RDWR) == O_RDWR || (flags & O_WRONLY) == 0;
-    stream->can_write = (flags & O_WRONLY) != 0 || (flags & O_RDWR) == O_RDWR;
+    sx_set_stream_access(stream, flags);
+    return stream;
+}
+
+static int sx_fclose_unlocked(FILE* stream);
+
+/* freopen with a path: the old descriptor is closed and the stream is
+ * pointed at the new file, keeping its FILE (and so stdin stays stdin). A
+ * stdio stream keeps its descriptor number too, by moving the new descriptor
+ * onto the old one: code that reads fd 0 directly still reads the new file.
+ * A null path (changing the mode of the open file) is not supported. On
+ * failure the stream is closed, as POSIX asks. */
+static FILE* sx_freopen_unlocked(const char* path, const char* mode, FILE* stream) {
+    int flags = O_RDONLY;
+    int fd = -1;
+    int old_fd = -1;
+    if (stream == 0 || mode == 0) {
+        errno = SAVANXP_EINVAL;
+        return 0;
+    }
+    if (path == 0) {
+        (void)sx_fclose_unlocked(stream);
+        errno = SAVANXP_EINVAL;
+        return 0;
+    }
+    if (stream->can_write) {
+        (void)sx_flush_stream(stream);
+    }
+    old_fd = stream->fd;
+    if (old_fd >= 0) {
+        (void)sx_close(old_fd);
+    }
+    flags = sx_fopen_flags(mode);
+    fd = sx_open(path, flags, 0666);
+    if (fd >= 0 && stream->is_stdio && old_fd >= 0 && fd != old_fd) {
+        if (sx_dup2(fd, old_fd) < 0) {
+            const int saved = errno;
+            sx_close(fd);
+            errno = saved;
+            fd = -1;
+        } else {
+            sx_close(fd);
+            fd = old_fd;
+        }
+    }
+    if (fd < 0) {
+        if (stream->is_stdio) {
+            stream->fd = -1;
+            stream->can_read = 0;
+            stream->can_write = 0;
+            stream->error = 1;
+        } else {
+            sx_release_file(stream);
+        }
+        return 0;
+    }
+    stream->fd = fd;
+    stream->eof = 0;
+    stream->error = 0;
+    stream->pushback = -1;
+    stream->write_buffer_used = 0;
+    stream->read_buffer_used = 0;
+    stream->read_buffer_pos = 0;
+    sx_set_stream_access(stream, flags);
     return stream;
 }
 
@@ -4009,14 +4295,14 @@ int sx_execve(const char* path, char* const argv[], char* const envp[]) {
 }
 
 void sx__exit(int code) {
-    exit(code);
+    sx_process_exit(code);
 }
 
 /* Whom this process acts as (docs/kernel/USERS_AND_PERMISSIONS.md). Asked of
  * the kernel each time: setuid in another thread changes it for all. */
 static struct savanxp_identity sx_identity(void) {
     struct savanxp_identity identity = {0, 0, 0, 0};
-    (void)savanxp_get_identity(&identity);
+    (void)sx_identity_query(&identity);
     return identity;
 }
 
@@ -4094,7 +4380,7 @@ int sx_usleep(unsigned long microseconds) {
     if (microseconds % 1000UL != 0) {
         ++milliseconds;
     }
-    if (sleep_ms(milliseconds) < 0) {
+    if (sx_clock_sleep_ms(milliseconds) < 0) {
         errno = SAVANXP_EINVAL;
         return -1;
     }
@@ -4364,28 +4650,77 @@ size_t sx_strftime(char* buffer, size_t capacity, const char* format, const stru
 }
 
 clock_t sx_clock(void) {
-    return (clock_t)uptime_ms();
+    return (clock_t)(sx_clock_monotonic_ns() / 1000000ULL);
 }
 
-/* Devolvia el uptime, no la epoca Unix, teniendo el RTC del kernel a mano:
- * cualquier fecha calculada por una app daba 1970. Si el RTC no valida se cae
- * al uptime, que es lo que habia antes. */
-time_t sx_time(time_t* out_value) {
+/* The hooks of savanxp/libc.h, POSIX's way; the native runtime defines its
+ * own. */
+__attribute__((weak)) unsigned long long sx_clock_epoch_seconds(void) {
     struct savanxp_realtime now = {0};
-    time_t value = 0;
+    struct tm fields = {0};
 
-    if (realtime(&now) >= 0 && now.valid != 0) {
-        struct tm fields = {0};
-        fields.tm_year = (int)now.year - 1900;
-        fields.tm_mon = (int)now.month - 1;
-        fields.tm_mday = (int)now.day;
-        fields.tm_hour = (int)now.hour;
-        fields.tm_min = (int)now.minute;
-        fields.tm_sec = (int)now.second;
-        value = sx_timegm(&fields);
-    } else {
-        value = (time_t)(uptime_ms() / 1000UL);
+    if (realtime(&now) < 0 || now.valid == 0) {
+        return 0;
     }
+    fields.tm_year = (int)now.year - 1900;
+    fields.tm_mon = (int)now.month - 1;
+    fields.tm_mday = (int)now.day;
+    fields.tm_hour = (int)now.hour;
+    fields.tm_min = (int)now.minute;
+    fields.tm_sec = (int)now.second;
+    return (unsigned long long)sx_timegm(&fields);
+}
+
+__attribute__((weak)) unsigned long long sx_clock_monotonic_ns(void) {
+    return (unsigned long long)uptime_ms() * 1000000ULL;
+}
+
+__attribute__((weak)) int sx_clock_sleep_ms(unsigned long milliseconds) {
+    return sleep_ms(milliseconds) < 0 ? -1 : 0;
+}
+
+__attribute__((weak)) long sx_entropy_fill(void* buffer, unsigned long length) {
+    return savanxp_getrandom(buffer, length, 0);
+}
+
+__attribute__((weak)) long sx_process_id(void) {
+    return savanxp_getpid();
+}
+
+__attribute__((weak)) long sx_identity_query(struct savanxp_identity* out) {
+    return savanxp_get_identity(out);
+}
+
+/* The date in nanoseconds since 1970: the clock's second, carried by the
+ * monotonic clock so it never steps back within a second and has a sub-second
+ * part. It follows the date again when someone sets it (more than two
+ * seconds apart). 0 when the machine has no date. */
+/* <time.h>'s CLOCK_REALTIME, which this file does not include. */
+#define SX_CLOCK_REALTIME 0
+static unsigned long long g_epoch_anchor_s;
+static unsigned long long g_epoch_anchor_ns;
+
+static unsigned long long sx_epoch_ns(void) {
+    const unsigned long long now_ns = sx_clock_monotonic_ns();
+    const unsigned long long seconds = sx_clock_epoch_seconds();
+    unsigned long long carried;
+
+    if (seconds == 0) {
+        return 0;
+    }
+    carried = g_epoch_anchor_s + (now_ns - g_epoch_anchor_ns) / 1000000000ULL;
+    if (g_epoch_anchor_s == 0 || carried + 2u < seconds || carried > seconds + 2u) {
+        g_epoch_anchor_s = seconds;
+        g_epoch_anchor_ns = now_ns;
+    }
+    return g_epoch_anchor_s * 1000000000ULL + (now_ns - g_epoch_anchor_ns);
+}
+
+/* The Unix date; the uptime when the machine has none, as before there was a
+ * date to give. */
+time_t sx_time(time_t* out_value) {
+    const unsigned long long seconds = sx_clock_epoch_seconds();
+    const time_t value = seconds != 0 ? (time_t)seconds : (time_t)(sx_clock_monotonic_ns() / 1000000000ULL);
 
     if (out_value != 0) {
         *out_value = value;
@@ -4393,16 +4728,21 @@ time_t sx_time(time_t* out_value) {
     return value;
 }
 
-
+/* CLOCK_REALTIME is the date, as time() gives it with a sub-second part;
+ * every other clock is the time since boot. */
 int sx_clock_gettime(int clock_id, struct timespec* value) {
-    unsigned long milliseconds = uptime_ms();
-    (void)clock_id;
+    unsigned long long nanoseconds;
+
     if (value == 0) {
         errno = SAVANXP_EINVAL;
         return -1;
     }
-    value->tv_sec = (time_t)(milliseconds / 1000UL);
-    value->tv_nsec = (long)((milliseconds % 1000UL) * 1000000UL);
+    nanoseconds = clock_id == SX_CLOCK_REALTIME ? sx_epoch_ns() : 0;
+    if (nanoseconds == 0) {
+        nanoseconds = sx_clock_monotonic_ns();
+    }
+    value->tv_sec = (time_t)(nanoseconds / 1000000000ULL);
+    value->tv_nsec = (long)(nanoseconds % 1000000000ULL);
     return 0;
 }
 
@@ -4418,15 +4758,18 @@ int sx_nanosleep(const struct timespec* request, struct timespec* remaining) {
     return sx_usleep(milliseconds * 1000UL);
 }
 
+/* The date, as CLOCK_REALTIME; the uptime when the machine has none. */
 int sx_gettimeofday(struct timeval* value, void* timezone_ptr) {
-    unsigned long milliseconds = uptime_ms();
+    struct timespec now;
+
     (void)timezone_ptr;
     if (value == 0) {
         errno = SAVANXP_EINVAL;
         return -1;
     }
-    value->tv_sec = (long)(milliseconds / 1000UL);
-    value->tv_usec = (long)((milliseconds % 1000UL) * 1000UL);
+    (void)sx_clock_gettime(SX_CLOCK_REALTIME, &now);
+    value->tv_sec = (long)now.tv_sec;
+    value->tv_usec = now.tv_nsec / 1000L;
     return 0;
 }
 
@@ -5184,6 +5527,14 @@ int sx_fclose(FILE* stream) {
     return result;
 }
 
+FILE* sx_freopen(const char* path, const char* mode, FILE* stream) {
+    FILE* result;
+    sx_lock_acquire(&g_stdio_lock);
+    result = sx_freopen_unlocked(path, mode, stream);
+    sx_lock_release(&g_stdio_lock);
+    return result;
+}
+
 size_t sx_fread(void* buffer, size_t size, size_t count, FILE* stream) {
     size_t result;
     sx_lock_acquire(&g_stdio_lock);
@@ -5301,6 +5652,7 @@ __attribute__((weak, alias("sx_sigsuspend"))) int sigsuspend(const sigset_t* mas
 __attribute__((weak, alias("sx_raise"))) int raise(int signal_number);
 __attribute__((weak, alias("sx_strsignal"))) char* strsignal(int signal_number);
 __attribute__((weak, alias("sx_fopen"))) FILE* fopen(const char* path, const char* mode);
+__attribute__((weak, alias("sx_freopen"))) FILE* freopen(const char* path, const char* mode, FILE* stream);
 __attribute__((weak, alias("sx_fclose"))) int fclose(FILE* stream);
 __attribute__((weak, alias("sx_fread"))) size_t fread(void* buffer, size_t size, size_t count, FILE* stream);
 __attribute__((weak, alias("sx_fwrite"))) size_t fwrite(const void* buffer, size_t size, size_t count, FILE* stream);
@@ -5369,6 +5721,7 @@ __attribute__((weak, alias("sx_access"))) int access(const char* path, int mode)
 __attribute__((weak, alias("sx_isatty"))) int isatty(int fd);
 __attribute__((weak, alias("sx_chdir"))) int chdir(const char* path);
 __attribute__((weak, alias("sx_getcwd"))) char* getcwd(char* buffer, size_t size);
+__attribute__((weak, alias("sx_realpath"))) char* realpath(const char* path, char* resolved);
 __attribute__((weak, alias("sx_getpid"))) pid_t getpid(void);
 __attribute__((weak, alias("sx_getppid"))) pid_t getppid(void);
 __attribute__((weak, alias("sx_getpgrp"))) pid_t getpgrp(void);
@@ -5376,6 +5729,8 @@ __attribute__((weak, alias("sx_setpgid"))) int setpgid(pid_t pid, pid_t pgrp);
 __attribute__((weak, alias("sx_setsid"))) pid_t setsid(void);
 __attribute__((weak, alias("sx_sync"))) int sync(void);
 __attribute__((weak, alias("sx_fsync"))) int fsync(int fd);
+__attribute__((weak, alias("sx_getrandom"))) ssize_t getrandom(void* buffer, size_t length, unsigned int flags);
+__attribute__((weak, alias("sx_getentropy"))) int getentropy(void* buffer, size_t length);
 __attribute__((weak, alias("sx_fsync"))) int fdatasync(int fd);
 __attribute__((weak, alias("sx_dup"))) int dup(int fd);
 __attribute__((weak, alias("sx_dup2"))) int dup2(int oldfd, int newfd);
@@ -5471,6 +5826,7 @@ __attribute__((weak, alias("sx_clock"))) clock_t clock(void);
 #if defined(__SSE2__)
 __attribute__((weak, alias("sx_strtod"))) double strtod(const char* text, char** endptr);
 __attribute__((weak, alias("sx_strtof"))) float strtof(const char* text, char** endptr);
+__attribute__((weak, alias("sx_strtold"))) long double strtold(const char* text, char** endptr);
 __attribute__((weak, alias("sx_difftime"))) double difftime(time_t later, time_t earlier);
 #endif
 __attribute__((weak, alias("sx_sscanf"))) int sscanf(const char* input, const char* format, ...);

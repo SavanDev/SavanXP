@@ -406,6 +406,23 @@ static const char* gfx_program_image(char* buffer, size_t capacity) {
     return name;
 }
 
+/* Writes the title both ways, inside the caller's presentation seqlock: whole
+ * in the header's tail and cut in the presentation (sxnwm_write_title). */
+static void gfx_write_title(struct savanxp_gpu_client_surface_header* header, const char* title) {
+    struct savanxp_wm_presentation* out = &header->requests.presentation;
+    uint32_t index = 0;
+
+    memset(header->long_title.text, 0, sizeof(header->long_title.text));
+    for (index = 0; title[index] != '\0' && index + 1u < sizeof(header->long_title.text); ++index) {
+        header->long_title.text[index] = title[index];
+    }
+    memset(out->title, 0, sizeof(out->title));
+    for (index = 0; title[index] != '\0' && index + 1u < sizeof(out->title); ++index) {
+        out->title[index] = title[index];
+    }
+    out->flags |= SAVANXP_WM_PRESENTATION_HAS_LONG_TITLE;
+}
+
 static void gfx_publish_presentation(struct savanxp_gfx_context* context) {
     _Alignas(4) static uint8_t meta_buffer[SXE_META_MAX_BYTES];
     _Alignas(4) static uint8_t icon_buffer[SXE_ICON_MAX_BYTES];
@@ -414,6 +431,7 @@ static void gfx_publish_presentation(struct savanxp_gfx_context* context) {
     struct sxe_meta meta;
     struct sxe_icons icons;
     static char image[128];
+    static char title[SAVANXP_WM_LONG_TITLE_CAPACITY];
     const char* path = gfx_program_image(image, sizeof(image));
     uint32_t value = 0;
     int have_any = 0;
@@ -423,9 +441,10 @@ static void gfx_publish_presentation(struct savanxp_gfx_context* context) {
     }
     out = &context->header->requests.presentation;
     memset(&staging, 0, sizeof(staging));
+    title[0] = '\0';
 
     if (sxe_load_meta(path, meta_buffer, sizeof(meta_buffer), &meta) == SXE_OK) {
-        if (sxe_meta_string(&meta, SXE_TAG_NAME, staging.title, sizeof(staging.title)) > 0u) {
+        if (sxe_meta_string(&meta, SXE_TAG_NAME, title, sizeof(title)) > 0u) {
             have_any = 1;
         }
         if (sxe_meta_u32(&meta, SXE_TAG_ACCENT, &value)) {
@@ -462,7 +481,7 @@ static void gfx_publish_presentation(struct savanxp_gfx_context* context) {
     out->accent = staging.accent;
     out->window_style = staging.window_style;
     out->icon_extent = staging.icon_extent;
-    memcpy(out->title, staging.title, sizeof(out->title));
+    gfx_write_title(context->header, title);
     memcpy(out->icon_pixels, staging.icon_pixels, sizeof(out->icon_pixels));
     __asm__ volatile("" ::: "memory");
     out->sequence = staging.sequence + 1u;
@@ -904,8 +923,25 @@ struct gfx_pointer_stash {
     uint32_t count;
 };
 
+struct gfx_motion_stash {
+    struct savanxp_gui_pointer_motion items[GFX_EVENT_STASH_CAPACITY];
+    uint32_t head;
+    uint32_t count;
+};
+
+/* Drag records (docs/desktop/DRAG_AND_DROP.md), per window. Full, an OVER
+ * replaces the last OVER; the other phases are never dropped for one. */
+#define GFX_DRAG_STASH_CAPACITY 16u
+struct gfx_drag_stash {
+    struct savanxp_wm_drag_event items[GFX_DRAG_STASH_CAPACITY];
+    uint32_t head;
+    uint32_t count;
+};
+
+static struct gfx_drag_stash g_gfx_drag_stash[GFX_EVENT_WINDOW_SLOTS];
 static struct gfx_key_stash g_gfx_key_stash[GFX_EVENT_WINDOW_SLOTS];
 static struct gfx_pointer_stash g_gfx_pointer_stash[GFX_EVENT_WINDOW_SLOTS];
+static struct gfx_motion_stash g_gfx_motion_stash;
 
 static void gfx_stash_key(uint32_t window_id, const struct savanxp_input_event* event) {
     struct gfx_key_stash* stash = 0;
@@ -944,6 +980,58 @@ static void gfx_stash_pointer(uint32_t window_id, const struct savanxp_gui_point
     stash->count += 1u;
 }
 
+static void gfx_stash_drag(uint32_t window_id, const struct savanxp_wm_drag_event* event) {
+    struct gfx_drag_stash* stash = 0;
+
+    if (window_id >= GFX_EVENT_WINDOW_SLOTS) {
+        return;
+    }
+    stash = &g_gfx_drag_stash[window_id];
+    if (stash->count != 0) {
+        struct savanxp_wm_drag_event* last =
+            &stash->items[(stash->head + stash->count - 1u) % GFX_DRAG_STASH_CAPACITY];
+        if (event->phase == SAVANXP_WM_DRAG_OVER && last->phase == SAVANXP_WM_DRAG_OVER &&
+            last->drag == event->drag) {
+            *last = *event;
+            return;
+        }
+    }
+    if (stash->count == GFX_DRAG_STASH_CAPACITY) {
+        /* Full of other phases: the oldest goes, as a full pipe would lose it. */
+        stash->head = (stash->head + 1u) % GFX_DRAG_STASH_CAPACITY;
+        stash->count -= 1u;
+    }
+    stash->items[(stash->head + stash->count) % GFX_DRAG_STASH_CAPACITY] = *event;
+    stash->count += 1u;
+}
+
+static int32_t gfx_add_motion(int32_t first, int32_t second) {
+    int64_t sum = (int64_t)first + second;
+    if (sum > INT32_MAX) {
+        return INT32_MAX;
+    }
+    if (sum < INT32_MIN) {
+        return INT32_MIN;
+    }
+    return (int32_t)sum;
+}
+
+static void gfx_stash_motion(const struct savanxp_gui_pointer_motion* event) {
+    struct gfx_motion_stash* stash = &g_gfx_motion_stash;
+    if (stash->count == GFX_EVENT_STASH_CAPACITY) {
+        /* Preserve displacement and wheel motion when the consumer lags. */
+        struct savanxp_gui_pointer_motion* last = &stash->items[
+            (stash->head + stash->count - 1u) % GFX_EVENT_STASH_CAPACITY];
+        last->dx = gfx_add_motion(last->dx, event->dx);
+        last->dy = gfx_add_motion(last->dy, event->dy);
+        last->wheel = gfx_add_motion(last->wheel, event->wheel);
+        last->buttons = event->buttons;
+        return;
+    }
+    stash->items[(stash->head + stash->count) % GFX_EVENT_STASH_CAPACITY] = *event;
+    stash->count += 1u;
+}
+
 /* Lo que quedo guardado de una ventana que se cierra no es de nadie: si el id
  * se reusa, la ventana nueva no tiene que recibir clicks de la vieja. */
 static void gfx_discard_stashes(uint32_t window_id) {
@@ -954,9 +1042,16 @@ static void gfx_discard_stashes(uint32_t window_id) {
     g_gfx_key_stash[window_id].count = 0;
     g_gfx_pointer_stash[window_id].head = 0;
     g_gfx_pointer_stash[window_id].count = 0;
+    g_gfx_drag_stash[window_id].head = 0;
+    g_gfx_drag_stash[window_id].count = 0;
 }
 
-/* Lee un registro entero sin bloquear: 1 leido, 0 nada, negativo error. */
+/* The SAVANXP_WM_EVENT_SETTINGS masks read since gfx_take_settings_changed
+ * last answered. */
+static uint32_t g_gfx_settings_changed;
+
+/* Reads one whole record without blocking: 1 read, 0 nothing, negative an
+ * error. */
 static int gfx_read_wm_event(int fd, struct savanxp_wm_event* record) {
     struct savanxp_pollfd pollfd;
     long result = 0;
@@ -999,6 +1094,12 @@ static int gfx_drain_for(int fd, uint32_t window_id, uint32_t kind, struct savan
             gfx_stash_key(record->window_id, &record->payload.key);
         } else if (record->kind == SAVANXP_WM_EVENT_POINTER) {
             gfx_stash_pointer(record->window_id, &record->payload.pointer);
+        } else if (record->kind == SAVANXP_WM_EVENT_POINTER_MOTION && record->window_id == 0) {
+            gfx_stash_motion(&record->payload.motion);
+        } else if (record->kind == SAVANXP_WM_EVENT_DRAG) {
+            gfx_stash_drag(record->window_id, &record->payload.drag);
+        } else if (record->kind == SAVANXP_WM_EVENT_SETTINGS) {
+            g_gfx_settings_changed |= record->payload.settings.changed;
         }
     }
     return 0;
@@ -1084,6 +1185,78 @@ int gfx_poll_window_pointer(const struct savanxp_gfx_context* context, struct sa
         return -SAVANXP_EINVAL;
     }
     return gfx_poll_pointer_for(context->input_fd, context->window_id, event);
+}
+
+int gfx_poll_window_motion(const struct savanxp_gfx_context* context, struct savanxp_gui_pointer_motion* event) {
+    struct savanxp_wm_event record;
+    struct gfx_motion_stash* stash = &g_gfx_motion_stash;
+    int result;
+
+    if (context == 0 || context->input_fd < 0 || context->window_id != 0 || event == 0) {
+        return -SAVANXP_EINVAL;
+    }
+    if (stash->count != 0) {
+        *event = stash->items[stash->head];
+        stash->head = (stash->head + 1u) % GFX_EVENT_STASH_CAPACITY;
+        stash->count -= 1u;
+        return 1;
+    }
+    result = gfx_drain_for(context->input_fd, 0, SAVANXP_WM_EVENT_POINTER_MOTION, &record);
+    if (result > 0) {
+        *event = record.payload.motion;
+    }
+    return result;
+}
+
+int gfx_poll_window_drag(const struct savanxp_gfx_context* context, struct savanxp_wm_drag_event* event) {
+    struct savanxp_wm_event record;
+    struct gfx_drag_stash* stash = 0;
+    int result;
+
+    if (context == 0 || context->input_fd < 0 || event == 0 || context->window_id >= GFX_EVENT_WINDOW_SLOTS) {
+        return -SAVANXP_EINVAL;
+    }
+    stash = &g_gfx_drag_stash[context->window_id];
+    if (stash->count == 0) {
+        /* Drain into the stashes, so an OVER that follows coalesces. */
+        result = gfx_drain_for(context->input_fd, context->window_id, SAVANXP_WM_EVENT_DRAG, &record);
+        if (result < 0) {
+            return result;
+        }
+        if (result > 0) {
+            gfx_stash_drag(context->window_id, &record.payload.drag);
+        }
+    }
+    if (stash->count == 0) {
+        return 0;
+    }
+    *event = stash->items[stash->head];
+    stash->head = (stash->head + 1u) % GFX_DRAG_STASH_CAPACITY;
+    stash->count -= 1u;
+    return 1;
+}
+
+long gfx_drag_start(const struct savanxp_gfx_context* context, uint32_t effects) {
+    if (context == 0 || context->header == 0 || context->window_id != 0 || effects == 0u ||
+        (effects & ~SAVANXP_DRAG_EFFECTS) != 0u) {
+        return -SAVANXP_EINVAL;
+    }
+    context->header->drag.effects = effects;
+    __asm__ volatile("" ::: "memory");
+    context->header->drag.start_sequence += 1u;
+    __asm__ volatile("" ::: "memory");
+    return gfx_notify_wm(context);
+}
+
+long gfx_drag_reply(const struct savanxp_gfx_context* context, uint32_t drag, uint32_t effect) {
+    if (context == 0 || context->header == 0 || drag == 0u || (effect & ~SAVANXP_DRAG_EFFECTS) != 0u) {
+        return -SAVANXP_EINVAL;
+    }
+    context->header->drag.reply_effect = effect;
+    __asm__ volatile("" ::: "memory");
+    context->header->drag.reply_drag = drag;
+    __asm__ volatile("" ::: "memory");
+    return gfx_notify_wm(context);
 }
 
 int gfx_should_close(const struct savanxp_gfx_context* context) {
@@ -1249,7 +1422,6 @@ long gfx_desktop_set_cursor_shape(const struct savanxp_gfx_context* context, uin
 long gfx_set_title(const struct savanxp_gfx_context* context, const char* title) {
     struct savanxp_wm_presentation* out = 0;
     uint32_t sequence = 0;
-    uint32_t index = 0;
 
     if (context == 0 || context->header == 0 || title == 0) {
         return -SAVANXP_EINVAL;
@@ -1259,10 +1431,7 @@ long gfx_set_title(const struct savanxp_gfx_context* context, const char* title)
     sequence = out->sequence | 1u;
     out->sequence = sequence;
     __asm__ volatile("" ::: "memory");
-    memset(out->title, 0, sizeof(out->title));
-    for (index = 0; title[index] != '\0' && index + 1u < sizeof(out->title); ++index) {
-        out->title[index] = title[index];
-    }
+    gfx_write_title(context->header, title);
     __asm__ volatile("" ::: "memory");
     out->sequence = sequence + 1u;
     return gfx_notify_wm(context) < 0 ? -SAVANXP_EIO : 0;
@@ -1395,6 +1564,36 @@ long gfx_set_fullscreen(const struct savanxp_gfx_context* context, int enabled) 
     }
     return gfx_window_request(context, SAVANXP_WM_WINDOW_ACTION_SET_FULLSCREEN,
                               0, enabled != 0, 0, 0, 0, 2000);
+}
+
+long gfx_settings_changed(const struct savanxp_gfx_context* context, uint32_t changed) {
+    if (context == 0 || context->header == 0 || context->window_id != 0 || changed == 0) {
+        return -SAVANXP_EINVAL;
+    }
+    return gfx_window_request(context, SAVANXP_WM_WINDOW_ACTION_SETTINGS_CHANGED, 0, changed, 0, 0, 0, 2000);
+}
+
+uint32_t gfx_take_settings_changed(void) {
+    uint32_t changed;
+
+    if (g_gfx_wm.events_fd >= 0) {
+        struct savanxp_wm_event record;
+        /* Nothing asks for this kind by name: a drain files every record,
+         * and settings land in g_gfx_settings_changed on the way. */
+        (void)gfx_drain_for(g_gfx_wm.events_fd, 0xffffffffu, 0, &record);
+    }
+    changed = g_gfx_settings_changed;
+    g_gfx_settings_changed = 0;
+    return changed;
+}
+
+long gfx_set_pointer_capture(const struct savanxp_gfx_context* context, int enabled) {
+    if (context == 0 || context->header == 0 || context->window_id != 0) {
+        return -SAVANXP_EINVAL;
+    }
+    context->header->requests.pointer_capture = enabled != 0;
+    __asm__ volatile("" ::: "memory");
+    return gfx_notify_wm(context);
 }
 
 static long gfx_window_open_with(

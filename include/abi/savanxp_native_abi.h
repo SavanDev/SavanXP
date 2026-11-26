@@ -311,8 +311,9 @@ enum sxn_syscall_number {
      * system only. -EINVAL for "/" or nothing mounted there, -EBUSY while a
      * file of it is open or a program of it is mapped. DeleteVolumeMountPoint. */
     SXN_SYS_STORAGE_UNMOUNT = 0x1032,
-    /* rdi = absolute path, rsi = SXN_FILE_READ or 0 (query only).
-     * Opens an existing regular file; directories return -EISDIR, devices
+    /* rdi = absolute path, rsi = SXN_FILE_READ, SXN_FILE_WRITE, both, or 0
+     * (query only). Opens an existing regular file at offset 0, never
+     * emptying it; directories return -EISDIR, devices
      * and invalid flags/paths -EINVAL. Checks VFS credentials. READ/CLOSE
      * use the returned handle; DUPLICATE shares its current offset. Open
      * to every subsystem: a POSIX process gets a descriptor it can read,
@@ -429,6 +430,120 @@ enum sxn_syscall_number {
      * as POSIX's GET_IDENTITY reports them. 0, or -EINVAL for a bad pointer.
      * OpenProcessToken + GetTokenInformation(TokenUser). */
     SXN_SYS_QUERY_IDENTITY = 0x1047,
+    /* rdi = handle of a regular file open for reading or writing, rsi =
+     * offset, rdx = length (not 0), r10 = flags (SXN_LOCK_*). Locks that
+     * byte range for the open file: the handle, its duplicates and whoever
+     * inherited it (docs/kernel/FILE_LOCKS.md). Shared unless
+     * SXN_LOCK_EXCLUSIVE; an exclusive range conflicts with any other lock
+     * over it, the same open file's included. Waits for a conflicting range
+     * to free, or returns -EAGAIN at once with SXN_LOCK_FAIL_IMMEDIATELY.
+     * Advisory: reads and writes do not look at it. 0, -EAGAIN, -EBADF,
+     * -EINVAL (no length, a range past 2^64, unknown flags), -ENOLCK. The
+     * lock goes with the open file's last handle. LockFileEx. */
+    SXN_SYS_LOCK_FILE = 0x1048,
+    /* rdi = handle, rsi = offset, rdx = length: exactly a range the open
+     * file locked. 0, -ENOENT (it holds none there), -EBADF, -EINVAL.
+     * UnlockFileEx. */
+    SXN_SYS_UNLOCK_FILE = 0x1049,
+    /* rdi = buffer (written), rsi = length (at most SXN_RANDOM_MAX), rdx =
+     * flags (0). Fills it from the kernel's cryptographic generator
+     * (docs/kernel/RANDOM.md). Returns the length, -EAGAIN while the
+     * generator is not seeded -- no entropy source has given 256 bits yet,
+     * and on a machine without one it never will -- or -EINVAL for a bad
+     * buffer, a length past the maximum or unknown flags. Nothing weaker is
+     * ever handed out instead. BCryptGenRandom. */
+    SXN_SYS_RANDOM_BYTES = 0x104A,
+    /* rdi = struct sxn_random_status* (written): whether the generator is
+     * seeded, from which sources, and how many times it reseeded. 0, or
+     * -EINVAL for a bad pointer. */
+    SXN_SYS_RANDOM_STATUS = 0x104B,
+    /* rdi = struct sxn_clock_status* (written): whether the date can be
+     * believed -- what certificate dates are checked against -- where it
+     * came from, and why not when it is not (docs/kernel/TIME.md). 0, or
+     * -EINVAL for a bad pointer. */
+    SXN_SYS_CLOCK_STATUS = 0x104C,
+    /* rdi = absolute path. Deletes a file -- not a directory -- and syncs its
+     * volume; a handle still open to it keeps reading and writing what it
+     * had. 0, -ENOENT, -EISDIR, -EINVAL (a relative path), -EACCES, -EROFS,
+     * -EBUSY (FAT, the file open). DeleteFile. */
+    SXN_SYS_DELETE_PATH = 0x104D,
+    /* rdi = struct sxn_device_info[] (written), rsi = how many fit, rdx =
+     * sizeof(struct sxn_device_info). The hardware inventory in one
+     * consistent view (docs/kernel/DEVICE_INVENTORY.md): the computer, every
+     * PCI function, the platform devices, every USB device and interface,
+     * parents before their children, all with the same generation. Writes at
+     * most rdx bytes per record and at most rsi records. Returns how many
+     * instances there are, which is more than rsi when they did not fit (call
+     * again with room); rsi = 0 only counts. -EINVAL for a size below
+     * SXN_DEVICE_INFO_V1_SIZE or a bad buffer. Any process may read it.
+     * SetupDiGetClassDevs + SetupDiGetDeviceRegistryProperty. */
+    SXN_SYS_DEVICE_SNAPSHOT = 0x104E,
+    /* rdi = file handle, rsi = offset (signed), rdx = SXN_SEEK_START,
+     * SXN_SEEK_CURRENT or SXN_SEEK_END. Moves the handle's position, which
+     * its duplicates share; past the end is allowed, and a write there fills
+     * the gap with zeros. The new position, -EBADF (not a file handle),
+     * -EISDIR, -EINVAL (before 0, past 2^63, a bad origin). SetFilePointerEx. */
+    SXN_SYS_SEEK_FILE = 0x104F,
+    /* rdi = handle of a file open for writing, rsi = size. Cuts the file
+     * there or grows it with zeros; the position does not move. 0, -EBADF,
+     * -ENOSPC, -EIO. SetEndOfFile. */
+    SXN_SYS_SET_FILE_SIZE = 0x1050,
+    /* rdi = file handle (any access, query included), rsi = struct
+     * sxn_file_info (written), rdx = its size. QUERY_PATH's answer for an
+     * open file, a file unlinked while open included. 0, -EBADF, -EINVAL.
+     * GetFileInformationByHandle. */
+    SXN_SYS_QUERY_FILE = 0x1051,
+    /* rdi = absolute path. Deletes an empty directory and syncs its volume.
+     * 0, -ENOENT, -ENOTDIR, -ENOTEMPTY, -EBUSY (open, or a process's
+     * current directory), -EINVAL (a relative path or "/"), -EACCES,
+     * -EROFS. RemoveDirectory. */
+    SXN_SYS_DELETE_DIRECTORY = 0x1052,
+};
+
+/* Where the date came from (sxn_clock_status.source). */
+enum sxn_clock_source {
+    SXN_CLOCK_SOURCE_NONE = 0, /* the machine never gave a date */
+    SXN_CLOCK_SOURCE_RTC = 1,  /* the chip's, read at boot */
+    SXN_CLOCK_SOURCE_SET = 2,  /* set since boot (date, ntpsync) */
+};
+
+/* Why the date is not valid (sxn_clock_status.reason). */
+enum sxn_clock_reason {
+    SXN_CLOCK_OK = 0,
+    SXN_CLOCK_NO_DATE = 1,
+    SXN_CLOCK_BEFORE_FLOOR = 2,  /* earlier than this system's release */
+    SXN_CLOCK_AFTER_CEILING = 3, /* 2100 or later, past what the chip holds */
+};
+
+/* SXN_SYS_CLOCK_STATUS. The same layout as POSIX's savanxp_clock_status. */
+struct sxn_clock_status {
+    uint32_t valid;  /* 1 when reason is SXN_CLOCK_OK */
+    uint32_t source; /* enum sxn_clock_source */
+    uint32_t reason; /* enum sxn_clock_reason */
+    uint32_t reserved;
+    uint64_t now;    /* seconds since 1970 UTC, 0 without a date */
+    uint64_t floor;  /* the earliest valid date, seconds since 1970 UTC */
+};
+
+/* SXN_SYS_RANDOM_BYTES's largest request. */
+#define SXN_RANDOM_MAX 4096u
+
+/* Where the generator's entropy came from (sxn_random_status.sources). Only
+ * VIRTIO_RNG and RDSEED are credited; RDRAND and TIMING are mixed in and
+ * never counted toward the seed. */
+enum sxn_random_source {
+    SXN_RANDOM_SOURCE_VIRTIO_RNG = 1u << 0,
+    SXN_RANDOM_SOURCE_RDSEED = 1u << 1,
+    SXN_RANDOM_SOURCE_RDRAND = 1u << 2,
+    SXN_RANDOM_SOURCE_TIMING = 1u << 3,
+};
+
+/* SXN_SYS_RANDOM_STATUS. The same layout as POSIX's savanxp_random_status. */
+struct sxn_random_status {
+    uint32_t seeded;    /* 1 once 256 credited bits arrived */
+    uint32_t sources;   /* enum sxn_random_source bits */
+    uint32_t pool_bits; /* credited bits waiting for the next reseed */
+    uint32_t reseeds;
 };
 
 /* SXN_SYS_LOG_READ. One line of the system log as it left for the serial
@@ -463,6 +578,12 @@ struct sxn_log_record {
 
 /* Desired access for OPEN_FILE. Zero grants query access only. */
 #define SXN_FILE_READ 1u
+#define SXN_FILE_WRITE 2u
+
+/* Origins for SEEK_FILE. */
+#define SXN_SEEK_START 0u
+#define SXN_SEEK_CURRENT 1u
+#define SXN_SEEK_END 2u
 
 /* SXN_SYS_QUERY_PATH and SXN_SYS_READ_DIRECTORY. Both grow at the end only. */
 enum sxn_file_type {
@@ -496,6 +617,11 @@ struct sxn_directory_entry {
 #define SXN_CREATE_NEW 1u     /* fail with -EEXIST if the file exists */
 #define SXN_CREATE_ALWAYS 2u  /* empty an existing file */
 #define SXN_CREATE_EXECUTABLE 0x100u /* or'd in: a new file is 0700, runnable */
+#define SXN_CREATE_READ 0x200u       /* or'd in: the handle can also read */
+
+/* SXN_SYS_LOCK_FILE. */
+#define SXN_LOCK_EXCLUSIVE 1u        /* LOCKFILE_EXCLUSIVE_LOCK */
+#define SXN_LOCK_FAIL_IMMEDIATELY 2u /* LOCKFILE_FAIL_IMMEDIATELY */
 
 /* The most sectors one STORAGE_READ or STORAGE_WRITE moves (64 KiB). */
 #define SXN_STORAGE_MAX_TRANSFER 128u
@@ -620,6 +746,143 @@ struct sxn_storage_device {
 };
 
 #define SXN_STORAGE_DEVICE_V1_SIZE ((uint32_t)sizeof(struct sxn_storage_device))
+
+/* SXN_SYS_DEVICE_SNAPSHOT: one hardware instance. docs/kernel/DEVICE_INVENTORY.md. */
+
+/* Where an instance sits (sxn_device_info.bus). */
+enum sxn_device_bus {
+    SXN_DEVICE_BUS_ROOT = 1,          /* the computer itself; parent_id 0 */
+    SXN_DEVICE_BUS_PCI = 2,           /* a PCI function */
+    SXN_DEVICE_BUS_PLATFORM = 3,      /* found by a driver, not on a bus: PS/2, the boot framebuffer */
+    SXN_DEVICE_BUS_USB = 4,           /* a USB device; its functions are its interfaces */
+    SXN_DEVICE_BUS_USB_INTERFACE = 5, /* one interface of a USB device */
+};
+
+/* What kind of hardware it is, from its class codes or from the driver
+ * that took it. A hint for grouping: an instance with no driver is still
+ * classified by what it says it is. */
+enum sxn_device_class {
+    SXN_DEVICE_CLASS_UNKNOWN = 0,
+    SXN_DEVICE_CLASS_COMPUTER = 1,
+    SXN_DEVICE_CLASS_SYSTEM = 2,      /* bridges, SMBus, IOMMU, entropy sources */
+    SXN_DEVICE_CLASS_DISPLAY = 3,
+    SXN_DEVICE_CLASS_SOUND = 4,       /* sound, video and game controllers */
+    SXN_DEVICE_CLASS_NETWORK = 5,
+    SXN_DEVICE_CLASS_KEYBOARD = 6,
+    SXN_DEVICE_CLASS_POINTER = 7,     /* mice, tablets, touch pads */
+    SXN_DEVICE_CLASS_INPUT = 8,       /* other human interface devices */
+    SXN_DEVICE_CLASS_STORAGE = 9,     /* disk controllers: IDE, AHCI, NVMe, virtio-blk */
+    SXN_DEVICE_CLASS_DISK = 10,       /* a disk itself: a USB stick, the LiveCD's RAM disk */
+    SXN_DEVICE_CLASS_USB = 11,        /* USB host controllers and hubs */
+    SXN_DEVICE_CLASS_USB_DEVICE = 12, /* a USB device as a whole */
+};
+
+/* The lifecycle states (docs/kernel/DEVICE_INVENTORY.md#states). The kernel
+ * reports UNBOUND, STARTED and FAILED today; the others are named now so the
+ * numbers stay when D3 brings them. REMOVED never appears in a snapshot: a
+ * removed instance is absent, and its id is never used again. */
+enum sxn_device_state {
+    SXN_DEVICE_DISCOVERED = 1, /* found, not yet offered to the drivers */
+    SXN_DEVICE_UNBOUND = 2,    /* offered; no driver is using it */
+    SXN_DEVICE_STARTING = 3,
+    SXN_DEVICE_STARTED = 4,    /* a driver took it and it works */
+    SXN_DEVICE_QUIESCING = 5,
+    SXN_DEVICE_DISABLED = 6,
+    SXN_DEVICE_FAILED = 7,     /* a driver took it and could not start it */
+    SXN_DEVICE_REMOVED = 8,
+};
+
+/* Why it is in that state; NONE when STARTED. */
+enum sxn_device_reason {
+    SXN_DEVICE_REASON_NONE = 0,
+    SXN_DEVICE_REASON_NOT_CLAIMED = 1,  /* no built-in driver took it: none matches,
+                                         * or its class chose another device */
+    SXN_DEVICE_REASON_START_FAILED = 2, /* the driver gave up while starting it */
+    SXN_DEVICE_REASON_BOOT_OPTION = 3,  /* a boot option kept the drivers away (nousb) */
+    SXN_DEVICE_REASON_UNSUPPORTED = 4,  /* the driver took it and found nothing it
+                                         * supports on it (HD Audio with no analog codec) */
+};
+
+enum sxn_device_flags {
+    SXN_DEVICE_SYNTHETIC = 1u << 0, /* no hardware behind it: the LiveCD's RAM disk */
+    SXN_DEVICE_FIRMWARE = 1u << 1,  /* set up by the firmware and used as it left it */
+    SXN_DEVICE_REMOVABLE = 1u << 2, /* can go away while the system runs (USB) */
+};
+
+enum sxn_device_resource_kind {
+    SXN_DEVICE_RESOURCE_MEMORY = 1,
+    SXN_DEVICE_RESOURCE_IO_PORT = 2,
+    SXN_DEVICE_RESOURCE_IRQ = 3,    /* start = the line; length 1 */
+};
+
+enum sxn_device_resource_flags {
+    SXN_DEVICE_RESOURCE_64BIT = 1u << 0,
+    SXN_DEVICE_RESOURCE_PREFETCHABLE = 1u << 1,
+    SXN_DEVICE_RESOURCE_CLAIMED = 1u << 2, /* the driver claimed it: in use, length exact */
+    SXN_DEVICE_RESOURCE_SHARED = 1u << 3,  /* used by other devices too: an INTx line, the 8042's ports */
+};
+
+/* An assignment as recorded: a PCI BAR's base as the firmware programmed it,
+ * an interrupt line, a legacy port range. length 0 = not recorded (reading a
+ * BAR's size writes to the device, which a listing never does); a CLAIMED
+ * resource has the length its driver measured when it took it. */
+struct sxn_device_resource {
+    uint32_t kind;  /* enum sxn_device_resource_kind */
+    uint32_t flags; /* enum sxn_device_resource_flags */
+    uint64_t start;
+    uint64_t length;
+};
+
+#define SXN_DEVICE_MAX_RESOURCES 8u
+#define SXN_DEVICE_NAME_CAPACITY 48u
+#define SXN_DEVICE_MANUFACTURER_CAPACITY 32u
+#define SXN_DEVICE_DRIVER_CAPACITY 16u
+#define SXN_DEVICE_LOCATION_CAPACITY 32u
+
+/* SXN_SYS_DEVICE_SNAPSHOT. Grows at the end only. Fields that do not apply
+ * to the bus are 0 or "". */
+struct sxn_device_info {
+    uint32_t id;           /* stable for the instance's life; never reused */
+    uint32_t parent_id;    /* 0 for the computer */
+    uint32_t generation;   /* bumps whenever any instance changes; one per snapshot */
+    uint32_t bus;          /* enum sxn_device_bus */
+    uint32_t device_class; /* enum sxn_device_class */
+    uint32_t state;        /* enum sxn_device_state */
+    uint32_t reason;       /* enum sxn_device_reason */
+    uint32_t flags;        /* enum sxn_device_flags */
+    /* Hardware IDs. PCI: vendor, device, subsystem vendor and subsystem.
+     * USB device and interface: idVendor, idProduct, 0, 0. */
+    uint16_t vendor_id;
+    uint16_t product_id;
+    uint16_t subsystem_vendor_id;
+    uint16_t subsystem_id;
+    /* PCI: class, subclass, programming interface, revision. USB device:
+     * bDeviceClass, SubClass, Protocol; USB interface: the interface's. */
+    uint8_t class_code;
+    uint8_t subclass;
+    uint8_t protocol;
+    uint8_t revision;
+    /* PCI: bus, device, function. USB device: the host controller's index,
+     * the depth below its root port (0 on the root port itself) and the
+     * port it hangs from. USB interface: bInterfaceNumber as the function. */
+    uint8_t bus_number;
+    uint8_t device_number;
+    uint8_t function_number;
+    uint8_t usb_speed;     /* USB: 1 full, 2 low, 3 high, 4 super, 5 super+ */
+    uint16_t usb_version;  /* USB device: bcdUSB */
+    uint16_t device_version; /* USB device: bcdDevice */
+    uint32_t resource_count;
+    /* What the hardware reports about itself (a USB product string, an NVMe
+     * model) or, for a platform device, what its driver found. "" when
+     * nothing said. */
+    char name[SXN_DEVICE_NAME_CAPACITY];
+    char manufacturer[SXN_DEVICE_MANUFACTURER_CAPACITY]; /* USB: iManufacturer */
+    char driver[SXN_DEVICE_DRIVER_CAPACITY];   /* the built-in driver using it; "" when none */
+    char location[SXN_DEVICE_LOCATION_CAPACITY]; /* "PCI 00:1f.2", "xhci0 port 1.3" */
+    struct sxn_device_resource resources[SXN_DEVICE_MAX_RESOURCES];
+};
+
+#define SXN_DEVICE_INFO_V1_SIZE ((uint32_t)sizeof(struct sxn_device_info))
 
 enum sxn_process_state {
     SXN_PROCESS_RUNNING = 1, /* alive: running, ready or blocked */

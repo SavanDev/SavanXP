@@ -119,6 +119,26 @@ enum savanxp_syscall_number {
      * which covers the file, its length and every name. -EBADF for a
      * descriptor that is not a file or a directory, -EIO if a write failed. */
     SAVANXP_SYS_FSYNC = 73,
+    /* getrandom(buffer, length, flags): bytes from the kernel's cryptographic
+     * generator, at most 4096 per call. -EAGAIN while it is not seeded,
+     * whatever the flags: there is no weaker pool to fall back on. Flags:
+     * GRND_NONBLOCK and GRND_RANDOM are accepted and change nothing. */
+    SAVANXP_SYS_GETRANDOM = 74,
+    /* RANDOM_STATUS(struct savanxp_random_status*): the generator's state. */
+    SAVANXP_SYS_RANDOM_STATUS = 75,
+    /* CLOCK_STATUS(struct savanxp_clock_status*): whether the date can be
+     * believed, where it came from and why not (docs/kernel/TIME.md). */
+    SAVANXP_SYS_CLOCK_STATUS = 76,
+    /* STORAGE_SNAPSHOT(index, struct savanxp_storage_device*, size): the
+     * index-th storage device, as SUN's SXN_SYS_STORAGE_SNAPSHOT. 1 when
+     * written, 0 past the last, -EINVAL for a size below V1 or a bad pointer.
+     * Any process may list them. */
+    SAVANXP_SYS_STORAGE_SNAPSHOT = 77,
+    /* DEVICE_SNAPSHOT(struct savanxp_device_info[], count, size): the hardware
+     * inventory, as SUN's SXN_SYS_DEVICE_SNAPSHOT. Returns how many instances
+     * there are (more than count when they did not fit), -EINVAL for a size
+     * below V1 or a bad buffer. Any process may read it. */
+    SAVANXP_SYS_DEVICE_SNAPSHOT = 78,
 };
 enum savanxp_identity_field {
     SAVANXP_IDENTITY_UID = 0,
@@ -146,4 +166,28 @@ enum savanxp_seek_whence {
 enum savanxp_fcntl_command {
     SAVANXP_F_GETFL = 1,
     SAVANXP_F_SETFL = 2,
+    /* Record locks (docs/kernel/FILE_LOCKS.md): value = struct
+     * savanxp_flock*. GETLK writes it back; SETLKW may block. */
+    SAVANXP_F_GETLK = 5,
+    SAVANXP_F_SETLK = 6,
+    SAVANXP_F_SETLKW = 7,
+};
+
+/* l_type of struct savanxp_flock. */
+enum savanxp_lock_type {
+    SAVANXP_F_RDLCK = 0,
+    SAVANXP_F_WRLCK = 1,
+    SAVANXP_F_UNLCK = 2,
+};
+
+/* POSIX's struct flock, as the kernel reads it. l_whence is a
+ * SAVANXP_SEEK_*: the range starts at l_start from there and runs l_len bytes,
+ * to the end of the file and past it when l_len is 0, and backwards from
+ * l_start when it is negative. */
+struct savanxp_flock {
+    int16_t l_type;
+    int16_t l_whence;
+    int32_t l_pid;
+    int64_t l_start;
+    int64_t l_len;
 };

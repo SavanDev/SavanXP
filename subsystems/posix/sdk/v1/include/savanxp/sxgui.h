@@ -68,6 +68,27 @@ struct sxgui_app {
 
     /* Owned by the frame: on_close was called for the request now standing. */
     int close_pending;
+
+    /* Drag and drop (docs/desktop/DRAG_AND_DROP.md); leave NULL to skip.
+     * As a target: on_drag_over is called for every enter and move of a drag
+     * over the main window, at x, y in its client area, with the effects the
+     * source allows; it answers the SAVANXP_DRAG_EFFECT_* the app would take
+     * there, or 0. Without it nothing is dropped here. on_drag_leave: the
+     * drag left, or ended elsewhere. on_drop: dropped at x, y with `effect`;
+     * read the formats with dragdata_get_format now. As a source
+     * (sxgui_app_drag_start): on_drag_end hears what the drop took, 0 for
+     * nothing; the toolkit has already been told the button came up. */
+    uint32_t (*on_drag_over)(struct sxgui_app *app, int x, int y, uint32_t effects);
+    void (*on_drag_leave)(struct sxgui_app *app);
+    void (*on_drop)(struct sxgui_app *app, int x, int y, uint32_t effect);
+    void (*on_drag_end)(struct sxgui_app *app, uint32_t effect);
+
+    /* The person changed a setting every window draws with
+     * (SAVANXP_WM_SETTINGS_*). The frame has already applied it (new faces
+     * in, an open context menu closed) and calls on_resize, so a layout
+     * measured from the text is measured again, then repaints; this hears
+     * which settings. NULL to skip. */
+    void (*on_settings)(struct sxgui_app *app, uint32_t changed);
 };
 
 /* Margin sxgui_app_autosize leaves to the right of and below the widgets'
@@ -101,6 +122,16 @@ void sxgui_content_bounds(const struct sxgui_widget *widgets, int widget_count, 
  * answer: progman is a launcher and wants room to grow, filesapp stretches its
  * panes with the window and starts with every rect at zero. */
 int sxgui_app_init(struct sxgui_app *app, const char *name, struct sxgui_widget *widgets, int widget_count);
+/* Puts the interface faces from /system/fonts in the text primitives' slots
+ * (docs/desktop/UI_FONTS.md); how many came from files, 0 when the program
+ * does not map libsxfont. sxgui_app_init calls it; a program that draws
+ * without sxgui_app (the desktop) calls it before it draws. */
+int sxgui_load_interface_faces(void);
+/* The person picked other faces (SAVANXP_WM_SETTINGS_FONTS, read with
+ * gfx_take_settings_changed): reads appearance.cfg again and installs its
+ * faces in place of the loaded ones. sxgui_app does it and repaints; a
+ * program with its own loop calls it itself. How many came from files. */
+int sxgui_reload_interface_faces(void);
 /* Asks for a usable area of width x height and waits briefly for the WM to
  * apply it, so the first frame is not shown at the old size. Returns 1 if the
  * WM has applied it, 0 if it did not arrive in time (it arrives later as
@@ -113,6 +144,12 @@ void sxgui_app_request_repaint(struct sxgui_app *app);
 void sxgui_app_quit(struct sxgui_app *app, int exit_code);
 /* Turns down the close on_close was called for (gfx_decline_close). */
 long sxgui_app_decline_close(struct sxgui_app *app);
+/* Drags these formats from the main window, allowing `effects`
+ * (SAVANXP_DRAG_EFFECT_*): call it from a pointer handler while the left
+ * button is held. The window manager has the pointer until the drag ends;
+ * on_drag_end says how. 0, or < 0 when the formats could not be stored. */
+int sxgui_app_drag_start(struct sxgui_app *app, const struct sxgui_clipboard_format *formats, int count,
+                         uint32_t effects);
 /* Blocks until the app quits; releases the gfx session and returns exit_code. */
 int sxgui_app_run(struct sxgui_app *app);
 

@@ -59,8 +59,12 @@ static bool posix_call_avoids_storage(process::Process& proc, const process::Sav
 #include <stdint.h>
 
 #include "kernel/heap.hpp"
+#include "kernel/inventory.hpp"
+#include "kernel/random.hpp"
+#include "kernel/random_crypto.hpp"
 #include "kernel/rtc.hpp"
 #include "kernel/smp.hpp"
+#include "kernel/storage.hpp"
 #include "kernel/sx.hpp"
 #include "kernel/fs.hpp"
 #include "kernel/sxfs.hpp"
@@ -634,6 +638,134 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
             context->rax = 0;
             return context;
         }
+        case SAVANXP_SYS_GETRANDOM: {
+            // The kernel generator (docs/kernel/RANDOM.md), as SUN's
+            // RANDOM_BYTES: copied out 256 bytes at a time, -EAGAIN while it
+            // is not seeded. GRND_NONBLOCK (1) and GRND_RANDOM (2) change
+            // nothing: there is one pool and it never blocks.
+            const uint64_t buffer = context->rdi;
+            const uint64_t length = context->rsi;
+            uint8_t chunk[256];
+            uint64_t done = 0;
+            if ((context->rdx & ~3ull) != 0 || length > random::kMaxRequest ||
+                (length != 0 && !vm::is_user_range_accessible(caller.address_space, buffer, length, true))) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_EINVAL));
+                return context;
+            }
+            if (length != 0 && !random::seeded()) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_EAGAIN));
+                return context;
+            }
+            while (done < length) {
+                const size_t take = length - done < sizeof(chunk) ? static_cast<size_t>(length - done) : sizeof(chunk);
+                if (!random::fill(chunk, take) || !write_to_process_memory(caller, buffer + done, chunk, take)) {
+                    random_crypto::wipe(chunk, sizeof(chunk));
+                    context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_EINVAL));
+                    return context;
+                }
+                done += take;
+            }
+            random_crypto::wipe(chunk, sizeof(chunk));
+            context->rax = length;
+            return context;
+        }
+        case SAVANXP_SYS_RANDOM_STATUS: {
+            random::Status status = {};
+            savanxp_random_status value = {};
+            random::status(status);
+            value.seeded = status.seeded ? 1u : 0u;
+            value.sources = status.sources;
+            value.pool_bits = status.pool_bits;
+            value.reseeds = status.reseeds;
+            context->rax = vm::is_user_range_accessible(caller.address_space, context->rdi, sizeof(value), true) &&
+                    write_to_process_memory(caller, context->rdi, &value, sizeof(value))
+                ? 0
+                : static_cast<uint64_t>(sx::negative_error(SAVANXP_EINVAL));
+            return context;
+        }
+        case SAVANXP_SYS_DEVICE_SNAPSHOT: {
+            // SUN's DEVICE_SNAPSHOT for POSIX programs: the same records, all
+            // of the inventory in one call.
+            static_assert(sizeof(savanxp_device_info) == sizeof(sxn_device_info),
+                "POSIX and SUN device records share one layout");
+            static_assert(offsetof(savanxp_device_info, name) == offsetof(sxn_device_info, name),
+                "POSIX and SUN device records share one layout");
+            static_assert(offsetof(savanxp_device_info, resources) == offsetof(sxn_device_info, resources),
+                "POSIX and SUN device records share one layout");
+            struct Copy {
+                Process* caller;
+                uint64_t user_out;
+                uint64_t capacity;
+                uint64_t record_size;
+                size_t length;
+            };
+            const uint64_t capacity = context->rsi;
+            const uint64_t size = context->rdx;
+            if (size < SAVANXP_DEVICE_INFO_V1_SIZE || size > 0x10000u || capacity > 0x10000u ||
+                (capacity != 0 &&
+                    !vm::is_user_range_accessible(caller.address_space, context->rdi, capacity * size, true))) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_EINVAL));
+                return context;
+            }
+            Copy copy = {&caller, context->rdi, capacity, size,
+                size < sizeof(sxn_device_info) ? static_cast<size_t>(size) : sizeof(sxn_device_info)};
+            inventory::Sink sink = {
+                [](const sxn_device_info& record, size_t index, void* raw) {
+                    const Copy& target = *static_cast<const Copy*>(raw);
+                    return index >= target.capacity ||
+                        write_to_process_memory(*target.caller, target.user_out + index * target.record_size, &record,
+                            target.length);
+                },
+                &copy, 0, 0, false};
+            const size_t total = inventory::snapshot(sink);
+            context->rax = sink.failed ? static_cast<uint64_t>(sx::negative_error(SAVANXP_EINVAL))
+                                       : static_cast<uint64_t>(total);
+            return context;
+        }
+        case SAVANXP_SYS_STORAGE_SNAPSHOT: {
+            // SUN's STORAGE_SNAPSHOT for POSIX programs: the same record,
+            // one device per call, shorter than its V1 size refused.
+            static_assert(sizeof(savanxp_storage_device) == sizeof(sxn_storage_device),
+                "POSIX and SUN storage records share one layout");
+            static_assert(offsetof(savanxp_storage_device, mount_point) == offsetof(sxn_storage_device, mount_point),
+                "POSIX and SUN storage records share one layout");
+            static_assert(offsetof(savanxp_storage_device, file_count) == offsetof(sxn_storage_device, file_count),
+                "POSIX and SUN storage records share one layout");
+            const uint64_t size = context->rdx;
+            sxn_storage_device device = {};
+            if (size < SAVANXP_STORAGE_DEVICE_V1_SIZE) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_EINVAL));
+                return context;
+            }
+            const size_t length = size < sizeof(device) ? static_cast<size_t>(size) : sizeof(device);
+            if (!vm::is_user_range_accessible(caller.address_space, context->rsi, length, true)) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_EINVAL));
+                return context;
+            }
+            if (!storage::snapshot(static_cast<size_t>(context->rdi), device)) {
+                context->rax = 0;
+                return context;
+            }
+            context->rax = write_to_process_memory(caller, context->rsi, &device, length)
+                ? 1
+                : static_cast<uint64_t>(sx::negative_error(SAVANXP_EINVAL));
+            return context;
+        }
+        case SAVANXP_SYS_CLOCK_STATUS: {
+            rtc::CivilStatus status = {};
+            savanxp_clock_status value = {};
+            rtc::civil_status(status);
+            value.valid = status.valid ? 1u : 0u;
+            value.source = status.source;
+            value.reason = status.reason;
+            value.now = status.now;
+            value.floor = rtc::kCivilFloor;
+            context->rax = vm::is_user_range_accessible(caller.address_space, context->rdi, sizeof(value), true) &&
+                    write_to_process_memory(caller, context->rdi, &value, sizeof(value))
+                ? 0
+                : static_cast<uint64_t>(sx::negative_error(SAVANXP_EINVAL));
+            return context;
+        }
         case SAVANXP_SYS_FSYNC:
         case SAVANXP_SYS_SYNC: {
             // fsync is the same barrier as sync, asked through a descriptor:
@@ -756,9 +888,15 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
             context->rax = 0;
             return context;
         }
-        case SAVANXP_SYS_FCNTL:
-            context->rax = static_cast<uint64_t>(fcntl_fd(caller, context->rdi, context->rsi, context->rdx));
+        case SAVANXP_SYS_FCNTL: {
+            // F_SETLKW parks the thread until the range is granted.
+            const int result = fcntl_fd(self, context->rdi, context->rsi, context->rdx);
+            if (result == kBlockedResult) {
+                return choose_next_context(context);
+            }
+            context->rax = static_cast<uint64_t>(result);
             return context;
+        }
         case SAVANXP_SYS_POLL: {
             const int result = poll_fds(
                 self,

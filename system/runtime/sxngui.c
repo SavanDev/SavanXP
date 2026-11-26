@@ -1,8 +1,80 @@
 /* The SXGUI application frame for SUN programs: see include/sxn/sxngui.h. */
 
 #include "sxn/sxngui.h"
+#include "sxn/sxnclip.h"
+#include "sxfont/ui.h"
+#include "sxn/sxnprofile.h"
 
+#include <stdlib.h>
 #include <string.h>
+
+/* ---- the interface faces ---------------------------------------------------- */
+
+/* A whole file for the interface faces' loader (sxfont/ui.h). */
+static void *sxngui_read_file(const char *path, size_t *size)
+{
+    long handle = sxn_open_file(path, SXN_FILE_READ);
+    if (handle < 0)
+    {
+        return 0;
+    }
+    struct sxn_file_info info;
+    void *data = 0;
+    if (sxn_query_file(handle, &info) == 0 && info.size > 0 && info.size < 16u * 1024u * 1024u)
+    {
+        size_t done = 0;
+        data = malloc((size_t)info.size);
+        while (data != 0 && done < info.size)
+        {
+            long got = sxn_read(handle, (char *)data + done, (unsigned long)(info.size - done));
+            if (got <= 0)
+            {
+                break;
+            }
+            done += (size_t)got;
+        }
+        if (data != 0 && done != info.size)
+        {
+            free(data);
+            data = 0;
+        }
+        *size = done;
+    }
+    (void)sxn_close(handle);
+    return data;
+}
+
+/* The person's appearance.cfg. A process with no profile of its own (the
+ * system's: windowd) draws for the session, and reads the session's. */
+static const char *sxngui_appearance_path(char *path, size_t capacity)
+{
+    const char *profile = sxn_profile_directory();
+
+    if (profile == 0 || strcmp(profile, "/") == 0)
+    {
+        return SXFONT_UI_SESSION_SETTINGS;
+    }
+    return sxn_settings_path(SXFONT_UI_SETTINGS_NAME, 0, path, capacity) == 0 ? path : 0;
+}
+
+int sxngui_load_interface_faces(void)
+{
+    char path[SXFONT_UI_PATH_MAX];
+
+    return sxfont_ui_load(sxngui_read_file, sxngui_appearance_path(path, sizeof(path)));
+}
+
+int sxngui_reload_interface_faces(void)
+{
+    char path[SXFONT_UI_PATH_MAX];
+
+    return sxfont_ui_reload(sxngui_read_file, sxngui_appearance_path(path, sizeof(path)));
+}
+
+void *sxngui_read_whole_file(const char *path, size_t *size)
+{
+    return sxngui_read_file(path, size);
+}
 
 /* ---- the toolkit's host ----------------------------------------------------- */
 
@@ -277,10 +349,18 @@ int sxngui_app_init(struct sxngui_app *app, const struct sxnwm_presentation_sour
     }
     memset(app, 0, sizeof(*app));
     sxgui_set_host(&k_sun_host);
+    (void)sxngui_load_interface_faces();
     sxgui_set_host_clipboard(&k_sun_host_clipboard);
+    app->wake_event = sxn_event_create(0);
+    if (app->wake_event < 0)
+    {
+        return (int)app->wake_event;
+    }
     result = sxnwm_connect(&app->wm);
     if (result < 0)
     {
+        (void)sxn_close(app->wake_event);
+        app->wake_event = -1;
         return (int)result;
     }
     if (presentation != 0)
@@ -329,6 +409,19 @@ void sxngui_app_request_repaint(struct sxngui_app *app)
     {
         app->needs_repaint = 1;
     }
+}
+
+long sxngui_app_wake(struct sxngui_app *app)
+{
+    if (app == 0 || app->wake_event <= 0)
+    {
+        return -SAVANXP_EINVAL;
+    }
+    /* The flag first, then the event: the loop clears the flag before it
+     * looks at the queue, so a wake that lands after the look sets both
+     * again and the next wait returns at once. */
+    __atomic_store_n(&app->wake_pending, 1, __ATOMIC_RELEASE);
+    return sxn_event_set(app->wake_event) < 0 ? -SAVANXP_EINVAL : 0;
 }
 
 void sxngui_app_quit(struct sxngui_app *app, int exit_code)
@@ -429,6 +522,175 @@ static void sxngui_popup_close(struct sxgui_popup_host *host)
     app->needs_repaint = 1;
 }
 
+/* ---- modeless windows ----------------------------------------------------------------
+ *
+ * Owned windows with SAVANXP_WM_WINDOW_MODELESS, each with a toolkit context
+ * of its own. The ids after the dialog's and the popup's are theirs. */
+#define SXNGUI_FIRST_WINDOW_ID 3u
+
+int sxngui_window_open(struct sxngui_app *app, struct sxngui_window *window, const char *title, int width,
+                       int height, struct sxgui_widget *widgets, int widget_count)
+{
+    int index;
+    long result;
+
+    if (app == 0 || window == 0 || app->wm.header == 0 || width <= 0 || height <= 0 || window->open)
+    {
+        return -SAVANXP_EINVAL;
+    }
+    for (index = 0; index < SXNGUI_MAX_WINDOWS && app->windows[index] != 0; ++index)
+    {
+    }
+    if (index == SXNGUI_MAX_WINDOWS)
+    {
+        return -SAVANXP_EBUSY;
+    }
+    window->app = app;
+    window->window_id = SXNGUI_FIRST_WINDOW_ID + (uint32_t)index;
+    result = sxnwm_window_open_ex(&app->wm, &window->wm, window->window_id, (uint32_t)width, (uint32_t)height,
+                                  title, SAVANXP_WM_WINDOW_ROLE_NORMAL, SAVANXP_WM_WINDOW_MODELESS, 0, 0);
+    if (result < 0)
+    {
+        return (int)result;
+    }
+    sxngui_fill_info(&window->info, &window->wm);
+    sxgui_context_init(&window->ui, window->wm.pixels, &window->info, widgets, widget_count);
+    window->open = 1;
+    window->needs_repaint = 1;
+    window->last_cursor_shape = 0;
+    app->windows[index] = window;
+    return 0;
+}
+
+void sxngui_window_close(struct sxngui_window *window)
+{
+    struct sxngui_app *app;
+    int index;
+
+    if (window == 0 || !window->open)
+    {
+        return;
+    }
+    app = window->app;
+    window->open = 0;
+    for (index = 0; index < SXNGUI_MAX_WINDOWS; ++index)
+    {
+        if (app->windows[index] == window)
+        {
+            app->windows[index] = 0;
+        }
+    }
+    (void)sxnwm_window_close(&app->wm, &window->wm, window->window_id);
+    app->needs_repaint = 1;
+}
+
+void sxngui_window_request_repaint(struct sxngui_window *window)
+{
+    if (window != 0)
+    {
+        window->needs_repaint = 1;
+    }
+}
+
+static struct sxngui_window *sxngui_window_by_id(struct sxngui_app *app, uint32_t window_id)
+{
+    for (int index = 0; index < SXNGUI_MAX_WINDOWS; ++index)
+    {
+        if (app->windows[index] != 0 && app->windows[index]->window_id == window_id)
+        {
+            return app->windows[index];
+        }
+    }
+    return 0;
+}
+
+static int sxngui_any_window(const struct sxngui_app *app)
+{
+    for (int index = 0; index < SXNGUI_MAX_WINDOWS; ++index)
+    {
+        if (app->windows[index] != 0)
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void sxngui_window_input(struct sxngui_window *window, const struct savanxp_wm_event *record)
+{
+    if (record->kind == SAVANXP_WM_EVENT_KEY)
+    {
+        const struct savanxp_input_event *key = &record->payload.key;
+
+        if (key->type == SAVANXP_INPUT_EVENT_RESIZED)
+        {
+            return;
+        }
+        if ((window->on_key != 0 && window->on_key(window, key)) || sxgui_handle_key(&window->ui, key))
+        {
+            window->needs_repaint = 1;
+        }
+    }
+    else if (record->kind == SAVANXP_WM_EVENT_POINTER)
+    {
+        int shape;
+
+        if (sxgui_handle_pointer(&window->ui, &record->payload.pointer))
+        {
+            window->needs_repaint = 1;
+        }
+        shape = sxgui_cursor_shape(&window->ui);
+        if (window->open && shape != window->last_cursor_shape &&
+            sxnwm_set_cursor_shape(&window->wm, (uint32_t)shape) == 0)
+        {
+            window->last_cursor_shape = shape;
+        }
+    }
+}
+
+static void sxngui_window_paint(struct sxngui_window *window)
+{
+    window->needs_repaint = 0;
+    sxgui_paint_content(&window->ui);
+    if (window->on_paint != 0)
+    {
+        window->on_paint(window);
+    }
+    sxgui_paint_overlay(&window->ui);
+    /* One that cannot be presented is not left open and blank. */
+    if (sxngui_present(&window->wm) < 0)
+    {
+        sxngui_window_close(window);
+    }
+}
+
+/* Each window's close button, then its painting. */
+static void sxngui_service_windows(struct sxngui_app *app)
+{
+    for (int index = 0; index < SXNGUI_MAX_WINDOWS; ++index)
+    {
+        struct sxngui_window *window = app->windows[index];
+
+        if (window != 0 && sxnwm_close_requested(&window->wm))
+        {
+            if (window->on_close != 0)
+            {
+                window->on_close(window);
+            }
+            sxngui_window_close(window);
+        }
+    }
+    for (int index = 0; index < SXNGUI_MAX_WINDOWS; ++index)
+    {
+        struct sxngui_window *window = app->windows[index];
+
+        if (window != 0 && window->needs_repaint)
+        {
+            sxngui_window_paint(window);
+        }
+    }
+}
+
 /* ---- input ---------------------------------------------------------------------- */
 
 static void sxngui_update_cursor(struct sxngui_app *app, struct sxnwm_client *window, int *last)
@@ -468,6 +730,120 @@ static void sxngui_key(struct sxngui_app *app, const struct savanxp_input_event 
     }
 }
 
+int sxngui_app_drag_start(struct sxngui_app *app, const struct sxgui_clipboard_format *formats, int count,
+                          uint32_t effects)
+{
+    struct savanxp_clipboard_entry entries[SAVANXP_CLIPBOARD_MAX_FORMATS];
+    long handle;
+    long result;
+
+    if (app == 0 || formats == 0 || count <= 0 || count > (int)SAVANXP_CLIPBOARD_MAX_FORMATS)
+    {
+        return -SAVANXP_EINVAL;
+    }
+    for (int index = 0; index < count; ++index)
+    {
+        uint32_t k = 0;
+        if (formats[index].name == 0)
+        {
+            return -SAVANXP_EINVAL;
+        }
+        for (; formats[index].name[k] != 0 && k + 1u < SAVANXP_CLIPBOARD_NAME_CAPACITY; ++k)
+        {
+            entries[index].name[k] = formats[index].name[k];
+        }
+        for (; k < SAVANXP_CLIPBOARD_NAME_CAPACITY; ++k)
+        {
+            entries[index].name[k] = 0;
+        }
+        entries[index].data = (uint64_t)(uintptr_t)formats[index].data;
+        entries[index].length = formats[index].length;
+    }
+    handle = sxn_dragdata_open(1);
+    if (handle < 0)
+    {
+        return (int)handle;
+    }
+    result = sxn_clipboard_set(handle, entries, (uint32_t)count);
+    (void)sxn_close(handle);
+    if (result < 0)
+    {
+        return (int)result;
+    }
+    return (int)sxnwm_drag_start(&app->wm, effects);
+}
+
+/* A drag record for the main window (docs/desktop/DRAG_AND_DROP.md). */
+static void sxngui_drag_event(struct sxngui_app *app, const struct savanxp_wm_drag_event *drag)
+{
+    switch (drag->phase)
+    {
+    case SAVANXP_WM_DRAG_ENTER:
+    case SAVANXP_WM_DRAG_OVER: {
+        uint32_t effect = app->on_drag_over != 0 ? app->on_drag_over(app, drag->x, drag->y, drag->effects) : 0u;
+        (void)sxnwm_drag_reply(&app->wm, drag->drag, effect & drag->effects);
+        app->needs_repaint = 1;
+        break;
+    }
+    case SAVANXP_WM_DRAG_LEAVE:
+        if (app->on_drag_leave != 0)
+        {
+            app->on_drag_leave(app);
+        }
+        app->needs_repaint = 1;
+        break;
+    case SAVANXP_WM_DRAG_DROP:
+        if (app->on_drop != 0)
+        {
+            app->on_drop(app, drag->x, drag->y, drag->effect);
+        }
+        app->needs_repaint = 1;
+        break;
+    case SAVANXP_WM_DRAG_END: {
+        /* The window manager kept the button's release: the toolkit and the
+         * app's hook hear it now, off the window, so nothing takes it for a
+         * click. */
+        struct savanxp_gui_pointer_event release = {-1, -1, 0, 0};
+        if (app->on_pointer == 0 || !app->on_pointer(app, &release))
+        {
+            (void)sxgui_handle_pointer(&app->ui, &release);
+        }
+        if (app->on_drag_end != 0)
+        {
+            app->on_drag_end(app, drag->effect);
+        }
+        app->needs_repaint = 1;
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/* SAVANXP_WM_EVENT_SETTINGS: the faces first, then everything measured and
+ * painted with them again. A context menu was measured with the old faces
+ * and is closed rather than left the wrong size. */
+static void sxngui_settings_event(struct sxngui_app *app, uint32_t changed)
+{
+    if ((changed & SAVANXP_WM_SETTINGS_FONTS) != 0u)
+    {
+        (void)sxngui_reload_interface_faces();
+        if (sxgui_context_menu_active(&app->ui))
+        {
+            sxgui_context_menu_close(&app->ui);
+        }
+    }
+    if (app->on_resize != 0)
+    {
+        app->on_resize(app);
+    }
+    if (app->on_settings != 0)
+    {
+        app->on_settings(app, changed);
+    }
+    app->needs_repaint = 1;
+}
+
 /* The main window's input, from the ring. */
 static void sxngui_drain_main(struct sxngui_app *app)
 {
@@ -475,6 +851,16 @@ static void sxngui_drain_main(struct sxngui_app *app)
 
     while (sxnwm_poll_input(&app->wm, &record) == 0)
     {
+        if (record.kind == SAVANXP_WM_EVENT_SETTINGS)
+        {
+            sxngui_settings_event(app, record.payload.settings.changed);
+            continue;
+        }
+        if (record.kind == SAVANXP_WM_EVENT_DRAG)
+        {
+            sxngui_drag_event(app, &record.payload.drag);
+            continue;
+        }
         if (record.kind == SAVANXP_WM_EVENT_KEY)
         {
             sxngui_key(app, &record.payload.key, 1);
@@ -518,8 +904,16 @@ static void sxngui_drain_owned(struct sxngui_app *app)
 {
     struct savanxp_wm_event record;
 
-    while ((app->dialog_window_open || app->popup_window_open) && sxnwm_poll_owned_input(&app->wm, &record) == 0)
+    while ((app->dialog_window_open || app->popup_window_open || sxngui_any_window(app)) &&
+           sxnwm_poll_owned_input(&app->wm, &record) == 0)
     {
+        struct sxngui_window *window = sxngui_window_by_id(app, record.window_id);
+
+        if (window != 0)
+        {
+            sxngui_window_input(window, &record);
+            continue;
+        }
         if (record.window_id == SXNGUI_POPUP_WINDOW_ID)
         {
             if (app->popup_window_open && record.kind == SAVANXP_WM_EVENT_POINTER &&
@@ -593,10 +987,11 @@ static void sxngui_paint(struct sxngui_app *app)
 }
 
 /* Sleep until the window has something (input, a resize, a close), a
- * dialog or the popup has input, or the next tick is due. */
+ * dialog or the popup has input, another thread woke the app, or the next
+ * tick is due. */
 static void sxngui_wait(struct sxngui_app *app, unsigned long next_tick_ms)
 {
-    int32_t handles[2];
+    int32_t handles[3];
     unsigned long count = 0;
     long timeout_ms = -1;
 
@@ -606,7 +1001,8 @@ static void sxngui_wait(struct sxngui_app *app, unsigned long next_tick_ms)
         timeout_ms = next_tick_ms > now ? (long)(next_tick_ms - now) : 0;
     }
     handles[count++] = (int32_t)app->wm.wake_fd;
-    if (app->dialog_window_open || app->popup_window_open)
+    handles[count++] = (int32_t)app->wake_event;
+    if (app->dialog_window_open || app->popup_window_open || sxngui_any_window(app))
     {
         handles[count++] = (int32_t)app->wm.events_fd;
     }
@@ -694,6 +1090,16 @@ int sxngui_app_run(struct sxngui_app *app)
         {
             app->close_pending = 0;
         }
+        /* A worker woke the window: its results are the app's to take, on
+         * this thread. */
+        if (__atomic_exchange_n(&app->wake_pending, 0, __ATOMIC_ACQ_REL))
+        {
+            if (app->on_wake != 0)
+            {
+                app->on_wake(app);
+            }
+            app->needs_repaint = 1;
+        }
         /* The interval is read on every pass: an app that offers a refresh
          * speed only has to write the field. */
         if (app->on_tick != 0 && app->tick_interval_ms != 0)
@@ -727,6 +1133,7 @@ int sxngui_app_run(struct sxngui_app *app)
         {
             break;
         }
+        sxngui_service_windows(app);
 
         if (app->needs_repaint)
         {
@@ -745,5 +1152,9 @@ int sxngui_app_run(struct sxngui_app *app)
         sxgui_dialog_end(&app->ui, 0);
     }
     app->ui.dialog_host = 0;
+    for (int index = 0; index < SXNGUI_MAX_WINDOWS; ++index)
+    {
+        sxngui_window_close(app->windows[index]);
+    }
     return app->exit_code;
 }

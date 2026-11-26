@@ -17,6 +17,14 @@ IOMMU=${SAVANXP_IOMMU:-}
 BOOT_OPTIONS=${SAVANXP_BOOT_OPTIONS:-}
 HEADLESS=${SAVANXP_HEADLESS:-OFF}
 JOBS=${SAVANXP_JOBS:-}
+case "${SAVANXP_QUIET:-}" in
+    1|ON|on|true|yes) QUIET=1 ;;
+    *) QUIET=0 ;;
+esac
+QEMU_DISK_OPTION=()
+QEMU_DISK_WRITE=0
+PREPARE_DISK_OPTION=()
+PREPARE_ERASE=()
 SMOKE_SCENARIO=""
 SMOKE_TIMEOUT=120
 SMOKE_TIMEOUT_SET=0
@@ -80,6 +88,32 @@ while [[ $# -gt 0 ]]; do
             HEADLESS=ON
             shift
             ;;
+        --disk-device|--disk-image)
+            [[ $# -ge 2 ]] || { echo "build.sh: $1 requires a path" >&2; exit 2; }
+            [[ ${#QEMU_DISK_OPTION[@]} -eq 0 ]] || {
+                echo "build.sh: specify only one QEMU disk" >&2
+                exit 2
+            }
+            QEMU_DISK_OPTION=("$1" "$2")
+            shift 2
+            ;;
+        --disk-write)
+            QEMU_DISK_WRITE=1
+            shift
+            ;;
+        --output|--device)
+            [[ "$COMMAND" == prepare-disk && $# -ge 2 && ${#PREPARE_DISK_OPTION[@]} -eq 0 ]] || {
+                echo "build.sh: prepare-disk takes one --output or --device path" >&2
+                exit 2
+            }
+            PREPARE_DISK_OPTION=("$1" "$2")
+            shift 2
+            ;;
+        --erase)
+            [[ "$COMMAND" == prepare-disk ]] || { echo "build.sh: --erase requires prepare-disk" >&2; exit 2; }
+            PREPARE_ERASE=(--erase)
+            shift
+            ;;
         --iommu)
             [[ $# -ge 2 ]] || { echo "build.sh: --iommu requires none, amd or intel" >&2; exit 2; }
             IOMMU=$2
@@ -115,9 +149,18 @@ while [[ $# -gt 0 ]]; do
             SMOKE_LIST=1
             shift
             ;;
+        --quiet)
+            QUIET=1
+            shift
+            ;;
+        --verbose)
+            QUIET=0
+            shift
+            ;;
         -h|--help)
             cat <<'EOF'
 Usage: ./build.sh [build|configure|kernel|userland|iso|run|debug|smoke|test|clean] [options]
+       ./build.sh prepare-disk (--output IMAGE | --device DISK --erase) [options]
 
 Options:
   --no-test-apps   omit diagnostic and test applications
@@ -130,6 +173,9 @@ Options:
   --gl              virtio hardware with virtio-vga-gl (virgl); needs virglrenderer
   --usb             add a QEMU xHCI controller with a USB keyboard and tablet
   --headless        do not open a graphical QEMU window
+  --disk-image PATH   run/debug with an existing SxFS image file
+  --disk-device PATH  run/debug with an existing SxFS block device, using a temporary overlay
+  --disk-write        persist guest writes when using --disk-device
   --iommu none|amd|intel  add an emulated IOMMU (smokes: overrides the scenario's)
   --boot-options S  extra kernel boot options for the development image
   --jobs N          pass a parallelism limit to Ninja
@@ -138,6 +184,10 @@ Options:
   --timeout SEC     smoke timeout in seconds (default: 120)
   --gpu-soak-iterations N  iterations for the gpu-soak scenario
   --list            list smoke scenarios and exit
+  --quiet           send build and test output to build/build-logs/ and print a
+                    summary: errors, warnings, failed or skipped tests
+                    (also SAVANXP_QUIET=1)
+  --verbose         print the full output even when SAVANXP_QUIET is set
 EOF
             exit 0
             ;;
@@ -147,6 +197,8 @@ EOF
             ;;
     esac
 done
+# The smoke runner and the port scripts read the same switch.
+export SAVANXP_QUIET=$QUIET
 
 # Keep the one-word smoke targets available on the native path too:
 # `./build.sh windowd-smoke` is equivalent to `./build.sh smoke windowd-smoke`.
@@ -199,6 +251,7 @@ SMOKE_USB=False
 SMOKE_USB_STICK_MIB=0
 SMOKE_NO_PS2=False
 SMOKE_NO_NETWORK=False
+SMOKE_NO_RNG=False
 SMOKE_CAPTURE_FIXTURE=False
 SMOKE_CLEAN_AUDIO_PREFERENCES=False
 SMOKE_USB_POINTER=mouse
@@ -206,6 +259,12 @@ SMOKE_USB_HUB=False
 SMOKE_USB_HOST=xhci
 SMOKE_IOMMU=none
 SMOKE_BOOT_OPTIONS=""
+# Also read from the catalog, so --smoke-command (which skips it) needs them too.
+SMOKE_UNSUPPORTED=""
+SMOKE_REQUIRES_VIRTIO=False
+SMOKE_NO_DISK=False
+SMOKE_EXTRA_DISK_MIB=0
+SMOKE_FAT_DISK_MIB=0
 if [[ "$COMMAND" == smoke ]]; then
     [[ -n "$SMOKE_SCENARIO" ]] || SMOKE_SCENARIO=smoke
     if [[ -n "$SMOKE_COMMAND_OVERRIDE" ]]; then
@@ -237,8 +296,10 @@ if [[ "$COMMAND" == smoke ]]; then
         SMOKE_CAPTURE_FIXTURE=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field capture_fixture)
         SMOKE_CLEAN_AUDIO_PREFERENCES=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field clean_audio_preferences)
         SMOKE_NO_NETWORK=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field no_network)
+        SMOKE_NO_RNG=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field no_rng)
         SMOKE_NO_DISK=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field no_disk)
         SMOKE_EXTRA_DISK_MIB=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field extra_disk_mib)
+        SMOKE_SECOND_AHCI=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field second_ahci)
         SMOKE_FAT_DISK_MIB=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field fat_disk_mib)
         SMOKE_USB=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field usb)
         SMOKE_USB_STICK_MIB=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field usb_stick_mib)
@@ -286,12 +347,31 @@ if [[ "$COMMAND" != smoke && -n "$SMOKE_GPU_SOAK_ITERATIONS" ]]; then
 fi
 
 case "$COMMAND" in
-    build|configure|kernel|userland|iso|run|debug|smoke|test|clean) ;;
+    build|configure|kernel|userland|iso|prepare-disk|run|debug|smoke|test|clean) ;;
     *)
         echo "build.sh: unknown command '$COMMAND'" >&2
         exit 2
         ;;
 esac
+
+if [[ "$COMMAND" == prepare-disk ]]; then
+    if [[ ${#PREPARE_DISK_OPTION[@]} -eq 0 ||
+          "${PREPARE_DISK_OPTION[0]}" == --device && ${#PREPARE_ERASE[@]} -eq 0 ||
+          "${PREPARE_DISK_OPTION[0]}" == --output && ${#PREPARE_ERASE[@]} -ne 0 ]]; then
+        echo "build.sh: use prepare-disk --output IMAGE or --device DISK --erase" >&2
+        exit 2
+    fi
+fi
+
+if [[ "$COMMAND" != run && "$COMMAND" != debug ]] &&
+    (( ${#QEMU_DISK_OPTION[@]} || QEMU_DISK_WRITE )); then
+    echo "build.sh: QEMU disk options require run or debug" >&2
+    exit 2
+fi
+if (( QEMU_DISK_WRITE )) && [[ "${QEMU_DISK_OPTION[0]:-}" != --disk-device ]]; then
+    echo "build.sh: --disk-write requires --disk-device" >&2
+    exit 2
+fi
 
 # Some ports own a multi-phase host smoke (build/install + more than one QEMU
 # boot).  The catalog only names the port entry point; the port keeps the
@@ -416,9 +496,29 @@ if [[ ! -f "$BUILD_DIR/CMakeCache.txt" ]]; then
     CONFIGURE_ARGS+=("-DCMAKE_TOOLCHAIN_FILE=$ROOT/cmake/toolchain-linux.cmake")
 fi
 
+# Quiet mode: a step's full output goes to build-logs/<log> and the console
+# gets one summary line, plus the warnings, errors or failed tests needed to
+# act on it. The step's exit status is kept. See docs/build/BUILD_CMAKE.md.
+LOG_DIR="$OUTPUT_ROOT/build-logs"
+run_step() {
+    local kind=$1 label=$2 log="$LOG_DIR/$3"
+    shift 3
+    if ((QUIET == 0)); then
+        "$@"
+        return
+    fi
+    mkdir -p "$LOG_DIR"
+    local start=$SECONDS status=0
+    "$@" >"$log" 2>&1 || status=$?
+    python3 "$ROOT/tools/build_log_summary.py" --kind "$kind" --label "$label" \
+        --status "$status" --seconds "$((SECONDS - start))" \
+        --root "$ROOT" --build-dir "$BUILD_DIR" "$log"
+    return "$status"
+}
+
 configure() {
-    echo "==> Configuring $BUILD_DIR ($BUILD_TYPE)"
-    cmake "${CONFIGURE_ARGS[@]}"
+    ((QUIET)) || echo "==> Configuring $BUILD_DIR ($BUILD_TYPE)"
+    run_step configure "configure ($BUILD_TYPE)" configure.log cmake "${CONFIGURE_ARGS[@]}"
 }
 
 build_target() {
@@ -426,7 +526,16 @@ build_target() {
     shift
     local args=(--build "$BUILD_DIR" --target "$target")
     [[ -z "$JOBS" ]] || args+=(--parallel "$JOBS")
-    cmake "${args[@]}" "$@"
+    # Quiet mode keeps Ninja's reason for every step in the log, so the summary
+    # can say why a build ran far more steps than a commit costs.
+    ((QUIET == 0)) || set -- "$@" -- -d explain
+    run_step ninja "build $target" "build-$target.log" cmake "${args[@]}" "$@"
+}
+
+run_ctest() {
+    local label=$1 log=$2
+    shift 2
+    run_step ctest "$label" "$log" ctest --test-dir "$BUILD_DIR" --output-on-failure "$@"
 }
 
 case "$COMMAND" in
@@ -453,11 +562,19 @@ case "$COMMAND" in
         configure
         build_target savanxp_iso
         ;;
+    prepare-disk)
+        configure
+        build_target savanxp_install_files
+        exec python3 "$ROOT/tools/prepare_disk.py" "${PREPARE_DISK_OPTION[@]}" "${PREPARE_ERASE[@]}" \
+            --boot "$OUTPUT_ROOT/image" --diskfs "$OUTPUT_ROOT/diskfs" --tools "$OUTPUT_ROOT/tools" \
+            --config "$ROOT/boot/limine-installed.conf" --sync "$ROOT/tools/sxfs_sync.py" \
+            --python "$(command -v python3)" --sudo "$(<"$OUTPUT_ROOT/tools/sudo.path")"
+        ;;
     smoke)
         if [[ -n "$SMOKE_HOST_TEST" ]]; then
             configure
             build_target savanxp_tests
-            ctest --test-dir "$BUILD_DIR" --output-on-failure -R "^${SMOKE_HOST_TEST}$"
+            run_ctest "ctest $SMOKE_HOST_TEST" "ctest-$SMOKE_HOST_TEST.log" -R "^${SMOKE_HOST_TEST}$"
             exit $?
         fi
         configure
@@ -513,8 +630,10 @@ case "$COMMAND" in
         [[ "$SMOKE_CAPTURE_FIXTURE" == True ]] && SMOKE_ARGS+=(--capture-fixture)
         [[ "$SMOKE_CLEAN_AUDIO_PREFERENCES" == True ]] && SMOKE_ARGS+=(--clean-audio-preferences)
         [[ "$SMOKE_NO_NETWORK" == True ]] && SMOKE_ARGS+=(--no-network)
+        [[ "$SMOKE_NO_RNG" == True ]] && SMOKE_ARGS+=(--no-rng)
         [[ "$SMOKE_NO_DISK" == True ]] && SMOKE_ARGS+=(--no-disk)
         [[ "$SMOKE_EXTRA_DISK_MIB" == 0 ]] || SMOKE_ARGS+=(--extra-disk-mib "$SMOKE_EXTRA_DISK_MIB")
+        [[ "$SMOKE_SECOND_AHCI" == True ]] && SMOKE_ARGS+=(--second-ahci)
         if [[ "$SMOKE_FAT_DISK_MIB" != 0 ]]; then
             build_target savanxp_fat_image
             SMOKE_ARGS+=(--fat-disk-mib "$SMOKE_FAT_DISK_MIB" --fat-image "$OUTPUT_ROOT/tools/fat-image")
@@ -560,13 +679,19 @@ case "$COMMAND" in
         ;;
     run|debug)
         configure
-        build_target savanxp
+        if (( ${#QEMU_DISK_OPTION[@]} )); then
+            build_target savanxp_image
+        else
+            build_target savanxp
+            QEMU_DISK_OPTION=(--disk-image "$OUTPUT_ROOT/disk.img")
+        fi
         QEMU_ARGS=(
             --image-root "$OUTPUT_ROOT/image"
-            --disk-image "$OUTPUT_ROOT/disk.img"
+            "${QEMU_DISK_OPTION[@]}"
             --accel "$ACCEL"
             --smp "$SMP"
         )
+        (( QEMU_DISK_WRITE == 0 )) || QEMU_ARGS+=(--disk-write)
         [[ "$VIRTIO" == ON ]] && QEMU_ARGS+=(--virtio)
         [[ "$GL" == ON ]] && QEMU_ARGS+=(--gl)
         [[ "$USB" == ON ]] && QEMU_ARGS+=(--usb)
@@ -578,7 +703,7 @@ case "$COMMAND" in
     test)
         configure
         build_target savanxp_tests
-        ctest --test-dir "$BUILD_DIR" --output-on-failure
+        run_ctest ctest ctest.log
         ;;
     clean)
         # CMake removes generated outputs it owns, but the persistent image is

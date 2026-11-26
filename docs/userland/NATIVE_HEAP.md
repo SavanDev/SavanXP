@@ -16,8 +16,17 @@ One allocator serves every program, in `subsystems/posix/sdk/v1/runtime/posix.c`
 (`sx_malloc` and the rest, aliased to `malloc`, `free`, `realloc`, `calloc`,
 `aligned_alloc`):
 
-- First fit over a list of blocks per arena, split on allocation, coalesced on
-  free, 16-byte alignment (`max_align_t` on x86-64).
+- First fit over a list of the free blocks of every arena, the most recently
+  freed first, split on allocation, coalesced on free, 16-byte alignment
+  (`max_align_t` on x86-64). The blocks of each arena also stay in a list in
+  address order, which is what coalescing walks. A free block's two links live
+  in its own payload, so the list costs no memory.
+- `malloc` looks only at free blocks, so its cost follows fragmentation, not
+  the number of blocks in use. Until 2026-11-22 it walked every block, in use
+  or free, and a program holding many small allocations paid for all of them
+  on each call. Web Viewer's engine test, with a DOM of 4000 elements, took
+  100 s in the guest to style a page and now takes under a second
+  ([WEBVIEWER_ENGINE.md](../desktop/WEBVIEWER_ENGINE.md#known-costs)).
 - A **bootstrap arena** of 256 KiB in the BSS (`SX_HEAP_SIZE`). It needs no
   system call: the kernel maps the BSS at exec.
 - Then up to **8 arenas** (`SX_ARENA_CAPACITY`) from the **page source**,
@@ -75,6 +84,29 @@ weak in the runtime with POSIX `EXIT` and strong in `sxn_runtime.c` with
 the hook the call came back, the `hlt` after it raised #GP in ring 3, and the
 process ended with status 141 whatever it had asked for. `nativetest` checks
 that returning from `main`, `exit` and `__stack_chk_fail` give their own.
+`exit()` first runs the `atexit` handlers, newest first (up to 32); `_exit`,
+`abort`, `assert` and `__stack_chk_fail` go to `sx_process_exit` without
+them.
+
+**The C library's platform is the third set of hooks.** Every libc function
+that needs the date, the time since boot, a sleep, randomness, the pid or the
+identity reaches it through six hooks (`savanxp/libc.h`):
+`sx_clock_epoch_seconds`, `sx_clock_monotonic_ns`, `sx_clock_sleep_ms`,
+`sx_entropy_fill`, `sx_process_id` and `sx_identity_query`. Weak and POSIX in
+the runtime; in `sxn_runtime.c`, `sxn_system_time`, `sxn_clock_ns`, a timed
+`sxn_wait_address`, `sxn_random_bytes`, `sxn_info` and `sxn_query_identity`.
+Before them `time()` in a native program fell back to the uptime, and
+`getentropy`, `getpid` and `nanosleep` failed, all on `ENOSYS`. They are what
+lets one shared library -- OpenSSL, which asks the program for `time`,
+`gettimeofday` and `getentropy` -- serve both subsystems. `nativetest` checks
+each against the native call; `atexit-order` and `atexit-abort` check the
+handlers.
+
+`gettimeofday` and `clock_gettime(CLOCK_REALTIME)` are the date, as POSIX
+says, not the uptime they used to return: the clock's second carried by the
+monotonic clock, so it has a sub-second part and does not step back within a
+second; it follows the date again when someone sets it more than two seconds
+away. Every other clock id is the time since boot.
 
 Not chosen:
 

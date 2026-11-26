@@ -17,6 +17,12 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   release ISO in its own output root, the checks before publishing, tag, assets,
   release notes and the GitHub release.
 
+## Changelog — `changelog/`
+
+- [`vX.Y.Z.md`](changelog/) — the notes of each released version, one file per
+  version. [`CHANGELOG.md`](../CHANGELOG.md) holds only what is not released yet
+  and lists these files; [`RELEASING.md`](build/RELEASING.md) moves a version here.
+
 ## Kernel — `kernel/`
 
 - [`ARCH.md`](kernel/ARCH.md) — the architecture boundary: what lives in `arch/x86_64`
@@ -45,6 +51,9 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   to the serial port, who each line is attributed to, and who may read it
   (`SXN_SYS_LOG_READ`).
 - [`VIRTIO.md`](kernel/VIRTIO.md) — the virtio-pci transport and its MMIO rules.
+- [`RANDOM.md`](kernel/RANDOM.md) — the kernel's CSPRNG: the BLAKE2s pool and
+  ChaCha20 generator, which sources are credited (virtio-rng, RDSEED), why an
+  unseeded machine refuses, and its SUN, POSIX and Linux faces.
 - [`IOMMU.md`](kernel/IOMMU.md) — the IOMMU layer: reading the IVRS and DMAR at
   boot, the rules a table must pass, AMD-Vi with one identity domain behind the
   `iommu` boot option, per-device domains and isolation groups, interrupt
@@ -55,10 +64,21 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   `/rescue` in memory and the `/disk` alias, the rescue system, how a request
   finds its driver, the rules the VFS enforces for all of them, and what still
   names SxFS.
+- [`FILE_LOCKS.md`](kernel/FILE_LOCKS.md) — byte-range file locks: one table, the
+  POSIX and SUN owner policies, where they are released, how a waiter is
+  granted, `EDEADLK`, and the limits.
 - [`INPUT.md`](kernel/INPUT.md) — the input layer: how drivers register, why
   registration order decides which keyboard and pointer win, and the keyboard
   core that turns set 1 key positions into keys, text and modifiers, and the
   pointer speed applied to relative mice.
+- [`DEVICE_INVENTORY.md`](kernel/DEVICE_INVENTORY.md) — the hardware inventory:
+  what is listed and what each instance hangs from, ids that are never reused,
+  the states and their reasons, how drivers report what they took, who owns a
+  function and the ranges claimed in it, recorded resources, and
+  `SXN_SYS_DEVICE_SNAPSHOT`.
+- [`DRIVER_LIFECYCLE.md`](kernel/DRIVER_LIFECYCLE.md) — a driver's start, quiesce
+  and stop: what a failed start gives back, taking an interrupt handler back
+  safely, failure injection, and the RTL8139 as the first driver written to it.
 - [`USB_HOST_CONTROLLERS.md`](kernel/USB_HOST_CONTROLLERS.md) — xHCI, EHCI, UHCI and OHCI
   behind one controller table: start order, taking them from the firmware,
   EHCI's companion routing, each one's schedule, and what QEMU cannot test.
@@ -183,6 +203,9 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
 - [`DISK_MANAGEMENT.md`](userland/DISK_MANAGEMENT.md) — Disk Management: the window,
   why storage is reached through calls and not `/dev/disk<n>`, the SxFS GPT type GUID,
   the rules for the operations that write, and its tests.
+- [`DEVICE_MANAGER.md`](userland/DEVICE_MANAGER.md) — Device Manager: the two views,
+  where a device goes and how it is named, the problem marks, Properties, the
+  selection kept by id, its tests and what is pending.
 - [`LOG_VIEWER.md`](userland/LOG_VIEWER.md) — Log Viewer: the system log on screen,
   by subsystem and by program, how it spots problems, and `logview --print`.
 - [`SETUP_AND_UPDATES.md`](userland/SETUP_AND_UPDATES.md) — the planned setup and
@@ -212,7 +235,13 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
 - [`GRAPHICS_PERF.md`](desktop/GRAPHICS_PERF.md) — graphics measurements and the
   interpretation of the performance tables.
 - [`UI_FONTS.md`](desktop/UI_FONTS.md) — the UI, caption and console faces, the
-  rule that every UI font is 1-bit, and how to change a face.
+  rule that every UI font is 1-bit, the faces from files, choosing them
+  (`appearance.cfg`) and how a change reaches running programs, and how to
+  change a shipped face.
+- [`FONT_LIBRARY.md`](desktop/FONT_LIBRARY.md) — `libsxfont`, scalable TrueType
+  fonts at run time over FreeType: the API, the v35 hinting and gasp smoothing,
+  metrics as Windows reports them, the glyph cache, face matching and
+  substitutes, where font files live, and the Win32 path through `winhost`.
 - [`START_MENU.md`](desktop/START_MENU.md) — the Start menu: Programs and Settings
   cascades from progman's catalog, the cascade's timing and placement, why it is one
   level deep, the banner and its edition switch.
@@ -223,20 +252,25 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   `sxgui_context_menu_open`).
 - [`DISPLAY_PROPERTIES.md`](desktop/DISPLAY_PROPERTIES.md) — Display Properties:
   the wallpaper configuration (`desktop.cfg`) and how the desktop follows it,
-  the shipped wallpapers, and changing the resolution while the session runs
-  (the session's largest mode, the layout after a change, `display.cfg`).
+  the shipped wallpapers, the Appearance tab (the interface's fonts and
+  Effects), and changing the resolution while the session runs (the
+  session's largest mode, the layout after a change, `display.cfg`).
 - [`IMAGE_VIEWER.md`](desktop/IMAGE_VIEWER.md) — the SUN Image Viewer: BMP/PNG/JPEG,
   fit and zoom, scrolling and folder navigation, fullscreen, decode limits and tests.
-- [`FILES.md`](desktop/FILES.md) — Files, the file browser: the toolbar,
-  address bar, history and Properties, the toolbar widgets
+- [`FILES.md`](desktop/FILES.md) — Files, the file browser: My Computer (the
+  mounted volumes as drives, in groups), the toolbar, address bar, history and Properties, the toolbar widgets
   (`SXGUI_FLAG_TOOLBAR`), Cut, Copy and Paste with the shared copy engine
   (`file_copy.c`) and the progress dialog, the Large Icons and Details views
-  over one widget (`SXGUI_ICONVIEW`), the per-size icon caches and their RAM,
+  over one widget (`SXGUI_ICONVIEW`) and its group headers, the per-size icon caches and their RAM,
   and what is next.
 - [`CLIPBOARD.md`](desktop/CLIPBOARD.md) — the system clipboard (`/dev/clipboard`):
   a set of named formats replaced whole, the media-type names and the UTF-8
   text format every subsystem converts to, the capacity, how each subsystem
   reaches it, and what is missing for copy and paste between subsystems.
+- [`DRAG_AND_DROP.md`](desktop/DRAG_AND_DROP.md) — drag and drop between
+  programs: `/dev/dragdata`, `windowd`'s drag request and events, what
+  each subsystem builds on them (Files as a source, Notepad and Win32's
+  `WM_DROPFILES` as targets), and what it does not do.
 - [`FILE_DIALOG.md`](desktop/FILE_DIALOG.md) — the common Open and Save As
   dialogs for SUN programs (`sxnfiledlg.h`): the window, what its buttons do,
   the non-blocking API, and what it leaves out.
@@ -250,6 +284,10 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   selftest plus visual scenario.
 - [`WEBVIEWER.md`](desktop/WEBVIEWER.md) — Web Viewer, the native SUN browser prototype:
   its frontend/I/O and rendering contracts, CSS subset, and remaining limits.
+- [`WEBVIEWER_ENGINE.md`](desktop/WEBVIEWER_ENGINE.md) — Web Viewer's engine libraries:
+  NetSurf's MIT libraries vendored and built for SUN and the host, what they
+  may ask the program for, the libdom/libcss glue and selection handler, and
+  their tests.
 
 ## Media — `media/`
 
@@ -285,7 +323,11 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
 ## Networking — `net/`
 
 - [`NETWORKING.md`](net/NETWORKING.md) — TCP guarantees, independent bounded servicing,
-  asynchronous close/TIME_WAIT, windows, fault injection and the minimal DNS client.
+  asynchronous close/TIME_WAIT, windows, fault injection and SUN's shared DNS
+  resolver (`sxndns`).
+- [`HTTP.md`](net/HTTP.md) — SUN's HTTP/1.1 loader (`sxnhttp`): the request it
+  sends, the framings it reads and the ones it refuses, redirects, budgets,
+  cancellation and its tests.
 
 ## Roadmaps — `roadmaps/`
 
@@ -333,6 +375,10 @@ all its phases have landed; the links to it move with it.
 - [`DRM_PORT_ROADMAP.md`](roadmaps/open/DRM_PORT_ROADMAP.md) — not planned: porting
   OpenBSD's DRM drivers (`i915` first, `amdgpu` last) on a Linux interface layer
   of our own, when to start, the kernel prerequisites and phases DP0-DP6.
+- [`PORTABILITY_ROADMAP.md`](roadmaps/open/PORTABILITY_ROADMAP.md) — a second 64-bit
+  architecture: what NT's HAL did and did not do, the split of `arch` into CPU
+  and `platform`, what stands in the way on `master`, aarch64 on QEMU `virt`
+  as the first target, and phases P1-P9.
 - [`DRIVERS_ROADMAP.md`](roadmaps/open/DRIVERS_ROADMAP.md) — native driver registries,
   common device/resource/I/O lifetime, general Plug and Play and safe removal,
   plus a SUN Device Manager inspired by Windows XP, with staged acceptance gates.
@@ -350,9 +396,15 @@ all its phases have landed; the links to it move with it.
   Windows XP Solitaire: the chosen architecture (own PE32 DLLs over a 64-bit
   SUN host, no Windows code in the kernel), the paths rejected, the two
   kernel slices, and phases W0-W7 with their acceptance gates.
-- [`WEBVIEWER_ROADMAP.md`](roadmaps/open/WEBVIEWER_ROADMAP.md) — Web Viewer's network-first
-  SUN migration and HTTP/HTTPS plan, implementation checkpoint and verification;
-  later integration of the pinned Ladybird engine and its acceptance gates.
+- [`WIN32_WORDPAD_ROADMAP.md`](roadmaps/open/WIN32_WORDPAD_ROADMAP.md) — the second
+  Win32 profile, Windows XP WordPad on its original MFC: why RichEdit is written
+  here and OLE kept to the minimum, real fonts from a system rasterizer,
+  comdlg32's own file dialogs, no printer, what the clipboard and drag and
+  drop gain, and phases WP1-WP11.
+- [`WEBVIEWER_ROADMAP.md`](roadmaps/open/WEBVIEWER_ROADMAP.md) — Web Viewer, the native
+  browser: its direction (downloads first, its own layout over NetSurf's MIT
+  libraries, the modern web left to SSL and SSW), the completed network stages
+  N1–N5 with their checkpoints, and the stages D1 and E1–E7.
 - [`FAT_ROADMAP.md`](roadmaps/open/FAT_ROADMAP.md) — the planned FAT driver: FatFs adopted
   under `vendor/`, how it maps onto `fs::Driver`, why the root stays SxFS, the
   ESP at `/boot`, and the phases.
@@ -381,6 +433,11 @@ all its phases have landed; the links to it move with it.
   for BMP, PNG and JPEG and the decoders under it in `libsximg`: what exists, the
   decisions (memory-only decoders, caller-owned pixels, JPEG written from T.81,
   size limits, who opens an image by default) and phases I1-I7.
+- [`REMOVABLE_MEDIA_ROADMAP.md`](roadmaps/open/REMOVABLE_MEDIA_ROADMAP.md) — CD and DVD
+  drives, USB first: 2048-byte media over `umass`, discs that come and go, an
+  ISO9660/Joliet driver written from ECMA-119, automount by a SUN service (discs
+  read-only, USB sticks writable as the session's user), eject in both
+  subsystems, the volume as a desktop icon, and phases O1-O8.
 
 ## Third-party code — `third-party/`
 

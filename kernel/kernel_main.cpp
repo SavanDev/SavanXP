@@ -24,9 +24,12 @@
 #include "kernel/gpu_device.hpp"
 #include "kernel/heap.hpp"
 #include "kernel/input.hpp"
+#include "kernel/inventory.hpp"
+#include "kernel/lifecycle_selftest.hpp"
 #include "kernel/ioapic.hpp"
 #include "kernel/iommu.hpp"
 #include "kernel/net.hpp"
+#include "kernel/random.hpp"
 #include "kernel/nvme.hpp"
 #include "kernel/nic.hpp"
 #include "kernel/panic.hpp"
@@ -45,6 +48,7 @@
 #include "kernel/smp.hpp"
 #include "kernel/subsystem.hpp"
 #include "kernel/storage.hpp"
+#include "kernel/string.hpp"
 #include "kernel/usb.hpp"
 #include "kernel/sxfs.hpp"
 #include "kernel/timer.hpp"
@@ -266,9 +270,21 @@ namespace
     uacpi_glue::dump_pci_routing();
     boot_screen::show("Scanning PCI bus");
     pci::initialize();
+    // Ids for the computer and every function, before any driver takes one
+    // (docs/kernel/DEVICE_INVENTORY.md).
+    inventory::initialize();
     if (boot::has_option(boot_info.cmdline, "iommu-selftest"))
     {
         iommu::selftest();
+    }
+    // Before any class core takes a device: the drivers written to the start
+    // and stop contracts, started and stopped over and over
+    // (docs/kernel/DRIVER_LIFECYCLE.md).
+    size_t lifecycle_length = 0;
+    if (const char* lifecycle_names =
+            boot::option_value(boot_info.cmdline, "lifecycle-selftest", lifecycle_length))
+    {
+        lifecycle::run_boot_selftest(lifecycle_names, lifecycle_length);
     }
     // USB before input and storage: its class drivers register keyboards,
     // pointers and disks like any other driver (docs/roadmaps/done/USB_ROADMAP.md).
@@ -279,6 +295,7 @@ namespace
     if (boot::has_option(boot_info.cmdline, "nousb"))
     {
         console::write_line("usb: disabled by the nousb boot option");
+        inventory::pci_boot_option(0x0c, 0x03);
     }
     else
     {
@@ -315,6 +332,24 @@ namespace
     else
     {
         console::printf("display: no driver claimed the hardware\n");
+    }
+    // The firmware's framebuffer has no PCI function of its own to list:
+    // the GPU behind it stays unclaimed, which is what it is.
+    if (display::bound_driver() == &fb_gpu::driver() && boot_info.framebuffer.available)
+    {
+        inventory::PlatformDevice framebuffer = {};
+        framebuffer.device_class = SXN_DEVICE_CLASS_DISPLAY;
+        framebuffer.state = SXN_DEVICE_STARTED;
+        framebuffer.flags = SXN_DEVICE_FIRMWARE;
+        framebuffer.name = "Firmware framebuffer";
+        framebuffer.driver = "framebuffer";
+        framebuffer.location = "boot";
+        framebuffer.resources[0].kind = SXN_DEVICE_RESOURCE_MEMORY;
+        framebuffer.resources[0].start =
+            reinterpret_cast<uint64_t>(boot_info.framebuffer.address) - boot_info.hhdm_offset;
+        framebuffer.resources[0].length = boot_info.framebuffer.pitch * boot_info.framebuffer.height;
+        framebuffer.resource_count = 1;
+        (void)inventory::platform_add(framebuffer);
     }
     gpu_device::initialize();
     ui::initialize(boot_info.framebuffer);
@@ -355,6 +390,9 @@ namespace
         console::write("nic: no driver claimed the hardware\n");
     }
     net::initialize();
+    // The generator after PCI, so virtio-rng can seed it, and before any
+    // process asks it for bytes (docs/kernel/RANDOM.md).
+    random::initialize();
     // Storage: the same driver registry as display and audio, except that the
     // devices of every driver COEXIST, so probe_all runs every enumerate
     // instead of stopping at the first. Priority fixes the device order:
@@ -414,7 +452,33 @@ namespace
     sxfs::initialize();
     fs::register_driver(sxfs::driver());
     fs::register_driver(fat::driver());
-    const size_t root_mount = fs::mount_any(fs::kRootMountPoint);
+    size_t root_length = 0;
+    const char* root = boot::option_value(boot_info.cmdline, "root", root_length);
+    size_t root_mount = fs::kInvalidMount;
+    size_t system_disk = block::kInvalidDevice;
+    if (root == nullptr) {
+        root_mount = fs::mount_any(fs::kRootMountPoint);
+    } else {
+        constexpr char partuuid[] = "PARTUUID=";
+        constexpr size_t prefix_size = sizeof(partuuid) - 1;
+        if (root_length > prefix_size && memcmp(root, partuuid, prefix_size) == 0) {
+            const size_t device = partition::device_by_partuuid(root + prefix_size, root_length - prefix_size);
+            if (device != block::kInvalidDevice) {
+                block::DeviceInfo info = {};
+                if (block::device_info(device, info)) {
+                    console::printf("storage: root PARTUUID selects %s\n", info.name);
+                }
+                partition::Info slice = {};
+                if (partition::info(device, slice)) {
+                    system_disk = slice.parent_index;
+                }
+                root_mount = fs::mount(device, fs::kRootMountPoint);
+            }
+        }
+        if (root_mount == fs::kInvalidMount) {
+            console::write_line("storage: requested root volume unavailable");
+        }
+    }
 
     if (!vfs::ready())
     {
@@ -423,9 +487,9 @@ namespace
     // attach is separate from mount because the metadata is read before vfs::
     // is ready to receive vnodes.
     const bool disk_mounted = fs::attach(root_mount);
-    // The boot volume at /boot, read-only: what Limine loaded the kernel from.
+    // Installed systems use the EFI partition on the selected system disk.
     if (disk_mounted) {
-        (void)storage::mount_boot_volume();
+        (void)storage::mount_boot_volume(system_disk);
     }
 
     const MemorySummary memory = summarize_memory(boot_info);
@@ -478,6 +542,12 @@ namespace
     // The system runs from its disk. Without one, the initramfs under /rescue
     // still holds an init and a shell (docs/kernel/FILESYSTEMS.md).
     const char* init_path = disk_mounted ? "/bin/init" : "/rescue/bin/init";
+    // Every driver has started: exclusive PCI claims, on the records alone
+    // (docs/kernel/DEVICE_INVENTORY.md).
+    if (boot::has_option(boot_info.cmdline, "inventory-selftest"))
+    {
+        inventory::selftest();
+    }
     console::printf(
         "handoff: starting %s (%s, root %s)\n",
         init_path,

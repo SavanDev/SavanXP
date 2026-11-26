@@ -467,6 +467,26 @@ long savanxp_fsync(int fd) {
     return syscall1(SAVANXP_SYS_FSYNC, (unsigned long)fd);
 }
 
+long savanxp_getrandom(void* buffer, unsigned long length, unsigned flags) {
+    return syscall3(SAVANXP_SYS_GETRANDOM, (unsigned long)buffer, length, (unsigned long)flags);
+}
+
+long random_status(struct savanxp_random_status* status) {
+    return syscall1(SAVANXP_SYS_RANDOM_STATUS, (unsigned long)status);
+}
+
+long clock_status(struct savanxp_clock_status* status) {
+    return syscall1(SAVANXP_SYS_CLOCK_STATUS, (unsigned long)status);
+}
+
+long storage_snapshot(unsigned long index, struct savanxp_storage_device* device) {
+    return syscall3(SAVANXP_SYS_STORAGE_SNAPSHOT, index, (unsigned long)device, sizeof(*device));
+}
+
+long device_snapshot(struct savanxp_device_info* devices, unsigned long count) {
+    return syscall3(SAVANXP_SYS_DEVICE_SNAPSHOT, (unsigned long)devices, count, sizeof(*devices));
+}
+
 long fscheck(struct savanxp_fscheck_report* report) {
     return syscall1(SAVANXP_SYS_FSCHECK, (unsigned long)report);
 }
@@ -641,7 +661,9 @@ static int clipboard_copy_name(char *field, const char *name) {
     return length != 0;
 }
 
-int clipboard_set_formats(const struct clipboard_format* formats, int count) {
+/* The format calls, on the clipboard or on the drag's store: the same set of
+ * formats behind two device nodes (docs/desktop/DRAG_AND_DROP.md). */
+static int store_set_formats(const char* path, const struct clipboard_format* formats, int count) {
     if (formats == 0 || count <= 0 || count > (int)SAVANXP_CLIPBOARD_MAX_FORMATS) {
         return -(int)SAVANXP_EINVAL;
     }
@@ -660,7 +682,7 @@ int clipboard_set_formats(const struct clipboard_format* formats, int count) {
     request.entries = (uint64_t)(uintptr_t)entries;
     request.count = (uint32_t)count;
 
-    long fd = clipboard_open(SAVANXP_OPEN_WRITE);
+    long fd = savanxp_open_mode(path, SAVANXP_OPEN_WRITE);
     if (fd < 0) {
         return (int)fd;
     }
@@ -669,7 +691,7 @@ int clipboard_set_formats(const struct clipboard_format* formats, int count) {
     return (int)result;
 }
 
-int clipboard_get_format(const char* name, void* buffer, int capacity) {
+static int store_get_format(const char* path, const char* name, void* buffer, int capacity) {
     if (name == 0 || capacity < 0 || (buffer == 0 && capacity != 0)) {
         return -(int)SAVANXP_EINVAL;
     }
@@ -681,7 +703,7 @@ int clipboard_get_format(const char* name, void* buffer, int capacity) {
     request.buffer = (uint64_t)(uintptr_t)buffer;
     request.capacity = (uint32_t)capacity;
 
-    long fd = clipboard_open(SAVANXP_OPEN_READ);
+    long fd = savanxp_open_mode(path, SAVANXP_OPEN_READ);
     if (fd < 0) {
         return (int)fd;
     }
@@ -690,7 +712,7 @@ int clipboard_get_format(const char* name, void* buffer, int capacity) {
     return result < 0 ? (int)result : (int)request.length;
 }
 
-int clipboard_enum_format(int index, char* name, int name_capacity) {
+static int store_enum_format(const char* path, int index, char* name, int name_capacity) {
     if (index < 0 || name == 0 || name_capacity <= 0) {
         return -(int)SAVANXP_EINVAL;
     }
@@ -698,7 +720,7 @@ int clipboard_enum_format(int index, char* name, int name_capacity) {
     memset(&request, 0, sizeof(request));
     request.index = (uint32_t)index;
 
-    long fd = clipboard_open(SAVANXP_OPEN_READ);
+    long fd = savanxp_open_mode(path, SAVANXP_OPEN_READ);
     if (fd < 0) {
         return (int)fd;
     }
@@ -714,6 +736,30 @@ int clipboard_enum_format(int index, char* name, int name_capacity) {
     }
     name[length] = '\0';
     return (int)request.length;
+}
+
+int clipboard_set_formats(const struct clipboard_format* formats, int count) {
+    return store_set_formats("/dev/clipboard", formats, count);
+}
+
+int clipboard_get_format(const char* name, void* buffer, int capacity) {
+    return store_get_format("/dev/clipboard", name, buffer, capacity);
+}
+
+int clipboard_enum_format(int index, char* name, int name_capacity) {
+    return store_enum_format("/dev/clipboard", index, name, name_capacity);
+}
+
+int dragdata_set_formats(const struct clipboard_format* formats, int count) {
+    return store_set_formats("/dev/dragdata", formats, count);
+}
+
+int dragdata_get_format(const char* name, void* buffer, int capacity) {
+    return store_get_format("/dev/dragdata", name, buffer, capacity);
+}
+
+int dragdata_enum_format(int index, char* name, int name_capacity) {
+    return store_enum_format("/dev/dragdata", index, name, name_capacity);
 }
 
 long gpu_open(void) {
@@ -866,9 +912,27 @@ __attribute__((weak, noreturn)) void sx_process_exit(int code) {
     }
 }
 
-/* Every way the runtime ends a process comes here: crt0 when main returns,
- * _exit, abort, a failed assert and __stack_chk_fail. */
+/* atexit(): C asks for at least 32; exit() calls them newest first, once
+ * each. _exit, abort, a failed assert and __stack_chk_fail end the process
+ * without them, through sx_process_exit. */
+#define SX_ATEXIT_MAX 32
+static void (*g_atexit_handlers[SX_ATEXIT_MAX])(void);
+static int g_atexit_count;
+
+int atexit(void (*handler)(void)) {
+    if (handler == 0 || g_atexit_count >= SX_ATEXIT_MAX) {
+        return -1;
+    }
+    g_atexit_handlers[g_atexit_count++] = handler;
+    return 0;
+}
+
+/* crt0 when main returns, and exit() itself. */
 void exit(int code) {
+    while (g_atexit_count > 0) {
+        void (*handler)(void) = g_atexit_handlers[--g_atexit_count];
+        handler();
+    }
     sx_process_exit(code);
 }
 

@@ -1012,6 +1012,43 @@ uint64_t random_u64() {
     return random_u64_local();
 }
 
+bool hardware_seed_u64(uint64_t& value) {
+    uint32_t eax = 0;
+    uint32_t ebx = 0;
+    uint32_t ecx = 0;
+    uint32_t edx = 0;
+
+    cpuid(0, 0, eax, ebx, ecx, edx);
+    if (eax < 7) {
+        return false;
+    }
+    cpuid(7, 0, eax, ebx, ecx, edx);
+    if ((ebx & (1u << 18)) == 0) {
+        return false;
+    }
+    // RDSEED may run dry under load; Intel's guidance is to retry with a pause.
+    for (uint32_t attempt = 0; attempt < 64; ++attempt) {
+        uint8_t success = 0;
+        asm volatile("rdseed %0; setc %1" : "=r"(value), "=qm"(success));
+        if (success != 0) {
+            return true;
+        }
+        asm volatile("pause");
+    }
+    return false;
+}
+
+bool hardware_random_u64(uint64_t& value) {
+    for (uint32_t attempt = 0; g_rdrand_available && attempt < 16; ++attempt) {
+        uint8_t success = 0;
+        asm volatile("rdrand %0; setc %1" : "=r"(value), "=qm"(success));
+        if (success != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Estado FPU/SSE limpio capturado en el boot; se copia a cada proceso nuevo
  * para que arranque con la FPU en un estado valido (MXCSR con excepciones
  * enmascaradas), en vez de un FXRSTOR sobre bytes en cero. */
@@ -1281,6 +1318,48 @@ bool register_interrupt_handler(uint8_t vector, IrqHandler handler, InterruptEoi
     // entrada a medio escribir.
     asm volatile("" ::: "memory");
     slot.count = static_cast<uint8_t>(slot.count + 1);
+    return true;
+}
+
+bool unregister_interrupt_handler(uint8_t vector, IrqHandler handler) {
+    if (vector >= kIdtEntryCount || handler == nullptr) {
+        return false;
+    }
+    // IF=0 on this core keeps a nested dispatch from reading the chain while
+    // it closes up; the kernel lock keeps the other cores out of it.
+    const uint64_t flags = save_and_disable_interrupts();
+    ExternalHandlerSlot& slot = g_external_handlers[vector];
+    bool found = false;
+    for (uint8_t index = 0; index < slot.count; ++index) {
+        if (slot.handlers[index] == handler) {
+            found = true;
+        } else if (found) {
+            slot.handlers[index - 1] = slot.handlers[index];
+        }
+    }
+    if (found) {
+        slot.count = static_cast<uint8_t>(slot.count - 1);
+        slot.handlers[slot.count] = nullptr;
+    }
+    restore_interrupts(flags);
+    return found;
+}
+
+uint8_t interrupt_handler_count(uint8_t vector) {
+    return vector < kIdtEntryCount ? g_external_handlers[vector].count : 0;
+}
+
+bool unregister_irq_handler(uint8_t irq, IrqHandler handler) {
+    if (irq >= kIrqCount) {
+        return false;
+    }
+    const uint8_t vector = static_cast<uint8_t>(kPicVectorBase + irq);
+    if (!unregister_interrupt_handler(vector, handler)) {
+        return false;
+    }
+    if (g_external_handlers[vector].count == 0) {
+        disable_irq(irq);
+    }
     return true;
 }
 

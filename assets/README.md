@@ -15,6 +15,9 @@ assets/
       mime/                     file-type catalog (Tango 0.8.90)
         16x16/
         32x32/
+  fonts/
+    liberation/                 Liberation 2.1.5, the scalable document faces,
+                                copied as they are into /system/fonts
   licenses/                     *.notice and extracted license texts,
                                 staged into /system/licenses
 ```
@@ -64,6 +67,15 @@ line to the `.ini`: no code changes, no rebuild.
 The names follow freedesktop's Icon Naming Specification (`text-x-generic`,
 `image-x-generic`, ...), which is what makes it possible to change art source
 without rewriting the mapping.
+
+A few names in `/icons` are house art rather than Tango, for what the
+catalog has no icon for: `application-x-linux`, the drives Files' My
+Computer shows (`drive-harddisk`, `drive-optical`, `drive-removable-media`)
+and Device Manager's device classes (`device-*`, some of them the system's
+own icons under a second name; see `docs/userland/DEVICE_MANAGER.md`).
+They are drawn to [`ICON_STYLE.md`](../docs/desktop/ICON_STYLE.md), live in
+`icons/16x16` and `icons/32x32`, and `HOUSE_ICONS` in
+`tools/gen_mime_icons.py` emits them next to the catalog.
 
 ## Cursors
 
@@ -135,9 +147,10 @@ The source fonts live in `assets/desktop/fonts/`:
 fonts/
   unifont.hex              GNU UniFont 17.0.04 (bitmap, console/terminal)
   ms_sans_serif.sfd        Wine's MS Sans Serif, wine-11.20 (bitmap, desktop body)
+  MSSansSerif.ttf          its 13px strike as TrueType (genfont.py sfdttf), /system/fonts
   LICENSE-LGPL-2.1.txt     GNU LGPL 2.1 (Wine's MS Sans Serif)
   NotoSans-Regular.ttf     Noto Sans Regular v1.06 (boot screen wordmark)
-  RetroSans.ttf            Retro Sans (proportional pixel, window captions)
+  RetroSans.ttf            Retro Sans (proportional pixel, window captions), /system/fonts
   PixelSans.ttf            Pixel Sans (spare proportional pixel face)
   ImpactfulBits.ttf        Impactful Bits (spare proportional pixel face)
   readme.txt               SpicyGame pixel fonts, CC0
@@ -146,7 +159,12 @@ fonts/
 
 Unlike the PNGs, the fonts are **not** converted during the normal build: they
 are baked by hand with `tools/font/genfont.py` and the resulting `.inc` tables
-are committed. UniFont comes from the canonical `.hex` (crisp 8x16 bitmaps).
+are committed. The interface also loads the body and caption faces from
+`/system/fonts` at run time: `RetroSans.ttf` as it is, and `MSSansSerif.ttf`,
+the 13px strike written as TrueType by `genfont.py sfdttf` (needs fontTools)
+and committed like the tables. The tables stay as the fallback, and
+`ui-face-files-test` holds each file to its table pixel for pixel
+([`docs/desktop/UI_FONTS.md`](../docs/desktop/UI_FONTS.md#interface-faces-from-files)). UniFont comes from the canonical `.hex` (crisp 8x16 bitmaps).
 The desktop body is the hand-drawn 13px bitmap strike of Wine's MS Sans Serif,
 read straight from the `.sfd` (no extra Python packages). Window captions use
 RetroSans at 17px, its native pixel grid, with no faux-bold; the TTF modes
@@ -158,6 +176,13 @@ wordmark. PixelSans and ImpactfulBits are baked at 13px as committed spares
 into any binary yet. Provenance and licenses in
 `docs/third-party/THIRD_PARTY_PROVENANCE.md`.
 
+The scalable faces programs draw documents with are another matter:
+`assets/fonts/liberation/` holds Liberation Sans, Serif and Mono 2.1.5 in
+their four styles, unmodified, with the release's `LICENSE` and `AUTHORS`.
+Nothing bakes them. The build copies the twelve `.ttf` files into
+`/system/fonts`, and `libsxfont` rasterizes them at run time
+([`docs/desktop/FONT_LIBRARY.md`](../docs/desktop/FONT_LIBRARY.md)).
+
 To regenerate (from the repository root):
 
 ```
@@ -166,6 +191,8 @@ python tools/font/genfont.py unifont --hex assets/desktop/fonts/unifont.hex \
     --out system/gfx/console_font_unifont.inc
 python tools/font/genfont.py sfd --sfd assets/desktop/fonts/ms_sans_serif.sfd --size 13 \
     --out system/gfx/gfx_font_noto.inc
+python tools/font/genfont.py sfdttf --sfd assets/desktop/fonts/ms_sans_serif.sfd --size 13 \
+    --family "MS Sans Serif" --out assets/desktop/fonts/MSSansSerif.ttf
 python tools/font/genfont.py noto --ttf assets/desktop/fonts/RetroSans.ttf --size 17 \
     --prefix SX_TITLE \
     --out system/gfx/gfx_font_title.inc

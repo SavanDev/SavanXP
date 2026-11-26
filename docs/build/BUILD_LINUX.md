@@ -8,8 +8,12 @@ staging, and host tests.
 
 The host needs:
 
-- Clang/LLVM (`clang`, `ld.lld`, `llvm-objcopy`, `llvm-readelf`, and `llvm-ar`,
-  which assembles the SDK sysroot's archives)
+- Clang/LLVM (`clang`, `ld.lld`, `llvm-objcopy`, `llvm-readelf`, `llvm-ar`,
+  which assembles the SDK sysroot's archives, and `llvm-nm`, which checks
+  what the NetSurf libraries ask for)
+- Perl and gperf, which generate parts of the NetSurf libraries at build time
+  ([WEBVIEWER_ENGINE.md](../desktop/WEBVIEWER_ENGINE.md#what-upstream-generates);
+  `SAVANXP_PERL` and `SAVANXP_GPERF` override them)
 - `flock` (util-linux), which serializes the SDK sysroot's assembly
 - CMake and Ninja
 - Python 3 with Pillow
@@ -22,7 +26,7 @@ The host needs:
 On Arch Linux, the core set is:
 
 ```bash
-pacman -S clang lld llvm cmake ninja make python-pillow \
+pacman -S clang lld llvm cmake ninja make python-pillow perl gperf \
   qemu-system-x86 edk2-ovmf libisoburn
 ```
 
@@ -56,10 +60,13 @@ Ports are independent from the base CMake target and use the same SxFS image:
 ./ports/ffmpeg/build.sh
 ./ports/ffmpeg/smoke.sh
 ./ports/ccleste/build.sh
+./ports/tinycc/build.sh
 ```
 
 `ccleste` downloads its pinned upstream archive and hash-verifies it, then
 installs the game assets from that same archive under `/games/celeste`.
+`tinycc` clones its pinned revision and installs `/bin/tcc` with its tree under
+`/system/tcc` ([ports/tinycc/README.md](../../ports/tinycc/README.md)).
 
 A port installer requires an existing valid image and the `sxfs-cli` produced by
 the base build. It never resets the image.

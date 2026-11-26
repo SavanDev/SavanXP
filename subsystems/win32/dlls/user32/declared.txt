@@ -1,0 +1,33 @@
+# user32.dll: entry points exported so that imports resolve, with no behaviour
+# yet (docs/userland/WIN32.md, "Declared entry points"). Name, argument
+# bytes popped (or cdecl, or data), and the value returned. A function moves
+# out of this table when it is written.
+
+AdjustWindowRectEx             16  0
+CharNextW                       4  0
+CharToOemA                      8  0
+CharToOemBuffA                 12  0
+CharUpperW                      4  0
+ClipCursor                      4  0
+CopyAcceleratorTableW          12  0
+DefFrameProcW                  20  0
+DefMDIChildProcW               16  0
+DestroyCursor                   4  0
+DestroyIcon                     4  0
+GetMonitorInfoW                 8  0
+GetTabbedTextExtentA           20  0
+GetTabbedTextExtentW           20  0
+GrayStringW                    36  0
+LoadBitmapW                     8  0
+MessageBoxA                    16  0
+MonitorFromWindow               8  0
+OemToCharBuffA                 12  0
+ReuseDDElParam                 20  0
+SendDlgItemMessageA            20  0
+SetCursor                       4  0
+SetWindowContextHelpId          8  0
+TabbedTextOutW                 32  0
+TranslateMDISysAccel            8  0
+UnpackDDElParam                16  0
+wsprintfW                   cdecl  0
+wvsprintfW                     12  0
