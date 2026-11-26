@@ -316,6 +316,12 @@ of them (`lseek`, `ftruncate`, `fstat`, `rmdir`).
 - `SXN_SYS_DELETE_DIRECTORY` (`0x1052`): rdi = absolute path. An empty
   directory, through POSIX's `rmdir_path`, then the volume is synced; the
   root is `-EINVAL`.
+- `SXN_SYS_SET_OWNER` (`0x1053`): rdi = absolute path, rsi = uid, rdx = gid,
+  `SXN_KEEP_ID` to keep either. POSIX's `chown_path` underneath: only a caller
+  acting as the system (`-EPERM`), and, like `chown`, the volume is not synced;
+  the next rename or flush makes it durable. `audiod`'s save worker gives the
+  person their preferences with it; `nativetest` checks both ids, a kept one,
+  a relative path, a missing file, and the user's refusal.
 
 `nativetest` writes, seeks and reads back a file, past its end, grows and
 cuts it, opens it to write in place, refuses the size change and a write to

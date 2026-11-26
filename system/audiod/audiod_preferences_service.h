@@ -7,21 +7,17 @@ static uint32_t g_preferences_master = 100, g_preferences_muted;
 static uint64_t g_preferences_generation, g_preferences_saved, g_preferences_child_generation;
 static uint64_t g_preferences_dirty_ms, g_preferences_retry_ms, g_preferences_observe_ms, g_preferences_failed;
 static long g_preferences_child = -1;
-static int g_preferences_command = -1, g_preferences_reply = -1, g_preferences_saving;
+static long g_preferences_command = -1, g_preferences_reply = -1;
+static int g_preferences_saving;
 static void audiod_copy_name(char*, const char*);
 static uint32_t audiod_inventory(struct savanxp_audio_endpoint*);
-static int audiod_process(uint32_t pid, struct savanxp_process_info* process) {
-    unsigned long index;
-    for (index = 0; index < 1024; ++index) {
-        if (proc_info(index,process) <= 0) return 0;
-        if (process->pid == pid) return 1;
-    }
-    return 0;
+static int audiod_process(uint32_t pid, struct sxn_process_query* process) {
+    return pid != 0 && sxn_process_query((long)pid,process) >= 0 && process->pid == pid;
 }
 
 static void audiod_preferences_changed(void) {
     if (!g_preferences_enabled) return;
-    ++g_preferences_generation; g_preferences_dirty_ms = uptime_ms();
+    ++g_preferences_generation; g_preferences_dirty_ms = audiod_now_ms();
 }
 static void audiod_preferences_attach(struct audiod_stream* stream) {
     struct savanxp_audio_application_key key = {0};
@@ -81,12 +77,12 @@ static void audiod_preferences_observe(uint64_t now, int force) {
     int changed = 0;
     if (!g_preferences_enabled || (!force && now < g_preferences_observe_ms)) return;
     g_preferences_observe_ms = now+100;
-    volume = audio_get_volume(g_audio_fd); muted = audio_get_muted(g_audio_fd);
+    volume = audiod_audio_get_volume(g_audio_fd); muted = audiod_audio_get_muted(g_audio_fd);
     if (volume >= 0 && volume <= 100 && muted >= 0 && muted <= 1 &&
         ((uint32_t)volume != g_preferences_master || (uint32_t)muted != g_preferences_muted)) {
         g_preferences_master = (uint32_t)volume; g_preferences_muted = (uint32_t)muted; changed = 1;
     }
-    if (savanxp_ioctl(g_audio_fd,AUDIO_IOC_CAPTURE_GET_STATE,(unsigned long)(uintptr_t)&input) == 0 &&
+    if (sxn_device_control(g_audio_fd,AUDIO_IOC_CAPTURE_GET_STATE,(unsigned long)(uintptr_t)&input) == 0 &&
         (input.volume != g_preferences.input_volume || input.muted != g_preferences.input_muted)) {
         g_preferences.input_volume = input.volume; g_preferences.input_muted = input.muted; changed = 1;
     }
@@ -127,7 +123,7 @@ static void audiod_preferences_load(void) {
     } else if (bytes != -SAVANXP_ENOENT) { g_preferences_load_failed = 1; g_preferences_error = (int)bytes; }
     bytes = audiod_preference_read_file("audio.cfg",text,16);
     if (bytes >= 0 && savanxp_audio_master_decode(text,(size_t)bytes,&volume,&muted)) {
-        (void)audio_set_volume(g_audio_fd,(int)volume); (void)audio_set_muted(g_audio_fd,(int)muted);
+        (void)audiod_audio_set_volume(g_audio_fd,(int)volume); (void)audiod_audio_set_muted(g_audio_fd,(int)muted);
     } else if (bytes != -SAVANXP_ENOENT) {
         g_preferences_load_failed = 1; g_preferences_error = bytes < 0 ? (int)bytes : -SAVANXP_EINVAL;
     }
@@ -139,11 +135,11 @@ static void audiod_preferences_load(void) {
         else if (ep->id == g_preferences.input && (ep->flags&SAVANXP_AUDIO_CAPTURE)) selection.direction = SAVANXP_AUDIO_CAPTURE;
         else continue;
         selection.id = ep->id;
-        if (savanxp_ioctl(g_audio_fd,AUDIO_IOC_SELECT_ENDPOINT,(unsigned long)(uintptr_t)&selection) < 0)
-            eprintf("audiod: saved connector could not be restored\n");
+        if (sxn_device_control(g_audio_fd,AUDIO_IOC_SELECT_ENDPOINT,(unsigned long)(uintptr_t)&selection) < 0)
+            audiod_print("audiod: saved connector could not be restored\n");
     }
-    (void)savanxp_ioctl(g_audio_fd,AUDIO_IOC_CAPTURE_SET_VOLUME,g_preferences.input_volume);
-    (void)savanxp_ioctl(g_audio_fd,AUDIO_IOC_CAPTURE_SET_MUTED,g_preferences.input_muted);
+    (void)sxn_device_control(g_audio_fd,AUDIO_IOC_CAPTURE_SET_VOLUME,g_preferences.input_volume);
+    (void)sxn_device_control(g_audio_fd,AUDIO_IOC_CAPTURE_SET_MUTED,g_preferences.input_muted);
     if (g_preferences.headphones) {
         count = audiod_inventory(endpoints);
         if (!savanxp_jack_policy_enable(&g_jack_policy,endpoints,count)) {
@@ -153,9 +149,9 @@ static void audiod_preferences_load(void) {
                     (SAVANXP_AUDIO_PLAYBACK|SAVANXP_AUDIO_AVAILABLE)) g_jack_policy.fallback_id = g_preferences.fallback;
         }
     }
-    bytes = audio_get_volume(g_audio_fd); if (bytes >= 0) g_preferences_master = (uint32_t)bytes;
-    bytes = audio_get_muted(g_audio_fd); if (bytes >= 0) g_preferences_muted = (uint32_t)bytes;
-    if (g_preferences_load_failed) eprintf("audiod: invalid or unreadable sound preferences; using available defaults\n");
+    bytes = audiod_audio_get_volume(g_audio_fd); if (bytes >= 0) g_preferences_master = (uint32_t)bytes;
+    bytes = audiod_audio_get_muted(g_audio_fd); if (bytes >= 0) g_preferences_muted = (uint32_t)bytes;
+    if (g_preferences_load_failed) audiod_print("audiod: invalid or unreadable sound preferences; using available defaults\n");
 }
 static long audiod_preferences_reply(struct audiod_native_client* client, uint32_t request, int result) {
     struct savanxp_audiod_record record = {0};
@@ -170,29 +166,33 @@ static long audiod_preferences_reply(struct audiod_native_client* client, uint32
     return sxn_write(client->write_handle,&record,sizeof(record));
 }
 static int audiod_preferences_start_worker(void) {
-    const char* argv[] = {"/bin/audiod","--save-preferences"};
-    int command[2], reply[2];
+    char* argv[] = {(char*)AUDIOD_IMAGE_PATH,(char*)"--save-preferences",0};
+    struct sxn_spawn_request request;
+    int32_t command[2], reply[2];
     long result;
-    result = savanxp_pipe(command); if (result < 0) return (int)result;
-    result = savanxp_pipe(reply);
-    if (result < 0) { (void)savanxp_close(command[0]); (void)savanxp_close(command[1]); return (int)result; }
-    result = spawn_fd(argv[0],argv,2,command[0],reply[1]);
-    (void)savanxp_close(command[0]); (void)savanxp_close(reply[1]);
-    if (result < 0) { (void)savanxp_close(command[1]); (void)savanxp_close(reply[0]); return (int)result; }
+    result = sxn_pipe_create(command); if (result < 0) return (int)result;
+    result = sxn_pipe_create(reply);
+    if (result < 0) { (void)sxn_close(command[0]); (void)sxn_close(command[1]); return (int)result; }
+    sxn_spawn_request_init(&request,argv[0],argv,2);
+    request.std_handles[0] = (int32_t)command[0]; request.std_handles[1] = (int32_t)reply[1];
+    /* The pipes as its standard input and output, and nothing else. */
+    result = sxn_spawn_ex(&request);
+    (void)sxn_close(command[0]); (void)sxn_close(reply[1]);
+    if (result < 0) { (void)sxn_close(command[1]); (void)sxn_close(reply[0]); return (int)result; }
     g_preferences_child = result; g_preferences_command = command[1]; g_preferences_reply = reply[0];
     (void)sxn_set_nonblocking(g_preferences_command,1); (void)sxn_set_nonblocking(g_preferences_reply,1);
     return 0;
 }
 static void audiod_preferences_stop_worker(void) {
     int status;
-    if (g_preferences_command >= 0) (void)savanxp_close(g_preferences_command);
-    if (g_preferences_reply >= 0) (void)savanxp_close(g_preferences_reply);
+    if (g_preferences_command >= 0) (void)sxn_close(g_preferences_command);
+    if (g_preferences_reply >= 0) (void)sxn_close(g_preferences_reply);
     g_preferences_command = g_preferences_reply = -1;
     if (g_preferences_child > 0) {
-        struct savanxp_process_info process;
-        if (audiod_process((uint32_t)g_preferences_child,&process) && process.state != SAVANXP_PROC_ZOMBIE)
-            (void)savanxp_kill((int)g_preferences_child,9);
-        (void)savanxp_waitpid((int)g_preferences_child,&status);
+        struct sxn_process_query process;
+        if (audiod_process((uint32_t)g_preferences_child,&process) && process.state != SXN_PROCESS_ENDED)
+            (void)sxn_terminate(g_preferences_child,9);
+        (void)sxn_waitpid(g_preferences_child,&status);
     }
     g_preferences_child = -1; g_preferences_saving = 0;
 }
@@ -204,7 +204,7 @@ static int audiod_preferences_start_save(void) {
     request.bytes = (uint32_t)savanxp_audio_preferences_encode(&g_preferences,request.text,sizeof(request.text));
     request.master_volume = g_preferences_master; request.master_muted = g_preferences_muted;
     if (!request.bytes) return -SAVANXP_EINVAL;
-    result = savanxp_write(g_preferences_command,&request,16+request.bytes);
+    result = sxn_write(g_preferences_command,&request,16+request.bytes);
     if (result == 16+(long)request.bytes) {
         g_preferences_saving = 1; g_preferences_child_generation = g_preferences_generation; return 0;
     }
@@ -216,7 +216,7 @@ static void audiod_preferences_tick(uint64_t now) {
     audiod_preferences_observe(now,0);
     if (g_preferences_saving) {
         int32_t status = -1;
-        long got = savanxp_read(g_preferences_reply,&status,sizeof(status));
+        long got = sxn_read(g_preferences_reply,&status,sizeof(status));
         if (got != -SAVANXP_EAGAIN) {
             g_preferences_saving = 0;
             if (got != sizeof(status)) { status = SAVANXP_EIO; audiod_preferences_stop_worker(); }
@@ -262,30 +262,30 @@ static void audiod_preferences_tick(uint64_t now) {
  * for. Returns once the last change is durable, its save failed, there is no
  * worker to save with, or `limit_ms` passed. */
 static void audiod_preferences_finish(uint64_t limit_ms) {
-    const uint64_t deadline = uptime_ms() + limit_ms;
+    const uint64_t deadline = audiod_now_ms() + limit_ms;
 
     /* A volume set in the last 100 ms has not been seen yet. */
-    audiod_preferences_observe(uptime_ms(),1);
+    audiod_preferences_observe(audiod_now_ms(),1);
     g_preferences_dirty_ms = 0;
     g_preferences_retry_ms = 0;
-    while (g_preferences_enabled && g_preferences_child >= 0 && uptime_ms() < deadline) {
+    while (g_preferences_enabled && g_preferences_child >= 0 && audiod_now_ms() < deadline) {
         if (!g_preferences_saving && g_preferences_saved == g_preferences_generation) {
-            eprintf("audiod: sound preferences saved\n");
+            audiod_print("audiod: sound preferences saved\n");
             return;
         }
         if (!g_preferences_saving && g_preferences_failed == g_preferences_generation) {
             break;
         }
-        audiod_preferences_tick(uptime_ms());
-        sleep_ms(10);
+        audiod_preferences_tick(audiod_now_ms());
+        audiod_sleep_ms(10);
     }
     if (g_preferences_enabled && g_preferences_saved != g_preferences_generation) {
-        eprintf("audiod: the last sound preferences were not saved\n");
+        audiod_print("audiod: the last sound preferences were not saved\n");
     }
 }
 static void audiod_handle_preferences(struct audiod_native_client* client, const unsigned char* data, size_t length) {
     struct savanxp_audiod_preference_request request;
-    uint64_t now = uptime_ms();
+    uint64_t now = audiod_now_ms();
     if (length != sizeof(request)) return;
     memcpy(&request,data,sizeof(request));
     if (request.version != SAVANXP_AUDIOD_CONTROL_VERSION || request.reserved || !request.request_id) return;

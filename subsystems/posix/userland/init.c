@@ -261,7 +261,7 @@ static int run_automation_spec(const char* spec) {
     const char* ffmpegload_argv[] = {"/bin/ffmpegload", 0};
     const char* audiostream_argv[] = {"/bin/audiotest", "--stream", 0};
     const char* audiostream_quiet_argv[] = {"/bin/audiotest", "--stream-quiet", 0};
-    const char* audiod_selftest_argv[] = {"/bin/audiod", "--selftest", 0};
+    const char* audiod_selftest_argv[] = {"/system/audiod.sxe", "--selftest", 0};
     const char* volume_argv[] = {"/bin/volume", "75", 0};
     const char* audiorecord_argv[] = {"/bin/audiotest", "--record", 0};
     const char* nettest_argv[] = {"/bin/nettest", 0};
@@ -738,7 +738,7 @@ static int run_automation_spec(const char* spec) {
             argv = audiostream_quiet_argv;
             argc = 2;
         } else if (strcmp(spec, "audiodselftest") == 0) {
-            path = "/bin/audiod";
+            path = "/system/audiod.sxe";
             argv = audiod_selftest_argv;
             argc = 2;
         } else if (strcmp(spec, "volumesmoke") == 0) {
@@ -1528,7 +1528,7 @@ __attribute__((noreturn)) static void run_system(const char* const* driver) {
      * audio device it leaves on its own and everything plays directly; the
      * supervisor below restarts it only if it dies while serving, not when it
      * leaves on purpose. */
-    g_audiod_pid = spawn_service("/bin/audiod", &g_audiod_control);
+    g_audiod_pid = spawn_service("/system/audiod.sxe", &g_audiod_control);
     if (g_audiod_pid < 0) {
         printf("init: failed to spawn audiod (%s)\n", result_error_string(g_audiod_pid));
         g_audiod_pid = 0;
@@ -1602,7 +1602,7 @@ __attribute__((noreturn)) static void run_system(const char* const* driver) {
             } else {
                 printf("init: audiod exited with %d, restarting\n", status);
                 sleep_ms(250);
-                g_audiod_pid = spawn_service("/bin/audiod", &g_audiod_control);
+                g_audiod_pid = spawn_service("/system/audiod.sxe", &g_audiod_control);
                 if (g_audiod_pid < 0) {
                     printf("init: failed to spawn audiod (%s)\n", result_error_string(g_audiod_pid));
                     g_audiod_pid = 0;

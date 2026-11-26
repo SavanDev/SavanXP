@@ -495,12 +495,7 @@ savanxp_program(NAME tcpget SOURCES subsystems/posix/userland/tcpget.c)
 savanxp_program(NAME tcptest TEST SOURCES subsystems/posix/userland/tcptest.c)
 savanxp_program(NAME beep SOURCES subsystems/posix/userland/beep.c)
 savanxp_program(NAME volume SOURCES subsystems/posix/userland/volume.c)
-# The static audio service has no window, toolkit or launcher resource.
-# init starts it before windowd; clients discover its native object port,
-# with UDP retained for legacy binaries.
-savanxp_program(NAME audiod SOURCES subsystems/posix/userland/audiod.c)
-# The mixer has a fixed PCM deadline, including in a Debug kernel build.
-target_compile_options(audiod PRIVATE -O2)
+# audiod, the mixing daemon: cmake/SystemServices.cmake.
 savanxp_program(NAME audiotest TEST SOURCES subsystems/posix/userland/audiotest.c)
 # compositord, sessiond and windowd: cmake/SystemServices.cmake.
 # The desktop: cmake/SystemServices.cmake (a SUN program since it left /bin).

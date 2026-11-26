@@ -317,6 +317,9 @@ changes not released yet; each released version has its own file in
 
 ### Changed
 
+- **`audiod` is a SUN program**, `/system/audiod.sxe` from `system/audiod`; `/bin/audiod` is retired. Its protocol and
+  preferences files are unchanged; its log lines are all English. SUN gains `sxn_set_owner` (`SXN_SYS_SET_OWNER`), POSIX's `chown`, which
+  its save worker uses to give the person their preferences ([AUDIO_DAEMON.md](docs/media/AUDIO_DAEMON.md)).
 - **The desktop is a SUN program**, `/system/desktop.sxe` from `system/desktop`; `/bin/desktop` is retired. Background,
   taskbar, Start menu and popups behave as before; programs it starts still begin in the profile or a shortcut's
   `workdir`. The calendar and the layout popup now read in English. SUN gains `mime_icon_load` (SDK 2.0), POSIX's

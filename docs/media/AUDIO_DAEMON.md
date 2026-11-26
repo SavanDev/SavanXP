@@ -1,7 +1,7 @@
 # audiod: the mixing daemon
 
 One writer per `/dev/audio0` and one mixer per process meant two programs
-could never sound together: the second got `EBUSY`. `audiod` (`/bin/audiod`,
+could never sound together: the second got `EBUSY`. `audiod` (`/system/audiod.sxe`,
 no window, no launcher entry) is the single writer and sums what clients
 send; every client keeps mixing its own voices and sends finished stereo.
 Master volume and mute stay in the kernel, so the taskbar never learned a
@@ -116,7 +116,7 @@ playback streams.
 Without a daemon (a session that never started one) there is no port, and `sxnaudio_open`
 falls back to writing `/dev/audio0` directly -- the same "first writer wins"
 rule as below. `nativetest` asserts both paths: direct with no daemon, then
-through the port of a real `/bin/audiod` it starts, finding its declared name
+through the port of a real `/system/audiod.sxe` it starts, finding its declared name
 in the census.
 
 ## Sound panel control
@@ -213,16 +213,20 @@ disables loading/saving for diagnostics and isolated protocol tests.
 
 Changes are observed every 100 ms and debounced for 250 ms. One persistent
 `audiod --save-preferences` worker receives bounded snapshots on a private pipe,
-performs POSIX file I/O and replies only after final `sync` completion. The mixer
+writes through SUN's file calls and replies only once the last rename has
+synced the volume. The mixer
 never loads a new helper image for every change. A crashed writer is restarted
 only while playback entries and capture subscribers are idle; dirty state and
 an explicit error remain until a durable retry succeeds. Ordinary save failures
 retry after five seconds. The service does not acknowledge an unsaved flush.
 
-Each complete temporary file is private (0600) and owned by the profile user.
-The worker syncs it, rotates the previous canonical to `.previous`, installs the
-complete new file and finally syncs both files. SxFS cannot replace an existing
-rename destination, so installation failure restores the old canonical. The
+Each complete temporary file is private (0600) and given to the profile user
+with `sxn_set_owner`; a missing profile or `Settings` folder is made 0700 and
+given to them the same way (`/users` itself ships in the image). The worker
+rotates the previous canonical to `.previous` with a rename that replaces the
+old previous copy, then renames the complete new file into place. Each rename
+syncs the volume, so the temporary file and its owner are durable before the
+canonical copy moves, and installation failure restores the old canonical. The
 previous complete copy survives a missing canonical after interruption. The two
 files are **not a cross-file atomic transaction**: interruption may retain one
 new file and one previous file; no successful flush is sent until both complete.

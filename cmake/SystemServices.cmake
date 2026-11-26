@@ -65,6 +65,13 @@ savanxp_system_service(NAME compositord SOURCES
 # Manager, and restarts them. init starts it.
 savanxp_system_service(NAME sessiond SOURCES sessiond.c)
 
+# The mixing daemon (docs/media/AUDIO_DAEMON.md): no window, toolkit or
+# launcher resource. init starts it before windowd; clients discover its native
+# object port, with UDP retained for legacy binaries.
+savanxp_system_service(NAME audiod SOURCES audiod.c)
+# The mixer has a fixed PCM deadline, including in a Debug kernel build.
+target_compile_options(audiod PRIVATE -O2)
+
 # The elevation broker (docs/kernel/USERS_AND_PERMISSIONS.md#elevation): runs
 # a program elevated once windowd's prompt says yes. init starts it.
 savanxp_system_service(NAME elevationd SOURCES elevationd.c)

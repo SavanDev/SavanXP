@@ -498,7 +498,19 @@ enum sxn_syscall_number {
      * current directory), -EINVAL (a relative path or "/"), -EACCES,
      * -EROFS. RemoveDirectory. */
     SXN_SYS_DELETE_DIRECTORY = 0x1052,
+    /* rdi = absolute path, rsi = uid, rdx = gid; SXN_KEEP_ID keeps either.
+     * Gives a file or a directory to someone else. Unlike the other path
+     * calls it does not sync the volume, as POSIX's chown does not: the next
+     * sync (a rename, a flush) makes it durable. Only
+     * a caller acting as the system may (-EPERM). 0, -ENOENT, -EINVAL (a
+     * relative path, or a volume that records no owners), -EACCES (the path
+     * cannot be reached), -EROFS. SetNamedSecurityInfo with an owner; the
+     * POSIX chown underneath. */
+    SXN_SYS_SET_OWNER = 0x1053,
 };
+
+/* SXN_SYS_SET_OWNER: leave this id as it is. */
+#define SXN_KEEP_ID 0xFFFFFFFFu
 
 /* Where the date came from (sxn_clock_status.source). */
 enum sxn_clock_source {

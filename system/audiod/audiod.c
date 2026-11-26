@@ -1,11 +1,8 @@
-#include "libc.h"
-#include "savanxp/audio_server.h"
-#include "sxn/sxn.h"
+#include "audiod_sys.h"
+#include <stdlib.h>
+#include "audio/audiod_protocol.h"
 #include "audio/jack_policy.h"
 #include "audio/preferences.h"
-
-#include <stdio.h>
-#include <string.h>
 
 /*
  * audiod is the single PCM writer and mixes each application's stereo stream.
@@ -14,17 +11,18 @@
  * name before acquiring the device and makes duplicate startup harmless even
  * on a machine without a network driver. Master gain remains in the kernel.
  * init starts the service before windowd and restarts it after a serving crash.
+ * A SUN program: its system calls are SXN, through audiod_sys.h.
  * `audiod --selftest` checks exact mixed samples and a real device write.
  */
 
 #define AUDIOD_MAX_STREAMS SAVANXP_AUDIOD_MAX_STREAMS
 #define AUDIOD_CAPTURE_FIFO_FRAMES 4096u
 #define AUDIOD_FIFO_FRAMES 4800u /* 100 ms a 48 kHz */
-/* Dos tiempos distintos que antes eran uno solo. La expiracion es de la ENTRADA
- * del stream: callado un rato largo, se libera el slot. El PLC es otra cosa:
- * cubre un instante de jitter repitiendo el ultimo frame. Estirarlo hasta la
- * expiracion entera dejaba medio segundo de meseta despues de que el cliente se
- * fuera -- con el cliente muerto, nadie pidio ese audio. */
+/* Two different times that used to be one. Expiry is the stream's ENTRY:
+ * silent for a long while, its slot is freed. PLC is something else: it covers
+ * an instant of jitter by repeating the last frame. Stretching it to the whole
+ * expiry left half a second of plateau after the client went away -- with the
+ * client dead, nobody asked for that audio. */
 #define AUDIOD_STREAM_EXPIRY_MS 500u
 #define AUDIOD_PLC_MS 50u
 #define AUDIOD_RENDER_PERIOD_MS 10u
@@ -46,10 +44,10 @@ struct audiod_stream {
     int key_valid;
     uint32_t last_sequence;
     int has_sequence;
-    uint64_t last_ms; /* ultima vez que se supo del stream (audio o DECLARE) */
-    uint64_t last_audio_ms; /* ultimo datagrama con muestras: manda el PLC */
-    /* Anillo de stereo s16: head consume, tail produce. Sin memmoves: bajo
-     * tcg un corrimiento por frame quemaria la CPU para nada. */
+    uint64_t last_ms; /* last time the stream was heard from (audio or DECLARE) */
+    uint64_t last_audio_ms; /* last datagram with samples: drives the PLC */
+    /* Ring of s16 stereo: head consumes, tail produces. No memmoves: under
+     * TCG a shift per frame would burn the CPU for nothing. */
     int16_t fifo[AUDIOD_FIFO_FRAMES * 2u];
     size_t fifo_head;
     size_t fifo_frames;
@@ -87,7 +85,7 @@ struct audiod_native_client {
 
 static struct audiod_native_client g_native[SAVANXP_AUDIOD_NATIVE_SLOTS];
 static long g_native_port = -1;
-static int g_audio_fd = -1;
+static long g_audio_fd = -1;
 static uint32_t g_capture_users;
 static struct savanxp_audio_info g_capture_info;
 static struct savanxp_jack_policy g_jack_policy;
@@ -123,7 +121,7 @@ static void audiod_log_stats(uint64_t now_ms, int force)
     {
         return;
     }
-    eprintf("audiod: streams=%d dropped=%llu mismatch=%llu\n",
+    audiod_print("audiod: streams=%d dropped=%llu mismatch=%llu\n",
             active,
             (unsigned long long)g_dropped_packets,
             (unsigned long long)g_mismatch_packets);
@@ -131,7 +129,7 @@ static void audiod_log_stats(uint64_t now_ms, int force)
     {
         if (g_streams[index].used)
         {
-            eprintf("audiod: port=%u lost=%llu underruns=%llu\n",
+            audiod_print("audiod: port=%u lost=%llu underruns=%llu\n",
                     (unsigned int)g_streams[index].port,
                     (unsigned long long)g_streams[index].lost,
                     (unsigned long long)g_streams[index].underruns);
@@ -174,7 +172,7 @@ static struct audiod_stream* audiod_register_stream(uint16_t port, uint32_t rate
             if (port >= SAVANXP_AUDIOD_NATIVE_FIRST_PORT && port < SAVANXP_AUDIOD_NATIVE_FIRST_PORT+SAVANXP_AUDIOD_NATIVE_SLOTS)
                 audiod_copy_name(stream->name,g_native[port-SAVANXP_AUDIOD_NATIVE_FIRST_PORT].role);
             audiod_preferences_attach(stream);
-            eprintf("audiod: client on port %u (%u Hz)\n", (unsigned int)port, rate_hz);
+            audiod_print("audiod: client on port %u (%u Hz)\n", (unsigned int)port, rate_hz);
             return stream;
         }
     }
@@ -211,8 +209,8 @@ static int audiod_push_frames(
     }
     if (frame_count > AUDIOD_FIFO_FRAMES)
     {
-        /* Mas que la cola entera: quedarse con la cola mas fresca descarta
-         * lo viejo, que es lo que menos se extraña en vivo. */
+        /* More than the whole queue: keeping the freshest tail drops the
+         * oldest, which is what is missed least live. */
         frames += (frame_count - AUDIOD_FIFO_FRAMES) * 2u;
         frame_count = AUDIOD_FIFO_FRAMES;
         ++stream->underruns;
@@ -220,7 +218,7 @@ static int audiod_push_frames(
     room = AUDIOD_FIFO_FRAMES - stream->fifo_frames;
     if (frame_count > room)
     {
-        /* Cola llena: avanzar el head descarta lo viejo sin mover memoria. */
+        /* Queue full: moving the head drops the oldest without moving memory. */
         size_t drop = frame_count - room;
         stream->fifo_head = (stream->fifo_head + drop) % AUDIOD_FIFO_FRAMES;
         stream->fifo_frames -= drop;
@@ -263,21 +261,21 @@ static void audiod_handle_list(audiod_reply_sink sink, void* context);
 
 /* Where a census goes when it was asked for over UDP. */
 struct audiod_udp_reply {
-    int sock_fd;
-    const struct savanxp_sockaddr_in* source;
+    long sock_fd;
+    const struct sxn_ipv4_endpoint* source;
 };
 
 static void audiod_send_udp_reply(const struct savanxp_audiod_list_reply* reply, void* context)
 {
     const struct audiod_udp_reply* to = (const struct audiod_udp_reply*)context;
-    (void)savanxp_sendto(to->sock_fd, reply, sizeof(*reply), to->source);
+    (void)audiod_sendto(to->sock_fd, reply, sizeof(*reply), to->source);
 }
 
 static void audiod_handle_datagram(
-    int sock_fd,
+    long sock_fd,
     const unsigned char* data,
     size_t length,
-    const struct savanxp_sockaddr_in* source,
+    const struct sxn_ipv4_endpoint* source,
     uint64_t now_ms)
 {
     uint32_t magic = 0;
@@ -375,7 +373,7 @@ static void audiod_expire_streams(uint64_t now_ms)
     {
         if (g_streams[index].used && now_ms - g_streams[index].last_ms > AUDIOD_STREAM_EXPIRY_MS)
         {
-            eprintf("audiod: cliente en puerto %u expiro\n", (unsigned int)g_streams[index].port);
+            audiod_print("audiod: client on port %u expired\n", (unsigned int)g_streams[index].port);
             memset(&g_streams[index], 0, sizeof(g_streams[index]));
         }
     }
@@ -517,7 +515,7 @@ static void audiod_close_native(struct audiod_native_client* client)
 {
     if (client->capturing && g_capture_users) {
         --g_capture_users;
-        if (!g_capture_users) (void)savanxp_ioctl(g_audio_fd,AUDIO_IOC_CAPTURE_STOP,0);
+        if (!g_capture_users) (void)sxn_device_control(g_audio_fd,AUDIO_IOC_CAPTURE_STOP,0);
     }
     (void)sxn_close(client->read_handle);
     (void)sxn_close(client->write_handle);
@@ -559,7 +557,7 @@ static void audiod_accept_native(uint64_t now_ms)
         g_native[slot].read_handle = connection.read_handle;
         g_native[slot].write_handle = connection.write_handle;
         {
-            struct savanxp_process_info process;
+            struct sxn_process_query process;
             g_native[slot].uid = connection.client.uid;
             g_native[slot].pid = connection.client_pid;
             if (audiod_process(connection.client_pid,&process) &&
@@ -577,7 +575,7 @@ static void audiod_accept_native(uint64_t now_ms)
             memset(stale, 0, sizeof(*stale));
         }
         (void)now_ms;
-        eprintf("audiod: native client pid %u on stream %u\n", connection.client_pid, (unsigned int)port);
+        audiod_print("audiod: native client pid %u on stream %u\n", connection.client_pid, (unsigned int)port);
     }
 }
 
@@ -655,7 +653,7 @@ static void audiod_handle_endpoint(struct audiod_native_client* client,
     if (request.version != SAVANXP_AUDIOD_CONTROL_VERSION) return;
     if (request.direction == SAVANXP_AUDIO_CAPTURE) {
         for (query.index = 0; query.index < SAVANXP_AUDIO_MAX_ENDPOINTS; ++query.index) {
-            if (savanxp_ioctl(g_audio_fd,AUDIO_IOC_GET_ENDPOINT,(unsigned long)(uintptr_t)&query) < 0) break;
+            if (sxn_device_control(g_audio_fd,AUDIO_IOC_GET_ENDPOINT,(unsigned long)(uintptr_t)&query) < 0) break;
             if ((query.endpoint.flags & (SAVANXP_AUDIO_CAPTURE|SAVANXP_AUDIO_SELECTED)) ==
                 (SAVANXP_AUDIO_CAPTURE|SAVANXP_AUDIO_SELECTED)) { previous_input = query.endpoint.id; break; }
         }
@@ -667,10 +665,10 @@ static void audiod_handle_endpoint(struct audiod_native_client* client,
     reply.request_id = request.request_id; reply.direction = request.direction;
     /* This process owns playback. The kernel rejects another owner's capture
      * direction and rolls back a failed backend transition before returning. */
-    reply.result = (int32_t)savanxp_ioctl(g_audio_fd,AUDIO_IOC_SELECT_ENDPOINT,
+    reply.result = (int32_t)sxn_device_control(g_audio_fd,AUDIO_IOC_SELECT_ENDPOINT,
                                          (unsigned long)(uintptr_t)&selection);
     for (query.index = 0; query.index < SAVANXP_AUDIO_MAX_ENDPOINTS; ++query.index) {
-        if (savanxp_ioctl(g_audio_fd,AUDIO_IOC_GET_ENDPOINT,(unsigned long)(uintptr_t)&query) < 0) break;
+        if (sxn_device_control(g_audio_fd,AUDIO_IOC_GET_ENDPOINT,(unsigned long)(uintptr_t)&query) < 0) break;
         if ((query.endpoint.flags & request.direction) && (query.endpoint.flags & SAVANXP_AUDIO_SELECTED)) {
             reply.endpoint_id = query.endpoint.id; break;
         }
@@ -690,7 +688,7 @@ static uint32_t audiod_inventory(struct savanxp_audio_endpoint* endpoints)
 {
     struct savanxp_audio_endpoint_query query = {0};
     for (; query.index < SAVANXP_AUDIO_MAX_ENDPOINTS; ++query.index) {
-        if (savanxp_ioctl(g_audio_fd,AUDIO_IOC_GET_ENDPOINT,(unsigned long)(uintptr_t)&query) < 0) break;
+        if (sxn_device_control(g_audio_fd,AUDIO_IOC_GET_ENDPOINT,(unsigned long)(uintptr_t)&query) < 0) break;
         endpoints[query.index] = query.endpoint;
     }
     return query.index;
@@ -737,7 +735,7 @@ static void audiod_poll_jacks(uint64_t now_ms)
     selection.id = savanxp_jack_policy_target(&g_jack_policy,endpoints,count);
     if (!selection.id) return;
     selection.direction = SAVANXP_AUDIO_PLAYBACK;
-    g_jack_error = (int32_t)savanxp_ioctl(g_audio_fd,AUDIO_IOC_SELECT_ENDPOINT,
+    g_jack_error = (int32_t)sxn_device_control(g_audio_fd,AUDIO_IOC_SELECT_ENDPOINT,
                                        (unsigned long)(uintptr_t)&selection);
 }
 
@@ -762,7 +760,7 @@ static void audiod_capture_source_changed(void)
         g_native[slot].capture_error = -SAVANXP_EAGAIN;
     }
     g_capture_users = 0;
-    (void)savanxp_ioctl(g_audio_fd,AUDIO_IOC_CAPTURE_STOP,0);
+    (void)sxn_device_control(g_audio_fd,AUDIO_IOC_CAPTURE_STOP,0);
 }
 
 static void audiod_handle_capture(struct audiod_native_client* client, const unsigned char* data, size_t length)
@@ -773,11 +771,11 @@ static void audiod_handle_capture(struct audiod_native_client* client, const uns
     memcpy(&request,data,sizeof(request));
     if (request.version != SAVANXP_AUDIOD_CONTROL_VERSION || request.reserved) return;
     if (request.kind == SAVANXP_AUDIOD_CAPTURE_START && !client->capturing) {
-        result = (int)savanxp_ioctl(g_audio_fd,AUDIO_IOC_CAPTURE_GET_INFO,(unsigned long)(uintptr_t)&g_capture_info);
+        result = (int)sxn_device_control(g_audio_fd,AUDIO_IOC_CAPTURE_GET_INFO,(unsigned long)(uintptr_t)&g_capture_info);
         if (!result && (!g_capture_info.period_bytes || g_capture_info.period_bytes > 4096 ||
             g_capture_info.channels != 2 || g_capture_info.bits_per_sample != 16 || g_capture_info.frame_bytes != 4))
             result = -SAVANXP_EIO;
-        if (!result && !g_capture_users) result = (int)savanxp_ioctl(g_audio_fd,AUDIO_IOC_CAPTURE_START,0);
+        if (!result && !g_capture_users) result = (int)sxn_device_control(g_audio_fd,AUDIO_IOC_CAPTURE_START,0);
         if (!result) {
             client->capturing = 1; client->capture_frame = client->capture_first = 0;
             client->capture_head = client->capture_frames = 0; client->capture_error = 0;
@@ -786,7 +784,7 @@ static void audiod_handle_capture(struct audiod_native_client* client, const uns
     } else if (request.kind == SAVANXP_AUDIOD_CAPTURE_STOP && client->capturing) {
         client->capturing = 0; client->capture_frames = 0;
         if (g_capture_users) --g_capture_users;
-        if (!g_capture_users) result = (int)savanxp_ioctl(g_audio_fd,AUDIO_IOC_CAPTURE_STOP,0);
+        if (!g_capture_users) result = (int)sxn_device_control(g_audio_fd,AUDIO_IOC_CAPTURE_STOP,0);
     }
     audiod_capture_reply(client,request.request_id,result);
 }
@@ -796,7 +794,7 @@ static void audiod_poll_capture(void)
     unsigned int period;
     for (period = 0; g_capture_users && period < 4; ++period) {
         struct savanxp_audio_capture_read read = {(uint64_t)(uintptr_t)samples,g_capture_info.period_bytes,0};
-        long result = savanxp_ioctl(g_audio_fd,AUDIO_IOC_CAPTURE_READ,(unsigned long)(uintptr_t)&read);
+        long result = sxn_device_control(g_audio_fd,AUDIO_IOC_CAPTURE_READ,(unsigned long)(uintptr_t)&read);
         size_t slot;
         if (result == -SAVANXP_EAGAIN) return;
         if (result < 0) {
@@ -806,7 +804,7 @@ static void audiod_poll_capture(void)
                 g_native[slot].capturing = 0; g_native[slot].capture_frames = 0;
             }
             g_capture_users = 0;
-            (void)savanxp_ioctl(g_audio_fd,AUDIO_IOC_CAPTURE_STOP,0);
+            (void)sxn_device_control(g_audio_fd,AUDIO_IOC_CAPTURE_STOP,0);
             return;
         }
         for (slot = 0; slot < SAVANXP_AUDIOD_NATIVE_SLOTS; ++slot) {
@@ -962,7 +960,7 @@ static void audiod_drain_native(uint64_t now_ms)
                 {
                     ++g_mismatch_packets;
                 }
-                eprintf("audiod: native stream %u closed\n", (unsigned int)port);
+                audiod_print("audiod: native stream %u closed\n", (unsigned int)port);
                 audiod_close_native(client);
                 break;
             }
@@ -973,8 +971,8 @@ static void audiod_drain_native(uint64_t now_ms)
 
 static int32_t audiod_soft_knee(int32_t mixed)
 {
-    /* La misma rodilla del mixer del SDK (0.75 FS, 8:1): la suma de submixes
-     * a fondo de escala cuadra igual que la suma de voces. */
+    /* The same knee as the SDK mixer (0.75 FS, 8:1): a sum of full-scale
+     * submixes fits the same way a sum of voices does. */
     const int32_t knee = 24576;
     if (mixed > knee)
     {
@@ -1045,39 +1043,35 @@ static size_t audiod_render(int16_t* out, size_t frame_count, uint64_t now_ms)
     return frame_count;
 }
 
-static int audiod_open_socket(void)
+static long audiod_open_socket(void)
 {
-    struct savanxp_sockaddr_in address;
-    long fd = savanxp_socket(SAVANXP_AF_INET, SAVANXP_SOCK_DGRAM, SAVANXP_IPPROTO_UDP);
+    struct sxn_ipv4_endpoint address;
+    long fd = sxn_socket_create(SXN_SOCKET_UDP);
     if (fd < 0)
     {
-        return (int)fd;
+        return fd;
     }
     address.ipv4 = SAVANXP_AUDIOD_HOST_IPV4;
     address.port = SAVANXP_AUDIOD_PORT;
-    address.reserved0 = 0;
+    address.reserved = 0;
     {
-        long bound = savanxp_bind((int)fd, &address);
+        long bound = sxn_socket_bind(fd, &address);
         if (bound < 0)
         {
-            savanxp_close((int)fd);
-            return (int)bound;
+            sxn_close(fd);
+            return bound;
         }
     }
-    /* Nonblocking: drain available packets and pace rendering by the clock. */
-    if (savanxp_fcntl((int)fd, SAVANXP_F_SETFL, SAVANXP_OPEN_NONBLOCK) < 0)
-    {
-        savanxp_close((int)fd);
-        return -SAVANXP_EIO;
-    }
-    return (int)fd;
+    /* A SUN socket never blocks: the loop drains what is there and paces
+     * rendering by the clock. */
+    return fd;
 }
 
 /* UDP is optional. Verify its loopback before advertising that transport. */
-static int audiod_check_loopback(int fd)
+static int audiod_check_loopback(long fd)
 {
-    struct savanxp_sockaddr_in address;
-    struct savanxp_sockaddr_in source;
+    struct sxn_ipv4_endpoint address;
+    struct sxn_ipv4_endpoint source;
     unsigned char probe[16];
     unsigned char reply[16];
     long sent;
@@ -1085,14 +1079,14 @@ static int audiod_check_loopback(int fd)
 
     address.ipv4 = SAVANXP_AUDIOD_HOST_IPV4;
     address.port = SAVANXP_AUDIOD_PORT;
-    address.reserved0 = 0;
+    address.reserved = 0;
     memset(probe, 0xA5, sizeof(probe));
-    sent = savanxp_sendto(fd, probe, sizeof(probe), &address);
+    sent = audiod_sendto(fd, probe, sizeof(probe), &address);
     if (sent != (long)sizeof(probe))
     {
         return -1;
     }
-    got = savanxp_recvfrom(fd, reply, sizeof(reply), &source, 500);
+    got = audiod_recvfrom(fd, reply, sizeof(reply), &source, 500);
     if (got != (long)sizeof(reply) || memcmp(probe, reply, sizeof(probe)) != 0)
     {
         return -1;
@@ -1100,7 +1094,7 @@ static int audiod_check_loopback(int fd)
     return 0;
 }
 
-static int audiod_acquire_device(int fd, const struct savanxp_audio_info* info)
+static int audiod_acquire_device(long fd, const struct savanxp_audio_info* info)
 {
     unsigned char silence[4096];
     unsigned long waited = 0;
@@ -1108,7 +1102,7 @@ static int audiod_acquire_device(int fd, const struct savanxp_audio_info* info)
     memset(silence, 0, sizeof(silence));
     for (;;)
     {
-        long written = savanxp_write(fd, silence, info->period_bytes);
+        long written = sxn_write(fd, silence, info->period_bytes);
         if (written == (long)info->period_bytes)
         {
             return 0;
@@ -1119,13 +1113,13 @@ static int audiod_acquire_device(int fd, const struct savanxp_audio_info* info)
         }
         if (waited == 0)
         {
-            eprintf("audiod: /dev/audio0 ocupado, esperando\n");
+            audiod_print("audiod: /dev/audio0 busy, waiting\n");
         }
-        sleep_ms(AUDIOD_ACQUIRE_RETRY_MS);
+        audiod_sleep_ms(AUDIOD_ACQUIRE_RETRY_MS);
         waited += AUDIOD_ACQUIRE_RETRY_MS;
         if ((waited % 30000u) == 0)
         {
-            eprintf("audiod: /dev/audio0 sigue ocupado\n");
+            audiod_print("audiod: /dev/audio0 still busy\n");
         }
     }
 }
@@ -1152,30 +1146,30 @@ static void audiod_poll_control(void)
     {
         return;
     }
-    eprintf("audiod: stopping for the shutdown\n");
+    audiod_print("audiod: stopping for the shutdown\n");
     audiod_preferences_finish(3000);
     audiod_preferences_stop_worker();
     exit(0);
 }
 
-static int audiod_serve(int sock_fd, int audio_fd)
+static int audiod_serve(long sock_fd, long audio_fd)
 {
     unsigned char datagram[SAVANXP_AUDIOD_MAX_DATAGRAM];
-    struct savanxp_sockaddr_in source;
+    struct sxn_ipv4_endpoint source;
     int16_t mixed[AUDIOD_MAX_RENDER_FRAMES * 2u];
-    uint64_t last_render_ms = uptime_ms();
+    uint64_t last_render_ms = audiod_now_ms();
     uint64_t next_tick_ms = last_render_ms;
 
     for (;;)
     {
         long got;
-        uint64_t now_ms = uptime_ms();
+        uint64_t now_ms = audiod_now_ms();
         uint64_t due_ms;
         size_t frames;
         size_t bytes;
         long written;
 
-        while (sock_fd >= 0 && (got = savanxp_recvfrom(
+        while (sock_fd >= 0 && (got = audiod_recvfrom(
                     sock_fd, datagram, sizeof(datagram), &source, 0)) > 0)
         {
             audiod_handle_datagram(sock_fd, datagram, (size_t)got, &source, now_ms);
@@ -1191,7 +1185,7 @@ static int audiod_serve(int sock_fd, int audio_fd)
 
         // Control operations and scheduling may consume part of a period.
         // Account for that time before rendering rather than one turn later.
-        now_ms = uptime_ms();
+        now_ms = audiod_now_ms();
         due_ms = now_ms > last_render_ms ? now_ms - last_render_ms : 0;
         frames = (size_t)((due_ms * (uint64_t)g_device_rate_hz) / 1000u);
         if (frames > AUDIOD_MAX_RENDER_FRAMES)
@@ -1202,23 +1196,23 @@ static int audiod_serve(int sock_fd, int audio_fd)
         {
             if (next_tick_ms > now_ms)
             {
-                sleep_ms((unsigned long)(next_tick_ms - now_ms));
+                audiod_sleep_ms((unsigned long)(next_tick_ms - now_ms));
             }
             else
             {
-                sleep_ms(1);
+                audiod_sleep_ms(1);
             }
-            next_tick_ms = uptime_ms() + AUDIOD_RENDER_PERIOD_MS;
+            next_tick_ms = audiod_now_ms() + AUDIOD_RENDER_PERIOD_MS;
             continue;
         }
         last_render_ms = now_ms;
         next_tick_ms = now_ms + AUDIOD_RENDER_PERIOD_MS;
         (void)audiod_render(mixed, frames, now_ms);
         bytes = frames * 4u;
-        written = savanxp_write(audio_fd, mixed, bytes);
+        written = sxn_write(audio_fd, mixed, bytes);
         if (written != (long)bytes)
         {
-            eprintf("audiod: escritura al device fallo (%s)\n", result_error_string(written));
+            audiod_print("audiod: writing to the device failed (%s)\n", audiod_error(written));
         }
         audiod_log_stats(now_ms, 0);
     }
@@ -1226,10 +1220,10 @@ static int audiod_serve(int sock_fd, int audio_fd)
 
 /* --- Selftest ------------------------------------------------------------ */
 
-/* Dos clientes en el mismo proceso (dos sockets = dos puertos = dos
- * streams), tonos cuadrados de fase continua, un datagrama roto en el
- * medio, mezcla exacta y escritura real al device. Sin device o con otro
- * audiod vivo se omite: el entorno no da para probarlo. */
+/* Two clients in the same process (two sockets = two ports = two streams),
+ * phase-continuous square tones, a broken datagram in the middle, an exact
+ * mix and a real write to the device. Skipped with no device or with another
+ * audiod alive: the environment cannot test it. */
 #define AUDIOD_SELFTEST_FRAMES 4800u
 #define AUDIOD_SELFTEST_TONE_A_PERIOD 120u
 #define AUDIOD_SELFTEST_TONE_B_PERIOD 80u
@@ -1243,7 +1237,7 @@ static int16_t audiod_selftest_tone(int which, size_t frame)
 }
 
 static int audiod_selftest_send_one(
-    int fd,
+    long fd,
     int which,
     uint32_t* sequence,
     size_t base_frame,
@@ -1251,7 +1245,7 @@ static int audiod_selftest_send_one(
 {
     unsigned char datagram[SAVANXP_AUDIOD_MAX_DATAGRAM];
     struct savanxp_audiod_header* header = (struct savanxp_audiod_header*)datagram;
-    struct savanxp_sockaddr_in address;
+    struct sxn_ipv4_endpoint address;
     size_t bytes;
     int16_t* out;
     size_t j;
@@ -1262,7 +1256,7 @@ static int audiod_selftest_send_one(
     }
     address.ipv4 = SAVANXP_AUDIOD_HOST_IPV4;
     address.port = SAVANXP_AUDIOD_PORT;
-    address.reserved0 = 0;
+    address.reserved = 0;
     header->magic = SAVANXP_AUDIOD_MAGIC;
     header->version = SAVANXP_AUDIOD_VERSION;
     header->channels = 2;
@@ -1276,50 +1270,77 @@ static int audiod_selftest_send_one(
         out[j * 2u + 1u] = sample;
     }
     bytes = sizeof(*header) + frame_count * 4u;
-    if (savanxp_sendto(fd, datagram, bytes, &address) != (long)bytes)
+    if (audiod_sendto(fd, datagram, bytes, &address) != (long)bytes)
     {
         return -1;
     }
     return 0;
 }
 
+/* What a census reply names, as a UDP client collects it. */
+struct audiod_census_entry
+{
+    uint16_t port;
+    uint8_t volume;
+    char name[SAVANXP_AUDIOD_NAME_BYTES];
+};
+
+/* SET_VOLUME for the stream on `target_port`, sent over UDP as a legacy
+ * client sends it. */
+static long audiod_selftest_set_volume(long socket, uint16_t target_port, int volume)
+{
+    struct savanxp_audiod_set_volume request;
+    struct sxn_ipv4_endpoint address;
+
+    memset(&request, 0, sizeof(request));
+    request.magic = SAVANXP_AUDIOD_CONTROL_MAGIC;
+    request.version = SAVANXP_AUDIOD_CONTROL_VERSION;
+    request.kind = SAVANXP_AUDIOD_SET_VOLUME;
+    request.target_port = target_port;
+    request.volume = (uint8_t)volume;
+    address.ipv4 = SAVANXP_AUDIOD_HOST_IPV4;
+    address.port = SAVANXP_AUDIOD_PORT;
+    address.reserved = 0;
+    return audiod_sendto(socket, &request, sizeof(request), &address) == (long)sizeof(request) ? 0 : -SAVANXP_EIO;
+}
+
 static int audiod_selftest(void)
 {
     struct savanxp_audio_info info = {0};
-    struct savanxp_sockaddr_in address;
+    struct sxn_ipv4_endpoint address;
     long audio_fd;
     long sock_a = -1;
     long sock_b = -1;
     long daemon_fd = -1;
     int16_t mixed[AUDIOD_SELFTEST_FRAMES * 2u];
     unsigned char datagram[SAVANXP_AUDIOD_MAX_DATAGRAM];
-    struct savanxp_sockaddr_in source;
+    struct sxn_ipv4_endpoint source;
     uint32_t sequence_a = 0;
     uint32_t sequence_b = 0;
     size_t frame;
     int ok = 1;
 
-    audio_fd = (long)audio_open();
+    audio_fd = (long)audiod_audio_open();
     if (audio_fd < 0)
     {
-        eprintf("AUDIOD SELFTEST SKIP sin device\n");
+        audiod_print("AUDIOD SELFTEST SKIP no device\n");
         return 0;
     }
-    if (audio_get_info((int)audio_fd, &info) < 0 || info.sample_rate_hz == 0 ||
+    if (audiod_audio_get_info(audio_fd, &info) < 0 || info.sample_rate_hz == 0 ||
         info.channels != 2 || info.bits_per_sample != 16 || info.frame_bytes != 4)
     {
-        eprintf("AUDIOD SELFTEST SKIP formato inesperado\n");
-        savanxp_close((int)audio_fd);
+        audiod_print("AUDIOD SELFTEST SKIP formato inesperado\n");
+        sxn_close((long)audio_fd);
         return 0;
     }
     g_device_rate_hz = info.sample_rate_hz;
 
     {
-        /* PLC: el render no puede inyectar ceros si un stream habla de
-         * a momentos; ante jitter repite su ultimo frame (post fondo de
-         * escala, pre volumen maestro). */
+        /* PLC: rendering must not inject zeros when a stream speaks in
+         * bursts; under jitter it repeats its last frame (after full scale,
+         * before the master volume). */
         struct audiod_stream* ai = &g_streams[0];
-        uint64_t plc_now = uptime_ms();
+        uint64_t plc_now = audiod_now_ms();
         int16_t out0[2] = {0,0};
         int16_t out1[2] = {0,0};
         int16_t out2[2] = {0,0};
@@ -1337,17 +1358,17 @@ static int audiod_selftest(void)
         (void)audiod_render(out1, 1, plc_now);
         if (out0[0] != 8000 || out0[1] != -8000 || out1[0] != 8000 || out1[1] != -8000)
         {
-            eprintf("AUDIOD SELFTEST FAIL PLC (%d,%d -> %d,%d)\n",
+            audiod_print("AUDIOD SELFTEST FAIL PLC (%d,%d -> %d,%d)\n",
                     out0[0], out0[1], out1[0], out1[1]);
             goto fail;
         }
-        /* Y el PLC tiene que ACABARSE: pasado el margen de jitter, un stream
-         * callado sale en silencio en vez de repetir su ultimo frame. Era el
-         * residuo que seguia sonando despues de cerrar una app. */
+        /* And the PLC has to END: past the jitter margin, a silent stream
+         * comes out as silence instead of repeating its last frame. That was
+         * the residue that kept sounding after an app closed. */
         (void)audiod_render(out2, 1, plc_now + AUDIOD_PLC_MS + 50u);
         if (out2[0] != 0 || out2[1] != 0)
         {
-            eprintf("AUDIOD SELFTEST FAIL PLC largo (%d,%d)\n", out2[0], out2[1]);
+            audiod_print("AUDIOD SELFTEST FAIL long PLC (%d,%d)\n", out2[0], out2[1]);
             goto fail;
         }
         memset(g_streams, 0, sizeof(g_streams));
@@ -1356,26 +1377,26 @@ static int audiod_selftest(void)
     daemon_fd = audiod_open_socket();
     if (daemon_fd == -SAVANXP_EBUSY)
     {
-        eprintf("AUDIOD SELFTEST SKIP demonio corriendo\n");
-        savanxp_close((int)audio_fd);
+        audiod_print("AUDIOD SELFTEST SKIP daemon running\n");
+        sxn_close((long)audio_fd);
         return 0;
     }
     if (daemon_fd < 0)
     {
-        eprintf("AUDIOD SELFTEST FAIL no se pudo escuchar\n");
-        savanxp_close((int)audio_fd);
+        audiod_print("AUDIOD SELFTEST FAIL could not listen\n");
+        sxn_close((long)audio_fd);
         return 1;
     }
-    sock_a = savanxp_socket(SAVANXP_AF_INET, SAVANXP_SOCK_DGRAM, SAVANXP_IPPROTO_UDP);
-    sock_b = savanxp_socket(SAVANXP_AF_INET, SAVANXP_SOCK_DGRAM, SAVANXP_IPPROTO_UDP);
+    sock_a = sxn_socket_create(SXN_SOCKET_UDP);
+    sock_b = sxn_socket_create(SXN_SOCKET_UDP);
     if (sock_a < 0 || sock_b < 0)
     {
-        eprintf("AUDIOD SELFTEST FAIL sin sockets\n");
+        audiod_print("AUDIOD SELFTEST FAIL no sockets\n");
         goto fail;
     }
-    /* Entrelazado por cliente y con drenaje: 20 datagramas de golpe rebalsan
-     * la cola de 16 del socket, y en produccion el drenaje cada 10 ms evita
-     * ese patron. Aca se manda de a un datagrama por lado y se drena. */
+    /* Interleaved by client and drained: 20 datagrams at once overflow the
+     * socket's 16-slot queue, and in production the 10 ms drain avoids that
+     * pattern. Here one datagram per side is sent, then drained. */
     {
         size_t sent_a = 0;
         size_t sent_b = 0;
@@ -1391,7 +1412,7 @@ static int audiod_selftest(void)
                     chunk = SAVANXP_AUDIOD_MAX_FRAMES;
                 }
                 if (audiod_selftest_send_one(
-                        (int)sock_a, 0, &sequence_a, sent_a, chunk) < 0)
+                        sock_a, 0, &sequence_a, sent_a, chunk) < 0)
                 {
                     failed = 1;
                 }
@@ -1405,38 +1426,38 @@ static int audiod_selftest(void)
                     chunk = SAVANXP_AUDIOD_MAX_FRAMES;
                 }
                 if (audiod_selftest_send_one(
-                        (int)sock_b, 1, &sequence_b, sent_b, chunk) < 0)
+                        sock_b, 1, &sequence_b, sent_b, chunk) < 0)
                 {
                     failed = 1;
                 }
                 sent_b += chunk;
             }
-            while ((got = savanxp_recvfrom(
-                        (int)daemon_fd, datagram, sizeof(datagram), &source, 0)) > 0)
+            while ((got = audiod_recvfrom(
+                        daemon_fd, datagram, sizeof(datagram), &source, 0)) > 0)
             {
-                audiod_handle_datagram(daemon_fd, datagram, (size_t)got, &source, uptime_ms());
+                audiod_handle_datagram(daemon_fd, datagram, (size_t)got, &source, audiod_now_ms());
             }
         }
         if (failed)
         {
-            eprintf("AUDIOD SELFTEST FAIL no se pudo enviar\n");
+            audiod_print("AUDIOD SELFTEST FAIL could not send\n");
             goto fail;
         }
     }
-    /* Un datagrama roto no puede voltear nada: se cuenta y se sigue. */
+    /* A broken datagram cannot bring anything down: it is counted and skipped. */
     address.ipv4 = SAVANXP_AUDIOD_HOST_IPV4;
     address.port = SAVANXP_AUDIOD_PORT;
-    address.reserved0 = 0;
+    address.reserved = 0;
     memset(datagram, 0x5A, 32);
-    if (savanxp_sendto((int)sock_a, datagram, 32, &address) != 32)
+    if (audiod_sendto(sock_a, datagram, 32, &address) != 32)
     {
-        eprintf("AUDIOD SELFTEST FAIL send roto fallo\n");
+        audiod_print("AUDIOD SELFTEST FAIL sending the broken datagram failed\n");
         goto fail;
     }
     for (;;)
     {
-        long got = savanxp_recvfrom(
-            (int)daemon_fd, datagram, sizeof(datagram), &source, 100);
+        long got = audiod_recvfrom(
+            daemon_fd, datagram, sizeof(datagram), &source, 100);
         uint64_t now_ms;
         if (got == -SAVANXP_ETIMEDOUT || got == -SAVANXP_EAGAIN)
         {
@@ -1444,10 +1465,10 @@ static int audiod_selftest(void)
         }
         if (got < 0)
         {
-            eprintf("AUDIOD SELFTEST FAIL recv (%s)\n", result_error_string(got));
+            audiod_print("AUDIOD SELFTEST FAIL recv (%s)\n", audiod_error(got));
             goto fail;
         }
-        now_ms = uptime_ms();
+        now_ms = audiod_now_ms();
         audiod_handle_datagram(daemon_fd, datagram, (size_t)got, &source, now_ms);
     }
     {
@@ -1459,11 +1480,11 @@ static int audiod_selftest(void)
         }
         if (active != 2)
         {
-            eprintf("AUDIOD SELFTEST FAIL streams=%d, se esperaban 2\n", active);
+            audiod_print("AUDIOD SELFTEST FAIL streams=%d, expected 2\n", active);
             goto fail;
         }
     }
-    (void)audiod_render(mixed, AUDIOD_SELFTEST_FRAMES, uptime_ms());
+    (void)audiod_render(mixed, AUDIOD_SELFTEST_FRAMES, audiod_now_ms());
     for (frame = 0; frame < AUDIOD_SELFTEST_FRAMES; ++frame)
     {
         int16_t expect =
@@ -1476,16 +1497,16 @@ static int audiod_selftest(void)
     }
     if (!ok)
     {
-        eprintf("AUDIOD SELFTEST FAIL mezcla inexacta en frame %u\n", (unsigned int)frame);
+        audiod_print("AUDIOD SELFTEST FAIL inexact mix at frame %u\n", (unsigned int)frame);
         goto fail;
     }
-    /* Nombres, volumen por app y censo: declarar ambos, fijar A a 50 por su
-     * puerto (aprendido del censo) y comprobar la mezcla escalada. */
+    /* Names, per-app volume and census: declare both, set A to 50 by its
+     * port (learned from the census) and check the scaled mix. */
     {
         struct savanxp_audiod_declare declare_a;
         struct savanxp_audiod_declare declare_b;
-        struct savanxp_sockaddr_in control;
-        struct sx_audio_server_entry census[8];
+        struct sxn_ipv4_endpoint control;
+        struct audiod_census_entry census[8];
         long census_count;
         uint16_t port_a = 0;
         size_t i;
@@ -1503,29 +1524,29 @@ static int audiod_selftest(void)
         memcpy(declare_b.name, "test-b", 7);
         control.ipv4 = SAVANXP_AUDIOD_HOST_IPV4;
         control.port = SAVANXP_AUDIOD_PORT;
-        control.reserved0 = 0;
-        if (savanxp_sendto((int)sock_a, &declare_a, sizeof(declare_a), &control) !=
+        control.reserved = 0;
+        if (audiod_sendto(sock_a, &declare_a, sizeof(declare_a), &control) !=
                 (long)sizeof(declare_a) ||
-            savanxp_sendto((int)sock_b, &declare_b, sizeof(declare_b), &control) !=
+            audiod_sendto(sock_b, &declare_b, sizeof(declare_b), &control) !=
                 (long)sizeof(declare_b))
         {
-            eprintf("AUDIOD SELFTEST FAIL no se pudo declarar\n");
+            audiod_print("AUDIOD SELFTEST FAIL could not declare\n");
             goto fail;
         }
-        /* Drenar para que el demonio procese los DECLARE antes del censo:
-         * en servicio lo hace el loop, aca hay que bombearlo a mano. */
+        /* Drain so the daemon handles the DECLAREs before the census: in
+         * service the loop does it, here it has to be pumped by hand. */
         for (;;)
         {
-            long got = savanxp_recvfrom(
-                (int)daemon_fd, datagram, sizeof(datagram), &source, 0);
+            long got = audiod_recvfrom(
+                daemon_fd, datagram, sizeof(datagram), &source, 0);
             if (got <= 0)
             {
                 break;
             }
-            audiod_handle_datagram(daemon_fd, datagram, (size_t)got, &source, uptime_ms());
+            audiod_handle_datagram(daemon_fd, datagram, (size_t)got, &source, audiod_now_ms());
         }
-        /* Censo a mano (no vale sx_audio_server_list: nadie bombearia al
-         * demonio mientras espera las respuestas). */
+        /* The census by hand (not the POSIX sx_audio_server_list: nobody
+         * would pump the daemon while it waits for the replies). */
         {
             struct savanxp_audiod_list_query query;
             long collected = 0;
@@ -1534,26 +1555,26 @@ static int audiod_selftest(void)
             query.magic = SAVANXP_AUDIOD_CONTROL_MAGIC;
             query.version = SAVANXP_AUDIOD_CONTROL_VERSION;
             query.kind = SAVANXP_AUDIOD_LIST;
-            if (savanxp_sendto((int)sock_a, &query, sizeof(query), &control) !=
+            if (audiod_sendto(sock_a, &query, sizeof(query), &control) !=
                 (long)sizeof(query))
             {
-                eprintf("AUDIOD SELFTEST FAIL no se pudo pedir censo\n");
+                audiod_print("AUDIOD SELFTEST FAIL could not ask for the census\n");
                 goto fail;
             }
             census_count = -1;
             while (rounds < 20 && collected < 2)
             {
-                long got = savanxp_recvfrom(
-                    (int)daemon_fd, datagram, sizeof(datagram), &source, 0);
-                uint64_t now_ms = uptime_ms();
+                long got = audiod_recvfrom(
+                    daemon_fd, datagram, sizeof(datagram), &source, 0);
+                uint64_t now_ms = audiod_now_ms();
                 long answer;
                 if (got > 0)
                 {
                     audiod_handle_datagram(
                         daemon_fd, datagram, (size_t)got, &source, now_ms);
                 }
-                answer = savanxp_recvfrom(
-                    (int)sock_a, datagram, sizeof(datagram), &source, 20);
+                answer = audiod_recvfrom(
+                    sock_a, datagram, sizeof(datagram), &source, 20);
                 if (answer == (long)sizeof(struct savanxp_audiod_list_reply))
                 {
                     struct savanxp_audiod_list_reply reply;
@@ -1580,7 +1601,7 @@ static int audiod_selftest(void)
         }
         if (census_count != 2)
         {
-            eprintf("AUDIOD SELFTEST FAIL censo=%d\n", (int)census_count);
+            audiod_print("AUDIOD SELFTEST FAIL census=%d\n", (int)census_count);
             goto fail;
         }
         for (i = 0; i < 2u; ++i)
@@ -1591,19 +1612,19 @@ static int audiod_selftest(void)
             }
             if (census[i].volume != 100)
             {
-                eprintf("AUDIOD SELFTEST FAIL volumen inicial %u\n",
+                audiod_print("AUDIOD SELFTEST FAIL initial volume %u\n",
                         (unsigned int)census[i].volume);
                 goto fail;
             }
         }
         if (port_a == 0)
         {
-            eprintf("AUDIOD SELFTEST FAIL test-a sin puerto\n");
+            audiod_print("AUDIOD SELFTEST FAIL test-a has no port\n");
             goto fail;
         }
-        if (sx_audio_server_set_volume((int)sock_a, port_a, 50) < 0)
+        if (audiod_selftest_set_volume(sock_a, port_a, 50) < 0)
         {
-            eprintf("AUDIOD SELFTEST FAIL no se pudo fijar volumen\n");
+            audiod_print("AUDIOD SELFTEST FAIL could not set the volume\n");
             goto fail;
         }
         for (sent = 0; sent < 480u;)
@@ -1614,20 +1635,20 @@ static int audiod_selftest(void)
             {
                 chunk = SAVANXP_AUDIOD_MAX_FRAMES;
             }
-            if (audiod_selftest_send_one((int)sock_a, 0, &sequence_a, 4800u + sent, chunk) < 0 ||
-                audiod_selftest_send_one((int)sock_b, 1, &sequence_b, 4800u + sent, chunk) < 0)
+            if (audiod_selftest_send_one(sock_a, 0, &sequence_a, 4800u + sent, chunk) < 0 ||
+                audiod_selftest_send_one(sock_b, 1, &sequence_b, 4800u + sent, chunk) < 0)
             {
-                eprintf("AUDIOD SELFTEST FAIL no se pudo reenviar\n");
+                audiod_print("AUDIOD SELFTEST FAIL could not send again\n");
                 goto fail;
             }
             sent += chunk;
-            while ((got = savanxp_recvfrom(
-                        (int)daemon_fd, datagram, sizeof(datagram), &source, 0)) > 0)
+            while ((got = audiod_recvfrom(
+                        daemon_fd, datagram, sizeof(datagram), &source, 0)) > 0)
             {
-                audiod_handle_datagram(daemon_fd, datagram, (size_t)got, &source, uptime_ms());
+                audiod_handle_datagram(daemon_fd, datagram, (size_t)got, &source, audiod_now_ms());
             }
         }
-        (void)audiod_render(mixed, 480u, uptime_ms());
+        (void)audiod_render(mixed, 480u, audiod_now_ms());
         ok = 1;
         for (frame = 0; frame < 480u; ++frame)
         {
@@ -1641,28 +1662,28 @@ static int audiod_selftest(void)
         }
         if (!ok)
         {
-            eprintf("AUDIOD SELFTEST FAIL mezcla con volumen inexacta en frame %u\n",
+            audiod_print("AUDIOD SELFTEST FAIL inexact mix with volume at frame %u\n",
                     (unsigned int)frame);
             goto fail;
         }
     }
-    if (savanxp_write((int)audio_fd, mixed, sizeof(mixed)) != (long)sizeof(mixed))
+    if (sxn_write(audio_fd, mixed, sizeof(mixed)) != (long)sizeof(mixed))
     {
-        eprintf("AUDIOD SELFTEST FAIL no se pudo escribir al device\n");
+        audiod_print("AUDIOD SELFTEST FAIL could not write to the device\n");
         goto fail;
     }
-    /* Sostener 2.5 s como audiostream: un burst de 100 ms no llega al WAV
-     * que graba el host (el close frena el motor antes de que QEMU consuma
-     * nada), y la mezcla continua tambien merece oirse. Paceado a reloj de
-     * pared para que el device drene a ritmo real. */
+    /* Hold it 2.5 s as audiostream does: a 100 ms burst never reaches the
+     * WAV the host records (closing stops the engine before QEMU consumes
+     * anything), and the continuous mix deserves to be heard too. Paced by
+     * the wall clock so the device drains at real speed. */
     for (frame = 0; frame < 25u; ++frame)
     {
-        if (savanxp_write((int)audio_fd, mixed, sizeof(mixed)) != (long)sizeof(mixed))
+        if (sxn_write(audio_fd, mixed, sizeof(mixed)) != (long)sizeof(mixed))
         {
-            eprintf("AUDIOD SELFTEST FAIL no se pudo sostener\n");
+            audiod_print("AUDIOD SELFTEST FAIL could not hold the stream\n");
             goto fail;
         }
-        sleep_ms(100);
+        audiod_sleep_ms(100);
     }
     /* Assert actual rendered samples, not only control metadata: muting A
      * leaves B intact; mute also covers PLC and restoring gain preserves it.
@@ -1688,25 +1709,25 @@ static int audiod_selftest(void)
         (void)audiod_push_frames(a,frame_a,1); (void)audiod_push_frames(b,frame_b,1);
         (void)audiod_render(rendered,1,1000);
         if (rendered[0] != 10000 || rendered[1] != -10000 || a->peak_left != 6000 || b->peak_left != 4000) {
-            eprintf("AUDIOD SELFTEST FAIL stream gain/peak samples\n"); goto fail;
+            audiod_print("AUDIOD SELFTEST FAIL stream gain/peak samples\n"); goto fail;
         }
         control.kind = SAVANXP_AUDIOD_STREAM_MUTED; control.value = 1;
         audiod_handle_stream_control((const unsigned char*)&control,sizeof(control));
         (void)audiod_push_frames(a,frame_a,1); (void)audiod_push_frames(b,frame_b,1);
         (void)audiod_render(rendered,1,1000);
         if (rendered[0] != 4000 || rendered[1] != -4000 || a->peak_left != 0) {
-            eprintf("AUDIOD SELFTEST FAIL per-stream mute affects another client\n"); goto fail;
+            audiod_print("AUDIOD SELFTEST FAIL per-stream mute affects another client\n"); goto fail;
         }
         a->last_audio_ms = b->last_audio_ms = 1000;
         (void)audiod_render(rendered,1,1010);
         if (rendered[0] != 4000 || rendered[1] != -4000) {
-            eprintf("AUDIOD SELFTEST FAIL mute ignored by PLC\n"); goto fail;
+            audiod_print("AUDIOD SELFTEST FAIL mute ignored by PLC\n"); goto fail;
         }
         control.value = 0;
         audiod_handle_stream_control((const unsigned char*)&control,sizeof(control));
         (void)audiod_render(rendered,1,1020);
         if (rendered[0] != 10000 || a->volume != 50 || a->muted) {
-            eprintf("AUDIOD SELFTEST FAIL unmute did not preserve gain\n"); goto fail;
+            audiod_print("AUDIOD SELFTEST FAIL unmute did not preserve gain\n"); goto fail;
         }
         old_id = a->id;
         memset(a,0,sizeof(*a));
@@ -1714,30 +1735,30 @@ static int audiod_selftest(void)
         control.id = old_id; control.value = 1;
         audiod_handle_stream_control((const unsigned char*)&control,sizeof(control));
         if (!a || a->muted || a->id == old_id) {
-            eprintf("AUDIOD SELFTEST FAIL stale stream control accepted\n"); goto fail;
+            audiod_print("AUDIOD SELFTEST FAIL stale stream control accepted\n"); goto fail;
         }
     }
-    eprintf("AUDIOD SELFTEST PASS\n");
-    savanxp_close((int)sock_a);
-    savanxp_close((int)sock_b);
-    savanxp_close((int)daemon_fd);
-    savanxp_close((int)audio_fd);
+    audiod_print("AUDIOD SELFTEST PASS\n");
+    sxn_close((long)sock_a);
+    sxn_close((long)sock_b);
+    sxn_close((long)daemon_fd);
+    sxn_close((long)audio_fd);
     return 0;
 
 fail:
     if (sock_a >= 0)
     {
-        savanxp_close((int)sock_a);
+        sxn_close((long)sock_a);
     }
     if (sock_b >= 0)
     {
-        savanxp_close((int)sock_b);
+        sxn_close((long)sock_b);
     }
     if (daemon_fd >= 0)
     {
-        savanxp_close((int)daemon_fd);
+        sxn_close((long)daemon_fd);
     }
-    savanxp_close((int)audio_fd);
+    sxn_close((long)audio_fd);
     return 1;
 }
 
@@ -1761,53 +1782,53 @@ int main(int argc, char** argv)
     }
     else if (argc > 2 || (argc == 2 && g_preferences_enabled))
     {
-        eprintf("usage: audiod [--selftest | --no-preferences | " SAVANXP_SERVICE_ARGUMENT "]\n");
+        audiod_print("usage: audiod [--selftest | --no-preferences | " SAVANXP_SERVICE_ARGUMENT "]\n");
         return 1;
     }
 
     /* Reserve the native name first, before waiting for the PCM writer. */
     g_native_port = sxn_port_create(SAVANXP_AUDIOD_PORT_NAME);
     if (g_native_port == -SAVANXP_EEXIST) {
-        eprintf("audiod: service already running\n");
+        audiod_print("audiod: service already running\n");
         return 0;
     }
     if (g_native_port < 0) {
-        eprintf("audiod: cannot create native port (%s)\n", result_error_string(g_native_port));
+        audiod_print("audiod: cannot create native port (%s)\n", audiod_error(g_native_port));
         return 1;
     }
     sock_fd = audiod_open_socket();
-    if (sock_fd < 0 || audiod_check_loopback((int)sock_fd) < 0) {
-        if (sock_fd >= 0) savanxp_close((int)sock_fd);
+    if (sock_fd < 0 || audiod_check_loopback(sock_fd) < 0) {
+        if (sock_fd >= 0) sxn_close((long)sock_fd);
         sock_fd = -1;
-        eprintf("audiod: UDP unavailable; serving native clients\n");
+        audiod_print("audiod: UDP unavailable; serving native clients\n");
     }
 
-    audio_fd = (long)audio_open();
+    audio_fd = (long)audiod_audio_open();
     if (audio_fd < 0)
     {
-        eprintf("audiod: /dev/audio0 unavailable (%s)\n", result_error_string(audio_fd));
-        savanxp_close((int)sock_fd);
+        audiod_print("audiod: /dev/audio0 unavailable (%s)\n", audiod_error(audio_fd));
+        sxn_close((long)sock_fd);
         return 1;
     }
-    if (audio_get_info((int)audio_fd, &info) < 0 || info.sample_rate_hz == 0 ||
+    if (audiod_audio_get_info(audio_fd, &info) < 0 || info.sample_rate_hz == 0 ||
         info.channels != 2 || info.bits_per_sample != 16 || info.frame_bytes != 4)
     {
-        eprintf("audiod: unexpected audio format\n");
-        savanxp_close((int)sock_fd);
-        savanxp_close((int)audio_fd);
+        audiod_print("audiod: unexpected audio format\n");
+        sxn_close((long)sock_fd);
+        sxn_close((long)audio_fd);
         return 1;
     }
     g_device_rate_hz = info.sample_rate_hz;
-    if (audiod_acquire_device((int)audio_fd, &info) < 0)
+    if (audiod_acquire_device(audio_fd, &info) < 0)
     {
-        eprintf("audiod: cannot write /dev/audio0\n");
-        savanxp_close((int)sock_fd);
-        savanxp_close((int)audio_fd);
+        audiod_print("audiod: cannot write /dev/audio0\n");
+        sxn_close((long)sock_fd);
+        sxn_close((long)audio_fd);
         return 1;
     }
-    g_audio_fd = (int)audio_fd;
+    g_audio_fd = audio_fd;
     audiod_preferences_load();
     if (g_preferences_enabled) g_preferences_error = audiod_preferences_start_worker();
-    eprintf("audiod: mixing at %u Hz\n", g_device_rate_hz);
-    return audiod_serve((int)sock_fd, (int)audio_fd);
+    audiod_print("audiod: mixing at %u Hz\n", g_device_rate_hz);
+    return audiod_serve(sock_fd, audio_fd);
 }
