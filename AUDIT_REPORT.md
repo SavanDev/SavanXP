@@ -8,6 +8,29 @@
 
 **Findings** — 6 high, 15 medium and 7 low. Prioritize endpoint identity and safe source deletion (H1, H2, H6), then image-copy error handling, exclusive updates and independent verification of persistence (H3–H5). No fix was applied during this audit.
 
+## Remediation of H1, H2 and H6
+
+The original findings below refer to the audited snapshot. Commit `7098d3d7` on local master contains the subsequent repair.
+
+| Finding | Change in the repair commit | Regression evidence |
+| --- | --- | --- |
+| H1 | `subsystems/posix/userland/file_copy.c:265` checks endpoint and ancestor identities. Line 443 opens both endpoints and compares their identities before truncating an existing destination. POSIX now honors exclusive creation and supplies the same vnode number through stat and fstat. | The real guest cp rejected a /disk alias in the core smoke. The host test at `tests/host/file_copy_error_test.c:93` also created a hard link after preflight and checked that both names retained their byte. |
+| H2 | `file_copy_remove_step` at `subsystems/posix/userland/file_copy.c:643` processes only entries recorded during copying. Conditional writes and deletion at `kernel/native_dispatch.cpp:516` and line 530 check revisions under the kernel lock. Each copied file is flushed before removal begins. | Files exercised a cross-volume move with a new source child, a same-size source edit, a replacement source and a same-size destination edit. It checked the bytes on both sides at each conflict. See `subsystems/posix/userland/filesapp.c:3346`. Cache eviction can expire a revision and stop a move with remaining originals in place. |
+| H6 | Both directory readers propagate VFS enumeration errors. The shared engine distinguishes an incomplete listing from EOF in both walks. A recursive cp can continue with readable siblings. A move with a failed listing cannot enter source removal. | Six host cases injected EIO during root or nested enumeration. They checked contents, failures and the absence of source removal. Only the initial rename and directory read are intercepted. Revisions are stubbed on the host and exercised on the guest. |
+
+The repair also prevents a non-truncating write open on an oversized memory-backed rescue file from discarding its tail. The open reports the storage capacity error before changing the file.
+
+### Verification record
+
+- `./build.sh smoke native-test` exercised conditional writes, rejection of stale and aliased witnesses, and successful conditional deletion. The guest recorded `init: NATIVE TEST runner exited with 0` and `NATIVE TEST PASS`.
+- `sxgui-smoke` passed its visual Notepad scenario with eight screenshots. `sxfs-smoke` and `partition-smoke` each ran one host test and passed.
+- `./build.sh build` completed after the reboot with 14 build steps, zero warnings and `check_shared_libs: OK`.
+- `./build.sh test` passed 85 of 89 registered tests. The Windows XP text reference and three Alpine musl/Xlib or transport fixtures were unavailable. The first restricted run had seven LeakSanitizer failures and two socket failures. The rerun had zero failures. The extended `file-copy-error-test` also passed independently under CTest and with `-Wall -Wextra -Werror`.
+- `./build.sh smoke smoke` produced `SMOKE PASS` and the guest runner exited 0. It logged the rejection of the aliased copy and validated the original file. An initial post-reboot Files launch stopped during staging while CTest was configuring the same build tree. The sequential `./build.sh smoke filesapp-smoke` rerun recorded `FILESAPP SMOKE copy checks done, 0 failed` and guest exit 0, matching the recovered pre-reboot serial result.
+- `./tools/verify_doom_persistence.sh --jobs 4` printed `Doom persistence: PASS` using an isolated image and the synthetic WAD. An independent extraction of the final image into a new directory matched all five pre-build SHA-256 digests. The executable digest was `9ff6655e2f05346cc5bd35af7c63bda04c45de0a0b7cbd6404fd46a5972c90aa` and the WAD digest was `3c46b55728f0b043fcff3e24f42f22a629c25d1e3eb4cc61cfb88070b4907c99`.
+
+**Separate follow-up.** In a same-volume move, `file_copy_begin` checks the destination and later calls ordinary `rename`. The VFS replacement branch in `kernel/vfs.cpp` can replace a destination created between those calls. This is a code-inspection finding. A deterministic same-volume concurrency test remains pending. Findings H3–H5 on image tooling also remain open.
+
 ## High severity
 
 ### H1. POSIX cp can empty the source and return success
