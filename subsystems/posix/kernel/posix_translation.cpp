@@ -94,6 +94,7 @@ void fill_stat_for_vnode(const vfs::Vnode& node, savanxp_stat_ex& stat) {
         stat.st_mode = SAVANXP_S_IFREG | permissions;
         stat.st_size = static_cast<uint32_t>(node.size);
     }
+    stat.node_number = vfs::node_number(node);
     stat.st_uid = owner.uid;
     stat.st_gid = owner.gid;
     stat.st_mtime = node.mtime;
@@ -880,6 +881,7 @@ int readdir_node(process::Process& proc, uint64_t fd, uint64_t user_buffer, size
 
     const vfs::Vnode* child = vfs::next_entry(file->cursor);
     if (child == nullptr) {
+        if (vfs::last_error() != 0) return -vfs::last_error();
         char zero = '\0';
         (void)write_to_process_memory(proc, user_buffer, &zero, 1);
         return 0;

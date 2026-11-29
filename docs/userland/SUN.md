@@ -302,8 +302,14 @@ write it in place without emptying it, and `sxn_create_file` with
 `SXN_CREATE_READ` or'd in gives a handle that reads too. `sxn_seek_file`
 moves a handle's position from the start, the current position or the end,
 past the end included (a write there leaves zeros in the gap), and returns
-the new one, 64 bits wide. `sxn_set_file_size` cuts or grows a file open for
-writing, leaving the position where it is; `sxn_query_file` answers what
+the new one, 64 bits wide. `sxn_file_revision` identifies the current contents
+of an open vnode. `sxn_write_if_unchanged` writes through the handle and
+updates its expected revision. `sxn_delete_if_unchanged` removes a name
+only while its revision and that of an optional witness name still match.
+Files uses these operations during cross-volume moves. A revision is local
+to a live vnode and can expire on cache eviction. `sxn_set_file_size` cuts or
+grows a file open for writing and leaves its position unchanged.
+`sxn_query_file` answers what
 `sxn_query_path` does for an open handle. `sxn_delete_directory` removes an
 empty directory: `-ENOTEMPTY`, `-ENOTDIR`, `-EBUSY` while it is held.
 `winhost`'s files are the consumer (WIN32.md, "Files"); `nativetest` covers

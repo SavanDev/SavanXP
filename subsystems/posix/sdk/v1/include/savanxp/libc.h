@@ -149,6 +149,7 @@ long realtime(struct savanxp_realtime* value);
 long set_realtime(const struct savanxp_realtime* value);
 long savanxp_sync(void);
 long savanxp_fsync(int fd);
+long savanxp_set_file_size(int fd, long length);
 /* The kernel's cryptographic generator (docs/kernel/RANDOM.md): bytes, or
  * -EAGAIN while it is not seeded; and its state. getrandom(2) and
  * getentropy(3) are the POSIX faces of the first. */

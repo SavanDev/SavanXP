@@ -196,7 +196,14 @@ entry or one 16 KiB buffer and returns. A copy walks the source twice, once
 to count its items and bytes so the bar has a total, once to copy. The
 same engine runs `cp`, which calls it to the end with `FILE_COPY_MERGE`
 (fill an existing folder, overwrite files) and `FILE_COPY_KEEP_GOING` (report
-a failed entry and go on).
+a failed entry and go on). Endpoint and ancestor checks use vnode identity.
+A directory read error stops Files. During a recursive copy, `cp` can still
+copy siblings of an unreadable subdirectory and reports failure on exit.
+A cross-volume move records each pair of
+copied entries and their revisions. It flushes the destinations, then removes
+the recorded sources child first. The kernel checks both revisions at removal.
+A changed or replaced entry stops the move, and a newly arrived child keeps
+its parent nonempty. Files already moved remain at the destination.
 
 Paste runs the operation inside the click for up to
 `FILESAPP_DIALOG_DELAY_MS` (500 ms), so a small one never flashes a dialog.
@@ -211,8 +218,8 @@ answers while it runs.
 **The dialog is modal**: the toolkit has no other kind, so the Files window
 waits for the paste, where the Explorer copies on a thread of its own and
 stays usable. **Cancel**, Esc or the dialog's X stop the copy, remove the
-file being written (half a file is not a copy) and keep what was already
-copied; the status bar says how many of how many items were. **A failure**
+partial file that Files created if it still has the last revision Files wrote,
+and keep what was already copied; the status bar says how many of how many items were. **A failure**
 does the same and opens a message with what failed and why; for a move whose
 copy completed but whose originals could not all be removed, it says so.
 Closing the window in the middle of a paste cancels it the same way.

@@ -380,18 +380,6 @@ static size_t sx_min_size(size_t left, size_t right) {
     return left < right ? left : right;
 }
 
-static unsigned long sx_hash_text(const char* text) {
-    unsigned long hash = 2166136261u;
-    if (text == 0) {
-        return 0;
-    }
-    while (*text != '\0') {
-        hash ^= (unsigned char)*text++;
-        hash *= 16777619u;
-    }
-    return hash;
-}
-
 static size_t sx_align_size(size_t size) {
     const size_t mask = SX_ALLOC_ALIGNMENT - 1u;
     if (size == 0 || size > ((size_t)-1) - mask) {
@@ -1996,6 +1984,7 @@ int sx_open(const char* path, int flags, ...) {
     }
     if ((flags & O_CREAT) != 0) {
         raw_flags |= SAVANXP_OPEN_CREATE;
+        if ((flags & O_EXCL) != 0) raw_flags |= SAVANXP_OPEN_EXCLUSIVE;
     }
     if ((flags & O_TRUNC) != 0) {
         raw_flags |= SAVANXP_OPEN_TRUNCATE;
@@ -2324,7 +2313,7 @@ int sx_stat(const char* path, struct stat* info) {
     if (info != 0) {
         memset(info, 0, sizeof(*info));
         info->st_dev = 1;
-        info->st_ino = sx_hash_text(path);
+        info->st_ino = raw.node_number;
         info->st_mode = raw.st_mode;
         info->st_size = raw.st_size;
         info->st_uid = raw.st_uid;
@@ -2348,8 +2337,8 @@ int sx_fstat(int fd, struct stat* info) {
     }
     if (info != 0) {
         memset(info, 0, sizeof(*info));
-        info->st_dev = 1;
-        info->st_ino = (unsigned long)(fd + 1);
+        info->st_dev = raw.node_number ? 1 : 0;
+        info->st_ino = raw.node_number ? raw.node_number : (unsigned long)(fd + 1);
         info->st_mode = raw.st_mode;
         info->st_size = raw.st_size;
         info->st_uid = raw.st_uid;
@@ -2566,6 +2555,15 @@ int sx_getentropy(void* buffer, size_t length) {
         return -1;
     }
     result = sx_entropy_fill(buffer, (unsigned long)length);
+    if (result < 0) {
+        sx_set_errno_from_result(result);
+        return -1;
+    }
+    return 0;
+}
+
+int sx_ftruncate(int fd, off_t length) {
+    long result = savanxp_set_file_size(fd, length);
     if (result < 0) {
         sx_set_errno_from_result(result);
         return -1;
@@ -5725,6 +5723,7 @@ __attribute__((weak, alias("sx_getpgrp"))) pid_t getpgrp(void);
 __attribute__((weak, alias("sx_setpgid"))) int setpgid(pid_t pid, pid_t pgrp);
 __attribute__((weak, alias("sx_setsid"))) pid_t setsid(void);
 __attribute__((weak, alias("sx_sync"))) int sync(void);
+__attribute__((weak, alias("sx_ftruncate"))) int ftruncate(int fd, off_t length);
 __attribute__((weak, alias("sx_fsync"))) int fsync(int fd);
 __attribute__((weak, alias("sx_getrandom"))) ssize_t getrandom(void* buffer, size_t length, unsigned int flags);
 __attribute__((weak, alias("sx_getentropy"))) int getentropy(void* buffer, size_t length);

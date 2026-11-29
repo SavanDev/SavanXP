@@ -337,6 +337,16 @@ of them (`lseek`, `ftruncate`, `fstat`, `rmdir`).
   directory, through POSIX's `rmdir_path`, then the volume is synced; the
   root is `-EINVAL`.
 
+`SXN_SYS_FILE_REVISION` (0x1054) returns an opaque revision for an open
+vnode. `SXN_SYS_WRITE_IF_UNCHANGED` (0x1056) takes the write arguments and
+a pointer to that revision in r10. It checks the revision before writing
+and returns the updated revision through the same pointer.
+`SXN_SYS_DELETE_IF_UNCHANGED` (0x1055) takes an absolute path in rdi,
+an optional distinct witness path in rsi and a pair of revisions in rdx.
+It checks both names and removes the first under the same kernel lock.
+Removal requires the usual permissions and an empty directory. A stale
+revision gives `-EBUSY`. A revision can expire on vnode cache eviction.
+
 `nativetest` writes, seeks and reads back a file, past its end, grows and
 cuts it, opens it to write in place, refuses the size change and a write to
 a read handle, queries a query-only handle, and removes a directory only once

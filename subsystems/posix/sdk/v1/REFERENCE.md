@@ -275,6 +275,10 @@ reached through the standard headers. Its practical limits:
 - `termios`: `tcgetattr` reports a fixed canonical mode with echo, and
   `tcsetattr` is accepted and ignored. There is no job control.
 - `chmod`, `fchmod`, `chown` and `umask` exist.
+- `stat` and `fstat` report the same device and inode for aliases of a live vnode.
+  `O_CREAT | O_EXCL` reserves a new name. `ftruncate` resizes an open regular file.
+  `savanxp/file_revision.h` exposes revision queries, checked writes and conditional
+  removal using the raw negative-error convention.
 - `realpath` is lexical: SxFS has no symbolic links and the VFS resolves
   `.` and `..` by the text of the path, so the result is the canonical name.
   The path must exist.

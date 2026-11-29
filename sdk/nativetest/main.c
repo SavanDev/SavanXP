@@ -2663,7 +2663,22 @@ static void test_file_positions(void) {
     check(sxn_open_file("/users/native-seek-test", 4) == -SAVANXP_EINVAL);
     check(sxn_seek_file(1000, 0, SXN_SEEK_START) == -SAVANXP_EBADF);
     check(sxn_query_file(1000, &info) == -SAVANXP_EBADF);
-    check(sxn_delete_path("/users/native-seek-test") == 0);
+    const char* source = "/users/native-seek-test";
+    const char* copy = "/users/native-seek-witness";
+    check(sxn_write_file(copy, "a", 1) == 0);
+    long original = sxn_open_file(source, SXN_FILE_READ);
+    long witness = sxn_open_file(copy, SXN_FILE_WRITE);
+    check(original >= 0 && witness >= 0);
+    uint64_t revisions[2] = {(uint64_t)sxn_file_revision(original), (uint64_t)sxn_file_revision(witness)};
+    uint64_t old = revisions[1];
+    check(sxn_write_if_unchanged(witness, "b", 1, &revisions[1]) == 1 && revisions[1] != old);
+    check(sxn_write_if_unchanged(witness, "x", 1, &old) == -SAVANXP_EBUSY);
+    check(sxn_delete_if_unchanged(source, copy, (uint64_t[]){revisions[0], old}) == -SAVANXP_EBUSY);
+    check(sxn_delete_if_unchanged(source, source, (uint64_t[]){revisions[0], revisions[0]}) == -SAVANXP_EBUSY);
+    check(sxn_delete_if_unchanged(source, copy, revisions) == 0);
+    check(sxn_query_path(source, &info) == -SAVANXP_ENOENT);
+    check(sxn_close(original) == 0 && sxn_close(witness) == 0);
+    check(sxn_delete_path(copy) == 0);
 
     /* Directories: only an empty one goes. */
     result = sxn_make_directory("/users/native-rmdir-test");

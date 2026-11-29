@@ -505,6 +505,15 @@ enum sxn_syscall_number {
      * -EACCES (more than the grant). Same call as the POSIX protect_view.
      * VirtualProtect on a mapped view. */
     SXN_SYS_PROTECT_VIEW = 0x1053,
+    /* rdi = vnode handle. Positive opaque revision, changed by writes and reuse. */
+    SXN_SYS_FILE_REVISION = 0x1054,
+    /* rdi = absolute path, rsi = optional absolute witness path, rdx = two
+     * uint64_t revisions. Remove the first entry only if both revisions
+     * still match. A directory must be empty. A mismatch returns -EBUSY. */
+    SXN_SYS_DELETE_IF_UNCHANGED = 0x1055,
+    /* Like WRITE on a regular file. r10 points to the expected revision,
+     * updated on success. -EBUSY if another write intervened. */
+    SXN_SYS_WRITE_IF_UNCHANGED = 0x1056,
 };
 
 /* Where the date came from (sxn_clock_status.source). */

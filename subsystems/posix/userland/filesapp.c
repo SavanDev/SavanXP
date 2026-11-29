@@ -3331,6 +3331,53 @@ static void filesapp_copy_engine_selftest(void)
                         "the moved file is there and the source is gone");
     (void)unlink("/rescue/filesapp-far.txt");
 
+    const char *raced = FILESAPP_TEST_ROOT "/dst/appeared";
+    result = file_copy_begin(&op, FILESAPP_TEST_ROOT "/src/a.txt", raced, FILE_COPY_NO_COUNT);
+    filesapp_copy_check(result == 0 && filesapp_test_write(raced, 31, 4) == 0 &&
+                        filesapp_test_run(&op) == -EEXIST && filesapp_test_matches(raced, 31, 4),
+                        "a file appearing before exclusive creation keeps its bytes");
+    result = file_copy_begin(&op, FILESAPP_TEST_ROOT "/src/a.txt", raced, FILE_COPY_NO_COUNT | FILE_COPY_MERGE);
+    filesapp_copy_check(result == 0 && filesapp_test_run(&op) == 0 && filesapp_test_matches(raced, 5000, 1),
+                        "merging into a distinct existing file copies every byte");
+    filesapp_copy_check(file_copy_begin(&op, FILESAPP_TEST_ROOT "/src", "/disk" FILESAPP_TEST_ROOT "/src/sub/x",
+                                        FILE_COPY_MERGE) == -EINVAL &&
+                        !filesapp_test_exists(FILESAPP_TEST_ROOT "/src/sub/x"), "reject an aliased descendant");
+
+    /* Mutate the namespace between the copy and removal steps. */
+    const char *changing = FILESAPP_TEST_ROOT "/changing";
+    const char *original = FILESAPP_TEST_ROOT "/changing/item";
+    const char *late = FILESAPP_TEST_ROOT "/changing/late";
+    const char *target = "/rescue/filesapp-changing";
+    const char *copied = "/rescue/filesapp-changing/item";
+    for (int conflict = 0; conflict < 4; ++conflict)
+    {
+        filesapp_test_remove(changing);
+        filesapp_test_remove(target);
+        filesapp_copy_check(mkdir(changing, 0755) == 0 && filesapp_test_write(original, 31, 1) == 0,
+                            "prepare the move conflict");
+        result = file_copy_begin(&op, changing, target, FILE_COPY_MOVE);
+        while (result >= 0 && file_copy_running(&op) && op.state != FILE_COPY_REMOVING)
+            result = file_copy_step(&op);
+        filesapp_copy_check(op.state == FILE_COPY_REMOVING && filesapp_test_matches(copied, 31, 1),
+                            "the whole tree is copied before removal");
+        if (conflict == 0)
+        {
+            filesapp_copy_check(filesapp_test_write(late, 9, 2) == 0 && filesapp_test_run(&op) == -ENOTEMPTY &&
+                                filesapp_test_matches(late, 9, 2) && filesapp_test_matches(copied, 31, 1),
+                                "a new source child survives a partial move");
+        }
+        else
+        {
+            const char *changed = conflict == 3 ? copied : original;
+            if (conflict == 2) filesapp_copy_check(unlink(original) == 0, "replace the source entry");
+            filesapp_copy_check(filesapp_test_write(changed, 31, 3) == 0 && filesapp_test_run(&op) == -EBUSY &&
+                                filesapp_test_matches(changed, 31, 3) &&
+                                filesapp_test_matches(conflict == 3 ? original : copied, 31, 1),
+                                "a changed or replaced endpoint preserves both versions");
+        }
+    }
+    filesapp_test_remove(target);
+
     filesapp_test_remove(FILESAPP_TEST_ROOT);
     filesapp_copy_check(!filesapp_test_exists(FILESAPP_TEST_ROOT), "remove the scratch tree");
 }

@@ -174,6 +174,21 @@ static inline long sxn_seek_file(long handle, int64_t offset, unsigned origin) {
     return sxn_trap(SXN_SYS_SEEK_FILE, (unsigned long)handle, (unsigned long)offset, origin);
 }
 
+/* A live file or directory revision, or a negative error. */
+static inline long sxn_file_revision(long handle) {
+    return sxn_trap(SXN_SYS_FILE_REVISION, (unsigned long)handle, 0, 0);
+}
+
+static inline long sxn_delete_if_unchanged(const char* path, const char* witness, const uint64_t revisions[2]) {
+    return sxn_trap(SXN_SYS_DELETE_IF_UNCHANGED, (unsigned long)path, (unsigned long)witness,
+                    (unsigned long)revisions);
+}
+
+static inline long sxn_write_if_unchanged(long handle, const void* data, unsigned long size, uint64_t* revision) {
+    return sxn_trap4(SXN_SYS_WRITE_IF_UNCHANGED, (unsigned long)handle, (unsigned long)data,
+                     size, (unsigned long)revision);
+}
+
 /* Cuts or grows (with zeros) a file open for writing to `size` bytes. */
 static inline long sxn_set_file_size(long handle, uint64_t size) {
     return sxn_trap(SXN_SYS_SET_FILE_SIZE, (unsigned long)handle, (unsigned long)size, 0);

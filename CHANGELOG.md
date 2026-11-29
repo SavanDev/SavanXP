@@ -464,6 +464,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **`cp` preserves the source when two paths name the same file.** Files preserves added or changed
+  entries on cross-volume moves and reports incomplete directory reads. SDK 2.0 exposes file revisions,
+  conditional writes and removal, descriptor truncation, and honors exclusive creation.
 - **A program's heap is no longer capped at eight arenas: it grows until the kernel refuses a section.** Xash3D's
   campaign stopped on `_Mem_Alloc: out of memory` after a few levels at 1920x1080, with memory to spare; each arena is
   now up to 64 MiB. [Process memory](docs/roadmaps/open/SYSTEM_LIMITS_ROADMAP.md#process-memory).
