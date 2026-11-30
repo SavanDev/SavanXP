@@ -75,6 +75,13 @@ typedef double GLclampd;
 #define GL_LINE_STIPPLE_PATTERN 0x0B25
 #define GL_LINE_STIPPLE_REPEAT 0x0B26
 
+/* Polygon offset */
+#define GL_POLYGON_OFFSET_POINT 0x2A01
+#define GL_POLYGON_OFFSET_LINE 0x2A02
+#define GL_POLYGON_OFFSET_FILL 0x8037
+#define GL_POLYGON_OFFSET_FACTOR 0x8038
+#define GL_POLYGON_OFFSET_UNITS 0x2A00
+
 /* glClear */
 #define GL_DEPTH_BUFFER_BIT 0x00000100
 #define GL_COLOR_BUFFER_BIT 0x00004000
@@ -269,6 +276,7 @@ GLAPI void APIENTRY glDepthMask(GLboolean flag);
 GLAPI void APIENTRY glCullFace(GLenum mode);
 GLAPI void APIENTRY glFrontFace(GLenum mode);
 GLAPI void APIENTRY glShadeModel(GLenum mode);
+GLAPI void APIENTRY glPolygonOffset(GLfloat factor, GLfloat units);
 GLAPI void APIENTRY glAlphaFunc(GLenum function, GLclampf reference);
 GLAPI void APIENTRY glBlendFunc(GLenum source_factor, GLenum destination_factor);
 

@@ -182,7 +182,10 @@ int main(void) {
     check(ldso_symbol_is_shared("glPointSize") &&
           sxgl_get_proc_address("glPointSize") == (sxgl_proc)ldso_lookup("glPointSize"),
           "glPointSize did not resolve from libsxgl");
-    check(sxgl_get_proc_address("glPolygonOffset") == 0, "unimplemented glPolygonOffset resolves");
+    check(ldso_symbol_is_shared("glPolygonOffset") &&
+          sxgl_get_proc_address("glPolygonOffset") == (sxgl_proc)ldso_lookup("glPolygonOffset"),
+          "glPolygonOffset did not resolve from libsxgl");
+    check(sxgl_get_proc_address("glPolygonMode") == 0, "unimplemented glPolygonMode resolves");
 
     check_runtime_loading();
 

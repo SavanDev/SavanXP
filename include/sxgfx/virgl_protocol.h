@@ -70,6 +70,7 @@
 #define VIRGL_OBJ_RS_S0_FRONT_CCW(x) (((uint32_t)(x) & 0x1u) << 15)
 #define VIRGL_OBJ_RS_S0_CLAMP_VERTEX_COLOR(x) (((uint32_t)(x) & 0x1u) << 16)
 #define VIRGL_OBJ_RS_S0_CLAMP_FRAGMENT_COLOR(x) (((uint32_t)(x) & 0x1u) << 17)
+#define VIRGL_OBJ_RS_S0_OFFSET_TRI(x) (((uint32_t)(x) & 0x1u) << 20)
 #define VIRGL_OBJ_RS_S0_HALF_PIXEL_CENTER(x) (((uint32_t)(x) & 0x1u) << 29)
 
 /* CREATE_OBJECT(SHADER): handle, type, length in bytes (bit 31: more

@@ -49,6 +49,9 @@ struct sxgl_gpu_state {
     int cull_face;
     GLenum cull_mode;
     GLenum front_face;
+    int polygon_offset_fill;
+    float polygon_offset_factor;
+    float polygon_offset_units;
     int alpha_test;
     GLenum alpha_func;
     float alpha_reference;

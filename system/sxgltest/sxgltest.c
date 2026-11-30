@@ -7,7 +7,7 @@
  * blending, the alpha test, the scissor and a scissored clear; then textures
  * under each environment and filter, an update between two draws, and a
  * perspective textured quad under fog; then OpenGL 1.1 lighting, which both
- * backends take as lit vertex colours, mipmaps, and points and lines. The two
+ * backends take as lit vertex colours, mipmaps, points and lines, and polygon depth offset. The two
  * rasterizers do not agree on every edge pixel, so the check is a tolerance
  * per channel and a budget of pixels allowed past it.
  *
@@ -550,6 +550,92 @@ static void draw_points_and_lines(void)
     glLineWidth(1);
 }
 
+static void offset_slope_quad(float x0, float y0, float depth_shift)
+{
+    glBegin(GL_QUADS);
+    glVertex3f(x0, y0, 0.5f - depth_shift);
+    glVertex3f(x0 + 32, y0, -0.5f - depth_shift);
+    glVertex3f(x0 + 32, y0 + 24, -0.5f - depth_shift);
+    glVertex3f(x0, y0 + 24, 0.5f - depth_shift);
+    glEnd();
+}
+
+static void draw_polygon_offset(void)
+{
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(0, 0, 0, 1);
+    glClearDepth(1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, WIDTH, 0, HEIGHT, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+
+    glEnable(GL_DEPTH_TEST);
+    glColor3f(1, 0, 0);
+    glBegin(GL_QUADS);
+    quad(8, 8, 40, 32, 0);
+    quad(56, 8, 88, 32, 0);
+    glEnd();
+    offset_slope_quad(8, 50, 0);
+    offset_slope_quad(56, 50, 0);
+
+    glColor3f(0, 1, 0);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(0, -32);
+    glBegin(GL_QUADS);
+    quad(8, 8, 40, 32, 0);
+    glEnd();
+    glPolygonOffset(0, 32);
+    glBegin(GL_QUADS);
+    quad(56, 8, 88, 32, 0);
+    glEnd();
+    glPolygonOffset(-1, 0);
+    offset_slope_quad(8, 50, 3.0f / 128.0f);
+    glPolygonOffset(-0.5f, 0);
+    offset_slope_quad(56, 50, 3.0f / 128.0f);
+
+    /* Verify that the closer biased depth survived even with offset off. */
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDepthFunc(GL_GREATER);
+    glColor3f(0, 0, 1);
+    glBegin(GL_QUADS);
+    quad(16, 16, 24, 24, 0);
+    glEnd();
+
+    /* While fill offset is active, neither a scissored depth clear nor the
+     * internal quads for native points and lines should receive it. */
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glEnable(GL_POLYGON_OFFSET_POINT);
+    glEnable(GL_POLYGON_OFFSET_LINE);
+    glPolygonOffset(0, 16777216.0f);
+    glDepthFunc(GL_EQUAL);
+    glColor3f(1, 0, 1);
+    glBegin(GL_QUADS);
+    quad(100, 50, 132, 74, 0);
+    glEnd();
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(100, 8, 32, 32);
+    glClearDepth(0.5);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    glDepthFunc(GL_EQUAL);
+    glColor3f(1, 1, 0);
+    glBegin(GL_POINTS);
+    glVertex2f(108.5f, 20.5f);
+    glEnd();
+    glBegin(GL_LINES);
+    glVertex2f(116.5f, 20.5f);
+    glVertex2f(128.5f, 20.5f);
+    glEnd();
+
+    glDisable(GL_POLYGON_OFFSET_POINT);
+    glDisable(GL_POLYGON_OFFSET_LINE);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDisable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+}
+
 static int channel_distance(uint32_t a, uint32_t b, int shift)
 {
     int left = (int)((a >> shift) & 0xffu);
@@ -682,6 +768,18 @@ int main(void)
     check(pixel_at(&gpu, 94, HEIGHT - 1 - 50) == 0xff0000u &&
             pixel_at(&gpu, 120, HEIGHT - 1 - 50) == 0x0000ffu,
         "a point samples level zero and a minified line samples level two");
+    compare_scene("polygon offset", draw_polygon_offset, software_context, &software, gpu_context, &gpu, 0);
+    check(pixel_at(&gpu, 30, HEIGHT - 1 - 20) == 0x00ff00u &&
+            pixel_at(&gpu, 72, HEIGHT - 1 - 20) == 0xff0000u,
+        "signed units change the depth test for coplanar polygons");
+    check(pixel_at(&gpu, 20, HEIGHT - 1 - 20) == 0x0000ffu, "the biased depth was stored");
+    check(pixel_at(&gpu, 24, HEIGHT - 1 - 60) == 0x00ff00u &&
+            pixel_at(&gpu, 72, HEIGHT - 1 - 60) == 0xff0000u,
+        "slope factor operates at both magnitudes");
+    check(pixel_at(&gpu, 116, HEIGHT - 1 - 60) == 0xff00ffu, "biased depth clamps to one");
+    check(pixel_at(&gpu, 108, HEIGHT - 1 - 20) == 0xffff00u &&
+            pixel_at(&gpu, 122, HEIGHT - 1 - 20) == 0xffff00u,
+        "scissored clear, points and lines are unbiased with polygon offset enabled");
     check(sxgl_context_backend(gpu_context) == gpu_backend, "the selected backend stays active");
 
     sxgl_context_destroy(gpu_context);

@@ -61,6 +61,7 @@ static const struct sxgl_proc_entry g_core_procs[] = {
     SXGL_PROC(glCullFace),
     SXGL_PROC(glFrontFace),
     SXGL_PROC(glShadeModel),
+    SXGL_PROC(glPolygonOffset),
     SXGL_PROC(glAlphaFunc),
     SXGL_PROC(glBlendFunc),
     SXGL_PROC(glLightf),

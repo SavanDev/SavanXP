@@ -14,6 +14,8 @@ changes not released yet; each released version has its own file in
 - **SUN programs open shared libraries at run time: `sxn_library_open`, `sxn_library_symbol`, `sxn_library_close`,
   `sxn_library_address` (SDK 2.0)**, `<dlfcn.h>`'s counterpart over the same loader. A program that uses them exports
   its runtime: `DLOPEN`, `build-user.sh --export-dynamic`. [Run-time loading in SUN](docs/kernel/SHARED_LIBRARIES.md#run-time-loading-in-sun).
+- **SxGL supports `glPolygonOffset` on software and VirGL (SDK 2.0).**
+  Enable `GL_POLYGON_OFFSET_FILL` to control depth fighting between filled polygons.
 - **SxGL draws points, lines, strips and loops on software and VirGL (SDK 2.0).**
   `glPointSize`, `glLineWidth` and `glLineStipple` control their rasterization.
 - **SxGL textures have mipmaps (SDK 2.0):** levels 0 to 10 in `glTexImage2D`/`glTexSubImage2D` and the four

@@ -98,10 +98,11 @@ and the order of work are in
 - **The two backends agree to the edge pixel.** The shaders interpolate colour
   and fog linearly in screen space, as the software spans do. `sxgltest`
   (`./build.sh smoke sxgl-gpu-test --gl`) draws scenes with both (state,
-  textures, lighting, mipmaps, and points and lines) with a tolerance of 6
-  per channel. The triangle scenes allow 0.5% of pixels past that tolerance
-  and the point and line scene requires every pixel within it. Where a
-  texel edge falls exactly on a pixel centre the two may pick different texels.
+  textures, lighting, mipmaps, points and lines, and polygon offset) with a
+  tolerance of 6 per channel. The state, texture, lighting and mipmap scenes
+  allow 0.5% of pixels past that tolerance. The scenes for points and lines
+  and for polygon offset require every pixel within it. Where a texel edge
+  falls exactly on a pixel centre the two may pick different texels.
 - **Without a 3D device, or when the GPU refuses a call later, the context
   rasterizes in software.** A failure mid-frame loses what that frame drew on
   the GPU.
@@ -176,6 +177,15 @@ meshes additively. Depth, `1/w` and the texture coordinates over `w` are
 interpolated in screen space; colour and fog are interpolated linearly
 (Gouraud). Texture coordinates are perspective-correct, divided every 16
 pixels and interpolated linearly in between.
+
+**Polygon offset.** `glPolygonOffset(factor, units)` adds a depth bias
+when `GL_POLYGON_OFFSET_FILL` is enabled. In software it uses the larger
+absolute window-depth gradient and a depth increment of 2⁻²³ per unit. VirGL uses the
+host depth format's resolution. The biased depth is clamped and used for
+both testing and writing. All three offset enables and both parameters can
+be queried. `GL_POLYGON_OFFSET_POINT` and `GL_POLYGON_OFFSET_LINE` apply to
+polygon rasterization modes pending with `glPolygonMode`. Standalone points
+and lines retain their original depths.
 
 **Lighting.** OpenGL 1.1's, complete: `GL_LIGHTING` with eight lights
 (`GL_LIGHT0`..`GL_LIGHT7`), directional or positional, ambient, diffuse and

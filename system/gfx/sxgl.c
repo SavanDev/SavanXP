@@ -144,6 +144,7 @@ struct sxgl_window_vertex {
 /* The minification filter mipmaps; generic routine only, for now. */
 #define SXGL_F_TEX_MIPMAP 0x4000u
 #define SXGL_F_TEX_EXPLICIT_LOD 0x0800u
+#define SXGL_F_DEPTH_OFFSET 0x1000u
 #define SXGL_F_ALPHA_TEST 0x0080u
 #define SXGL_F_BLEND 0x0100u
 #define SXGL_F_BLEND_ADD 0x0200u
@@ -158,6 +159,7 @@ struct sxgl_span {
     int count;
     float z;
     float dz;
+    float depth_offset;
     int32_t r, g, b, a; /* 16.16, 0..255 */
     int32_t dr, dg, db, da;
     int32_t fog; /* 16.16, 0..1 */
@@ -252,6 +254,11 @@ struct sxgl_context {
     GLenum depth_func;
     int depth_mask;
     GLenum cull_mode;
+    int polygon_offset_point;
+    int polygon_offset_line;
+    int polygon_offset_fill;
+    GLfloat polygon_offset_factor;
+    GLfloat polygon_offset_units;
     GLenum front_face;
     GLenum shade_model;
     GLenum alpha_func;
@@ -910,6 +917,21 @@ static int sxgl_get_state(const struct sxgl_context* context, GLenum name, float
 {
     *colour = 0;
     switch (name) {
+    case GL_POLYGON_OFFSET_POINT:
+        out[0] = (float)context->polygon_offset_point;
+        return 1;
+    case GL_POLYGON_OFFSET_LINE:
+        out[0] = (float)context->polygon_offset_line;
+        return 1;
+    case GL_POLYGON_OFFSET_FILL:
+        out[0] = (float)context->polygon_offset_fill;
+        return 1;
+    case GL_POLYGON_OFFSET_FACTOR:
+        out[0] = context->polygon_offset_factor;
+        return 1;
+    case GL_POLYGON_OFFSET_UNITS:
+        out[0] = context->polygon_offset_units;
+        return 1;
     case GL_POINT_SIZE:
         out[0] = context->point_size;
         return 1;
@@ -989,8 +1011,16 @@ void glGetIntegerv(GLenum name, GLint* out)
         count = sxgl_get_state(context, name, matrix, &colour);
         if (count != 0) {
             for (index = 0; index < count; ++index) {
-                if (name == GL_POINT_SIZE || name == GL_LINE_WIDTH) {
-                    out[index] = matrix[index] >= (float)INT_MAX ? INT_MAX : (GLint)roundf(matrix[index]);
+                if (name == GL_POINT_SIZE || name == GL_LINE_WIDTH ||
+                    name == GL_POLYGON_OFFSET_FACTOR || name == GL_POLYGON_OFFSET_UNITS) {
+                    GLfloat rounded = roundf(matrix[index]);
+                    if (rounded >= (float)INT_MAX) {
+                        out[index] = INT_MAX;
+                    } else if (rounded <= (float)INT_MIN) {
+                        out[index] = INT_MIN;
+                    } else {
+                        out[index] = isnan(rounded) ? 0 : (GLint)rounded;
+                    }
                 } else {
                     out[index] = colour ? sxgl_colour_to_int(matrix[index]) : (GLint)matrix[index];
                 }
@@ -1083,6 +1113,12 @@ static int* sxgl_capability(struct sxgl_context* context, GLenum capability)
         return &context->depth_test;
     case GL_CULL_FACE:
         return &context->cull_face;
+    case GL_POLYGON_OFFSET_POINT:
+        return &context->polygon_offset_point;
+    case GL_POLYGON_OFFSET_LINE:
+        return &context->polygon_offset_line;
+    case GL_POLYGON_OFFSET_FILL:
+        return &context->polygon_offset_fill;
     case GL_LIGHTING:
         return &context->lighting;
     case GL_COLOR_MATERIAL:
@@ -1591,6 +1627,16 @@ void glFrontFace(GLenum mode)
         return;
     }
     context->front_face = mode;
+}
+
+void glPolygonOffset(GLfloat factor, GLfloat units)
+{
+    struct sxgl_context* context = sxgl_enter("glPolygonOffset");
+
+    if (context != 0) {
+        context->polygon_offset_factor = factor;
+        context->polygon_offset_units = units;
+    }
 }
 
 void glShadeModel(GLenum mode)
@@ -2878,15 +2924,16 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
 
         for (; x < end; ++x) {
             int cr, cg, cb, ca;
+            float fragment_depth = (features & SXGL_F_DEPTH_OFFSET) ? sxgl_clamp01(z + span->depth_offset) : z;
 
             if (features & SXGL_F_DEPTH_TEST) {
                 int pass;
                 if (features & SXGL_F_GENERIC) {
-                    pass = sxgl_compare(pipeline->depth_func, z, depth[x]);
+                    pass = sxgl_compare(pipeline->depth_func, fragment_depth, depth[x]);
                 } else if (features & SXGL_F_DEPTH_LEQUAL) {
-                    pass = z <= depth[x];
+                    pass = fragment_depth <= depth[x];
                 } else {
-                    pass = z < depth[x];
+                    pass = fragment_depth < depth[x];
                 }
                 if (!pass) {
                     goto next;
@@ -3010,7 +3057,7 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
 
             colour[x] = pipeline->alpha_bits | ((uint32_t)cr << 16) | ((uint32_t)cg << 8) | (uint32_t)cb;
             if (features & SXGL_F_DEPTH_WRITE) {
-                depth[x] = z;
+                depth[x] = fragment_depth;
             }
             written += 1;
 
@@ -3356,7 +3403,7 @@ static int32_t sxgl_fixed(float value)
 }
 
 static void sxgl_raster_triangle(struct sxgl_context* context, const struct sxgl_window_vertex* v0,
-    const struct sxgl_window_vertex* v1, const struct sxgl_window_vertex* v2)
+    const struct sxgl_window_vertex* v1, const struct sxgl_window_vertex* v2, float depth_offset)
 {
     const struct sxgl_window_vertex* v[3];
     int64_t X[3];
@@ -3447,6 +3494,10 @@ static void sxgl_raster_triangle(struct sxgl_context* context, const struct sxgl
         sxgl_use_linear(pipeline->texture, v, determinant > 0.0f ? determinant * 0.5f : -determinant * 0.5f);
     routine = pipeline->routine[vary][linear];
     routine_features = pipeline->features | (vary ? SXGL_F_VARY : 0u) | (linear ? SXGL_F_TEX_LINEAR : 0u);
+    if (context->polygon_offset_fill && context->depth_test) {
+        routine = sxgl_span_generic;
+        routine_features |= SXGL_F_DEPTH_OFFSET;
+    }
     g_sxgl_generic_features = routine_features & ~SXGL_F_GENERIC;
     if (!vary) {
         /* A constant colour is the vertex colour itself, rounded once. */
@@ -3477,6 +3528,7 @@ static void sxgl_raster_triangle(struct sxgl_context* context, const struct sxgl
         span.count = last - first + 1;
         span.z = sxgl_at(&z, px, py);
         span.dz = z.dx;
+        span.depth_offset = depth_offset;
         span.q = sxgl_at(&q, px, py);
         span.dq = q.dx;
         span.sq = sxgl_at(&sq, px, py);
@@ -3676,6 +3728,13 @@ static int sxgl_gpu_draw(struct sxgl_context* context, const struct sxgl_vertex*
     int index;
 
     sxgl_gpu_state(context, &state);
+    /* Only application polygons get fill offset. Point and line quads and
+     * scissored clears build their own rasterizer state with offset off. */
+    if (context->polygon_offset_fill) {
+        state.polygon_offset_fill = 1;
+        state.polygon_offset_factor = context->polygon_offset_factor;
+        state.polygon_offset_units = context->polygon_offset_units;
+    }
     for (index = 0; index < 3; ++index) {
         memcpy(vertices[index].clip, source[index]->clip, sizeof(vertices[index].clip));
         memcpy(vertices[index].colour, source[index]->colour, sizeof(vertices[index].colour));
@@ -3724,6 +3783,38 @@ static int sxgl_shows_back(const struct sxgl_context* context, const struct sxgl
     return counter_clockwise != (context->front_face == GL_CCW);
 }
 
+/* A clipped triangle can become a fan. Use its largest fan triangle to
+ * compute one slope before subpixel snapping, so every piece gets the same
+ * offset even when another piece has a nearly collinear edge. */
+static float sxgl_polygon_depth_offset(const struct sxgl_context* context,
+    const struct sxgl_window_vertex* window, int count)
+{
+    double largest_area = 0.0;
+    double slope = 0.0;
+    int i;
+
+    if (context->polygon_offset_factor != 0.0f) {
+        for (i = 1; i + 1 < count; ++i) {
+            double dx1 = (double)window[i].x - window[0].x;
+            double dy1 = (double)window[i].y - window[0].y;
+            double dx2 = (double)window[i + 1].x - window[0].x;
+            double dy2 = (double)window[i + 1].y - window[0].y;
+            double area = fabs(dx1 * dy2 - dx2 * dy1);
+            if (area > largest_area) {
+                double dz1 = (double)window[i].z - window[0].z;
+                double dz2 = (double)window[i + 1].z - window[0].z;
+                double dx = fabs(dz1 * dy2 - dz2 * dy1);
+                double dy = fabs(dx1 * dz2 - dx2 * dz1);
+                largest_area = area;
+                slope = (dx > dy ? dx : dy) / area;
+            }
+        }
+    }
+    /* GL 1.1 §3.5.5 permits max(|dz/dx|, |dz/dy|). One binary32 epsilon
+     * bounds depth buffer spacing over the whole window range. */
+    return (float)(slope * context->polygon_offset_factor + 0x1p-23 * context->polygon_offset_units);
+}
+
 static void sxgl_draw_triangle(struct sxgl_context* context, const struct sxgl_vertex* a, const struct sxgl_vertex* b,
     const struct sxgl_vertex* c, const struct sxgl_vertex* provoking)
 {
@@ -3736,6 +3827,7 @@ static void sxgl_draw_triangle(struct sxgl_context* context, const struct sxgl_v
     unsigned outside_all = 0x3fu;
     unsigned outside_any = 0;
     float area = 0.0f;
+    float depth_offset = 0.0f;
     int front;
 
     context->stats.triangles_submitted += 1;
@@ -3816,9 +3908,12 @@ static void sxgl_draw_triangle(struct sxgl_context* context, const struct sxgl_v
         }
     }
 
+    if (context->polygon_offset_fill && context->depth_test) {
+        depth_offset = sxgl_polygon_depth_offset(context, window, count);
+    }
     sxgl_validate(context);
     for (index = 1; index + 1 < count; ++index) {
-        sxgl_raster_triangle(context, &window[0], &window[index], &window[index + 1]);
+        sxgl_raster_triangle(context, &window[0], &window[index], &window[index + 1], depth_offset);
     }
 }
 

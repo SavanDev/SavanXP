@@ -164,7 +164,7 @@ SXGL_CASE("binding", a_name_resolves_to_the_function_itself)
 SXGL_CASE("binding", an_absent_name_resolves_to_null)
 {
     // GL 1.1 calls SxGL does not implement yet: absent, not stubbed.
-    for (const char* name : {"glPolygonOffset", "glStencilFunc", "glNewList",
+    for (const char* name : {"glPolygonMode", "glStencilFunc", "glNewList",
              "glReadPixels", "glTexGeni", "glPushAttrib"}) {
         check(sxgl_get_proc_address(name) == nullptr, std::string(name) + " is absent");
     }
@@ -454,6 +454,191 @@ SXGL_CASE("2.11 and 2.13: clipped lines", flat_colour_and_smooth_interpolation)
     uint32_t centre = window_pixel(context, 0, 9);
     check(near(channel(centre, 16), 0.5) && near(channel(centre, 0), 0.5) &&
         window_pixel(context, 4, 9) == 0, "the visible start interpolates from the unclipped endpoints");
+}
+
+// --- Polygon depth offset (OpenGL 1.1 §§3.5.5 and 3.5.6) --------------------
+
+void depth_quad(float depth)
+{
+    const GLfloat z = 1.0f - 2.0f * depth;
+    glBegin(GL_QUADS);
+    glVertex3f(2, 2, z);
+    glVertex3f(14, 2, z);
+    glVertex3f(14, 14, z);
+    glVertex3f(2, 14, z);
+    glEnd();
+}
+
+SXGL_CASE("3.5.6: polygon offset", initial_state_and_independent_enables)
+{
+    Context context(16, 16);
+    const GLenum modes[] = {GL_POLYGON_OFFSET_POINT, GL_POLYGON_OFFSET_LINE, GL_POLYGON_OFFSET_FILL};
+    GLfloat factor = 1.0f, units = 1.0f;
+    glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &factor);
+    glGetFloatv(GL_POLYGON_OFFSET_UNITS, &units);
+    check(factor == 0 && units == 0, "factor and units initially zero");
+    for (GLenum mode : modes) {
+        check(glIsEnabled(mode) == GL_FALSE, "each polygon offset starts disabled");
+    }
+
+    glPolygonOffset(-1.75f, 2.25f);
+    glBegin(GL_TRIANGLES);
+    glPolygonOffset(4, 5);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "PolygonOffset is rejected inside Begin/End");
+    glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &factor);
+    glGetFloatv(GL_POLYGON_OFFSET_UNITS, &units);
+    check(factor == -1.75f && units == 2.25f, "the rejected call preserves both signed parameters");
+    GLint integer = 0;
+    glGetIntegerv(GL_POLYGON_OFFSET_FACTOR, &integer);
+    check(integer == -2, "the integer query rounds negative factors");
+    glGetIntegerv(GL_POLYGON_OFFSET_UNITS, &integer);
+    check(integer == 2, "the integer query rounds units");
+
+    for (GLenum mode : modes) {
+        glEnable(mode);
+        bool independent = true;
+        for (GLenum candidate : modes) {
+            glGetIntegerv(candidate, &integer);
+            independent &= integer == (candidate == mode) && glIsEnabled(candidate) == (candidate == mode);
+        }
+        glDisable(mode);
+        check(independent && glIsEnabled(mode) == GL_FALSE, "the offset mode can be enabled and disabled independently");
+    }
+    check(glGetError() == GL_NO_ERROR, "all offset queries and enables are valid");
+}
+
+SXGL_CASE("3.5.5: polygon offset", units_bias_the_test_and_the_written_depth)
+{
+    Context context(16, 16);
+    primitive_view();
+    glEnable(GL_DEPTH_TEST);
+    glColor3f(1, 0, 0);
+    depth_quad(0.5f);
+
+    glPolygonOffset(7, -1);
+    glColor3f(0, 1, 0);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0xff0000, "disabled fill offset leaves coplanar depths equal");
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x00ff00, "negative units pull a flat polygon forward under LESS");
+
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDepthFunc(GL_EQUAL);
+    glColor3f(0, 0, 1);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x00ff00, "the biased depth was stored");
+    glDepthFunc(GL_GREATER);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x0000ff, "the stored depth is less than the original depth");
+
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-7, 1);
+    glDepthMask(GL_FALSE);
+    glColor3f(1, 1, 0);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0xffff00, "positive units push a flat polygon back under GREATER");
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDepthFunc(GL_EQUAL);
+    glColor3f(1, 1, 1);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0xffffff, "depth mask still suppresses the biased write");
+}
+
+SXGL_CASE("3.5.5: polygon offset", factor_uses_both_axes_in_window_depth)
+{
+    Context context(16, 16);
+    primitive_view();
+    glDepthRange(0.25, 0.75);
+    glEnable(GL_DEPTH_TEST);
+
+    for (bool y_major : {false, true}) {
+        const auto slope_triangle = [y_major](float depth_shift) {
+            const float zx = y_major ? 0.875f : -0.25f;
+            const float zy = y_major ? -0.25f : 0.875f;
+            glBegin(GL_TRIANGLES);
+            glVertex3f(2, 2, 0.5f - depth_shift);
+            glVertex3f(14, 2, zx - depth_shift);
+            glVertex3f(2, 14, zy - depth_shift);
+            glEnd();
+        };
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glColor3f(1, 0, 0);
+        slope_triangle(0);
+        // The larger window-depth slope has magnitude 1/64; the second draw
+        // starts 3/256 farther away. A factor of -0.5 is too small, -1 passes.
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glColor3f(0, 1, 0);
+        glPolygonOffset(-0.5f, 0);
+        slope_triangle(3.0f / 64.0f);
+        check(window_pixel(context, 5, 6) == 0xff0000, "half the window-depth slope cannot cover the gap");
+        glPolygonOffset(-1, 0);
+        slope_triangle(3.0f / 64.0f);
+        check(window_pixel(context, 5, 6) == 0x00ff00, "the dominant axis supplies the negative offset");
+    }
+}
+
+SXGL_CASE("3.5.5: polygon offset", a_clipped_triangle_keeps_one_offset)
+{
+    Context context(16, 16);
+    primitive_view();
+    glEnable(GL_DEPTH_TEST);
+    const auto triangle = [](float shift) {
+        glBegin(GL_TRIANGLES);
+        glVertex3f(-6, 2, 0.75f - shift);
+        glVertex3f(14, 2, -0.5f - shift);
+        glVertex3f(8, 14, -0.25f - shift);
+        glEnd();
+    };
+    glColor3f(1, 0, 0);
+    triangle(0);
+    glColor3f(0, 1, 0);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-1, -1);
+    triangle(1.0f / 32.0f);
+    check(window_pixel(context, 2, 3) == 0x00ff00 && window_pixel(context, 9, 9) == 0x00ff00 &&
+        window_pixel(context, 15, 2) == 0, "both pieces of the clipped triangle pass without changing its coverage");
+}
+
+SXGL_CASE("3.5.5: polygon offset", fragments_clamp_and_native_points_and_lines_are_unbiased)
+{
+    Context context(16, 16);
+    primitive_view();
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_POLYGON_OFFSET_POINT);
+    glEnable(GL_POLYGON_OFFSET_LINE);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glDepthFunc(GL_EQUAL);
+
+    for (float boundary : {0.0f, 1.0f}) {
+        glClearDepth(boundary);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glPolygonOffset(0, boundary == 0 ? -16777216.0f : 16777216.0f);
+        glColor3f(1, 0, 0);
+        depth_quad(0.5f);
+        check(window_pixel(context, 7, 6) == 0xff0000, "out-of-range biased fragment depth clamps to the buffer range");
+    }
+
+    glClearDepth(0.5);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glPolygonOffset(0, -16777216.0f);
+    glColor3f(0, 1, 0);
+    glBegin(GL_POINTS);
+    glVertex2f(5.5f, 6.5f);
+    glEnd();
+    glBegin(GL_LINES);
+    glVertex2f(8.5f, 6.5f);
+    glVertex2f(12.5f, 6.5f);
+    glEnd();
+    check(window_pixel(context, 5, 6) == 0x00ff00 && window_pixel(context, 9, 6) == 0x00ff00,
+        "native points and lines retain their original depths with every polygon offset enabled");
+
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glColor3f(0, 0, 1);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x0000ff, "point and line offset enables do not affect filled polygons");
 }
 
 // --- Lighting --------------------------------------------------------------

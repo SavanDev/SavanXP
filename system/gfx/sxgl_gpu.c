@@ -455,17 +455,21 @@ static void sxgl_gpu_emit_dsa(struct sxgl_gpu* gpu, int depth_test, GLenum depth
     sxgl_gpu_replace(gpu, VIRGL_OBJECT_DSA, &gpu->dsa, payload, VIRGL_OBJ_DSA_SIZE - 1u);
 }
 
-static void sxgl_gpu_emit_rasterizer(struct sxgl_gpu* gpu, uint32_t cull, int front_ccw, int scissor)
+static void sxgl_gpu_emit_rasterizer(struct sxgl_gpu* gpu, uint32_t cull, const struct sxgl_gpu_state* state)
 {
     uint32_t payload[VIRGL_OBJ_RS_SIZE - 1u];
 
     memset(payload, 0, sizeof(payload));
-    payload[0] = VIRGL_OBJ_RS_S0_DEPTH_CLIP(1) | VIRGL_OBJ_RS_S0_CULL_FACE(cull) | VIRGL_OBJ_RS_S0_SCISSOR(scissor) |
-        VIRGL_OBJ_RS_S0_FRONT_CCW(front_ccw) | VIRGL_OBJ_RS_S0_CLAMP_VERTEX_COLOR(1) |
-        VIRGL_OBJ_RS_S0_CLAMP_FRAGMENT_COLOR(1) | VIRGL_OBJ_RS_S0_HALF_PIXEL_CENTER(1);
+    payload[0] = VIRGL_OBJ_RS_S0_DEPTH_CLIP(1) | VIRGL_OBJ_RS_S0_CULL_FACE(cull) |
+        VIRGL_OBJ_RS_S0_SCISSOR(state->scissor_test) | VIRGL_OBJ_RS_S0_FRONT_CCW(state->front_face == GL_CCW) |
+        VIRGL_OBJ_RS_S0_CLAMP_VERTEX_COLOR(1) | VIRGL_OBJ_RS_S0_CLAMP_FRAGMENT_COLOR(1) |
+        VIRGL_OBJ_RS_S0_HALF_PIXEL_CENTER(1) |
+        VIRGL_OBJ_RS_S0_OFFSET_TRI(state->polygon_offset_fill);
     payload[1] = sxgl_gpu_bits(1.0f); /* point size */
     payload[3] = 0xffffu;             /* line stipple pattern */
     payload[4] = sxgl_gpu_bits(1.0f); /* line width */
+    payload[5] = sxgl_gpu_bits(state->polygon_offset_units);
+    payload[6] = sxgl_gpu_bits(state->polygon_offset_factor);
     sxgl_gpu_replace(gpu, VIRGL_OBJECT_RASTERIZER, &gpu->rasterizer, payload, VIRGL_OBJ_RS_SIZE - 1u);
 }
 
@@ -798,10 +802,13 @@ static void sxgl_gpu_apply(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* st
         sxgl_gpu_emit_scissor(gpu, x0, y0, x1, y1);
     }
     if (old == 0 || old->cull_face != state->cull_face || old->cull_mode != state->cull_mode ||
-        old->front_face != state->front_face || old->scissor_test != state->scissor_test) {
+        old->front_face != state->front_face || old->scissor_test != state->scissor_test ||
+        old->polygon_offset_fill != state->polygon_offset_fill ||
+        old->polygon_offset_factor != state->polygon_offset_factor ||
+        old->polygon_offset_units != state->polygon_offset_units) {
         /* front_ccw is GL's own sense even with the flipped viewport:
          * virglrenderer accounts for the flip itself (checked by sxgltest). */
-        sxgl_gpu_emit_rasterizer(gpu, sxgl_gpu_cull(state), state->front_face == GL_CCW, state->scissor_test);
+        sxgl_gpu_emit_rasterizer(gpu, sxgl_gpu_cull(state), state);
     }
     if (old == 0 || old->depth_test != state->depth_test || old->depth_func != state->depth_func ||
         old->depth_mask != state->depth_mask || old->alpha_test != state->alpha_test ||
