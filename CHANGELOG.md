@@ -371,6 +371,7 @@ changes not released yet; each released version has its own file in
 
 ### Changed
 
+- **Nightwood's self-test reads the frame with `glReadPixels` and reports the active SxGL renderer.**
 - **The SDK's Native demo and Native widgets examples are listed under Diagnostics**, beside Widgets and the other
   test programs, no longer under Accessories.
 - **WordPad loads its RichEdit control and shows its first MFC window: the Win32 loader holds 256 regions
