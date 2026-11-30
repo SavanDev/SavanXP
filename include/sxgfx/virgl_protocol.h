@@ -27,6 +27,7 @@
 #define VIRGL_CCMD_DRAW_VBO 8u
 #define VIRGL_CCMD_RESOURCE_INLINE_WRITE 9u
 #define VIRGL_CCMD_SET_SAMPLER_VIEWS 10u
+#define VIRGL_CCMD_SET_STENCIL_REF 13u
 #define VIRGL_CCMD_SET_SCISSOR_STATE 15u
 #define VIRGL_CCMD_BIND_SAMPLER_STATES 18u
 #define VIRGL_CCMD_BIND_SHADER 31u
@@ -60,6 +61,24 @@
 #define VIRGL_OBJ_DSA_S0_DEPTH_FUNC(x) (((uint32_t)(x) & 0x7u) << 2)
 #define VIRGL_OBJ_DSA_S0_ALPHA_ENABLED(x) (((uint32_t)(x) & 0x1u) << 8)
 #define VIRGL_OBJ_DSA_S0_ALPHA_FUNC(x) (((uint32_t)(x) & 0x7u) << 9)
+#define VIRGL_OBJ_DSA_S1_STENCIL_ENABLE(x) (((uint32_t)(x) & 0x1u) << 0)
+#define VIRGL_OBJ_DSA_S1_STENCIL_FUNC(x) (((uint32_t)(x) & 0x7u) << 1)
+#define VIRGL_OBJ_DSA_S1_STENCIL_FAIL(x) (((uint32_t)(x) & 0x7u) << 4)
+#define VIRGL_OBJ_DSA_S1_STENCIL_ZPASS(x) (((uint32_t)(x) & 0x7u) << 7)
+#define VIRGL_OBJ_DSA_S1_STENCIL_ZFAIL(x) (((uint32_t)(x) & 0x7u) << 10)
+#define VIRGL_OBJ_DSA_S1_STENCIL_VALUEMASK(x) (((uint32_t)(x) & 0xffu) << 13)
+#define VIRGL_OBJ_DSA_S1_STENCIL_WRITEMASK(x) (((uint32_t)(x) & 0xffu) << 21)
+
+/* SET_STENCIL_REF: front reference in bits 0–7, back in bits 8–15. */
+#define VIRGL_SET_STENCIL_REF_SIZE 1u
+
+/* Gallium stencil operations used by OpenGL 1.1. */
+#define PIPE_STENCIL_OP_KEEP 0u
+#define PIPE_STENCIL_OP_ZERO 1u
+#define PIPE_STENCIL_OP_REPLACE 2u
+#define PIPE_STENCIL_OP_INCR 3u
+#define PIPE_STENCIL_OP_DECR 4u
+#define PIPE_STENCIL_OP_INVERT 7u
 
 /* CREATE_OBJECT(RASTERIZER): handle, S0, point size, sprite coord enable,
  * S3 (stipple and clip planes), line width, offset units, scale, clamp */
@@ -170,11 +189,8 @@
 /* Formats (virgl_formats) */
 #define VIRGL_FORMAT_B8G8R8A8_UNORM 1u
 #define VIRGL_FORMAT_B8G8R8X8_UNORM 2u
-#define VIRGL_FORMAT_Z16_UNORM 16u
-#define VIRGL_FORMAT_Z32_FLOAT 18u
 #define VIRGL_FORMAT_Z24_UNORM_S8_UINT 19u
 #define VIRGL_FORMAT_S8_UINT_Z24_UNORM 20u
-#define VIRGL_FORMAT_Z24X8_UNORM 21u
 #define VIRGL_FORMAT_R32G32B32A32_FLOAT 31u
 #define VIRGL_FORMAT_R8_UNORM 64u
 

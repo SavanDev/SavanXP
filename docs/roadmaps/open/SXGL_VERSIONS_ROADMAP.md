@@ -62,7 +62,7 @@ freedom, and says so in `SXGL.md` instead of leaving it to be found:
 | Colour index mode | No: an implementation may offer RGBA visuals only | Not provided |
 | Accumulation buffer | No: zero accumulation bits is conformant | Zero bits, until a consumer asks |
 | Auxiliary buffers | No | None |
-| Stencil buffer | No, but most 3D programs want 8 bits | 8 bits, in step 1 |
+| Stencil buffer | No, but most 3D programs want 8 bits | 8 bits on both backends |
 | Destination alpha | No | None, as today |
 | Multisampling (1.3) | No: `GL_SAMPLE_BUFFERS` may be 0 | Zero buffers |
 | Non-power-of-two textures | No: only from 2.0 | Powers of two, as today |
@@ -159,7 +159,7 @@ header and `SXGL.md`:
 | Lighting | **Done:** specular and `GL_SHININESS`, 8 lights, two-sided lighting, the local viewer, `GL_NORMALIZE` honoured, every `glLight`/`glLightModel`/`glMaterial` variant and their `glGet` |
 | Textures | **Done:** mipmaps, levels in `glTexImage2D` and the four mipmap minification filters. **Missing:** 1D textures; borders; proxy textures; `glCopyTexImage`/`glCopyTexSubImage`; `glGetTexImage`; `GL_BLEND` environment and its colour; priorities and residency; the remaining internal formats and pixel types; `glTexParameterf/fv` |
 | Pixels | `glRasterPos`, `glBitmap`, `glDrawPixels`, `glReadPixels`, `glCopyPixels`, `glPixelStore`, `glPixelTransfer`, `glPixelMap`, `glPixelZoom` |
-| Fragment and framebuffer | **Done:** `glColorMask`. **Missing:** stencil test and operations; `glLogicOp`; dithering (accepted); `glDrawBuffer`/`glReadBuffer` |
+| Fragment and framebuffer | **Done:** `glColorMask`; 8-bit stencil test, operations, masks and clears. **Missing:** `glLogicOp`; dithering (accepted); `glDrawBuffer`/`glReadBuffer` |
 | Display lists | `glNewList`, `glEndList`, `glCallList(s)`, `glGenLists`, `glDeleteLists`, `glIsList`, `glListBase` |
 | Evaluators | `glMap1`/`glMap2`, `glEvalCoord`, `glEvalPoint`, `glMapGrid`, `glEvalMesh` |
 | Selection and feedback | `glRenderMode`, `glSelectBuffer`, `glFeedbackBuffer`, the name stack, `glPassThrough` |

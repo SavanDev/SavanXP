@@ -188,6 +188,9 @@ int main(void) {
     check(ldso_symbol_is_shared("glColorMask") &&
           sxgl_get_proc_address("glColorMask") == (sxgl_proc)ldso_lookup("glColorMask"),
           "glColorMask did not resolve from libsxgl");
+    check(ldso_symbol_is_shared("glStencilFunc") &&
+          sxgl_get_proc_address("glStencilFunc") == (sxgl_proc)ldso_lookup("glStencilFunc"),
+          "glStencilFunc did not resolve from libsxgl");
     check(sxgl_get_proc_address("glPolygonMode") == 0, "unimplemented glPolygonMode resolves");
 
     check_runtime_loading();

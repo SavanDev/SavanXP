@@ -153,10 +153,12 @@ struct sxgl_window_vertex {
 /* Depth, alpha, blend or environment functions that have no specialized
  * routine: the generic one reads them from the pipeline. */
 #define SXGL_F_GENERIC 0x8000u
+#define SXGL_F_STENCIL_TEST 0x10000u
 
 struct sxgl_span {
     uint32_t* colour;
     float* depth;
+    uint8_t* stencil;
     int count;
     float z;
     float dz;
@@ -178,6 +180,7 @@ typedef uint64_t (*sxgl_span_fn)(const struct sxgl_pipeline* pipeline, const str
 
 struct sxgl_pipeline {
     uint32_t features; /* without VARY and TEX_LINEAR, which are per triangle */
+    struct sxgl_stencil_state stencil;
     GLenum depth_func;
     GLenum alpha_func;
     int alpha_reference; /* 0..255 */
@@ -205,9 +208,10 @@ struct sxgl_context {
     struct sxgl_gpu* gpu;
     uint32_t alpha_bits;
     float* depth;
+    uint8_t* stencil;
     int width;
     int height;
-    int depth_capacity;
+    int buffer_capacity;
 
     GLenum error;
     sxgl_debug_sink sink;
@@ -227,6 +231,7 @@ struct sxgl_context {
 
     float clear_colour[4];
     float clear_depth;
+    uint8_t clear_stencil;
 
     GLenum matrix_mode;
     struct sxgl_matrix modelview[SXGL_MODELVIEW_DEPTH];
@@ -255,6 +260,7 @@ struct sxgl_context {
 
     GLenum depth_func;
     int depth_mask;
+    struct sxgl_stencil_state stencil_state;
     uint32_t colour_mask;
     GLenum cull_mode;
     int polygon_offset_point;
@@ -523,14 +529,19 @@ static int sxgl_attach(struct sxgl_context* context, const struct sx_bitmap* col
     int needed = width * height;
     int index;
 
-    if (needed > context->depth_capacity) {
+    if (needed > context->buffer_capacity) {
         float* depth = (float*)malloc((size_t)needed * sizeof(float));
-        if (depth == 0) {
+        uint8_t* stencil = (uint8_t*)malloc((size_t)needed);
+        if (depth == 0 || stencil == 0) {
+            free(depth);
+            free(stencil);
             return -1;
         }
         free(context->depth);
+        free(context->stencil);
         context->depth = depth;
-        context->depth_capacity = needed;
+        context->stencil = stencil;
+        context->buffer_capacity = needed;
     }
     context->colour = *colour;
     context->alpha_bits = colour->format == SX_PIXEL_FORMAT_BGRA8888 ? 0xff000000u : 0u;
@@ -539,6 +550,7 @@ static int sxgl_attach(struct sxgl_context* context, const struct sx_bitmap* col
     for (index = 0; index < needed; ++index) {
         context->depth[index] = 1.0f;
     }
+    memset(context->stencil, 0, (size_t)needed);
     sxgl_reset_rectangles(context);
     context->pipeline_dirty = 1;
     return 0;
@@ -646,6 +658,12 @@ struct sxgl_context* sxgl_context_create_ex(const struct sx_bitmap* colour, unsi
 
     context->depth_func = GL_LESS;
     context->depth_mask = 1;
+    context->stencil_state.function = GL_ALWAYS;
+    context->stencil_state.fail = GL_KEEP;
+    context->stencil_state.depth_fail = GL_KEEP;
+    context->stencil_state.depth_pass = GL_KEEP;
+    context->stencil_state.value_mask = SXGL_STENCIL_MASK;
+    context->stencil_state.write_mask = SXGL_STENCIL_MASK;
     context->colour_mask = SXGL_COLOR_MASK_RGB | SXGL_COLOR_MASK_A;
     context->cull_mode = GL_BACK;
     context->front_face = GL_CCW;
@@ -762,6 +780,7 @@ void sxgl_context_destroy(struct sxgl_context* context)
     }
     free(context->textures);
     free(context->depth);
+    free(context->stencil);
     free(context);
 }
 
@@ -916,6 +935,27 @@ static int sxgl_get_matrix(struct sxgl_context* context, GLenum name, GLfloat* o
 
 static GLint sxgl_colour_to_int(float value);
 
+/* Stencil masks keep the supplied unsigned value for queries. Only the
+ * low stencil-buffer bits participate in drawing and clearing. */
+static int sxgl_get_stencil_state(const struct sxgl_context* context, GLenum name, GLuint* out)
+{
+    const struct sxgl_stencil_state* stencil = &context->stencil_state;
+
+    switch (name) {
+    case GL_STENCIL_BITS: *out = SXGL_STENCIL_BITS; return 1;
+    case GL_STENCIL_TEST: *out = (GLuint)stencil->enabled; return 1;
+    case GL_STENCIL_FUNC: *out = stencil->function; return 1;
+    case GL_STENCIL_REF: *out = (GLuint)stencil->reference; return 1;
+    case GL_STENCIL_VALUE_MASK: *out = stencil->value_mask; return 1;
+    case GL_STENCIL_WRITEMASK: *out = stencil->write_mask; return 1;
+    case GL_STENCIL_FAIL: *out = stencil->fail; return 1;
+    case GL_STENCIL_PASS_DEPTH_FAIL: *out = stencil->depth_fail; return 1;
+    case GL_STENCIL_PASS_DEPTH_PASS: *out = stencil->depth_pass; return 1;
+    case GL_STENCIL_CLEAR_VALUE: *out = context->clear_stencil; return 1;
+    default: return 0;
+    }
+}
+
 /* Scalar or vector state shared by both queries. Colour values map linearly to integers. */
 static int sxgl_get_state(const struct sxgl_context* context, GLenum name, float out[4], int* colour)
 {
@@ -988,9 +1028,14 @@ static int sxgl_get_state(const struct sxgl_context* context, GLenum name, float
 void glGetBooleanv(GLenum name, GLboolean* out)
 {
     struct sxgl_context* context = sxgl_enter("glGetBooleanv");
+    GLuint stencil;
     int channel;
 
     if (context == 0 || out == 0) {
+        return;
+    }
+    if (sxgl_get_stencil_state(context, name, &stencil)) {
+        *out = stencil != 0 ? GL_TRUE : GL_FALSE;
         return;
     }
     if (name != GL_COLOR_WRITEMASK) {
@@ -1005,8 +1050,13 @@ void glGetBooleanv(GLenum name, GLboolean* out)
 void glGetIntegerv(GLenum name, GLint* out)
 {
     struct sxgl_context* context = sxgl_enter("glGetIntegerv");
+    GLuint stencil;
 
     if (context == 0 || out == 0) {
+        return;
+    }
+    if (sxgl_get_stencil_state(context, name, &stencil)) {
+        *out = stencil > INT_MAX ? INT_MAX : (GLint)stencil;
         return;
     }
     switch (name) {
@@ -1070,8 +1120,13 @@ void glGetIntegerv(GLenum name, GLint* out)
 void glGetFloatv(GLenum name, GLfloat* out)
 {
     struct sxgl_context* context = sxgl_enter("glGetFloatv");
+    GLuint stencil;
 
     if (context == 0 || out == 0) {
+        return;
+    }
+    if (sxgl_get_stencil_state(context, name, &stencil)) {
+        *out = (GLfloat)stencil;
         return;
     }
     if (sxgl_get_matrix(context, name, out)) {
@@ -1138,6 +1193,8 @@ static int* sxgl_capability(struct sxgl_context* context, GLenum capability)
     switch (capability) {
     case GL_DEPTH_TEST:
         return &context->depth_test;
+    case GL_STENCIL_TEST:
+        return &context->stencil_state.enabled;
     case GL_CULL_FACE:
         return &context->cull_face;
     case GL_POLYGON_OFFSET_POINT:
@@ -1300,7 +1357,16 @@ void glClearDepth(GLclampd depth)
     context->clear_depth = sxgl_clamp01((float)depth);
 }
 
-/* The region of the colour buffer writes may touch, in buffer rows (y down):
+void glClearStencil(GLint value)
+{
+    struct sxgl_context* context = sxgl_enter("glClearStencil");
+
+    if (context != 0) {
+        context->clear_stencil = (uint8_t)value;
+    }
+}
+
+/* The region of the framebuffer writes may touch, in buffer rows (y down):
  * the whole buffer, cut by the scissor when it is on. */
 static void sxgl_write_region(const struct sxgl_context* context, int* x0, int* y0, int* x1, int* y1)
 {
@@ -1344,6 +1410,8 @@ void glClear(GLbitfield mask)
 {
     struct sxgl_context* context = sxgl_enter("glClear");
     uint32_t colour_mask;
+    int clear_depth;
+    uint8_t stencil_mask;
     int x0, y0, x1, y1;
     int x;
     int y;
@@ -1351,8 +1419,8 @@ void glClear(GLbitfield mask)
     if (context == 0) {
         return;
     }
-    if ((mask & ~(GLbitfield)(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)) != 0) {
-        sxgl_raise(context, GL_INVALID_VALUE, "glClear", "only colour and depth buffers exist");
+    if ((mask & ~(GLbitfield)(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)) != 0) {
+        sxgl_raise(context, GL_INVALID_VALUE, "glClear", "only colour, depth and stencil buffers exist");
         return;
     }
     sxgl_write_region(context, &x0, &y0, &x1, &y1);
@@ -1360,10 +1428,11 @@ void glClear(GLbitfield mask)
         return;
     }
     colour_mask = (mask & GL_COLOR_BUFFER_BIT) ? context->colour_mask & SXGL_COLOR_MASK_RGB : 0u;
+    clear_depth = (mask & GL_DEPTH_BUFFER_BIT) != 0 && context->depth_mask;
+    stencil_mask = (mask & GL_STENCIL_BUFFER_BIT) ? (uint8_t)context->stencil_state.write_mask : 0u;
     if (context->gpu != 0) {
-        const int depth = (mask & GL_DEPTH_BUFFER_BIT) != 0 && context->depth_mask;
-        if (sxgl_gpu_clear(context->gpu, colour_mask, depth, context->clear_colour, context->clear_depth,
-                x0, y0, x1, y1) == 0) {
+        if (sxgl_gpu_clear(context->gpu, colour_mask, clear_depth, stencil_mask, context->clear_colour,
+                context->clear_depth, context->clear_stencil, x0, y0, x1, y1) == 0) {
             if (colour_mask != 0u) {
                 sxgl_damage(context, x0, y0, x1, y1);
             }
@@ -1393,11 +1462,24 @@ void glClear(GLbitfield mask)
         }
         sxgl_damage(context, x0, y0, x1, y1);
     }
-    if ((mask & GL_DEPTH_BUFFER_BIT) != 0 && context->depth_mask) {
+    if (clear_depth) {
         for (y = y0; y < y1; ++y) {
             float* row = context->depth + (size_t)y * (size_t)context->width;
             for (x = x0; x < x1; ++x) {
                 row[x] = context->clear_depth;
+            }
+        }
+    }
+    if (stencil_mask != 0) {
+        uint8_t value = context->clear_stencil & stencil_mask;
+        for (y = y0; y < y1; ++y) {
+            uint8_t* row = context->stencil + (size_t)y * (size_t)context->width;
+            if (stencil_mask == SXGL_STENCIL_MASK) {
+                memset(row + x0, value, (size_t)(x1 - x0));
+            } else {
+                for (x = x0; x < x1; ++x) {
+                    row[x] = (row[x] & ~stencil_mask) | value;
+                }
             }
         }
     }
@@ -1642,6 +1724,60 @@ void glDepthMask(GLboolean flag)
     }
     context->depth_mask = flag ? 1 : 0;
     context->pipeline_dirty = 1;
+}
+
+void glStencilFunc(GLenum function, GLint reference, GLuint mask)
+{
+    struct sxgl_context* context = sxgl_enter("glStencilFunc");
+
+    if (context == 0) {
+        return;
+    }
+    if (!sxgl_valid_compare(function)) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glStencilFunc", 0);
+        return;
+    }
+    context->stencil_state.function = function;
+    if (reference < 0) {
+        reference = 0;
+    } else if (reference > SXGL_STENCIL_MASK) {
+        reference = SXGL_STENCIL_MASK;
+    }
+    context->stencil_state.reference = reference;
+    context->stencil_state.value_mask = mask;
+    context->pipeline_dirty = 1;
+}
+
+static int sxgl_valid_stencil_op(GLenum operation)
+{
+    return (operation >= GL_KEEP && operation <= GL_DECR) || operation == GL_ZERO || operation == GL_INVERT;
+}
+
+void glStencilOp(GLenum fail, GLenum depth_fail, GLenum depth_pass)
+{
+    struct sxgl_context* context = sxgl_enter("glStencilOp");
+
+    if (context == 0) {
+        return;
+    }
+    if (!sxgl_valid_stencil_op(fail) || !sxgl_valid_stencil_op(depth_fail) || !sxgl_valid_stencil_op(depth_pass)) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glStencilOp", 0);
+        return;
+    }
+    context->stencil_state.fail = fail;
+    context->stencil_state.depth_fail = depth_fail;
+    context->stencil_state.depth_pass = depth_pass;
+    context->pipeline_dirty = 1;
+}
+
+void glStencilMask(GLuint mask)
+{
+    struct sxgl_context* context = sxgl_enter("glStencilMask");
+
+    if (context != 0) {
+        context->stencil_state.write_mask = mask;
+        context->pipeline_dirty = 1;
+    }
 }
 
 void glColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha)
@@ -2921,6 +3057,21 @@ static inline int sxgl_blend_factor(GLenum factor, int s, int d, int alpha)
     }
 }
 
+static inline void sxgl_stencil_write(const struct sxgl_stencil_state* stencil, uint8_t* pixel, GLenum operation)
+{
+    unsigned value = *pixel;
+
+    switch (operation) {
+    case GL_ZERO: value = 0; break;
+    case GL_REPLACE: value = (unsigned)stencil->reference; break;
+    case GL_INCR: value += value < SXGL_STENCIL_MASK; break;
+    case GL_DECR: value -= value > 0; break;
+    case GL_INVERT: value ^= SXGL_STENCIL_MASK; break;
+    default: return; /* GL_KEEP */
+    }
+    *pixel = (uint8_t)((*pixel & ~stencil->write_mask) | (value & stencil->write_mask));
+}
+
 /* The one inner loop. Every specialized routine is this function with
  * `features` a compile-time constant, so each `if (features & ...)` folds away;
  * the generic routine is the same code with the features read at run time. */
@@ -2979,18 +3130,19 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
 
         for (; x < end; ++x) {
             int cr, cg, cb, ca;
+            int depth_pass = 1;
             float fragment_depth = (features & SXGL_F_DEPTH_OFFSET) ? sxgl_clamp01(z + span->depth_offset) : z;
 
             if (features & SXGL_F_DEPTH_TEST) {
-                int pass;
                 if (features & SXGL_F_GENERIC) {
-                    pass = sxgl_compare(pipeline->depth_func, fragment_depth, depth[x]);
+                    depth_pass = sxgl_compare(pipeline->depth_func, fragment_depth, depth[x]);
                 } else if (features & SXGL_F_DEPTH_LEQUAL) {
-                    pass = fragment_depth <= depth[x];
+                    depth_pass = fragment_depth <= depth[x];
                 } else {
-                    pass = fragment_depth < depth[x];
+                    depth_pass = fragment_depth < depth[x];
                 }
-                if (!pass) {
+                /* Without stencil, an early depth rejection has no side effects. */
+                if (!(features & SXGL_F_STENCIL_TEST) && !depth_pass) {
                     goto next;
                 }
             }
@@ -3062,6 +3214,22 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
                     pass = ca >= pipeline->alpha_threshold;
                 }
                 if (!pass) {
+                    goto next;
+                }
+            }
+
+            if (features & SXGL_F_STENCIL_TEST) {
+                const struct sxgl_stencil_state* stencil = &pipeline->stencil;
+                uint8_t* pixel = &span->stencil[x];
+                unsigned reference = (unsigned)stencil->reference & stencil->value_mask;
+                unsigned stored = *pixel & stencil->value_mask;
+
+                if (!sxgl_compare(stencil->function, (float)reference, (float)stored)) {
+                    sxgl_stencil_write(stencil, pixel, stencil->fail);
+                    goto next;
+                }
+                sxgl_stencil_write(stencil, pixel, depth_pass ? stencil->depth_pass : stencil->depth_fail);
+                if (!depth_pass) {
                     goto next;
                 }
             }
@@ -3242,6 +3410,10 @@ static void sxgl_validate(struct sxgl_context* context)
         features |= SXGL_F_COLOUR_MASK;
     }
 
+    if (context->stencil_state.enabled) {
+        features |= SXGL_F_STENCIL_TEST;
+        pipeline->stencil = context->stencil_state;
+    }
     if (context->depth_test) {
         features |= SXGL_F_DEPTH_TEST;
         if (context->depth_mask) {
@@ -3592,6 +3764,7 @@ static void sxgl_raster_triangle(struct sxgl_context* context, const struct sxgl
         py = (float)row + 0.5f - (float)Y[0] / (float)SXGL_SUBPIXEL_ONE;
         span.colour = context->colour.pixels + (size_t)row * stride + (size_t)first;
         span.depth = context->depth + (size_t)row * (size_t)context->width + (size_t)first;
+        span.stencil = context->stencil + (size_t)row * (size_t)context->width + (size_t)first;
         span.count = last - first + 1;
         span.z = sxgl_at(&z, px, py);
         span.dz = z.dx;
@@ -3751,6 +3924,9 @@ static void sxgl_gpu_state(struct sxgl_context* context, struct sxgl_gpu_state* 
     state->depth_test = context->depth_test;
     state->depth_func = context->depth_func;
     state->depth_mask = context->depth_mask;
+    if (context->stencil_state.enabled) {
+        state->stencil = context->stencil_state;
+    }
     state->cull_face = context->cull_face;
     state->cull_mode = context->cull_mode;
     state->front_face = context->front_face;
@@ -4094,6 +4270,7 @@ static void sxgl_primitive_rect(struct sxgl_context* context, const struct sxgl_
     for (row = top; row < bottom; ++row) {
         span.colour = context->colour.pixels + (size_t)row * (context->colour.info.pitch / 4u) + (size_t)x0;
         span.depth = context->depth + (size_t)row * (size_t)context->width + (size_t)x0;
+        span.stencil = context->stencil + (size_t)row * (size_t)context->width + (size_t)x0;
         context->stats.fragments_written += sxgl_span_core(&context->pipeline, &span, features | SXGL_F_GENERIC);
     }
     if (context->pipeline.rgb_write_mask != 0u) {

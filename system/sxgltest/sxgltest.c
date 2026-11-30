@@ -7,8 +7,8 @@
  * blending, the alpha test, the scissor and a scissored clear; then textures
  * under each environment and filter, an update between two draws, and a
  * perspective textured quad under fog; then OpenGL 1.1 lighting, which both
- * backends take as lit vertex colours, mipmaps, points and lines, polygon depth offset, and colour masks. The two
- * rasterizers do not agree on every edge pixel, so the check is a tolerance
+ * backends take as lit vertex colours, mipmaps, points and lines, polygon
+ * depth offset, colour masks and stencil. The two rasterizers do not agree on every edge pixel, so the check is a tolerance
  * per channel and a budget of pixels allowed past it.
  *
  * Without a 3D device the GPU context falls back to software, which the test
@@ -717,6 +717,155 @@ static void draw_colour_mask(void)
     glDisable(GL_DEPTH_TEST);
 }
 
+static void stencil_quad(float x0, float y0, float x1, float y1, float z)
+{
+    glBegin(GL_QUADS);
+    quad(x0, y0, x1, y1, z);
+    glEnd();
+}
+
+static void draw_stencil(void)
+{
+    static const struct {
+        GLenum operation;
+        GLint initial;
+        GLint reference;
+        GLuint mask;
+        GLint expected;
+    } operations[] = {
+        {GL_INCR, 255, 0, 0xff, 255}, {GL_DECR, 0, 0, 0xff, 0},
+        {GL_INVERT, 0x35, 0, 0xff, 0xca}, {GL_INCR, 0x7f, 0, 0xf0, 0x8f},
+        {GL_ZERO, 0xbe, 0, 0x0f, 0xb0}, {GL_REPLACE, 0xa0, 0x3c, 0x0f, 0xac},
+    };
+    static const struct {
+        GLenum function;
+        float z;
+        GLubyte alpha;
+        GLint expected;
+    } branches[] = {
+        {GL_NEVER, -0.5f, 0, 10}, {GL_NEVER, 0.5f, 255, 0},
+        {GL_ALWAYS, -0.5f, 255, 11}, {GL_ALWAYS, 0.5f, 255, 9},
+    };
+    GLint bits = 0;
+    unsigned i;
+
+    glGetIntegerv(GL_STENCIL_BITS, &bits);
+    check(bits == 8, "eight stencil bits on the active backend");
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, WIDTH, 0, HEIGHT, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glClearColor(0, 0, 0, 1);
+    glClearDepth(0.5);
+    glClearStencil(0xa5);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+
+    /* Full masked clear, then a scissored clear even with fragment tests
+     * set to reject. The depth mask protects the simultaneous depth clear. */
+    glStencilMask(0x0f);
+    glClearStencil(0x33);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_NEVER, 0, 0xff);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_NEVER, 1);
+    glDepthMask(GL_FALSE);
+    glClearDepth(0);
+    glScissor(16, 8, 40, 16);
+    glEnable(GL_SCISSOR_TEST);
+    glStencilMask(0xf0);
+    glClearStencil(0x5a);
+    glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_ALPHA_TEST);
+    glDepthMask(GL_TRUE);
+    glStencilMask(0xff00);
+    glClearStencil(0);
+    glClear(GL_STENCIL_BUFFER_BIT);
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glStencilFunc(GL_EQUAL, 0x53, 0xff);
+    glColor3ub(0, 255, 0);
+    stencil_quad(8, 4, 72, 32, 0.5f);
+    glDisable(GL_DEPTH_TEST);
+    glStencilFunc(GL_EQUAL, 0xe3, 0x8f);
+    glColor3ub(0, 0, 255);
+    stencil_quad(8, 4, 72, 32, 0);
+
+    /* The same buffer controls points and lines, and respects their scissor. */
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glStencilMask(0xff);
+    glStencilFunc(GL_ALWAYS, 44, 0xff);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(80, 4, 20, 28);
+    glBegin(GL_POINTS);
+    glVertex2f(88.5f, 20.5f);
+    glEnd();
+    glBegin(GL_LINES);
+    glVertex2f(92.5f, 20.5f);
+    glVertex2f(110.5f, 20.5f);
+    glEnd();
+    glDisable(GL_SCISSOR_TEST);
+    glFinish();
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glStencilFunc(GL_EQUAL, 44, 0xff);
+    glColor3ub(255, 255, 0);
+    stencil_quad(80, 4, 120, 32, 0);
+
+    for (i = 0; i < sizeof(operations) / sizeof(operations[0]); ++i) {
+        int x = 8 + (int)i * 24;
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(x, 40, 16, 16);
+        glStencilMask(0xff);
+        glClearStencil(operations[i].initial);
+        glClear(GL_STENCIL_BUFFER_BIT);
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glStencilMask(operations[i].mask);
+        glStencilFunc(GL_ALWAYS, operations[i].reference, 0);
+        glStencilOp(GL_KEEP, GL_KEEP, operations[i].operation);
+        stencil_quad((float)x, 40, (float)x + 16, 56, 0);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        glStencilFunc(GL_EQUAL, operations[i].expected, 0xff);
+        glColor3ub(0, 255, 255);
+        stencil_quad((float)x, 40, (float)x + 16, 56, 0);
+    }
+
+    glStencilMask(0xff);
+    glClearDepth(0.5);
+    glClearStencil(10);
+    glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_GREATER, 0.5f);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glStencilOp(GL_ZERO, GL_INCR, GL_DECR);
+    for (i = 0; i < sizeof(branches) / sizeof(branches[0]); ++i) {
+        float x = 8.0f + (float)i * 32.0f;
+        glStencilFunc(branches[i].function, 0, 0xff);
+        glColor4ub(255, 0, 0, branches[i].alpha);
+        stencil_quad(x, 72, x + 24, 96, branches[i].z);
+    }
+    glDisable(GL_ALPHA_TEST);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glColor3ub(255, 0, 255);
+    for (i = 0; i < sizeof(branches) / sizeof(branches[0]); ++i) {
+        float x = 8.0f + (float)i * 32.0f;
+        glStencilFunc(GL_EQUAL, branches[i].expected, 0xff);
+        stencil_quad(x, 72, x + 24, 96, 0.25f);
+    }
+    glDepthMask(GL_TRUE);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+}
+
 static int channel_distance(uint32_t a, uint32_t b, int shift)
 {
     int left = (int)((a >> shift) & 0xffu);
@@ -876,6 +1025,22 @@ int main(void)
             pixel_at(&gpu, 128, HEIGHT - 1 - 20) == 0x102040u &&
             pixel_at(&gpu, 112, HEIGHT - 1 - 60) == 0xc05030u,
         "masked combined clears and depth-only draws preserve colour and change depth");
+    compare_scene("stencil", draw_stencil, software_context, &software, gpu_context, &gpu, 0);
+    check(pixel_at(&gpu, 16, HEIGHT - 1 - 8) == 0x00ff00u &&
+            pixel_at(&gpu, 15, HEIGHT - 1 - 8) == 0x0000ffu &&
+            pixel_at(&gpu, 16, HEIGHT - 1 - 24) == 0x0000ffu,
+        "full and scissored stencil clears replace selected bits and protect depth");
+    check(pixel_at(&gpu, 88, HEIGHT - 1 - 20) == 0xffff00u &&
+            pixel_at(&gpu, 99, HEIGHT - 1 - 20) == 0xffff00u && pixel_at(&gpu, 100, HEIGHT - 1 - 20) == 0,
+        "stencil-only point and line draws obey the scissor");
+    for (int i = 0; i < 6; ++i) {
+        check(pixel_at(&gpu, 16 + i * 24, HEIGHT - 1 - 47) == 0x00ffffu,
+            "stencil operations saturate and update only writable bits");
+    }
+    for (int i = 0; i < 4; ++i) {
+        check(pixel_at(&gpu, 20 + i * 32, HEIGHT - 1 - 80) == 0xff00ffu,
+            "alpha, stencil and depth outcomes leave the expected stencil value");
+    }
     check(sxgl_context_backend(gpu_context) == gpu_backend, "the selected backend stays active");
 
     sxgl_context_destroy(gpu_context);

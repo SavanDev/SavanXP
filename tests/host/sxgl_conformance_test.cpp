@@ -165,7 +165,7 @@ SXGL_CASE("binding", a_name_resolves_to_the_function_itself)
 SXGL_CASE("binding", an_absent_name_resolves_to_null)
 {
     // GL 1.1 calls SxGL does not implement yet: absent, not stubbed.
-    for (const char* name : {"glPolygonMode", "glStencilFunc", "glNewList",
+    for (const char* name : {"glPolygonMode", "glLogicOp", "glNewList",
              "glReadPixels", "glTexGeni", "glPushAttrib"}) {
         check(sxgl_get_proc_address(name) == nullptr, std::string(name) + " is absent");
     }
@@ -786,6 +786,229 @@ SXGL_CASE("4.2.2 and 4.2.3: depth with colour disabled", masked_draws_and_clears
     glColor3f(0, 0, 1);
     depth_quad(0.5f);
     check(window_pixel(context, 7, 6) == 0x0000ff, "the combined clear still resets depth");
+}
+
+// --- Stencil (OpenGL 1.1 §§4.1.4, 4.1.5, 4.2.2 and 4.2.3) ------------------
+
+GLint stencil_state(GLenum name)
+{
+    GLint value = -1;
+    glGetIntegerv(name, &value);
+    return value;
+}
+
+SXGL_CASE("4.1.4: stencil state", stencil_defaults_queries_and_errors)
+{
+    Context context(16, 16);
+    check(glIsEnabled(GL_STENCIL_TEST) == GL_FALSE && stencil_state(GL_STENCIL_BITS) == 8,
+        "the framebuffer has eight stencil bits and testing starts disabled");
+    check(stencil_state(GL_STENCIL_FUNC) == GL_ALWAYS && stencil_state(GL_STENCIL_REF) == 0 &&
+            stencil_state(GL_STENCIL_VALUE_MASK) == 255 && stencil_state(GL_STENCIL_WRITEMASK) == 255 &&
+            stencil_state(GL_STENCIL_CLEAR_VALUE) == 0,
+        "initial comparison, masks and clear value");
+    check(stencil_state(GL_STENCIL_FAIL) == GL_KEEP && stencil_state(GL_STENCIL_PASS_DEPTH_FAIL) == GL_KEEP &&
+            stencil_state(GL_STENCIL_PASS_DEPTH_PASS) == GL_KEEP, "all three actions initially keep stencil");
+
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_GEQUAL, -5, 0x10f);
+    glStencilMask(0x1f0);
+    glStencilOp(GL_ZERO, GL_INCR, GL_DECR);
+    glClearStencil(-2);
+    check(glIsEnabled(GL_STENCIL_TEST) == GL_TRUE && stencil_state(GL_STENCIL_REF) == 0,
+        "enabling stencil and clamping a negative reference");
+    glStencilFunc(GL_GEQUAL, 999, 0x10f);
+    GLfloat value_mask = 0;
+    GLboolean enabled = GL_FALSE;
+    glGetFloatv(GL_STENCIL_VALUE_MASK, &value_mask);
+    glGetBooleanv(GL_STENCIL_TEST, &enabled);
+    check(enabled == GL_TRUE && value_mask == 0x10f && stencil_state(GL_STENCIL_REF) == 255 &&
+            stencil_state(GL_STENCIL_WRITEMASK) == 0x1f0 && stencil_state(GL_STENCIL_CLEAR_VALUE) == 254,
+        "query conversions, high reference clamp and low eight bits of the clear value");
+
+    glStencilFunc(GL_BLEND, 0, 0);
+    check(glGetError() == GL_INVALID_ENUM, "invalid comparison is rejected");
+    glStencilOp(GL_KEEP, GL_KEEP, GL_ALWAYS);
+    check(glGetError() == GL_INVALID_ENUM, "invalid action is rejected without changing the other actions");
+    for (void (*call)() : {+[] { glStencilFunc(GL_NEVER, 0, 0); }, +[] { glStencilMask(0); },
+                          +[] { glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP); }, +[] { glClearStencil(0); },
+                          +[] { glClear(GL_STENCIL_BUFFER_BIT); }}) {
+        glBegin(GL_TRIANGLES);
+        call();
+        glEnd();
+        check(glGetError() == GL_INVALID_OPERATION, "stencil state changes and clears are forbidden inside Begin/End");
+    }
+    check(stencil_state(GL_STENCIL_FUNC) == GL_GEQUAL && stencil_state(GL_STENCIL_REF) == 255 &&
+            stencil_state(GL_STENCIL_WRITEMASK) == 0x1f0 && stencil_state(GL_STENCIL_FAIL) == GL_ZERO &&
+            stencil_state(GL_STENCIL_PASS_DEPTH_FAIL) == GL_INCR && stencil_state(GL_STENCIL_PASS_DEPTH_PASS) == GL_DECR &&
+            stencil_state(GL_STENCIL_CLEAR_VALUE) == 254 && glGetError() == GL_NO_ERROR,
+        "rejected calls leave stencil state unchanged");
+}
+
+SXGL_CASE("4.1.4: stencil comparison", compares_masked_reference_to_masked_storage)
+{
+    Context context(16, 16);
+    primitive_view();
+    glClearStencil(0xa2);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glEnable(GL_STENCIL_TEST);
+    const struct { GLenum function; GLint reference; bool pass; } cases[] = {
+        {GL_NEVER, 0x72, false}, {GL_LESS, 0x71, true}, {GL_EQUAL, 0x72, true},
+        {GL_LEQUAL, 0x73, false}, {GL_GREATER, 0x73, true}, {GL_NOTEQUAL, 0x72, false},
+        {GL_GEQUAL, 0x71, false}, {GL_ALWAYS, 0x72, true},
+    };
+    for (const auto& entry : cases) {
+        glClear(GL_COLOR_BUFFER_BIT);
+        glStencilFunc(entry.function, entry.reference, 0x0f);
+        glColor3ub(255, 255, 255);
+        depth_quad(0.5f);
+        check(window_pixel(context, 7, 6) == (entry.pass ? 0xffffffu : 0),
+            "masked stencil comparison " + std::to_string(entry.function));
+    }
+}
+
+SXGL_CASE("4.1.4 and 4.2.2: stencil operations", updates_saturate_and_obey_the_write_mask)
+{
+    Context context(16, 16);
+    primitive_view();
+    glEnable(GL_STENCIL_TEST);
+    const struct { GLenum op; GLint initial; GLint reference; GLuint mask; GLint expected; } cases[] = {
+        {GL_KEEP, 0x55, 0, 0xff, 0x55}, {GL_ZERO, 0xbe, 0, 0x0f, 0xb0},
+        {GL_REPLACE, 0xa0, 0x3c, 0x0f, 0xac}, {GL_INVERT, 0x35, 0, 0xff, 0xca},
+        {GL_INCR, 0x7f, 0, 0xf0, 0x8f}, {GL_INCR, 255, 0, 0xff, 255},
+        {GL_DECR, 0x80, 0, 0x0f, 0x8f}, {GL_DECR, 0, 0, 0xff, 0},
+        {GL_REPLACE, 0x9a, 0, 0xff00, 0x9a},
+    };
+    for (const auto& entry : cases) {
+        glStencilMask(0xff);
+        glClearStencil(entry.initial);
+        glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        glStencilMask(entry.mask);
+        glStencilOp(GL_KEEP, GL_KEEP, entry.op);
+        glStencilFunc(GL_ALWAYS, entry.reference, 0);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        depth_quad(0.5f);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        glStencilFunc(GL_EQUAL, entry.expected, 0xff);
+        glColor3ub(255, 255, 255);
+        depth_quad(0.5f);
+        check(window_pixel(context, 7, 6) == 0xffffffu,
+            "stencil operation " + std::to_string(entry.op) + " on " + std::to_string(entry.initial));
+    }
+}
+
+SXGL_CASE("4.1.3–4.1.5: fragment ordering", alpha_stencil_and_depth_choose_the_correct_action)
+{
+    Context context(16, 16);
+    primitive_view();
+    glClearStencil(10);
+    glClearDepth(0.5);
+    glClear(GL_STENCIL_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_STENCIL_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_GREATER, 0.5f);
+    glStencilOp(GL_ZERO, GL_INCR, GL_DECR);
+    const struct { GLenum comparison; float depth; GLubyte alpha; GLint expected; } cases[] = {
+        {GL_NEVER, 0.75f, 0, 10}, {GL_NEVER, 0.25f, 255, 0},
+        {GL_ALWAYS, 0.75f, 255, 11}, {GL_ALWAYS, 0.25f, 255, 9},
+    };
+    for (const auto& entry : cases) {
+        glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glDepthMask(GL_FALSE);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glStencilFunc(entry.comparison, 0, 0xff);
+        glStencilOp(GL_ZERO, GL_INCR, GL_DECR);
+        glAlphaFunc(GL_GREATER, 0.5f);
+        glColor4ub(255, 0, 0, entry.alpha);
+        depth_quad(entry.depth);
+        glDepthMask(GL_TRUE);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glStencilFunc(GL_EQUAL, entry.expected, 0xff);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        glColor3ub(0, 255, 0);
+        depth_quad(0.375f);
+        check(window_pixel(context, 7, 6) == 0x00ff00u,
+            "alpha, stencil and depth produce stencil " + std::to_string(entry.expected));
+    }
+
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    glStencilFunc(GL_NEVER, 0, 0xff);
+    glColor3ub(255, 0, 0);
+    depth_quad(0.25f);
+    glDisable(GL_STENCIL_TEST);
+    glColor3ub(0, 255, 0);
+    depth_quad(0.375f);
+    check(window_pixel(context, 7, 6) == 0x00ff00u, "a stencil rejection writes neither colour nor depth");
+
+    glStencilOp(GL_ZERO, GL_ZERO, GL_ZERO);
+    depth_quad(0.125f);
+    glEnable(GL_STENCIL_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glStencilFunc(GL_EQUAL, 10, 0xff);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glColor3ub(0, 0, 255);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x0000ffu, "disabling stencil bypasses all stencil writes");
+}
+
+SXGL_CASE("4.2.3: stencil clears", respects_scissor_and_mask_with_tests_disabled_or_failing)
+{
+    Context context(16, 16);
+    primitive_view();
+    glClearStencil(0xa5);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glStencilMask(0x0f);
+    glClearStencil(0x33);
+    glClear(GL_STENCIL_BUFFER_BIT);
+
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_NEVER, 0, 0xff);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_NEVER, 0);
+    glScissor(4, 5, 4, 3);
+    glEnable(GL_SCISSOR_TEST);
+    glStencilMask(0xf0);
+    glClearStencil(0x5a);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    glStencilMask(0xff00);
+    glClearStencil(0);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glDisable(GL_ALPHA_TEST);
+
+    sx_rect damage{};
+    sxgl_swap_buffers(context.context, nullptr);
+    glStencilMask(0);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    sxgl_swap_buffers(context.context, &damage);
+    check(damage.width == 0 && damage.height == 0, "stencil-only clear reports no colour damage");
+
+    glStencilFunc(GL_EQUAL, 0x53, 0xff);
+    glColor3ub(0, 255, 0);
+    depth_quad(0.5f);
+    glStencilFunc(GL_EQUAL, 0xa3, 0xff);
+    glColor3ub(0, 0, 255);
+    depth_quad(0.5f);
+    check(window_pixel(context, 4, 5) == 0x00ff00u && window_pixel(context, 7, 7) == 0x00ff00u &&
+            window_pixel(context, 3, 5) == 0x0000ffu && window_pixel(context, 7, 8) == 0x0000ffu,
+        "only masked bits in the scissor change, even with failing fragment tests");
+
+    Context other(16, 16);
+    primitive_view();
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_EQUAL, 0, 0xff);
+    depth_quad(0.5f);
+    check(window_pixel(other, 7, 6) == 0xffffffu, "a second context has its own stencil buffer");
+
+    sxgl_make_current(context.context);
+    check(sxgl_context_resize(context.context, &context.bitmap) == 0, "reattaching the software framebuffer succeeds");
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0, 0xff);
+    glColor3ub(255, 0, 0);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0xff0000u && glIsEnabled(GL_STENCIL_TEST),
+        "reattaching resets stencil contents and retains stencil state");
 }
 
 // --- Lighting --------------------------------------------------------------

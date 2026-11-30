@@ -254,6 +254,11 @@ int main(void) {
            lives_in((const void*)shared.get_proc_address("glPolygonOffset"), "libsxgl"));
     report("glColorMask resolves inside libsxgl.so.0.4",
            lives_in((const void*)shared.get_proc_address("glColorMask"), "libsxgl"));
+    report("stencil entry points resolve inside libsxgl.so.0.4",
+           lives_in((const void*)shared.get_proc_address("glStencilFunc"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glStencilOp"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glStencilMask"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glClearStencil"), "libsxgl"));
     report("glPolygonMode is absent", shared.get_proc_address("glPolygonMode") == 0);
     report("glNotACall is absent", shared.get_proc_address("glNotACall") == 0);
 

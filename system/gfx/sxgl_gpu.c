@@ -441,18 +441,53 @@ static void sxgl_gpu_emit_blend(struct sxgl_gpu* gpu, int enabled, GLenum source
     sxgl_gpu_replace(gpu, VIRGL_OBJECT_BLEND, &gpu->blend, payload, VIRGL_OBJ_BLEND_SIZE - 1u);
 }
 
-static void sxgl_gpu_emit_dsa(struct sxgl_gpu* gpu, int depth_test, GLenum depth_func, int depth_mask, int alpha_test,
-    GLenum alpha_func, float alpha_reference)
+static uint32_t sxgl_gpu_stencil_op(GLenum op)
+{
+    switch (op) {
+    case GL_ZERO: return PIPE_STENCIL_OP_ZERO;
+    case GL_REPLACE: return PIPE_STENCIL_OP_REPLACE;
+    case GL_INCR: return PIPE_STENCIL_OP_INCR;
+    case GL_DECR: return PIPE_STENCIL_OP_DECR;
+    case GL_INVERT: return PIPE_STENCIL_OP_INVERT;
+    default: return PIPE_STENCIL_OP_KEEP;
+    }
+}
+
+static uint32_t sxgl_gpu_stencil_bits(const struct sxgl_stencil_state* stencil)
+{
+    if (!stencil->enabled) {
+        return 0u;
+    }
+    return VIRGL_OBJ_DSA_S1_STENCIL_ENABLE(1) | VIRGL_OBJ_DSA_S1_STENCIL_FUNC(stencil->function - GL_NEVER) |
+        VIRGL_OBJ_DSA_S1_STENCIL_FAIL(sxgl_gpu_stencil_op(stencil->fail)) |
+        VIRGL_OBJ_DSA_S1_STENCIL_ZFAIL(sxgl_gpu_stencil_op(stencil->depth_fail)) |
+        VIRGL_OBJ_DSA_S1_STENCIL_ZPASS(sxgl_gpu_stencil_op(stencil->depth_pass)) |
+        VIRGL_OBJ_DSA_S1_STENCIL_VALUEMASK(stencil->value_mask) |
+        VIRGL_OBJ_DSA_S1_STENCIL_WRITEMASK(stencil->write_mask);
+}
+
+static void sxgl_gpu_emit_stencil_ref(struct sxgl_gpu* gpu, uint32_t reference)
+{
+    uint32_t* out = sxgl_gpu_reserve(gpu, 1u + VIRGL_SET_STENCIL_REF_SIZE);
+    if (out != 0) {
+        out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_SET_STENCIL_REF, 0, VIRGL_SET_STENCIL_REF_SIZE);
+        out[1] = reference | (reference << 8);
+    }
+}
+
+static void sxgl_gpu_emit_dsa(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* state, uint32_t stencil_bits)
 {
     uint32_t payload[VIRGL_OBJ_DSA_SIZE - 1u];
 
-    memset(payload, 0, sizeof(payload));
-    /* GL writes depth only when the test is enabled. */
-    payload[0] = VIRGL_OBJ_DSA_S0_DEPTH_ENABLE(depth_test) |
-        VIRGL_OBJ_DSA_S0_DEPTH_WRITEMASK(depth_test && depth_mask) |
-        VIRGL_OBJ_DSA_S0_DEPTH_FUNC(depth_func - GL_NEVER) | VIRGL_OBJ_DSA_S0_ALPHA_ENABLED(alpha_test) |
-        VIRGL_OBJ_DSA_S0_ALPHA_FUNC(alpha_func - GL_NEVER);
-    payload[3] = sxgl_gpu_bits(alpha_reference);
+    /* GL writes depth only when the test is enabled. Gallium uses the
+     * front stencil state for both faces when two-sided stencil is off. */
+    payload[0] = VIRGL_OBJ_DSA_S0_DEPTH_ENABLE(state->depth_test) |
+        VIRGL_OBJ_DSA_S0_DEPTH_WRITEMASK(state->depth_test && state->depth_mask) |
+        VIRGL_OBJ_DSA_S0_DEPTH_FUNC(state->depth_func - GL_NEVER) |
+        VIRGL_OBJ_DSA_S0_ALPHA_ENABLED(state->alpha_test) | VIRGL_OBJ_DSA_S0_ALPHA_FUNC(state->alpha_func - GL_NEVER);
+    payload[1] = stencil_bits;
+    payload[2] = 0u;
+    payload[3] = sxgl_gpu_bits(state->alpha_reference);
     sxgl_gpu_replace(gpu, VIRGL_OBJECT_DSA, &gpu->dsa, payload, VIRGL_OBJ_DSA_SIZE - 1u);
 }
 
@@ -770,6 +805,7 @@ void sxgl_gpu_texture_free(struct sxgl_gpu* gpu, struct sxgl_gpu_texture** slot)
 static void sxgl_gpu_apply(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* state)
 {
     const struct sxgl_gpu_state* old = gpu->state_valid ? &gpu->state : 0;
+    uint32_t stencil_bits;
 
     if (old != 0 && memcmp(old, state, sizeof(*state)) == 0) {
         return;
@@ -811,11 +847,16 @@ static void sxgl_gpu_apply(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* st
          * virglrenderer accounts for the flip itself (checked by sxgltest). */
         sxgl_gpu_emit_rasterizer(gpu, sxgl_gpu_cull(state), state);
     }
+    stencil_bits = sxgl_gpu_stencil_bits(&state->stencil);
     if (old == 0 || old->depth_test != state->depth_test || old->depth_func != state->depth_func ||
         old->depth_mask != state->depth_mask || old->alpha_test != state->alpha_test ||
-        old->alpha_func != state->alpha_func || old->alpha_reference != state->alpha_reference) {
-        sxgl_gpu_emit_dsa(gpu, state->depth_test, state->depth_func, state->depth_mask, state->alpha_test,
-            state->alpha_func, state->alpha_reference);
+        old->alpha_func != state->alpha_func || old->alpha_reference != state->alpha_reference ||
+        sxgl_gpu_stencil_bits(&old->stencil) != stencil_bits) {
+        sxgl_gpu_emit_dsa(gpu, state, stencil_bits);
+    }
+    if (state->stencil.enabled &&
+        (old == 0 || !old->stencil.enabled || old->stencil.reference != state->stencil.reference)) {
+        sxgl_gpu_emit_stencil_ref(gpu, (uint32_t)state->stencil.reference);
     }
     if (old == 0 || old->blend != state->blend || old->blend_source != state->blend_source ||
         old->blend_destination != state->blend_destination || old->colour_mask != state->colour_mask) {
@@ -915,7 +956,7 @@ static int sxgl_gpu_make_targets(struct sxgl_gpu* gpu)
     out[3] = gpu->colour_surface;
     /* Viewport and scissor depend on the height: emit them again. */
     gpu->state_valid = 0;
-    return gpu->failed ? -1 : 0;
+    return sxgl_gpu_clear(gpu, 0u, 1, SXGL_STENCIL_MASK, (const float[4]){0}, 1.0f, 0, 0, 0, gpu->width, gpu->height);
 }
 
 static void sxgl_gpu_release_targets(struct sxgl_gpu* gpu)
@@ -936,15 +977,13 @@ static void sxgl_gpu_release_targets(struct sxgl_gpu* gpu)
  * Lifecycle
  * ------------------------------------------------------------------------ */
 
-/* The first depth format the host can render to, from the capset; 0 if the
- * capset says none of them (or cannot be read). */
+/* The first packed depth/stencil format the host can render to. If neither
+ * is supported, the context uses software to keep its eight stencil bits. */
 static uint32_t sxgl_gpu_pick_depth_format(struct sxgl_gpu* gpu)
 {
     static const uint32_t k_candidates[] = {
-        VIRGL_FORMAT_Z24X8_UNORM,
         VIRGL_FORMAT_S8_UINT_Z24_UNORM,
-        VIRGL_FORMAT_Z32_FLOAT,
-        VIRGL_FORMAT_Z16_UNORM,
+        VIRGL_FORMAT_Z24_UNORM_S8_UINT,
     };
     uint32_t caps[VIRGL_CAPS_MASK_DWORDS];
     struct savanxp_gpu_3d_capset capset;
@@ -1139,20 +1178,18 @@ int sxgl_gpu_triangle(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* state, 
     return 0;
 }
 
-int sxgl_gpu_clear(struct sxgl_gpu* gpu, uint32_t colour_mask, int clear_depth, const float colour[4], float depth,
-    int x0, int y0, int x1, int y1)
+int sxgl_gpu_clear(struct sxgl_gpu* gpu, uint32_t colour_mask, int clear_depth, uint8_t stencil_mask,
+    const float colour[4], float depth, uint8_t stencil, int x0, int y0, int x1, int y1)
 {
     uint32_t* out;
     uint64_t depth_bits;
     double depth_value = (double)depth;
     uint32_t full_clear = (colour_mask == SXGL_COLOR_MASK_RGB ? PIPE_CLEAR_COLOR0 : 0u) |
-        (clear_depth ? PIPE_CLEAR_DEPTH : 0u);
+        (clear_depth ? PIPE_CLEAR_DEPTH : 0u) |
+        (stencil_mask == SXGL_STENCIL_MASK ? PIPE_CLEAR_STENCIL : 0u);
 
     if (gpu == 0 || gpu->failed) {
         return -1;
-    }
-    if (colour_mask == 0u && !clear_depth) {
-        return 0;
     }
     if (full_clear != 0u && x0 <= 0 && y0 <= 0 && x1 >= gpu->width && y1 >= gpu->height) {
         sxgl_gpu_close_run(gpu);
@@ -1169,17 +1206,22 @@ int sxgl_gpu_clear(struct sxgl_gpu* gpu, uint32_t colour_mask, int clear_depth, 
         out[5] = sxgl_gpu_bits(colour[3]);
         out[6] = (uint32_t)depth_bits;
         out[7] = (uint32_t)(depth_bits >> 32);
-        out[8] = 0u;
-        if (colour_mask == 0u || colour_mask == SXGL_COLOR_MASK_RGB) {
-            return gpu->failed ? -1 : 0;
+        out[8] = stencil;
+        if (full_clear & PIPE_CLEAR_COLOR0) {
+            colour_mask = 0;
         }
-        /* Keep the full depth clear at its original precision. Only the
-         * masked colour channels still need the quad below. */
+        if (full_clear & PIPE_CLEAR_STENCIL) {
+            stencil_mask = 0;
+        }
+        /* Keep a whole-buffer depth clear at its original precision. */
         clear_depth = 0;
     }
+    if (colour_mask == 0u && !clear_depth && stencil_mask == 0u) {
+        return gpu->failed ? -1 : 0;
+    }
 
-    /* VirGL CLEAR ignores scissor and colour write enables. Draw a quad
-     * using the clear's own scissor, blend mask and depth state. */
+    /* VirGL CLEAR ignores scissor and write masks. Draw a quad with the
+     * clear's own scissor and write masks, bypassing fragment rejection. */
     {
         struct sxgl_gpu_state state;
         struct sxgl_gpu_vertex corners[4];
@@ -1198,6 +1240,13 @@ int sxgl_gpu_clear(struct sxgl_gpu* gpu, uint32_t colour_mask, int clear_depth, 
         state.depth_test = clear_depth;
         state.depth_func = GL_ALWAYS;
         state.depth_mask = 1;
+        state.stencil.enabled = stencil_mask != 0u;
+        state.stencil.function = GL_ALWAYS;
+        state.stencil.fail = GL_KEEP;
+        state.stencil.depth_fail = GL_KEEP;
+        state.stencil.depth_pass = GL_REPLACE;
+        state.stencil.reference = stencil;
+        state.stencil.write_mask = stencil_mask;
         state.alpha_func = GL_ALWAYS;
         state.blend_source = GL_ONE;
         state.blend_destination = GL_ZERO;

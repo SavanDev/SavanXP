@@ -71,8 +71,8 @@ construction: SxGL has no way to reach the compositor.
 
 | Call | Does |
 |---|---|
-| `sxgl_context_create(bitmap)` | A context over the caller's `sx_bitmap` (`BGRX8888` or `BGRA8888`). The pixels stay the caller's; the context allocates its depth buffer at the same size. Viewport and scissor start as the whole bitmap. |
-| `sxgl_context_resize(ctx, bitmap)` | After a window resize: new bitmap, depth buffer reallocated and cleared, viewport and scissor reset to the whole bitmap. Between frames only. Fails (and keeps the old size) when out of memory. |
+| `sxgl_context_create(bitmap)` | A context over the caller's `sx_bitmap` (`BGRX8888` or `BGRA8888`). The pixels stay the caller's; the context allocates its depth and stencil buffers at the same size. Viewport and scissor start as the whole bitmap. |
+| `sxgl_context_resize(ctx, bitmap)` | After a window resize: new bitmap, depth and stencil buffers reallocated and cleared, viewport and scissor reset to the whole bitmap. Between frames only. Fails (and keeps the old size) when out of memory. |
 | `sxgl_context_create_ex(bitmap, flags)` | The same, choosing the backend. `sxgl_context_create` (flags 0) takes the GPU when the machine has a 3D device; `SXGL_CONTEXT_SOFTWARE` never touches it. |
 | `sxgl_context_backend(ctx)` | `SXGL_BACKEND_GPU` or `SXGL_BACKEND_SOFTWARE`: what the context draws with right now. |
 | `sxgl_make_current`, `sxgl_get_current` | One current context per process; SxGL is single-threaded. |
@@ -86,7 +86,7 @@ construction: SxGL has no way to reach the compositor.
 On a machine with virgl (QEMU's `virtio-vga-gl`, `./build.sh run --gl`) every
 context draws on the GPU unless made with `SXGL_CONTEXT_SOFTWARE`. It keeps
 SxGL's transform, lighting and fog-factor code on the CPU and hands clip-space triangles to the host GPU, which
-clips, culls, rasterizes, tests depth and alpha, blends and applies fog. The
+clips, culls, rasterizes, tests alpha, stencil and depth, blends and applies fog. The
 image lives on the host until `sxgl_swap_buffers` (or `glFinish`) copies the
 damaged rectangle into the caller's bitmap, so the program presents exactly as
 before. **The image is in the bitmap only after `sxgl_swap_buffers` or
@@ -98,10 +98,10 @@ and the order of work are in
 - **The two backends agree to the edge pixel.** The shaders interpolate colour
   and fog linearly in screen space, as the software spans do. `sxgltest`
   (`./build.sh smoke sxgl-gpu-test --gl`) draws scenes with both (state,
-  textures, lighting, mipmaps, points and lines, polygon offset, and colour masking) with a
+  textures, lighting, mipmaps, points and lines, polygon offset, colour masking, and stencil) with a
   tolerance of 6 per channel. The state, texture, lighting and mipmap scenes
   allow 0.5% of pixels past that tolerance. The scenes for points and lines,
-  polygon offset, and colour masking require every pixel within it. Where a texel edge
+  polygon offset, colour masking, and stencil require every pixel within it. Where a texel edge
   falls exactly on a pixel centre the two may pick different texels.
 - **Without a 3D device, or when the GPU refuses a call later, the context
   rasterizes in software.** A failure mid-frame loses what that frame drew on
@@ -129,7 +129,8 @@ and the order of work are in
 
 The answers to the roadmap's open questions:
 
-- **The depth buffer is per context**, reallocated by `sxgl_context_resize`.
+- **Depth and stencil buffers are per context**, reset by `sxgl_context_resize`.
+  VirGL uses a packed 24-bit depth and 8-bit stencil attachment.
 - **A GL window may share its client area with SXGUI-C or SxGFX drawing.** The
   colour buffer is the whole window; a program confines GL to part of it with
   `glViewport` plus `glScissor` (the scissor is what keeps `glClear` off the
@@ -209,11 +210,22 @@ face it shows, decided by the sign of the clip-space determinant before either
 backend sees it. `glShadeModel(GL_FLAT)` uses the provoking vertex GL names
 (the last of a triangle, the first of a polygon), of that face.
 
-**Per fragment, in order.** Depth test (`glDepthFunc`, all eight functions;
-`glDepthMask`), texturing, alpha test (`glAlphaFunc`, all eight), fog
-(`GL_LINEAR`, `GL_EXP`, `GL_EXP2`; `glFogf/i/fv`), blending (`glBlendFunc`, all
-GL 1.1 factors), and the scissor (`glScissor`, `GL_SCISSOR_TEST`). Culling:
-`GL_CULL_FACE`, `glCullFace`, `glFrontFace`.
+**Per fragment.** Texturing and fog (`GL_LINEAR`, `GL_EXP`, `GL_EXP2`;
+`glFogf/i/fv`) determine the fragment colour. The scissor (`glScissor`,
+`GL_SCISSOR_TEST`) bounds writes. The alpha (`glAlphaFunc`) and stencil
+tests precede depth testing (`glDepthFunc`, `glDepthMask`) and blending
+(`glBlendFunc`, all GL 1.1 factors). Culling uses `GL_CULL_FACE`,
+`glCullFace` and `glFrontFace`.
+
+**Stencil.** Each context has eight stencil bits per pixel. `GL_STENCIL_TEST`
+enables the comparison from `glStencilFunc` with a reference clamped to
+0–255 and an independent comparison mask. `glStencilOp` selects an action
+for stencil failure, depth failure or depth success. Increment and decrement
+saturate. `glStencilMask` limits writes from fragments and clears.
+`glClearStencil` takes the low eight bits of its argument.
+`glClear(GL_STENCIL_BUFFER_BIT)` obeys the write mask and scissor.
+`glGetIntegerv`, `glGetFloatv` and `glGetBooleanv` expose the stencil state
+and `GL_STENCIL_BITS`.
 
 **Textures.** `glGenTextures`, `glDeleteTextures`, `glBindTexture`,
 `glTexImage2D` and `glTexSubImage2D` in `GL_RGBA`, `GL_RGB`, `GL_BGRA`,
@@ -278,7 +290,7 @@ good.
 ## Inside: the pipeline object
 
 The span loop never reads GL state. The first triangle drawn after any change
-freezes the state that matters to the loop (depth test and function, texture
+freezes the state that matters to the loop (depth and stencil tests, texture
 and environment, alpha test, blend factors, fog colour) into a pipeline
 object, and that object picks a span routine compiled for exactly those
 features: D3D10's pipeline state object, behind GL's `glEnable`. The routines

@@ -4,7 +4,7 @@
  *
  * SxGL still transforms, lights and fogs every vertex on the CPU; this backend
  * receives clip-space vertices and lets the host GPU clip, cull, rasterize,
- * test depth and alpha, blend and apply fog. What it draws lives in a host
+ * test alpha, stencil and depth, blend and apply fog. What it draws lives in a host
  * render target until sxgl_gpu_read copies it into the caller's colour buffer.
  *
  * The backend talks to /dev/gpu0 through sxgl_gpu_device.c. The host test
@@ -27,6 +27,20 @@
 #define SXGL_COLOR_MASK_B 0x4u
 #define SXGL_COLOR_MASK_A 0x8u
 #define SXGL_COLOR_MASK_RGB (SXGL_COLOR_MASK_R | SXGL_COLOR_MASK_G | SXGL_COLOR_MASK_B)
+
+#define SXGL_STENCIL_BITS 8
+#define SXGL_STENCIL_MASK UINT8_MAX
+
+struct sxgl_stencil_state {
+    int enabled;
+    GLenum function;
+    GLenum fail;
+    GLenum depth_fail;
+    GLenum depth_pass;
+    GLint reference;
+    GLuint value_mask;
+    GLuint write_mask;
+};
 
 struct sxgl_gpu;
 /* A texture's copy on the host, owned by the backend; SxGL keeps a pointer to
@@ -54,6 +68,7 @@ struct sxgl_gpu_state {
     int depth_test;
     GLenum depth_func;
     int depth_mask;
+    struct sxgl_stencil_state stencil;
     int cull_face;
     GLenum cull_mode;
     GLenum front_face;
@@ -94,10 +109,10 @@ struct sxgl_gpu* sxgl_gpu_create(int width, int height);
 void sxgl_gpu_destroy(struct sxgl_gpu* gpu);
 int sxgl_gpu_resize(struct sxgl_gpu* gpu, int width, int height);
 
-/* Clears the region (top-down pixels, x0..x1 by y0..y1) of the colour and
- * depth buffers. A masked or scissored colour clear uses a quad. */
-int sxgl_gpu_clear(struct sxgl_gpu* gpu, uint32_t colour_mask, int clear_depth, const float colour[4], float depth,
-    int x0, int y0, int x1, int y1);
+/* Clears the region (top-down pixels, x0..x1 by y0..y1) of the colour,
+ * depth and stencil buffers. A masked or scissored clear uses a quad. */
+int sxgl_gpu_clear(struct sxgl_gpu* gpu, uint32_t colour_mask, int clear_depth, uint8_t stencil_mask,
+    const float colour[4], float depth, uint8_t stencil, int x0, int y0, int x1, int y1);
 int sxgl_gpu_triangle(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* state, const struct sxgl_gpu_vertex* a,
     const struct sxgl_gpu_vertex* b, const struct sxgl_gpu_vertex* c);
 /* Lets a texture's host copy go (glDeleteTextures). */

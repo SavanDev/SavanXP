@@ -84,10 +84,27 @@ typedef double GLclampd;
 
 /* glClear */
 #define GL_DEPTH_BUFFER_BIT 0x00000100
+#define GL_STENCIL_BUFFER_BIT 0x00000400
 #define GL_COLOR_BUFFER_BIT 0x00004000
 #define GL_COLOR_WRITEMASK 0x0C23
 
-/* Comparison functions (depth and alpha test) */
+/* Stencil operations and state (GL_ZERO is also a stencil operation). */
+#define GL_KEEP 0x1E00
+#define GL_REPLACE 0x1E01
+#define GL_INCR 0x1E02
+#define GL_DECR 0x1E03
+#define GL_INVERT 0x150A
+#define GL_STENCIL_CLEAR_VALUE 0x0B91
+#define GL_STENCIL_FUNC 0x0B92
+#define GL_STENCIL_VALUE_MASK 0x0B93
+#define GL_STENCIL_FAIL 0x0B94
+#define GL_STENCIL_PASS_DEPTH_FAIL 0x0B95
+#define GL_STENCIL_PASS_DEPTH_PASS 0x0B96
+#define GL_STENCIL_REF 0x0B97
+#define GL_STENCIL_WRITEMASK 0x0B98
+#define GL_STENCIL_BITS 0x0D57
+
+/* Comparison functions (depth, stencil and alpha tests) */
 #define GL_NEVER 0x0200
 #define GL_LESS 0x0201
 #define GL_EQUAL 0x0202
@@ -122,6 +139,7 @@ typedef double GLclampd;
 #define GL_COLOR_MATERIAL 0x0B57
 #define GL_FOG 0x0B60
 #define GL_DEPTH_TEST 0x0B71
+#define GL_STENCIL_TEST 0x0B90
 #define GL_NORMALIZE 0x0BA1
 #define GL_ALPHA_TEST 0x0BC0
 #define GL_BLEND 0x0BE2
@@ -226,7 +244,6 @@ typedef double GLclampd;
 #define GL_TEXTURE_ENV_MODE 0x2200
 #define GL_MODULATE 0x2100
 #define GL_DECAL 0x2101
-#define GL_REPLACE 0x1E01
 
 /* Client arrays */
 #define GL_VERTEX_ARRAY 0x8074
@@ -259,6 +276,7 @@ GLAPI void APIENTRY glDepthRange(GLclampd near_value, GLclampd far_value);
 GLAPI void APIENTRY glScissor(GLint x, GLint y, GLsizei width, GLsizei height);
 GLAPI void APIENTRY glClearColor(GLclampf red, GLclampf green, GLclampf blue, GLclampf alpha);
 GLAPI void APIENTRY glClearDepth(GLclampd depth);
+GLAPI void APIENTRY glClearStencil(GLint value);
 GLAPI void APIENTRY glClear(GLbitfield mask);
 
 GLAPI void APIENTRY glMatrixMode(GLenum mode);
@@ -275,6 +293,9 @@ GLAPI void APIENTRY glOrtho(GLdouble left, GLdouble right, GLdouble bottom, GLdo
 
 GLAPI void APIENTRY glDepthFunc(GLenum function);
 GLAPI void APIENTRY glDepthMask(GLboolean flag);
+GLAPI void APIENTRY glStencilFunc(GLenum function, GLint reference, GLuint mask);
+GLAPI void APIENTRY glStencilOp(GLenum fail, GLenum depth_fail, GLenum depth_pass);
+GLAPI void APIENTRY glStencilMask(GLuint mask);
 GLAPI void APIENTRY glColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha);
 GLAPI void APIENTRY glCullFace(GLenum mode);
 GLAPI void APIENTRY glFrontFace(GLenum mode);
