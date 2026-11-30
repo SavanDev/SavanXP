@@ -56,13 +56,24 @@ typedef double GLclampd;
 #define GL_STACK_UNDERFLOW 0x0504
 #define GL_OUT_OF_MEMORY 0x0505
 
-/* Primitives (no points or lines in the subset) */
+/* Primitives */
+#define GL_POINTS 0x0000
+#define GL_LINES 0x0001
+#define GL_LINE_LOOP 0x0002
+#define GL_LINE_STRIP 0x0003
 #define GL_TRIANGLES 0x0004
 #define GL_TRIANGLE_STRIP 0x0005
 #define GL_TRIANGLE_FAN 0x0006
 #define GL_QUADS 0x0007
 #define GL_QUAD_STRIP 0x0008
 #define GL_POLYGON 0x0009
+
+/* Point and line rasterization */
+#define GL_POINT_SIZE 0x0B11
+#define GL_LINE_WIDTH 0x0B21
+#define GL_LINE_STIPPLE 0x0B24
+#define GL_LINE_STIPPLE_PATTERN 0x0B25
+#define GL_LINE_STIPPLE_REPEAT 0x0B26
 
 /* glClear */
 #define GL_DEPTH_BUFFER_BIT 0x00000100
@@ -293,6 +304,9 @@ GLAPI void APIENTRY glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y
 GLAPI void APIENTRY glTexParameteri(GLenum target, GLenum name, GLint value);
 GLAPI void APIENTRY glTexEnvi(GLenum target, GLenum name, GLint value);
 
+GLAPI void APIENTRY glPointSize(GLfloat size);
+GLAPI void APIENTRY glLineWidth(GLfloat width);
+GLAPI void APIENTRY glLineStipple(GLint factor, GLushort pattern);
 GLAPI void APIENTRY glBegin(GLenum mode);
 GLAPI void APIENTRY glEnd(void);
 GLAPI void APIENTRY glVertex2f(GLfloat x, GLfloat y);

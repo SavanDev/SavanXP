@@ -179,7 +179,10 @@ int main(void) {
     check(ldso_symbol_is_shared("glClear"), "glClear did not come from a shared library");
     check(sxgl_get_proc_address("glClear") == (sxgl_proc)ldso_lookup("glClear"),
           "sxgl_get_proc_address and the loader disagree on glClear");
-    check(sxgl_get_proc_address("glPointSize") == 0, "glPointSize resolves, and SxGL does not implement it");
+    check(ldso_symbol_is_shared("glPointSize") &&
+          sxgl_get_proc_address("glPointSize") == (sxgl_proc)ldso_lookup("glPointSize"),
+          "glPointSize did not resolve from libsxgl");
+    check(sxgl_get_proc_address("glPolygonOffset") == 0, "unimplemented glPolygonOffset resolves");
 
     check_runtime_loading();
 

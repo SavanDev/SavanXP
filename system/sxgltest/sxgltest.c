@@ -7,7 +7,7 @@
  * blending, the alpha test, the scissor and a scissored clear; then textures
  * under each environment and filter, an update between two draws, and a
  * perspective textured quad under fog; then OpenGL 1.1 lighting, which both
- * backends take as lit vertex colours, and mipmaps. The two
+ * backends take as lit vertex colours, mipmaps, and points and lines. The two
  * rasterizers do not agree on every edge pixel, so the check is a tolerance
  * per channel and a budget of pixels allowed past it.
  *
@@ -475,6 +475,81 @@ static void draw_mipmaps(void)
     glDeleteTextures(1, &name);
 }
 
+static void draw_points_and_lines(void)
+{
+    static const GLfloat loop[][2] = {{20.5f, 20.5f}, {46.5f, 20.5f}, {46.5f, 35.5f}, {20.5f, 35.5f}};
+    static const GLubyte indices[] = {0, 1, 2, 3};
+    GLuint texture;
+
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, WIDTH, 0, HEIGHT, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_FRONT_AND_BACK);
+    glPointSize(5);
+    glBegin(GL_POINTS);
+    glColor3f(0, 1, 0);
+    glVertex3f(25.5f, 85.5f, 0.5f);
+    glColor3f(1, 0, 0);
+    glVertex3f(25.5f, 85.5f, -0.5f);
+    glVertex2f(-0.5f, 60.5f);
+    glEnd();
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+
+    glColor3ub(64, 0, 0);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(2, GL_FLOAT, 0, loop);
+    glDrawElements(GL_LINE_LOOP, 4, GL_UNSIGNED_BYTE, indices);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glDisable(GL_BLEND);
+
+    glLineWidth(3);
+    glLineStipple(2, 0x5555);
+    glEnable(GL_LINE_STIPPLE);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(62, 0, WIDTH - 62, HEIGHT);
+    glColor3f(1, 1, 0);
+    glBegin(GL_LINE_STRIP);
+    glVertex2f(61.5f, 84.5f);
+    glVertex2f(68.5f, 84.5f);
+    glVertex2f(97.5f, 84.5f);
+    glEnd();
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_LINE_STIPPLE);
+
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    upload_solid_chain();
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glEnable(GL_TEXTURE_2D);
+    glBegin(GL_POINTS);
+    glTexCoord2f(0.5f, 0.5f);
+    glVertex2f(94.5f, 50.5f);
+    glEnd();
+    glBegin(GL_LINES);
+    glTexCoord2f(0, 0);
+    glVertex2f(105.5f, 50.5f);
+    glTexCoord2f(2, 0);
+    glVertex2f(137.5f, 50.5f);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+    glDeleteTextures(1, &texture);
+
+    glPointSize(1);
+    glLineWidth(1);
+}
+
 static int channel_distance(uint32_t a, uint32_t b, int shift)
 {
     int left = (int)((a >> shift) & 0xffu);
@@ -489,7 +564,7 @@ static uint32_t pixel_at(const struct sx_bitmap* bitmap, int x, int y)
 
 /* Draws `scene` with both contexts and compares the two images. */
 static void compare_scene(const char* name, void (*scene)(void), struct sxgl_context* software_context,
-    struct sx_bitmap* software, struct sxgl_context* gpu_context, struct sx_bitmap* gpu)
+    struct sx_bitmap* software, struct sxgl_context* gpu_context, struct sx_bitmap* gpu, int budget)
 {
     struct sx_rect damage;
     char line[200];
@@ -536,9 +611,9 @@ static void compare_scene(const char* name, void (*scene)(void), struct sxgl_con
         }
     }
     snprintf(line, sizeof(line), "sxgltest: %s: %d of %d pixels differ by more than %d (worst %d, budget %d)", name,
-        mismatches, WIDTH * HEIGHT, TOLERANCE, worst, MISMATCH_BUDGET);
+        mismatches, WIDTH * HEIGHT, TOLERANCE, worst, budget);
     report(line);
-    check(mismatches <= MISMATCH_BUDGET, "the GPU image matches the software one");
+    check(mismatches <= budget, "the GPU image matches the software one");
 }
 
 int main(void)
@@ -547,6 +622,7 @@ int main(void)
     struct sx_bitmap gpu;
     struct sxgl_context* software_context;
     struct sxgl_context* gpu_context;
+    int gpu_backend;
 
     if (!sx_bitmap_create(&software, WIDTH, HEIGHT, SX_PIXEL_FORMAT_BGRX8888) ||
         !sx_bitmap_create(&gpu, WIDTH, HEIGHT, SX_PIXEL_FORMAT_BGRX8888)) {
@@ -561,14 +637,15 @@ int main(void)
         sxn_exit(1);
     }
     check(sxgl_context_backend(software_context) == SXGL_BACKEND_SOFTWARE, "the software context stays software");
-    if (sxgl_context_backend(gpu_context) != SXGL_BACKEND_GPU) {
+    gpu_backend = sxgl_context_backend(gpu_context);
+    if (gpu_backend != SXGL_BACKEND_GPU) {
         report("sxgltest: no 3D device; the GPU context fell back to software");
     } else {
         sxgl_make_current(gpu_context);
         report((const char*)glGetString(GL_RENDERER));
     }
 
-    compare_scene("scene", draw_scene, software_context, &software, gpu_context, &gpu);
+    compare_scene("scene", draw_scene, software_context, &software, gpu_context, &gpu, MISMATCH_BUDGET);
     /* Spot checks that do not depend on the other backend being right. */
     check(pixel_at(&gpu, 10, HEIGHT - 10) == 0xffff00u, "the scissored clear is yellow at its corner");
     check(pixel_at(&gpu, 30, HEIGHT - 30) != 0xffff00u, "and only inside the scissor");
@@ -577,11 +654,11 @@ int main(void)
             channel_distance(pixel_at(&gpu, 120, 90), 0x1a1a1au, 16) <= 1,
         "the clockwise triangle is culled");
 
-    compare_scene("textures", draw_textures, software_context, &software, gpu_context, &gpu);
-    compare_scene("lighting", draw_lighting, software_context, &software, gpu_context, &gpu);
+    compare_scene("textures", draw_textures, software_context, &software, gpu_context, &gpu, MISMATCH_BUDGET);
+    compare_scene("lighting", draw_lighting, software_context, &software, gpu_context, &gpu, MISMATCH_BUDGET);
     check(pixel_at(&gpu, WIDTH / 4, HEIGHT / 3) != 0 && pixel_at(&gpu, 3 * WIDTH / 4, HEIGHT / 3) != 0,
         "both lit surfaces are drawn");
-    compare_scene("mipmaps", draw_mipmaps, software_context, &software, gpu_context, &gpu);
+    compare_scene("mipmaps", draw_mipmaps, software_context, &software, gpu_context, &gpu, MISMATCH_BUDGET);
     /* Spot checks of the GPU's choice of level, at each rectangle's centre. */
     check(pixel_at(&gpu, 3 * WIDTH / 4, HEIGHT / 2 - 27) == 0x0000ffu, "lambda 2 samples level 2 alone");
     check(channel_distance(pixel_at(&gpu, 3 * WIDTH / 4, HEIGHT / 2 + 27), 0x008080u, 0) <= 3 &&
@@ -590,9 +667,22 @@ int main(void)
         "lambda 1.5 blends levels 1 and 2");
     check(pixel_at(&gpu, WIDTH / 4, HEIGHT / 2 - 27) == 0xffff00u, "rho is the larger direction's: level 3");
     check(pixel_at(&gpu, WIDTH / 4, HEIGHT / 2 + 27) == 0x00ff00u, "lambda 0.8 rounds to level 1");
-    check(sxgl_context_backend(gpu_context) == SXGL_BACKEND_GPU ||
-            sxgl_context_backend(software_context) == SXGL_BACKEND_SOFTWARE,
-        "the backends are what they were");
+    compare_scene("points and lines", draw_points_and_lines, software_context, &software, gpu_context, &gpu, 0);
+    check(pixel_at(&gpu, 25, HEIGHT - 1 - 85) == 0x00ff00u &&
+            pixel_at(&gpu, 0, HEIGHT - 1 - 60) == 0,
+        "point depth testing and clip volume");
+    check(pixel_at(&gpu, 20, HEIGHT - 1 - 20) == 0x400000u &&
+            pixel_at(&gpu, 20, HEIGHT - 1 - 28) == 0x400000u,
+        "the indexed line loop closes and blends at the corner once");
+    check(pixel_at(&gpu, 61, HEIGHT - 1 - 84) == 0 &&
+            pixel_at(&gpu, 62, HEIGHT - 1 - 83) == 0xffff00u &&
+            pixel_at(&gpu, 68, HEIGHT - 1 - 84) == 0 &&
+            pixel_at(&gpu, 69, HEIGHT - 1 - 85) == 0xffff00u,
+        "wide stippled lines keep phase across both the scissor and the joint");
+    check(pixel_at(&gpu, 94, HEIGHT - 1 - 50) == 0xff0000u &&
+            pixel_at(&gpu, 120, HEIGHT - 1 - 50) == 0x0000ffu,
+        "a point samples level zero and a minified line samples level two");
+    check(sxgl_context_backend(gpu_context) == gpu_backend, "the selected backend stays active");
 
     sxgl_context_destroy(gpu_context);
     sxgl_context_destroy(software_context);

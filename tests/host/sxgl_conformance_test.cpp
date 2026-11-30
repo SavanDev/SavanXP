@@ -164,7 +164,7 @@ SXGL_CASE("binding", a_name_resolves_to_the_function_itself)
 SXGL_CASE("binding", an_absent_name_resolves_to_null)
 {
     // GL 1.1 calls SxGL does not implement yet: absent, not stubbed.
-    for (const char* name : {"glPointSize", "glLineWidth", "glPolygonOffset", "glStencilFunc", "glNewList",
+    for (const char* name : {"glPolygonOffset", "glStencilFunc", "glNewList",
              "glReadPixels", "glTexGeni", "glPushAttrib"}) {
         check(sxgl_get_proc_address(name) == nullptr, std::string(name) + " is absent");
     }
@@ -227,8 +227,6 @@ SXGL_CASE("state queries: glGetString", extensions_are_the_ones_glext_h_declares
 }
 
 
-// --- Lighting --------------------------------------------------------------
-
 // The colour of pixel (x, y) from the top, as 0xRRGGBB.
 uint32_t pixel(const Context& context, int x, int y)
 {
@@ -245,6 +243,220 @@ bool near(int got, double expected, int tolerance = 2)
     const int want = (int)(expected * 255.0 + 0.5);
     return got >= want - tolerance && got <= want + tolerance;
 }
+
+// --- Points and lines (OpenGL 1.1 §§2.6, 2.11, 2.13.7, 3.3 and 3.4) -------
+
+void primitive_view()
+{
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, 16, 0, 16, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+}
+
+uint32_t window_pixel(const Context& context, int x, int y)
+{
+    return pixel(context, x, (int)context.bitmap.info.height - 1 - y);
+}
+
+SXGL_CASE("3.3 and 3.4: rasterization state", defaults_queries_and_errors)
+{
+    Context context(16, 16);
+    GLfloat size = 0, width = 0;
+    GLint factor = 0, pattern = 0, enabled = -1;
+
+    glGetFloatv(GL_POINT_SIZE, &size);
+    glGetFloatv(GL_LINE_WIDTH, &width);
+    glGetIntegerv(GL_LINE_STIPPLE_REPEAT, &factor);
+    glGetIntegerv(GL_LINE_STIPPLE_PATTERN, &pattern);
+    glGetIntegerv(GL_LINE_STIPPLE, &enabled);
+    check(size == 1 && width == 1 && factor == 1 && pattern == 0xffff && enabled == 0 &&
+        glIsEnabled(GL_LINE_STIPPLE) == GL_FALSE, "point and line rasterization defaults");
+
+    glPointSize(2.75f);
+    glLineWidth(1.75f);
+    glPointSize(0);
+    check(glGetError() == GL_INVALID_VALUE, "zero point size is rejected");
+    glLineWidth(-1);
+    check(glGetError() == GL_INVALID_VALUE, "negative line width is rejected");
+    glLineStipple(0, 0x1234);
+    glGetIntegerv(GL_LINE_STIPPLE_REPEAT, &factor);
+    check(factor == 1 && glGetError() == GL_NO_ERROR, "stipple repeat clamps to one");
+
+    glLineStipple(300, 0xaa55);
+    glEnable(GL_LINE_STIPPLE);
+    glBegin(GL_LINES);
+    glPointSize(4);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "PointSize is rejected inside Begin/End");
+    glBegin(GL_LINES);
+    glLineWidth(4);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "LineWidth is rejected inside Begin/End");
+    glBegin(GL_LINES);
+    glLineStipple(4, 0);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "LineStipple is rejected inside Begin/End");
+
+    glGetFloatv(GL_POINT_SIZE, &size);
+    glGetFloatv(GL_LINE_WIDTH, &width);
+    glGetIntegerv(GL_LINE_STIPPLE_REPEAT, &factor);
+    glGetIntegerv(GL_LINE_STIPPLE_PATTERN, &pattern);
+    glGetIntegerv(GL_LINE_STIPPLE, &enabled);
+    check(size == 2.75f && width == 1.75f && factor == 256 && pattern == 0xaa55 && enabled == 1,
+        "queries return the original widths and clamped stipple state after invalid calls");
+    GLint rounded = 0;
+    glGetIntegerv(GL_POINT_SIZE, &rounded);
+    check(rounded == 3, "integer query rounds the point size");
+}
+
+SXGL_CASE("3.3: points", odd_and_even_coverage_and_center_clipping)
+{
+    Context context(16, 16);
+    primitive_view();
+    glViewport(2, 2, 12, 12);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(2, 14, 2, 14, -1, 1);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_FRONT_AND_BACK);
+
+    glPointSize(2.6f);
+    glBegin(GL_POINTS);
+    glColor3f(1, 0, 0);
+    glVertex2f(2.75f, 3.25f);
+    glVertex2f(1.75f, 10.25f); // outside even though the square would overlap
+    glEnd();
+    glPointSize(2);
+    glBegin(GL_POINTS);
+    glColor3f(0, 1, 0);
+    glVertex2f(9.75f, 8.25f);
+    glEnd();
+    glPointSize(0.2f);
+    glBegin(GL_POINTS);
+    glColor3f(0, 0, 1);
+    glVertex2f(12.75f, 11.75f);
+    glEnd();
+
+    bool exact = true;
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            uint32_t expected = 0;
+            if (x >= 1 && x <= 3 && y >= 2 && y <= 4) expected = 0xff0000;
+            if (x >= 9 && x <= 10 && y >= 7 && y <= 8) expected = 0x00ff00;
+            if (x == 12 && y == 11) expected = 0x0000ff;
+            exact &= window_pixel(context, x, y) == expected;
+        }
+    }
+    check(exact && glGetError() == GL_NO_ERROR, "exact odd, even and minimum point coverage; outer point is clipped");
+}
+
+SXGL_CASE("2.6 and 3.4: lines", half_open_segments_and_array_assembly)
+{
+    Context context(16, 16);
+    primitive_view();
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glColor3ub(64, 0, 0);
+    glBegin(GL_LINE_STRIP);
+    glVertex2f(1.5f, 1.5f);
+    glVertex2f(5.5f, 5.5f);
+    glVertex2f(10.5f, 10.5f);
+    glEnd();
+    bool half_open = true;
+    for (int i = 0; i < 16; ++i) {
+        half_open &= window_pixel(context, i, i) == (i >= 1 && i < 10 ? 0x400000u : 0u);
+    }
+    check(half_open, "a diagonal strip covers its joint once and omits its final fragment");
+
+    glClear(GL_COLOR_BUFFER_BIT);
+    GLfloat vertices[][2] = {{2.5f, 2.5f}, {10.5f, 2.5f}, {10.5f, 10.5f}, {2.5f, 10.5f}};
+    const GLubyte indices[] = {1, 2, 3, 0};
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(2, GL_FLOAT, 0, vertices);
+    glDrawElements(GL_LINE_LOOP, 4, GL_UNSIGNED_BYTE, indices);
+    bool loop = true;
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            bool edge = x >= 2 && x <= 10 && y >= 2 && y <= 10 && (x == 2 || x == 10 || y == 2 || y == 10);
+            loop &= window_pixel(context, x, y) == (edge ? 0x400000u : 0u);
+        }
+    }
+    check(loop, "indexed line loop closes, drawing all four corners once");
+
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawArrays(GL_LINES, 0, 3);
+    check(window_pixel(context, 2, 2) == 0x400000 && window_pixel(context, 9, 2) == 0x400000 &&
+        window_pixel(context, 10, 2) == 0 && window_pixel(context, 10, 10) == 0,
+        "independent segments omit the final endpoint and an unmatched vertex");
+    glDrawArrays(GL_POINTS, 2, 1);
+    check(window_pixel(context, 10, 10) == 0x400000, "DrawArrays uses its first offset for points");
+}
+
+SXGL_CASE("3.4.2: line stipple and wide lines", repeat_and_phase_before_scissor)
+{
+    Context context(16, 16);
+    primitive_view();
+    glLineWidth(3);
+    glLineStipple(2, 0x0005);
+    glEnable(GL_LINE_STIPPLE);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(2, 0, 14, 16);
+    glBegin(GL_LINE_STRIP);
+    glVertex2f(0.5f, 5.5f);
+    glVertex2f(3.5f, 5.5f);
+    glVertex2f(8.5f, 5.5f);
+    glEnd();
+
+    bool strip = true;
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            strip &= window_pixel(context, x, y) == ((x == 4 || x == 5) && y >= 4 && y <= 6 ? 0xffffffu : 0u);
+        }
+    }
+    check(strip, "the strip keeps phase across joints and counts columns removed by scissor");
+
+    glDisable(GL_SCISSOR_TEST);
+    glLineWidth(2);
+    glLineStipple(1, 0x0001);
+    glBegin(GL_LINES);
+    glVertex2f(8.5f, 9.5f); glVertex2f(3.5f, 9.5f);
+    glVertex2f(12.5f, 9.5f); glVertex2f(12.5f, 13.5f);
+    glEnd();
+    // The even-width offset puts the reverse horizontal line between rows.
+    // The diamond-exit perturbation starts it left of the x=8 diamond.
+    check(window_pixel(context, 7, 8) == 0xffffff && window_pixel(context, 7, 9) == 0xffffff &&
+        window_pixel(context, 8, 9) == 0 && window_pixel(context, 7, 10) == 0 &&
+        window_pixel(context, 11, 9) == 0xffffff && window_pixel(context, 12, 9) == 0xffffff &&
+        window_pixel(context, 12, 10) == 0, "independent lines reset phase and widen in the minor direction");
+}
+
+SXGL_CASE("2.11 and 2.13: clipped lines", flat_colour_and_smooth_interpolation)
+{
+    Context context(16, 16);
+    primitive_view();
+    glShadeModel(GL_FLAT);
+    glBegin(GL_LINES);
+    glColor3f(1, 0, 0);
+    glVertex3f(1.5f, 3.5f, 0);
+    glColor3f(0, 1, 0);
+    glVertex3f(13.5f, 3.5f, 2);
+    glEnd();
+    check(window_pixel(context, 1, 3) == 0x00ff00 && window_pixel(context, 6, 3) == 0x00ff00 &&
+        window_pixel(context, 7, 3) == 0, "depth clipping preserves the original provoking vertex's colour");
+
+    glShadeModel(GL_SMOOTH);
+    glBegin(GL_LINES);
+    glColor3f(1, 0, 0); glVertex2f(-3.5f, 9.5f);
+    glColor3f(0, 0, 1); glVertex2f(4.5f, 9.5f);
+    glEnd();
+    uint32_t centre = window_pixel(context, 0, 9);
+    check(near(channel(centre, 16), 0.5) && near(channel(centre, 0), 0.5) &&
+        window_pixel(context, 4, 9) == 0, "the visible start interpolates from the unclipped endpoints");
+}
+
+// --- Lighting --------------------------------------------------------------
 
 std::string rgb(uint32_t colour)
 {

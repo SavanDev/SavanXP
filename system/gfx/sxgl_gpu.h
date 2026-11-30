@@ -33,7 +33,7 @@ struct sxgl_gpu_vertex {
     float colour[4];
     float tex[2];
     float fog;
-    float unused;
+    float lod;
 };
 
 /* Everything a draw depends on, in GL's terms. The backend turns a change
@@ -68,6 +68,7 @@ struct sxgl_gpu_state {
     int texture_width; /* of level 0 */
     int texture_height;
     uint32_t texture_generation;
+    int explicit_lod;
     GLenum texture_env;
     GLenum min_filter;
     GLenum mag_filter;

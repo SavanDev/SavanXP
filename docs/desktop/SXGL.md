@@ -97,9 +97,10 @@ and the order of work are in
 
 - **The two backends agree to the edge pixel.** The shaders interpolate colour
   and fog linearly in screen space, as the software spans do. `sxgltest`
-  (`./build.sh smoke sxgl-gpu-test --gl`) draws four scenes with both (state,
-  textures, lighting and mipmaps) and allows 0.5% of the pixels past a
-  tolerance of 6 per channel; today 2, 20, 0 and 0 of 19200 differ. Where a
+  (`./build.sh smoke sxgl-gpu-test --gl`) draws scenes with both (state,
+  textures, lighting, mipmaps, and points and lines) with a tolerance of 6
+  per channel. The triangle scenes allow 0.5% of pixels past that tolerance
+  and the point and line scene requires every pixel within it. Where a
   texel edge falls exactly on a pixel centre the two may pick different texels.
 - **Without a 3D device, or when the GPU refuses a call later, the context
   rasterizes in software.** A failure mid-frame loses what that frame drew on
@@ -122,8 +123,8 @@ and the order of work are in
   triangle.
 - **The counters change meaning.** `triangles_rasterized` counts triangles
   handed to the GPU (it culls and clips them), and `fragments_written` stays 0.
-- **The damage is coarse.** Each draw damages the viewport within the write
-  region, since only the GPU knows which pixels it covered.
+- **Triangle damage is coarse.** A triangle draw damages the viewport within
+  the write region. Points and lines report the bounds of their covered pixels.
 
 The answers to the roadmap's open questions:
 
@@ -144,13 +145,22 @@ Everything below is in `<GL/gl.h>`; the gaps against a complete 1.1 are
 inventoried in step 1 of
 [SXGL_VERSIONS_ROADMAP.md](../roadmaps/open/SXGL_VERSIONS_ROADMAP.md#step-1--opengl-11-complete).
 
-**Geometry.** `glBegin`/`glEnd` with `GL_TRIANGLES`, `GL_TRIANGLE_STRIP`,
+**Geometry.** `glBegin`/`glEnd` with `GL_POINTS`, `GL_LINES`, `GL_LINE_STRIP`,
+`GL_LINE_LOOP`, `GL_TRIANGLES`, `GL_TRIANGLE_STRIP`,
 `GL_TRIANGLE_FAN`, `GL_QUADS`, `GL_QUAD_STRIP`, `GL_POLYGON`; `glVertex2f`,
 `glVertex3f(v)`, `glColor3f/4f(v)`, `glColor3ub/4ub`, `glNormal3f(v)`,
 `glTexCoord2f(v)`. Client arrays: `glEnableClientState`/`glDisableClientState`,
 `glVertexPointer` (2–4 floats), `glColorPointer` (3–4 floats or bytes),
 `glNormalPointer` (floats), `glTexCoordPointer` (2 floats), `glDrawArrays`,
-`glDrawElements` (byte, short and int indices). **No points and no lines.**
+`glDrawElements` (byte, short and int indices).
+
+**Points and lines.** `glPointSize` and `glLineWidth` select an aliased width.
+Coverage uses the nearest integer clamped to 1–64 pixels. `GL_LINE_STIPPLE`
+uses the pattern and repeat from `glLineStipple`, restarting for each
+independent segment and continuing across strips and the closing edge of
+loops. Points and segments are clipped before coverage is generated. VirGL
+rasterizes pixel-aligned quads for that coverage and uses the same fragment
+state as for triangles. Point and line antialiasing are pending.
 
 **Transform.** `glMatrixMode` (`GL_MODELVIEW`, 32 deep; `GL_PROJECTION`, 4
 deep), `glLoadIdentity`, `glLoadMatrixf`, `glMultMatrixf`, `glPushMatrix`,

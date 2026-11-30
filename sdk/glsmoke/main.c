@@ -248,9 +248,9 @@ int main(void) {
     report("glClear resolves inside libsxgl.so.0.4", lives_in((const void*)shared.Clear, "libsxgl"));
     report("the library's glClear is not the program's", (const void*)shared.Clear != (const void*)glClear);
 
-    /* Absent is absent: a GL 1.1 call SxGL does not implement yet, and a
-     * name that is no call at all. */
-    report("glPointSize is absent", shared.get_proc_address("glPointSize") == 0);
+    report("glPointSize resolves inside libsxgl.so.0.4",
+           lives_in((const void*)shared.get_proc_address("glPointSize"), "libsxgl"));
+    report("glPolygonOffset is absent", shared.get_proc_address("glPolygonOffset") == 0);
     report("glNotACall is absent", shared.get_proc_address("glNotACall") == 0);
 
     linked.context_create_ex = sxgl_context_create_ex;

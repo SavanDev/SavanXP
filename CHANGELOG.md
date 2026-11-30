@@ -14,6 +14,8 @@ changes not released yet; each released version has its own file in
 - **SUN programs open shared libraries at run time: `sxn_library_open`, `sxn_library_symbol`, `sxn_library_close`,
   `sxn_library_address` (SDK 2.0)**, `<dlfcn.h>`'s counterpart over the same loader. A program that uses them exports
   its runtime: `DLOPEN`, `build-user.sh --export-dynamic`. [Run-time loading in SUN](docs/kernel/SHARED_LIBRARIES.md#run-time-loading-in-sun).
+- **SxGL draws points, lines, strips and loops on software and VirGL (SDK 2.0).**
+  `glPointSize`, `glLineWidth` and `glLineStipple` control their rasterization.
 - **SxGL textures have mipmaps (SDK 2.0):** levels 0 to 10 in `glTexImage2D`/`glTexSubImage2D` and the four
   `GL_*_MIPMAP_*` minification filters, in software and on the GPU. A new texture starts with GL's
   `GL_NEAREST_MIPMAP_LINEAR`, so one with level 0 alone needs another filter. [SXGL.md](docs/desktop/SXGL.md#what-is-implemented).

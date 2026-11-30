@@ -1,6 +1,6 @@
 # SxGL versions — from a subset to OpenGL, one version at a time
 
-> **Status: step 0 done (2026-11-26); step 1 in progress: lighting and mipmaps done.** It replaces the rule
+> **Status: step 0 done (2026-11-26); step 1 in progress: lighting, mipmaps, points and lines done.** It replaces the rule
 > SxGL grew under — "the subset grows only when a consumer asks" — with a
 > target: the versions of OpenGL itself, 1.1 first. `<GL/gl.h>`,
 > `libsxgl.so.0.4` and `sxgl_get_proc_address` exist;
@@ -153,7 +153,7 @@ header and `SXGL.md`:
 
 | Area | Missing today |
 |---|---|
-| Primitives | `GL_POINTS`, `GL_LINES`, `GL_LINE_STRIP`, `GL_LINE_LOOP`; `glPointSize`, `glLineWidth`, `glLineStipple`; `glPolygonMode`, `glPolygonStipple`, `glPolygonOffset`; edge flags |
+| Primitives | **Done:** `GL_POINTS`, `GL_LINES`, `GL_LINE_STRIP`, `GL_LINE_LOOP`, `glPointSize`, `glLineWidth`, `glLineStipple`. **Missing:** point, line and polygon smoothing; `glPolygonMode`, `glPolygonStipple`, `glPolygonOffset`; edge flags |
 | Vertex specification | The rest of the `glVertex`/`glColor`/`glNormal`/`glTexCoord` families (`d`, `i`, `s`, `b`, `ub`, `us`, 1–4 components); `glRect`; `glArrayElement`, `glInterleavedArrays`, `glEdgeFlagPointer`; every array type and size GL 1.1 allows |
 | Transform | The texture matrix; the `d` variants of the matrix calls; user clip planes (`glClipPlane`, at least 6); `glTexGen` (object linear, eye linear, sphere map) |
 | Lighting | **Done:** specular and `GL_SHININESS`, 8 lights, two-sided lighting, the local viewer, `GL_NORMALIZE` honoured, every `glLight`/`glLightModel`/`glMaterial` variant and their `glGet` |
