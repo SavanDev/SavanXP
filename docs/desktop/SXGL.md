@@ -98,10 +98,10 @@ and the order of work are in
 - **The two backends agree to the edge pixel.** The shaders interpolate colour
   and fog linearly in screen space, as the software spans do. `sxgltest`
   (`./build.sh smoke sxgl-gpu-test --gl`) draws scenes with both (state,
-  textures, lighting, mipmaps, points and lines, and polygon offset) with a
+  textures, lighting, mipmaps, points and lines, polygon offset, and colour masking) with a
   tolerance of 6 per channel. The state, texture, lighting and mipmap scenes
-  allow 0.5% of pixels past that tolerance. The scenes for points and lines
-  and for polygon offset require every pixel within it. Where a texel edge
+  allow 0.5% of pixels past that tolerance. The scenes for points and lines,
+  polygon offset, and colour masking require every pixel within it. Where a texel edge
   falls exactly on a pixel centre the two may pick different texels.
 - **Without a 3D device, or when the GPU refuses a call later, the context
   rasterizes in software.** A failure mid-frame loses what that frame drew on
@@ -236,6 +236,15 @@ the magnification filter is `GL_LINEAR` and the minification one
 `GL_NEAREST_MIPMAP_*`, and 0 otherwise (OpenGL 1.1, section 3.8). Building
 the levels is the program's: their automatic generation is OpenGL 1.4's.
 `glTexEnvi` with `GL_MODULATE`, `GL_REPLACE` and `GL_DECAL`. One texture unit.
+
+**Colour write masks.** `glColorMask` controls which destination channels may
+be written by drawing or by `glClear`. The mask applies after blending.
+Clears apply the mask and the scissor, and depth writes use their own enable.
+`GL_COLOR_WRITEMASK` returns four enables in RGBA order via `glGetBooleanv`,
+`glGetIntegerv` or `glGetFloatv`. The alpha enable is tracked in GL state.
+SxGL exposes an RGB visual with destination alpha equal to one and uses the
+bitmap's top byte for presentation. Source alpha still participates in
+fragment tests and blending.
 
 **Queries.** `glGetError`, `glGetString` (`GL_VERSION` is `"1.1 SxGL
 subset"`), `glGetIntegerv`/`glGetFloatv` for the viewport, the matrix mode, the

@@ -185,6 +185,9 @@ int main(void) {
     check(ldso_symbol_is_shared("glPolygonOffset") &&
           sxgl_get_proc_address("glPolygonOffset") == (sxgl_proc)ldso_lookup("glPolygonOffset"),
           "glPolygonOffset did not resolve from libsxgl");
+    check(ldso_symbol_is_shared("glColorMask") &&
+          sxgl_get_proc_address("glColorMask") == (sxgl_proc)ldso_lookup("glColorMask"),
+          "glColorMask did not resolve from libsxgl");
     check(sxgl_get_proc_address("glPolygonMode") == 0, "unimplemented glPolygonMode resolves");
 
     check_runtime_loading();

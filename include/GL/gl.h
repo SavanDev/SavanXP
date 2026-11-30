@@ -85,6 +85,7 @@ typedef double GLclampd;
 /* glClear */
 #define GL_DEPTH_BUFFER_BIT 0x00000100
 #define GL_COLOR_BUFFER_BIT 0x00004000
+#define GL_COLOR_WRITEMASK 0x0C23
 
 /* Comparison functions (depth and alpha test) */
 #define GL_NEVER 0x0200
@@ -242,6 +243,7 @@ typedef double GLclampd;
 
 GLAPI GLenum APIENTRY glGetError(void);
 GLAPI const GLubyte* APIENTRY glGetString(GLenum name);
+GLAPI void APIENTRY glGetBooleanv(GLenum name, GLboolean* out);
 GLAPI void APIENTRY glGetIntegerv(GLenum name, GLint* out);
 GLAPI void APIENTRY glGetFloatv(GLenum name, GLfloat* out);
 GLAPI void APIENTRY glFlush(void);
@@ -273,6 +275,7 @@ GLAPI void APIENTRY glOrtho(GLdouble left, GLdouble right, GLdouble bottom, GLdo
 
 GLAPI void APIENTRY glDepthFunc(GLenum function);
 GLAPI void APIENTRY glDepthMask(GLboolean flag);
+GLAPI void APIENTRY glColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha);
 GLAPI void APIENTRY glCullFace(GLenum mode);
 GLAPI void APIENTRY glFrontFace(GLenum mode);
 GLAPI void APIENTRY glShadeModel(GLenum mode);

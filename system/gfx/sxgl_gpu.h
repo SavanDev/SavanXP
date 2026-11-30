@@ -20,6 +20,14 @@
 /* A texture's levels, 0 (1024x1024) to 10 (1x1). */
 #define SXGL_GPU_MAX_LEVELS 11
 
+/* Colour mask bits in RGBA order, matching Gallium's colormask. SxGL
+ * tracks A for state queries; the render targets expose RGB channels. */
+#define SXGL_COLOR_MASK_R 0x1u
+#define SXGL_COLOR_MASK_G 0x2u
+#define SXGL_COLOR_MASK_B 0x4u
+#define SXGL_COLOR_MASK_A 0x8u
+#define SXGL_COLOR_MASK_RGB (SXGL_COLOR_MASK_R | SXGL_COLOR_MASK_G | SXGL_COLOR_MASK_B)
+
 struct sxgl_gpu;
 /* A texture's copy on the host, owned by the backend; SxGL keeps a pointer to
  * it in each texture object and the backend clears that pointer when it lets
@@ -58,6 +66,7 @@ struct sxgl_gpu_state {
     int blend;
     GLenum blend_source;
     GLenum blend_destination;
+    uint32_t colour_mask; /* RGB write enables */
     int fog;
     float fog_colour[4];
     /* Texturing: `texture` is NULL when it is off. It points at the texture
@@ -86,8 +95,8 @@ void sxgl_gpu_destroy(struct sxgl_gpu* gpu);
 int sxgl_gpu_resize(struct sxgl_gpu* gpu, int width, int height);
 
 /* Clears the region (top-down pixels, x0..x1 by y0..y1) of the colour and
- * depth buffers; the whole target when it covers it, a quad otherwise. */
-int sxgl_gpu_clear(struct sxgl_gpu* gpu, int clear_colour, int clear_depth, const float colour[4], float depth,
+ * depth buffers. A masked or scissored colour clear uses a quad. */
+int sxgl_gpu_clear(struct sxgl_gpu* gpu, uint32_t colour_mask, int clear_depth, const float colour[4], float depth,
     int x0, int y0, int x1, int y1);
 int sxgl_gpu_triangle(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* state, const struct sxgl_gpu_vertex* a,
     const struct sxgl_gpu_vertex* b, const struct sxgl_gpu_vertex* c);

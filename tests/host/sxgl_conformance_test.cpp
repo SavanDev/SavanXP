@@ -81,7 +81,8 @@ struct Context {
     sx_bitmap bitmap{};
     sxgl_context* context = nullptr;
 
-    Context(int width, int height) : pixels((size_t)width * (size_t)height, 0u)
+    Context(int width, int height, sx_pixel_format format = SX_PIXEL_FORMAT_BGRX8888)
+        : pixels((size_t)width * (size_t)height, 0u)
     {
         bitmap.pixels = pixels.data();
         bitmap.info.width = (uint32_t)width;
@@ -89,7 +90,7 @@ struct Context {
         bitmap.info.pitch = (uint32_t)width * 4u;
         bitmap.info.bpp = 32u;
         bitmap.info.buffer_size = bitmap.info.pitch * bitmap.info.height;
-        bitmap.format = SX_PIXEL_FORMAT_BGRX8888;
+        bitmap.format = format;
         bitmap.owns_pixels = 0;
         context = sxgl_context_create_ex(&bitmap, SXGL_CONTEXT_SOFTWARE);
         sxgl_make_current(context);
@@ -639,6 +640,152 @@ SXGL_CASE("3.5.5: polygon offset", fragments_clamp_and_native_points_and_lines_a
     glColor3f(0, 0, 1);
     depth_quad(0.5f);
     check(window_pixel(context, 7, 6) == 0x0000ff, "point and line offset enables do not affect filled polygons");
+}
+
+// --- Colour write masks (OpenGL 1.1 §§4.2.2 and 4.2.3) ---------------------
+
+SXGL_CASE("4.2.2: colour write masks", rgba_state_and_begin_end_error)
+{
+    Context context(16, 16);
+    GLboolean b[5] = {};
+    GLint i[4] = {};
+    GLfloat f[4] = {};
+
+    b[4] = 42;
+    glGetBooleanv(GL_COLOR_WRITEMASK, b);
+    check(b[0] == GL_TRUE && b[1] == GL_TRUE && b[2] == GL_TRUE && b[3] == GL_TRUE && b[4] == 42,
+        "all four channels initially enabled; the query writes exactly four values");
+
+    glColorMask(2, GL_FALSE, GL_TRUE, GL_FALSE);
+    glBegin(GL_TRIANGLES);
+    glColorMask(GL_FALSE, GL_TRUE, GL_FALSE, GL_TRUE);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "ColorMask is rejected inside Begin/End");
+
+    glGetBooleanv(GL_COLOR_WRITEMASK, b);
+    glGetIntegerv(GL_COLOR_WRITEMASK, i);
+    glGetFloatv(GL_COLOR_WRITEMASK, f);
+    bool matches = true;
+    for (int channel = 0; channel < 4; ++channel) {
+        int expected = channel == 0 || channel == 2;
+        matches &= b[channel] == expected && i[channel] == expected && f[channel] == (float)expected;
+    }
+    check(matches && glGetError() == GL_NO_ERROR, "nonzero enables a channel, and every query preserves RGBA order");
+
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+    glGetBooleanv(GL_COLOR_WRITEMASK, b);
+    check(!b[0] && !b[1] && !b[2] && b[3], "alpha enable is stored independently of RGB");
+}
+
+SXGL_CASE("4.2.3: masked clears", preserves_unselected_channels_and_scissor)
+{
+    Context context(16, 16);
+    glClearColor(1, 1, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glColorMask(GL_TRUE, GL_FALSE, GL_TRUE, GL_FALSE);
+    glClearColor(0, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    check(window_pixel(context, 0, 0) == 0x00ffff && window_pixel(context, 15, 15) == 0x00ffff,
+        "full clear replaces red and blue while preserving green");
+
+    glColorMask(GL_FALSE, GL_TRUE, GL_FALSE, GL_TRUE);
+    glScissor(3, 5, 4, 6);
+    glEnable(GL_SCISSOR_TEST);
+    glClearColor(1, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    check(window_pixel(context, 3, 5) == 0x0000ff && window_pixel(context, 6, 10) == 0x0000ff &&
+        window_pixel(context, 2, 5) == 0x00ffff && window_pixel(context, 6, 11) == 0x00ffff,
+        "scissored clear changes only the enabled channel inside the scissor");
+
+    struct sx_rect damage = {};
+    sxgl_swap_buffers(context.context, nullptr);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+    const auto before = context.pixels;
+    glClear(GL_COLOR_BUFFER_BIT);
+    sxgl_swap_buffers(context.context, &damage);
+    check(context.pixels == before && damage.width == 0 && damage.height == 0,
+        "an alpha-only clear has no drawable channel and reports no colour damage");
+}
+
+SXGL_CASE("4.2.2: RGB visuals", bgra_bitmap_keeps_its_presentation_byte)
+{
+    Context context(16, 16, SX_PIXEL_FORMAT_BGRA8888);
+    primitive_view();
+    glClearColor(1, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glColorMask(GL_FALSE, GL_TRUE, GL_FALSE, GL_FALSE);
+    glColor4ub(0, 255, 0, 0);
+    depth_quad(0.5f);
+    check(context.pixels[9 * 16 + 7] == 0xffffff00u,
+        "partial RGB writes keep the BGRA bitmap opaque with alpha writes disabled");
+}
+
+SXGL_CASE("4.1 and 4.2.2: masked fragments", mask_applies_after_blending)
+{
+    Context context(16, 16);
+    primitive_view();
+    glClearColor(32.0f / 255, 64.0f / 255, 96.0f / 255, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glColorMask(GL_FALSE, GL_TRUE, GL_FALSE, GL_FALSE);
+    glColor3ub(16, 32, 48);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x206060, "the enabled channel blends with its original destination");
+
+    glColorMask(GL_TRUE, GL_FALSE, GL_TRUE, GL_FALSE);
+    glBlendFunc(GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA);
+    glColor4ub(128, 144, 160, 0);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x8060a0, "the RGB visual's destination alpha is one despite the mask");
+
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4ub(255, 255, 255, 0);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x8060a0, "disabling alpha writes leaves source alpha available for blending");
+
+    glDisable(GL_BLEND);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    glColor3ub(1, 2, 3);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x010203, "restoring all RGB channels takes effect on the next draw");
+}
+
+SXGL_CASE("4.2.2 and 4.2.3: depth with colour disabled", masked_draws_and_clears_still_write_depth)
+{
+    Context context(16, 16);
+    primitive_view();
+    glEnable(GL_DEPTH_TEST);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_GREATER, 0.5f);
+    glColor4f(1, 0, 0, 0);
+    depth_quad(0.125f);
+    glColor3f(1, 0, 0);
+    depth_quad(0.25f);
+    glDisable(GL_ALPHA_TEST);
+    glFinish();
+    check(window_pixel(context, 7, 6) == 0, "the depth-only draw leaves colour alone");
+
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glColor3f(0, 1, 0);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0, "the depth-only draw occludes a farther polygon");
+    glDepthFunc(GL_EQUAL);
+    depth_quad(0.25f);
+    check(window_pixel(context, 7, 6) == 0x00ff00, "alpha rejection still applies with every colour channel disabled");
+    glDepthFunc(GL_LESS);
+
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glClearDepth(0.75);
+    glClearColor(1, 1, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    check(window_pixel(context, 0, 0) == 0, "a combined clear preserves all masked colour channels");
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glColor3f(0, 0, 1);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x0000ff, "the combined clear still resets depth");
 }
 
 // --- Lighting --------------------------------------------------------------

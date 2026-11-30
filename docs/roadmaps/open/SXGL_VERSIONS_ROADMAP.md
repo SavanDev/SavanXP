@@ -1,6 +1,6 @@
 # SxGL versions — from a subset to OpenGL, one version at a time
 
-> **Status: step 0 done (2026-11-26); step 1 in progress: lighting, mipmaps, points and lines, and polygon offset for filled polygons done.** It replaces the rule
+> **Status: step 0 done (2026-11-26); step 1 in progress: lighting, mipmaps, points and lines, polygon offset for filled polygons, and colour masking done.** It replaces the rule
 > SxGL grew under — "the subset grows only when a consumer asks" — with a
 > target: the versions of OpenGL itself, 1.1 first. `<GL/gl.h>`,
 > `libsxgl.so.0.4` and `sxgl_get_proc_address` exist;
@@ -159,11 +159,11 @@ header and `SXGL.md`:
 | Lighting | **Done:** specular and `GL_SHININESS`, 8 lights, two-sided lighting, the local viewer, `GL_NORMALIZE` honoured, every `glLight`/`glLightModel`/`glMaterial` variant and their `glGet` |
 | Textures | **Done:** mipmaps, levels in `glTexImage2D` and the four mipmap minification filters. **Missing:** 1D textures; borders; proxy textures; `glCopyTexImage`/`glCopyTexSubImage`; `glGetTexImage`; `GL_BLEND` environment and its colour; priorities and residency; the remaining internal formats and pixel types; `glTexParameterf/fv` |
 | Pixels | `glRasterPos`, `glBitmap`, `glDrawPixels`, `glReadPixels`, `glCopyPixels`, `glPixelStore`, `glPixelTransfer`, `glPixelMap`, `glPixelZoom` |
-| Fragment and framebuffer | Stencil test and operations; `glColorMask`; `glLogicOp`; dithering (accepted); `glDrawBuffer`/`glReadBuffer` |
+| Fragment and framebuffer | **Done:** `glColorMask`. **Missing:** stencil test and operations; `glLogicOp`; dithering (accepted); `glDrawBuffer`/`glReadBuffer` |
 | Display lists | `glNewList`, `glEndList`, `glCallList(s)`, `glGenLists`, `glDeleteLists`, `glIsList`, `glListBase` |
 | Evaluators | `glMap1`/`glMap2`, `glEvalCoord`, `glEvalPoint`, `glMapGrid`, `glEvalMesh` |
 | Selection and feedback | `glRenderMode`, `glSelectBuffer`, `glFeedbackBuffer`, the name stack, `glPassThrough` |
-| State | `glPushAttrib`/`glPopAttrib`, `glPushClientAttrib`/`glPopClientAttrib`; every `glGet` (`glGetBooleanv`, `glGetDoublev`, `glGetPointerv`, and the per-object queries); `glIsTexture` |
+| State | `glPushAttrib`/`glPopAttrib`, `glPushClientAttrib`/`glPopClientAttrib`; every `glGet` (`glGetBooleanv` beyond `GL_COLOR_WRITEMASK`, `glGetDoublev`, `glGetPointerv`, and the per-object queries); `glIsTexture` |
 
 Mipmaps are on this list, not a later one: the mipmap filters are GL 1.0
 core, and only their automatic generation waits for 1.4. That removes the

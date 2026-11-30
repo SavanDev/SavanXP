@@ -145,6 +145,7 @@ struct sxgl_window_vertex {
 #define SXGL_F_TEX_MIPMAP 0x4000u
 #define SXGL_F_TEX_EXPLICIT_LOD 0x0800u
 #define SXGL_F_DEPTH_OFFSET 0x1000u
+#define SXGL_F_COLOUR_MASK 0x2000u
 #define SXGL_F_ALPHA_TEST 0x0080u
 #define SXGL_F_BLEND 0x0100u
 #define SXGL_F_BLEND_ADD 0x0200u
@@ -193,6 +194,7 @@ struct sxgl_pipeline {
     int fog_green;
     int fog_blue;
     uint32_t alpha_bits; /* what the colour buffer's top byte gets */
+    uint32_t rgb_write_mask; /* enabled bits in the packed colour pixel */
     /* [vary][linear], chosen at validation */
     sxgl_span_fn routine[2][2];
 };
@@ -253,6 +255,7 @@ struct sxgl_context {
 
     GLenum depth_func;
     int depth_mask;
+    uint32_t colour_mask;
     GLenum cull_mode;
     int polygon_offset_point;
     int polygon_offset_line;
@@ -643,6 +646,7 @@ struct sxgl_context* sxgl_context_create_ex(const struct sx_bitmap* colour, unsi
 
     context->depth_func = GL_LESS;
     context->depth_mask = 1;
+    context->colour_mask = SXGL_COLOR_MASK_RGB | SXGL_COLOR_MASK_A;
     context->cull_mode = GL_BACK;
     context->front_face = GL_CCW;
     context->shade_model = GL_SMOOTH;
@@ -808,7 +812,7 @@ void sxgl_swap_buffers(struct sxgl_context* context, struct sx_rect* damage)
     if (context == 0) {
         return;
     }
-    if (context->gpu != 0 && context->damage_x1 > context->damage_x0 && context->damage_y1 > context->damage_y0 &&
+    if (context->gpu != 0 &&
         sxgl_gpu_read(context->gpu, &context->colour, context->alpha_bits, context->damage_x0, context->damage_y0,
             context->damage_x1, context->damage_y1) != 0) {
         sxgl_gpu_lost(context);
@@ -917,6 +921,13 @@ static int sxgl_get_state(const struct sxgl_context* context, GLenum name, float
 {
     *colour = 0;
     switch (name) {
+    case GL_COLOR_WRITEMASK: {
+        int channel;
+        for (channel = 0; channel < 4; ++channel) {
+            out[channel] = (context->colour_mask & (1u << channel)) != 0;
+        }
+        return 4;
+    }
     case GL_POLYGON_OFFSET_POINT:
         out[0] = (float)context->polygon_offset_point;
         return 1;
@@ -971,6 +982,23 @@ static int sxgl_get_state(const struct sxgl_context* context, GLenum name, float
         return 1;
     default:
         return 0;
+    }
+}
+
+void glGetBooleanv(GLenum name, GLboolean* out)
+{
+    struct sxgl_context* context = sxgl_enter("glGetBooleanv");
+    int channel;
+
+    if (context == 0 || out == 0) {
+        return;
+    }
+    if (name != GL_COLOR_WRITEMASK) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glGetBooleanv", 0);
+        return;
+    }
+    for (channel = 0; channel < 4; ++channel) {
+        out[channel] = (context->colour_mask & (1u << channel)) != 0 ? GL_TRUE : GL_FALSE;
     }
 }
 
@@ -1085,8 +1113,7 @@ void glFinish(void)
      * at the swap. */
     struct sxgl_context* context = sxgl_enter("glFinish");
 
-    if (context != 0 && context->gpu != 0 && context->damage_x1 > context->damage_x0 &&
-        context->damage_y1 > context->damage_y0 &&
+    if (context != 0 && context->gpu != 0 &&
         sxgl_gpu_read(context->gpu, &context->colour, context->alpha_bits, context->damage_x0, context->damage_y0,
             context->damage_x1, context->damage_y1) != 0) {
         sxgl_gpu_lost(context);
@@ -1306,9 +1333,17 @@ static int sxgl_to_byte(float value)
     return (int)(sxgl_clamp01(value) * 255.0f + 0.5f);
 }
 
+static uint32_t sxgl_rgb_write_mask(uint32_t mask)
+{
+    return ((mask & SXGL_COLOR_MASK_R) ? 0x00ff0000u : 0u) |
+        ((mask & SXGL_COLOR_MASK_G) ? 0x0000ff00u : 0u) |
+        ((mask & SXGL_COLOR_MASK_B) ? 0x000000ffu : 0u);
+}
+
 void glClear(GLbitfield mask)
 {
     struct sxgl_context* context = sxgl_enter("glClear");
+    uint32_t colour_mask;
     int x0, y0, x1, y1;
     int x;
     int y;
@@ -1324,28 +1359,36 @@ void glClear(GLbitfield mask)
     if (x0 >= x1 || y0 >= y1) {
         return;
     }
+    colour_mask = (mask & GL_COLOR_BUFFER_BIT) ? context->colour_mask & SXGL_COLOR_MASK_RGB : 0u;
     if (context->gpu != 0) {
-        const int colour = (mask & GL_COLOR_BUFFER_BIT) != 0;
         const int depth = (mask & GL_DEPTH_BUFFER_BIT) != 0 && context->depth_mask;
-        if (sxgl_gpu_clear(context->gpu, colour, depth, context->clear_colour, context->clear_depth, x0, y0, x1, y1) ==
-            0) {
-            if (colour) {
+        if (sxgl_gpu_clear(context->gpu, colour_mask, depth, context->clear_colour, context->clear_depth,
+                x0, y0, x1, y1) == 0) {
+            if (colour_mask != 0u) {
                 sxgl_damage(context, x0, y0, x1, y1);
             }
             return;
         }
         sxgl_gpu_lost(context);
     }
-    if ((mask & GL_COLOR_BUFFER_BIT) != 0) {
-        uint32_t pixel = context->alpha_bits |
-            ((uint32_t)sxgl_to_byte(context->clear_colour[0]) << 16) |
+    if (colour_mask != 0u) {
+        uint32_t rgb_mask = sxgl_rgb_write_mask(colour_mask);
+        uint32_t pixel = ((uint32_t)sxgl_to_byte(context->clear_colour[0]) << 16) |
             ((uint32_t)sxgl_to_byte(context->clear_colour[1]) << 8) |
             (uint32_t)sxgl_to_byte(context->clear_colour[2]);
         uint32_t stride = context->colour.info.pitch / 4u;
+        uint32_t preserved = 0x00ffffffu & ~rgb_mask;
+        pixel = context->alpha_bits | (pixel & rgb_mask);
         for (y = y0; y < y1; ++y) {
             uint32_t* row = context->colour.pixels + (size_t)y * stride;
-            for (x = x0; x < x1; ++x) {
-                row[x] = pixel;
+            if (preserved == 0u) {
+                for (x = x0; x < x1; ++x) {
+                    row[x] = pixel;
+                }
+            } else {
+                for (x = x0; x < x1; ++x) {
+                    row[x] = (row[x] & preserved) | pixel;
+                }
             }
         }
         sxgl_damage(context, x0, y0, x1, y1);
@@ -1599,6 +1642,18 @@ void glDepthMask(GLboolean flag)
     }
     context->depth_mask = flag ? 1 : 0;
     context->pipeline_dirty = 1;
+}
+
+void glColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha)
+{
+    struct sxgl_context* context = sxgl_enter("glColorMask");
+
+    if (context != 0) {
+        context->colour_mask = (red ? SXGL_COLOR_MASK_R : 0u) |
+            (green ? SXGL_COLOR_MASK_G : 0u) | (blue ? SXGL_COLOR_MASK_B : 0u) |
+            (alpha ? SXGL_COLOR_MASK_A : 0u);
+        context->pipeline_dirty = 1;
+    }
 }
 
 void glCullFace(GLenum mode)
@@ -3055,11 +3110,19 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
                 }
             }
 
-            colour[x] = pipeline->alpha_bits | ((uint32_t)cr << 16) | ((uint32_t)cg << 8) | (uint32_t)cb;
+            if (!(features & SXGL_F_COLOUR_MASK) || pipeline->rgb_write_mask != 0u) {
+                uint32_t rgb = ((uint32_t)cr << 16) | ((uint32_t)cg << 8) | (uint32_t)cb;
+                if (features & SXGL_F_COLOUR_MASK) {
+                    rgb = (rgb & pipeline->rgb_write_mask) | (colour[x] & (0x00ffffffu & ~pipeline->rgb_write_mask));
+                }
+                colour[x] = pipeline->alpha_bits | rgb;
+                written += 1;
+            } else if (features & SXGL_F_DEPTH_WRITE) {
+                written += 1;
+            }
             if (features & SXGL_F_DEPTH_WRITE) {
                 depth[x] = fragment_depth;
             }
-            written += 1;
 
         next:
             if (features & (SXGL_F_DEPTH_TEST | SXGL_F_DEPTH_WRITE)) {
@@ -3174,6 +3237,10 @@ static void sxgl_validate(struct sxgl_context* context)
     }
     memset(pipeline, 0, sizeof(*pipeline));
     pipeline->alpha_bits = context->alpha_bits;
+    pipeline->rgb_write_mask = sxgl_rgb_write_mask(context->colour_mask);
+    if (pipeline->rgb_write_mask != 0x00ffffffu) {
+        features |= SXGL_F_COLOUR_MASK;
+    }
 
     if (context->depth_test) {
         features |= SXGL_F_DEPTH_TEST;
@@ -3570,7 +3637,9 @@ static void sxgl_raster_triangle(struct sxgl_context* context, const struct sxgl
         touched_y1 = row + 1;
     }
     (void)routine_features;
-    sxgl_damage(context, touched_x0, touched_y0, touched_x1, touched_y1);
+    if (pipeline->rgb_write_mask != 0u) {
+        sxgl_damage(context, touched_x0, touched_y0, touched_x1, touched_y1);
+    }
 }
 
 /* ------------------------------------------------------------------------
@@ -3691,6 +3760,7 @@ static void sxgl_gpu_state(struct sxgl_context* context, struct sxgl_gpu_state* 
     state->blend = context->blend;
     state->blend_source = context->blend_source;
     state->blend_destination = context->blend_destination;
+    state->colour_mask = context->colour_mask & SXGL_COLOR_MASK_RGB;
     state->fog = context->fog;
     if (context->fog) {
         memcpy(state->fog_colour, context->fog_colour, sizeof(state->fog_colour));
@@ -3747,6 +3817,9 @@ static int sxgl_gpu_draw(struct sxgl_context* context, const struct sxgl_vertex*
         return -1;
     }
     context->stats.triangles_rasterized += 1;
+    if (state.colour_mask == 0u) {
+        return 0;
+    }
 
     sxgl_write_region(context, &x0, &y0, &x1, &y1);
     {
@@ -3992,7 +4065,9 @@ static void sxgl_primitive_rect(struct sxgl_context* context, const struct sxgl_
         }
         if (sxgl_gpu_triangle(context->gpu, &target->gpu_state, &corners[0], &corners[1], &corners[3]) == 0 &&
             sxgl_gpu_triangle(context->gpu, &target->gpu_state, &corners[0], &corners[3], &corners[2]) == 0) {
-            sxgl_damage(context, x0, top, x1, bottom);
+            if (target->gpu_state.colour_mask != 0u) {
+                sxgl_damage(context, x0, top, x1, bottom);
+            }
             return;
         }
         sxgl_gpu_lost(context);
@@ -4021,7 +4096,9 @@ static void sxgl_primitive_rect(struct sxgl_context* context, const struct sxgl_
         span.depth = context->depth + (size_t)row * (size_t)context->width + (size_t)x0;
         context->stats.fragments_written += sxgl_span_core(&context->pipeline, &span, features | SXGL_F_GENERIC);
     }
-    sxgl_damage(context, x0, top, x1, bottom);
+    if (context->pipeline.rgb_write_mask != 0u) {
+        sxgl_damage(context, x0, top, x1, bottom);
+    }
 }
 
 static int sxgl_primitive_window(const struct sxgl_context* context, const struct sxgl_vertex* vertex,

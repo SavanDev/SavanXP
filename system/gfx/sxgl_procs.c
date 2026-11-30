@@ -31,6 +31,7 @@ struct sxgl_extension_entry {
 static const struct sxgl_proc_entry g_core_procs[] = {
     SXGL_PROC(glGetError),
     SXGL_PROC(glGetString),
+    SXGL_PROC(glGetBooleanv),
     SXGL_PROC(glGetIntegerv),
     SXGL_PROC(glGetFloatv),
     SXGL_PROC(glFlush),
@@ -58,6 +59,7 @@ static const struct sxgl_proc_entry g_core_procs[] = {
     SXGL_PROC(glOrtho),
     SXGL_PROC(glDepthFunc),
     SXGL_PROC(glDepthMask),
+    SXGL_PROC(glColorMask),
     SXGL_PROC(glCullFace),
     SXGL_PROC(glFrontFace),
     SXGL_PROC(glShadeModel),

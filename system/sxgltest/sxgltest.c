@@ -7,7 +7,7 @@
  * blending, the alpha test, the scissor and a scissored clear; then textures
  * under each environment and filter, an update between two draws, and a
  * perspective textured quad under fog; then OpenGL 1.1 lighting, which both
- * backends take as lit vertex colours, mipmaps, points and lines, and polygon depth offset. The two
+ * backends take as lit vertex colours, mipmaps, points and lines, polygon depth offset, and colour masks. The two
  * rasterizers do not agree on every edge pixel, so the check is a tolerance
  * per channel and a budget of pixels allowed past it.
  *
@@ -636,6 +636,87 @@ static void draw_polygon_offset(void)
     glDepthFunc(GL_LESS);
 }
 
+static void draw_colour_mask(void)
+{
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(40.0f / 255, 80.0f / 255, 120.0f / 255, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, WIDTH, 0, HEIGHT, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+
+    glColorMask(GL_TRUE, GL_FALSE, GL_TRUE, GL_FALSE);
+    glClearColor(192.0f / 255, 16.0f / 255, 48.0f / 255, 0);
+    glClearDepth(0.75);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_EQUAL);
+    glColor3ub(224, 0, 112);
+    glBegin(GL_QUADS);
+    quad(8, 48, 40, 72, -0.5f);
+    glEnd();
+    glDisable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glColorMask(GL_FALSE, GL_TRUE, GL_FALSE, GL_TRUE);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(8, 8, 32, 24);
+    glClearColor(0, 160.0f / 255, 0, 1);
+    glClearDepth(0.25);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glColor3ub(16, 32, 48);
+    glBegin(GL_QUADS);
+    quad(56, 8, 88, 32, 0);
+    glEnd();
+
+    glColorMask(GL_TRUE, GL_FALSE, GL_TRUE, GL_FALSE);
+    glBlendFunc(GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA);
+    glColor4ub(128, 144, 160, 0);
+    glBegin(GL_QUADS);
+    quad(56, 48, 88, 72, 0);
+    glEnd();
+    glDisable(GL_BLEND);
+
+    glColorMask(GL_FALSE, GL_FALSE, GL_TRUE, GL_FALSE);
+    glColor3ub(255, 255, 224);
+    glPointSize(3);
+    glBegin(GL_POINTS);
+    glVertex2f(16.5f, 20.5f);
+    glEnd();
+    glBegin(GL_LINES);
+    glVertex2f(24.5f, 20.5f);
+    glVertex2f(36.5f, 20.5f);
+    glEnd();
+    glPointSize(1);
+
+    /* Neither a masked clear nor a draw with RGB off may damage colour.
+     * Both still affect the visibility of later draws. */
+    glEnable(GL_DEPTH_TEST);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glClearColor(0, 0, 0, 1);
+    glClearDepth(0.375);
+    glScissor(104, 8, 16, 24);
+    glEnable(GL_SCISSOR_TEST);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    glBegin(GL_QUADS);
+    quad(104, 48, 136, 72, 0.5f);
+    glEnd();
+    glFinish();
+
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glColor3ub(16, 32, 64);
+    glBegin(GL_QUADS);
+    quad(104, 8, 136, 32, 0);
+    quad(104, 48, 136, 72, 0);
+    glEnd();
+    glDisable(GL_DEPTH_TEST);
+}
+
 static int channel_distance(uint32_t a, uint32_t b, int shift)
 {
     int left = (int)((a >> shift) & 0xffu);
@@ -780,6 +861,21 @@ int main(void)
     check(pixel_at(&gpu, 108, HEIGHT - 1 - 20) == 0xffff00u &&
             pixel_at(&gpu, 122, HEIGHT - 1 - 20) == 0xffff00u,
         "scissored clear, points and lines are unbiased with polygon offset enabled");
+    compare_scene("colour mask", draw_colour_mask, software_context, &software, gpu_context, &gpu, 0);
+    check(pixel_at(&gpu, 1, HEIGHT - 1 - 1) == 0xc05030u &&
+            pixel_at(&gpu, 12, HEIGHT - 1 - 12) == 0xc0a030u,
+        "full and scissored clears preserve the respective disabled channels");
+    check(pixel_at(&gpu, 24, HEIGHT - 1 - 60) == 0xe05070u, "full masked colour clear also clears depth");
+    check(pixel_at(&gpu, 70, HEIGHT - 1 - 20) == 0xc07030u &&
+            pixel_at(&gpu, 70, HEIGHT - 1 - 60) == 0x8050a0u,
+        "partial colour writes apply after blending, including destination alpha");
+    check(pixel_at(&gpu, 16, HEIGHT - 1 - 20) == 0xc0a0e0u &&
+            pixel_at(&gpu, 32, HEIGHT - 1 - 20) == 0xc0a0e0u,
+        "points and lines use the same write mask as polygons");
+    check(pixel_at(&gpu, 112, HEIGHT - 1 - 20) == 0xc05030u &&
+            pixel_at(&gpu, 128, HEIGHT - 1 - 20) == 0x102040u &&
+            pixel_at(&gpu, 112, HEIGHT - 1 - 60) == 0xc05030u,
+        "masked combined clears and depth-only draws preserve colour and change depth");
     check(sxgl_context_backend(gpu_context) == gpu_backend, "the selected backend stays active");
 
     sxgl_context_destroy(gpu_context);

@@ -414,9 +414,10 @@ static uint32_t sxgl_gpu_blend_factor(GLenum factor)
     case GL_ONE_MINUS_SRC_ALPHA:
         return PIPE_BLENDFACTOR_INV_SRC_ALPHA;
     case GL_DST_ALPHA:
-        return PIPE_BLENDFACTOR_DST_ALPHA;
+        /* The backing resource's alpha byte is not a GL destination channel. */
+        return PIPE_BLENDFACTOR_ONE;
     case GL_ONE_MINUS_DST_ALPHA:
-        return PIPE_BLENDFACTOR_INV_DST_ALPHA;
+        return PIPE_BLENDFACTOR_ZERO;
     case GL_DST_COLOR:
         return PIPE_BLENDFACTOR_DST_COLOR;
     case GL_ONE_MINUS_DST_COLOR:
@@ -817,8 +818,8 @@ static void sxgl_gpu_apply(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* st
             state->alpha_func, state->alpha_reference);
     }
     if (old == 0 || old->blend != state->blend || old->blend_source != state->blend_source ||
-        old->blend_destination != state->blend_destination) {
-        sxgl_gpu_emit_blend(gpu, state->blend, state->blend_source, state->blend_destination, PIPE_MASK_RGBA);
+        old->blend_destination != state->blend_destination || old->colour_mask != state->colour_mask) {
+        sxgl_gpu_emit_blend(gpu, state->blend, state->blend_source, state->blend_destination, state->colour_mask);
     }
     if (state->texture != 0) {
         sxgl_gpu_apply_texture(gpu, state);
@@ -1138,20 +1139,22 @@ int sxgl_gpu_triangle(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* state, 
     return 0;
 }
 
-int sxgl_gpu_clear(struct sxgl_gpu* gpu, int clear_colour, int clear_depth, const float colour[4], float depth,
+int sxgl_gpu_clear(struct sxgl_gpu* gpu, uint32_t colour_mask, int clear_depth, const float colour[4], float depth,
     int x0, int y0, int x1, int y1)
 {
     uint32_t* out;
     uint64_t depth_bits;
     double depth_value = (double)depth;
+    uint32_t full_clear = (colour_mask == SXGL_COLOR_MASK_RGB ? PIPE_CLEAR_COLOR0 : 0u) |
+        (clear_depth ? PIPE_CLEAR_DEPTH : 0u);
 
     if (gpu == 0 || gpu->failed) {
         return -1;
     }
-    if (!clear_colour && !clear_depth) {
+    if (colour_mask == 0u && !clear_depth) {
         return 0;
     }
-    if (x0 <= 0 && y0 <= 0 && x1 >= gpu->width && y1 >= gpu->height) {
+    if (full_clear != 0u && x0 <= 0 && y0 <= 0 && x1 >= gpu->width && y1 >= gpu->height) {
         sxgl_gpu_close_run(gpu);
         out = sxgl_gpu_reserve(gpu, 1u + VIRGL_OBJ_CLEAR_SIZE);
         if (out == 0) {
@@ -1159,7 +1162,7 @@ int sxgl_gpu_clear(struct sxgl_gpu* gpu, int clear_colour, int clear_depth, cons
         }
         memcpy(&depth_bits, &depth_value, sizeof(depth_bits));
         out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_CLEAR, 0, VIRGL_OBJ_CLEAR_SIZE);
-        out[1] = (clear_colour ? PIPE_CLEAR_COLOR0 : 0u) | (clear_depth ? PIPE_CLEAR_DEPTH : 0u);
+        out[1] = full_clear;
         out[2] = sxgl_gpu_bits(colour[0]);
         out[3] = sxgl_gpu_bits(colour[1]);
         out[4] = sxgl_gpu_bits(colour[2]);
@@ -1167,11 +1170,16 @@ int sxgl_gpu_clear(struct sxgl_gpu* gpu, int clear_colour, int clear_depth, cons
         out[6] = (uint32_t)depth_bits;
         out[7] = (uint32_t)(depth_bits >> 32);
         out[8] = 0u;
-        return gpu->failed ? -1 : 0;
+        if (colour_mask == 0u || colour_mask == SXGL_COLOR_MASK_RGB) {
+            return gpu->failed ? -1 : 0;
+        }
+        /* Keep the full depth clear at its original precision. Only the
+         * masked colour channels still need the quad below. */
+        clear_depth = 0;
     }
 
-    /* CLEAR ignores the scissor: a part of the target is cleared by drawing
-     * a quad over it, with depth always passing and written as `depth`. */
+    /* VirGL CLEAR ignores scissor and colour write enables. Draw a quad
+     * using the clear's own scissor, blend mask and depth state. */
     {
         struct sxgl_gpu_state state;
         struct sxgl_gpu_vertex corners[4];
@@ -1193,6 +1201,7 @@ int sxgl_gpu_clear(struct sxgl_gpu* gpu, int clear_colour, int clear_depth, cons
         state.alpha_func = GL_ALWAYS;
         state.blend_source = GL_ONE;
         state.blend_destination = GL_ZERO;
+        state.colour_mask = colour_mask;
         state.front_face = GL_CCW;
         for (corner = 0; corner < 4; ++corner) {
             memset(&corners[corner], 0, sizeof(corners[corner]));
@@ -1203,22 +1212,11 @@ int sxgl_gpu_clear(struct sxgl_gpu* gpu, int clear_colour, int clear_depth, cons
             memcpy(corners[corner].colour, colour, 4u * sizeof(float));
             corners[corner].fog = 1.0f;
         }
-        sxgl_gpu_apply(gpu, &state);
-        /* A depth-only clear writes no colour. The quad's triangles find the
-         * state already applied, so the masked blend stays bound for them. */
-        if (!clear_colour) {
-            sxgl_gpu_emit_blend(gpu, 0, GL_ONE, GL_ZERO, 0u);
-        }
         if (sxgl_gpu_triangle(gpu, &state, &corners[0], &corners[1], &corners[3]) != 0 ||
             sxgl_gpu_triangle(gpu, &state, &corners[0], &corners[3], &corners[2]) != 0) {
             return -1;
         }
         sxgl_gpu_close_run(gpu);
-        if (!clear_colour) {
-            /* The bound blend is not what the recorded state says: make the
-             * next draw emit its own. */
-            gpu->state.blend_source = 0;
-        }
         return 0;
     }
 }

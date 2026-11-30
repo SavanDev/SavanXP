@@ -252,6 +252,8 @@ int main(void) {
            lives_in((const void*)shared.get_proc_address("glPointSize"), "libsxgl"));
     report("glPolygonOffset resolves inside libsxgl.so.0.4",
            lives_in((const void*)shared.get_proc_address("glPolygonOffset"), "libsxgl"));
+    report("glColorMask resolves inside libsxgl.so.0.4",
+           lives_in((const void*)shared.get_proc_address("glColorMask"), "libsxgl"));
     report("glPolygonMode is absent", shared.get_proc_address("glPolygonMode") == 0);
     report("glNotACall is absent", shared.get_proc_address("glNotACall") == 0);
 
