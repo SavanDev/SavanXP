@@ -99,11 +99,12 @@ and the order of work are in
   and fog linearly in screen space, as the software spans do. `sxgltest`
   (`./build.sh smoke sxgl-gpu-test --gl`) draws scenes with both (state,
   textures, lighting, mipmaps, points and lines, polygon offset, colour
-  masking, stencil, and bitmaps) with a tolerance of 6 per channel. The state,
-  texture, lighting and mipmap scenes allow 0.5% of pixels past that tolerance.
-  The scenes for points and lines, polygon offset, colour masking, stencil,
-  and bitmaps require every pixel within it. Where a texel edge falls exactly
-  on a pixel centre the two may pick different texels.
+  masking, stencil, bitmaps, and pixel rectangles) with a tolerance of 6 per
+  channel. The state, texture, lighting and mipmap scenes allow 0.5% of pixels
+  past that tolerance. The scenes for points and lines, polygon offset, colour
+  masking, stencil, bitmaps, and pixel rectangles require every pixel within
+  it. Where a texel edge falls exactly on a pixel centre the two may pick
+  different texels.
 - **Without a 3D device, or when the GPU refuses a call later, the context
   rasterizes in software.** A failure mid-frame loses what that frame drew on
   the GPU.
@@ -131,7 +132,8 @@ and the order of work are in
 The answers to the roadmap's open questions:
 
 - **Depth and stencil buffers are per context**, reset by `sxgl_context_resize`.
-  VirGL uses a packed 24-bit depth and 8-bit stencil attachment.
+  VirGL uses a packed 24-bit depth and 8-bit stencil attachment. Context
+  creation checks that the host can read it back before choosing VirGL.
 - **A GL window may share its client area with SXGUI-C or SxGFX drawing.** The
   colour buffer is the whole window; a program confines GL to part of it with
   `glViewport` plus `glScissor` (the scissor is what keeps `glClear` off the
@@ -230,11 +232,27 @@ same runs as quads.
 Both use the captured attributes and the fragment state at draw time.
 
 **Pixel storage.** `glPixelStorei` and `glPixelStoref` set per-context pack
-and unpack parameters, with four-byte row alignment by default. Bitmap
-unpacking honors row length, row and pixel skips, alignment and bit order.
-The supported byte-component texture uploads also honor the unpack row
-layout. Set `GL_UNPACK_ALIGNMENT` to 1 for tightly packed rows whose size in
-bytes is not a multiple of four.
+and unpack parameters, with four-byte row alignment by default. Pixel
+rectangles and texture uploads honor row length, skips, alignment and byte
+swapping. Index bitmaps use the selected bit order. Set `GL_UNPACK_ALIGNMENT`
+to 1 for tightly packed rows whose size in bytes is not a multiple of four.
+
+**Pixel rectangles and transfer.** `glDrawPixels`, `glReadPixels` and
+`glCopyPixels` operate on colour, depth and stencil. Drawing and reading
+accept the seven GL 1.1 scalar types and one-bit index data. Reading uses
+bottom-up GL coordinates and sees already submitted or queued rendering,
+including VirGL's packed depth and stencil. Alpha reads as one in an RGB
+visual. Colour-index drawing converts indices through the index-to-RGBA
+tables. Draws and copies place fragments relative to the raster position.
+`glPixelZoom` scales and reflects coverage about that position. A stencil
+rectangle applies scissor and the stencil write mask and bypasses the other
+per-fragment tests. Copies snapshot their source before writing, including
+when their source and destination overlap.
+
+`glPixelTransferi` and `glPixelTransferf` set component scales and biases,
+index shift and offset, and the map enables. The `glPixelMap*` and
+`glGetPixelMap*` families set and query the ten lookup tables, each up to
+256 entries. Texture uploads share the colour transfer and conversion rules.
 
 **Stencil.** Each context has eight stencil bits per pixel. `GL_STENCIL_TEST`
 enables the comparison from `glStencilFunc` with a reference clamped to
@@ -247,10 +265,11 @@ saturate. `glStencilMask` limits writes from fragments and clears.
 and `GL_STENCIL_BITS`.
 
 **Textures.** `glGenTextures`, `glDeleteTextures`, `glBindTexture`,
-`glTexImage2D` and `glTexSubImage2D` in `GL_RGBA`, `GL_RGB`, `GL_BGRA`,
-`GL_LUMINANCE` and `GL_ALPHA`, unsigned bytes only, powers of two up to 1024.
-`GL_BGRA` (`GL_EXT_bgra`, the only advertised extension, in `<GL/glext.h>`) is what an
-`sx_bitmap` already is, so uploading one is a copy. `glTexParameteri` with
+`glTexImage2D` and `glTexSubImage2D` accept the colour formats and types
+of `glDrawPixels`, with power-of-two dimensions up to 1024. The base
+internal formats are `GL_RGBA`, `GL_RGB`, `GL_BGRA`, `GL_LUMINANCE`,
+`GL_LUMINANCE_ALPHA` and `GL_ALPHA`. `GL_BGRA` (`GL_EXT_bgra`, in
+`<GL/glext.h>`) matches the byte order of an `sx_bitmap`. `glTexParameteri` with
 `GL_NEAREST`/`GL_LINEAR` filters and `GL_REPEAT`/`GL_CLAMP`/`GL_CLAMP_TO_EDGE`.
 
 **Mipmaps.** `glTexImage2D` and `glTexSubImage2D` take levels 0 to 10, and

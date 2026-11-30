@@ -262,7 +262,14 @@ int main(void) {
            lives_in((const void*)shared.get_proc_address("glRasterPos4dv"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glBitmap"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glPixelStorei"), "libsxgl") &&
-           lives_in((const void*)shared.get_proc_address("glPixelStoref"), "libsxgl"));
+           lives_in((const void*)shared.get_proc_address("glPixelStoref"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glDrawPixels"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glReadPixels"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glCopyPixels"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPixelTransferf"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPixelMapusv"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glGetPixelMapfv"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPixelZoom"), "libsxgl"));
     report("glPolygonMode is absent", shared.get_proc_address("glPolygonMode") == 0);
     report("glNotACall is absent", shared.get_proc_address("glNotACall") == 0);
 

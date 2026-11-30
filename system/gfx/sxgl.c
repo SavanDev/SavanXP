@@ -34,6 +34,7 @@
 #define SXGL_MODELVIEW_DEPTH 32
 #define SXGL_PROJECTION_DEPTH 4
 #define SXGL_MAX_LIGHTS 8
+#define SXGL_MAX_PIXEL_MAP_TABLE 256
 #define SXGL_MAX_TEXTURE_SIZE 1024
 /* Levels 0 (1024) to 10 (1x1); the GPU backend takes as many. */
 #define SXGL_MAX_TEXTURE_LEVELS SXGL_GPU_MAX_LEVELS
@@ -215,6 +216,22 @@ struct sxgl_raster_position {
     int valid;
 };
 
+struct sxgl_pixel_map {
+    int size;
+    double values[SXGL_MAX_PIXEL_MAP_TABLE];
+};
+
+struct sxgl_pixel_transfer {
+    float scale[5]; /* red, green, blue, alpha, depth */
+    float bias[5];
+    float zoom[2];
+    int map_colour;
+    int map_stencil;
+    GLint index_shift;
+    GLint index_offset;
+    struct sxgl_pixel_map maps[10]; /* GL_PIXEL_MAP_I_TO_I through GL_PIXEL_MAP_A_TO_A */
+};
+
 struct sxgl_context {
     struct sx_bitmap colour;
     /* The virgl backend, or NULL when rasterizing in software. */
@@ -314,6 +331,7 @@ struct sxgl_context {
     struct sxgl_raster_position raster;
     GLint pack[SXGL_STORE_COUNT];
     GLint unpack[SXGL_STORE_COUNT];
+    struct sxgl_pixel_transfer transfer;
 
     /* glBegin/glEnd */
     int inside_begin;
@@ -678,6 +696,14 @@ struct sxgl_context* sxgl_context_create_ex(const struct sx_bitmap* colour, unsi
     context->raster.valid = 1;
     context->pack[SXGL_STORE_ALIGNMENT] = 4;
     context->unpack[SXGL_STORE_ALIGNMENT] = 4;
+    for (index = 0; index < 5; ++index) {
+        context->transfer.scale[index] = 1.0f;
+    }
+    context->transfer.zoom[0] = 1.0f;
+    context->transfer.zoom[1] = 1.0f;
+    for (index = 0; index < 10; ++index) {
+        context->transfer.maps[index].size = 1;
+    }
 
     context->depth_func = GL_LESS;
     context->depth_mask = 1;
@@ -1000,10 +1026,51 @@ static int sxgl_get_pixel_store(const struct sxgl_context* context, GLenum name,
     return 1;
 }
 
-/* Scalar or vector state shared by the queries. Colour values map linearly to integers. */
-static int sxgl_get_state(const struct sxgl_context* context, GLenum name, float out[4], int* colour)
+static float* sxgl_pixel_transfer_real(struct sxgl_pixel_transfer* transfer, GLenum name)
 {
+    switch (name) {
+    case GL_RED_SCALE: return &transfer->scale[0];
+    case GL_GREEN_SCALE: return &transfer->scale[1];
+    case GL_BLUE_SCALE: return &transfer->scale[2];
+    case GL_ALPHA_SCALE: return &transfer->scale[3];
+    case GL_DEPTH_SCALE: return &transfer->scale[4];
+    case GL_RED_BIAS: return &transfer->bias[0];
+    case GL_GREEN_BIAS: return &transfer->bias[1];
+    case GL_BLUE_BIAS: return &transfer->bias[2];
+    case GL_ALPHA_BIAS: return &transfer->bias[3];
+    case GL_DEPTH_BIAS: return &transfer->bias[4];
+    case GL_ZOOM_X: return &transfer->zoom[0];
+    case GL_ZOOM_Y: return &transfer->zoom[1];
+    default: return 0;
+    }
+}
+
+static int sxgl_get_pixel_integer(const struct sxgl_context* context, GLenum name, GLint* out)
+{
+    if (name >= GL_PIXEL_MAP_I_TO_I_SIZE && name <= GL_PIXEL_MAP_A_TO_A_SIZE) {
+        *out = context->transfer.maps[name - GL_PIXEL_MAP_I_TO_I_SIZE].size;
+        return 1;
+    }
+    switch (name) {
+    case GL_MAX_PIXEL_MAP_TABLE: *out = SXGL_MAX_PIXEL_MAP_TABLE; return 1;
+    case GL_MAP_COLOR: *out = context->transfer.map_colour; return 1;
+    case GL_MAP_STENCIL: *out = context->transfer.map_stencil; return 1;
+    case GL_INDEX_SHIFT: *out = context->transfer.index_shift; return 1;
+    case GL_INDEX_OFFSET: *out = context->transfer.index_offset; return 1;
+    default: return sxgl_get_pixel_store(context, name, out);
+    }
+}
+
+/* Scalar or vector state shared by the queries. Colour values map linearly to integers. */
+static int sxgl_get_state(struct sxgl_context* context, GLenum name, float out[4], int* colour)
+{
+    const float* pixel = sxgl_pixel_transfer_real(&context->transfer, name);
+
     *colour = 0;
+    if (pixel != 0) {
+        out[0] = *pixel;
+        return 1;
+    }
     switch (name) {
     case GL_CURRENT_RASTER_POSITION:
         memcpy(out, context->raster.position, sizeof(context->raster.position));
@@ -1103,7 +1170,7 @@ void glGetBooleanv(GLenum name, GLboolean* out)
         *out = stencil != 0 ? GL_TRUE : GL_FALSE;
         return;
     }
-    if (sxgl_get_pixel_store(context, name, &storage)) {
+    if (sxgl_get_pixel_integer(context, name, &storage)) {
         *out = storage != 0 ? GL_TRUE : GL_FALSE;
         return;
     }
@@ -1129,7 +1196,7 @@ void glGetIntegerv(GLenum name, GLint* out)
         *out = stencil > INT_MAX ? INT_MAX : (GLint)stencil;
         return;
     }
-    if (sxgl_get_pixel_store(context, name, out)) {
+    if (sxgl_get_pixel_integer(context, name, out)) {
         return;
     }
     switch (name) {
@@ -1165,7 +1232,7 @@ void glGetIntegerv(GLenum name, GLint* out)
                 if (name == GL_POINT_SIZE || name == GL_LINE_WIDTH ||
                     name == GL_POLYGON_OFFSET_FACTOR || name == GL_POLYGON_OFFSET_UNITS ||
                     name == GL_CURRENT_RASTER_POSITION || name == GL_CURRENT_RASTER_DISTANCE ||
-                    name == GL_CURRENT_RASTER_TEXTURE_COORDS) {
+                    name == GL_CURRENT_RASTER_TEXTURE_COORDS || sxgl_pixel_transfer_real(&context->transfer, name) != 0) {
                     GLfloat rounded = roundf(matrix[index]);
                     if (rounded >= (float)INT_MAX) {
                         out[index] = INT_MAX;
@@ -1205,7 +1272,7 @@ void glGetFloatv(GLenum name, GLfloat* out)
         *out = (GLfloat)stencil;
         return;
     }
-    if (sxgl_get_pixel_store(context, name, &storage)) {
+    if (sxgl_get_pixel_integer(context, name, &storage)) {
         *out = (GLfloat)storage;
         return;
     }
@@ -1456,20 +1523,21 @@ static void sxgl_write_region(const struct sxgl_context* context, int* x0, int* 
     *y1 = context->height;
     if (context->scissor_test) {
         int left = context->scissor_x;
-        int right = context->scissor_x + context->scissor_width;
-        int top = context->height - (context->scissor_y + context->scissor_height);
-        int bottom = context->height - context->scissor_y;
+        int64_t right = (int64_t)context->scissor_x + context->scissor_width;
+        int64_t top = (int64_t)context->height - ((int64_t)context->scissor_y + context->scissor_height);
+        int64_t bottom = (int64_t)context->height - context->scissor_y;
+
         if (left > *x0) {
-            *x0 = left;
+            *x0 = left < context->width ? left : context->width;
         }
         if (right < *x1) {
-            *x1 = right;
+            *x1 = right > 0 ? (int)right : 0;
         }
         if (top > *y0) {
-            *y0 = top;
+            *y0 = top < context->height ? (int)top : context->height;
         }
         if (bottom < *y1) {
-            *y1 = bottom;
+            *y1 = bottom > 0 ? (int)bottom : 0;
         }
     }
 }
@@ -2770,42 +2838,486 @@ static int sxgl_pixel_layout_fits(uint64_t stride, const GLint store[SXGL_STORE_
     return row_bytes <= PTRDIFF_MAX && (stride == 0 || rows <= ((uint64_t)PTRDIFF_MAX - row_bytes) / stride);
 }
 
+static double sxgl_pixel_clamp(double value)
+{
+    if (!(value > 0.0)) {
+        return 0.0;
+    }
+    return value > 1.0 ? 1.0 : value;
+}
+
+static void sxgl_set_pixel_transfer(GLenum name, double value, const char* call)
+{
+    struct sxgl_context* context = sxgl_enter(call);
+    struct sxgl_pixel_transfer* transfer;
+    float* real;
+
+    if (context == 0) {
+        return;
+    }
+    transfer = &context->transfer;
+    switch (name) {
+    case GL_MAP_COLOR: transfer->map_colour = value != 0.0; return;
+    case GL_MAP_STENCIL: transfer->map_stencil = value != 0.0; return;
+    case GL_INDEX_SHIFT:
+    case GL_INDEX_OFFSET:
+        value = round(value);
+        if (!(value >= INT_MIN && value <= INT_MAX)) {
+            sxgl_raise(context, GL_INVALID_VALUE, call, 0);
+            return;
+        }
+        if (name == GL_INDEX_SHIFT) {
+            transfer->index_shift = (GLint)value;
+        } else {
+            transfer->index_offset = (GLint)value;
+        }
+        return;
+    default:
+        break;
+    }
+    real = sxgl_pixel_transfer_real(transfer, name);
+    if (real == 0 || name == GL_ZOOM_X || name == GL_ZOOM_Y) {
+        sxgl_raise(context, GL_INVALID_ENUM, call, 0);
+        return;
+    }
+    *real = (float)value;
+}
+
+void glPixelTransferf(GLenum name, GLfloat value)
+{
+    sxgl_set_pixel_transfer(name, value, "glPixelTransferf");
+}
+
+void glPixelTransferi(GLenum name, GLint value)
+{
+    sxgl_set_pixel_transfer(name, value, "glPixelTransferi");
+}
+
+void glPixelZoom(GLfloat xfactor, GLfloat yfactor)
+{
+    struct sxgl_context* context = sxgl_enter("glPixelZoom");
+    if (context != 0) {
+        context->transfer.zoom[0] = xfactor;
+        context->transfer.zoom[1] = yfactor;
+    }
+}
+
+static struct sxgl_pixel_map* sxgl_pixel_map(struct sxgl_context* context, GLenum map, const char* call)
+{
+    if (map < GL_PIXEL_MAP_I_TO_I || map > GL_PIXEL_MAP_A_TO_A) {
+        sxgl_raise(context, GL_INVALID_ENUM, call, 0);
+        return 0;
+    }
+    return &context->transfer.maps[map - GL_PIXEL_MAP_I_TO_I];
+}
+
+static void sxgl_set_pixel_map(GLenum name, GLsizei size, GLenum type, const void* values, const char* call)
+{
+    struct sxgl_context* context = sxgl_enter(call);
+    struct sxgl_pixel_map* map;
+    int index;
+
+    if (context == 0) {
+        return;
+    }
+    map = sxgl_pixel_map(context, name, call);
+    if (map == 0) {
+        return;
+    }
+    if (size < 1 || size > SXGL_MAX_PIXEL_MAP_TABLE || (name <= GL_PIXEL_MAP_I_TO_A && (size & (size - 1)) != 0)) {
+        sxgl_raise(context, GL_INVALID_VALUE, call, 0);
+        return;
+    }
+    if (values == 0) {
+        return;
+    }
+    for (index = 0; index < size; ++index) {
+        double value;
+        double maximum = 1.0;
+        switch (type) {
+        case GL_UNSIGNED_INT:
+            value = ((const GLuint*)values)[index];
+            maximum = UINT_MAX;
+            break;
+        case GL_UNSIGNED_SHORT:
+            value = ((const GLushort*)values)[index];
+            maximum = USHRT_MAX;
+            break;
+        default:
+            value = ((const GLfloat*)values)[index];
+            break;
+        }
+        if (name >= GL_PIXEL_MAP_I_TO_R) {
+            value = sxgl_pixel_clamp(value / maximum);
+        } else if (name == GL_PIXEL_MAP_S_TO_S) {
+            value = round(value);
+        }
+        map->values[index] = value;
+    }
+    map->size = size;
+}
+
+void glPixelMapfv(GLenum map, GLsizei size, const GLfloat* values)
+{
+    sxgl_set_pixel_map(map, size, GL_FLOAT, values, "glPixelMapfv");
+}
+
+void glPixelMapuiv(GLenum map, GLsizei size, const GLuint* values)
+{
+    sxgl_set_pixel_map(map, size, GL_UNSIGNED_INT, values, "glPixelMapuiv");
+}
+
+void glPixelMapusv(GLenum map, GLsizei size, const GLushort* values)
+{
+    sxgl_set_pixel_map(map, size, GL_UNSIGNED_SHORT, values, "glPixelMapusv");
+}
+
+static double sxgl_pixel_unsigned(double value, double maximum)
+{
+    return !(value > 0.0) ? 0.0 : value >= maximum ? maximum : round(value);
+}
+
+static void sxgl_get_pixel_map(GLenum name, GLenum type, void* values, const char* call)
+{
+    struct sxgl_context* context = sxgl_enter(call);
+    const struct sxgl_pixel_map* map;
+    int index;
+
+    if (context == 0) {
+        return;
+    }
+    map = sxgl_pixel_map(context, name, call);
+    if (map == 0 || values == 0) {
+        return;
+    }
+    for (index = 0; index < map->size; ++index) {
+        double value = map->values[index];
+        switch (type) {
+        case GL_UNSIGNED_INT:
+            if (name >= GL_PIXEL_MAP_I_TO_R) {
+                value *= UINT_MAX;
+            }
+            ((GLuint*)values)[index] = (GLuint)sxgl_pixel_unsigned(value, UINT_MAX);
+            break;
+        case GL_UNSIGNED_SHORT:
+            if (name >= GL_PIXEL_MAP_I_TO_R) {
+                value *= USHRT_MAX;
+            }
+            ((GLushort*)values)[index] = (GLushort)sxgl_pixel_unsigned(value, USHRT_MAX);
+            break;
+        default:
+            ((GLfloat*)values)[index] = (GLfloat)value;
+            break;
+        }
+    }
+}
+
+void glGetPixelMapfv(GLenum map, GLfloat* values)
+{
+    sxgl_get_pixel_map(map, GL_FLOAT, values, "glGetPixelMapfv");
+}
+
+void glGetPixelMapuiv(GLenum map, GLuint* values)
+{
+    sxgl_get_pixel_map(map, GL_UNSIGNED_INT, values, "glGetPixelMapuiv");
+}
+
+void glGetPixelMapusv(GLenum map, GLushort* values)
+{
+    sxgl_get_pixel_map(map, GL_UNSIGNED_SHORT, values, "glGetPixelMapusv");
+}
+
+static void sxgl_transfer_rgba(const struct sxgl_pixel_transfer* transfer, double rgba[4], int clamp)
+{
+    int channel;
+    for (channel = 0; channel < 4; ++channel) {
+        double value = rgba[channel] * transfer->scale[channel] + transfer->bias[channel];
+        if (transfer->map_colour) {
+            const struct sxgl_pixel_map* map = &transfer->maps[GL_PIXEL_MAP_R_TO_R - GL_PIXEL_MAP_I_TO_I + channel];
+            value = map->values[(int)round(sxgl_pixel_clamp(value) * (map->size - 1))];
+        }
+        rgba[channel] = clamp ? sxgl_pixel_clamp(value) : value;
+    }
+}
+
+static double sxgl_transfer_depth(const struct sxgl_pixel_transfer* transfer, double depth)
+{
+    return sxgl_pixel_clamp(depth * transfer->scale[4] + transfer->bias[4]);
+}
+
+/* Index transfer uses 32 fractional bits and unsigned, zero-filled shifts.
+ * Split the conversion before scaling so a negative value never has to be
+ * converted directly to an unsigned integer. */
+static uint64_t sxgl_transfer_index(const struct sxgl_pixel_transfer* transfer, double value)
+{
+    const double unit = 4294967296.0;
+    double integer = isfinite(value) ? floor(value) : 0.0;
+    uint64_t fraction = isfinite(value) ? (uint64_t)((value - integer) * unit) : 0u;
+    uint32_t integral = (uint32_t)(int64_t)fmod(integer, unit);
+    uint64_t fixed = ((uint64_t)integral << 32) + fraction;
+    int shift = transfer->index_shift;
+
+    if (shift <= -64 || shift >= 64) {
+        fixed = 0;
+    } else if (shift < 0) {
+        fixed >>= -shift;
+    } else {
+        fixed <<= shift;
+    }
+    return fixed + ((uint64_t)(uint32_t)transfer->index_offset << 32);
+}
+
+static void sxgl_transfer_colour_index(const struct sxgl_pixel_transfer* transfer, double index, double rgba[4])
+{
+    uint32_t address = (uint32_t)((sxgl_transfer_index(transfer, index) + UINT64_C(0x80000000)) >> 32);
+    int channel;
+    for (channel = 0; channel < 4; ++channel) {
+        const struct sxgl_pixel_map* map = &transfer->maps[GL_PIXEL_MAP_I_TO_R - GL_PIXEL_MAP_I_TO_I + channel];
+        rgba[channel] = map->values[address & (unsigned)(map->size - 1)];
+    }
+}
+
+static uint32_t sxgl_transfer_stencil(const struct sxgl_pixel_transfer* transfer, double index)
+{
+    uint32_t value = (uint32_t)(sxgl_transfer_index(transfer, index) >> 32);
+    if (transfer->map_stencil) {
+        const struct sxgl_pixel_map* map = &transfer->maps[GL_PIXEL_MAP_S_TO_S - GL_PIXEL_MAP_I_TO_I];
+        double entry = map->values[value & (unsigned)(map->size - 1)];
+        value = (uint32_t)(int64_t)(isfinite(entry) ? fmod(entry, 4294967296.0) : 0.0);
+    }
+    return value;
+}
+
 static int sxgl_power_of_two(GLsizei value)
 {
     return value > 0 && (value & (value - 1)) == 0;
 }
 
-/* One texel of the client's data, as 0xAARRGGBB. */
-static uint32_t sxgl_fetch_texel(GLenum format, const unsigned char* source)
+struct sxgl_pixel_layout {
+    size_t stride;
+    size_t skip_pixels;
+    size_t skip_rows;
+    GLenum type;
+    GLenum format;
+    int components;
+    int bytes;
+    int swap;
+    int lsb_first;
+};
+
+static int sxgl_pixel_components(GLenum format)
 {
     switch (format) {
     case GL_RGBA:
-        return ((uint32_t)source[3] << 24) | ((uint32_t)source[0] << 16) | ((uint32_t)source[1] << 8) | source[2];
+    case GL_BGRA: return 4;
     case GL_RGB:
-        return 0xff000000u | ((uint32_t)source[0] << 16) | ((uint32_t)source[1] << 8) | source[2];
-    case GL_BGRA:
-        return ((uint32_t)source[3] << 24) | ((uint32_t)source[2] << 16) | ((uint32_t)source[1] << 8) | source[0];
-    case GL_LUMINANCE:
-        return 0xff000000u | ((uint32_t)source[0] << 16) | ((uint32_t)source[0] << 8) | source[0];
+    case GL_BGR: return 3;
+    case GL_LUMINANCE_ALPHA: return 2;
+    case GL_RED:
+    case GL_GREEN:
+    case GL_BLUE:
     case GL_ALPHA:
-    default:
-        return ((uint32_t)source[0] << 24) | 0x00ffffffu;
+    case GL_LUMINANCE:
+    case GL_COLOR_INDEX:
+    case GL_STENCIL_INDEX:
+    case GL_DEPTH_COMPONENT: return 1;
+    default: return 0;
     }
 }
 
-static int sxgl_format_bytes(GLenum format)
+static int sxgl_pixel_component_bytes(GLenum type)
 {
-    switch (format) {
-    case GL_RGBA:
-    case GL_BGRA:
-        return 4;
-    case GL_RGB:
-        return 3;
-    case GL_LUMINANCE:
-    case GL_ALPHA:
-        return 1;
-    default:
+    switch (type) {
+    case GL_BYTE:
+    case GL_UNSIGNED_BYTE: return 1;
+    case GL_SHORT:
+    case GL_UNSIGNED_SHORT: return 2;
+    case GL_INT:
+    case GL_UNSIGNED_INT:
+    case GL_FLOAT: return 4;
+    default: return 0;
+    }
+}
+
+static int sxgl_pixel_layout(struct sxgl_context* context, struct sxgl_pixel_layout* layout, const GLint* store,
+    GLenum format, GLenum type, int width, int height, const char* call)
+{
+    unsigned bits;
+    uint64_t stride;
+    int components = sxgl_pixel_components(format);
+    int bytes = sxgl_pixel_component_bytes(type);
+
+    if (components == 0 || (bytes == 0 && (type != GL_BITMAP ||
+            (format != GL_COLOR_INDEX && format != GL_STENCIL_INDEX)))) {
+        sxgl_raise(context, GL_INVALID_ENUM, call, "invalid pixel format or type");
         return 0;
+    }
+    bits = type == GL_BITMAP ? 1u : (unsigned)(components * bytes) * 8u;
+    stride = sxgl_pixel_stride(store, width, bits);
+    if (width != 0 && height != 0 && !sxgl_pixel_layout_fits(stride, store, width, height, bits)) {
+        sxgl_raise(context, GL_INVALID_VALUE, call, "pixel layout exceeds addressable memory");
+        return 0;
+    }
+    layout->stride = (size_t)stride;
+    layout->skip_pixels = (size_t)store[SXGL_STORE_SKIP_PIXELS];
+    layout->skip_rows = (size_t)store[SXGL_STORE_SKIP_ROWS];
+    layout->type = type;
+    layout->format = format;
+    layout->components = components;
+    layout->bytes = bytes;
+    layout->swap = store[SXGL_STORE_SWAP_BYTES];
+    layout->lsb_first = store[SXGL_STORE_LSB_FIRST];
+    return 1;
+}
+
+static unsigned sxgl_bit_shift(size_t bit, int lsb_first)
+{
+    unsigned shift = (unsigned)(bit & 7u);
+    return lsb_first ? shift : 7u - shift;
+}
+
+static int sxgl_bitmap_bit(const GLubyte* row, size_t bit, int lsb_first)
+{
+    return (row[bit / 8u] >> sxgl_bit_shift(bit, lsb_first)) & 1u;
+}
+
+/* The guest stores scalar types in little-endian order. Byte access also
+ * handles unaligned client addresses and byte swapping for floating point. */
+static uint32_t sxgl_pixel_word(const unsigned char* value, int bytes, int swap)
+{
+    uint32_t word = 0;
+    int byte;
+    for (byte = 0; byte < bytes; ++byte) {
+        word |= (uint32_t)value[swap ? bytes - 1 - byte : byte] << (8 * byte);
+    }
+    return word;
+}
+
+static void sxgl_store_pixel_word(unsigned char* value, int bytes, int swap, uint32_t word)
+{
+    int byte;
+    for (byte = 0; byte < bytes; ++byte) {
+        value[swap ? bytes - 1 - byte : byte] = (unsigned char)(word >> (8 * byte));
+    }
+}
+
+static int sxgl_pixel_signed(GLenum type)
+{
+    return type == GL_BYTE || type == GL_SHORT || type == GL_INT;
+}
+
+static double sxgl_pixel_maximum(int bytes)
+{
+    return bytes == 4 ? UINT_MAX : (1u << (bytes * 8)) - 1u;
+}
+
+static double sxgl_unpack_value(const struct sxgl_pixel_layout* layout, const unsigned char* source, int component)
+{
+    uint32_t word = sxgl_pixel_word(source, layout->bytes, layout->swap);
+    double value;
+    int is_signed = sxgl_pixel_signed(layout->type);
+
+    if (layout->type == GL_FLOAT) {
+        float real;
+        memcpy(&real, &word, sizeof(real));
+        return real;
+    }
+    if (is_signed) {
+        uint64_t sign = UINT64_C(1) << (layout->bytes * 8 - 1);
+        value = word & sign ? (double)((int64_t)word - (int64_t)(sign * 2u)) : (double)word;
+    } else {
+        value = word;
+    }
+    if (!component) {
+        return value;
+    }
+    return (is_signed ? value * 2.0 + 1.0 : value) / sxgl_pixel_maximum(layout->bytes);
+}
+
+static void sxgl_unpack_pixel(const struct sxgl_pixel_layout* layout, const void* pixels, int x, int y, double out[4])
+{
+    const unsigned char* row = (const unsigned char*)pixels + (layout->skip_rows + (size_t)y) * layout->stride;
+    size_t column = layout->skip_pixels + (size_t)x;
+    const unsigned char* source = row + column * (unsigned)(layout->components * layout->bytes);
+    double values[4];
+    int index;
+
+    if (layout->type == GL_BITMAP) {
+        out[0] = sxgl_bitmap_bit(row, column, layout->lsb_first);
+        return;
+    }
+    for (index = 0; index < layout->components; ++index) {
+        values[index] = sxgl_unpack_value(layout, source + index * layout->bytes,
+            layout->format != GL_COLOR_INDEX && layout->format != GL_STENCIL_INDEX);
+    }
+    out[0] = out[1] = out[2] = 0.0;
+    out[3] = 1.0;
+    switch (layout->format) {
+    case GL_RGBA:
+        out[3] = values[3];
+        /* fall through */
+    case GL_RGB:
+        out[0] = values[0]; out[1] = values[1]; out[2] = values[2];
+        break;
+    case GL_BGRA:
+        out[3] = values[3];
+        /* fall through */
+    case GL_BGR:
+        out[0] = values[2]; out[1] = values[1]; out[2] = values[0];
+        break;
+    case GL_LUMINANCE_ALPHA:
+        out[3] = values[1];
+        /* fall through */
+    case GL_LUMINANCE:
+        out[0] = out[1] = out[2] = values[0];
+        break;
+    case GL_ALPHA: out[3] = values[0]; break;
+    case GL_BLUE: out[2] = values[0]; break;
+    case GL_GREEN: out[1] = values[0]; break;
+    default: out[0] = values[0]; break;
+    }
+}
+
+static void sxgl_pack_pixel(const struct sxgl_pixel_layout* layout, void* pixels, int x, int y, const double in[4],
+    uint32_t stencil)
+{
+    unsigned char* row = (unsigned char*)pixels + (layout->skip_rows + (size_t)y) * layout->stride;
+    size_t column = layout->skip_pixels + (size_t)x;
+    unsigned char* destination = row + column * (unsigned)(layout->components * layout->bytes);
+    double values[4] = {in[0], in[1], in[2], in[3]};
+    int index;
+
+    if (layout->type == GL_BITMAP) {
+        unsigned shift = sxgl_bit_shift(column, layout->lsb_first);
+        unsigned char* byte = row + column / 8u;
+        *byte = (unsigned char)((*byte & ~(1u << shift)) | ((stencil & 1u) << shift));
+        return;
+    }
+    switch (layout->format) {
+    case GL_BGR:
+    case GL_BGRA: values[0] = in[2]; values[2] = in[0]; break;
+    case GL_GREEN: values[0] = in[1]; break;
+    case GL_BLUE: values[0] = in[2]; break;
+    case GL_ALPHA: values[0] = in[3]; break;
+    case GL_LUMINANCE:
+    case GL_LUMINANCE_ALPHA: values[0] = in[0] + in[1] + in[2]; values[1] = in[3]; break;
+    default: break;
+    }
+    for (index = 0; index < layout->components; ++index) {
+        uint32_t word;
+        double maximum = sxgl_pixel_maximum(layout->bytes);
+        int is_signed = sxgl_pixel_signed(layout->type);
+
+        if (layout->type == GL_FLOAT) {
+            float real = layout->format == GL_STENCIL_INDEX ? (float)stencil : (float)sxgl_pixel_clamp(values[index]);
+            memcpy(&word, &real, sizeof(word));
+        } else if (layout->format == GL_STENCIL_INDEX) {
+            word = stencil & (is_signed ? (uint32_t)maximum >> 1 : (uint32_t)maximum);
+        } else {
+            double scaled = sxgl_pixel_clamp(values[index]) * maximum;
+            word = (uint32_t)(int64_t)round(is_signed ? (scaled - 1.0) / 2.0 : scaled);
+        }
+        sxgl_store_pixel_word(destination + index * layout->bytes, layout->bytes, layout->swap, word);
     }
 }
 
@@ -2823,7 +3335,7 @@ static GLenum sxgl_base_format(GLint format)
     case 1:
         return GL_LUMINANCE;
     case 2:
-        return GL_LUMINANCE + 1; /* GL_LUMINANCE_ALPHA */
+        return GL_LUMINANCE_ALPHA;
     case 3:
         return GL_RGB;
     case 4:
@@ -2833,19 +3345,40 @@ static GLenum sxgl_base_format(GLint format)
     }
 }
 
-static void sxgl_copy_texels(const GLint store[SXGL_STORE_COUNT], struct sxgl_texture_level* level, int x, int y,
-    int width, int height, int bytes, GLenum format, const unsigned char* pixels)
+static void sxgl_copy_texels(const struct sxgl_context* context, struct sxgl_texture_level* level, int x, int y,
+    int width, int height, const struct sxgl_pixel_layout* layout, const void* pixels)
 {
-    size_t stride = (size_t)sxgl_pixel_stride(store, width, (unsigned)bytes * 8u);
-    int row;
-    int column;
+    int row, column;
 
     for (row = 0; row < height; ++row) {
         uint32_t* out = level->texels + (size_t)(y + row) * (size_t)level->width + (size_t)x;
-        const unsigned char* in = pixels + ((size_t)store[SXGL_STORE_SKIP_ROWS] + (size_t)row) * stride +
-            (size_t)store[SXGL_STORE_SKIP_PIXELS] * (size_t)bytes;
         for (column = 0; column < width; ++column) {
-            out[column] = sxgl_fetch_texel(format, in + (size_t)column * (size_t)bytes);
+            double rgba[4];
+            sxgl_unpack_pixel(layout, pixels, column, row, rgba);
+            if (layout->format == GL_COLOR_INDEX) {
+                sxgl_transfer_colour_index(&context->transfer, rgba[0], rgba);
+            } else {
+                sxgl_transfer_rgba(&context->transfer, rgba, 1);
+            }
+            switch (level->base_format) {
+            case GL_ALPHA:
+                rgba[0] = rgba[1] = rgba[2] = 1.0;
+                break;
+            case GL_LUMINANCE:
+                rgba[3] = 1.0;
+                /* fall through */
+            case GL_LUMINANCE_ALPHA:
+                rgba[1] = rgba[2] = rgba[0];
+                break;
+            case GL_RGB:
+                rgba[3] = 1.0;
+                break;
+            default:
+                break;
+            }
+            out[column] = ((uint32_t)sxgl_to_byte((float)rgba[3]) << 24) |
+                ((uint32_t)sxgl_to_byte((float)rgba[0]) << 16) |
+                ((uint32_t)sxgl_to_byte((float)rgba[1]) << 8) | (uint32_t)sxgl_to_byte((float)rgba[2]);
         }
     }
 }
@@ -2857,14 +3390,17 @@ void glTexImage2D(GLenum target, GLint level, GLint internal_format, GLsizei wid
     struct sxgl_texture* texture;
     struct sxgl_texture_level* image;
     uint32_t* texels;
-    int bytes = sxgl_format_bytes(format);
+    struct sxgl_pixel_layout layout;
 
     if (context == 0) {
         return;
     }
-    if (target != GL_TEXTURE_2D || type != GL_UNSIGNED_BYTE || bytes == 0 ||
-        !sxgl_valid_internal_format(internal_format)) {
-        sxgl_raise(context, GL_INVALID_ENUM, "glTexImage2D", "target, format or type not in the subset");
+    if (target != GL_TEXTURE_2D || format == GL_DEPTH_COMPONENT || format == GL_STENCIL_INDEX) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glTexImage2D", "invalid target or pixel format");
+        return;
+    }
+    if (!sxgl_valid_internal_format(internal_format)) {
+        sxgl_raise(context, GL_INVALID_VALUE, "glTexImage2D", "unsupported internal format");
         return;
     }
     if (level < 0 || level >= SXGL_MAX_TEXTURE_LEVELS) {
@@ -2885,9 +3421,8 @@ void glTexImage2D(GLenum target, GLint level, GLint internal_format, GLsizei wid
         sxgl_raise(context, GL_INVALID_OPERATION, "glTexImage2D", "texture 0 is bound");
         return;
     }
-    if (pixels != 0 && !sxgl_pixel_layout_fits(sxgl_pixel_stride(context->unpack, width, (unsigned)bytes * 8u),
-            context->unpack, width, height, (unsigned)bytes * 8u)) {
-        sxgl_raise(context, GL_INVALID_VALUE, "glTexImage2D", "pixel layout exceeds addressable memory");
+    if (!sxgl_pixel_layout(context, &layout, context->unpack, format, type,
+            pixels != 0 ? width : 0, pixels != 0 ? height : 0, "glTexImage2D")) {
         return;
     }
     /* Built aside and swapped in: the sampler never sees a half-made image
@@ -2904,7 +3439,7 @@ void glTexImage2D(GLenum target, GLint level, GLint internal_format, GLsizei wid
     image->height = height;
     image->base_format = sxgl_base_format(internal_format);
     if (pixels != 0) {
-        sxgl_copy_texels(context->unpack, image, 0, 0, width, height, bytes, format, (const unsigned char*)pixels);
+        sxgl_copy_texels(context, image, 0, 0, width, height, &layout, pixels);
     } else {
         memset(texels, 0, (size_t)width * (size_t)height * sizeof(uint32_t));
     }
@@ -2918,13 +3453,13 @@ void glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei width
     struct sxgl_context* context = sxgl_enter("glTexSubImage2D");
     struct sxgl_texture* texture;
     struct sxgl_texture_level* image;
-    int bytes = sxgl_format_bytes(format);
+    struct sxgl_pixel_layout layout;
 
     if (context == 0) {
         return;
     }
-    if (target != GL_TEXTURE_2D || type != GL_UNSIGNED_BYTE || bytes == 0) {
-        sxgl_raise(context, GL_INVALID_ENUM, "glTexSubImage2D", "target, format or type not in the subset");
+    if (target != GL_TEXTURE_2D || format == GL_DEPTH_COMPONENT || format == GL_STENCIL_INDEX) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glTexSubImage2D", "invalid target or pixel format");
         return;
     }
     if (level < 0 || level >= SXGL_MAX_TEXTURE_LEVELS) {
@@ -2941,15 +3476,12 @@ void glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei width
         sxgl_raise(context, GL_INVALID_VALUE, "glTexSubImage2D", "outside the image");
         return;
     }
-    if (pixels == 0 || width == 0 || height == 0) {
+    if (!sxgl_pixel_layout(context, &layout, context->unpack, format, type,
+            pixels != 0 ? width : 0, pixels != 0 ? height : 0, "glTexSubImage2D") ||
+        pixels == 0 || width == 0 || height == 0) {
         return;
     }
-    if (!sxgl_pixel_layout_fits(sxgl_pixel_stride(context->unpack, width, (unsigned)bytes * 8u),
-            context->unpack, width, height, (unsigned)bytes * 8u)) {
-        sxgl_raise(context, GL_INVALID_VALUE, "glTexSubImage2D", "pixel layout exceeds addressable memory");
-        return;
-    }
-    sxgl_copy_texels(context->unpack, image, x, y, width, height, bytes, format, (const unsigned char*)pixels);
+    sxgl_copy_texels(context, image, x, y, width, height, &layout, pixels);
     texture->generation += 1u;
 }
 
@@ -4853,10 +5385,314 @@ SXGL_RASTER_POS(s, GLshort)
 
 #undef SXGL_RASTER_POS
 
-static int sxgl_bitmap_bit(const GLubyte* row, size_t bit, int lsb_first)
+union sxgl_frame_pixel {
+    uint32_t word; /* packed BGR or stencil index */
+    float depth;
+};
+
+struct sxgl_frame_region {
+    int x0, y0, x1, y1; /* GL window coordinates */
+    const uint32_t* gpu_pixels;
+};
+
+static int sxgl_read_region(struct sxgl_context* context, GLenum format, int x, int y, int width, int height,
+    struct sxgl_frame_region* region, const char* call)
 {
-    unsigned shift = (unsigned)(bit & 7u);
-    return (row[bit / 8u] >> (lsb_first ? shift : 7u - shift)) & 1u;
+    int64_t right = (int64_t)x + width;
+    int64_t top = (int64_t)y + height;
+
+    region->x0 = x > 0 ? x : 0;
+    region->y0 = y > 0 ? y : 0;
+    region->x1 = right < context->width ? (int)right : context->width;
+    region->y1 = top < context->height ? (int)top : context->height;
+    region->gpu_pixels = 0;
+    if (region->x0 >= region->x1 || region->y0 >= region->y1) {
+        return 0;
+    }
+    if (context->gpu != 0) {
+        region->gpu_pixels = sxgl_gpu_read_pixels(context->gpu, format, region->x0, context->height - region->y1,
+            region->x1, context->height - region->y0);
+        if (region->gpu_pixels == 0) {
+            sxgl_gpu_lost(context);
+            sxgl_raise(context, GL_INVALID_OPERATION, call, "framebuffer transfer failed");
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static union sxgl_frame_pixel sxgl_read_frame_pixel(const struct sxgl_context* context,
+    const struct sxgl_frame_region* region, GLenum format, int x, int y)
+{
+    union sxgl_frame_pixel pixel;
+    size_t row = (size_t)(context->height - 1 - y);
+    size_t offset = row * (size_t)context->width + (size_t)x;
+
+    if (region->gpu_pixels != 0) {
+        uint32_t packed = region->gpu_pixels[offset];
+        if (format == GL_DEPTH_COMPONENT) {
+            pixel.depth = (float)((double)sxgl_gpu_depth_stencil(context->gpu, packed, format) / 16777215.0);
+        } else {
+            pixel.word = format == GL_STENCIL_INDEX ? sxgl_gpu_depth_stencil(context->gpu, packed, format) : packed;
+        }
+    } else if (format == GL_DEPTH_COMPONENT) {
+        pixel.depth = context->depth[offset];
+    } else if (format == GL_STENCIL_INDEX) {
+        pixel.word = context->stencil[offset];
+    } else {
+        pixel.word = context->colour.pixels[row * (context->colour.info.pitch / 4u) + (size_t)x];
+    }
+    return pixel;
+}
+
+static void sxgl_frame_values(union sxgl_frame_pixel pixel, GLenum format, double values[4])
+{
+    if (format == GL_DEPTH_COMPONENT) {
+        values[0] = pixel.depth;
+    } else if (format == GL_STENCIL_INDEX) {
+        values[0] = pixel.word;
+    } else {
+        values[0] = ((pixel.word >> 16) & 0xffu) / 255.0;
+        values[1] = ((pixel.word >> 8) & 0xffu) / 255.0;
+        values[2] = (pixel.word & 0xffu) / 255.0;
+        values[3] = 1.0; /* the context has zero destination alpha bits */
+    }
+}
+
+static int sxgl_pixel_size_valid(struct sxgl_context* context, int width, int height, const char* call)
+{
+    if (width >= 0 && height >= 0) {
+        return 1;
+    }
+    sxgl_raise(context, GL_INVALID_VALUE, call, "negative rectangle size");
+    return 0;
+}
+
+void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, GLvoid* pixels)
+{
+    struct sxgl_context* context = sxgl_enter("glReadPixels");
+    struct sxgl_pixel_layout layout;
+    struct sxgl_frame_region region;
+    int column, row;
+
+    if (context == 0 || !sxgl_pixel_size_valid(context, width, height, "glReadPixels") ||
+        !sxgl_pixel_layout(context, &layout, context->pack, format, type, width, height, "glReadPixels")) {
+        return;
+    }
+    if (format == GL_COLOR_INDEX) {
+        sxgl_raise(context, GL_INVALID_OPERATION, "glReadPixels", "the context is RGBA");
+        return;
+    }
+    if (pixels == 0 || !sxgl_read_region(context, format, x, y, width, height, &region, "glReadPixels")) {
+        return;
+    }
+    for (row = region.y0; row < region.y1; ++row) {
+        for (column = region.x0; column < region.x1; ++column) {
+            union sxgl_frame_pixel pixel = sxgl_read_frame_pixel(context, &region, format, column, row);
+            double values[4] = {0.0};
+            uint32_t stencil = 0;
+
+            sxgl_frame_values(pixel, format, values);
+            if (format == GL_STENCIL_INDEX) {
+                stencil = sxgl_transfer_stencil(&context->transfer, values[0]);
+            } else if (format == GL_DEPTH_COMPONENT) {
+                values[0] = sxgl_transfer_depth(&context->transfer, values[0]);
+            } else {
+                sxgl_transfer_rgba(&context->transfer, values, 0);
+            }
+            sxgl_pack_pixel(&layout, pixels, column - x, row - y, values, stencil);
+        }
+    }
+}
+
+struct sxgl_pixel_source {
+    GLenum format;
+    const struct sxgl_pixel_layout* layout; /* NULL for a framebuffer snapshot */
+    const void* data;
+    int x, y, width, height; /* available source rectangle within the requested image */
+};
+
+struct sxgl_zoom_axis {
+    double origin, zoom;
+    int start, end; /* destination pixels */
+};
+
+static struct sxgl_zoom_axis sxgl_zoom_axis(double origin, double zoom, int start, int size, int low, int high)
+{
+    struct sxgl_zoom_axis axis = {origin, zoom, 0, 0};
+    double edge0, edge1;
+
+    if (!isfinite(origin) || !isfinite(zoom) || zoom == 0.0 || low >= high) {
+        return axis;
+    }
+    edge0 = origin + start * zoom;
+    edge1 = origin + ((double)start + size) * zoom;
+    /* Pixel centres on the lower edge are included and the upper edge
+     * is excluded, even when the source advances in reverse. */
+    axis.start = (int)fmin(high, fmax(low, ceil(fmin(edge0, edge1) - 0.5)));
+    axis.end = (int)fmin(high, fmax(low, ceil(fmax(edge0, edge1) - 0.5)));
+    return axis;
+}
+
+static int sxgl_zoom_source(const struct sxgl_zoom_axis* axis, int position, int start, int size, int* end)
+{
+    double ratio = (position + 0.5 - axis->origin) / axis->zoom;
+    double source = axis->zoom > 0.0 ? floor(ratio) : ceil(ratio) - 1.0;
+    int index = (int)fmin((double)start + size - 1.0, fmax(start, source));
+    double upper = axis->origin + ((double)index + (axis->zoom > 0.0)) * axis->zoom;
+
+    *end = (int)fmin(axis->end, fmax(position + 1, ceil(upper - 0.5)));
+    return index;
+}
+
+static void sxgl_write_stencil_rectangle(struct sxgl_context* context, int x0, int y0, int x1, int y1, uint32_t value)
+{
+    uint8_t mask = (uint8_t)context->stencil_state.write_mask;
+    int top = context->height - y1;
+    int bottom = context->height - y0;
+    int row, x;
+
+    if (mask == 0) {
+        return;
+    }
+    if (context->gpu != 0) {
+        if (sxgl_gpu_clear(context->gpu, 0u, 0, mask, (const float[4]){0}, 0.0f, (uint8_t)value,
+                x0, top, x1, bottom) == 0) {
+            return;
+        }
+        sxgl_gpu_lost(context);
+    }
+    for (row = top; row < bottom; ++row) {
+        uint8_t* stencil = context->stencil + (size_t)row * (size_t)context->width;
+        for (x = x0; x < x1; ++x) {
+            stencil[x] = (uint8_t)((stencil[x] & ~mask) | (value & mask));
+        }
+    }
+}
+
+static struct sxgl_window_vertex sxgl_raster_fragment(const struct sxgl_context* context)
+{
+    struct sxgl_window_vertex fragment = {0};
+    int channel;
+
+    fragment.z = context->raster.position[2];
+    fragment.q = 1.0f;
+    fragment.sq = context->raster.tex[0] / context->raster.tex[3];
+    fragment.tq = context->raster.tex[1] / context->raster.tex[3];
+    fragment.fog = context->fog ? sxgl_fog_factor(context, context->raster.distance) : 1.0f;
+    for (channel = 0; channel < 4; ++channel) {
+        fragment.colour[channel] = context->raster.colour[channel] * 255.0f;
+    }
+    return fragment;
+}
+
+static void sxgl_draw_pixel_source(struct sxgl_context* context, const struct sxgl_pixel_source* source)
+{
+    struct sxgl_primitive_target target;
+    struct sxgl_window_vertex fragment = sxgl_raster_fragment(context);
+    struct sxgl_zoom_axis horiz, vert;
+    int x, y, next_x, next_y;
+
+    sxgl_primitive_target(context, &target);
+    horiz = sxgl_zoom_axis(context->raster.position[0], context->transfer.zoom[0],
+        source->x, source->width, target.x0, target.x1);
+    vert = sxgl_zoom_axis(context->raster.position[1], context->transfer.zoom[1],
+        source->y, source->height, target.y0, target.y1);
+    for (y = vert.start; y < vert.end; y = next_y) {
+        int row = sxgl_zoom_source(&vert, y, source->y, source->height, &next_y) - source->y;
+        for (x = horiz.start; x < horiz.end; x = next_x) {
+            int column = sxgl_zoom_source(&horiz, x, source->x, source->width, &next_x) - source->x;
+            double values[4];
+            int channel;
+
+            if (source->layout != 0) {
+                sxgl_unpack_pixel(source->layout, source->data, column, row, values);
+            } else {
+                const union sxgl_frame_pixel* snapshot = source->data;
+                sxgl_frame_values(snapshot[(size_t)row * (size_t)source->width + (size_t)column], source->format,
+                    values);
+            }
+            if (source->format == GL_STENCIL_INDEX) {
+                sxgl_write_stencil_rectangle(context, x, y, next_x, next_y,
+                    sxgl_transfer_stencil(&context->transfer, values[0]));
+                continue;
+            }
+            if (source->format == GL_DEPTH_COMPONENT) {
+                fragment.z = (float)sxgl_transfer_depth(&context->transfer, values[0]);
+            } else {
+                if (source->format == GL_COLOR_INDEX) {
+                    sxgl_transfer_colour_index(&context->transfer, values[0], values);
+                } else {
+                    sxgl_transfer_rgba(&context->transfer, values, 1);
+                }
+                for (channel = 0; channel < 4; ++channel) {
+                    fragment.colour[channel] = (float)(values[channel] * 255.0);
+                }
+            }
+            sxgl_primitive_rect(context, &target, &fragment, 0.0f, x, y, next_x - x, next_y - y);
+        }
+    }
+}
+
+void glDrawPixels(GLsizei width, GLsizei height, GLenum format, GLenum type, const GLvoid* pixels)
+{
+    struct sxgl_context* context = sxgl_enter("glDrawPixels");
+    struct sxgl_pixel_layout layout;
+    struct sxgl_pixel_source source = {format, &layout, pixels, 0, 0, width, height};
+
+    if (context == 0 || !sxgl_pixel_size_valid(context, width, height, "glDrawPixels") ||
+        !sxgl_pixel_layout(context, &layout, context->unpack, format, type, width, height, "glDrawPixels")) {
+        return;
+    }
+    if (context->raster.valid && width > 0 && height > 0 && pixels != 0) {
+        sxgl_draw_pixel_source(context, &source);
+    }
+}
+
+void glCopyPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum type)
+{
+    struct sxgl_context* context = sxgl_enter("glCopyPixels");
+    struct sxgl_frame_region region;
+    struct sxgl_pixel_source source = {0};
+    union sxgl_frame_pixel* snapshot;
+    size_t count;
+    int row, column;
+
+    if (context == 0 || !sxgl_pixel_size_valid(context, width, height, "glCopyPixels")) {
+        return;
+    }
+    switch (type) {
+    case GL_COLOR: source.format = GL_RGBA; break;
+    case GL_DEPTH: source.format = GL_DEPTH_COMPONENT; break;
+    case GL_STENCIL: source.format = GL_STENCIL_INDEX; break;
+    default:
+        sxgl_raise(context, GL_INVALID_ENUM, "glCopyPixels", "invalid copy type");
+        return;
+    }
+    if (!context->raster.valid ||
+        !sxgl_read_region(context, source.format, x, y, width, height, &region, "glCopyPixels")) {
+        return;
+    }
+    source.width = region.x1 - region.x0;
+    source.height = region.y1 - region.y0;
+    source.x = region.x0 - x;
+    source.y = region.y0 - y;
+    count = (size_t)source.width * (size_t)source.height;
+    snapshot = malloc(count * sizeof(*snapshot));
+    if (snapshot == 0) {
+        sxgl_raise(context, GL_OUT_OF_MEMORY, "glCopyPixels", 0);
+        return;
+    }
+    /* Snapshot before sending any fragments, including overlapping copies. */
+    for (row = 0; row < source.height; ++row) {
+        for (column = 0; column < source.width; ++column) {
+            snapshot[(size_t)row * (size_t)source.width + (size_t)column] =
+                sxgl_read_frame_pixel(context, &region, source.format, region.x0 + column, region.y0 + row);
+        }
+    }
+    source.data = snapshot;
+    sxgl_draw_pixel_source(context, &source);
+    free(snapshot);
 }
 
 void glBitmap(GLsizei width, GLsizei height, GLfloat xorig, GLfloat yorig, GLfloat xmove, GLfloat ymove,
@@ -4864,10 +5700,10 @@ void glBitmap(GLsizei width, GLsizei height, GLfloat xorig, GLfloat yorig, GLflo
 {
     struct sxgl_context* context = sxgl_enter("glBitmap");
     struct sxgl_primitive_target target;
-    struct sxgl_window_vertex fragment = {0};
+    struct sxgl_window_vertex fragment;
     uint64_t stride;
     double left, bottom, x0, x1, y0, y1;
-    int y, channel;
+    int y;
 
     if (context == 0) {
         return;
@@ -4901,14 +5737,7 @@ void glBitmap(GLsizei width, GLsizei height, GLfloat xorig, GLfloat yorig, GLflo
         return;
     }
 
-    fragment.z = context->raster.position[2];
-    fragment.q = 1.0f;
-    fragment.sq = context->raster.tex[0];
-    fragment.tq = context->raster.tex[1];
-    fragment.fog = context->fog ? sxgl_fog_factor(context, context->raster.distance) : 1.0f;
-    for (channel = 0; channel < 4; ++channel) {
-        fragment.colour[channel] = context->raster.colour[channel] * 255.0f;
-    }
+    fragment = sxgl_raster_fragment(context);
     for (y = (int)y0; y < (int)y1; ++y) {
         size_t row_index = (size_t)context->unpack[SXGL_STORE_SKIP_ROWS] + (size_t)(y - bottom);
         const GLubyte* row = bitmap + row_index * (size_t)stride;

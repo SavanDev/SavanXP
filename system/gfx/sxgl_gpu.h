@@ -124,6 +124,11 @@ int sxgl_gpu_flush(struct sxgl_gpu* gpu);
 int sxgl_gpu_read(struct sxgl_gpu* gpu, const struct sx_bitmap* colour, uint32_t alpha_bits, int x0, int y0, int x1,
     int y1);
 
+/* Flushes and reads a nonempty, clipped region into the mapped attachment.
+ * The result starts at the full attachment origin and uses its width as pitch. */
+const uint32_t* sxgl_gpu_read_pixels(struct sxgl_gpu* gpu, GLenum format, int x0, int top, int x1, int bottom);
+uint32_t sxgl_gpu_depth_stencil(const struct sxgl_gpu* gpu, uint32_t pixel, GLenum format);
+
 /* The device layer, sxgl_gpu_device.c. Each answers a negative value on
  * failure. A section is created and mapped in one step. */
 long sxgl_gpu_device_open(void);

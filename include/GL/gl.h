@@ -242,7 +242,58 @@ typedef double GLclampd;
 #define GL_PACK_SKIP_PIXELS 0x0D04
 #define GL_PACK_ALIGNMENT 0x0D05
 
-/* Pixel formats for glTexImage2D */
+/* Pixel rectangles and transfer */
+#define GL_COLOR_INDEX 0x1900
+#define GL_STENCIL_INDEX 0x1901
+#define GL_DEPTH_COMPONENT 0x1902
+#define GL_RED 0x1903
+#define GL_GREEN 0x1904
+#define GL_BLUE 0x1905
+#define GL_LUMINANCE_ALPHA 0x190A
+#define GL_BGR 0x80E0
+#define GL_BITMAP 0x1A00
+#define GL_COLOR 0x1800
+#define GL_DEPTH 0x1801
+#define GL_STENCIL 0x1802
+#define GL_MAP_COLOR 0x0D10
+#define GL_MAP_STENCIL 0x0D11
+#define GL_INDEX_SHIFT 0x0D12
+#define GL_INDEX_OFFSET 0x0D13
+#define GL_RED_SCALE 0x0D14
+#define GL_RED_BIAS 0x0D15
+#define GL_ZOOM_X 0x0D16
+#define GL_ZOOM_Y 0x0D17
+#define GL_GREEN_SCALE 0x0D18
+#define GL_GREEN_BIAS 0x0D19
+#define GL_BLUE_SCALE 0x0D1A
+#define GL_BLUE_BIAS 0x0D1B
+#define GL_ALPHA_SCALE 0x0D1C
+#define GL_ALPHA_BIAS 0x0D1D
+#define GL_DEPTH_SCALE 0x0D1E
+#define GL_DEPTH_BIAS 0x0D1F
+#define GL_MAX_PIXEL_MAP_TABLE 0x0D34
+#define GL_PIXEL_MAP_I_TO_I 0x0C70
+#define GL_PIXEL_MAP_S_TO_S 0x0C71
+#define GL_PIXEL_MAP_I_TO_R 0x0C72
+#define GL_PIXEL_MAP_I_TO_G 0x0C73
+#define GL_PIXEL_MAP_I_TO_B 0x0C74
+#define GL_PIXEL_MAP_I_TO_A 0x0C75
+#define GL_PIXEL_MAP_R_TO_R 0x0C76
+#define GL_PIXEL_MAP_G_TO_G 0x0C77
+#define GL_PIXEL_MAP_B_TO_B 0x0C78
+#define GL_PIXEL_MAP_A_TO_A 0x0C79
+#define GL_PIXEL_MAP_I_TO_I_SIZE 0x0CB0
+#define GL_PIXEL_MAP_S_TO_S_SIZE 0x0CB1
+#define GL_PIXEL_MAP_I_TO_R_SIZE 0x0CB2
+#define GL_PIXEL_MAP_I_TO_G_SIZE 0x0CB3
+#define GL_PIXEL_MAP_I_TO_B_SIZE 0x0CB4
+#define GL_PIXEL_MAP_I_TO_A_SIZE 0x0CB5
+#define GL_PIXEL_MAP_R_TO_R_SIZE 0x0CB6
+#define GL_PIXEL_MAP_G_TO_G_SIZE 0x0CB7
+#define GL_PIXEL_MAP_B_TO_B_SIZE 0x0CB8
+#define GL_PIXEL_MAP_A_TO_A_SIZE 0x0CB9
+
+/* Colour pixel formats */
 #define GL_ALPHA 0x1906
 #define GL_RGB 0x1907
 #define GL_RGBA 0x1908
@@ -386,6 +437,19 @@ GLAPI void APIENTRY glBitmap(GLsizei width, GLsizei height, GLfloat xorig, GLflo
     GLfloat ymove, const GLubyte* bitmap);
 GLAPI void APIENTRY glPixelStoref(GLenum name, GLfloat value);
 GLAPI void APIENTRY glPixelStorei(GLenum name, GLint value);
+
+GLAPI void APIENTRY glPixelTransferf(GLenum name, GLfloat value);
+GLAPI void APIENTRY glPixelTransferi(GLenum name, GLint value);
+GLAPI void APIENTRY glPixelZoom(GLfloat xfactor, GLfloat yfactor);
+GLAPI void APIENTRY glPixelMapfv(GLenum map, GLsizei size, const GLfloat* values);
+GLAPI void APIENTRY glPixelMapuiv(GLenum map, GLsizei size, const GLuint* values);
+GLAPI void APIENTRY glPixelMapusv(GLenum map, GLsizei size, const GLushort* values);
+GLAPI void APIENTRY glGetPixelMapfv(GLenum map, GLfloat* values);
+GLAPI void APIENTRY glGetPixelMapuiv(GLenum map, GLuint* values);
+GLAPI void APIENTRY glGetPixelMapusv(GLenum map, GLushort* values);
+GLAPI void APIENTRY glDrawPixels(GLsizei width, GLsizei height, GLenum format, GLenum type, const GLvoid* pixels);
+GLAPI void APIENTRY glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, GLvoid* pixels);
+GLAPI void APIENTRY glCopyPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum type);
 
 GLAPI void APIENTRY glPointSize(GLfloat size);
 GLAPI void APIENTRY glLineWidth(GLfloat width);

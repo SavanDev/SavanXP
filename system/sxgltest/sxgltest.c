@@ -938,6 +938,89 @@ static void draw_bitmaps(void)
     glDisable(GL_STENCIL_TEST);
 }
 
+static void draw_pixel_rectangles(void)
+{
+    static const GLubyte rgb[] = {255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0};
+    static const GLfloat z[] = {0.25f, 0.5f};
+    static const GLubyte indices[] = {1, 2, 3, 4};
+    static const GLuint stencil_map[] = {0, 7, 9, 11};
+    GLubyte rgba[8] = {0};
+    GLubyte read_stencil[6] = {0, 0, 0xee, 0xee, 0, 0};
+    GLfloat depth[2] = {0};
+
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, WIDTH, 0, HEIGHT, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glClearColor(0, 0, 0, 1);
+    glClearDepth(0.75);
+    glClearStencil(0xa0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glRasterPos2f(26.75f, 12.25f);
+    glPixelZoom(-2.0f, 2.0f);
+    glDrawPixels(2, 2, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+    glReadPixels(23, 12, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    check(rgba[0] == 0 && rgba[1] == 255 && rgba[2] == 0 && rgba[3] == 255 && rgba[5] == 255,
+        "readback sees the current queued colour rectangle");
+    glReadPixels(25, 14, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    check(rgba[0] == 0 && rgba[1] == 0 && rgba[2] == 255 && rgba[3] == 255,
+        "colour readback selects the other source row in GL coordinates");
+    glPixelZoom(1, 1);
+    glRasterPos2f(24.25f, 12.25f);
+    glPixelTransferf(GL_GREEN_SCALE, 0);
+    glPixelTransferf(GL_BLUE_BIAS, 1);
+    glCopyPixels(23, 12, 4, 2, GL_COLOR);
+    glPixelTransferf(GL_GREEN_SCALE, 1);
+    glPixelTransferf(GL_BLUE_BIAS, 0);
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_ALWAYS);
+    glColor3ub(255, 255, 255);
+    glRasterPos2f(45.25f, 20.25f);
+    glDrawPixels(1, 2, GL_DEPTH_COMPONENT, GL_FLOAT, z);
+    glReadPixels(45, 20, 1, 2, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
+    check(depth[0] > 0.249999f && depth[0] < 0.250001f && depth[1] > 0.499999f && depth[1] < 0.500001f,
+        "depth readback returns both rows of the native depth attachment");
+    glRasterPos2f(46.25f, 20.25f);
+    glPixelTransferf(GL_DEPTH_BIAS, 0.125f);
+    glCopyPixels(45, 20, 1, 2, GL_DEPTH);
+    glPixelTransferf(GL_DEPTH_BIAS, 0);
+    glReadPixels(46, 20, 1, 2, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
+    check(depth[0] > 0.374999f && depth[0] < 0.375001f && depth[1] > 0.624999f && depth[1] < 0.625001f,
+        "depth copy writes the transferred values");
+
+    glDepthFunc(GL_NEVER);
+    glStencilMask(0x0f);
+    glPixelMapuiv(GL_PIXEL_MAP_S_TO_S, 4, stencil_map);
+    glPixelTransferi(GL_MAP_STENCIL, 1);
+    glRasterPos2f(75.25f, 35.25f);
+    glDrawPixels(2, 2, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, indices);
+    glPixelTransferi(GL_MAP_STENCIL, 0);
+    glPixelTransferi(GL_INDEX_OFFSET, 1);
+    glRasterPos2f(76.25f, 35.25f);
+    glCopyPixels(75, 35, 2, 2, GL_STENCIL);
+    glPixelTransferi(GL_INDEX_OFFSET, 0);
+    glReadPixels(76, 35, 2, 2, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, read_stencil);
+    check(read_stencil[0] == 0xa8 && read_stencil[1] == 0xaa &&
+            read_stencil[4] == 0xac && read_stencil[5] == 0xa1 &&
+            read_stencil[2] == 0xee && read_stencil[3] == 0xee,
+        "stencil read and overlap copy preserve rows, stencil mask and index transfer");
+
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_EQUAL, 0xac, 0xff);
+    glColor3ub(0, 255, 255);
+    glRasterPos2f(76.25f, 36.25f);
+    glBitmap(2, 1, 0, 0, 0, 0, (const GLubyte[]){0xc0});
+    glDisable(GL_STENCIL_TEST);
+    glStencilMask(0xff);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+}
+
 static int channel_distance(uint32_t a, uint32_t b, int shift)
 {
     int left = (int)((a >> shift) & 0xffu);
@@ -1125,6 +1208,13 @@ int main(void)
             pixel_at(&gpu, 42, HEIGHT - 1 - 50) == 0x00ffffu &&
             pixel_at(&gpu, 43, HEIGHT - 1 - 50) == 0,
         "bitmap alpha and depth tests gate stencil writes even with the colour mask disabled");
+    compare_scene("pixel rectangles", draw_pixel_rectangles, software_context, &software, gpu_context, &gpu, 0);
+    check(pixel_at(&gpu, 24, HEIGHT - 1 - 12) == 0x0000ffu &&
+            pixel_at(&gpu, 27, HEIGHT - 1 - 12) == 0xff00ffu &&
+            pixel_at(&gpu, 46, HEIGHT - 1 - 21) == 0xffffffu &&
+            pixel_at(&gpu, 76, HEIGHT - 1 - 36) == 0x00ffffu &&
+            pixel_at(&gpu, 77, HEIGHT - 1 - 36) == 0,
+        "rectangles preserve checked colour, depth-copy colour and masked stencil coverage");
     check(sxgl_context_backend(gpu_context) == gpu_backend, "the selected backend stays active");
 
     sxgl_context_destroy(gpu_context);

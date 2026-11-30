@@ -166,7 +166,7 @@ SXGL_CASE("binding", an_absent_name_resolves_to_null)
 {
     // GL 1.1 calls SxGL does not implement yet: absent, not stubbed.
     for (const char* name : {"glPolygonMode", "glLogicOp", "glNewList",
-             "glReadPixels", "glTexGeni", "glPushAttrib"}) {
+             "glPolygonStipple", "glTexGeni", "glPushAttrib"}) {
         check(sxgl_get_proc_address(name) == nullptr, std::string(name) + " is absent");
     }
     check(sxgl_get_proc_address("glclear") == nullptr, "names are case-sensitive");
@@ -1204,6 +1204,329 @@ SXGL_CASE("3.6.1: texture unpack", aligns_uploads_and_applies_subimage_skips)
     glBitmap(1, 1, 0, 0, 0, 0, &bit);
     check(window_pixel(context, 4, 3) == 0x0000ffu && glGetError() == GL_NO_ERROR,
         "subimage source skips are independent of destination and later texture coordinates");
+}
+
+// --- Pixel rectangles (OpenGL 1.1 §§3.6 and 4.3) ----------------------------
+
+SXGL_CASE("3.6.2: pixel transfer", defaults_queries_and_map_conversion)
+{
+    Context context(16, 16);
+    GLint value = 0;
+    GLfloat real = 0;
+    GLboolean flag = GL_TRUE;
+    glGetIntegerv(GL_MAX_PIXEL_MAP_TABLE, &value);
+    check(value >= 32, "supports at least 32 entries per pixel map");
+    glGetIntegerv(GL_PIXEL_MAP_I_TO_R_SIZE, &value);
+    glGetPixelMapfv(GL_PIXEL_MAP_I_TO_R, &real);
+    glGetBooleanv(GL_MAP_COLOR, &flag);
+    check(value == 1 && real == 0 && !flag, "mapping starts disabled with one zero entry per map");
+    glGetFloatv(GL_RED_SCALE, &real);
+    check(real == 1, "the initial scale is one");
+    glGetFloatv(GL_DEPTH_BIAS, &real);
+    check(real == 0, "the initial bias is zero");
+    glGetFloatv(GL_ZOOM_Y, &real);
+    check(real == 1, "the initial zoom is one");
+
+    const GLushort red[] = {0, 32768, 65535};
+    const GLuint indices[] = {0, 0xffffffffu};
+    const GLfloat stencil[] = {0.49f, 3.6f};
+    GLfloat floats[3];
+    GLuint integers[3] = {};
+    GLushort shorts[3] = {};
+    glPixelMapusv(GL_PIXEL_MAP_R_TO_R, 3, red);
+    glPixelMapuiv(GL_PIXEL_MAP_I_TO_I, 2, indices);
+    glPixelMapfv(GL_PIXEL_MAP_S_TO_S, 2, stencil);
+    glGetIntegerv(GL_PIXEL_MAP_R_TO_R_SIZE, &value);
+    glGetPixelMapfv(GL_PIXEL_MAP_R_TO_R, floats);
+    glGetPixelMapusv(GL_PIXEL_MAP_R_TO_R, shorts);
+    check(value == 3 && floats[0] == 0 && std::abs(floats[1] - 32768.0f / 65535.0f) < 0.00001f &&
+            floats[2] == 1 && shorts[1] == 32768 && shorts[2] == 65535,
+        "component maps scale unsigned inputs and accept non-power-of-two lengths");
+    glGetPixelMapuiv(GL_PIXEL_MAP_I_TO_I, integers);
+    check(integers[1] == 0xffffffffu, "index maps preserve full unsigned indices");
+    glGetPixelMapuiv(GL_PIXEL_MAP_S_TO_S, integers);
+    check(integers[0] == 0 && integers[1] == 4, "stencil map floats round to integer indices");
+
+    glPixelTransferf(GL_INDEX_SHIFT, -1.6f);
+    glPixelTransferi(GL_INDEX_OFFSET, 16777217);
+    glPixelTransferf(GL_MAP_COLOR, -0.01f);
+    glPixelTransferi(GL_DEPTH_SCALE, -2);
+    glGetIntegerv(GL_INDEX_SHIFT, &value);
+    check(value == -2, "transfer indices round to nearest");
+    glGetIntegerv(GL_INDEX_OFFSET, &value);
+    check(value == 16777217, "integer offset is stored without float rounding");
+    glGetBooleanv(GL_MAP_COLOR, &flag);
+    glGetFloatv(GL_DEPTH_SCALE, &real);
+    check(flag && real == -2, "transfer setters perform boolean and real conversion");
+    glPixelMapusv(GL_PIXEL_MAP_I_TO_R, 3, red);
+    check(glGetError() == GL_INVALID_VALUE, "maps addressed by an index require power-of-two sizes");
+    glPixelMapusv(GL_PIXEL_MAP_R_TO_R, 0, red);
+    check(glGetError() == GL_INVALID_VALUE, "empty maps are rejected");
+    glPixelTransferi(GL_ZOOM_X, 3);
+    check(glGetError() == GL_INVALID_ENUM, "zoom is set with PixelZoom");
+    glGetPixelMapfv(GL_RED_BIAS, floats);
+    check(glGetError() == GL_INVALID_ENUM, "GetPixelMap validates its target");
+}
+
+SXGL_CASE("3.6.3: pixel zoom", uses_half_open_pixel_centres_and_keeps_raster_position)
+{
+    Context context(16, 16);
+    primitive_view();
+    glRasterPos2f(6.5f, 6.5f);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    const GLubyte rgb[] = {255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0};
+    glPixelZoom(-1, 1.5f);
+    glDrawPixels(2, 2, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+    check(window_pixel(context, 4, 6) == 0x00ff00 && window_pixel(context, 5, 6) == 0xff0000 &&
+            window_pixel(context, 4, 7) == 0x00ff00 && window_pixel(context, 5, 8) == 0x0000ff &&
+            window_pixel(context, 4, 8) == 0xffff00,
+        "negative X reverses columns and fractional Y samples by pixel centre");
+    check(window_pixel(context, 3, 6) == 0 && window_pixel(context, 6, 6) == 0 &&
+            window_pixel(context, 4, 9) == 0, "coverage excludes the upper and right edges");
+    GLfloat position[4];
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, position);
+    check(position[0] == 6.5 && position[1] == 6.5, "DrawPixels does not advance the raster position");
+
+    glRasterPos2f(10, 10);
+    glPixelZoom(0, 2);
+    glDrawPixels(1, 1, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+    check(window_pixel(context, 10, 10) == 0, "zero zoom generates no fragments");
+    glRasterPos2f(-1, 10);
+    glPixelZoom(2, 2);
+    glDrawPixels(1, 1, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+    check(window_pixel(context, 0, 10) == 0, "invalid raster position discards drawing");
+}
+
+SXGL_CASE("3.6.3 and 4.3.2: colour pixel data", unpack_pack_and_byte_order)
+{
+    Context context(16, 16, SX_PIXEL_FORMAT_BGRA8888);
+    primitive_view();
+    glRasterPos2i(2, 3);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 3);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 1);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 1);
+    glPixelStorei(GL_UNPACK_SWAP_BYTES, 1);
+    /* One red ushort at the second position of each eight-byte row. */
+    const GLubyte source[20] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0x80, 0x00};
+    glDrawPixels(1, 2, GL_RED, GL_UNSIGNED_SHORT, source);
+    check(window_pixel(context, 2, 3) == 0xff0000 && window_pixel(context, 2, 4) == 0x800000,
+        "draw honors unpack row layout and swapped 16-bit components");
+
+    glPixelStorei(GL_PACK_ALIGNMENT, 8);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 3);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 1);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 1);
+    glPixelStorei(GL_PACK_SWAP_BYTES, 1);
+    glScissor(0, 0, 0, 0);
+    glEnable(GL_SCISSOR_TEST);
+    GLubyte packed[48];
+    std::memset(packed, 0x55, sizeof(packed));
+    glReadPixels(2, 3, 1, 2, GL_LUMINANCE_ALPHA, GL_UNSIGNED_SHORT, packed);
+    check(packed[20] == 0xff && packed[21] == 0xff && packed[22] == 0xff && packed[23] == 0xff &&
+            packed[36] == 0x80 && packed[37] == 0x80 && packed[38] == 0xff && packed[39] == 0xff,
+        "read ignores scissor and packs swapped components, with alpha one");
+    check(packed[19] == 0x55 && packed[24] == 0x55 && packed[35] == 0x55,
+        "read preserves skipped pixels and row padding");
+
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_PACK_SWAP_BYTES, 0);
+    float linear[4] = {};
+    glPixelTransferf(GL_RED_SCALE, 0.5f);
+    glPixelTransferf(GL_GREEN_BIAS, 0.25f);
+    glReadPixels(2, 3, 1, 1, GL_RGBA, GL_FLOAT, linear);
+    check(linear[0] == 0.5f && linear[1] == 0.25f && linear[2] == 0.0f && linear[3] == 1.0f,
+        "read applies pixel transfer to the raw framebuffer colour");
+    check(glGetError() == GL_NO_ERROR, "all supported colour layouts are accepted");
+}
+
+SXGL_CASE("3.6.4: pixel transfer lookup", component_and_colour_index_draws)
+{
+    Context context(16, 16);
+    primitive_view();
+    const GLfloat red[] = {1.0f, 0.0f, 0.25f};
+    const GLfloat zero = 0;
+    const GLfloat one = 1;
+    glPixelMapfv(GL_PIXEL_MAP_R_TO_R, 3, red);
+    glPixelMapfv(GL_PIXEL_MAP_G_TO_G, 1, &zero);
+    glPixelMapfv(GL_PIXEL_MAP_B_TO_B, 1, &zero);
+    glPixelMapfv(GL_PIXEL_MAP_A_TO_A, 1, &one);
+    glPixelTransferi(GL_MAP_COLOR, 1);
+    glPixelTransferf(GL_RED_SCALE, -1);
+    glPixelTransferf(GL_RED_BIAS, 1);
+    const GLbyte bytes[] = {127, 63, -128};
+    glRasterPos2i(2, 3);
+    glDrawPixels(3, 1, GL_RED, GL_BYTE, bytes);
+    check(window_pixel(context, 2, 3) == 0xff0000 && window_pixel(context, 3, 3) == 0 &&
+            window_pixel(context, 4, 3) == 0x400000, "signed conversion, scale, bias, clamp and nearest map lookup");
+
+    const GLfloat index_to_green[] = {0, 1, 0, 0};
+    glPixelMapfv(GL_PIXEL_MAP_I_TO_G, 4, index_to_green);
+    glPixelMapfv(GL_PIXEL_MAP_I_TO_A, 1, &one);
+    glPixelTransferi(GL_INDEX_SHIFT, 1);
+    glPixelTransferi(GL_INDEX_OFFSET, 1);
+    const GLubyte bit = 0x80;
+    glRasterPos2i(2, 4);
+    glDrawPixels(2, 1, GL_COLOR_INDEX, GL_BITMAP, &bit);
+    check(window_pixel(context, 2, 4) == 0 && window_pixel(context, 3, 4) == 0x00ff00,
+        "index draws always use the index-to-RGBA maps after shift and offset");
+}
+
+SXGL_CASE("4.3.3: colour copies", snapshots_overlap_and_applies_transfer_once)
+{
+    Context context(16, 16);
+    primitive_view();
+    glRasterPos2i(2, 2);
+    const GLubyte rgba[] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255};
+    glDrawPixels(3, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glPixelTransferf(GL_RED_SCALE, 0.5f);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 100);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 100);
+    glRasterPos2i(3, 2);
+    glCopyPixels(2, 2, 3, 1, GL_COLOR);
+    check(window_pixel(context, 2, 2) == 0xff0000 && window_pixel(context, 3, 2) == 0x800000 &&
+            window_pixel(context, 4, 2) == 0x00ff00 && window_pixel(context, 5, 2) == 0x0000ff,
+        "overlapping copy reads the original source with one transfer and no client layout");
+}
+
+SXGL_CASE("4.3: depth pixels", draws_tests_reads_and_copies_depth)
+{
+    Context context(16, 16);
+    primitive_view();
+    glClearDepth(0.75);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glColor3ub(0, 255, 0);
+    glRasterPos2i(2, 3);
+    glPixelTransferf(GL_DEPTH_SCALE, 0.5f);
+    glPixelTransferf(GL_DEPTH_BIAS, 0.125f);
+    const GLfloat depth[] = {0.5f, 2.0f};
+    glDrawPixels(2, 1, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
+    check(window_pixel(context, 2, 3) == 0x00ff00 && window_pixel(context, 3, 3) == 0,
+        "depth rectangles take colour from raster state and test the transferred depth");
+
+    GLfloat read[2];
+    glReadPixels(2, 3, 2, 1, GL_DEPTH_COMPONENT, GL_FLOAT, read);
+    check(read[0] == 0.3125f && read[1] == 0.5f, "depth read applies transfer and keeps the rejected fragment out");
+    glDepthFunc(GL_ALWAYS);
+    glColor3ub(255, 0, 0);
+    glRasterPos2i(4, 4);
+    glCopyPixels(2, 3, 2, 1, GL_DEPTH);
+    glPixelTransferf(GL_DEPTH_SCALE, 1);
+    glPixelTransferf(GL_DEPTH_BIAS, 0);
+    glReadPixels(4, 4, 2, 1, GL_DEPTH_COMPONENT, GL_FLOAT, read);
+    check(read[0] == 0.3125f && read[1] == 0.5f && window_pixel(context, 4, 4) == 0xff0000,
+        "depth copy applies transfer once and uses the destination raster colour");
+}
+
+SXGL_CASE("4.3: stencil pixels", bypasses_fragment_tests_and_respects_masks_and_pack_bits)
+{
+    Context context(16, 16);
+    primitive_view();
+    glClearStencil(0xa0);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glStencilMask(0x0f);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_NEVER, 0, 0xff);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_NEVER);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_NEVER, 0);
+    glScissor(3, 3, 2, 1);
+    glEnable(GL_SCISSOR_TEST);
+    const GLuint map[] = {7, 6, 5, 4};
+    glPixelMapuiv(GL_PIXEL_MAP_S_TO_S, 4, map);
+    glPixelTransferi(GL_INDEX_SHIFT, -1);
+    glPixelTransferi(GL_INDEX_OFFSET, 1);
+    glPixelTransferi(GL_MAP_STENCIL, 1);
+    glRasterPos2i(2, 3);
+    const GLubyte indices[] = {0, 2, 4};
+    glDrawPixels(3, 1, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, indices);
+    glPixelTransferi(GL_INDEX_SHIFT, 0);
+    glPixelTransferi(GL_INDEX_OFFSET, 0);
+    glPixelTransferi(GL_MAP_STENCIL, 0);
+    GLubyte read[3];
+    glReadPixels(2, 3, 3, 1, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, read);
+    check(read[0] == 0xa0 && read[1] == 0xa5 && read[2] == 0xa4,
+        "stencil draw honors scissor, index shift, offset, mapping and write mask and bypasses fragment tests");
+
+    glDisable(GL_SCISSOR_TEST);
+    glScissor(0, 0, 0, 0);
+    glRasterPos2i(6, 3);
+    glPixelTransferi(GL_INDEX_OFFSET, 1);
+    glCopyPixels(3, 3, 2, 1, GL_STENCIL);
+    glPixelTransferi(GL_INDEX_OFFSET, 0);
+    glReadPixels(6, 3, 2, 1, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, read);
+    check(read[0] == 0xa6 && read[1] == 0xa5 && window_pixel(context, 6, 3) == 0,
+        "stencil copy preserves masked bits, applies index transfer and leaves colour alone");
+
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 2);
+    glPixelStorei(GL_PACK_LSB_FIRST, 1);
+    GLubyte bits = 0xff;
+    glReadPixels(6, 3, 2, 1, GL_STENCIL_INDEX, GL_BITMAP, &bits);
+    check(bits == 0xfb, "stencil bitmap read packs low bits and preserves neighboring bits");
+}
+
+SXGL_CASE("3.6.4 and 3.8.1: texture pixel transfer", uploads_and_subimages_share_pixel_conversion)
+{
+    Context context(16, 16);
+    primitive_view();
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glEnable(GL_TEXTURE_2D);
+    glTexCoord2f(0.5f, 0.5f);
+    glPixelTransferf(GL_RED_SCALE, 0.5f);
+    glPixelTransferf(GL_BLUE_BIAS, 0.25f);
+    const GLushort texel[] = {65535, 0, 0};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGB, GL_UNSIGNED_SHORT, texel);
+
+    const GLubyte mark = 0x80;
+    glRasterPos2i(5, 5);
+    glBitmap(1, 1, 0, 0, 0, 0, &mark);
+    check(window_pixel(context, 5, 5) == 0x800040, "texture upload applies scaling and bias before storage");
+
+    const GLfloat green[] = {0, 1};
+    const GLfloat alpha = 1;
+    const GLubyte index = 1;
+    glPixelMapfv(GL_PIXEL_MAP_I_TO_G, 2, green);
+    glPixelMapfv(GL_PIXEL_MAP_I_TO_A, 1, &alpha);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, &index);
+    glRasterPos2i(6, 5);
+    glBitmap(1, 1, 0, 0, 0, 0, &mark);
+    check(window_pixel(context, 6, 5) == 0x00ff00 && glGetError() == GL_NO_ERROR,
+        "indexed subimage uploads use index-to-RGBA mapping");
+}
+
+SXGL_CASE("3.6 and 4.3: pixel operation errors", rejects_bad_enum_dimension_and_begin_end)
+{
+    Context context(16, 16);
+    GLubyte pixel[4] = {};
+    glDrawPixels(-1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    check(glGetError() == GL_INVALID_VALUE, "DrawPixels rejects negative dimensions");
+    glDrawPixels(1, 1, GL_RGBA, GL_BITMAP, pixel);
+    check(glGetError() == GL_INVALID_ENUM, "GL_BITMAP only encodes index pixels");
+    glReadPixels(0, 0, 1, 1, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, pixel);
+    check(glGetError() == GL_INVALID_OPERATION, "RGBA contexts cannot read colour indices");
+    glCopyPixels(0, 0, 1, 1, GL_RGB);
+    check(glGetError() == GL_INVALID_ENUM, "CopyPixels requires a buffer selector");
+    const auto check_inside = [](const auto& draw, const char* name) {
+        glBegin(GL_POINTS);
+        draw();
+        glEnd();
+        check(glGetError() == GL_INVALID_OPERATION, name);
+    };
+    check_inside([&] { glDrawPixels(1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel); }, "DrawPixels inside Begin");
+    check_inside([&] { glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel); }, "ReadPixels inside Begin");
+    check_inside([] { glCopyPixels(0, 0, 1, 1, GL_COLOR); }, "CopyPixels inside Begin");
+    check_inside([] { glPixelZoom(2, 2); }, "PixelZoom inside Begin");
+    check_inside([] { glPixelTransferi(GL_MAP_COLOR, 1); }, "PixelTransfer inside Begin");
+    check_inside([] { const GLfloat zero = 0; glPixelMapfv(GL_PIXEL_MAP_R_TO_R, 1, &zero); }, "PixelMap inside Begin");
 }
 
 // --- Lighting --------------------------------------------------------------

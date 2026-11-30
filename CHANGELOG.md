@@ -14,6 +14,9 @@ changes not released yet; each released version has its own file in
 - **SUN programs open shared libraries at run time: `sxn_library_open`, `sxn_library_symbol`, `sxn_library_close`,
   `sxn_library_address` (SDK 2.0)**, `<dlfcn.h>`'s counterpart over the same loader. A program that uses them exports
   its runtime: `DLOPEN`, `build-user.sh --export-dynamic`. [Run-time loading in SUN](docs/kernel/SHARED_LIBRARIES.md#run-time-loading-in-sun).
+- **SxGL draws, reads and copies colour, depth and stencil rectangles on software and VirGL (SDK 2.0).**
+  `glDrawPixels`, `glReadPixels` and `glCopyPixels` use GL pixel transfer and lookup tables.
+  `glPixelZoom` scales or reflects drawn and copied rectangles.
 - **SxGL draws one-bit images with `glRasterPos` and `glBitmap` on software and VirGL (SDK 2.0).**
   `glPixelStore` configures row alignment and offsets for bitmaps and texture uploads.
 - **SxGL provides 8-bit stencil buffers on software and VirGL (SDK 2.0).**
