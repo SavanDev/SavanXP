@@ -98,11 +98,12 @@ and the order of work are in
 - **The two backends agree to the edge pixel.** The shaders interpolate colour
   and fog linearly in screen space, as the software spans do. `sxgltest`
   (`./build.sh smoke sxgl-gpu-test --gl`) draws scenes with both (state,
-  textures, lighting, mipmaps, points and lines, polygon offset, colour masking, and stencil) with a
-  tolerance of 6 per channel. The state, texture, lighting and mipmap scenes
-  allow 0.5% of pixels past that tolerance. The scenes for points and lines,
-  polygon offset, colour masking, and stencil require every pixel within it. Where a texel edge
-  falls exactly on a pixel centre the two may pick different texels.
+  textures, lighting, mipmaps, points and lines, polygon offset, colour
+  masking, stencil, and bitmaps) with a tolerance of 6 per channel. The state,
+  texture, lighting and mipmap scenes allow 0.5% of pixels past that tolerance.
+  The scenes for points and lines, polygon offset, colour masking, stencil,
+  and bitmaps require every pixel within it. Where a texel edge falls exactly
+  on a pixel centre the two may pick different texels.
 - **Without a 3D device, or when the GPU refuses a call later, the context
   rasterizes in software.** A failure mid-frame loses what that frame drew on
   the GPU.
@@ -216,6 +217,24 @@ backend sees it. `glShadeModel(GL_FLAT)` uses the provoking vertex GL names
 tests precede depth testing (`glDepthFunc`, `glDepthMask`) and blending
 (`glBlendFunc`, all GL 1.1 factors). Culling uses `GL_CULL_FACE`,
 `glCullFace` and `glFrontFace`.
+
+**Raster position and bitmaps.** The 2-, 3- and 4-component `glRasterPos`
+forms capture window position, clip W, colour (lit when lighting is enabled),
+texture coordinates and eye-space depth. The `GL_CURRENT_RASTER_*` queries
+report that state, including whether the position survived clipping.
+`glBitmap` subtracts the bitmap origin from the raster position and rounds
+down to place the lower-left bit. A valid position moves by the specified
+increment even when the bitmap is empty or scissored. Software draws
+horizontal runs of set bits through the span pipeline, and VirGL draws the
+same runs as quads.
+Both use the captured attributes and the fragment state at draw time.
+
+**Pixel storage.** `glPixelStorei` and `glPixelStoref` set per-context pack
+and unpack parameters, with four-byte row alignment by default. Bitmap
+unpacking honors row length, row and pixel skips, alignment and bit order.
+The supported byte-component texture uploads also honor the unpack row
+layout. Set `GL_UNPACK_ALIGNMENT` to 1 for tightly packed rows whose size in
+bytes is not a multiple of four.
 
 **Stencil.** Each context has eight stencil bits per pixel. `GL_STENCIL_TEST`
 enables the comparison from `glStencilFunc` with a reference clamped to

@@ -158,7 +158,7 @@ header and `SXGL.md`:
 | Transform | The texture matrix; the `d` variants of the matrix calls; user clip planes (`glClipPlane`, at least 6); `glTexGen` (object linear, eye linear, sphere map) |
 | Lighting | **Done:** specular and `GL_SHININESS`, 8 lights, two-sided lighting, the local viewer, `GL_NORMALIZE` honoured, every `glLight`/`glLightModel`/`glMaterial` variant and their `glGet` |
 | Textures | **Done:** mipmaps, levels in `glTexImage2D` and the four mipmap minification filters. **Missing:** 1D textures; borders; proxy textures; `glCopyTexImage`/`glCopyTexSubImage`; `glGetTexImage`; `GL_BLEND` environment and its colour; priorities and residency; the remaining internal formats and pixel types; `glTexParameterf/fv` |
-| Pixels | `glRasterPos`, `glBitmap`, `glDrawPixels`, `glReadPixels`, `glCopyPixels`, `glPixelStore`, `glPixelTransfer`, `glPixelMap`, `glPixelZoom` |
+| Pixels | **Done:** `glRasterPos`, `glBitmap`, `glPixelStore`. **Missing:** `glDrawPixels`, `glReadPixels`, `glCopyPixels`, `glPixelTransfer`, `glPixelMap`, `glPixelZoom` |
 | Fragment and framebuffer | **Done:** `glColorMask`; 8-bit stencil test, operations, masks and clears. **Missing:** `glLogicOp`; dithering (accepted); `glDrawBuffer`/`glReadBuffer` |
 | Display lists | `glNewList`, `glEndList`, `glCallList(s)`, `glGenLists`, `glDeleteLists`, `glIsList`, `glListBase` |
 | Evaluators | `glMap1`/`glMap2`, `glEvalCoord`, `glEvalPoint`, `glMapGrid`, `glEvalMesh` |

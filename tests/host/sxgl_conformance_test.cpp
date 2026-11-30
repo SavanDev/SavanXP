@@ -1011,6 +1011,201 @@ SXGL_CASE("4.2.3: stencil clears", respects_scissor_and_mask_with_tests_disabled
         "reattaching resets stencil contents and retains stencil state");
 }
 
+// --- Raster position, bitmap and storage ----------------------------------
+
+SXGL_CASE("2.12: raster position", transforms_and_captures_associated_state)
+{
+    Context context(16, 16);
+    GLfloat position[4], colour[4], tex[4], distance;
+    GLboolean valid;
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, position);
+    glGetFloatv(GL_CURRENT_RASTER_COLOR, colour);
+    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
+    check(position[0] == 0 && position[1] == 0 && position[2] == 0 && position[3] == 1 && valid,
+        "the default is window origin and valid");
+    check(colour[0] == 1 && colour[1] == 1 && colour[2] == 1 && colour[3] == 1,
+        "the initial raster colour is white");
+
+    glViewport(2, 4, 8, 8);
+    glDepthRange(0.25, 0.75);
+    glTranslatef(0.5f, -0.5f, 0.25f);
+    glColor4f(0.25f, 0.5f, 1.0f, 0.75f);
+    glTexCoord2f(0.75f, 0.25f);
+    const GLdouble coords[] = {0, 0, 0, 2};
+    glRasterPos4dv(coords);
+    glLoadIdentity();
+    glColor3f(0, 0, 0);
+    glTexCoord2f(0, 0);
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, position);
+    glGetFloatv(GL_CURRENT_RASTER_COLOR, colour);
+    glGetFloatv(GL_CURRENT_RASTER_TEXTURE_COORDS, tex);
+    glGetFloatv(GL_CURRENT_RASTER_DISTANCE, &distance);
+    check(position[0] == 8 && position[1] == 6 && position[2] == 0.5625f && position[3] == 2,
+        "raster position uses the modelview, viewport, depth range and clip W");
+    check(colour[0] == 0.25f && colour[1] == 0.5f && colour[2] == 1 && colour[3] == 0.75f &&
+            tex[0] == 0.75f && tex[1] == 0.25f && tex[2] == 0 && tex[3] == 1 && distance == 0.25f,
+        "raster attributes survive subsequent current attribute and matrix changes");
+
+    glRasterPos2i(-2, 0);
+    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
+    check(!valid, "a position outside the clip volume is invalid");
+    glBegin(GL_POINTS);
+    glRasterPos2s(0, 0);
+    glEnd();
+    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
+    check(glGetError() == GL_INVALID_OPERATION && !valid, "RasterPos inside Begin/End leaves the position invalid");
+    const GLshort edge[] = {-1, 1, 0};
+    glRasterPos3sv(edge);
+    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
+    check(glGetError() == GL_NO_ERROR && valid, "the clip-volume boundary is included");
+}
+
+SXGL_CASE("3.7: bitmaps", applies_origin_and_motion_and_uses_default_row_padding)
+{
+    Context context(16, 16);
+    GLfloat position[4];
+    primitive_view();
+    glColor3ub(255, 0, 0);
+    glRasterPos2f(5.75f, 6.25f);
+    glColor3ub(0, 0, 255);
+    const GLubyte mask[] = {0x80, 0xff, 0xff, 0xff, 0x40};
+    glBitmap(2, 2, 1.0f, 0.5f, 3.25f, -2.25f, mask);
+    check(window_pixel(context, 4, 5) == 0xff0000u && window_pixel(context, 5, 5) == 0 &&
+            window_pixel(context, 4, 6) == 0 && window_pixel(context, 5, 6) == 0xff0000u,
+        "bits are MSB-first in bottom-up rows aligned to four bytes");
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, position);
+    check(position[0] == 9 && position[1] == 4 && position[2] == 0.5f && position[3] == 1,
+        "bitmap movement preserves raster depth and clip W");
+    glBitmap(0, 0, 0, 0, -1, 1, nullptr);
+    glBitmap(1, 1, 0, 0, 0, 0, mask);
+    check(window_pixel(context, 8, 5) == 0xff0000u, "an empty bitmap still moves the raster position");
+
+    glRasterPos2i(17, 0);
+    glBitmap(1, 1, 0, 0, -16, 1, mask);
+    GLboolean valid;
+    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
+    check(!valid && window_pixel(context, 1, 1) == 0, "an invalid raster position discards the bitmap and its motion");
+    glRasterPos2i(2, 2);
+    glBitmap(-1, 1, 0, 0, 1, 1, mask);
+    check(glGetError() == GL_INVALID_VALUE, "negative bitmap dimensions are rejected");
+    glBegin(GL_POINTS);
+    glBitmap(1, 1, 0, 0, 1, 1, mask);
+    glEnd();
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, position);
+    check(glGetError() == GL_INVALID_OPERATION && position[0] == 2 && position[1] == 2 &&
+            window_pixel(context, 2, 2) == 0, "invalid bitmap calls neither move nor draw");
+}
+
+SXGL_CASE("2.12 and 3.7: raster lighting and fog", captures_lit_colour_and_applies_current_fog)
+{
+    Context context(16, 16);
+    primitive_view();
+    const GLfloat black[] = {0, 0, 0, 1};
+    const GLfloat red[] = {1, 0, 0, 1};
+    const GLfloat blue[] = {0, 0, 1, 1};
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, black);
+    glMaterialfv(GL_FRONT, GL_EMISSION, red);
+    glEnable(GL_LIGHTING);
+    glRasterPos3f(3.5f, 3.5f, -0.5f);
+    glMaterialfv(GL_FRONT, GL_EMISSION, blue);
+    glDisable(GL_LIGHTING);
+    glFogfv(GL_FOG_COLOR, blue);
+    glFogi(GL_FOG_MODE, GL_LINEAR);
+    glFogf(GL_FOG_START, 0);
+    glFogf(GL_FOG_END, 1);
+    glEnable(GL_FOG);
+    const GLubyte bit = 0x80;
+    glBitmap(1, 1, 0, 0, 0, 0, &bit);
+    uint32_t result = window_pixel(context, 3, 3);
+    check(near(channel(result, 16), 0.5, 1) && near(channel(result, 0), 0.5, 1) &&
+            channel(result, 8) == 0 && glGetError() == GL_NO_ERROR,
+        "bitmap fog uses the captured distance and lit colour with the current fog settings");
+}
+
+SXGL_CASE("3.6.1: pixel storage", state_conversion_and_bit_offsets)
+{
+    Context context(16, 16);
+    GLint value = 0;
+    GLfloat floating = 0;
+    GLboolean boolean = GL_FALSE;
+    glGetIntegerv(GL_PACK_ALIGNMENT, &value);
+    check(value == 4, "pack alignment defaults to four bytes");
+    glPixelStorei(GL_PACK_SKIP_ROWS, 16777217);
+    glGetIntegerv(GL_PACK_SKIP_ROWS, &value);
+    check(value == 16777217, "integer storage queries preserve all integer bits");
+    glPixelStoref(GL_UNPACK_ROW_LENGTH, 8.7f);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 7);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 1);
+    glPixelStoref(GL_UNPACK_LSB_FIRST, -0.1f);
+    glPixelStorei(GL_UNPACK_SWAP_BYTES, -3);
+    glGetFloatv(GL_UNPACK_ROW_LENGTH, &floating);
+    glGetBooleanv(GL_UNPACK_LSB_FIRST, &boolean);
+    glGetIntegerv(GL_UNPACK_SWAP_BYTES, &value);
+    check(floating == 9 && boolean && value == 1, "floating values round for integers and use nonzero for booleans");
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 3);
+    check(glGetError() == GL_INVALID_VALUE, "non-power-of-two alignment is rejected");
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, -1);
+    check(glGetError() == GL_INVALID_VALUE, "negative offsets are rejected");
+    glPixelStorei(GL_CURRENT_RASTER_POSITION_VALID, 0);
+    check(glGetError() == GL_INVALID_ENUM, "non-storage tokens are rejected");
+    glBegin(GL_POINTS);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "pixel storage is client state set outside Begin/End");
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &value);
+    check(value == 2, "an invalid storage call preserves the previous alignment");
+
+    primitive_view();
+    glRasterPos2i(2, 3);
+    const GLubyte mask[] = {0xff, 0xff, 0x80, 0x01, 0x00, 0x02};
+    glBitmap(3, 2, 0, 0, 0, 0, mask);
+    check(window_pixel(context, 2, 3) == 0xffffffu && window_pixel(context, 3, 3) == 0xffffffu &&
+            window_pixel(context, 4, 3) == 0 && window_pixel(context, 4, 4) == 0xffffffu &&
+            window_pixel(context, 2, 4) == 0 && window_pixel(context, 3, 4) == 0,
+        "row and bit offsets apply before alignment and LSB-first extraction across bytes");
+    {
+        Context other(16, 16);
+        glGetIntegerv(GL_UNPACK_ALIGNMENT, &value);
+        check(value == 4, "pixel storage state belongs to the context");
+    }
+}
+
+SXGL_CASE("3.6.1: texture unpack", aligns_uploads_and_applies_subimage_skips)
+{
+    Context context(16, 16);
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    const GLubyte image[] = {255, 0, 0, 0, 0, 255, 0};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 1, 2, 0, GL_RGB, GL_UNSIGNED_BYTE, image);
+    glEnable(GL_TEXTURE_2D);
+    primitive_view();
+    glTexCoord2f(0.5f, 0.75f);
+    glRasterPos2i(3, 3);
+    const GLubyte bit = 0x80;
+    glBitmap(1, 1, 0, 0, 0, 0, &bit);
+    check(window_pixel(context, 3, 3) == 0x00ff00u,
+        "bitmap samples at captured texture coordinates and the RGB upload has four-byte rows");
+
+    const GLubyte source[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255};
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 2);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 1);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 1);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 1, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, source);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+    glRasterPos2i(4, 3);
+    glTexCoord2f(0.5f, 0.25f);
+    glBitmap(1, 1, 0, 0, 0, 0, &bit);
+    check(window_pixel(context, 4, 3) == 0x0000ffu && glGetError() == GL_NO_ERROR,
+        "subimage source skips are independent of destination and later texture coordinates");
+}
+
 // --- Lighting --------------------------------------------------------------
 
 std::string rgb(uint32_t colour)

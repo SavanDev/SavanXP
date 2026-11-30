@@ -258,7 +258,11 @@ int main(void) {
            lives_in((const void*)shared.get_proc_address("glStencilFunc"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glStencilOp"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glStencilMask"), "libsxgl") &&
-           lives_in((const void*)shared.get_proc_address("glClearStencil"), "libsxgl"));
+           lives_in((const void*)shared.get_proc_address("glClearStencil"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glRasterPos4dv"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glBitmap"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPixelStorei"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPixelStoref"), "libsxgl"));
     report("glPolygonMode is absent", shared.get_proc_address("glPolygonMode") == 0);
     report("glNotACall is absent", shared.get_proc_address("glNotACall") == 0);
 

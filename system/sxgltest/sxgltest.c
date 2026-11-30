@@ -866,6 +866,78 @@ static void draw_stencil(void)
     glDisable(GL_STENCIL_TEST);
 }
 
+static void draw_bitmaps(void)
+{
+    static const GLubyte mask[] = {0xff, 0xff, 0x80, 0x01, 0x00, 0x02};
+    static const GLubyte pair[] = {0xc0};
+    GLfloat position[4];
+    GLboolean valid;
+
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, WIDTH, 0, HEIGHT, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glClearColor(0, 0, 0, 1);
+    glClearDepth(0.5);
+    glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+
+    glColor3ub(255, 255, 0);
+    glRasterPos2f(20.5f, 20.5f);
+    glColor3ub(255, 0, 0);
+    glPixelStoref(GL_UNPACK_ROW_LENGTH, 8.7f);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 7);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 1);
+    glPixelStorei(GL_UNPACK_LSB_FIRST, 1);
+    glScissor(20, 19, 20, 4);
+    glEnable(GL_SCISSOR_TEST);
+    glBitmap(3, 2, 0.75f, 0.75f, 8.0f, 0.0f, mask);
+    glDisable(GL_SCISSOR_TEST);
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, position);
+    check(position[0] > 28.49f && position[0] < 28.51f && position[1] > 20.49f && position[1] < 20.51f, "bitmap motion is applied even when parts are scissored");
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_UNPACK_LSB_FIRST, 0);
+    glBitmap(2, 1, 0, 0, 0, 0, pair);
+
+    glRasterPos2i(-1, 40);
+    glBitmap(2, 1, -41, 0, 41, 0, pair);
+    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
+    check(!valid, "Bitmap preserves an invalid current raster position");
+
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    glEnable(GL_ALPHA_TEST);
+    glDepthFunc(GL_LESS);
+    glAlphaFunc(GL_GREATER, 0.5f);
+    glStencilFunc(GL_ALWAYS, 5, 0xff);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glColor4ub(255, 255, 255, 0);
+    glRasterPos3f(40.5f, 50.5f, 1);
+    glBitmap(2, 1, 0, 0, 0, 0, pair);
+    glColor4ub(255, 255, 255, 255);
+    glRasterPos3f(41.5f, 50.5f, 1);
+    glBitmap(2, 1, 0, 0, 0, 0, pair);
+    glRasterPos3f(43.5f, 50.5f, -1);
+    glBitmap(2, 1, 0, 0, 0, 0, pair);
+
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_ALPHA_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glStencilFunc(GL_EQUAL, 5, 0xff);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glColor3ub(0, 255, 255);
+    glRasterPos2f(40.5f, 50.5f);
+    glBitmap(5, 1, 0, 0, 0, 0, (const GLubyte[]){0xf8});
+    glDisable(GL_STENCIL_TEST);
+}
+
 static int channel_distance(uint32_t a, uint32_t b, int shift)
 {
     int left = (int)((a >> shift) & 0xffu);
@@ -1041,6 +1113,18 @@ int main(void)
         check(pixel_at(&gpu, 20 + i * 32, HEIGHT - 1 - 80) == 0xff00ffu,
             "alpha, stencil and depth outcomes leave the expected stencil value");
     }
+    compare_scene("bitmaps", draw_bitmaps, software_context, &software, gpu_context, &gpu, 0);
+    check(pixel_at(&gpu, 19, HEIGHT - 1 - 19) == 0 &&
+            pixel_at(&gpu, 20, HEIGHT - 1 - 19) == 0xffff00u &&
+            pixel_at(&gpu, 21, HEIGHT - 1 - 20) == 0xffff00u &&
+            pixel_at(&gpu, 28, HEIGHT - 1 - 20) == 0xffff00u &&
+            pixel_at(&gpu, 40, HEIGHT - 1 - 40) == 0,
+        "bitmap origin, packed rows, scissor, motion and captured colour");
+    check(pixel_at(&gpu, 40, HEIGHT - 1 - 50) == 0 &&
+            pixel_at(&gpu, 41, HEIGHT - 1 - 50) == 0x00ffffu &&
+            pixel_at(&gpu, 42, HEIGHT - 1 - 50) == 0x00ffffu &&
+            pixel_at(&gpu, 43, HEIGHT - 1 - 50) == 0,
+        "bitmap alpha and depth tests gate stencil writes even with the colour mask disabled");
     check(sxgl_context_backend(gpu_context) == gpu_backend, "the selected backend stays active");
 
     sxgl_context_destroy(gpu_context);

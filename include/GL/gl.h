@@ -220,6 +220,28 @@ typedef double GLclampd;
 #define GL_UNSIGNED_INT 0x1405
 #define GL_FLOAT 0x1406
 
+/* Raster position */
+#define GL_CURRENT_RASTER_COLOR 0x0B04
+#define GL_CURRENT_RASTER_INDEX 0x0B05
+#define GL_CURRENT_RASTER_TEXTURE_COORDS 0x0B06
+#define GL_CURRENT_RASTER_POSITION 0x0B07
+#define GL_CURRENT_RASTER_POSITION_VALID 0x0B08
+#define GL_CURRENT_RASTER_DISTANCE 0x0B09
+
+/* Pixel storage */
+#define GL_UNPACK_SWAP_BYTES 0x0CF0
+#define GL_UNPACK_LSB_FIRST 0x0CF1
+#define GL_UNPACK_ROW_LENGTH 0x0CF2
+#define GL_UNPACK_SKIP_ROWS 0x0CF3
+#define GL_UNPACK_SKIP_PIXELS 0x0CF4
+#define GL_UNPACK_ALIGNMENT 0x0CF5
+#define GL_PACK_SWAP_BYTES 0x0D00
+#define GL_PACK_LSB_FIRST 0x0D01
+#define GL_PACK_ROW_LENGTH 0x0D02
+#define GL_PACK_SKIP_ROWS 0x0D03
+#define GL_PACK_SKIP_PIXELS 0x0D04
+#define GL_PACK_ALIGNMENT 0x0D05
+
 /* Pixel formats for glTexImage2D */
 #define GL_ALPHA 0x1906
 #define GL_RGB 0x1907
@@ -335,6 +357,35 @@ GLAPI void APIENTRY glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y
     GLenum format, GLenum type, const GLvoid* pixels);
 GLAPI void APIENTRY glTexParameteri(GLenum target, GLenum name, GLint value);
 GLAPI void APIENTRY glTexEnvi(GLenum target, GLenum name, GLint value);
+
+GLAPI void APIENTRY glRasterPos2d(GLdouble x, GLdouble y);
+GLAPI void APIENTRY glRasterPos2dv(const GLdouble* coords);
+GLAPI void APIENTRY glRasterPos3d(GLdouble x, GLdouble y, GLdouble z);
+GLAPI void APIENTRY glRasterPos3dv(const GLdouble* coords);
+GLAPI void APIENTRY glRasterPos4d(GLdouble x, GLdouble y, GLdouble z, GLdouble w);
+GLAPI void APIENTRY glRasterPos4dv(const GLdouble* coords);
+GLAPI void APIENTRY glRasterPos2f(GLfloat x, GLfloat y);
+GLAPI void APIENTRY glRasterPos2fv(const GLfloat* coords);
+GLAPI void APIENTRY glRasterPos3f(GLfloat x, GLfloat y, GLfloat z);
+GLAPI void APIENTRY glRasterPos3fv(const GLfloat* coords);
+GLAPI void APIENTRY glRasterPos4f(GLfloat x, GLfloat y, GLfloat z, GLfloat w);
+GLAPI void APIENTRY glRasterPos4fv(const GLfloat* coords);
+GLAPI void APIENTRY glRasterPos2i(GLint x, GLint y);
+GLAPI void APIENTRY glRasterPos2iv(const GLint* coords);
+GLAPI void APIENTRY glRasterPos3i(GLint x, GLint y, GLint z);
+GLAPI void APIENTRY glRasterPos3iv(const GLint* coords);
+GLAPI void APIENTRY glRasterPos4i(GLint x, GLint y, GLint z, GLint w);
+GLAPI void APIENTRY glRasterPos4iv(const GLint* coords);
+GLAPI void APIENTRY glRasterPos2s(GLshort x, GLshort y);
+GLAPI void APIENTRY glRasterPos2sv(const GLshort* coords);
+GLAPI void APIENTRY glRasterPos3s(GLshort x, GLshort y, GLshort z);
+GLAPI void APIENTRY glRasterPos3sv(const GLshort* coords);
+GLAPI void APIENTRY glRasterPos4s(GLshort x, GLshort y, GLshort z, GLshort w);
+GLAPI void APIENTRY glRasterPos4sv(const GLshort* coords);
+GLAPI void APIENTRY glBitmap(GLsizei width, GLsizei height, GLfloat xorig, GLfloat yorig, GLfloat xmove,
+    GLfloat ymove, const GLubyte* bitmap);
+GLAPI void APIENTRY glPixelStoref(GLenum name, GLfloat value);
+GLAPI void APIENTRY glPixelStorei(GLenum name, GLint value);
 
 GLAPI void APIENTRY glPointSize(GLfloat size);
 GLAPI void APIENTRY glLineWidth(GLfloat width);
