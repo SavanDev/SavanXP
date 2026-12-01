@@ -345,9 +345,8 @@ bool attach_dynamic_storage(vfs::Vnode& node, bool truncate_existing) {
         }
 
         if (!truncate_existing && node.data != nullptr && node.size != 0) {
-            const size_t to_copy = node.size < kDynamicFileCapacity ? node.size : kDynamicFileCapacity;
-            memcpy(file->storage, node.data, to_copy);
-            file->size = to_copy;
+            memcpy(file->storage, node.data, node.size);
+            file->size = node.size;
         }
 
         node.data = file->storage;
@@ -356,6 +355,7 @@ bool attach_dynamic_storage(vfs::Vnode& node, bool truncate_existing) {
     }
 
     if (truncate_existing) {
+        ++node.content_generation;
         node.size = 0;
     }
 
@@ -1036,11 +1036,23 @@ Vnode* open(const cred::Credentials& who, const char* path, uint32_t flags, uint
         // (docs/kernel/USERS_AND_PERMISSIONS.md#what-the-check-covers).
         const uint32_t want = ((flags & SAVANXP_OPEN_READ) != 0 ? kAccessRead : 0u) |
             ((wants_write || wants_truncate) ? kAccessWrite : 0u);
-        if (!ancestors_searchable(who, index) || !permits(who, node, want)) {
+        if (!ancestors_searchable(who, index)) {
+            g_last_error = SX_EACCES;
+            return nullptr;
+        }
+        if (wants_create && (flags & SAVANXP_OPEN_EXCLUSIVE) != 0) {
+            g_last_error = SX_EEXIST;
+            return nullptr;
+        }
+        if (!permits(who, node, want)) {
             g_last_error = SX_EACCES;
             return nullptr;
         }
         if ((wants_write || wants_truncate) && node.backend == Backend::memory) {
+            if (!wants_truncate && !node.writable && node.size > kDynamicFileCapacity) {
+                g_last_error = SX_ENOSPC;
+                return nullptr;
+            }
             if (!attach_dynamic_storage(node, wants_truncate)) {
                 g_last_error = SX_ENOMEM;
                 return nullptr;
@@ -1057,11 +1069,12 @@ Vnode* open(const cred::Credentials& who, const char* path, uint32_t flags, uint
                     return nullptr;
                 }
                 const fs::Status truncated = node.volume_driver->write(node, 0, nullptr, 0, true, written);
+                // A failed truncation may already have changed the file.
+                ++node.content_generation;
                 if (!fs::ok(truncated)) {
                     g_last_error = fs::error_of(truncated);
                     return nullptr;
                 }
-                ++node.content_generation;
             }
         }
         return &node;
@@ -1666,11 +1679,11 @@ bool truncate(const cred::Credentials& who, const char* path, size_t size) {
                 return false;
             }
             const fs::Status truncated = node.volume_driver->truncate(node, size);
+            ++node.content_generation;
             if (!fs::ok(truncated)) {
                 g_last_error = fs::error_of(truncated);
                 return false;
             }
-            ++node.content_generation;
             return true;
         }
         default:
@@ -2143,6 +2156,7 @@ void close_cursor(DirCursor& cursor) {
 
 const Vnode* next_entry(DirCursor& cursor) {
     if (!cursor.open || cursor.directory == nullptr) {
+        g_last_error = SX_EBADF;
         return nullptr;
     }
     g_last_error = 0;
@@ -2161,6 +2175,7 @@ const Vnode* next_entry(DirCursor& cursor) {
             return &entry;
         }
     }
+    g_last_error = 0;
     return nullptr;
 }
 

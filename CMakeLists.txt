@@ -896,6 +896,7 @@ add_test(NAME sxgui-design-test COMMAND savanxp-sxgui-design-test)
 add_executable(savanxp-sxgl-test
     system/gfx/sxgl.c
     system/gfx/sxgl_gpu.c
+    system/gfx/sxgl_procs.c
     tests/host/sxgl_gpu_device_stub.c
     tests/host/sxgl_test.cpp)
 target_include_directories(savanxp-sxgl-test PRIVATE "${CMAKE_SOURCE_DIR}/include" "${CMAKE_SOURCE_DIR}/system/gfx")
@@ -903,6 +904,21 @@ set_target_properties(savanxp-sxgl-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_
 find_library(SAVANXP_HOST_LIBM m)
 if(SAVANXP_HOST_LIBM)
     target_link_libraries(savanxp-sxgl-test PRIVATE ${SAVANXP_HOST_LIBM})
+endif()
+# SxGL against the specification (docs/roadmaps/open/SXGL_VERSIONS_ROADMAP.md):
+# the conformance cases each version adds, starting with the binding.
+add_executable(savanxp-sxgl-conformance-test
+    system/gfx/sxgl.c
+    system/gfx/sxgl_gpu.c
+    system/gfx/sxgl_procs.c
+    tests/host/sxgl_gpu_device_stub.c
+    tests/host/sxgl_conformance_test.cpp)
+target_include_directories(savanxp-sxgl-conformance-test PRIVATE "${CMAKE_SOURCE_DIR}/include" "${CMAKE_SOURCE_DIR}/system/gfx")
+target_compile_definitions(savanxp-sxgl-conformance-test PRIVATE
+    "SXGL_GL_HEADER=\"${CMAKE_SOURCE_DIR}/include/GL/gl.h\"")
+set_target_properties(savanxp-sxgl-conformance-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
+if(SAVANXP_HOST_LIBM)
+    target_link_libraries(savanxp-sxgl-conformance-test PRIVATE ${SAVANXP_HOST_LIBM})
 endif()
 
 add_executable(savanxp-audio-test
@@ -1016,6 +1032,12 @@ target_include_directories(savanxp-imgview-test PRIVATE "${CMAKE_SOURCE_DIR}/sys
 target_compile_options(savanxp-imgview-test PRIVATE -O1 -Wall -Wextra)
 add_test(NAME imgview-view-test COMMAND savanxp-imgview-test)
 
+# Web Viewer's favorites: the list, its names and the text it is saved as.
+add_executable(savanxp-webview-favorites-test system/webview/favorites.c tests/host/webview_favorites_test.c)
+target_include_directories(savanxp-webview-favorites-test PRIVATE "${CMAKE_SOURCE_DIR}/system/webview")
+target_compile_options(savanxp-webview-favorites-test PRIVATE -O1 -Wall -Wextra)
+add_test(NAME webview-favorites-test COMMAND savanxp-webview-favorites-test)
+
 # SUN's DNS wire format (include/sxn/sxndns.h): replies that belong to someone
 # else, replies whose bytes lie, every cut of a good reply and TCP framing.
 add_executable(savanxp-sxndns-message-test system/runtime/sxndns_message.c
@@ -1047,6 +1069,22 @@ target_compile_options(savanxp-webengine-test PRIVATE -O1 -Wall -Wextra)
 # With AddressSanitizer where the host has it: its leak checker sees every
 # malloc in the process, the libraries' too, so a reference the glue keeps by
 # mistake -- which keeps a whole document alive -- fails the test.
+# Web Viewer's layout (docs/desktop/WEBVIEWER_ENGINE.md#the-box-tree): every
+# corpus page with an expectation beside it, laid out with fixed fonts.
+add_executable(savanxp-webengine-layout-test
+    system/webview/engine/webengine.c
+    system/webview/engine/webengine_box.c
+    system/webview/engine/webengine_html.c
+    system/webview/engine/webengine_layout.c
+    system/webview/engine/webengine_lines.c
+    system/webview/engine/webengine_paint.c
+    system/webview/engine/webengine_table.c
+    system/webview/engine/webengine_select.c
+    tests/host/webengine_layout_test.c)
+target_include_directories(savanxp-webengine-layout-test PRIVATE "${CMAKE_SOURCE_DIR}/system/webview/engine")
+target_link_libraries(savanxp-webengine-layout-test PRIVATE netsurf_css_host netsurf_dom_host)
+target_compile_options(savanxp-webengine-layout-test PRIVATE -O1 -Wall -Wextra)
+add_test(NAME webengine-layout-test COMMAND savanxp-webengine-layout-test "${CMAKE_SOURCE_DIR}/tools/webview-test-www")
 include(CheckCSourceCompiles)
 # The toolchain makes try_compile build a static library; the probe must link.
 set(SAVANXP_SAVED_TRY_COMPILE_TYPE "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
@@ -1058,8 +1096,10 @@ unset(CMAKE_REQUIRED_FLAGS)
 unset(CMAKE_REQUIRED_LINK_OPTIONS)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE "${SAVANXP_SAVED_TRY_COMPILE_TYPE}")
 if(SAVANXP_HOST_LINKS_ASAN)
-    target_compile_options(savanxp-webengine-test PRIVATE -fsanitize=address -fno-omit-frame-pointer)
-    target_link_options(savanxp-webengine-test PRIVATE -fsanitize=address)
+    foreach(test_target savanxp-webengine-test savanxp-webengine-layout-test)
+        target_compile_options(${test_target} PRIVATE -fsanitize=address -fno-omit-frame-pointer)
+        target_link_options(${test_target} PRIVATE -fsanitize=address)
+    endforeach()
 endif()
 add_test(NAME webengine-test COMMAND savanxp-webengine-test "${CMAKE_SOURCE_DIR}/tools/webview-test-www")
 
@@ -1383,6 +1423,12 @@ target_compile_options(savanxp-device-inventory-test PRIVATE -O1 -Wall -Wextra -
 set_target_properties(savanxp-device-inventory-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
 add_test(NAME device-inventory-test COMMAND savanxp-device-inventory-test)
 
+add_executable(savanxp-file-copy-error-test subsystems/posix/userland/file_copy.c tests/host/file_copy_error_test.c)
+target_include_directories(savanxp-file-copy-error-test PRIVATE "${CMAKE_SOURCE_DIR}/subsystems/posix/userland")
+target_compile_options(savanxp-file-copy-error-test PRIVATE -UNDEBUG -idirafter "${CMAKE_SOURCE_DIR}/subsystems/posix/sdk/v1/include")
+target_link_options(savanxp-file-copy-error-test PRIVATE -Wl,--wrap=readdir -Wl,--wrap=rename)
+add_test(NAME file-copy-error-test COMMAND savanxp-file-copy-error-test)
+
 add_executable(savanxp-lifecycle-test kernel/lifecycle.cpp tests/host/lifecycle_test.cpp)
 target_include_directories(savanxp-lifecycle-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
 target_compile_options(savanxp-lifecycle-test PRIVATE -O1 -Wall -Wextra -Werror)
@@ -1424,10 +1470,11 @@ target_link_options(savanxp-compositor-effects-test PRIVATE -Wl,--gc-sections)
 add_test(NAME compositor-effects-test COMMAND savanxp-compositor-effects-test)
 
 add_custom_target(savanxp_tests
-    DEPENDS savanxp-sxgui-menu-test savanxp-sxgui-textedit-test savanxp-sxgui-propgrid-test savanxp-sxgui-iconview-test savanxp-sxgui-design-test savanxp-imgview-test savanxp-sxndns-message-test savanxp-sxnhttp-message-test savanxp-webengine-test savanxp-sxbasic-test savanxp-sxjpeg-test savanxp-compositor-effects-test savanxp-cursor-cur-test savanxp-audio-preference-io-test savanxp-kernel-memory-compare-test savanxp-random-crypto-test savanxp-pointer-motion-test savanxp-region-list-test savanxp-framebuffer-layout-test savanxp-device-inventory-test savanxp-lifecycle-test savanxp-audio-preferences-test savanxp-audio-peak-meter-test savanxp-audio-devices-test savanxp-azalia-capture-test savanxp-jack-policy-test savanxp-sxmidi-fm-test savanxp-azalia-test savanxp-gfx2d-test savanxp-sxgl-test savanxp-audio-test savanxp-partition-test savanxp-acpi-tables-test savanxp-iommu-tables-test savanxp-amd-vi-tables-test savanxp-sxdisk-test savanxp-block-writeback-test savanxp-sxfs-volume-test savanxp-sxfs-namespace-test savanxp-sxfs-vfs-test savanxp-sxfs-recovery-test savanxp-fs-registry-test savanxp-fat-volume-test savanxp-fat-vfs-test savanxp-kernel-audio-gain-test savanxp-ccleste-wav-test savanxp-sxmidi-test savanxp-doom-mus-test savanxp-sximg-test savanxp-sxfont-test savanxp-pixels-text-test savanxp-ui-face-files-test savanxp-sxfont-ui-test
+    DEPENDS savanxp-file-copy-error-test savanxp-sxgui-menu-test savanxp-sxgui-textedit-test savanxp-sxgui-propgrid-test savanxp-sxgui-iconview-test savanxp-sxgui-design-test savanxp-imgview-test savanxp-webview-favorites-test savanxp-sxndns-message-test savanxp-sxnhttp-message-test savanxp-webengine-test savanxp-webengine-layout-test savanxp-sxbasic-test savanxp-sxjpeg-test savanxp-compositor-effects-test savanxp-cursor-cur-test savanxp-audio-preference-io-test savanxp-kernel-memory-compare-test savanxp-random-crypto-test savanxp-pointer-motion-test savanxp-region-list-test savanxp-framebuffer-layout-test savanxp-device-inventory-test savanxp-lifecycle-test savanxp-audio-preferences-test savanxp-audio-peak-meter-test savanxp-audio-devices-test savanxp-azalia-capture-test savanxp-jack-policy-test savanxp-sxmidi-fm-test savanxp-azalia-test savanxp-gfx2d-test savanxp-sxgl-test savanxp-sxgl-conformance-test savanxp-audio-test savanxp-partition-test savanxp-acpi-tables-test savanxp-iommu-tables-test savanxp-amd-vi-tables-test savanxp-sxdisk-test savanxp-block-writeback-test savanxp-sxfs-volume-test savanxp-sxfs-namespace-test savanxp-sxfs-vfs-test savanxp-sxfs-recovery-test savanxp-fs-registry-test savanxp-fat-volume-test savanxp-fat-vfs-test savanxp-kernel-audio-gain-test savanxp-ccleste-wav-test savanxp-sxmidi-test savanxp-doom-mus-test savanxp-sximg-test savanxp-sxfont-test savanxp-pixels-text-test savanxp-ui-face-files-test savanxp-sxfont-ui-test
     COMMENT "Building SavanXP host tests")
 add_test(NAME gfx2d-test COMMAND savanxp-gfx2d-test)
 add_test(NAME sxgl-test COMMAND savanxp-sxgl-test)
+add_test(NAME sxgl-conformance-test COMMAND savanxp-sxgl-conformance-test)
 add_test(NAME audio-test COMMAND savanxp-audio-test)
 add_test(NAME kernel-audio-gain-test COMMAND savanxp-kernel-audio-gain-test)
 add_test(NAME ccleste-wav-test COMMAND savanxp-ccleste-wav-test)

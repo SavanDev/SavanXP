@@ -1,4 +1,5 @@
 #include "savanxp/libc.h"
+#include "savanxp/file_revision.h"
 
 #include <stdarg.h>
 
@@ -407,6 +408,10 @@ long unmap_view(void* base) {
     return syscall1(SAVANXP_SYS_UNMAP_VIEW, (unsigned long)base);
 }
 
+long protect_view(void* base, unsigned long flags) {
+    return syscall2(SAVANXP_SYS_PROTECT_VIEW, (unsigned long)base, flags);
+}
+
 long pipe_send_handle(int pipe_fd, int handle) {
     return syscall2(SAVANXP_SYS_PIPE_SEND_HANDLE, (unsigned long)pipe_fd, (unsigned long)handle);
 }
@@ -461,6 +466,22 @@ long set_realtime(const struct savanxp_realtime* value) {
 
 long savanxp_sync(void) {
     return syscall0(SAVANXP_SYS_SYNC);
+}
+
+long savanxp_write_if_unchanged(int fd, const void* data, size_t size, uint64_t* revision) {
+    return sxn_write_if_unchanged(fd, data, size, revision);
+}
+
+long savanxp_file_revision(int fd) {
+    return sxn_file_revision(fd);
+}
+
+long savanxp_delete_if_unchanged(const char* path, const char* witness, const uint64_t revisions[2]) {
+    return sxn_delete_if_unchanged(path, witness, revisions);
+}
+
+long savanxp_set_file_size(int fd, long length) {
+    return sxn_set_file_size(fd, (uint64_t)length);
 }
 
 long savanxp_fsync(int fd) {

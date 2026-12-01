@@ -51,6 +51,9 @@ static const char* automation_label_for_spec(const char* spec) {
     if (spec != 0 && text_contains(spec, "piesmoke")) {
         return "PIE SMOKE";
     }
+    if (spec != 0 && text_contains(spec, "glsmoke")) {
+        return "GL SMOKE";
+    }
     if (spec != 0 && text_contains(spec, "cmakesmoke")) {
         return "CMAKE SMOKE";
     }
@@ -216,6 +219,9 @@ static const char* automation_label_for_spec(const char* spec) {
     if (spec != 0 && text_contains(spec, "win32controls")) {
         return "WIN32 CONTROLS";
     }
+    if (spec != 0 && text_contains(spec, "win32richedit")) {
+        return "WIN32 RICHEDIT";
+    }
     if (spec != 0 && text_contains(spec, "win32drop")) {
         return "WIN32 DROP";
     }
@@ -270,6 +276,8 @@ static int run_automation_spec(const char* spec) {
     const char* floatsmoke_argv[] = {"/bin/floatsmoke", 0};
     /* An external PIE program from the SDK (sdk/piesmoke). */
     const char* piesmoke_argv[] = {"/bin/piesmoke", 0};
+    /* An SDK program that maps libsxgl with dlopen (sdk/glsmoke). */
+    const char* glsmoke_argv[] = {"/bin/glsmoke", 0};
     /* A program built with CMake and the SDK's toolchain file (sdk/cmakesmoke). */
     const char* cmakesmoke_argv[] = {"/bin/cmakesmoke", 0};
     /* The SxBASIC console sample against the output it must print (docs/userland/SXBASIC.md). */
@@ -324,6 +332,7 @@ static int run_automation_spec(const char* spec) {
     const char* win32cards_argv[] = {"/system/win32test.sxe", "--cards", 0};
     const char* win32dialog_argv[] = {"/system/win32test.sxe", "--dialog", 0};
     const char* win32controls_argv[] = {"/system/win32test.sxe", "--controls", 0};
+    const char* win32richedit_argv[] = {"/system/win32test.sxe", "--richedit", 0};
     const char* win32solitaire_argv[] = {"/system/win32test.sxe", "--solitaire", 0};
     const char* win32drop_argv[] = {"/system/win32test.sxe", "--drop", 0};
     const char* pthreadtest_argv[] = {"/bin/pthreadtest", 0};
@@ -484,6 +493,10 @@ static int run_automation_spec(const char* spec) {
         } else if (strcmp(spec, "piesmoke") == 0) {
             path = "/bin/piesmoke";
             argv = piesmoke_argv;
+            argc = 1;
+        } else if (strcmp(spec, "glsmoke") == 0) {
+            path = "/bin/glsmoke";
+            argv = glsmoke_argv;
             argc = 1;
         } else if (strcmp(spec, "cmakesmoke") == 0) {
             path = "/bin/cmakesmoke";
@@ -681,6 +694,11 @@ static int run_automation_spec(const char* spec) {
             /* Win32's standard controls under windowd, driven over QMP. */
             path = "/system/win32test.sxe";
             argv = win32controls_argv;
+            argc = 2;
+        } else if (strcmp(spec, "win32richedit") == 0) {
+            /* SSW's RichEdit control under windowd, driven over QMP. */
+            path = "/system/win32test.sxe";
+            argv = win32richedit_argv;
             argc = 2;
         } else if (strcmp(spec, "win32drop") == 0) {
             /* A drag from a SUN window onto a Win32 one, driven over QMP. */
@@ -1057,6 +1075,8 @@ static int rescue_selftest(void) {
     // Neither command is a path: sh has to find both in /rescue/bin, with no /bin.
     const char* sh_argv[] = {RESCUE_SHELL, "-c", "echo rescue-shell | cat", 0};
     const char* df_argv[] = {RESCUE_ROOT "/bin/df", 0};
+    // sysinfo is a SUN program, staged as sysinfo.sxe: sh finds it by its .sxe.
+    const char* sysinfo_argv[] = {RESCUE_SHELL, "-c", "sysinfo", 0};
     const char* imagetest_argv[] = {RESCUE_ROOT "/bin/imagetest", 0};
     int ok = 1;
 
@@ -1070,6 +1090,7 @@ static int rescue_selftest(void) {
     ok = rescue_expect(cat_argv[0], cat_argv, 2, 0, "cat reads /rescue/README") && ok;
     ok = rescue_expect(sh_argv[0], sh_argv, 3, 0, "sh finds commands in /rescue/bin") && ok;
     ok = rescue_expect(df_argv[0], df_argv, 1, 1, "df reports no root volume") && ok;
+    ok = rescue_expect(sysinfo_argv[0], sysinfo_argv, 3, 0, "sh runs the SUN sysinfo") && ok;
     ok = rescue_expect(imagetest_argv[0], imagetest_argv, 1, 0, "the in-memory executable reader") && ok;
     puts_out(ok ? "RESCUE SMOKE PASS\n" : "RESCUE SMOKE FAIL\n");
     return ok ? 0 : 1;

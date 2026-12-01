@@ -51,7 +51,7 @@
 Today an executable cannot speak about itself, and that is why three tables
 exist to compensate:
 
-1. [progman_registry.h:33](../../subsystems/posix/userland/progman_registry.h:33) —
+1. [progman_registry.h](../../include/shell/progman_registry.h) —
    icons are referenced **by name** against a set baked at build time. Its own
    comment says: *"per-program icons would need an icon format + loader:
    separate work"*. This document is that work.
@@ -442,6 +442,13 @@ can be measured again when something changes.
       ▼
   windowd ──► title, window icon, declared accent, window style
 ```
+
+The shared reader is the runtime's, and both subsystems have it. What it reads
+the file with is a runtime hook (`sx_sxe_open`, `_read`, `_seek`, `_close`):
+weak and POSIX in the runtime, strong and SXN in SUN's
+(`system/runtime/sxn_sxe.c`), so a SUN program calls the same `sxe_file_open`,
+`sxe_load_meta` and `sxe_load_icon_file`. `nativetest` reads the Command
+Prompt's name and icons that way.
 
 The WM neither guesses from the path nor reads the binary: the window says who
 it is ([DESKTOP_ARCHITECTURE.md](../desktop/DESKTOP_ARCHITECTURE.md#presentation-comes-from-the-client)).

@@ -1,16 +1,21 @@
-# SxGL — the subset, call by call
+# SxGL — what it implements, call by call
 
-SxGL is the platform's 3D rasterizer: a software implementation of a
-documented subset of OpenGL 1.1 fixed-function. Why it exists, why it sits
-beside SxGFX and not on top of it, and how it was built are in
-[SXGL_ROADMAP.md](../roadmaps/done/SXGL_ROADMAP.md). This document is the reference: what is
-in, what is not, and where SxGL deliberately differs from the specification.
+SxGL is the platform's 3D rasterizer: an implementation of OpenGL
+fixed-function, in software and on the GPU. Why it exists, why it sits beside
+SxGFX and not on top of it, and how it was built are in
+[SXGL_ROADMAP.md](../roadmaps/done/SXGL_ROADMAP.md). It was built as a subset
+of OpenGL 1.1 shaped by its consumers; its target now is OpenGL's own
+versions, 1.1 complete first, and the order of that work is
+[SXGL_VERSIONS_ROADMAP.md](../roadmaps/open/SXGL_VERSIONS_ROADMAP.md). This
+document is the reference: what is in today, what is not, and where SxGL still
+differs from the specification.
 
 | | |
 |---|---|
-| Header | `include/sxgfx/sxgl.h` |
-| Source | `system/gfx/sxgl.c` (runtime group `gl` in `units.txt`) |
-| Host test | `tests/host/sxgl_test.cpp`, `./build.sh smoke sxgl-test` |
+| Headers | `include/GL/gl.h` and `include/GL/glext.h` (OpenGL), `include/sxgfx/sxgl.h` (the context) |
+| Source | `system/gfx/sxgl.c`, `sxgl_procs.c` (runtime group `gl` in `units.txt`) |
+| Library | `/lib/libsxgl.so.0.4` |
+| Host tests | `tests/host/sxgl_test.cpp`, `./build.sh smoke sxgl-test`; `tests/host/sxgl_conformance_test.cpp` |
 | Consumers | `/bin/gears` (POSIX), `/system/nightwood.sxe` (SUN), `/system/sxgldiag.sxe` (SUN, [SXGL_DIAG.md](SXGL_DIAG.md)) |
 
 ## Where it lives and who presents
@@ -28,6 +33,21 @@ in-tree program can call it. The userland links with `--gc-sections`, so a
 program that never calls `gl*` carries none of it. An external program built
 with `tools/build-user.sh --sse` gets it too; without `--sse` it does not,
 because the rasterizer is floating point.
+
+It is also a library, `libsxgl.so.0.4`, for SUN and POSIX alike: an in-tree
+program maps it with `DEPENDS libsxgl` (its runtime then leaves the `gl` units
+out), an external one with `--pie --needs libsxgl.so.0.4` or with `dlopen`. It
+asks the program for its C library and libm and nothing else; the GPU
+backend's device calls are inline system calls.
+
+A program written for OpenGL includes `<GL/gl.h>`, which declares exactly the
+entry points implemented, and resolves them by name with
+`sxgl_get_proc_address`, as `ref_gl` and most renderers do. One table,
+`system/gfx/sxgl_procs.c`, answers that lookup and builds `GL_EXTENSIONS`, so
+an extension cannot be advertised without its entry points. `GL_VERSION_1_1`
+is not defined until 1.1 is complete. `sdk/glsmoke` (`./build.sh smoke
+gl-smoke`) maps the library with `dlopen` and draws the same frame as SxGL
+linked into the program; `sunlibtest` maps it from SUN.
 
 **SxGL never presents.** `sxgl_swap_buffers` returns the rectangle written
 since the previous swap and starts a new frame; the program presents that
@@ -51,21 +71,22 @@ construction: SxGL has no way to reach the compositor.
 
 | Call | Does |
 |---|---|
-| `sxgl_context_create(bitmap)` | A context over the caller's `sx_bitmap` (`BGRX8888` or `BGRA8888`). The pixels stay the caller's; the context allocates its depth buffer at the same size. Viewport and scissor start as the whole bitmap. |
-| `sxgl_context_resize(ctx, bitmap)` | After a window resize: new bitmap, depth buffer reallocated and cleared, viewport and scissor reset to the whole bitmap. Between frames only. Fails (and keeps the old size) when out of memory. |
+| `sxgl_context_create(bitmap)` | A context over the caller's `sx_bitmap` (`BGRX8888` or `BGRA8888`). The pixels stay the caller's; the context allocates its depth and stencil buffers at the same size. Viewport and scissor start as the whole bitmap. |
+| `sxgl_context_resize(ctx, bitmap)` | After a window resize: new bitmap, depth and stencil buffers reallocated and cleared, viewport and scissor reset to the whole bitmap. Between frames only. Fails (and keeps the old size) when out of memory. |
 | `sxgl_context_create_ex(bitmap, flags)` | The same, choosing the backend. `sxgl_context_create` (flags 0) takes the GPU when the machine has a 3D device; `SXGL_CONTEXT_SOFTWARE` never touches it. |
 | `sxgl_context_backend(ctx)` | `SXGL_BACKEND_GPU` or `SXGL_BACKEND_SOFTWARE`: what the context draws with right now. |
 | `sxgl_make_current`, `sxgl_get_current` | One current context per process; SxGL is single-threaded. |
 | `sxgl_swap_buffers(ctx, &damage)` | See above. |
 | `sxgl_set_debug_sink(ctx, fn, user)` | The debug layer: every error is reported at the call, by name and with the reason (`glTexImage2D: GL_INVALID_VALUE (size is not a power of two up to 1024)`). `glGetError` keeps GL's sticky semantics either way. Programs route it to the serial line (POSIX) or `sxn_log` (SUN). |
 | `sxgl_get_stats`, `sxgl_reset_stats` | Triangles submitted and rasterized, fragments written: the numbers behind triangles per second. |
+| `sxgl_get_proc_address(name)` | An OpenGL entry point by name, as `wglGetProcAddress` returns one: every function `<GL/gl.h>` declares and those of each advertised extension; NULL for anything SxGL does not implement. Needs no current context. |
 
 ### The GPU backend
 
 On a machine with virgl (QEMU's `virtio-vga-gl`, `./build.sh run --gl`) every
 context draws on the GPU unless made with `SXGL_CONTEXT_SOFTWARE`. It keeps
 SxGL's transform, lighting and fog-factor code on the CPU and hands clip-space triangles to the host GPU, which
-clips, culls, rasterizes, tests depth and alpha, blends and applies fog. The
+clips, culls, rasterizes, tests alpha, stencil and depth, blends and applies fog. The
 image lives on the host until `sxgl_swap_buffers` (or `glFinish`) copies the
 damaged rectangle into the caller's bitmap, so the program presents exactly as
 before. **The image is in the bitmap only after `sxgl_swap_buffers` or
@@ -76,26 +97,43 @@ and the order of work are in
 
 - **The two backends agree to the edge pixel.** The shaders interpolate colour
   and fog linearly in screen space, as the software spans do. `sxgltest`
-  (`./build.sh smoke sxgl-gpu-test --gl`) draws two scenes with both, one of
-  state and one of textures, and allows 0.5% of the pixels past a tolerance of
-  6 per channel; today 2 and 20 of 19200 differ. Where a texel edge falls
-  exactly on a pixel centre the two may pick different texels.
+  (`./build.sh smoke sxgl-gpu-test --gl`) draws scenes with both (state,
+  textures, lighting, mipmaps, points and lines, polygon offset, colour
+  masking, stencil, bitmaps, and pixel rectangles) with a tolerance of 6 per
+  channel. The state, texture, lighting and mipmap scenes allow 0.5% of pixels
+  past that tolerance. The scenes for points and lines, polygon offset, colour
+  masking, stencil, bitmaps, and pixel rectangles require every pixel within
+  it. Where a texel edge falls exactly on a pixel centre the two may pick
+  different texels.
 - **Without a 3D device, or when the GPU refuses a call later, the context
   rasterizes in software.** A failure mid-frame loses what that frame drew on
   the GPU.
 - **Textures are uploaded when they change.** Each texture object gets a host
   copy the first time a draw uses it, sent again after `glTexImage2D` or
   `glTexSubImage2D` (after the draws queued before it, which still see the old
-  texels). The GPU picks the minifying or magnifying filter per pixel; the
-  software spans pick per triangle.
+  texels). A mipmapped texture is one host resource holding its whole chain,
+  each level sent by its own transfer, and sampled through a mipmapping
+  sampler whose last level is the chain's.
+- **The level of detail is each backend's own.** The specification fixes
+  lambda only within bounds. SxGL's software spans compute the exact rho per
+  pixel; a GPU approximates it per 2x2 pixels its own way, so under
+  perspective the two choose slightly different levels where lambda changes
+  fast. On surfaces whose texture coordinates follow the screen's axes every
+  approximation agrees, and that is what the GPU comparison checks. A GPU
+  may also switch to minification at lambda 0 where SxGL switches at the
+  specification's c of 0.5. For a filter that does not mipmap, the GPU picks
+  minification or magnification per pixel and the software spans per
+  triangle.
 - **The counters change meaning.** `triangles_rasterized` counts triangles
   handed to the GPU (it culls and clips them), and `fragments_written` stays 0.
-- **The damage is coarse.** Each draw damages the viewport within the write
-  region, since only the GPU knows which pixels it covered.
+- **Triangle damage is coarse.** A triangle draw damages the viewport within
+  the write region. Points and lines report the bounds of their covered pixels.
 
 The answers to the roadmap's open questions:
 
-- **The depth buffer is per context**, reallocated by `sxgl_context_resize`.
+- **Depth and stencil buffers are per context**, reset by `sxgl_context_resize`.
+  VirGL uses a packed 24-bit depth and 8-bit stencil attachment. Context
+  creation checks that the host can read it back before choosing VirGL.
 - **A GL window may share its client area with SXGUI-C or SxGFX drawing.** The
   colour buffer is the whole window; a program confines GL to part of it with
   `glViewport` plus `glScissor` (the scissor is what keeps `glClear` off the
@@ -106,15 +144,28 @@ The answers to the roadmap's open questions:
   next frame at the new size. The rule for the program is the one DXGI's
   `ResizeBuffers` has: never resize with a frame half drawn.
 
-## The subset
+## What is implemented
 
-**Geometry.** `glBegin`/`glEnd` with `GL_TRIANGLES`, `GL_TRIANGLE_STRIP`,
+Everything below is in `<GL/gl.h>`; the gaps against a complete 1.1 are
+inventoried in step 1 of
+[SXGL_VERSIONS_ROADMAP.md](../roadmaps/open/SXGL_VERSIONS_ROADMAP.md#step-1--opengl-11-complete).
+
+**Geometry.** `glBegin`/`glEnd` with `GL_POINTS`, `GL_LINES`, `GL_LINE_STRIP`,
+`GL_LINE_LOOP`, `GL_TRIANGLES`, `GL_TRIANGLE_STRIP`,
 `GL_TRIANGLE_FAN`, `GL_QUADS`, `GL_QUAD_STRIP`, `GL_POLYGON`; `glVertex2f`,
 `glVertex3f(v)`, `glColor3f/4f(v)`, `glColor3ub/4ub`, `glNormal3f(v)`,
 `glTexCoord2f(v)`. Client arrays: `glEnableClientState`/`glDisableClientState`,
 `glVertexPointer` (2–4 floats), `glColorPointer` (3–4 floats or bytes),
 `glNormalPointer` (floats), `glTexCoordPointer` (2 floats), `glDrawArrays`,
-`glDrawElements` (byte, short and int indices). **No points and no lines.**
+`glDrawElements` (byte, short and int indices).
+
+**Points and lines.** `glPointSize` and `glLineWidth` select an aliased width.
+Coverage uses the nearest integer clamped to 1–64 pixels. `GL_LINE_STIPPLE`
+uses the pattern and repeat from `glLineStipple`, restarting for each
+independent segment and continuing across strips and the closing edge of
+loops. Points and segments are clipped before coverage is generated. VirGL
+rasterizes pixel-aligned quads for that coverage and uses the same fragment
+state as for triangles. Point and line antialiasing are pending.
 
 **Transform.** `glMatrixMode` (`GL_MODELVIEW`, 32 deep; `GL_PROJECTION`, 4
 deep), `glLoadIdentity`, `glLoadMatrixf`, `glMultMatrixf`, `glPushMatrix`,
@@ -131,52 +182,144 @@ interpolated in screen space; colour and fog are interpolated linearly
 (Gouraud). Texture coordinates are perspective-correct, divided every 16
 pixels and interpolated linearly in between.
 
-**Lighting.** `GL_LIGHTING` with up to four lights (`GL_LIGHT0`..`GL_LIGHT3`):
-directional or positional, ambient and diffuse, constant/linear/quadratic
-attenuation, spot cutoff and exponent (`glLightf`, `glLightfv`).
-`glLightModelfv(GL_LIGHT_MODEL_AMBIENT)`. Materials: `glMaterialfv` with
-`GL_AMBIENT`, `GL_DIFFUSE`, `GL_AMBIENT_AND_DIFFUSE`, `GL_EMISSION`;
-`GL_COLOR_MATERIAL` and `glColorMaterial`. Per vertex. `glShadeModel(GL_FLAT)`
-uses the provoking vertex GL names (the last of a triangle, the first of a
-polygon).
+**Polygon offset.** `glPolygonOffset(factor, units)` adds a depth bias
+when `GL_POLYGON_OFFSET_FILL` is enabled. In software it uses the larger
+absolute window-depth gradient and a depth increment of 2⁻²³ per unit. VirGL uses the
+host depth format's resolution. The biased depth is clamped and used for
+both testing and writing. All three offset enables and both parameters can
+be queried. `GL_POLYGON_OFFSET_POINT` and `GL_POLYGON_OFFSET_LINE` apply to
+polygon rasterization modes pending with `glPolygonMode`. Standalone points
+and lines retain their original depths.
 
-**Per fragment, in order.** Depth test (`glDepthFunc`, all eight functions;
-`glDepthMask`), texturing, alpha test (`glAlphaFunc`, all eight), fog
-(`GL_LINEAR`, `GL_EXP`, `GL_EXP2`; `glFogf/i/fv`), blending (`glBlendFunc`, all
-GL 1.1 factors), and the scissor (`glScissor`, `GL_SCISSOR_TEST`). Culling:
-`GL_CULL_FACE`, `glCullFace`, `glFrontFace`.
+**Lighting.** OpenGL 1.1's, complete: `GL_LIGHTING` with eight lights
+(`GL_LIGHT0`..`GL_LIGHT7`), directional or positional, ambient, diffuse and
+specular, constant/linear/quadratic attenuation, spot cutoff and exponent
+(`glLight{f,i}{,v}`, `glGetLight{f,i}v`). The light model
+(`glLightModel{f,i}{,v}`): the global ambient, the local viewer and two-sided
+lighting. A front and a back material (`glMaterial{f,i}{,v}`,
+`glGetMaterial{f,i}v`) with ambient, diffuse, specular, emission, shininess and
+the colour indexes, which are kept and returned but drive nothing, there being
+no colour index mode. `GL_COLOR_MATERIAL` makes the parameters
+`glColorMaterial` names, on the faces it names, track the current colour: they
+take it when it changes, and keep the last one when tracking stops; a
+`glMaterial` of a tracked parameter meanwhile is ignored, as in Mesa. Integer
+colours map linearly to [-1, 1] and back. Normals are used as transformed, and
+rescaled to unit length only when `GL_NORMALIZE` is on, which it is not by
+default.
+
+Lighting runs per vertex on the CPU for both backends. With two-sided lighting
+each vertex is lit for both faces, and the triangle takes the colours of the
+face it shows, decided by the sign of the clip-space determinant before either
+backend sees it. `glShadeModel(GL_FLAT)` uses the provoking vertex GL names
+(the last of a triangle, the first of a polygon), of that face.
+
+**Per fragment.** Texturing and fog (`GL_LINEAR`, `GL_EXP`, `GL_EXP2`;
+`glFogf/i/fv`) determine the fragment colour. The scissor (`glScissor`,
+`GL_SCISSOR_TEST`) bounds writes. The alpha (`glAlphaFunc`) and stencil
+tests precede depth testing (`glDepthFunc`, `glDepthMask`) and blending
+(`glBlendFunc`, all GL 1.1 factors). Culling uses `GL_CULL_FACE`,
+`glCullFace` and `glFrontFace`.
+
+**Raster position and bitmaps.** The 2-, 3- and 4-component `glRasterPos`
+forms capture window position, clip W, colour (lit when lighting is enabled),
+texture coordinates and eye-space depth. The `GL_CURRENT_RASTER_*` queries
+report that state, including whether the position survived clipping.
+`glBitmap` subtracts the bitmap origin from the raster position and rounds
+down to place the lower-left bit. A valid position moves by the specified
+increment even when the bitmap is empty or scissored. Software draws
+horizontal runs of set bits through the span pipeline, and VirGL draws the
+same runs as quads.
+Both use the captured attributes and the fragment state at draw time.
+
+**Pixel storage.** `glPixelStorei` and `glPixelStoref` set per-context pack
+and unpack parameters, with four-byte row alignment by default. Pixel
+rectangles and texture uploads honor row length, skips, alignment and byte
+swapping. Index bitmaps use the selected bit order. Set `GL_UNPACK_ALIGNMENT`
+to 1 for tightly packed rows whose size in bytes is not a multiple of four.
+
+**Pixel rectangles and transfer.** `glDrawPixels`, `glReadPixels` and
+`glCopyPixels` operate on colour, depth and stencil. Drawing and reading
+accept the seven GL 1.1 scalar types and one-bit index data. Reading uses
+bottom-up GL coordinates and sees already submitted or queued rendering,
+including VirGL's packed depth and stencil. Alpha reads as one in an RGB
+visual. Colour-index drawing converts indices through the index-to-RGBA
+tables. Draws and copies place fragments relative to the raster position.
+`glPixelZoom` scales and reflects coverage about that position. A stencil
+rectangle applies scissor and the stencil write mask and bypasses the other
+per-fragment tests. Copies snapshot their source before writing, including
+when their source and destination overlap.
+
+`glPixelTransferi` and `glPixelTransferf` set component scales and biases,
+index shift and offset, and the map enables. The `glPixelMap*` and
+`glGetPixelMap*` families set and query the ten lookup tables, each up to
+256 entries. Texture uploads share the colour transfer and conversion rules.
+
+**Stencil.** Each context has eight stencil bits per pixel. `GL_STENCIL_TEST`
+enables the comparison from `glStencilFunc` with a reference clamped to
+0–255 and an independent comparison mask. `glStencilOp` selects an action
+for stencil failure, depth failure or depth success. Increment and decrement
+saturate. `glStencilMask` limits writes from fragments and clears.
+`glClearStencil` takes the low eight bits of its argument.
+`glClear(GL_STENCIL_BUFFER_BIT)` obeys the write mask and scissor.
+`glGetIntegerv`, `glGetFloatv` and `glGetBooleanv` expose the stencil state
+and `GL_STENCIL_BITS`.
 
 **Textures.** `glGenTextures`, `glDeleteTextures`, `glBindTexture`,
-`glTexImage2D` and `glTexSubImage2D` in `GL_RGBA`, `GL_RGB`, `GL_BGRA`,
-`GL_LUMINANCE` and `GL_ALPHA`, unsigned bytes only, powers of two up to 1024.
-`GL_BGRA` (`GL_EXT_bgra`, the only advertised extension) is what an
-`sx_bitmap` already is, so uploading one is a copy. `glTexParameteri` with
+`glTexImage2D` and `glTexSubImage2D` accept the colour formats and types
+of `glDrawPixels`, with power-of-two dimensions up to 1024. The base
+internal formats are `GL_RGBA`, `GL_RGB`, `GL_BGRA`, `GL_LUMINANCE`,
+`GL_LUMINANCE_ALPHA` and `GL_ALPHA`. `GL_BGRA` (`GL_EXT_bgra`, in
+`<GL/glext.h>`) matches the byte order of an `sx_bitmap`. `glTexParameteri` with
 `GL_NEAREST`/`GL_LINEAR` filters and `GL_REPEAT`/`GL_CLAMP`/`GL_CLAMP_TO_EDGE`.
+
+**Mipmaps.** `glTexImage2D` and `glTexSubImage2D` take levels 0 to 10, and
+the minification filter takes the four mipmapping ones
+(`GL_NEAREST_MIPMAP_NEAREST`, `GL_LINEAR_MIPMAP_NEAREST`,
+`GL_NEAREST_MIPMAP_LINEAR`, `GL_LINEAR_MIPMAP_LINEAR`). As in GL a new texture
+starts with `GL_NEAREST_MIPMAP_LINEAR`, so one given level 0 alone must set
+another minification filter or define the chain: until then it is
+incomplete, and an incomplete texture textures as if texturing were off. A
+chain is complete down to 1x1, each level half the one before in each
+dimension (never below 1), all of one internal format. lambda is computed
+per pixel from the exact rho, the switch to minification is at c = 0.5 when
+the magnification filter is `GL_LINEAR` and the minification one
+`GL_NEAREST_MIPMAP_*`, and 0 otherwise (OpenGL 1.1, section 3.8). Building
+the levels is the program's: their automatic generation is OpenGL 1.4's.
 `glTexEnvi` with `GL_MODULATE`, `GL_REPLACE` and `GL_DECAL`. One texture unit.
+
+**Colour write masks.** `glColorMask` controls which destination channels may
+be written by drawing or by `glClear`. The mask applies after blending.
+Clears apply the mask and the scissor, and depth writes use their own enable.
+`GL_COLOR_WRITEMASK` returns four enables in RGBA order via `glGetBooleanv`,
+`glGetIntegerv` or `glGetFloatv`. The alpha enable is tracked in GL state.
+SxGL exposes an RGB visual with destination alpha equal to one and uses the
+bitmap's top byte for presentation. Source alpha still participates in
+fragment tests and blending.
 
 **Queries.** `glGetError`, `glGetString` (`GL_VERSION` is `"1.1 SxGL
 subset"`), `glGetIntegerv`/`glGetFloatv` for the viewport, the matrix mode, the
-two matrices, the stack depths, `GL_MAX_LIGHTS`, `GL_MAX_TEXTURE_SIZE` and the
-bound texture; `glIsEnabled`. `glFlush` and `glFinish` return at once, because
+two matrices, the stack depths, `GL_MAX_LIGHTS`, `GL_MAX_TEXTURE_SIZE`, the
+bound texture, the light model, the colour material face and parameter, and the
+shade model; `glIsEnabled`. `glFlush` and `glFinish` return at once, because
 every call has completed when it returns. `glHint` is accepted and ignored, as
 the specification allows.
 
-## Where it differs from GL 1.1, on purpose
+## Where it differs from GL 1.1
 
-Each of these is a decision, not an omission found later:
+Each of these was a decision, not an omission found later. Under the versions
+roadmap the ones that break conformance go, each in the step that brings the
+missing capability, as no mipmaps, normals always normalized and one material
+for both faces already did in step 1. "What is absent is absent" stays for
+good.
 
 - **What is absent is absent.** A capability, parameter or mode outside the
   subset raises `GL_INVALID_ENUM` (and says so in the debug sink). Nothing is
   accepted and silently ignored except hints.
-- **No mipmaps.** `glTexImage2D` takes level 0 only, and the mipmap
-  minification filters are refused. For that reason a new texture starts with
-  `GL_LINEAR` for both filters, not GL's `GL_NEAREST_MIPMAP_LINEAR`, which would
-  leave every texture incomplete. Minification versus magnification is decided
-  per triangle, from the texel area it covers against its pixel area.
-- **Normals are always normalized**, as if `GL_NORMALIZE` were on. Enabling it
-  is accepted and changes nothing.
-- **One material for both faces.** There is no two-sided lighting:
-  `glMaterialfv(GL_BACK, ...)` alone is refused rather than applied to the front.
+- **Minification versus magnification without mipmaps is per triangle.** For
+  a minification filter that does not mipmap, the specialized spans keep one
+  filter for a whole triangle, chosen from the texel area it covers against
+  its pixel area, rather than lambda per pixel. A mipmapping filter decides
+  per pixel.
 - **Fog uses the eye-space depth** as its distance, which the specification
   permits and which keeps fog still while the view turns.
 - **No alpha in the colour buffer.** Destination alpha reads as 1, as on a GL
@@ -185,7 +328,7 @@ Each of these is a decision, not an omission found later:
 ## Inside: the pipeline object
 
 The span loop never reads GL state. The first triangle drawn after any change
-freezes the state that matters to the loop (depth test and function, texture
+freezes the state that matters to the loop (depth and stencil tests, texture
 and environment, alpha test, blend factors, fog colour) into a pipeline
 object, and that object picks a span routine compiled for exactly those
 features: D3D10's pipeline state object, behind GL's `glEnable`. The routines

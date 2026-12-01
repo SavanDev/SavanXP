@@ -1634,8 +1634,9 @@ def scenario_imgview(s):
     if ImageChops.difference(after.crop(patch), dragged.crop(patch)).getbbox() is None:
         raise Failure("Image Viewer dragging did not pan the enlarged image")
     step("f", "imgview-fit-again", "1024 x 768 pixels")
-    image = step("right", "imgview-progressive-error", "6 of 8")
-    expect_text(image, area(image), "Progressive JPEG is unsupported.", (255, 255, 255), (78, 78, 78), "named progressive JPEG error")
+    image = step("right", "imgview-progressive", "6 of 8")
+    label(image, "16 x 16 pixels")
+    palette(image)
     image = step("right", "imgview-broken-error", "7 of 8")
     expect_text(image, area(image), "Unable to open image", (255, 255, 255), (78, 78, 78), "late decode error replaces previous pixels")
     image = step("right", "imgview-alpha", "8 of 8")
@@ -2790,6 +2791,28 @@ def scenario_taskbar(s):
     expect_button(image, 0, False, "despues de minimizar")
     expect_taskbar_present(image, "despues de minimizar")
 
+    # A right click on a task button opens its window's menu above the bar,
+    # as Windows XP's: Restore, Minimize, Maximize and Close, enabled by the
+    # window's state. Calculator is minimized, so Restore is live and
+    # Minimize greyed; Restore brings it back active.
+    task_menu_restore(s, 0, "Calculator minimized", restore=True, minimize=False)
+    image = s.shot("task-menu-restored")
+    expect_button(image, 0, True, "Restore from the button's menu")
+
+    # Notepad is neither minimized nor maximized: Restore is greyed.
+    # Maximize from the menu maximizes it, which turns Restore live and
+    # greys Maximize; Close then asks it to close, and its button goes.
+    choose_task_menu_item(s, 1, "Maximize", {"Restore": SHADOW, "Maximize": TEXT, "Close": TEXT},
+                          "Notepad on screen")
+    image = s.shot("task-menu-maximized")
+    expect_button(image, 1, True, "Maximize from the button's menu")
+    choose_task_menu_item(s, 1, "Close", {"Restore": TEXT, "Maximize": SHADOW, "Minimize": TEXT},
+                          "Notepad maximized")
+    time.sleep(3.0)
+    image = s.shot("task-menu-closed")
+    x1, y1, w1, h1 = button_rect(image, 1)
+    expect_pixel(image, x1 + 1, y1 + h1 // 2, FACE, "Close from the button's menu: Notepad's button is gone")
+
 
     # With an application open, a right click on blank taskbar space must
     # give the menu the keyboard. Escape dismisses it without launching.
@@ -2812,6 +2835,45 @@ def scenario_taskbar(s):
     image = s.shot("taskbar-task-manager")
     expect_text(image, (0, 0, image.size[0], 730), "Applications", TEXT, FACE,
                 "the taskbar menu launches Task Manager")
+
+
+def open_task_menu(s, index, label):
+    """Right-clicks task button `index` and returns the shot with its menu
+    and the box the menu can be in: above the bar, from the pointer on."""
+    probe = s.shot("task-menu-probe")
+    x, y, w, h = button_rect(probe, index)
+    s.qmp.move_to(x + w // 2, y + h // 2)
+    s.qmp.click("right")
+    time.sleep(1.5)
+    image = s.shot("task-menu-%d" % index)
+    width, height = image.size
+    box = (x + w // 2, max(0, height - TASKBAR_HEIGHT - 200), min(width, x + w // 2 + 240), height - TASKBAR_HEIGHT)
+    if find_text(image, box, "Close", TEXT, FACE)[0] is None:
+        raise Failure("%s: a right click on the button opened no menu with Close" % label)
+    return image, box
+
+
+def choose_task_menu_item(s, index, item, states, label):
+    """Opens task button `index`'s menu, checks each item's colour in
+    `states` (TEXT enabled, SHADOW greyed) and clicks `item`."""
+    image, box = open_task_menu(s, index, label)
+    for name, colour in states.items():
+        expect_text(image, box, name, colour, FACE, "%s: %s is %s" % (
+            label, name, "enabled" if colour == TEXT else "greyed"))
+    origin = find_text(image, box, item, TEXT, FACE)[0]
+    if origin is None:
+        raise Failure("%s: no enabled %s in the button's menu" % (label, item))
+    s.qmp.move_to(origin[0] + 8, origin[1] + 6)
+    time.sleep(0.4)
+    s.qmp.click()
+    time.sleep(2.5)
+
+
+def task_menu_restore(s, index, label, restore, minimize):
+    choose_task_menu_item(s, index, "Restore", {
+        "Restore": TEXT if restore else SHADOW,
+        "Minimize": TEXT if minimize else SHADOW,
+        "Close": TEXT}, label)
 
 
 def wait_menu_open(s, stem="menu-abierto"):
@@ -3025,6 +3087,92 @@ def scenario_startmenu(s):
     s.qmp.key("ctrl", False)
     time.sleep(12.0)
     s.shot("taskmgr-ctrl-shift-esc")
+
+
+def open_programs_cascade(s, stem):
+    """Opens the Start menu and its Programs cascade; the shot and where
+    Calculator is drawn in it."""
+    x, y = start_button_center(s.shot(stem + "-probe"))
+    s.qmp.move_to(x, y)
+    s.qmp.click()
+    image = wait_menu_open(s, stem + "-menu")
+    s.qmp.move_to(*startmenu_entry_point(image, STARTMENU_PROGRAMS))
+    s.qmp.click()
+    time.sleep(STARTMENU_CASCADE_WAIT)
+    programs = s.shot(stem + "-programs")
+    calc = find_in_submenu(programs, "Calculator")
+    if calc is None:
+        raise Failure("%s: the Programs cascade does not list Calculator" % stem)
+    return programs, calc
+
+
+def program_context_menu(s, stem):
+    """Right-clicks Calculator in the Programs cascade: its context menu opens
+    at the pointer, over the cascade, which stays open with the row lit."""
+    programs, calc = open_programs_cascade(s, stem)
+    point = (calc[0] + 20, calc[1] + 6)
+    s.qmp.move_to(*point)
+    time.sleep(0.5)
+    s.qmp.click("right")
+    time.sleep(1.5)
+    image = s.shot(stem + "-context")
+    width, height = image.size
+    box = (max(0, point[0] - 220), 0, min(width, point[0] + 220), height - TASKBAR_HEIGHT)
+    for name in ("Open", "Pin to Start Menu", "Send To Desktop"):
+        expect_text(image, box, name, TEXT, FACE, "%s: the program's menu offers %s" % (stem, name))
+    # The menu covers the row's text from the pointer on; left of its icon
+    # the row is still in sight, in the selection colour.
+    expect_pixel(image, SUBMENU_X + 3, calc[1] + 6, SELECT,
+                 "%s: the cascade stays open with Calculator lit under its menu" % stem)
+    return image, box
+
+
+def scenario_programsmenu(s):
+    """The context menu of a program in the Start menu's Programs cascade
+    (docs/desktop/START_MENU.md, "The cascade's context menu").
+
+    Send To Desktop makes a shortcut the desktop shows; Pin to Start Menu a
+    shortcut the Start menu lists above Programs. Both close the menu.
+    """
+    WHITE = (255, 255, 255)
+    image, box = program_context_menu(s, "send")
+    origin = find_text(image, box, "Send To Desktop", TEXT, FACE)[0]
+    s.qmp.move_to(origin[0] + 8, origin[1] + 6)
+    time.sleep(0.4)
+    s.qmp.click()
+    time.sleep(2.0)
+    desktop = s.shot("send-closed")
+    if find_in_submenu(desktop, "Calculator") is not None:
+        raise Failure("Send To Desktop left the cascade open")
+    # The desktop re-reads its folder now and then, which under TCG can take
+    # a while: wait for the icon instead of sleeping a fixed time.
+    width, height = desktop.size
+    labels = (0, 0, 2 * 76 + 6, height - TASKBAR_HEIGHT)
+    for _ in range(10):
+        if find_text(desktop, labels, "Calculator", WHITE, FACE, solid_only=True)[0] is not None:
+            break
+        time.sleep(2.0)
+        desktop = s.shot("send-desktop")
+    expect_text(desktop, labels, "Calculator", WHITE, FACE,
+                "Send To Desktop put a Calculator shortcut on the desktop", solid_only=True)
+
+    image, box = program_context_menu(s, "pin")
+    origin = find_text(image, box, "Pin to Start Menu", TEXT, FACE)[0]
+    s.qmp.move_to(origin[0] + 8, origin[1] + 6)
+    time.sleep(0.4)
+    s.qmp.click()
+    time.sleep(2.0)
+    x, y = start_button_center(s.shot("pin-closed"))
+    s.qmp.move_to(x, y)
+    s.qmp.click()
+    time.sleep(4.0)
+    menu = s.shot("pin-menu")
+    width, height = menu.size
+    menu_box = (TASKBAR_MARGIN + STARTMENU_STRIP_WIDTH, 0, TASKBAR_MARGIN + STARTMENU_WIDTH, height - TASKBAR_HEIGHT)
+    pinned = find_text(menu, menu_box, "Calculator", TEXT, FACE, solid_only=True)[0]
+    programs = find_text(menu, menu_box, "Programs", TEXT, FACE, solid_only=True)[0]
+    if pinned is None or programs is None or pinned[1] >= programs[1]:
+        raise Failure("Pin to Start Menu did not list Calculator above Programs (%r, %r)" % (pinned, programs))
 
 
 def scenario_bench(s):
@@ -3382,7 +3530,59 @@ def scenario_webview(s):
     width, height = fwd.size
     expect_text(fwd, (0, 0, width, height), "Going further", TEXT, FIELD,
                 "volver adelante a about.html", which="title")
+    # The Favorites steps are off for now, by the maintainer's decision, and
+    # checked by hand: under KVM the click on Add to Favorites sometimes has
+    # no effect, cause still open (docs/desktop/WEBVIEWER.md#favorites).
+    # webview_favorites(s)
     scenario_webview_http(s)
+
+
+def webview_favorites(s):
+    """The Favorites menu (docs/desktop/WEBVIEWER.md#favorites), on about.html.
+
+    A new profile lists the two default favorites. Add to Favorites puts the
+    page on screen in the list and says so; from another page its row opens
+    it again; Remove takes it out. The scenario ends where it started, on
+    about.html, for the HTTP steps that follow.
+    """
+    def open_favorites(name):
+        image = s.shot(name + "-bar")
+        at = expect_text(image, (0, 0, *image.size), "Favorites", TEXT, FACE,
+                         "the Favorites menu in the menu bar", solid_only=True)
+        s.qmp.move_to(at[0] + 10, at[1] + 6)
+        s.qmp.click()
+        time.sleep(1.0)
+        return s.shot(name)
+
+    def choose(image, text, what):
+        at = expect_text(image, (0, 0, *image.size), text, TEXT, FACE, what, solid_only=True)
+        s.qmp.move_to(at[0] + 10, at[1] + 6)
+        s.qmp.click()
+
+    menu = open_favorites("webview-favorites-menu")
+    expect_text(menu, (0, 0, *menu.size), "Motherfucking Website", TEXT, FACE,
+                "the first default favorite", solid_only=True)
+    expect_text(menu, (0, 0, *menu.size), "The Acid2 Test", TEXT, FACE,
+                "the second default favorite", solid_only=True)
+    choose(menu, "Add to Favorites", "Add to Favorites, enabled on a page")
+    time.sleep(1.5)
+    added = s.shot("webview-favorites-added")
+    expect_text(added, (0, 0, *added.size), "Added Going further to Favorites.", TEXT, FACE,
+                "the status bar after adding", solid_only=True)
+    s.qmp.chord("alt", "left")
+    time.sleep(3.0)
+    menu = open_favorites("webview-favorites-list")
+    choose(menu, "Going further", "the added page's row")
+    time.sleep(3.0)
+    opened = s.shot("webview-favorites-opened")
+    expect_text(opened, (0, 0, *opened.size), "Going further", TEXT, FIELD,
+                "the favorite opens its page", which="title")
+    menu = open_favorites("webview-favorites-remove")
+    choose(menu, "Remove from Favorites", "Remove, enabled on a favorite")
+    time.sleep(1.5)
+    removed = s.shot("webview-favorites-removed")
+    expect_text(removed, (0, 0, *removed.size), "Removed Going further from Favorites.", TEXT, FACE,
+                "the status bar after removing", solid_only=True)
 
 
 def scenario_webview_http(s):
@@ -3710,6 +3910,9 @@ def scenario_webview_http(s):
         expect_text(followed, (0, 0, *followed.size), "Second page", TEXT, FIELD,
                     "the last link navigated", which="title", solid_only=True)
         webview_e3_styles(s, hostport)
+        webview_e5_floats(s, hostport)
+        webview_e6_tables(s, hostport)
+        webview_e6_images(s, hostport)
         check_downloads_on_disk()
     finally:
         if tls is not None:
@@ -3764,6 +3967,95 @@ def webview_e3_styles(s, hostport):
     expect_text(stopped, area, "Stopped.", TEXT, FACE, "Stop cancels the CSS fetch", solid_only=True)
     expect_text(stopped, area, "Second page", TEXT, FIELD,
                 "the previous page stays after a cancelled stylesheet fetch", which="title", solid_only=True)
+
+
+def webview_e5_floats(s, hostport):
+    """Text around floats (docs/desktop/WEBVIEWER_ENGINE.md#floats): the text
+    inside a float and the text that wraps beside one are both painted; then
+    positioned text (#positioning), a relative inline and an absolute box;
+    then a box whose overflow clips the lines past its bottom (#overflow)."""
+    s.qmp.tap("tab", pause=1.0)
+    s.qmp.chord("ctrl", "a")
+    type_http_url(s, hostport, "/e5-float-text.html")
+    s.qmp.tap("ret", pause=6.0)
+    page = s.shot("webview-e5-floats")
+    area = (0, 0, *page.size)
+    expect_text(page, area, "hello world", TEXT, FIELD, "the text inside a float", solid_only=True)
+    expect_text(page, area, "aaaa bbbb", TEXT, FIELD, "the text beside a float", solid_only=True)
+    s.qmp.tap("tab", pause=1.0)
+    s.qmp.chord("ctrl", "a")
+    type_http_url(s, hostport, "/e5-position-text.html")
+    s.qmp.tap("ret", pause=6.0)
+    page = s.shot("webview-e5-positioned")
+    expect_text(page, area, "bbbb", TEXT, FIELD, "a relative inline", solid_only=True)
+    expect_text(page, area, "hello", TEXT, FIELD, "an absolute box in its containing block's corner",
+                solid_only=True)
+    s.qmp.tap("tab", pause=1.0)
+    s.qmp.chord("ctrl", "a")
+    type_http_url(s, hostport, "/e5-overflow.html")
+    s.qmp.tap("ret", pause=6.0)
+    page = s.shot("webview-e5-overflow")
+    expect_text(page, area, "a link", TEXT, (221, 221, 221), "the first line of a clipped box", solid_only=True)
+    if find_text(page, area, "than fit", TEXT, (221, 221, 221), solid_only=True)[0] is not None:
+        raise Failure("overflow: hidden did not clip the lines past its box")
+
+
+def webview_e6_tables(s, hostport):
+    """Tables (docs/desktop/WEBVIEWER_ENGINE.md#tables): text in cells with
+    a background of their own, in cells over a row's background, and in a
+    cell that spans both columns."""
+    s.qmp.tap("tab", pause=1.0)
+    s.qmp.chord("ctrl", "a")
+    type_http_url(s, hostport, "/e6-table-cells.html")
+    s.qmp.tap("ret", pause=6.0)
+    page = s.shot("webview-e6-tables")
+    area = (0, 0, *page.size)
+    expect_text(page, area, "north", TEXT, (255, 255, 204), "a cell's own background", solid_only=True)
+    expect_text(page, area, "east", TEXT, (204, 255, 204), "a row's background under its cell", solid_only=True)
+    expect_text(page, area, "wide cell", TEXT, FIELD, "a cell spanning two columns", solid_only=True)
+
+
+def count_colour(image, area, colour):
+    """How many pixels of `area` are exactly `colour`."""
+    x, y, width, height = area
+    region = image.crop((x, y, x + width, y + height)).convert("RGB")
+    return sum(1 for value in region.getdata() if value == colour)
+
+
+def webview_e6_images(s, hostport):
+    """Images (docs/desktop/WEBVIEWER_ENGINE.md#images): a page whose picture
+    stalls is shown at once, with its alt text and the pictures that did
+    arrive, a GIF's first frame among them; then a page of PNG pictures in a table, beside floats and in
+    blocks, painted at their sizes -- loading it while the stalled picture
+    is still pending proves the worker drops it."""
+    s.qmp.tap("tab", pause=1.0)
+    s.qmp.chord("ctrl", "a")
+    type_http_url(s, hostport, "/e6-image-stall.html")
+    s.qmp.tap("ret", pause=8.0)
+    page = s.shot("webview-e6-image-stall")
+    area = (0, 0, *page.size)
+    expect_text(page, area, "still waiting", TEXT, FIELD, "the alt text of a picture that stalls", solid_only=True)
+    if count_colour(page, area, (40, 160, 60)) < 200:
+        raise Failure("the picture that arrived beside a stalled one was not painted")
+    # A GIF through libnsgif: its first frame is yellow, its second cyan.
+    if count_colour(page, area, (250, 220, 20)) < 300:
+        raise Failure("the GIF's first frame was not painted")
+    if count_colour(page, area, (20, 220, 250)) > 0:
+        raise Failure("a GIF showed a frame other than its first")
+    s.qmp.tap("tab", pause=1.0)
+    s.qmp.chord("ctrl", "a")
+    type_http_url(s, hostport, "/e6-images.html")
+    s.qmp.tap("ret", pause=10.0)
+    page = s.shot("webview-e6-images")
+    # Each picture is its colour with a black frame and a white diagonal:
+    # the logo alone leaves over 4000 orange pixels.
+    for colour, least, what in (((230, 140, 30), 4000, "the orange logo and its copies"),
+                                ((40, 80, 200), 1000, "the blue pictures"),
+                                ((200, 50, 40), 2000, "the red pictures"),
+                                ((120, 60, 170), 1200, "the purple side picture")):
+        found = count_colour(page, area, colour)
+        if found < least:
+            raise Failure("%s: %d pixels painted, at least %d expected" % (what, found, least))
 
 
 def wait_for_text(s, name, text, label, timeout, colour=None, background=None):
@@ -4968,6 +5260,7 @@ SCENARIOS = {
     "resolution": scenario_resolution,
     "taskbar": scenario_taskbar,
     "startmenu": scenario_startmenu,
+    "programsmenu": scenario_programsmenu,
     "wheel": scenario_wheel,
     "webview": scenario_webview,
     "notepadwheel": scenario_notepadwheel,

@@ -350,6 +350,11 @@ Process* create_process_internal(const char* path, int argc, const char* const* 
 // SPAWN_EX). Reaps the child and reports false when one is not a handle, like
 // clone_handles_for_spawn.
 bool add_spawn_handles(Process& child, const Process& parent, const int32_t* handles, uint32_t count);
+// Gives a spawned child its start directory through its subsystem
+// (subsystem::set_start_directory; native SPAWN_EX with
+// SXN_SPAWN_FLAG_DIRECTORY). 0, or -errno with the child reaped, like
+// add_spawn_handles.
+int set_spawn_directory(Process& child, const char* directory);
 // Clones the caller's handle table into a spawned child (native spawn only;
 // the POSIX spawn takes stdio). Reaps the child and reports false when the
 // clone fails, so the caller just sees the error.
@@ -431,6 +436,7 @@ int open_section_handle(Process& proc, uint64_t fd, uint32_t flags);
 int64_t map_view_base_handle(Process& proc, uint64_t fd, uint64_t base, uint32_t flags);
 int64_t map_view_handle(Process& proc, uint64_t fd, uint32_t flags);
 int unmap_view_address(Process& proc, uint64_t base_address);
+int protect_view_address(Process& proc, uint64_t base_address, uint32_t flags);
 int wait_on_handle(Thread& self, uint64_t fd, int64_t timeout_ms);
 int wait_on_many_handles(Thread& self, uint64_t user_handles, size_t count, bool wait_all, int64_t timeout_ms);
 // Shared child-wait core behind both WAITPID paths (see kernel/process.cpp).

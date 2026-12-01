@@ -17,6 +17,9 @@
 static void register_posix_process_state(void) {
     subsystem::register_process_state_size(subsystem::Id::posix, sizeof(posix::ProcessState));
     subsystem::register_process_state_hooks(subsystem::Id::posix, &posix::state_copied, &posix::state_released);
+    // A native parent's SXN_SPAWN_FLAG_DIRECTORY: a POSIX child starts there,
+    // checked as chdir would check it.
+    subsystem::register_start_directory(subsystem::Id::posix, &process::chdir_path);
     subsystem::register_thread_state_size(subsystem::Id::posix, sizeof(posix::ThreadState));
     subsystem::register_wait_recheck(subsystem::Id::posix, &posix::recheck_parked_poll);
 }
@@ -973,6 +976,9 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
             return context;
         case SAVANXP_SYS_UNMAP_VIEW:
             context->rax = static_cast<uint64_t>(unmap_view_address(caller, context->rdi));
+            return context;
+        case SAVANXP_SYS_PROTECT_VIEW:
+            context->rax = static_cast<uint64_t>(protect_view_address(caller, context->rdi, static_cast<uint32_t>(context->rsi)));
             return context;
         case SAVANXP_SYS_PIPE_SEND_HANDLE:
             context->rax = static_cast<uint64_t>(pipe_send_handle(caller, context->rdi, context->rsi));

@@ -87,12 +87,50 @@ savanxp_system_service(NAME windowd LINK_PROFILE PIE DEPENDS libgfx2d libsxfont 
     windowd_layout.c
     windowd_render.c
     windowd_consent.c
-    SHARED_SOURCES subsystems/posix/userland/desktop_icons.c)
+    SHARED_SOURCES system/shell/desktop_icons.c)
+
+# The desktop: background, taskbar, Start menu and the taskbar's popups, as
+# windows of one process (docs/desktop/DESKTOP_ARCHITECTURE.md). windowd starts
+# it as the shell. No .sxres, so it stays out of the launcher. It shares the
+# shell's data (system/shell/) with Program Manager and Files through
+# shell_io_sun.c, and the background's format with Display Properties.
+savanxp_system_service(NAME desktop LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} libsximg SOURCES
+    desktop.c
+    desktop_sys.c
+    desktop_background.c
+    desktop_taskbar.c
+    desktop_startmenu.c
+    desktop_volume.c
+    desktop_clock.c
+    desktop_keyboard.c
+    desktop_hung.c
+    desktop_contextmenu.c
+    desktop_confirm.c
+    desktop_shutdown.c
+    desktop_submenu.c
+    desktop_view.c
+    shell_io_sun.c
+    SHARED_SOURCES
+    system/gfx/wallpaper.c
+    system/shell/desktop_icons.c
+    system/shell/progman_registry.c
+    system/shell/shortcut.c
+    system/shell/start_shortcuts.c
+    system/shell/start_pins.c
+    system/shell/file_assoc.c
+    system/gfx/pe_version.c
+    system/gfx/pe_resource.c
+    system/gfx/pe_icon.c)
 
 # The Command Prompt (docs/desktop/CONSOLE.md): the console host, the first
 # SUN application. Not a service, but a piece of the system written against
 # the native API like them, so it lives here and links the same way.
 savanxp_system_service(NAME console SOURCES console.c)
+
+# sysinfo: the system's identity and the kernel's report on the machine, on
+# standard output. A command, not a service, and one of the rescue system's
+# tools (SAVANXP_RESCUE_PROGRAMS), staged there as sysinfo.sxe.
+savanxp_system_service(NAME sysinfo SOURCES sysinfo.c)
 
 # Nightwood (docs/userland/NIGHTWOOD.md): the forest game, the first game
 # written against SUN and the consumer of SxGL's textures, fog and blending.
@@ -181,8 +219,11 @@ savanxp_program(NAME win32test TEST NATIVE SOURCES subsystems/win32/tests/win32t
 # the OpenSSL port, so it is built only when the port is (ports/openssl); the
 # registry drops it otherwise.
 if(SAVANXP_HAVE_OPENSSL)
-    savanxp_system_service(NAME webview LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} libssl libcrypto netsurf_css netsurf_dom
-        SOURCES webview.c download.c engine/webengine_html.c engine/webengine.c engine/webengine_select.c
+    savanxp_system_service(NAME webview LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} libsximg libssl libcrypto netsurf_css netsurf_dom
+        netsurf_nsgif
+        SOURCES webview.c download.c favorites.c picture_gif.c engine/webengine_html.c engine/webengine.c engine/webengine_select.c
+                engine/webengine_box.c engine/webengine_layout.c engine/webengine_lines.c
+                engine/webengine_paint.c engine/webengine_table.c
         SHARED_SOURCES system/runtime/sxnhttp_tls.c)
     add_dependencies(webview netsurf_symbols)
 endif()

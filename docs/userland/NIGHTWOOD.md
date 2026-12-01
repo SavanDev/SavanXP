@@ -103,8 +103,10 @@ the textures, starts the sound thread (straight to the device: the smoke has
 no daemon), walks up to every photograph and checks that each one is in
 reach, takes one and checks that the Warden wakes out of view, feeds a
 captured motion and checks the head turns the right way, then renders
-ten frames with the Warden five metres ahead and asserts that its eyes glow,
-that the beam lights the ground and that GL raised no error. It also logs the
-time per frame and the triangles per frame (about 170 ms and 1000 under TCG
-on the development host). `nightwood --still` opens the window on a fixed pose
-with the Warden in view and nothing moving, for screenshots.
+ten frames with the Warden five metres ahead. It reads the last frame with
+`glReadPixels` and checks that the eyes glow, the beam lights the ground and
+GL raised no error. It logs the active GL renderer, the time per frame and
+the triangles per frame. Run `./build.sh smoke nightwood-smoke --gl` to test
+VirGL and check the serial log for `SxGL on virgl`. `nightwood --still` opens
+the window on a fixed pose with the Warden in view and nothing moving, for
+screenshots.

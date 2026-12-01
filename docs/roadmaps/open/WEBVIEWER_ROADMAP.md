@@ -1,13 +1,14 @@
 # Web Viewer: the native browser
 
-> **Status as of 2026-11-24: N1–N5, D1 and E1–E3 are implemented.** Web Viewer runs as
+> **Status as of 2026-11-27: N1–N5, D1 and E1–E6 are implemented.** Web Viewer runs as
 > `/system/webview.sxe`, resolves through SUN's `sxndns`, loads on a
 > per-window network worker through SUN's `sxnhttp`, opens validated
 > `https://`, and saves what it does not show in a download window of its
 > own. It reads HTML through libhubbub and libdom
 > ([WEBVIEWER_ENGINE.md](../../desktop/WEBVIEWER_ENGINE.md)) and builds its
-> paragraphs and runs from the DOM using computed CSS. The next engine
-> stage is E4.
+> boxes from the DOM using computed CSS and lays them out in the normal
+> flow, with floats, positioning, overflow, tables and images. The next
+> engine stage is E7.
 
 ## Direction
 
@@ -20,7 +21,7 @@ in this order:
    reliably over HTTP and validated HTTPS. That needs downloads (D1), not a
    modern renderer.
 2. **A document browser that keeps improving.** Its engine grows by stages
-   (E1–E7): NetSurf's **MIT libraries** read HTML into a DOM and resolve CSS
+   (E1–E8): NetSurf's **MIT libraries** read HTML into a DOM and resolve CSS
    into computed styles, and Web Viewer writes its own layout, paint and,
    later, scripting on top.
 
@@ -73,8 +74,8 @@ UI process. The libraries are built neutral, as the OpenSSL port is: they ask
 the program only for C functions that both runtimes define, so the same
 objects serve SUN and the host tests.
 
-Scripting (E7) does not run remote code in the UI process without a decision
-about isolation recorded in this document first.
+Scripting (E7) runs in the UI process only for local and explicitly trusted
+pages; scripts from any page wait for the content process of E8.
 
 ## Network delivery (N1–N5, complete)
 
@@ -234,6 +235,10 @@ replaces "paragraphs that wrap" with a layout engine.
 lists lays out as its corpus expectation says, box for box, up to font
 metrics.
 
+**Implemented 2026-11-27.** The engine builds the box tree and lays it out
+(blocks, collapsing margins, line boxes, markers), and Web Viewer paints
+from it. The checkpoint below has the details.
+
 ### E5 — floats and positioning
 
 `float` and `clear`, then `position: relative` and `absolute`, then `overflow`
@@ -241,6 +246,10 @@ on blocks.
 
 **Done when:** a float-based two-column page and a page of absolutely
 positioned boxes match their expectations.
+
+**Implemented 2026-11-27.** Floats and clearance, relative, absolute and
+fixed positioning with `z-index`, and `overflow` clipping, with a painting
+order from the engine. The checkpoint below has the details.
 
 ### E6 — tables and images
 
@@ -251,18 +260,54 @@ they add formats, replacing the `[image]` marker and taking part in layout.
 **Done when:** a table-based page with images matches its expectation, and
 images arrive over HTTP and HTTPS without blocking the window.
 
+**Implemented 2026-11-27.** Tables with automatic layout, and images in the
+layout, loaded after the page on the network worker. The checkpoint below
+has the details.
+
 ### E7 — scripting
 
-A JavaScript engine in C under the MIT license -- QuickJS, or the QuickJS-ng
-fork, chosen and pinned in this stage -- with bindings to libdom for the DOM
-subset the corpus needs (document and element access, events, timers), run on
-the UI thread's loop. Before it runs remote scripts, this document records the
-isolation decision: a separate content process, or scripts limited to local
-and explicitly trusted pages until there is one.
+A JavaScript engine with bindings to libdom for the DOM subset the corpus
+needs (document and element access, events, timers), run on the UI thread's
+loop.
+
+**The engine: QuickJS-ng.** Decided 2026-11-27, between it and Bellard's
+QuickJS, both MIT and both with what this stage needs (an interrupt handler,
+memory and stack limits, no threads without `quickjs-libc`). QuickJS-ng ships
+numbered releases with test262 in its CI and builds with CMake, so a pin is
+easy to record and a security fix easy to take; QuickJS's releases are rare
+and far apart. It is pinned to a release in the commit that vendors it, under
+the Adopt rule below. Only the engine core is built: not `quickjs-libc`, and
+no `qjs` shell.
+
+**Isolation: trusted pages only, until E8.** Decided 2026-11-27. Scripts run
+in the UI process only for `file:` pages and for origins the user has marked
+as trusted; every other page renders with its scripts off and its
+`<noscript>` content shown. Each run has a time budget enforced through the
+interrupt handler, and the runtime has memory and stack limits, so neither a
+loop nor a runaway allocation takes the window down. The other option, a
+separate content process, is E8: running scripts from any page waits for it.
+The reason is cost: the DOM, styles and layout live in the UI process, and
+moving them out is a stage larger than this one.
 
 **Done when:** corpus pages that change the DOM from a script, on load and on
 an event, render the result, and a script that loops forever is stopped
-without hanging the window.
+without hanging the window. A page from an untrusted origin renders with its
+scripts off.
+
+### E8 — the content process
+
+Parsing, the DOM, styles, layout and scripts move to a content process of
+their own, one per window, and the UI process keeps the chrome and paints
+what the content process lays out, received over IPC. A crash or a memory
+error in the engine or the scripts then ends that process, not Web Viewer,
+and the window shows an error page with Reload. Only then do scripts run on
+every page; the trusted list stays as a way to turn them off. The IPC
+contract (what crosses, how input and resizes travel back, how a hung
+content process is detected) is written here before the code.
+
+**Done when:** a page that crashes the content process leaves the window
+open with an error page, Reload brings it back, and the E7 corpus passes
+unchanged with scripts allowed on any origin.
 
 ### Later
 
@@ -305,14 +350,118 @@ stage touches a drawing program, the loader or SXGUI, and
 The NetSurf libraries are `Adopt`: pristine pinned sources under
 `vendor/netsurf/<library>/`, each in the
 [provenance registry](../../third-party/THIRD_PARTY_PROVENANCE.md) in the commit
-that vendors it, with its notice in the image. The JavaScript engine, when E7
-chooses it, follows the same rule. Updates are explicit changes with their own
+that vendors it, with its notice in the image. The JavaScript engine,
+QuickJS-ng, follows the same rule. Updates are explicit changes with their own
 corpus run; security fixes in the parsers are taken when published.
 
 ## Implementation checkpoints
 
 The stages as they landed, newest first. Their "next step" lists and
 mentions of the Ladybird plan are history; the stages above are current.
+
+## E6 implementation checkpoint — 2026-11-27
+
+**E6 is complete.** The details are in
+[WEBVIEWER_ENGINE.md](../../desktop/WEBVIEWER_ENGINE.md#tables),
+[its Images section](../../desktop/WEBVIEWER_ENGINE.md#images) and
+[WEBVIEWER.md](../../desktop/WEBVIEWER.md#images).
+
+- **Tables** (`webengine_table.c`, `webengine_layout.c`): table parts and
+  anonymous ones (17.2.1), the grid with header and footer groups and
+  spanning cells, column widths from the cells' minimum and preferred
+  widths shared out by automatic layout (17.5.2.2), rows with baseline
+  alignment, spanning cells and a table height growing them, cells aligned
+  top, middle or bottom, captions above and below, and HTML's table
+  attributes as presentational hints, with `<center>` and `align=""`
+  aligning blocks. The separated borders model only.
+- **Images** (`webengine_layout.c`, `webengine_lines.c`): `<img>` is a
+  replaced element, an atom of its line or a block of its own size, with
+  its size from its attributes, its ratio or its natural size, and its alt
+  text until it is ready. The caller fetches and decodes; the tree keeps
+  each image's state and natural size.
+- **Loading** (`webview.c`, `picture_gif.c`): local pictures at once, remote
+  ones on three picture threads beside the network worker, so one that
+  stalls holds back neither the others nor the next page; each is decoded
+  there and handed back as it arrives, the page laid out again in place;
+  Stop and Esc fail what is left. PNG, BMP and JPEG through libsximg, GIF through libnsgif, newly
+  vendored, its first frame.
+- **Evidence:** `webengine-layout-test` checks `e6-tables` and `e6-images`
+  (a table-based page with pictures) box for box against Chromium, and
+  `e6-table-text` and `e6-image-text`, worked out by hand. The `webview`
+  scenario asserts text in table cells over their own and their row's
+  backgrounds, a page shown while its first picture never arrives, with
+  the PNG and the GIF's first frame after it that did, and a page of pictures loaded
+  while that one is still pending. Pictures over HTTPS take the same
+  `sxnhttp` path as pages over HTTPS, which `https-smoke` checks; the
+  scenario loads them over HTTP only, as the system trusts no test root.
+
+Left for later stages: `border-collapse: collapse`, `table-layout: fixed`,
+`visibility: collapse`, column backgrounds, `inline-table` and
+`inline-block` as atoms of their lines, animated GIFs, and caching
+pictures across pages.
+
+## E5 implementation checkpoint — 2026-11-27
+
+**E5 is complete.** The details are in
+[WEBVIEWER_ENGINE.md](../../desktop/WEBVIEWER_ENGINE.md#floats) and the
+sections after it.
+
+- **Floats** (`webengine_layout.c`, `webengine_lines.c`): shrink-to-fit
+  widths, placement in each block formatting context's list of floats,
+  line boxes beside floats, clearance, contexts' heights taking in their
+  floats, and context roots in the flow going beside floats. A float is laid
+  out at the origin and moved into place, so the walk still keeps an explicit
+  stack.
+- **Positioning:** relative blocks and inlines; absolute boxes laid out
+  when their containing block ends, from their static position, with the
+  constraints of 10.3.7 and 10.6.4; fixed boxes in the viewport, which
+  `webengine_layout` now takes the height of.
+- **Overflow:** clips to the padding box, absolute boxes escaping the clips
+  between them and their containing block, and the root's or body's value
+  going to the viewport.
+- **Painting order** (`webengine_paint.c`): CSS 2.1 Appendix E as a list,
+  with floats and positioned boxes as layers ordered by `z-index`, and each
+  item's clip. Web Viewer paints it, keeps fixed items still while the page
+  scrolls, and hit tests links on it topmost first.
+- **Evidence:** `webengine-layout-test` checks `e5-floats`, `e5-positioned`
+  and `e5-overflow` box for box against Chromium (the latter two with their
+  painting order), and `e5-float-text` and `e5-position-text`, worked out by
+  hand. The `webview` scenario asserts text inside and beside floats, a
+  relative inline, an absolute box, and lines clipped away.
+
+Left for later stages: tables and images (E6), `inline-block` as its own
+formatting context, scroll bars inside a page, stacking contexts exactly as
+CSS has them (every positioned box is one here), an absolute box's containing
+block formed by an inline, and floats on the line where the line breaks
+rather than where the breaking first met them.
+
+## E4 implementation checkpoint — 2026-11-27
+
+**E4 is complete.** The details are in
+[WEBVIEWER_ENGINE.md](../../desktop/WEBVIEWER_ENGINE.md#the-box-tree) and
+[WEBVIEWER.md](../../desktop/WEBVIEWER.md#layout-and-paint-e4-e5-e6).
+
+- **The box tree** (`webengine_box.c`): blocks, inlines, anonymous blocks,
+  a block splitting an inline, white space across the inline formatting
+  context, breaks, image placeholders and list markers, each box with the
+  computed values layout reads. The user-agent sheet moved into the engine.
+- **The block flow** (`webengine_layout.c`): widths, auto margins, min and
+  max sizes, `box-sizing`, percentages, heights and collapsing margins, on
+  an explicit stack.
+- **The inline flow** (`webengine_lines.c`): line breaking per
+  `white-space`, line heights with half-leading, `vertical-align`,
+  `text-align`, `text-indent` and markers.
+- **Web Viewer** paints blocks and line fragments, hit tests links on the
+  fragments, and shows View Source, `text/plain` and its welcome page through
+  the same tree. The paragraph renderer is gone.
+- **Evidence:** `webengine-layout-test` checks `e4-boxes` (the tree),
+  `e4-blocks` (geometry also checked against Chromium at the same width) and
+  `e4-inline` (worked out by hand with fixed fonts), box for box. The
+  `webview` scenario passes on the new renderer.
+
+Left for later stages: floats and positioning (E5), tables and images (E6),
+`inline-block` as its own formatting context, italic faces, and the
+font's real ascent from the painter.
 
 ## E1 implementation checkpoint — 2026-11-22
 

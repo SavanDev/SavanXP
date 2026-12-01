@@ -66,6 +66,7 @@
 #include "sxn/sxncapture.h"
 #include "sxn/sxnpointer.h"
 #include "sxn/sxnprofile.h"
+#include "savanxp/sxe.h"
 #include "sxgfx/virgl_protocol.h"
 
 #define SXN_CHILD_STATUS 42
@@ -381,6 +382,64 @@ static void test_view_at(void) {
     }
     check(sxn_close(section) == 0);
     check(sxn_log("nativetest: view at done") == 0);
+}
+
+/* A view whose access changes after its section's handle is closed: the
+ * view holds the section and its grant (SXN_SYS_PROTECT_VIEW). */
+static void test_protect_view(void) {
+    const uint64_t base = 0x10000000ull;
+    long section = sxn_section_create(2u * 4096u, SXN_SECTION_READ | SXN_SECTION_WRITE);
+    char* fault_argv[2];
+    int32_t status = 0;
+    long child;
+
+    check(section >= 0);
+    if (section < 0) {
+        return;
+    }
+    check(sxn_map_view_at(section, base, SXN_SECTION_READ | SXN_SECTION_WRITE) == (long)base);
+    check(sxn_close(section) == 0);
+    volatile uint32_t* words = (volatile uint32_t*)(uintptr_t)base;
+    words[0] = 0x9207EC7u;
+    words[1024] = 0x55u;
+    check(sxn_protect_view(base, SXN_SECTION_READ) == 0);
+    check(words[0] == 0x9207EC7u && words[1024] == 0x55u);
+    /* More than the grant, writable and executable, no access, other bits,
+     * and an address that is not a view's base. */
+    check(sxn_protect_view(base, SXN_SECTION_READ | SXN_SECTION_EXEC) == -SAVANXP_EACCES);
+    check(sxn_protect_view(base, SXN_SECTION_READ | SXN_SECTION_WRITE | SXN_SECTION_EXEC) == -SAVANXP_EINVAL);
+    check(sxn_protect_view(base, 0) == -SAVANXP_EINVAL);
+    check(sxn_protect_view(base, SXN_SECTION_READ | (1u << 8)) == -SAVANXP_EINVAL);
+    check(sxn_protect_view(base + 4096u, SXN_SECTION_READ) == -SAVANXP_EINVAL);
+    check(sxn_protect_view(base, SXN_SECTION_READ | SXN_SECTION_WRITE) == 0);
+    words[1024] = 0x66u;
+    check(words[1024] == 0x66u);
+    check(sxn_unmap_view(base) == 0);
+
+    /* A write to a view made read-only ends the process with a #PF. */
+    fault_argv[0] = "/bin/nativetest.sxe";
+    fault_argv[1] = "protect-fault";
+    child = sxn_spawn("/bin/nativetest.sxe", fault_argv, 2);
+    check(child > 0);
+    if (child > 0) {
+        check(sxn_waitpid(child, &status) == child && status == 128 + 14); /* a #PF */
+    }
+    check(sxn_log("nativetest: protect view done") == 0);
+}
+
+static void protect_fault_child(void) {
+    const uint64_t base = 0x10000000ull;
+    long section = sxn_section_create(4096u, SXN_SECTION_READ | SXN_SECTION_WRITE);
+    if (section < 0 || sxn_map_view_at(section, base, SXN_SECTION_READ | SXN_SECTION_WRITE) != (long)base) {
+        sxn_exit(1);
+    }
+    (void)sxn_close(section);
+    *(volatile uint32_t*)(uintptr_t)base = 1u;
+    if (sxn_protect_view(base, SXN_SECTION_READ) != 0) {
+        sxn_exit(2);
+    }
+    *(volatile uint32_t*)(uintptr_t)base = 2u;
+    sxn_exit(3);
 }
 
 static int streq(const char* a, const char* b) {
@@ -2604,7 +2663,22 @@ static void test_file_positions(void) {
     check(sxn_open_file("/users/native-seek-test", 4) == -SAVANXP_EINVAL);
     check(sxn_seek_file(1000, 0, SXN_SEEK_START) == -SAVANXP_EBADF);
     check(sxn_query_file(1000, &info) == -SAVANXP_EBADF);
-    check(sxn_delete_path("/users/native-seek-test") == 0);
+    const char* source = "/users/native-seek-test";
+    const char* copy = "/users/native-seek-witness";
+    check(sxn_write_file(copy, "a", 1) == 0);
+    long original = sxn_open_file(source, SXN_FILE_READ);
+    long witness = sxn_open_file(copy, SXN_FILE_WRITE);
+    check(original >= 0 && witness >= 0);
+    uint64_t revisions[2] = {(uint64_t)sxn_file_revision(original), (uint64_t)sxn_file_revision(witness)};
+    uint64_t old = revisions[1];
+    check(sxn_write_if_unchanged(witness, "b", 1, &revisions[1]) == 1 && revisions[1] != old);
+    check(sxn_write_if_unchanged(witness, "x", 1, &old) == -SAVANXP_EBUSY);
+    check(sxn_delete_if_unchanged(source, copy, (uint64_t[]){revisions[0], old}) == -SAVANXP_EBUSY);
+    check(sxn_delete_if_unchanged(source, source, (uint64_t[]){revisions[0], revisions[0]}) == -SAVANXP_EBUSY);
+    check(sxn_delete_if_unchanged(source, copy, revisions) == 0);
+    check(sxn_query_path(source, &info) == -SAVANXP_ENOENT);
+    check(sxn_close(original) == 0 && sxn_close(witness) == 0);
+    check(sxn_delete_path(copy) == 0);
 
     /* Directories: only an empty one goes. */
     result = sxn_make_directory("/users/native-rmdir-test");
@@ -4385,6 +4459,18 @@ static void run_session_end_client(int mark) {
     long sleeper = sxn_event_create(SXN_EVENT_MANUAL_RESET);
     int declined = 0;
 
+    /* The shell role is the session's to give, to a process sessiond
+     * started: this one is nativetest's child, so windowd refuses it and the
+     * window it then asks for as an ordinary client is still granted. */
+    {
+        struct sxnwm_client refused;
+        struct sxnwm_shell shell;
+        if (sxnwm_connect_shell(&refused, &shell) != -SAVANXP_EACCES || shell.windows != 0 || shell.request_fd != -1) {
+            (void)sxn_log("nativetest: session-end: the shell role was not refused");
+            sxn_exit(1);
+        }
+        (void)sxn_log("nativetest: session-end: the shell role is refused to a process the session did not start");
+    }
     if (sxnwm_connect(&window) < 0) {
         (void)sxn_log("nativetest: session-end: the client got no window");
         sxn_exit(1);
@@ -4640,6 +4726,9 @@ int main(int argc, char** argv) {
     if (argc > 1 && streq(argv[1], "fault32")) {
         fault32_child();
     }
+    if (argc > 1 && streq(argv[1], "protect-fault")) {
+        protect_fault_child();
+    }
     if (argc > 1 && streq(argv[1], "syscall-trap")) {
         syscall_trap_child();
     }
@@ -4710,6 +4799,33 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && (streq(argv[1], "profileuser") || streq(argv[1], "profileelevated"))) {
         run_profile_user_child(streq(argv[1], "profileelevated"));
+    }
+
+    /* A SUN program reads another program's resources with the runtime's .sxe
+     * reader, over SXN (system/runtime/sxn_sxe.c): the Command Prompt's name
+     * and its icons, and nothing from a file that is not there. */
+    {
+        static uint8_t blob[16384];
+        struct sxe_file file;
+        struct sxe_meta meta;
+        struct sxe_icons icons;
+        char name[64];
+        check(sxe_file_open(&file, "/system/console.sxe") == SXE_OK);
+        check(sxe_file_load_meta(&file, blob, sizeof(blob), &meta) == SXE_OK &&
+              sxe_meta_string(&meta, SXE_TAG_NAME, name, sizeof(name)) > 0 && streq(name, "Command Prompt"));
+        check(sxe_file_load_icons(&file, blob, sizeof(blob), &icons) == SXE_OK && icons.image_count > 0);
+        sxe_file_close(&file);
+        check(file.fd == -1);
+        check(sxe_file_open(&file, "/system/no-such-program.sxe") == SXE_ABSENT && file.fd == -1);
+        check(sxe_load_meta("/system/console.sxe", blob, sizeof(blob), &meta) == SXE_OK);
+    }
+
+    /* In native-test, init starts this program with the text console as its
+     * standard output, as a shell starts sysinfo. A native write to that tty
+     * handle prints the whole count; it used to be EBADF. */
+    {
+        static const char line[] = "nativetest: standard output on the text console\n";
+        check(sxn_write(1, line, sizeof(line) - 1) == (long)(sizeof(line) - 1));
     }
 
     /* P1's snapshot contract also works while the pointer is outside the
@@ -5461,6 +5577,56 @@ int main(int argc, char** argv) {
         check(sxn_log("nativetest: spawn ex done") == 0);
     }
 
+    /* SPAWN_EX in a directory: a POSIX child starts where the flag says (its
+     * shell's pwd answers it) and, without the flag, at "/", since a native
+     * parent has no current directory to pass on. A directory that is not
+     * one fails the spawn before any child exists. */
+    {
+        char* pwd_argv[3];
+        struct sxn_spawn_request request;
+        const char* const directories[2] = {"/system", 0};
+        const char* const expected[2] = {"/system\n", "/\n"};
+
+        pwd_argv[0] = "/bin/sh";
+        pwd_argv[1] = "-c";
+        pwd_argv[2] = "pwd";
+        for (int run = 0; run < 2; ++run) {
+            int32_t output[2] = {-1, -1};
+            char buffer[32] = {0};
+            long total = 0;
+            long child;
+            int status = -1;
+
+            check(sxn_pipe_create(output) == 0);
+            sxn_spawn_request_init(&request, "/bin/sh", pwd_argv, 3);
+            request.std_handles[1] = output[1];
+            child = directories[run] != 0 ? sxn_spawn_ex_in(&request, directories[run]) : sxn_spawn_ex(&request);
+            check(child > 0);
+            (void)sxn_close(output[1]);
+            if (child > 0) {
+                for (;;) {
+                    long count = sxn_read(output[0], buffer + total, sizeof(buffer) - 1u - (unsigned long)total);
+                    if (count <= 0) {
+                        break;
+                    }
+                    total += count;
+                }
+                buffer[total] = '\0';
+                check(streq(buffer, expected[run]));
+                check(sxn_waitpid(child, &status) == child && status == 0);
+            }
+            (void)sxn_close(output[0]);
+        }
+
+        sxn_spawn_request_init(&request, "/bin/sh", pwd_argv, 3);
+        check(sxn_spawn_ex_in(&request, "system") == -SAVANXP_EINVAL);
+        sxn_spawn_request_init(&request, "/bin/sh", pwd_argv, 3);
+        check(sxn_spawn_ex_in(&request, "/no/such/directory") == -SAVANXP_ENOENT);
+        sxn_spawn_request_init(&request, "/bin/sh", pwd_argv, 3);
+        check(sxn_spawn_ex_in(&request, "/bin/sh") == -SAVANXP_ENOTDIR);
+        check(sxn_log("nativetest: spawn in directory done") == 0);
+    }
+
     /* TERMINATE reaches a grandchild: the middle child reports its sleeper's
      * pid, this process ends the sleeper, and the middle child exits with the
      * status its waitpid saw. */
@@ -5505,6 +5671,7 @@ int main(int argc, char** argv) {
     test_drag_calls();
     test_clipboard_changes();
     test_view_at();
+    test_protect_view();
     test_file_sections();
     test_system_time();
     test_pointer_speed();

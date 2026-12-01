@@ -9,7 +9,7 @@ meant to live in it.
 The kernel side is `object::SectionObject` (`include/kernel/object.hpp`),
 `vm::map_section_view` (`kernel/vmm.cpp`) and the syscall handlers in
 `kernel/process.cpp`. The userland surface is `section_create` / `map_view` /
-`unmap_view` (`subsystems/posix/sdk/v1/include/savanxp/libc.h`).
+`unmap_view` / `protect_view` (`subsystems/posix/sdk/v1/include/savanxp/libc.h`).
 
 ## What uses a section today
 
@@ -121,6 +121,42 @@ preferred base ([WIN32_SUBSYSTEM_ROADMAP.md](../roadmaps/open/WIN32_SUBSYSTEM_RO
 `nativetest` asserts the placement, each refusal, and a remap of the same
 section at the same base with a different access.
 
+## `protect_view`: a view's access after the map
+
+`protect_view(base, flags)` gives the whole view that starts at `base` a new
+access: `SAVANXP_SECTION_READ`, `_WRITE` and `_EXEC`, never writable and
+executable at once. It is `VirtualProtect` on a mapped view, and what a
+loader needs to write an image through a view and then run it from the same
+one.
+
+The ceiling is the grant the view was mapped with: the handle's granted
+access and the section's own, intersected at `map_view` time and kept in the
+view (`SectionView::max_access`). The view already holds a reference to its
+section, so with its ceiling it needs nothing else: the handle can be closed
+right after the map, and a loader's regions cost no descriptors. Before this
+call `winhost` kept every region's handle open to unmap and map the view
+again with the new access, so a Win32 process's regions were bounded by its
+64 descriptors as well as by the loader's own table.
+
+| Case | Result |
+| --- | --- |
+| `base` is not the start of a view | `EINVAL` |
+| No access, a bit other than read, write and execute, or writable and executable | `EINVAL` |
+| More than the view's grant (execution from a section that never granted it) | `EACCES` |
+
+The page entries are rewritten in place. Another core that holds the address
+space keeps its old translation until the shootdown's IPI reaches it, the
+same window an unmap followed by a map at the same base leaves; anonymous
+regions' `protect_regions` refuses outright while another core holds the
+space, and does not need that window. `fork` copies a view's ceiling with
+the view.
+
+Native programs reach it as `SXN_SYS_PROTECT_VIEW` (`sxn_protect_view`),
+POSIX ones as `protect_view`. `nativetest` lowers a view to read-only after
+closing its handle, raises it back, checks each refusal, and has a child
+die with a `#PF` writing to the lowered view; `sectiontest` runs code from a
+view it wrote and then protected.
+
 ## The grant is the intersection of three things
 
 `SAVANXP_SECTION_READ`, `_WRITE` and `_EXEC` are requested at two separate
@@ -175,7 +211,9 @@ grant and the W^X rule are enforced. Widening `mmap` would have made executable
 memory reachable from the path least able to explain why it is allowed.
 
 This is the whole of what was added. There is no `mprotect`, no file-backed
-mapping, and no dynamic loader yet.
+mapping, and no dynamic loader yet. (A view's access can later change through
+`protect_view`, above, within its grant and still never writable and
+executable; `mmap` is unchanged.)
 
 ## The budget
 
@@ -186,38 +224,45 @@ expensive.
 
 | Consumer | Views |
 | --- | --- |
-| Heap arenas | up to `SX_ARENA_CAPACITY` = 8 |
+| Heap arenas | one per arena: about 7 for 100 MiB of heap, then one per 64 MiB |
 | Library images (projected) | ~3 per library (file-backed text/rodata, private data, bss) |
 | Explicit anonymous `mmap`, GPU surfaces | a handful |
 | `winhost`, per PE image | one per protection run, about 5 ([WIN32.md](../userland/WIN32.md#winhost--subsystemswin32host)) |
-| `winhost`, per process | the stack, the TEB block, the gate's trampoline; two per window surface from W3 |
+| `winhost`, per process | the stacks, the TEB block, the heaps, the gate's trampoline; two per window surface from W3 |
 
 A POSIX or SUN program needs ~40 in the realistic worst case. `winhost`
-needs 14 for `hello.exe` and about 50 for Solitaire's ten images before its
-surfaces, so the limit is 128 (it was 64 until the Win32 subsystem). The
-array is inline in `VmSpace`, which is inline in `Process`, so the views cost
-32 bytes each across `kMaxProcesses` = 64 processes: 256 KiB of kernel BSS,
-used or not.
+needs 14 for `hello.exe`, about 50 for Solitaire's ten images before its
+surfaces, and WordPad with MFC holds 104 before its first window, so the
+limit is 256 (it was 64 until the Win32 subsystem, then 128 until WordPad).
+The array is inline in `VmSpace`, which is inline in `Process`, so the views
+cost 32 bytes each across `kMaxProcesses` = 64 processes: 512 KiB of kernel
+BSS, used or not.
 
 `kMaxSectionObjects` (system-wide) has two consumers. The heap: a real
-desktop session runs 8–12 processes, so 12 × 8 + ~10 libraries + surfaces lands
-near 115. And `winhost`, which makes one section per view, so each Win32
+desktop session runs 8–12 processes of a few arenas each, so with ~10
+libraries and the surfaces it lands near 100. The heap's arenas have no
+count limit of their own, so one process with a heap of gigabytes takes a
+large share
+([SYSTEM_LIMITS_ROADMAP.md](../roadmaps/open/SYSTEM_LIMITS_ROADMAP.md#process-memory)). And `winhost`, which makes one section per view, so each Win32
 program brings its whole view count. The limit is 512 (it was 256). Each entry
-is 80 bytes, so the table is 40 KiB.
+is 80 bytes, so the table is 40 KiB. One WordPad brings about 105, so a
+session with it and a few other Win32 programs is where this table fills
+next.
 
 Both arrays are searched linearly when a view is mapped or unmapped; at
 these sizes that is not measurable next to the page-table work.
 
 Exhausting either is a clean `ENOMEM`, never a corruption. `sectiontest` proves
-both claims rather than asserting them: it holds 100 views at once in one
-process, more than the old limit of 64, and forks eight children behind a
+both claims rather than asserting them: it holds 200 views at once in one
+process, more than the old limit of 128, and forks eight children behind a
 barrier until the global table is full, which requires every child to have
 stopped on a clean errno and their total to pass the old 256.
 
 Note that views do **not** consume descriptors: `map_section_view` takes its own
 reference, so `map_view` followed by `close` is the normal pattern and is what
-`sx_arena_acquire` does. `kMaxFileHandles` (64) is therefore not what bounds a
-process's view count.
+`sx_arena_acquire` does, and since `protect_view` what `winhost` does for
+every region. `kMaxFileHandles` (64) is therefore not what bounds a process's
+view count.
 
 ## Where a library image belongs
 

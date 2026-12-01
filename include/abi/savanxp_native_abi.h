@@ -498,6 +498,22 @@ enum sxn_syscall_number {
      * current directory), -EINVAL (a relative path or "/"), -EACCES,
      * -EROFS. RemoveDirectory. */
     SXN_SYS_DELETE_DIRECTORY = 0x1052,
+    /* rdi = base of a view, rsi = SXN_SECTION_READ, _WRITE and _EXEC. The
+     * whole view gets that access, up to the grant it was mapped with, so
+     * the section's handle can be closed after the map. 0, -EINVAL (not a
+     * view's base, no access, other bits, or writable and executable),
+     * -EACCES (more than the grant). Same call as the POSIX protect_view.
+     * VirtualProtect on a mapped view. */
+    SXN_SYS_PROTECT_VIEW = 0x1053,
+    /* rdi = vnode handle. Positive opaque revision, changed by writes and reuse. */
+    SXN_SYS_FILE_REVISION = 0x1054,
+    /* rdi = absolute path, rsi = optional absolute witness path, rdx = two
+     * uint64_t revisions. Remove the first entry only if both revisions
+     * still match. A directory must be empty. A mismatch returns -EBUSY. */
+    SXN_SYS_DELETE_IF_UNCHANGED = 0x1055,
+    /* Like WRITE on a regular file. r10 points to the expected revision,
+     * updated on success. -EBUSY if another write intervened. */
+    SXN_SYS_WRITE_IF_UNCHANGED = 0x1056,
 };
 
 /* Where the date came from (sxn_clock_status.source). */
@@ -660,6 +676,15 @@ enum sxn_spawn_flags {
      * -EINVAL for an unreadable block or environment, or an unknown
      * subsystem. */
     SXN_SPAWN_FLAG_SUBSYSTEM = 1u << 1,
+    /* r10 = const char*, an absolute path to a directory: the child starts
+     * there, as CreateProcess's lpCurrentDirectory. The kernel has no
+     * current directory; it hands the path to the child's subsystem, which
+     * keeps it if it has one (POSIX does, so getcwd answers it). A SUN or
+     * Win32 child has none and starts as without the flag. -ENOENT when the
+     * path does not exist, -ENOTDIR when it is not a directory, -EACCES when
+     * the child may not search it, -EINVAL for an unreadable or relative
+     * path. */
+    SXN_SPAWN_FLAG_DIRECTORY = 1u << 2,
 };
 
 enum sxn_subsystem_id {

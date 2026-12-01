@@ -141,7 +141,7 @@ struct savanxp_stat_ex {
     uint32_t st_gid;
     uint64_t st_mtime; /* seconds since 1970 UTC; 0 if unknown */
     uint32_t st_nlink;
-    uint32_t reserved;
+    uint32_t node_number; /* Identical for all names and handles of a live vnode. */
 };
 
 /* SAVANXP_SYS_GET_IDENTITY. uid is who the person is, euid whom the process
@@ -2025,6 +2025,7 @@ enum savanxp_open_flags {
      * bits, the umask already applied). Without it a created file is 0644:
      * binaries built before modes existed leave that register undefined. */
     SAVANXP_OPEN_MODE = 1u << 6,
+    SAVANXP_OPEN_EXCLUSIVE = 1u << 7, /* with CREATE: fail if the name exists */
 };
 
 enum savanxp_poll_events {

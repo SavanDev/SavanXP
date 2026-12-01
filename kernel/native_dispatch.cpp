@@ -22,6 +22,7 @@
 #include "kernel/storage.hpp"
 #include "kernel/sx.hpp"
 #include "kernel/timer.hpp"
+#include "kernel/tty.hpp"
 #include "kernel/vfs.hpp"
 
 namespace process {
@@ -120,6 +121,24 @@ int native_write(Thread& self, uint64_t handle, uint64_t user_buffer, size_t cou
     if (file->kind == HandleKind::vnode) {
         return sx::io_result_value(sx::write_file(proc, *file, user_buffer,
             count < sx::kMaxIoCount ? count : sx::kMaxIoCount));
+    }
+    if (file->kind == HandleKind::tty) {
+        // The text console a shell handed down as standard output: written
+        // as the POSIX write does, and logged under the program, not the kernel.
+        char scratch[detail::kPipeChunkSize] = {};
+        size_t written = 0;
+        klog::ScopedSource source(proc.pid, proc.credentials.uid, proc.name);
+        while (written < count) {
+            const size_t step = (count - written) < sizeof(scratch) ? (count - written) : sizeof(scratch);
+            if (!sx::copy_from_user(scratch, user_buffer + written, step)) {
+                return sx::negative_error(SX_EINVAL);
+            }
+            for (size_t index = 0; index < step; ++index) {
+                tty::write_char(scratch[index]);
+            }
+            written += step;
+        }
+        return static_cast<int>(count);
     }
     if (file->kind != HandleKind::pipe || file->pipe == nullptr) {
         return sx::negative_error(SX_EBADF);
@@ -387,7 +406,7 @@ int native_read_directory(Process& proc, uint64_t handle, uint64_t user_out, siz
     }
     const vfs::Vnode* child = vfs::next_entry(directory->cursor);
     if (child == nullptr) {
-        return 0;
+        return -vfs::last_error();
     }
     // On the heap: the entry carries a 256-byte name.
     sxn_directory_entry* entry = static_cast<sxn_directory_entry*>(heap::allocate(sizeof(sxn_directory_entry)));
@@ -488,6 +507,46 @@ int64_t native_seek_file(Process& proc, uint64_t handle, uint64_t offset, uint64
     uint64_t position = 0;
     const sx_status status = sx::seek_file(*file, static_cast<int64_t>(offset), from, position);
     return status != sx::kStatusOk ? sx::negative_error(status) : static_cast<int64_t>(position);
+}
+
+uint64_t file_revision(const vfs::Vnode& node) {
+    return (static_cast<uint64_t>(vfs::node_number(node)) << 32) | node.content_generation;
+}
+
+int native_write_if_unchanged(Thread& self, uint64_t handle, uint64_t buffer, size_t size, uint64_t user_revision) {
+    auto* file = file_handle(*self.process, handle, object::access_write);
+    if (!file || file->node->type != vfs::NodeType::file) return -SX_EBADF;
+    uint64_t revision;
+    if (!sx::validate_user_range(user_revision, sizeof(revision), true) ||
+        !sx::copy_from_user(&revision, user_revision, sizeof(revision))) return -SX_EINVAL;
+    if (file_revision(*file->node) != revision) return -SX_EBUSY;
+    const int written = native_write(self, handle, buffer, size);
+    if (written < 0) return written;
+    revision = file_revision(*file->node);
+    if (!process::write_to_process_memory(*self.process, user_revision, &revision, sizeof(revision))) return -SX_EINVAL;
+    return written;
+}
+
+int native_delete_if_unchanged(Process& proc, uint64_t user_path, uint64_t user_witness, uint64_t user_revisions) {
+    uint64_t revisions[2];
+    if (!sx::copy_from_user(revisions, user_revisions, sizeof(revisions))) return -SX_EINVAL;
+    vfs::PathBuffer path;
+    sx_status status = native_absolute_path(proc, user_path, path);
+    if (status != sx::kStatusOk) return sx::negative_error(status);
+    const vfs::Vnode* node = vfs::open(proc.credentials, path, 0, 0);
+    if (!node) return -vfs::last_error();
+    if (file_revision(*node) != revisions[0]) return -SX_EBUSY;
+    if (user_witness) {
+        vfs::PathBuffer witness;
+        status = native_absolute_path(proc, user_witness, witness);
+        if (status != sx::kStatusOk) return sx::negative_error(status);
+        const vfs::Vnode* copy = vfs::open(proc.credentials, witness, 0, 0);
+        if (!copy) return -vfs::last_error();
+        if (copy == node || file_revision(*copy) != revisions[1]) return -SX_EBUSY;
+    }
+    // The checks and the normal permission-checked removal share the kernel lock.
+    return node->type == vfs::NodeType::directory ? process::rmdir_path(proc, path)
+                                                  : process::unlink_path(proc, path);
 }
 
 int native_set_file_size(Process& proc, uint64_t handle, uint64_t size) {
@@ -1353,10 +1412,15 @@ bool native_call_open_to_all_subsystems(uint64_t number) {
         case SXN_SYS_MAP_VIEW:
         case SXN_SYS_MAP_VIEW_AT:
         case SXN_SYS_UNMAP_VIEW:
+        case SXN_SYS_PROTECT_VIEW:
         case SXN_SYS_CLOSE:
         case SXN_SYS_DUPLICATE:
         case SXN_SYS_READ:
         case SXN_SYS_WRITE:
+        case SXN_SYS_WRITE_IF_UNCHANGED:
+        case SXN_SYS_FILE_REVISION:
+        case SXN_SYS_DELETE_IF_UNCHANGED:
+        case SXN_SYS_SET_FILE_SIZE:
         case SXN_SYS_OPEN_FILE:
         case SXN_SYS_OPEN_DIRECTORY:
         case SXN_SYS_READ_DIRECTORY:
@@ -1508,10 +1572,37 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
                 context->rax = static_cast<uint64_t>(sx::negative_error(SX_EINVAL));
                 return context;
             }
-            constexpr uint32_t known_flags = SXN_SPAWN_FLAG_IDENTITY | SXN_SPAWN_FLAG_SUBSYSTEM;
+            constexpr uint32_t known_flags =
+                SXN_SPAWN_FLAG_IDENTITY | SXN_SPAWN_FLAG_SUBSYSTEM | SXN_SPAWN_FLAG_DIRECTORY;
             if ((request.flags & ~known_flags) != 0 || request.handle_count > SXN_SPAWN_MAX_HANDLES) {
                 context->rax = static_cast<uint64_t>(sx::negative_error(SX_EINVAL));
                 return context;
+            }
+            // Where the child starts. It is found and checked before the
+            // child exists, so a bad directory fails the spawn instead of
+            // leaving a process behind.
+            const bool with_directory = (request.flags & SXN_SPAWN_FLAG_DIRECTORY) != 0;
+            vfs::PathBuffer start_directory;
+            if (with_directory) {
+                vfs::PathBuffer requested;
+                if (start_directory == nullptr || requested == nullptr) {
+                    context->rax = static_cast<uint64_t>(sx::negative_error(SX_ENOMEM));
+                    return context;
+                }
+                if (!sx::copy_user_string(requested, requested.capacity(), context->r10) || requested[0] != '/' ||
+                    !resolve_path_from_root(requested, start_directory, start_directory.capacity())) {
+                    context->rax = static_cast<uint64_t>(sx::negative_error(SX_EINVAL));
+                    return context;
+                }
+                const vfs::Vnode* const node = vfs::resolve(start_directory);
+                if (node == nullptr) {
+                    context->rax = static_cast<uint64_t>(sx::negative_error(SX_ENOENT));
+                    return context;
+                }
+                if (node->type != vfs::NodeType::directory) {
+                    context->rax = static_cast<uint64_t>(sx::negative_error(SX_ENOTDIR));
+                    return context;
+                }
             }
             // Another identity for the child: the one way a token goes up
             // (docs/kernel/USERS_AND_PERMISSIONS.md#the-token), and only the
@@ -1617,6 +1708,16 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             }
             heap::free(arguments);
             heap::free(environment);
+            // The child's subsystem keeps the directory, checking its own
+            // rules (search permission, with the child's identity); a refusal
+            // reaps the child and is the spawn's answer.
+            if (child != nullptr && with_directory) {
+                const int refused = set_spawn_directory(*child, start_directory);
+                if (refused != 0) {
+                    context->rax = static_cast<uint64_t>(refused);
+                    return context;
+                }
+            }
             context->rax = static_cast<uint64_t>(child != nullptr
                 ? static_cast<int>(child->pid)
                 : sx::negative_error(image_failure_errno(failure)));
@@ -1697,6 +1798,10 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             return context;
         case SXN_SYS_UNMAP_VIEW:
             context->rax = static_cast<uint64_t>(unmap_view_address(*caller, context->rdi));
+            return context;
+        case SXN_SYS_PROTECT_VIEW:
+            context->rax = static_cast<uint64_t>(protect_view_address(*caller, context->rdi,
+                static_cast<uint32_t>(context->rsi)));
             return context;
         // Graficos: mismos internals (display::*) y misma sesion exclusiva por
         // pid que los ioctls GPU de posix (kernel/gpu_device.cpp). La sesion se
@@ -1874,6 +1979,17 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             return context;
         case SXN_SYS_SEEK_FILE:
             context->rax = static_cast<uint64_t>(native_seek_file(*caller, context->rdi, context->rsi, context->rdx));
+            return context;
+        case SXN_SYS_WRITE_IF_UNCHANGED:
+            context->rax = native_write_if_unchanged(*self, context->rdi, context->rsi, context->rdx, context->r10);
+            return context;
+        case SXN_SYS_FILE_REVISION: {
+            const auto* file = file_handle(*caller, context->rdi, object::access_query);
+            context->rax = file ? file_revision(*file->node) : static_cast<uint64_t>(-SX_EBADF);
+            return context;
+        }
+        case SXN_SYS_DELETE_IF_UNCHANGED:
+            context->rax = native_delete_if_unchanged(*caller, context->rdi, context->rsi, context->rdx);
             return context;
         case SXN_SYS_SET_FILE_SIZE:
             context->rax = static_cast<uint64_t>(native_set_file_size(*caller, context->rdi, context->rsi));

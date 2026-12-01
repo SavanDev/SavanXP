@@ -106,6 +106,11 @@ static inline long sxn_unmap_view(uint64_t base_address) {
     return sxn_trap(SXN_SYS_UNMAP_VIEW, (unsigned long)base_address, 0, 0);
 }
 
+/* A new access for the whole view at base_address (SXN_SYS_PROTECT_VIEW). */
+static inline long sxn_protect_view(uint64_t base_address, unsigned flags) {
+    return sxn_trap(SXN_SYS_PROTECT_VIEW, (unsigned long)base_address, (unsigned long)flags, 0);
+}
+
 static inline long sxn_gfx_info(struct sxn_gfx_info* out) {
     return sxn_trap(SXN_SYS_GFX_INFO, (unsigned long)out, 0, 0);
 }
@@ -167,6 +172,21 @@ static inline long sxn_flush_file(long handle) {
  * new position, or -errno. */
 static inline long sxn_seek_file(long handle, int64_t offset, unsigned origin) {
     return sxn_trap(SXN_SYS_SEEK_FILE, (unsigned long)handle, (unsigned long)offset, origin);
+}
+
+/* A live file or directory revision, or a negative error. */
+static inline long sxn_file_revision(long handle) {
+    return sxn_trap(SXN_SYS_FILE_REVISION, (unsigned long)handle, 0, 0);
+}
+
+static inline long sxn_delete_if_unchanged(const char* path, const char* witness, const uint64_t revisions[2]) {
+    return sxn_trap(SXN_SYS_DELETE_IF_UNCHANGED, (unsigned long)path, (unsigned long)witness,
+                    (unsigned long)revisions);
+}
+
+static inline long sxn_write_if_unchanged(long handle, const void* data, unsigned long size, uint64_t* revision) {
+    return sxn_trap4(SXN_SYS_WRITE_IF_UNCHANGED, (unsigned long)handle, (unsigned long)data,
+                     size, (unsigned long)revision);
 }
 
 /* Cuts or grows (with zeros) a file open for writing to `size` bytes. */
@@ -394,6 +414,14 @@ static inline long sxn_spawn_ex(const struct sxn_spawn_request* request) {
 static inline long sxn_spawn_ex_as(struct sxn_spawn_request* request, const struct sxn_identity* identity) {
     request->flags |= SXN_SPAWN_FLAG_IDENTITY;
     return sxn_trap(SXN_SYS_SPAWN_EX, (unsigned long)request, (unsigned long)identity, 0);
+}
+
+/* sxn_spawn_ex with the child starting in `directory`, an absolute path
+ * (CreateProcess's lpCurrentDirectory); sets SXN_SPAWN_FLAG_DIRECTORY itself.
+ * Only a child whose subsystem keeps a current directory (POSIX) sees it. */
+static inline long sxn_spawn_ex_in(struct sxn_spawn_request* request, const char* directory) {
+    request->flags |= SXN_SPAWN_FLAG_DIRECTORY;
+    return sxn_trap4(SXN_SYS_SPAWN_EX, (unsigned long)request, 0, 0, (unsigned long)directory);
 }
 
 /* A request for `path` with `argc` arguments, the caller's own stdio and no

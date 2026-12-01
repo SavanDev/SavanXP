@@ -46,14 +46,17 @@
 #ifndef SX_HEAP_SIZE
 #define SX_HEAP_SIZE (256u * 1024u)
 #endif
-/* Cada arena dinamica consume un section view del address space (el kernel da
- * 32 por proceso, compartidos con las superficies de GPU/WM) y un section
- * object del pool global (64 en todo el sistema), asi que crecen
- * geometricamente para llegar lejos con pocas. */
+/* Each dynamic arena takes one section view of the process and one section
+ * object from the kernel's global pool, so arenas grow geometrically to reach
+ * far with few of them, up to a section's largest size (64 MiB, the kernel's
+ * kMaxSectionBytes). Their number has no limit of its own: the heap grows
+ * until the kernel refuses a section, as malloc over mmap does elsewhere. A
+ * fixed eight stopped Xash3D's campaign after a few levels, with a fragmented
+ * heap and room left on the machine
+ * (docs/roadmaps/open/SYSTEM_LIMITS_ROADMAP.md, "Process memory"). */
 #define SX_ARENA_PAGE_SIZE ((size_t)4096u)
 #define SX_ARENA_FIRST_BYTES ((size_t)(1024u * 1024u))
-#define SX_ARENA_MAX_BYTES ((size_t)(32u * 1024u * 1024u))
-#define SX_ARENA_CAPACITY ((size_t)8u)
+#define SX_ARENA_MAX_BYTES ((size_t)(64u * 1024u * 1024u))
 /* 16 y no sizeof(void*): es el max_align_t de x86-64. Con 8, un movaps
  * sobre un buffer de malloc en una app -Sse podia faultear, porque clang
  * asume que malloc devuelve memoria apta para cualquier tipo. */
@@ -291,7 +294,6 @@ typedef struct sx_free_links {
     struct sx_alloc_header* prev;
 } sx_free_links;
 static sx_alloc_header* g_free_blocks = 0;
-static size_t g_mapped_arena_count = 0;
 static size_t g_mapped_bytes = 0;
 static struct sx_FILE g_file_pool[SX_FILE_POOL_CAPACITY] = {};
 static struct sx_FILE g_stdin_file = {
@@ -376,18 +378,6 @@ static void sx_set_errno_from_result(long result) {
 
 static size_t sx_min_size(size_t left, size_t right) {
     return left < right ? left : right;
-}
-
-static unsigned long sx_hash_text(const char* text) {
-    unsigned long hash = 2166136261u;
-    if (text == 0) {
-        return 0;
-    }
-    while (*text != '\0') {
-        hash ^= (unsigned char)*text++;
-        hash *= 16777619u;
-    }
-    return hash;
 }
 
 static size_t sx_align_size(size_t size) {
@@ -526,9 +516,6 @@ static sx_arena* sx_arena_acquire(size_t payload_bytes) {
     void* mapped = 0;
     sx_arena* arena = 0;
 
-    if (g_mapped_arena_count >= SX_ARENA_CAPACITY) {
-        return 0;
-    }
     if (payload_bytes > ((size_t)-1) - sx_arena_overhead() - mask) {
         return 0;
     }
@@ -550,7 +537,6 @@ static sx_arena* sx_arena_acquire(size_t payload_bytes) {
         return 0;
     }
 
-    ++g_mapped_arena_count;
     g_mapped_bytes += wanted;
     return arena;
 }
@@ -597,7 +583,6 @@ static void sx_arena_release(sx_arena* arena) {
 
     *link = arena->next;
     sx_free_list_remove(arena->first_block);
-    --g_mapped_arena_count;
     g_mapped_bytes -= arena->size;
     sx_heap_pages_unmap(arena, arena->size);
 }
@@ -1999,6 +1984,7 @@ int sx_open(const char* path, int flags, ...) {
     }
     if ((flags & O_CREAT) != 0) {
         raw_flags |= SAVANXP_OPEN_CREATE;
+        if ((flags & O_EXCL) != 0) raw_flags |= SAVANXP_OPEN_EXCLUSIVE;
     }
     if ((flags & O_TRUNC) != 0) {
         raw_flags |= SAVANXP_OPEN_TRUNCATE;
@@ -2327,7 +2313,7 @@ int sx_stat(const char* path, struct stat* info) {
     if (info != 0) {
         memset(info, 0, sizeof(*info));
         info->st_dev = 1;
-        info->st_ino = sx_hash_text(path);
+        info->st_ino = raw.node_number;
         info->st_mode = raw.st_mode;
         info->st_size = raw.st_size;
         info->st_uid = raw.st_uid;
@@ -2351,8 +2337,8 @@ int sx_fstat(int fd, struct stat* info) {
     }
     if (info != 0) {
         memset(info, 0, sizeof(*info));
-        info->st_dev = 1;
-        info->st_ino = (unsigned long)(fd + 1);
+        info->st_dev = raw.node_number ? 1 : 0;
+        info->st_ino = raw.node_number ? raw.node_number : (unsigned long)(fd + 1);
         info->st_mode = raw.st_mode;
         info->st_size = raw.st_size;
         info->st_uid = raw.st_uid;
@@ -2569,6 +2555,15 @@ int sx_getentropy(void* buffer, size_t length) {
         return -1;
     }
     result = sx_entropy_fill(buffer, (unsigned long)length);
+    if (result < 0) {
+        sx_set_errno_from_result(result);
+        return -1;
+    }
+    return 0;
+}
+
+int sx_ftruncate(int fd, off_t length) {
+    long result = savanxp_set_file_size(fd, length);
     if (result < 0) {
         sx_set_errno_from_result(result);
         return -1;
@@ -5728,6 +5723,7 @@ __attribute__((weak, alias("sx_getpgrp"))) pid_t getpgrp(void);
 __attribute__((weak, alias("sx_setpgid"))) int setpgid(pid_t pid, pid_t pgrp);
 __attribute__((weak, alias("sx_setsid"))) pid_t setsid(void);
 __attribute__((weak, alias("sx_sync"))) int sync(void);
+__attribute__((weak, alias("sx_ftruncate"))) int ftruncate(int fd, off_t length);
 __attribute__((weak, alias("sx_fsync"))) int fsync(int fd);
 __attribute__((weak, alias("sx_getrandom"))) ssize_t getrandom(void* buffer, size_t length, unsigned int flags);
 __attribute__((weak, alias("sx_getentropy"))) int getentropy(void* buffer, size_t length);

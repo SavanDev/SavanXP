@@ -4,7 +4,9 @@ function(savanxp_program)
     # NATIVE: the program runs on the native (Sx) API, not POSIX -- EI_OSABI is
     # stamped after linking. STATIC or PIE alike: the shared-library loader
     # (system/loader/ldso.c) speaks SXN, which every subsystem has.
-    set(options TEST NATIVE)
+    # DLOPEN: a NATIVE PIE that opens libraries at run time (sxn/sxnlibrary.h)
+    # exports its runtime for them, as every POSIX PIE does.
+    set(options TEST NATIVE DLOPEN)
     set(oneValueArgs NAME INTERPRETER LINK_PROFILE)
     set(multiValueArgs SOURCES DEPENDS DEFINES)
     cmake_parse_arguments(P "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
@@ -13,6 +15,10 @@ function(savanxp_program)
     endif()
     if(P_TEST AND NOT SAVANXP_INCLUDE_TEST_APPS)
         return()
+    endif()
+    if(P_DLOPEN AND NOT (P_NATIVE AND P_LINK_PROFILE STREQUAL "PIE"))
+        message(FATAL_ERROR "savanxp_program(${P_NAME}): DLOPEN is for NATIVE PIE programs; "
+            "a POSIX PIE always exports its runtime and a STATIC one has no loader")
     endif()
     # Compared as a string: a plain if(NOT P_NAME) reads the program `false`
     # as a boolean.
@@ -98,9 +104,11 @@ function(savanxp_program)
         # the loader defines.
         #
         # The loader is the same for SUN and POSIX. <dlfcn.h> is POSIX's layer
-        # over it and goes only into POSIX programs; SUN names its own.
+        # over it and goes only into POSIX programs; sxn/sxnlibrary.h is SUN's.
         target_sources(${P_NAME} PRIVATE system/loader/ldso.c)
-        if(NOT P_NATIVE)
+        if(P_NATIVE)
+            target_sources(${P_NAME} PRIVATE system/runtime/sxnlibrary.c)
+        else()
             target_sources(${P_NAME} PRIVATE subsystems/posix/userland/dlfcn.c)
         endif()
         target_compile_options(${P_NAME} PRIVATE ${SAVANXP_USER_COMPILE_OPTIONS_PIC})
@@ -120,12 +128,13 @@ function(savanxp_program)
     # equivocada sin que nadie lo notara.
     if(P_LINK_PROFILE STREQUAL "PIE" AND DEFINED SAVANXP_USER_LINK_OPTIONS_PIE)
         set(pie_options ${SAVANXP_USER_LINK_OPTIONS_PIE})
-        if(P_NATIVE)
+        if(P_NATIVE AND NOT P_DLOPEN)
             # --export-dynamic exports every symbol, and an exported symbol is
             # never garbage: the program would carry the whole runtime, SxGL
             # included. lld exports on its own what a library on the link line
             # asks of the program (memcpy, the canary, sxgui_default_host);
-            # beyond that only dlopen would need exports, and SUN has none.
+            # beyond that only a library opened at run time needs exports, and
+            # a program that opens one says so with DLOPEN.
             list(REMOVE_ITEM pie_options -Wl,--export-dynamic)
         endif()
         target_link_options(${P_NAME} PRIVATE ${pie_options})
@@ -224,8 +233,11 @@ savanxp_program(NAME pietest TEST LINK_PROFILE PIE SOURCES subsystems/posix/user
 # el cargador a mano; este usa sqrt como funcion normal y no busca su direccion.
 savanxp_program(NAME libtest DEPENDS libmath TEST LINK_PROFILE PIE SOURCES subsystems/posix/userland/libtest.c)
 # libtest's SUN twin: a native program that maps libmath through the shared
-# loader (docs/kernel/SHARED_LIBRARIES.md, "One loader over SXN").
-savanxp_program(NAME sunlibtest TEST NATIVE DEPENDS libmath LINK_PROFILE PIE
+# loader (docs/kernel/SHARED_LIBRARIES.md, "One loader over SXN"), and libsxgl,
+# SxGL as a library (docs/roadmaps/open/SXGL_VERSIONS_ROADMAP.md). It also opens
+# libraries at run time through sxn/sxnlibrary.h, dltest's libdlmod_* among
+# them, so it exports its runtime (DLOPEN).
+savanxp_program(NAME sunlibtest TEST NATIVE DLOPEN DEPENDS libmath libsxgl LINK_PROFILE PIE
     SOURCES system/loader/sunlibtest.c)
 # The toolkit's clipboard formats from SUN, through the shared libsxgui
 # (docs/desktop/CLIPBOARD.md); the core smoke runs it.
@@ -414,6 +426,13 @@ savanxp_library(NAME libsxfont SONAME libsxfont.so.0.4 DEPENDS freetype_sun
     SOURCES system/font/sxfont.c)
 target_link_options(libsxfont PRIVATE "-Wl,--exclude-libs,ALL")
 add_dependencies(libsxfont freetype_symbols)
+# SxGL as a library (docs/roadmaps/open/SXGL_VERSIONS_ROADMAP.md, step 0):
+# what a program written for OpenGL maps, by DT_NEEDED or with dlopen, and
+# resolves through sxgl_get_proc_address. It asks the program for its C
+# library and libm; the GPU backend's device calls are inline system calls.
+# A program that does not depend on it keeps SxGL from the static runtime.
+savanxp_library(NAME libsxgl SONAME libsxgl.so.0.4
+    SOURCES ${SAVANXP_LIBRARY_REPLACES_libsxgl})
 # The toolkit is split by subsystem (docs/kernel/SHARED_LIBRARIES.md, "The
 # toolkit, split into neutral and host"). What draws is neutral and shared by
 # SUN and POSIX programs alike; what talks to the window system is each
@@ -503,40 +522,12 @@ savanxp_program(NAME audiod SOURCES subsystems/posix/userland/audiod.c)
 target_compile_options(audiod PRIVATE -O2)
 savanxp_program(NAME audiotest TEST SOURCES subsystems/posix/userland/audiotest.c)
 # compositord, sessiond and windowd: cmake/SystemServices.cmake.
-# The desktop: background, taskbar, Start menu and the taskbar's popups, as
-# windows of one process (docs/desktop/DESKTOP_ARCHITECTURE.md). windowd starts
-# it as the shell. No .sxres, so it stays out of the launcher.
-savanxp_program(NAME desktop DEPENDS libgfx2d libsxfont libsxgui libsxgfx libsximg LINK_PROFILE PIE SOURCES
-    subsystems/posix/userland/desktop/desktop.c
-    subsystems/posix/userland/desktop/desktop_taskbar.c
-    subsystems/posix/userland/desktop/desktop_startmenu.c
-    subsystems/posix/userland/desktop/desktop_volume.c
-    subsystems/posix/userland/desktop/desktop_clock.c
-    subsystems/posix/userland/desktop/desktop_keyboard.c
-    subsystems/posix/userland/desktop/desktop_hung.c
-    subsystems/posix/userland/desktop/desktop_contextmenu.c
-    subsystems/posix/userland/desktop/desktop_confirm.c
-    subsystems/posix/userland/desktop/desktop_shutdown.c
-    subsystems/posix/userland/desktop/desktop_submenu.c
-    subsystems/posix/userland/desktop/desktop_view.c
-    subsystems/posix/userland/desktop_wallpaper.c
-    system/gfx/wallpaper.c
-    subsystems/posix/userland/display_settings.c
-    subsystems/posix/userland/desktop_icons.c
-    subsystems/posix/userland/progman_registry.c
-    subsystems/posix/userland/shortcut.c
-    subsystems/posix/userland/start_shortcuts.c
-    subsystems/posix/userland/start_pins.c
-    system/gfx/pe_version.c
-    subsystems/posix/userland/file_assoc.c
-    system/gfx/mime_icon.c
-    system/gfx/pe_resource.c
-    system/gfx/pe_icon.c
-    subsystems/posix/userland/mime_icon_posix.c)
+# The desktop: cmake/SystemServices.cmake (a SUN program since it left /bin).
 savanxp_program(NAME progman DEPENDS libgfx2d libsxfont libsxgui libsxgfx LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/progman.c
-    subsystems/posix/userland/progman_registry.c
-    subsystems/posix/userland/desktop_icons.c)
+    system/shell/progman_registry.c
+    subsystems/posix/userland/shell_io_posix.c
+    system/shell/desktop_icons.c)
 savanxp_program(NAME appwiz DEPENDS libgfx2d libsxfont libsxgui libsxgfx LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/appwiz.c
     subsystems/posix/userland/appwiz_catalog.c)
@@ -545,12 +536,13 @@ savanxp_program(NAME aboutapp DEPENDS libgfx2d libsxfont libsxgui libsxgfx LINK_
 savanxp_program(NAME filesapp DEPENDS libgfx2d libsxfont libsxgui libsxgfx LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/filesapp.c
     subsystems/posix/userland/file_copy.c
-    subsystems/posix/userland/file_assoc.c
+    system/shell/file_assoc.c
     system/gfx/mime_icon.c
     system/gfx/mime_icon_large.c
     subsystems/posix/userland/mime_icon_posix.c
-    subsystems/posix/userland/shortcut.c
-    subsystems/posix/userland/start_pins.c
+    system/shell/shortcut.c
+    system/shell/start_pins.c
+    subsystems/posix/userland/shell_io_posix.c
     system/gfx/pe_resource.c
     system/gfx/pe_version.c)
 # The editor is the app with the best automated check in the tree: the
@@ -617,7 +609,6 @@ savanxp_program(NAME keytest DEPENDS libsxgfx TEST LINK_PROFILE PIE SOURCES
 savanxp_program(NAME kbdtest TEST SOURCES subsystems/posix/userland/kbdtest.c)
 savanxp_program(NAME mousetest DEPENDS libsxgfx TEST LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/mousetest.c)
-savanxp_program(NAME sysinfo SOURCES subsystems/posix/userland/sysinfo.c)
 savanxp_program(NAME forktest TEST SOURCES subsystems/posix/userland/forktest.c)
 # Directorio actual: cwd, su herencia por fork y su conservacion por exec
 # (isolation slice B). El binario esta en /disk porque se reejecuta a si mismo.

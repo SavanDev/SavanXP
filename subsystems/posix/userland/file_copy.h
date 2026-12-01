@@ -20,6 +20,7 @@
 
 #include <dirent.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #define FILE_COPY_PATH_CAPACITY 256
 /* Folders deeper than this below the source are refused (ENAMETOOLONG long
@@ -87,6 +88,11 @@ struct file_copy {
     int out_fd;
     int root_is_directory;
     int root_started;
+    int created_output;
+    unsigned long long source_size;
+    unsigned long long file_bytes;
+    uint64_t revisions[2];
+    struct file_copy_entry *copied; /* children precede their parents */
     unsigned char buffer[FILE_COPY_BUFFER_SIZE];
 };
 

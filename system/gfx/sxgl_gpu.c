@@ -28,7 +28,7 @@
 /* Room left for the draw that closes the open run, which a flush appends. */
 #define SXGL_GPU_COMMAND_RESERVE (VIRGL_DRAW_VBO_SIZE + 1u)
 #define SXGL_GPU_VERTEX_BUFFER_BYTES (1024u * 1024u)
-/* position, colour, (s, t, 0, 1), (fog colour rgb, fog factor) */
+/* position, colour, (s, t, 0, lod), (fog colour rgb, fog factor) */
 #define SXGL_GPU_VERTEX_FLOATS 16u
 #define SXGL_GPU_VERTEX_STRIDE (SXGL_GPU_VERTEX_FLOATS * 4u)
 #define SXGL_GPU_VERTEX_CAPACITY (SXGL_GPU_VERTEX_BUFFER_BYTES / SXGL_GPU_VERTEX_STRIDE)
@@ -62,7 +62,7 @@ static const char k_vertex_shader[] =
 #define SXGL_GPU_ENV_MODULATE 1u
 #define SXGL_GPU_ENV_REPLACE 2u
 #define SXGL_GPU_ENV_DECAL 3u
-#define SXGL_GPU_FRAGMENT_VARIANTS 8u
+#define SXGL_GPU_FRAGMENT_VARIANTS 16u
 
 struct sxgl_gpu_text {
     char text[768];
@@ -99,7 +99,7 @@ static void sxgl_gpu_text_op(struct sxgl_gpu_text* out, const char* text)
     sxgl_gpu_text_add(out, "\n");
 }
 
-static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int fog)
+static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int fog, int explicit_lod)
 {
     memset(out, 0, sizeof(*out));
     sxgl_gpu_text_add(out, "FRAG\nPROPERTY FS_COLOR0_WRITES_ALL_CBUFS 1\nDCL IN[0], COLOR, LINEAR\n");
@@ -117,7 +117,8 @@ static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int 
     sxgl_gpu_text_add(out, "DCL TEMP[0..1]\n");
     sxgl_gpu_text_op(out, "MOV TEMP[0], IN[0]");
     if (env != SXGL_GPU_ENV_NONE) {
-        sxgl_gpu_text_op(out, "TEX TEMP[1], IN[1], SAMP[0], 2D");
+        sxgl_gpu_text_op(out, explicit_lod ? "TXL TEMP[1], IN[1], SAMP[0], 2D"
+                                           : "TEX TEMP[1], IN[1], SAMP[0], 2D");
         if (env == SXGL_GPU_ENV_MODULATE) {
             sxgl_gpu_text_op(out, "MUL TEMP[0], TEMP[0], TEMP[1]");
         } else if (env == SXGL_GPU_ENV_REPLACE) {
@@ -142,8 +143,9 @@ struct sxgl_gpu_texture {
     uint32_t* texels;
     uint32_t resource;
     uint32_t view;
-    int width;
+    int width; /* of level 0 */
     int height;
+    int levels;
     uint32_t generation;
     int uploaded;
 };
@@ -159,6 +161,8 @@ struct sxgl_gpu {
     long colour_section;
     uint32_t* colour_pixels;
     uint32_t colour_resource;
+    long depth_section;
+    uint32_t* depth_pixels;
     uint32_t depth_resource;
     long vertex_section;
     float* vertices;
@@ -173,6 +177,7 @@ struct sxgl_gpu {
     uint32_t vertex_elements;
     uint32_t sampler;
     GLenum sampler_params[4]; /* min, mag, wrap s, wrap t of `sampler` */
+    int sampler_levels; /* its max lod is this less one */
     uint32_t bound_view;
     struct sxgl_gpu_texture* textures;
     uint32_t blend;
@@ -411,9 +416,10 @@ static uint32_t sxgl_gpu_blend_factor(GLenum factor)
     case GL_ONE_MINUS_SRC_ALPHA:
         return PIPE_BLENDFACTOR_INV_SRC_ALPHA;
     case GL_DST_ALPHA:
-        return PIPE_BLENDFACTOR_DST_ALPHA;
+        /* The backing resource's alpha byte is not a GL destination channel. */
+        return PIPE_BLENDFACTOR_ONE;
     case GL_ONE_MINUS_DST_ALPHA:
-        return PIPE_BLENDFACTOR_INV_DST_ALPHA;
+        return PIPE_BLENDFACTOR_ZERO;
     case GL_DST_COLOR:
         return PIPE_BLENDFACTOR_DST_COLOR;
     case GL_ONE_MINUS_DST_COLOR:
@@ -437,32 +443,71 @@ static void sxgl_gpu_emit_blend(struct sxgl_gpu* gpu, int enabled, GLenum source
     sxgl_gpu_replace(gpu, VIRGL_OBJECT_BLEND, &gpu->blend, payload, VIRGL_OBJ_BLEND_SIZE - 1u);
 }
 
-static void sxgl_gpu_emit_dsa(struct sxgl_gpu* gpu, int depth_test, GLenum depth_func, int depth_mask, int alpha_test,
-    GLenum alpha_func, float alpha_reference)
+static uint32_t sxgl_gpu_stencil_op(GLenum op)
+{
+    switch (op) {
+    case GL_ZERO: return PIPE_STENCIL_OP_ZERO;
+    case GL_REPLACE: return PIPE_STENCIL_OP_REPLACE;
+    case GL_INCR: return PIPE_STENCIL_OP_INCR;
+    case GL_DECR: return PIPE_STENCIL_OP_DECR;
+    case GL_INVERT: return PIPE_STENCIL_OP_INVERT;
+    default: return PIPE_STENCIL_OP_KEEP;
+    }
+}
+
+static uint32_t sxgl_gpu_stencil_bits(const struct sxgl_stencil_state* stencil)
+{
+    if (!stencil->enabled) {
+        return 0u;
+    }
+    return VIRGL_OBJ_DSA_S1_STENCIL_ENABLE(1) | VIRGL_OBJ_DSA_S1_STENCIL_FUNC(stencil->function - GL_NEVER) |
+        VIRGL_OBJ_DSA_S1_STENCIL_FAIL(sxgl_gpu_stencil_op(stencil->fail)) |
+        VIRGL_OBJ_DSA_S1_STENCIL_ZFAIL(sxgl_gpu_stencil_op(stencil->depth_fail)) |
+        VIRGL_OBJ_DSA_S1_STENCIL_ZPASS(sxgl_gpu_stencil_op(stencil->depth_pass)) |
+        VIRGL_OBJ_DSA_S1_STENCIL_VALUEMASK(stencil->value_mask) |
+        VIRGL_OBJ_DSA_S1_STENCIL_WRITEMASK(stencil->write_mask);
+}
+
+static void sxgl_gpu_emit_stencil_ref(struct sxgl_gpu* gpu, uint32_t reference)
+{
+    uint32_t* out = sxgl_gpu_reserve(gpu, 1u + VIRGL_SET_STENCIL_REF_SIZE);
+    if (out != 0) {
+        out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_SET_STENCIL_REF, 0, VIRGL_SET_STENCIL_REF_SIZE);
+        out[1] = reference | (reference << 8);
+    }
+}
+
+static void sxgl_gpu_emit_dsa(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* state, uint32_t stencil_bits)
 {
     uint32_t payload[VIRGL_OBJ_DSA_SIZE - 1u];
 
-    memset(payload, 0, sizeof(payload));
-    /* GL writes depth only when the test is enabled. */
-    payload[0] = VIRGL_OBJ_DSA_S0_DEPTH_ENABLE(depth_test) |
-        VIRGL_OBJ_DSA_S0_DEPTH_WRITEMASK(depth_test && depth_mask) |
-        VIRGL_OBJ_DSA_S0_DEPTH_FUNC(depth_func - GL_NEVER) | VIRGL_OBJ_DSA_S0_ALPHA_ENABLED(alpha_test) |
-        VIRGL_OBJ_DSA_S0_ALPHA_FUNC(alpha_func - GL_NEVER);
-    payload[3] = sxgl_gpu_bits(alpha_reference);
+    /* GL writes depth only when the test is enabled. Gallium uses the
+     * front stencil state for both faces when two-sided stencil is off. */
+    payload[0] = VIRGL_OBJ_DSA_S0_DEPTH_ENABLE(state->depth_test) |
+        VIRGL_OBJ_DSA_S0_DEPTH_WRITEMASK(state->depth_test && state->depth_mask) |
+        VIRGL_OBJ_DSA_S0_DEPTH_FUNC(state->depth_func - GL_NEVER) |
+        VIRGL_OBJ_DSA_S0_ALPHA_ENABLED(state->alpha_test) | VIRGL_OBJ_DSA_S0_ALPHA_FUNC(state->alpha_func - GL_NEVER);
+    payload[1] = stencil_bits;
+    payload[2] = 0u;
+    payload[3] = sxgl_gpu_bits(state->alpha_reference);
     sxgl_gpu_replace(gpu, VIRGL_OBJECT_DSA, &gpu->dsa, payload, VIRGL_OBJ_DSA_SIZE - 1u);
 }
 
-static void sxgl_gpu_emit_rasterizer(struct sxgl_gpu* gpu, uint32_t cull, int front_ccw, int scissor)
+static void sxgl_gpu_emit_rasterizer(struct sxgl_gpu* gpu, uint32_t cull, const struct sxgl_gpu_state* state)
 {
     uint32_t payload[VIRGL_OBJ_RS_SIZE - 1u];
 
     memset(payload, 0, sizeof(payload));
-    payload[0] = VIRGL_OBJ_RS_S0_DEPTH_CLIP(1) | VIRGL_OBJ_RS_S0_CULL_FACE(cull) | VIRGL_OBJ_RS_S0_SCISSOR(scissor) |
-        VIRGL_OBJ_RS_S0_FRONT_CCW(front_ccw) | VIRGL_OBJ_RS_S0_CLAMP_VERTEX_COLOR(1) |
-        VIRGL_OBJ_RS_S0_CLAMP_FRAGMENT_COLOR(1) | VIRGL_OBJ_RS_S0_HALF_PIXEL_CENTER(1);
+    payload[0] = VIRGL_OBJ_RS_S0_DEPTH_CLIP(1) | VIRGL_OBJ_RS_S0_CULL_FACE(cull) |
+        VIRGL_OBJ_RS_S0_SCISSOR(state->scissor_test) | VIRGL_OBJ_RS_S0_FRONT_CCW(state->front_face == GL_CCW) |
+        VIRGL_OBJ_RS_S0_CLAMP_VERTEX_COLOR(1) | VIRGL_OBJ_RS_S0_CLAMP_FRAGMENT_COLOR(1) |
+        VIRGL_OBJ_RS_S0_HALF_PIXEL_CENTER(1) |
+        VIRGL_OBJ_RS_S0_OFFSET_TRI(state->polygon_offset_fill);
     payload[1] = sxgl_gpu_bits(1.0f); /* point size */
     payload[3] = 0xffffu;             /* line stipple pattern */
     payload[4] = sxgl_gpu_bits(1.0f); /* line width */
+    payload[5] = sxgl_gpu_bits(state->polygon_offset_units);
+    payload[6] = sxgl_gpu_bits(state->polygon_offset_factor);
     sxgl_gpu_replace(gpu, VIRGL_OBJECT_RASTERIZER, &gpu->rasterizer, payload, VIRGL_OBJ_RS_SIZE - 1u);
 }
 
@@ -528,17 +573,39 @@ static uint32_t sxgl_gpu_env(const struct sxgl_gpu_state* state)
 }
 
 static uint32_t sxgl_gpu_resource(struct sxgl_gpu* gpu, uint32_t target, uint32_t format, uint32_t bind,
-    uint32_t width, uint32_t height, long section, uint32_t bytes);
+    uint32_t width, uint32_t height, uint32_t last_level, long section, uint32_t bytes);
 
-/* The host copy of the texture `state` names, made or remade at its size. */
+/* Level `level`'s size, for a level 0 of width by height. */
+static int sxgl_gpu_level_size(int size, int level)
+{
+    size >>= level;
+    return size > 0 ? size : 1;
+}
+
+/* The bytes of levels 0 to levels - 1, one after another, as the backing
+ * holds them. */
+static uint32_t sxgl_gpu_level_offset(int width, int height, int levels)
+{
+    uint32_t bytes = 0;
+    int level;
+
+    for (level = 0; level < levels; ++level) {
+        bytes += (uint32_t)sxgl_gpu_level_size(width, level) * (uint32_t)sxgl_gpu_level_size(height, level) * 4u;
+    }
+    return bytes;
+}
+
+/* The host copy of the texture `state` names, made or remade at its size and
+ * number of levels. */
 static struct sxgl_gpu_texture* sxgl_gpu_texture_for(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* state)
 {
     struct sxgl_gpu_texture* texture = *state->texture;
-    uint32_t bytes = (uint32_t)state->texture_width * (uint32_t)state->texture_height * 4u;
+    uint32_t bytes = sxgl_gpu_level_offset(state->texture_width, state->texture_height, state->texture_levels);
     void* view = 0;
     uint32_t* out;
 
-    if (texture != 0 && texture->width == state->texture_width && texture->height == state->texture_height) {
+    if (texture != 0 && texture->width == state->texture_width && texture->height == state->texture_height &&
+        texture->levels == state->texture_levels) {
         return texture;
     }
     if (texture != 0) {
@@ -554,13 +621,15 @@ static struct sxgl_gpu_texture* sxgl_gpu_texture_for(struct sxgl_gpu* gpu, const
     texture->texels = (uint32_t*)view;
     texture->width = state->texture_width;
     texture->height = state->texture_height;
+    texture->levels = state->texture_levels;
     if (texture->section < 0) {
         free(texture);
         gpu->failed = 1;
         return 0;
     }
     texture->resource = sxgl_gpu_resource(gpu, PIPE_TEXTURE_2D, VIRGL_FORMAT_B8G8R8A8_UNORM,
-        VIRGL_BIND_SAMPLER_VIEW, (uint32_t)texture->width, (uint32_t)texture->height, texture->section, bytes);
+        VIRGL_BIND_SAMPLER_VIEW, (uint32_t)texture->width, (uint32_t)texture->height,
+        (uint32_t)(texture->levels - 1), texture->section, bytes);
     texture->view = sxgl_gpu_handle(gpu);
     out = sxgl_gpu_reserve(gpu, 1u + VIRGL_OBJ_SAMPLER_VIEW_SIZE);
     if (out != 0) {
@@ -569,7 +638,7 @@ static struct sxgl_gpu_texture* sxgl_gpu_texture_for(struct sxgl_gpu* gpu, const
         out[2] = texture->resource;
         out[3] = VIRGL_FORMAT_B8G8R8A8_UNORM | (PIPE_TEXTURE_2D << 24);
         out[4] = 0u;
-        out[5] = 0u;
+        out[5] = (uint32_t)(texture->levels - 1) << 8;
         out[6] = VIRGL_OBJ_SAMPLER_VIEW_SWIZZLE_IDENTITY;
     }
     texture->owner = state->texture;
@@ -584,9 +653,27 @@ static uint32_t sxgl_gpu_wrap(GLenum wrap)
     return wrap == GL_REPEAT ? PIPE_TEX_WRAP_REPEAT : PIPE_TEX_WRAP_CLAMP_TO_EDGE;
 }
 
+/* The filter within a level: a mipmapping filter names it first. */
 static uint32_t sxgl_gpu_filter(GLenum filter)
 {
-    return filter == GL_LINEAR ? PIPE_TEX_FILTER_LINEAR : PIPE_TEX_FILTER_NEAREST;
+    return filter == GL_LINEAR || filter == GL_LINEAR_MIPMAP_NEAREST || filter == GL_LINEAR_MIPMAP_LINEAR
+        ? PIPE_TEX_FILTER_LINEAR
+        : PIPE_TEX_FILTER_NEAREST;
+}
+
+/* The filter between levels. */
+static uint32_t sxgl_gpu_mip_filter(GLenum filter)
+{
+    switch (filter) {
+    case GL_NEAREST_MIPMAP_NEAREST:
+    case GL_LINEAR_MIPMAP_NEAREST:
+        return PIPE_TEX_MIPFILTER_NEAREST;
+    case GL_NEAREST_MIPMAP_LINEAR:
+    case GL_LINEAR_MIPMAP_LINEAR:
+        return PIPE_TEX_MIPFILTER_LINEAR;
+    default:
+        return PIPE_TEX_MIPFILTER_NONE;
+    }
 }
 
 /* Uploads the texels when they changed, binds the view, and replaces the
@@ -600,24 +687,33 @@ static void sxgl_gpu_apply_texture(struct sxgl_gpu* gpu, const struct sxgl_gpu_s
         return;
     }
     if (!texture->uploaded || texture->generation != state->texture_generation) {
-        struct savanxp_gpu_3d_transfer transfer;
-        uint32_t bytes = (uint32_t)texture->width * (uint32_t)texture->height * 4u;
+        int level;
 
         /* Queued draws may still sample the old texels: send them first. */
         if (sxgl_gpu_flush(gpu) != 0) {
             return;
         }
-        memcpy(texture->texels, state->texels, bytes);
-        memset(&transfer, 0, sizeof(transfer));
-        transfer.context_id = gpu->context;
-        transfer.resource_id = texture->resource;
-        transfer.direction = SAVANXP_GPU_3D_TRANSFER_TO_HOST;
-        transfer.width = (uint32_t)texture->width;
-        transfer.height = (uint32_t)texture->height;
-        transfer.depth = 1u;
-        transfer.stride = (uint32_t)texture->width * 4u;
-        if (sxgl_gpu_control(gpu, GPU_IOC_3D_TRANSFER, &transfer) != 0) {
-            return;
+        for (level = 0; level < texture->levels; ++level) {
+            struct savanxp_gpu_3d_transfer transfer;
+            int width = sxgl_gpu_level_size(texture->width, level);
+            int height = sxgl_gpu_level_size(texture->height, level);
+            uint32_t offset = sxgl_gpu_level_offset(texture->width, texture->height, level);
+
+            memcpy((unsigned char*)texture->texels + offset, state->texels[level],
+                (size_t)width * (size_t)height * 4u);
+            memset(&transfer, 0, sizeof(transfer));
+            transfer.context_id = gpu->context;
+            transfer.resource_id = texture->resource;
+            transfer.direction = SAVANXP_GPU_3D_TRANSFER_TO_HOST;
+            transfer.level = (uint32_t)level;
+            transfer.width = (uint32_t)width;
+            transfer.height = (uint32_t)height;
+            transfer.depth = 1u;
+            transfer.stride = (uint32_t)width * 4u;
+            transfer.offset = offset;
+            if (sxgl_gpu_control(gpu, GPU_IOC_3D_TRANSFER, &transfer) != 0) {
+                return;
+            }
         }
         texture->generation = state->texture_generation;
         texture->uploaded = 1;
@@ -634,7 +730,8 @@ static void sxgl_gpu_apply_texture(struct sxgl_gpu* gpu, const struct sxgl_gpu_s
     }
     if (gpu->sampler == 0u || gpu->sampler_params[0] != state->min_filter ||
         gpu->sampler_params[1] != state->mag_filter || gpu->sampler_params[2] != state->wrap_s ||
-        gpu->sampler_params[3] != state->wrap_t) {
+        gpu->sampler_params[3] != state->wrap_t || gpu->sampler_levels != texture->levels) {
+        float max_lod = (float)(texture->levels - 1);
         uint32_t handle = sxgl_gpu_handle(gpu);
         out = sxgl_gpu_reserve(gpu, 1u + VIRGL_OBJ_SAMPLER_STATE_SIZE);
         if (out == 0) {
@@ -647,8 +744,10 @@ static void sxgl_gpu_apply_texture(struct sxgl_gpu* gpu, const struct sxgl_gpu_s
             VIRGL_OBJ_SAMPLER_STATE_S0_WRAP_T(sxgl_gpu_wrap(state->wrap_t)) |
             VIRGL_OBJ_SAMPLER_STATE_S0_WRAP_R(PIPE_TEX_WRAP_CLAMP_TO_EDGE) |
             VIRGL_OBJ_SAMPLER_STATE_S0_MIN_IMG_FILTER(sxgl_gpu_filter(state->min_filter)) |
-            VIRGL_OBJ_SAMPLER_STATE_S0_MIN_MIP_FILTER(PIPE_TEX_MIPFILTER_NONE) |
+            VIRGL_OBJ_SAMPLER_STATE_S0_MIN_MIP_FILTER(sxgl_gpu_mip_filter(state->min_filter)) |
             VIRGL_OBJ_SAMPLER_STATE_S0_MAG_IMG_FILTER(sxgl_gpu_filter(state->mag_filter));
+        /* lod bias and min lod stay 0; the max lod is the last level. */
+        memcpy(&out[5], &max_lod, sizeof(max_lod));
         out = sxgl_gpu_reserve(gpu, 1u + VIRGL_BIND_SAMPLER_STATES_SIZE(1u));
         if (out != 0) {
             out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_BIND_SAMPLER_STATES, 0, VIRGL_BIND_SAMPLER_STATES_SIZE(1u));
@@ -662,6 +761,7 @@ static void sxgl_gpu_apply_texture(struct sxgl_gpu* gpu, const struct sxgl_gpu_s
         gpu->sampler_params[1] = state->mag_filter;
         gpu->sampler_params[2] = state->wrap_s;
         gpu->sampler_params[3] = state->wrap_t;
+        gpu->sampler_levels = texture->levels;
     }
 }
 
@@ -707,6 +807,7 @@ void sxgl_gpu_texture_free(struct sxgl_gpu* gpu, struct sxgl_gpu_texture** slot)
 static void sxgl_gpu_apply(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* state)
 {
     const struct sxgl_gpu_state* old = gpu->state_valid ? &gpu->state : 0;
+    uint32_t stencil_bits;
 
     if (old != 0 && memcmp(old, state, sizeof(*state)) == 0) {
         return;
@@ -740,30 +841,39 @@ static void sxgl_gpu_apply(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* st
         sxgl_gpu_emit_scissor(gpu, x0, y0, x1, y1);
     }
     if (old == 0 || old->cull_face != state->cull_face || old->cull_mode != state->cull_mode ||
-        old->front_face != state->front_face || old->scissor_test != state->scissor_test) {
+        old->front_face != state->front_face || old->scissor_test != state->scissor_test ||
+        old->polygon_offset_fill != state->polygon_offset_fill ||
+        old->polygon_offset_factor != state->polygon_offset_factor ||
+        old->polygon_offset_units != state->polygon_offset_units) {
         /* front_ccw is GL's own sense even with the flipped viewport:
          * virglrenderer accounts for the flip itself (checked by sxgltest). */
-        sxgl_gpu_emit_rasterizer(gpu, sxgl_gpu_cull(state), state->front_face == GL_CCW, state->scissor_test);
+        sxgl_gpu_emit_rasterizer(gpu, sxgl_gpu_cull(state), state);
     }
+    stencil_bits = sxgl_gpu_stencil_bits(&state->stencil);
     if (old == 0 || old->depth_test != state->depth_test || old->depth_func != state->depth_func ||
         old->depth_mask != state->depth_mask || old->alpha_test != state->alpha_test ||
-        old->alpha_func != state->alpha_func || old->alpha_reference != state->alpha_reference) {
-        sxgl_gpu_emit_dsa(gpu, state->depth_test, state->depth_func, state->depth_mask, state->alpha_test,
-            state->alpha_func, state->alpha_reference);
+        old->alpha_func != state->alpha_func || old->alpha_reference != state->alpha_reference ||
+        sxgl_gpu_stencil_bits(&old->stencil) != stencil_bits) {
+        sxgl_gpu_emit_dsa(gpu, state, stencil_bits);
+    }
+    if (state->stencil.enabled &&
+        (old == 0 || !old->stencil.enabled || old->stencil.reference != state->stencil.reference)) {
+        sxgl_gpu_emit_stencil_ref(gpu, (uint32_t)state->stencil.reference);
     }
     if (old == 0 || old->blend != state->blend || old->blend_source != state->blend_source ||
-        old->blend_destination != state->blend_destination) {
-        sxgl_gpu_emit_blend(gpu, state->blend, state->blend_source, state->blend_destination, PIPE_MASK_RGBA);
+        old->blend_destination != state->blend_destination || old->colour_mask != state->colour_mask) {
+        sxgl_gpu_emit_blend(gpu, state->blend, state->blend_source, state->blend_destination, state->colour_mask);
     }
     if (state->texture != 0) {
         sxgl_gpu_apply_texture(gpu, state);
     }
     {
         uint32_t env = sxgl_gpu_env(state);
-        uint32_t variant = env * 2u + (state->fog ? 1u : 0u);
+        int explicit_lod = env != SXGL_GPU_ENV_NONE && state->explicit_lod;
+        uint32_t variant = env * 2u + (state->fog ? 1u : 0u) + (explicit_lod ? 8u : 0u);
         if (gpu->fragment[variant] == 0u) {
             struct sxgl_gpu_text text;
-            sxgl_gpu_fragment_text(&text, env, state->fog);
+            sxgl_gpu_fragment_text(&text, env, state->fog, explicit_lod);
             gpu->fragment[variant] = sxgl_gpu_create_shader(gpu, PIPE_SHADER_FRAGMENT, text.text, text.length);
         }
         if (gpu->bound_fragment != gpu->fragment[variant]) {
@@ -780,7 +890,7 @@ static void sxgl_gpu_apply(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* st
  * ------------------------------------------------------------------------ */
 
 static uint32_t sxgl_gpu_resource(struct sxgl_gpu* gpu, uint32_t target, uint32_t format, uint32_t bind,
-    uint32_t width, uint32_t height, long section, uint32_t bytes)
+    uint32_t width, uint32_t height, uint32_t last_level, long section, uint32_t bytes)
 {
     struct savanxp_gpu_3d_resource request;
 
@@ -793,6 +903,7 @@ static uint32_t sxgl_gpu_resource(struct sxgl_gpu* gpu, uint32_t target, uint32_
     request.height = height;
     request.depth = 1u;
     request.array_size = 1u;
+    request.last_level = last_level;
     request.section_handle = (int32_t)section;
     request.backing_size = bytes;
     if (sxgl_gpu_control(gpu, GPU_IOC_3D_CREATE_RESOURCE, &request) != 0) {
@@ -829,9 +940,15 @@ static int sxgl_gpu_make_targets(struct sxgl_gpu* gpu)
     }
     gpu->colour_pixels = (uint32_t*)view;
     gpu->colour_resource = sxgl_gpu_resource(gpu, PIPE_TEXTURE_2D, VIRGL_FORMAT_B8G8R8A8_UNORM,
-        VIRGL_BIND_RENDER_TARGET, (uint32_t)gpu->width, (uint32_t)gpu->height, gpu->colour_section, bytes);
+        VIRGL_BIND_RENDER_TARGET, (uint32_t)gpu->width, (uint32_t)gpu->height, 0u, gpu->colour_section, bytes);
+    gpu->depth_section = sxgl_gpu_device_section(bytes, &view);
+    if (gpu->depth_section < 0) {
+        gpu->failed = 1;
+        return -1;
+    }
+    gpu->depth_pixels = (uint32_t*)view;
     gpu->depth_resource = sxgl_gpu_resource(gpu, PIPE_TEXTURE_2D, gpu->depth_format,
-        VIRGL_BIND_DEPTH_STENCIL, (uint32_t)gpu->width, (uint32_t)gpu->height, -1, 0u);
+        VIRGL_BIND_DEPTH_STENCIL, (uint32_t)gpu->width, (uint32_t)gpu->height, 0u, gpu->depth_section, bytes);
     if (gpu->failed) {
         return -1;
     }
@@ -847,7 +964,7 @@ static int sxgl_gpu_make_targets(struct sxgl_gpu* gpu)
     out[3] = gpu->colour_surface;
     /* Viewport and scissor depend on the height: emit them again. */
     gpu->state_valid = 0;
-    return gpu->failed ? -1 : 0;
+    return sxgl_gpu_clear(gpu, 0u, 1, SXGL_STENCIL_MASK, (const float[4]){0}, 1.0f, 0, 0, 0, gpu->width, gpu->height);
 }
 
 static void sxgl_gpu_release_targets(struct sxgl_gpu* gpu)
@@ -862,21 +979,22 @@ static void sxgl_gpu_release_targets(struct sxgl_gpu* gpu)
     sxgl_gpu_device_section_free(gpu->colour_section, gpu->colour_pixels);
     gpu->colour_section = -1;
     gpu->colour_pixels = 0;
+    sxgl_gpu_device_section_free(gpu->depth_section, gpu->depth_pixels);
+    gpu->depth_section = -1;
+    gpu->depth_pixels = 0;
 }
 
 /* ------------------------------------------------------------------------
  * Lifecycle
  * ------------------------------------------------------------------------ */
 
-/* The first depth format the host can render to, from the capset; 0 if the
- * capset says none of them (or cannot be read). */
+/* The first packed depth/stencil format the host can render to. If neither
+ * is supported, the context uses software to keep its eight stencil bits. */
 static uint32_t sxgl_gpu_pick_depth_format(struct sxgl_gpu* gpu)
 {
     static const uint32_t k_candidates[] = {
-        VIRGL_FORMAT_Z24X8_UNORM,
         VIRGL_FORMAT_S8_UINT_Z24_UNORM,
-        VIRGL_FORMAT_Z32_FLOAT,
-        VIRGL_FORMAT_Z16_UNORM,
+        VIRGL_FORMAT_Z24_UNORM_S8_UINT,
     };
     uint32_t caps[VIRGL_CAPS_MASK_DWORDS];
     struct savanxp_gpu_3d_capset capset;
@@ -927,6 +1045,7 @@ struct sxgl_gpu* sxgl_gpu_create(int width, int height)
     }
     memset(gpu, 0, sizeof(*gpu));
     gpu->colour_section = -1;
+    gpu->depth_section = -1;
     gpu->vertex_section = -1;
     gpu->width = width;
     gpu->height = height;
@@ -959,7 +1078,7 @@ struct sxgl_gpu* sxgl_gpu_create(int width, int height)
         return 0;
     }
     gpu->vertex_resource = sxgl_gpu_resource(gpu, PIPE_BUFFER, VIRGL_FORMAT_R8_UNORM, VIRGL_BIND_VERTEX_BUFFER,
-        SXGL_GPU_VERTEX_BUFFER_BYTES, 1u, gpu->vertex_section, SXGL_GPU_VERTEX_BUFFER_BYTES);
+        SXGL_GPU_VERTEX_BUFFER_BYTES, 1u, 0u, gpu->vertex_section, SXGL_GPU_VERTEX_BUFFER_BYTES);
 
     gpu->vertex_shader =
         sxgl_gpu_create_shader(gpu, PIPE_SHADER_VERTEX, k_vertex_shader, (uint32_t)sizeof(k_vertex_shader));
@@ -987,9 +1106,20 @@ struct sxgl_gpu* sxgl_gpu_create(int width, int height)
         out[3] = gpu->vertex_resource;
     }
 
-    if (sxgl_gpu_make_targets(gpu) != 0 || sxgl_gpu_flush(gpu) != 0) {
+    if (sxgl_gpu_make_targets(gpu) != 0) {
         sxgl_gpu_destroy(gpu);
         return 0;
+    }
+    /* A renderer can expose a depth/stencil render target without supporting
+     * transfers from it. Check the initialized attachment before the context
+     * can receive any rendering that software would need to preserve. */
+    {
+        const uint32_t* pixel = sxgl_gpu_read_pixels(gpu, GL_DEPTH_COMPONENT, 0, 0, 1, 1);
+        if (pixel == 0 || sxgl_gpu_depth_stencil(gpu, pixel[0], GL_DEPTH_COMPONENT) != 0xffffffu ||
+            sxgl_gpu_depth_stencil(gpu, pixel[0], GL_STENCIL_INDEX) != 0u) {
+            sxgl_gpu_destroy(gpu);
+            return 0;
+        }
     }
     return gpu;
 }
@@ -1013,6 +1143,7 @@ void sxgl_gpu_destroy(struct sxgl_gpu* gpu)
         (void)sxgl_gpu_device_control(gpu->device, GPU_IOC_3D_DESTROY_CONTEXT, (void*)(uintptr_t)gpu->context);
     }
     sxgl_gpu_device_section_free(gpu->colour_section, gpu->colour_pixels);
+    sxgl_gpu_device_section_free(gpu->depth_section, gpu->depth_pixels);
     sxgl_gpu_device_section_free(gpu->vertex_section, gpu->vertices);
     sxgl_gpu_device_close(gpu->device);
     free(gpu);
@@ -1043,7 +1174,7 @@ static void sxgl_gpu_put(float* out, const struct sxgl_gpu_vertex* vertex, const
     out[8] = vertex->tex[0];
     out[9] = vertex->tex[1];
     out[10] = 0.0f;
-    out[11] = 1.0f;
+    out[11] = vertex->lod;
     memcpy(out + 12, fog_colour, 3u * sizeof(float));
     out[15] = vertex->fog;
 }
@@ -1071,20 +1202,20 @@ int sxgl_gpu_triangle(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* state, 
     return 0;
 }
 
-int sxgl_gpu_clear(struct sxgl_gpu* gpu, int clear_colour, int clear_depth, const float colour[4], float depth,
-    int x0, int y0, int x1, int y1)
+int sxgl_gpu_clear(struct sxgl_gpu* gpu, uint32_t colour_mask, int clear_depth, uint8_t stencil_mask,
+    const float colour[4], float depth, uint8_t stencil, int x0, int y0, int x1, int y1)
 {
     uint32_t* out;
     uint64_t depth_bits;
     double depth_value = (double)depth;
+    uint32_t full_clear = (colour_mask == SXGL_COLOR_MASK_RGB ? PIPE_CLEAR_COLOR0 : 0u) |
+        (clear_depth ? PIPE_CLEAR_DEPTH : 0u) |
+        (stencil_mask == SXGL_STENCIL_MASK ? PIPE_CLEAR_STENCIL : 0u);
 
     if (gpu == 0 || gpu->failed) {
         return -1;
     }
-    if (!clear_colour && !clear_depth) {
-        return 0;
-    }
-    if (x0 <= 0 && y0 <= 0 && x1 >= gpu->width && y1 >= gpu->height) {
+    if (full_clear != 0u && x0 <= 0 && y0 <= 0 && x1 >= gpu->width && y1 >= gpu->height) {
         sxgl_gpu_close_run(gpu);
         out = sxgl_gpu_reserve(gpu, 1u + VIRGL_OBJ_CLEAR_SIZE);
         if (out == 0) {
@@ -1092,19 +1223,29 @@ int sxgl_gpu_clear(struct sxgl_gpu* gpu, int clear_colour, int clear_depth, cons
         }
         memcpy(&depth_bits, &depth_value, sizeof(depth_bits));
         out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_CLEAR, 0, VIRGL_OBJ_CLEAR_SIZE);
-        out[1] = (clear_colour ? PIPE_CLEAR_COLOR0 : 0u) | (clear_depth ? PIPE_CLEAR_DEPTH : 0u);
+        out[1] = full_clear;
         out[2] = sxgl_gpu_bits(colour[0]);
         out[3] = sxgl_gpu_bits(colour[1]);
         out[4] = sxgl_gpu_bits(colour[2]);
         out[5] = sxgl_gpu_bits(colour[3]);
         out[6] = (uint32_t)depth_bits;
         out[7] = (uint32_t)(depth_bits >> 32);
-        out[8] = 0u;
+        out[8] = stencil;
+        if (full_clear & PIPE_CLEAR_COLOR0) {
+            colour_mask = 0;
+        }
+        if (full_clear & PIPE_CLEAR_STENCIL) {
+            stencil_mask = 0;
+        }
+        /* Keep a whole-buffer depth clear at its original precision. */
+        clear_depth = 0;
+    }
+    if (colour_mask == 0u && !clear_depth && stencil_mask == 0u) {
         return gpu->failed ? -1 : 0;
     }
 
-    /* CLEAR ignores the scissor: a part of the target is cleared by drawing
-     * a quad over it, with depth always passing and written as `depth`. */
+    /* VirGL CLEAR ignores scissor and write masks. Draw a quad with the
+     * clear's own scissor and write masks, bypassing fragment rejection. */
     {
         struct sxgl_gpu_state state;
         struct sxgl_gpu_vertex corners[4];
@@ -1123,9 +1264,17 @@ int sxgl_gpu_clear(struct sxgl_gpu* gpu, int clear_colour, int clear_depth, cons
         state.depth_test = clear_depth;
         state.depth_func = GL_ALWAYS;
         state.depth_mask = 1;
+        state.stencil.enabled = stencil_mask != 0u;
+        state.stencil.function = GL_ALWAYS;
+        state.stencil.fail = GL_KEEP;
+        state.stencil.depth_fail = GL_KEEP;
+        state.stencil.depth_pass = GL_REPLACE;
+        state.stencil.reference = stencil;
+        state.stencil.write_mask = stencil_mask;
         state.alpha_func = GL_ALWAYS;
         state.blend_source = GL_ONE;
         state.blend_destination = GL_ZERO;
+        state.colour_mask = colour_mask;
         state.front_face = GL_CCW;
         for (corner = 0; corner < 4; ++corner) {
             memset(&corners[corner], 0, sizeof(corners[corner]));
@@ -1136,36 +1285,60 @@ int sxgl_gpu_clear(struct sxgl_gpu* gpu, int clear_colour, int clear_depth, cons
             memcpy(corners[corner].colour, colour, 4u * sizeof(float));
             corners[corner].fog = 1.0f;
         }
-        sxgl_gpu_apply(gpu, &state);
-        /* A depth-only clear writes no colour. The quad's triangles find the
-         * state already applied, so the masked blend stays bound for them. */
-        if (!clear_colour) {
-            sxgl_gpu_emit_blend(gpu, 0, GL_ONE, GL_ZERO, 0u);
-        }
         if (sxgl_gpu_triangle(gpu, &state, &corners[0], &corners[1], &corners[3]) != 0 ||
             sxgl_gpu_triangle(gpu, &state, &corners[0], &corners[3], &corners[2]) != 0) {
             return -1;
         }
         sxgl_gpu_close_run(gpu);
-        if (!clear_colour) {
-            /* The bound blend is not what the recorded state says: make the
-             * next draw emit its own. */
-            gpu->state.blend_source = 0;
-        }
         return 0;
     }
+}
+
+const uint32_t* sxgl_gpu_read_pixels(struct sxgl_gpu* gpu, GLenum format, int x0, int top, int x1, int bottom)
+{
+    struct savanxp_gpu_3d_transfer transfer = {0};
+    int depth_stencil = format == GL_DEPTH_COMPONENT || format == GL_STENCIL_INDEX;
+    uint32_t stride;
+
+    if (gpu == 0 || sxgl_gpu_flush(gpu) != 0) {
+        return 0;
+    }
+    stride = (uint32_t)gpu->width * 4u;
+    transfer.context_id = gpu->context;
+    transfer.resource_id = depth_stencil ? gpu->depth_resource : gpu->colour_resource;
+    transfer.direction = SAVANXP_GPU_3D_TRANSFER_FROM_HOST;
+    transfer.x = (uint32_t)x0;
+    transfer.y = (uint32_t)top;
+    transfer.width = (uint32_t)(x1 - x0);
+    transfer.height = (uint32_t)(bottom - top);
+    transfer.depth = 1u;
+    transfer.stride = stride;
+    transfer.offset = (uint64_t)top * stride + (uint64_t)x0 * 4u;
+    if (sxgl_gpu_control(gpu, GPU_IOC_3D_TRANSFER, &transfer) != 0) {
+        return 0;
+    }
+    return depth_stencil ? gpu->depth_pixels : gpu->colour_pixels;
+}
+
+uint32_t sxgl_gpu_depth_stencil(const struct sxgl_gpu* gpu, uint32_t pixel, GLenum format)
+{
+    /* S8Z24 puts stencil in the low byte, like GL_UNSIGNED_INT_24_8.
+     * Z24S8 puts it in the high byte. */
+    if (gpu->depth_format == VIRGL_FORMAT_S8_UINT_Z24_UNORM) {
+        return format == GL_DEPTH_COMPONENT ? pixel >> 8 : pixel & 0xffu;
+    }
+    return format == GL_DEPTH_COMPONENT ? pixel & 0xffffffu : pixel >> 24;
 }
 
 int sxgl_gpu_read(struct sxgl_gpu* gpu, const struct sx_bitmap* colour, uint32_t alpha_bits, int x0, int y0, int x1,
     int y1)
 {
-    struct savanxp_gpu_3d_transfer transfer;
-    uint32_t stride = (uint32_t)gpu->width * 4u;
+    const uint32_t* pixels;
     uint32_t pitch;
     int x;
     int y;
 
-    if (gpu == 0 || sxgl_gpu_flush(gpu) != 0) {
+    if (gpu == 0) {
         return -1;
     }
     if (x0 < 0) {
@@ -1181,25 +1354,15 @@ int sxgl_gpu_read(struct sxgl_gpu* gpu, const struct sx_bitmap* colour, uint32_t
         y1 = gpu->height;
     }
     if (x0 >= x1 || y0 >= y1) {
-        return 0;
+        return sxgl_gpu_flush(gpu);
     }
-    memset(&transfer, 0, sizeof(transfer));
-    transfer.context_id = gpu->context;
-    transfer.resource_id = gpu->colour_resource;
-    transfer.direction = SAVANXP_GPU_3D_TRANSFER_FROM_HOST;
-    transfer.x = (uint32_t)x0;
-    transfer.y = (uint32_t)y0;
-    transfer.width = (uint32_t)(x1 - x0);
-    transfer.height = (uint32_t)(y1 - y0);
-    transfer.depth = 1u;
-    transfer.stride = stride;
-    transfer.offset = (uint64_t)y0 * stride + (uint64_t)x0 * 4u;
-    if (sxgl_gpu_control(gpu, GPU_IOC_3D_TRANSFER, &transfer) != 0) {
+    pixels = sxgl_gpu_read_pixels(gpu, GL_RGBA, x0, y0, x1, y1);
+    if (pixels == 0) {
         return -1;
     }
     pitch = colour->info.pitch / 4u;
     for (y = y0; y < y1; ++y) {
-        const uint32_t* source = gpu->colour_pixels + (size_t)y * (size_t)gpu->width;
+        const uint32_t* source = pixels + (size_t)y * (size_t)gpu->width;
         uint32_t* destination = colour->pixels + (size_t)y * pitch;
         for (x = x0; x < x1; ++x) {
             destination[x] = (source[x] & 0x00ffffffu) | alpha_bits;

@@ -75,6 +75,7 @@ object/process factoring, not before.
 - Slice 29: `SXN_SYS_LOG_READ`, the system log for Log Viewer.
 - Slice 30: `SXN_SYS_DEVICE_SNAPSHOT`, the hardware inventory for Device
   Manager.
+- Slice 32: `SXN_SPAWN_FLAG_DIRECTORY`, a child that starts in a directory.
 - Files (VFS-A step 1): `sx::open_file`, `read_file`, `write_file`,
   `seek_file`, `close_handle` in `kernel/sx_file.cpp`, with `sx::IoResult`;
   native dispatch and POSIX translation both call them
@@ -262,6 +263,54 @@ Two things stayed on purpose, and the guard says so:
   inverted; renaming 345 call sites to a name nobody else uses would be
   cosmetics, not isolation.
 
+## Slice 33: a view's access after the map
+
+What lets `winhost` close a region's section handle once the view is in
+place, so a Win32 process's regions stop costing descriptors (WP7 of
+[WIN32_WORDPAD_ROADMAP.md](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md)).
+
+- `SXN_SYS_PROTECT_VIEW` (`0x1053`): rdi = the base of a view, rsi =
+  `SXN_SECTION_READ`, `_WRITE`, `_EXEC`. The whole view gets that access,
+  up to the grant it was mapped with, which the view keeps
+  (`SectionView::max_access`). `-EINVAL` for an address that is not a
+  view's base, no access, other bits, or writable and executable;
+  `-EACCES` past the grant. `VirtualProtect` on a mapped view. POSIX has
+  the same call as `protect_view` (`SAVANXP_SYS_PROTECT_VIEW`, 79).
+  [SECTIONS.md](./SECTIONS.md#protect_view-a-views-access-after-the-map)
+  has the rules.
+
+`nativetest` lowers a view to read-only after closing its handle, raises it
+back, checks the refusals, and has a child die with a `#PF` writing to the
+lowered view.
+
+## Slice 32: spawning in a directory
+
+What the SUN desktop needs to open a shortcut with `workdir=`
+([DESKTOP_ICONS.md](../desktop/DESKTOP_ICONS.md)). POSIX has it already: a
+parent changes directory around the spawn and the child inherits it.
+
+- `SXN_SPAWN_FLAG_DIRECTORY` (`1 << 2`) on `SXN_SYS_SPAWN_EX`: r10 = an
+  absolute path. `CreateProcess`'s `lpCurrentDirectory`. The kernel
+  normalizes it from the root and finds it before the child exists
+  (`-EINVAL` for an unreadable or relative path, `-ENOENT`, `-ENOTDIR`), then
+  hands it to the child's subsystem through `subsystem::set_start_directory`.
+  The kernel still has no current directory (Isolation B): the subsystem that
+  keeps one decides. POSIX registers its `chdir_path`, so the child's search
+  permission is checked with the child's identity, and a refusal (`-EACCES`)
+  reaps the child and is the spawn's answer.
+- A child whose subsystem has no hook starts as without the flag. SUN has no
+  current directory. Win32 takes its directory from the image's path. A
+  Linux program, started through `/system/linux.sxe`, does not receive the
+  directory. That last one is a gap: the launcher would have to pass it on
+  and SSL would need a hook to keep it.
+- `sxn_spawn_ex_in(request, directory)` in `sxn.h` sets the flag. It passes 0
+  in rsi and rdx, so it does not combine with an identity or a subsystem
+  block.
+
+`nativetest` starts `/bin/sh -c pwd` in `/system` and without the flag (it
+answers `/`, since a native parent has nothing to pass on), and checks the
+three refusals.
+
 ## Slice 31: positions, sizes and directories
 
 What `winhost`'s files need (WP4 of
@@ -287,6 +336,16 @@ of them (`lseek`, `ftruncate`, `fstat`, `rmdir`).
 - `SXN_SYS_DELETE_DIRECTORY` (`0x1052`): rdi = absolute path. An empty
   directory, through POSIX's `rmdir_path`, then the volume is synced; the
   root is `-EINVAL`.
+
+`SXN_SYS_FILE_REVISION` (0x1054) returns an opaque revision for an open
+vnode. `SXN_SYS_WRITE_IF_UNCHANGED` (0x1056) takes the write arguments and
+a pointer to that revision in r10. It checks the revision before writing
+and returns the updated revision through the same pointer.
+`SXN_SYS_DELETE_IF_UNCHANGED` (0x1055) takes an absolute path in rdi,
+an optional distinct witness path in rsi and a pair of revisions in rdx.
+It checks both names and removes the first under the same kernel lock.
+Removal requires the usual permissions and an empty directory. A stale
+revision gives `-EBUSY`. A revision can expire on vnode cache eviction.
 
 `nativetest` writes, seeks and reads back a file, past its end, grows and
 cuts it, opens it to write in place, refuses the size change and a write to
@@ -686,7 +745,11 @@ The calls a platform service needs to run without POSIX
   `pipe_write_chunk`, `device::read/write`), not on the POSIX translation, and
   park the process as `blocked_read`/`blocked_write` like the POSIX side, so
   the same wakeups serve both. A pipe write up to the pipe's capacity is whole
-  or not at all.
+  or not at all. Files, sockets and the text console came later: a write to a
+  `tty` handle, the standard output a shell or `init` hands down, goes to the
+  console as the POSIX write does and is logged under the program. `sysinfo`,
+  printing on the rescue system's console, is its consumer; reading the
+  console is not there yet.
 - `SXN_SYS_OPEN_DEVICE`, `SXN_SYS_DEVICE_CONTROL` (`0x1014`, `0x1015`): a
   device by bare name (`gpu0`, `input0`, `serial`; letters and digits only, so
   the call cannot reach outside `/dev`), then the same control requests the

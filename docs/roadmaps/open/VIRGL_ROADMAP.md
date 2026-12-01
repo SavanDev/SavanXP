@@ -76,7 +76,11 @@ host's complaints.
 - `Z24_UNORM_S8_UINT` is not a depth format it accepts (`Unknown format is
   19`), and a refused object puts the whole context in error. The capset's
   depth/stencil mask is empty; the depth formats it can attach are listed in
-  the sampler mask. SxGL picks the first of Z24X8, S8Z24, Z32F, Z16 there.
+  the sampler mask. SxGL tries S8Z24 first and Z24S8 when advertised. If
+  neither packed format is available, the context uses software to retain
+  eight stencil bits. The chosen attachment has section backing so pixel
+  reads and copies can transfer both depth and stencil. Context creation
+  reads one initialized pixel to verify transfers before selecting VirGL.
 - `front_ccw` is GL's sense even with a viewport that flips y: the host
   accounts for the flip itself.
 
