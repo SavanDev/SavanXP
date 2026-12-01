@@ -1145,24 +1145,42 @@ The 4 MB copy has not been measured again since those fixes.
 2. *The tick's forced step,* above, and the copy's writes.
 3. *`audio-preferences` itself.* Without any of this it fails about one run in
    three under TCG, mostly on a gap of 22-43 ms with no underrun in the guest.
-4. *A writer starves beside a continuous reader, and reads outside the lock
-   made it worse.* The first preferences flush of `audio-preferences` (two
-   files, three syncs), with its 5 s deadline raised to 60 s to time it, under
-   KVM on 2 cores on 2026-12-01, three to six runs each:
+4. *A writer starved beside a continuous reader; a read now carries the
+   queue.* While a read waits without the lock it owns storage, so neither the
+   idle nor the tick steps the writeback queue, and back-to-back reads left it
+   almost no turn. A read now runs one writeback command before its own when a
+   sync waits or the oldest record is due
+   ([the device](../../kernel/BLOCK_WRITEBACK.md#reads-outside-the-kernel-lock)).
+   The first preferences flush of `audio-preferences` (two files, three
+   syncs), its 5 s deadline raised to 60 s to time it, beside a process reading
+   `system.mp3` without a pause; KVM, 2 cores, 2026-12-01, two interleaved
+   rounds of three runs, boots that failed left out. The kernel alone changes:
 
-   | Reader of `system.mp3` | Disk | Before (ad2b4075) | Master (5d88c7fe) |
-   | --- | --- | --- | --- |
-   | none | RAM | 65-77 ms | 51-74 ms |
-   | 20 ms between 64 KiB blocks | RAM | 63-89 ms | 74-95 ms |
-   | continuous | RAM | 6.6-12.2 s | 22.5-40.5 s |
-   | none | hard disk | 1.6-5.0 s | 0.7-1.3 s |
-   | 20 ms between 64 KiB blocks | hard disk | 0.7-5.3 s | 4.8-5.3 s |
-   | continuous | hard disk | 20.6-25.5 s | 41.3-48.3 s |
+   | Disk | | Before (ad2b4075) | Reads outside the lock (5d88c7fe) | With the carried command |
+   | --- | --- | --- | --- | --- |
+   | RAM | Runs | 6 | 5 | 6 |
+   | | First flush | 3.5-9.5 s | 22.3-44.2 s | 0.14-0.15 s |
+   | | HDA drops, a run | 0 | 0-12 | 0 |
+   | | Ticks lost, worst window | 14-26 ms | 14-107 ms | 23-40 ms |
+   | Hard disk | Runs | 6 | 6 | 5 |
+   | | First flush | 18.7-24.1 s | 22.6-45.5 s | 0.7-3.6 s |
+   | | HDA underruns, a run | 1-18 | 0-14 | 0-1 |
+   | | Ticks lost, worst window | 2.1-4.7 s | 0.2-2.8 s | 0.04-0.6 s |
 
-   With a continuous reader the flush always came, 2 to 4 times later than
-   before. Parked calls that each read wakes and the next one parks again
-   (item 1) are the suspect; it has not been shown. The test's deadline
-   measures the host's disk as much as the feature.
+   Re-parking (item 1), the first suspect, was not the cause. The test's
+   deadline measures the host's disk as much as the feature, and a run passes
+   with 14 underruns. The starvation is older than the slice: with the same
+   reader 6348e58a and 04d80076 lose 22-27 s of ticks, `READ` holding the lock
+   for 99% of the window looked at. What improved it between 04d80076 and
+   ad2b4075 was not measured; 47dcca1c (reads of 64 KiB, not 256 bytes) is the
+   candidate. Those two ran with their own userland, so they do not compare
+   exactly.
+5. *Ticks lost beside a paced reader.* With 20 ms between 64 KiB blocks, hard
+   disk, three runs each, the worst window lost 0.5-3.2 s before, 0.6-3.5 s
+   with reads outside the lock and 0.5-0.7 s with the carried command, which
+   is too few runs to say it helps. 04d80076 loses 1.7 and 3.6 s. The tick's
+   own handler stays under 0.6 ms and no `smp-stats` line covers the window:
+   what holds the machine is not known.
 
 Done when the 4 MB copy of the table above leaves `held` and the compositor's
 frame rate where an idle desktop has them, and the tick clock loses no time.

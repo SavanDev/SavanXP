@@ -235,6 +235,8 @@ uint64_t g_command_sequence = 0;
 // begun meanwhile, so the one it waited for is the last before its own.
 block::UnlockedWait g_unlocked_wait = nullptr;
 bool g_reading_unlocked = false;
+// The newest durability frontier a caller asked to wait for.
+uint64_t g_wanted_ticket = 0;
 
 enum class Prepared {
     nothing,   // the queue is empty, or stuck behind a failed device
@@ -596,6 +598,7 @@ struct UnlockedRead {
     uint32_t count;
     void* buffer;
     bool command_running;
+    bool command_ours;
     bool ok;
 };
 
@@ -604,7 +607,9 @@ struct UnlockedRead {
 // overlay still sees them), then the read.
 void run_unlocked_read(void* context) {
     UnlockedRead& job = *static_cast<UnlockedRead*>(context);
-    if (job.command_running) {
+    if (job.command_ours) {
+        execute();
+    } else if (job.command_running) {
         while (!__atomic_load_n(&g_in_flight.done, __ATOMIC_ACQUIRE)) {
             __builtin_ia32_pause();
         }
@@ -612,12 +617,26 @@ void run_unlocked_read(void* context) {
     job.ok = job.device->ops->read(job.device->context, job.lba, job.count, job.buffer);
 }
 
+// The queue must move although a reader keeps the disk: somebody waits for it
+// to be durable, or its oldest record is past the age the tick forces a step
+// at.
+bool drain_wanted() {
+    return g_queue_head != nullptr &&
+        (g_wanted_ticket > g_completed_ticket || g_clock_ms - g_queue_head->queued_ms >= kMaxAgeMs);
+}
+
 // The device read of a disk that queues its writes: without the kernel lock
-// when the kernel allows it here, under it otherwise.
+// when the kernel allows it here, under it otherwise. Without the lock it
+// carries one writeback command first when the queue must move: no idle or
+// tick steps while a read owns storage, so back-to-back reads would stop it.
 bool read_device(const Device& device, uint32_t lba, uint32_t sector_count, void* buffer) {
     if (g_unlocked_wait != nullptr && !g_reading_unlocked) {
         UnlockedRead job = {&device, lba, sector_count, buffer,
-                            g_in_flight.active && !__atomic_load_n(&g_in_flight.done, __ATOMIC_ACQUIRE), false};
+                            g_in_flight.active && !__atomic_load_n(&g_in_flight.done, __ATOMIC_ACQUIRE), false, false};
+        if (!job.command_running && drain_wanted()) {
+            settle();
+            job.command_ours = prepare() == Prepared::command;
+        }
         g_reading_unlocked = true;
         const bool waited = g_unlocked_wait(run_unlocked_read, &job);
         g_reading_unlocked = false;
@@ -626,6 +645,10 @@ bool read_device(const Device& device, uint32_t lba, uint32_t sector_count, void
             // that ran it has not done so yet.
             settle();
             return job.ok;
+        }
+        if (job.command_ours) {
+            // Not run, so nothing of it is done: its records are still queued.
+            g_in_flight.active = false;
         }
     }
     settle();
@@ -807,6 +830,7 @@ bool writeback_checkpoint(uint64_t& ticket) {
         if (device.present && device.writable && defers(device) && !flush(i)) return false;
     }
     ticket = g_last_ticket;
+    g_wanted_ticket = ticket;
     return true;
 }
 WritebackCompletion writeback_completion(uint64_t ticket) {

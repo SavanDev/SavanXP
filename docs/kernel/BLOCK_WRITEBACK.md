@@ -188,11 +188,18 @@ the tick, one core) it waits under it as before.
   an unretained node, is skipped while a read waits. Page faults never reach
   storage: file sections are read when they are created.
 - **The device.** A writeback command another core is running ends first: the
-  read spins, without the lock, until its `done`; no command is begun while
-  the read waits, so the queue the read lays over the device data afterwards
-  is the one its device read saw. A partition forwards to its disk's read,
-  which does all this; only disks with `deferred_writes` take this path, the
-  same drivers the writeback runs without the lock.
+  read spins, without the lock, until its `done`. With none running, and a
+  sync waiting (`writeback_checkpoint`) or the oldest record as old as the one
+  the tick forces a step for, the read carries one command itself: prepared
+  under the lock, run before its device read, completed when it has the lock
+  again. Nobody else steps the queue while a read owns storage, so without
+  this a process that reads without a pause starves every sync. No other
+  command is begun while the read waits, so the queue the read lays over the
+  device data afterwards is the one its device read saw. If the kernel refuses
+  to wait here, the prepared command is dropped and its records stay queued.
+  A partition forwards to its disk's read, which does all this; only disks
+  with `deferred_writes` take this path, the same drivers the writeback runs
+  without the lock.
 - **What became visible.** A thread is `ready` from `allocate_thread`, before
   its creator gives it a context; a spawn that waits for its image in that gap
   let another core resume a thread with no context. `runnable_here` now
@@ -239,8 +246,9 @@ drain, a step split around its device wait (the tick leaving it alone, a
 read settling it, a failure in it stopping the queue, a second idle core leaving
 it running), a read waiting without the lock (owning storage, no command begun
 meanwhile, the queue laid over the device data, a command another core ran
-completed afterwards, the kernel refusing), and the read cache: repeated reads that do not reach the disk, a queued
-write seen through the cache before and after it lands, large reads and writes
+completed afterwards, the kernel refusing), a read carrying one command when a
+sync waits, and the read cache: repeated reads that do not reach the disk, a
+queued write seen through the cache before and after it lands, large reads and writes
 bypassing it, the slots a partition shares with its disk, and a new device at
 a reused index starting cold. The SxFS power-cut cases in `sxfs_volume_test` cover the ordering points
 the filesystem places.

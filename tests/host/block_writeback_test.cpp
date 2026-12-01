@@ -548,6 +548,29 @@ void case_read_outside_the_lock() {
     check(g_disk.event_count == events_before && !block::writeback_pending(),
           "the late finish of a command the read completed changes nothing");
 
+    printf("case: a read carries a writeback command when a sync waits\n");
+    fill(data, 0x63);
+    uint64_t ticket = 0;
+    check(block::write_cached(0, 100, 1, data), "a write is queued");
+    g_fake_wait = {};
+    size_t carried = g_disk.event_count;
+    check(block::read(0, 96, 16, back) && g_disk.event_count == carried, "nobody waits for it: the read carries nothing");
+    check(block::writeback_checkpoint(ticket), "a sync asks for the frontier");
+    carried = g_disk.event_count;
+    g_fake_wait = {};
+    g_fake_wait.allow = false;
+    check(block::read(0, 96, 16, back) && g_disk.event_count == carried && sector_is(back, 4, 0x63),
+          "under the lock it carries nothing, and still sees the write");
+    g_fake_wait = {};
+    check(block::read(0, 96, 16, back) && g_disk.event_count == carried + 1 && sector_is(back, 4, 0x63),
+          "without it, the read carries the write");
+    check(block::writeback_completion(ticket) == block::WritebackCompletion::pending, "which is not durable yet");
+    check(block::read(0, 96, 16, back) && g_disk.event_count == carried + 2 &&
+              g_disk.events[carried + 1].kind == 'F' &&
+              block::writeback_completion(ticket) == block::WritebackCompletion::complete,
+          "the next read carries the flush, and the sync is over");
+    check(block::read(0, 96, 16, back) && g_disk.event_count == carried + 2, "then reads carry nothing again");
+
     printf("case: outside a system call the read waits under the lock\n");
     g_fake_wait = {};
     g_fake_wait.allow = false;
