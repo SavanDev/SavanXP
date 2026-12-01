@@ -276,7 +276,11 @@ int main(void) {
            lives_in((const void*)shared.get_proc_address("glCallLists"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glPushAttrib"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glPopClientAttrib"), "libsxgl") &&
-           lives_in((const void*)shared.get_proc_address("glGetDoublev"), "libsxgl"));
+           lives_in((const void*)shared.get_proc_address("glGetDoublev"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glVertex4sv"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glRectdv"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glArrayElement"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glInterleavedArrays"), "libsxgl"));
     report("glPolygonMode is absent", shared.get_proc_address("glPolygonMode") == 0);
     report("glNotACall is absent", shared.get_proc_address("glNotACall") == 0);
 

@@ -153,11 +153,11 @@ inventoried in step 1 of
 
 **Geometry.** `glBegin`/`glEnd` with `GL_POINTS`, `GL_LINES`, `GL_LINE_STRIP`,
 `GL_LINE_LOOP`, `GL_TRIANGLES`, `GL_TRIANGLE_STRIP`,
-`GL_TRIANGLE_FAN`, `GL_QUADS`, `GL_QUAD_STRIP`, `GL_POLYGON`; `glVertex2f`,
-`glVertex3f(v)`, `glColor3f/4f(v)`, `glColor3ub/4ub`, `glNormal3f(v)`,
-`glTexCoord2f(v)`. Client arrays: `glEnableClientState`/`glDisableClientState`,
-`glVertexPointer` (2–4 floats), `glColorPointer` (3–4 floats or bytes),
-`glNormalPointer` (floats), `glTexCoordPointer` (2 floats), `glDrawArrays`,
+`GL_TRIANGLE_FAN`, `GL_QUADS`, `GL_QUAD_STRIP`, `GL_POLYGON`; every `glVertex`,
+`glColor`, `glNormal`, `glTexCoord`, `glIndex` and `glRect`. Client arrays:
+`glEnableClientState`/`glDisableClientState`, the five pointer calls with every
+size and type of OpenGL 1.1 (the data may be unaligned), `glGetPointerv`,
+`glInterleavedArrays`, `glArrayElement`, `glDrawArrays`,
 `glDrawElements` (byte, short and int indices).
 
 **Points and lines.** `glPointSize` and `glLineWidth` select an aliased width.
@@ -301,7 +301,10 @@ per pixel from the exact rho, the switch to minification is at c = 0.5 when
 the magnification filter is `GL_LINEAR` and the minification one
 `GL_NEAREST_MIPMAP_*`, and 0 otherwise (OpenGL 1.1, section 3.8). Building
 the levels is the program's: their automatic generation is OpenGL 1.4's.
-`glTexEnvi` with `GL_MODULATE`, `GL_REPLACE` and `GL_DECAL`. One texture unit.
+`glTexEnv` with `GL_MODULATE`, `GL_REPLACE` and `GL_DECAL`, in every variant, as
+`glTexParameter`; `GL_TEXTURE_ENV_COLOR` is kept for the `GL_BLEND` environment,
+which is missing. The colour index and the fog index are kept the same way: no
+drawing in RGBA mode reads them. One texture unit.
 
 **Colour write masks.** `glColorMask` controls which destination channels may
 be written by drawing or by `glClear`. The mask applies after blending.
@@ -349,9 +352,10 @@ fragment tests and blending.
 **Queries.** `glGetError`, `glGetString` (`GL_VERSION` is `"1.1 SxGL
 subset"`), and `glGetBooleanv`, `glGetIntegerv`, `glGetFloatv` and
 `glGetDoublev`, which convert what one function, `sxgl_query`, answers: every
-capability and client array, and the state of every attribute group. Not yet:
-the framebuffer's properties, the array pointers and most implementation
-limits. `glIsEnabled`. `glFlush` and `glFinish` return at once, because
+capability and client array, the state of every attribute group, and the pixel
+format. Not yet: `GL_DOUBLEBUFFER` and the point and line size ranges.
+`glGetTexParameter`, `glGetTexEnv`, `glGetPointerv`, `glIsTexture`,
+`glIsEnabled`. `glFlush` and `glFinish` return at once, because
 every call has completed when it returns. `glHint` is kept for
 queries and not acted on, as the specification allows.
 
@@ -411,6 +415,15 @@ four runs alternated with the version before them):
 |---|---|---|
 | Lit, flat colour, depth | 1.48–1.77 M | 1.43–1.70 M |
 | Textured, fogged, depth | 1.09 M | 1.06–1.08 M |
+
+With every vertex call and four-component texture coordinates (2026-12-01,
+clang `-O2`, six runs alternated with the version before them, on a machine
+that was not idle: the ranges overlap):
+
+| Scene | Before, triangles/s | After, triangles/s |
+|---|---|---|
+| Lit, flat colour, depth | 1.26–1.63 M | 1.39–1.48 M |
+| Textured, fogged, depth | 1.03–1.07 M | 1.04–1.07 M |
 
 Record the figure again whenever the rasterizer changes. Under QEMU with TCG
 expect an order of magnitude less; that, not the host figure, is what sizes a

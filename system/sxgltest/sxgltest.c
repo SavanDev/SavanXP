@@ -10,7 +10,8 @@
  * backends take as lit vertex colours, mipmaps, points and lines, polygon
  * depth offset, colour masks, stencil, bitmaps, pixel rectangles and texture
  * coordinates (texture matrix, glTexGen, projective q), display lists against
- * the scenes they record, and a scene drawn after glPopAttrib undid another. The two rasterizers do
+ * the scenes they record, a scene drawn after glPopAttrib undid another, and
+ * the other vertex calls and array types. The two rasterizers do
  * not agree on every edge pixel, so the check is a tolerance per channel and a
  * budget of pixels allowed past it.
  *
@@ -1195,6 +1196,69 @@ static void draw_after_pop(void)
     draw_scene();
 }
 
+/* Vertices with w, texture coordinates with q, integer colours and arrays of
+ * every width. Colours are constant per primitive and edges axis-aligned. */
+static void draw_vertex_variants(void)
+{
+    static const uint32_t texels[4] = {0xffff0000u, 0xff00ff00u, 0xff0000ffu, 0xffffffffu};
+    static const GLshort shorts[8] = {88, 8, 152, 8, 152, 56, 88, 56};
+    static const GLdouble tex[16] = {0, 0, 0, 2, 2, 0, 0, 2, 2, 2, 0, 2, 0, 2, 0, 2};
+    static const struct {
+        GLubyte colour[4];
+        GLfloat position[3];
+    } interleaved[4] = {{{255, 0, 255, 255}, {8, 64, 0}}, {{255, 0, 255, 255}, {72, 64, 0}},
+        {{255, 0, 255, 255}, {72, 112, 0}}, {{255, 0, 255, 255}, {8, 112, 0}}};
+    static const GLushort colours[3] = {0, 65535, 65535};
+    GLuint name;
+
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, WIDTH, 0, HEIGHT, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_BGRA, GL_UNSIGNED_BYTE, texels);
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glColor3i(0x7fffffff, 0x7fffffff, 0x7fffffff);
+
+    /* Bottom left: w 2 doubles the coordinates, q 4 the texture's. */
+    glEnable(GL_TEXTURE_2D);
+    glBegin(GL_QUADS);
+    glTexCoord4i(0, 0, 0, 4);
+    glVertex4i(16, 16, 0, 2);
+    glTexCoord4s(4, 0, 0, 4);
+    glVertex4s(144, 16, 0, 2);
+    glTexCoord4d(4, 4, 0, 4);
+    glVertex4d(144, 112, 0, 2);
+    glTexCoord4f(0, 4, 0, 4);
+    glVertex4f(16, 112, 0, 2);
+    glEnd();
+    /* Bottom right: arrays of shorts and doubles. */
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glVertexPointer(2, GL_SHORT, 0, shorts);
+    glTexCoordPointer(4, GL_DOUBLE, 0, tex);
+    glDrawArrays(GL_QUADS, 0, 4);
+    glDisable(GL_TEXTURE_2D);
+    /* Top left: interleaved. */
+    glInterleavedArrays(GL_C4UB_V3F, 0, interleaved);
+    glDrawArrays(GL_QUADS, 0, 4);
+    glDisableClientState(GL_COLOR_ARRAY);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    /* Top right: a rectangle. */
+    glColor3usv(colours);
+    glRects(88, 64, 152, 112);
+    glColor3ub(255, 255, 255);
+    glTexCoord1s(0);
+    glDeleteTextures(1, &name);
+}
+
 static int channel_distance(uint32_t a, uint32_t b, int shift)
 {
     int left = (int)((a >> shift) & 0xffu);
@@ -1443,6 +1507,16 @@ int main(void)
     check(pixel_at(&gpu, 100, HEIGHT - 1 - 70) == 0xff0000u && pixel_at(&gpu, 140, HEIGHT - 1 - 70) == 0x00ff00u &&
             pixel_at(&gpu, 100, HEIGHT - 1 - 106) == 0x0000ffu && pixel_at(&gpu, 140, HEIGHT - 1 - 106) == 0xffffffu,
         "the sphere map follows the reflection");
+    compare_scene("vertex variants", draw_vertex_variants, software_context, &software, gpu_context, &gpu,
+        MISMATCH_BUDGET);
+    check(pixel_at(&gpu, 20, HEIGHT - 1 - 16) == 0xff0000u && pixel_at(&gpu, 60, HEIGHT - 1 - 16) == 0x00ff00u &&
+            pixel_at(&gpu, 60, HEIGHT - 1 - 48) == 0xffffffu,
+        "four-component vertices and texture coordinates");
+    check(pixel_at(&gpu, 100, HEIGHT - 1 - 16) == 0xff0000u && pixel_at(&gpu, 140, HEIGHT - 1 - 16) == 0x00ff00u &&
+            pixel_at(&gpu, 100, HEIGHT - 1 - 48) == 0x0000ffu,
+        "arrays of shorts and doubles");
+    check(pixel_at(&gpu, 40, HEIGHT - 1 - 90) == 0xff00ffu && pixel_at(&gpu, 120, HEIGHT - 1 - 90) == 0x00ffffu,
+        "interleaved arrays and glRect");
     /* A recorded scene is the direct one, pixel for pixel, on each backend. */
     check_listed("display list: scene", draw_scene, draw_listed_scene, software_context, &software, gpu_context, &gpu);
     check_listed("display list: points and lines", draw_points_and_lines, draw_listed_points_and_lines,

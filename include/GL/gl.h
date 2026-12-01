@@ -187,6 +187,7 @@ typedef double GLclampd;
 
 /* Queries (glGet) */
 #define GL_CURRENT_COLOR 0x0B00
+#define GL_CURRENT_INDEX 0x0B01
 #define GL_CURRENT_NORMAL 0x0B02
 #define GL_CURRENT_TEXTURE_COORDS 0x0B03
 #define GL_CULL_FACE_MODE 0x0B45
@@ -202,6 +203,22 @@ typedef double GLclampd;
 #define GL_BLEND_DST 0x0BE0
 #define GL_BLEND_SRC 0x0BE1
 #define GL_SCISSOR_BOX 0x0C10
+#define GL_MAX_VIEWPORT_DIMS 0x0D3A
+#define GL_SUBPIXEL_BITS 0x0D50
+#define GL_INDEX_BITS 0x0D51
+#define GL_RED_BITS 0x0D52
+#define GL_GREEN_BITS 0x0D53
+#define GL_BLUE_BITS 0x0D54
+#define GL_ALPHA_BITS 0x0D55
+#define GL_DEPTH_BITS 0x0D56
+#define GL_ACCUM_RED_BITS 0x0D58
+#define GL_ACCUM_GREEN_BITS 0x0D59
+#define GL_ACCUM_BLUE_BITS 0x0D5A
+#define GL_ACCUM_ALPHA_BITS 0x0D5B
+#define GL_AUX_BUFFERS 0x0C00
+#define GL_INDEX_MODE 0x0C30
+#define GL_RGBA_MODE 0x0C31
+#define GL_STEREO 0x0C33
 #define GL_COLOR_CLEAR_VALUE 0x0C22
 #define GL_VIEWPORT 0x0BA2
 #define GL_MATRIX_MODE 0x0BA0
@@ -255,6 +272,7 @@ typedef double GLclampd;
 
 /* Fog */
 #define GL_FOG_DENSITY 0x0B62
+#define GL_FOG_INDEX 0x0B61
 #define GL_FOG_START 0x0B63
 #define GL_FOG_END 0x0B64
 #define GL_FOG_MODE 0x0B65
@@ -271,6 +289,7 @@ typedef double GLclampd;
 #define GL_INT 0x1404
 #define GL_UNSIGNED_INT 0x1405
 #define GL_FLOAT 0x1406
+#define GL_DOUBLE 0x140A
 #define GL_2_BYTES 0x1407
 #define GL_3_BYTES 0x1408
 #define GL_4_BYTES 0x1409
@@ -378,6 +397,7 @@ typedef double GLclampd;
 #define GL_CLAMP_TO_EDGE 0x812F
 #define GL_TEXTURE_ENV 0x2300
 #define GL_TEXTURE_ENV_MODE 0x2200
+#define GL_TEXTURE_ENV_COLOR 0x2201
 #define GL_MODULATE 0x2100
 #define GL_DECAL 0x2101
 
@@ -409,6 +429,28 @@ typedef double GLclampd;
 #define GL_TEXTURE_COORD_ARRAY_SIZE 0x8088
 #define GL_TEXTURE_COORD_ARRAY_TYPE 0x8089
 #define GL_TEXTURE_COORD_ARRAY_STRIDE 0x808A
+#define GL_INDEX_ARRAY 0x8077
+#define GL_INDEX_ARRAY_TYPE 0x8085
+#define GL_INDEX_ARRAY_STRIDE 0x8086
+#define GL_VERTEX_ARRAY_POINTER 0x808E
+#define GL_NORMAL_ARRAY_POINTER 0x808F
+#define GL_COLOR_ARRAY_POINTER 0x8090
+#define GL_INDEX_ARRAY_POINTER 0x8091
+#define GL_TEXTURE_COORD_ARRAY_POINTER 0x8092
+#define GL_V2F 0x2A20
+#define GL_V3F 0x2A21
+#define GL_C4UB_V2F 0x2A22
+#define GL_C4UB_V3F 0x2A23
+#define GL_C3F_V3F 0x2A24
+#define GL_N3F_V3F 0x2A25
+#define GL_C4F_N3F_V3F 0x2A26
+#define GL_T2F_V3F 0x2A27
+#define GL_T4F_V4F 0x2A28
+#define GL_T2F_C4UB_V3F 0x2A29
+#define GL_T2F_C3F_V3F 0x2A2A
+#define GL_T2F_N3F_V3F 0x2A2B
+#define GL_T2F_C4F_N3F_V3F 0x2A2C
+#define GL_T4F_C4F_N3F_V4F 0x2A2D
 
 /* Hints are kept for queries and, as the specification allows, not acted on. */
 #define GL_PERSPECTIVE_CORRECTION_HINT 0x0C50
@@ -443,6 +485,11 @@ GLAPI void APIENTRY glMatrixMode(GLenum mode);
 GLAPI void APIENTRY glLoadIdentity(void);
 GLAPI void APIENTRY glLoadMatrixf(const GLfloat* matrix);
 GLAPI void APIENTRY glMultMatrixf(const GLfloat* matrix);
+GLAPI void APIENTRY glLoadMatrixd(const GLdouble* matrix);
+GLAPI void APIENTRY glMultMatrixd(const GLdouble* matrix);
+GLAPI void APIENTRY glTranslated(GLdouble x, GLdouble y, GLdouble z);
+GLAPI void APIENTRY glScaled(GLdouble x, GLdouble y, GLdouble z);
+GLAPI void APIENTRY glRotated(GLdouble angle_degrees, GLdouble x, GLdouble y, GLdouble z);
 GLAPI void APIENTRY glPushMatrix(void);
 GLAPI void APIENTRY glPopMatrix(void);
 GLAPI void APIENTRY glTranslatef(GLfloat x, GLfloat y, GLfloat z);
@@ -485,16 +532,28 @@ GLAPI void APIENTRY glColorMaterial(GLenum face, GLenum mode);
 GLAPI void APIENTRY glFogf(GLenum name, GLfloat value);
 GLAPI void APIENTRY glFogi(GLenum name, GLint value);
 GLAPI void APIENTRY glFogfv(GLenum name, const GLfloat* values);
+GLAPI void APIENTRY glFogiv(GLenum name, const GLint* values);
 
 GLAPI void APIENTRY glGenTextures(GLsizei count, GLuint* names);
 GLAPI void APIENTRY glDeleteTextures(GLsizei count, const GLuint* names);
 GLAPI void APIENTRY glBindTexture(GLenum target, GLuint name);
+GLAPI GLboolean APIENTRY glIsTexture(GLuint name);
 GLAPI void APIENTRY glTexImage2D(GLenum target, GLint level, GLint internal_format, GLsizei width, GLsizei height, GLint border,
     GLenum format, GLenum type, const GLvoid* pixels);
 GLAPI void APIENTRY glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height,
     GLenum format, GLenum type, const GLvoid* pixels);
 GLAPI void APIENTRY glTexParameteri(GLenum target, GLenum name, GLint value);
+GLAPI void APIENTRY glTexParameterf(GLenum target, GLenum name, GLfloat value);
+GLAPI void APIENTRY glTexParameterfv(GLenum target, GLenum name, const GLfloat* values);
+GLAPI void APIENTRY glTexParameteriv(GLenum target, GLenum name, const GLint* values);
+GLAPI void APIENTRY glGetTexParameterfv(GLenum target, GLenum name, GLfloat* values);
+GLAPI void APIENTRY glGetTexParameteriv(GLenum target, GLenum name, GLint* values);
 GLAPI void APIENTRY glTexEnvi(GLenum target, GLenum name, GLint value);
+GLAPI void APIENTRY glTexEnvf(GLenum target, GLenum name, GLfloat value);
+GLAPI void APIENTRY glTexEnvfv(GLenum target, GLenum name, const GLfloat* values);
+GLAPI void APIENTRY glTexEnviv(GLenum target, GLenum name, const GLint* values);
+GLAPI void APIENTRY glGetTexEnvfv(GLenum target, GLenum name, GLfloat* values);
+GLAPI void APIENTRY glGetTexEnviv(GLenum target, GLenum name, GLint* values);
 GLAPI void APIENTRY glTexGeni(GLenum coord, GLenum name, GLint value);
 GLAPI void APIENTRY glTexGeniv(GLenum coord, GLenum name, const GLint* values);
 GLAPI void APIENTRY glTexGenf(GLenum coord, GLenum name, GLfloat value);
@@ -552,19 +611,122 @@ GLAPI void APIENTRY glLineWidth(GLfloat width);
 GLAPI void APIENTRY glLineStipple(GLint factor, GLushort pattern);
 GLAPI void APIENTRY glBegin(GLenum mode);
 GLAPI void APIENTRY glEnd(void);
+GLAPI void APIENTRY glVertex2d(GLdouble x, GLdouble y);
+GLAPI void APIENTRY glVertex2dv(const GLdouble* values);
+GLAPI void APIENTRY glVertex3d(GLdouble x, GLdouble y, GLdouble z);
+GLAPI void APIENTRY glVertex3dv(const GLdouble* values);
+GLAPI void APIENTRY glVertex4d(GLdouble x, GLdouble y, GLdouble z, GLdouble w);
+GLAPI void APIENTRY glVertex4dv(const GLdouble* values);
 GLAPI void APIENTRY glVertex2f(GLfloat x, GLfloat y);
+GLAPI void APIENTRY glVertex2fv(const GLfloat* values);
 GLAPI void APIENTRY glVertex3f(GLfloat x, GLfloat y, GLfloat z);
-GLAPI void APIENTRY glVertex3fv(const GLfloat* vertex);
-GLAPI void APIENTRY glColor3f(GLfloat red, GLfloat green, GLfloat blue);
-GLAPI void APIENTRY glColor4f(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha);
-GLAPI void APIENTRY glColor3fv(const GLfloat* colour);
-GLAPI void APIENTRY glColor4fv(const GLfloat* colour);
-GLAPI void APIENTRY glColor3ub(GLubyte red, GLubyte green, GLubyte blue);
-GLAPI void APIENTRY glColor4ub(GLubyte red, GLubyte green, GLubyte blue, GLubyte alpha);
-GLAPI void APIENTRY glNormal3f(GLfloat x, GLfloat y, GLfloat z);
-GLAPI void APIENTRY glNormal3fv(const GLfloat* normal);
+GLAPI void APIENTRY glVertex3fv(const GLfloat* values);
+GLAPI void APIENTRY glVertex4f(GLfloat x, GLfloat y, GLfloat z, GLfloat w);
+GLAPI void APIENTRY glVertex4fv(const GLfloat* values);
+GLAPI void APIENTRY glVertex2i(GLint x, GLint y);
+GLAPI void APIENTRY glVertex2iv(const GLint* values);
+GLAPI void APIENTRY glVertex3i(GLint x, GLint y, GLint z);
+GLAPI void APIENTRY glVertex3iv(const GLint* values);
+GLAPI void APIENTRY glVertex4i(GLint x, GLint y, GLint z, GLint w);
+GLAPI void APIENTRY glVertex4iv(const GLint* values);
+GLAPI void APIENTRY glVertex2s(GLshort x, GLshort y);
+GLAPI void APIENTRY glVertex2sv(const GLshort* values);
+GLAPI void APIENTRY glVertex3s(GLshort x, GLshort y, GLshort z);
+GLAPI void APIENTRY glVertex3sv(const GLshort* values);
+GLAPI void APIENTRY glVertex4s(GLshort x, GLshort y, GLshort z, GLshort w);
+GLAPI void APIENTRY glVertex4sv(const GLshort* values);
+GLAPI void APIENTRY glTexCoord1d(GLdouble s);
+GLAPI void APIENTRY glTexCoord1dv(const GLdouble* values);
+GLAPI void APIENTRY glTexCoord2d(GLdouble s, GLdouble t);
+GLAPI void APIENTRY glTexCoord2dv(const GLdouble* values);
+GLAPI void APIENTRY glTexCoord3d(GLdouble s, GLdouble t, GLdouble r);
+GLAPI void APIENTRY glTexCoord3dv(const GLdouble* values);
+GLAPI void APIENTRY glTexCoord4d(GLdouble s, GLdouble t, GLdouble r, GLdouble q);
+GLAPI void APIENTRY glTexCoord4dv(const GLdouble* values);
+GLAPI void APIENTRY glTexCoord1f(GLfloat s);
+GLAPI void APIENTRY glTexCoord1fv(const GLfloat* values);
 GLAPI void APIENTRY glTexCoord2f(GLfloat s, GLfloat t);
-GLAPI void APIENTRY glTexCoord2fv(const GLfloat* coordinates);
+GLAPI void APIENTRY glTexCoord2fv(const GLfloat* values);
+GLAPI void APIENTRY glTexCoord3f(GLfloat s, GLfloat t, GLfloat r);
+GLAPI void APIENTRY glTexCoord3fv(const GLfloat* values);
+GLAPI void APIENTRY glTexCoord4f(GLfloat s, GLfloat t, GLfloat r, GLfloat q);
+GLAPI void APIENTRY glTexCoord4fv(const GLfloat* values);
+GLAPI void APIENTRY glTexCoord1i(GLint s);
+GLAPI void APIENTRY glTexCoord1iv(const GLint* values);
+GLAPI void APIENTRY glTexCoord2i(GLint s, GLint t);
+GLAPI void APIENTRY glTexCoord2iv(const GLint* values);
+GLAPI void APIENTRY glTexCoord3i(GLint s, GLint t, GLint r);
+GLAPI void APIENTRY glTexCoord3iv(const GLint* values);
+GLAPI void APIENTRY glTexCoord4i(GLint s, GLint t, GLint r, GLint q);
+GLAPI void APIENTRY glTexCoord4iv(const GLint* values);
+GLAPI void APIENTRY glTexCoord1s(GLshort s);
+GLAPI void APIENTRY glTexCoord1sv(const GLshort* values);
+GLAPI void APIENTRY glTexCoord2s(GLshort s, GLshort t);
+GLAPI void APIENTRY glTexCoord2sv(const GLshort* values);
+GLAPI void APIENTRY glTexCoord3s(GLshort s, GLshort t, GLshort r);
+GLAPI void APIENTRY glTexCoord3sv(const GLshort* values);
+GLAPI void APIENTRY glTexCoord4s(GLshort s, GLshort t, GLshort r, GLshort q);
+GLAPI void APIENTRY glTexCoord4sv(const GLshort* values);
+GLAPI void APIENTRY glColor3b(GLbyte red, GLbyte green, GLbyte blue);
+GLAPI void APIENTRY glColor3bv(const GLbyte* values);
+GLAPI void APIENTRY glColor4b(GLbyte red, GLbyte green, GLbyte blue, GLbyte alpha);
+GLAPI void APIENTRY glColor4bv(const GLbyte* values);
+GLAPI void APIENTRY glColor3d(GLdouble red, GLdouble green, GLdouble blue);
+GLAPI void APIENTRY glColor3dv(const GLdouble* values);
+GLAPI void APIENTRY glColor4d(GLdouble red, GLdouble green, GLdouble blue, GLdouble alpha);
+GLAPI void APIENTRY glColor4dv(const GLdouble* values);
+GLAPI void APIENTRY glColor3f(GLfloat red, GLfloat green, GLfloat blue);
+GLAPI void APIENTRY glColor3fv(const GLfloat* values);
+GLAPI void APIENTRY glColor4f(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha);
+GLAPI void APIENTRY glColor4fv(const GLfloat* values);
+GLAPI void APIENTRY glColor3i(GLint red, GLint green, GLint blue);
+GLAPI void APIENTRY glColor3iv(const GLint* values);
+GLAPI void APIENTRY glColor4i(GLint red, GLint green, GLint blue, GLint alpha);
+GLAPI void APIENTRY glColor4iv(const GLint* values);
+GLAPI void APIENTRY glColor3s(GLshort red, GLshort green, GLshort blue);
+GLAPI void APIENTRY glColor3sv(const GLshort* values);
+GLAPI void APIENTRY glColor4s(GLshort red, GLshort green, GLshort blue, GLshort alpha);
+GLAPI void APIENTRY glColor4sv(const GLshort* values);
+GLAPI void APIENTRY glColor3ub(GLubyte red, GLubyte green, GLubyte blue);
+GLAPI void APIENTRY glColor3ubv(const GLubyte* values);
+GLAPI void APIENTRY glColor4ub(GLubyte red, GLubyte green, GLubyte blue, GLubyte alpha);
+GLAPI void APIENTRY glColor4ubv(const GLubyte* values);
+GLAPI void APIENTRY glColor3ui(GLuint red, GLuint green, GLuint blue);
+GLAPI void APIENTRY glColor3uiv(const GLuint* values);
+GLAPI void APIENTRY glColor4ui(GLuint red, GLuint green, GLuint blue, GLuint alpha);
+GLAPI void APIENTRY glColor4uiv(const GLuint* values);
+GLAPI void APIENTRY glColor3us(GLushort red, GLushort green, GLushort blue);
+GLAPI void APIENTRY glColor3usv(const GLushort* values);
+GLAPI void APIENTRY glColor4us(GLushort red, GLushort green, GLushort blue, GLushort alpha);
+GLAPI void APIENTRY glColor4usv(const GLushort* values);
+GLAPI void APIENTRY glNormal3b(GLbyte x, GLbyte y, GLbyte z);
+GLAPI void APIENTRY glNormal3bv(const GLbyte* values);
+GLAPI void APIENTRY glNormal3d(GLdouble x, GLdouble y, GLdouble z);
+GLAPI void APIENTRY glNormal3dv(const GLdouble* values);
+GLAPI void APIENTRY glNormal3f(GLfloat x, GLfloat y, GLfloat z);
+GLAPI void APIENTRY glNormal3fv(const GLfloat* values);
+GLAPI void APIENTRY glNormal3i(GLint x, GLint y, GLint z);
+GLAPI void APIENTRY glNormal3iv(const GLint* values);
+GLAPI void APIENTRY glNormal3s(GLshort x, GLshort y, GLshort z);
+GLAPI void APIENTRY glNormal3sv(const GLshort* values);
+GLAPI void APIENTRY glIndexd(GLdouble index);
+GLAPI void APIENTRY glIndexdv(const GLdouble* values);
+GLAPI void APIENTRY glIndexf(GLfloat index);
+GLAPI void APIENTRY glIndexfv(const GLfloat* values);
+GLAPI void APIENTRY glIndexi(GLint index);
+GLAPI void APIENTRY glIndexiv(const GLint* values);
+GLAPI void APIENTRY glIndexs(GLshort index);
+GLAPI void APIENTRY glIndexsv(const GLshort* values);
+GLAPI void APIENTRY glIndexub(GLubyte index);
+GLAPI void APIENTRY glIndexubv(const GLubyte* values);
+GLAPI void APIENTRY glRectd(GLdouble x1, GLdouble y1, GLdouble x2, GLdouble y2);
+GLAPI void APIENTRY glRectdv(const GLdouble* corner1, const GLdouble* corner2);
+GLAPI void APIENTRY glRectf(GLfloat x1, GLfloat y1, GLfloat x2, GLfloat y2);
+GLAPI void APIENTRY glRectfv(const GLfloat* corner1, const GLfloat* corner2);
+GLAPI void APIENTRY glRecti(GLint x1, GLint y1, GLint x2, GLint y2);
+GLAPI void APIENTRY glRectiv(const GLint* corner1, const GLint* corner2);
+GLAPI void APIENTRY glRects(GLshort x1, GLshort y1, GLshort x2, GLshort y2);
+GLAPI void APIENTRY glRectsv(const GLshort* corner1, const GLshort* corner2);
 
 GLAPI void APIENTRY glEnableClientState(GLenum array);
 GLAPI void APIENTRY glDisableClientState(GLenum array);
@@ -572,6 +734,10 @@ GLAPI void APIENTRY glVertexPointer(GLint size, GLenum type, GLsizei stride, con
 GLAPI void APIENTRY glColorPointer(GLint size, GLenum type, GLsizei stride, const GLvoid* pointer);
 GLAPI void APIENTRY glNormalPointer(GLenum type, GLsizei stride, const GLvoid* pointer);
 GLAPI void APIENTRY glTexCoordPointer(GLint size, GLenum type, GLsizei stride, const GLvoid* pointer);
+GLAPI void APIENTRY glIndexPointer(GLenum type, GLsizei stride, const GLvoid* pointer);
+GLAPI void APIENTRY glInterleavedArrays(GLenum format, GLsizei stride, const GLvoid* pointer);
+GLAPI void APIENTRY glGetPointerv(GLenum name, GLvoid** out);
+GLAPI void APIENTRY glArrayElement(GLint index);
 GLAPI void APIENTRY glDrawArrays(GLenum mode, GLint first, GLsizei count);
 GLAPI void APIENTRY glDrawElements(GLenum mode, GLsizei count, GLenum type, const GLvoid* indices);
 

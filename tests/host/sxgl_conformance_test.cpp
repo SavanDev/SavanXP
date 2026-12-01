@@ -166,7 +166,7 @@ SXGL_CASE("binding", an_absent_name_resolves_to_null)
 {
     // GL 1.1 calls SxGL does not implement yet: absent, not stubbed.
     for (const char* name : {"glPolygonMode", "glLogicOp", "glMap1f",
-             "glPolygonStipple", "glClipPlane", "glArrayElement"}) {
+             "glPolygonStipple", "glClipPlane", "glEvalMesh2"}) {
         check(sxgl_get_proc_address(name) == nullptr, std::string(name) + " is absent");
     }
     check(sxgl_get_proc_address("glclear") == nullptr, "names are case-sensitive");
@@ -2480,7 +2480,13 @@ SXGL_CASE("display lists", every_command_is_recorded_or_immediate_as_specified)
         "glGetTexGendv", "glGetPixelMapfv", "glGetPixelMapuiv", "glGetPixelMapusv", "glReadPixels", "glGenTextures",
         "glDeleteTextures", "glPixelStorei", "glPixelStoref", "glEnableClientState", "glDisableClientState",
         "glVertexPointer", "glColorPointer", "glNormalPointer", "glTexCoordPointer", "glNewList", "glEndList",
-        "glDeleteLists", "glGetError", "glGetString", "glIsEnabled", "glIsList", "glGenLists"};
+        "glDeleteLists", "glGetError", "glGetString", "glIsEnabled", "glIsList", "glGenLists",
+        "glIsTexture", "glIndexPointer", "glInterleavedArrays", "glGetPointerv", "glGetTexParameterfv",
+        "glGetTexParameteriv", "glGetTexEnvfv", "glGetTexEnviv"};
+    // These convert and call one that records. Their own cases record each.
+    const std::set<std::string> converting = {"glLoadMatrixd", "glMultMatrixd", "glTranslated", "glScaled",
+        "glRotated", "glFogiv", "glTexParameterf", "glTexParameterfv", "glTexParameteriv", "glTexEnvf", "glTexEnviv",
+        "glArrayElement"};
     std::stringstream text;
     text << std::ifstream(SXGL_SOURCE).rdbuf();
     const std::string source = text.str();
@@ -2488,7 +2494,8 @@ SXGL_CASE("display lists", every_command_is_recorded_or_immediate_as_specified)
     for (const std::string& name : declared_entry_points()) {
         // Defined through a macro or a shared helper that records.
         if (name.rfind("glRasterPos", 0) == 0 || name.rfind("glVertex", 0) == 0 || name.rfind("glColor3", 0) == 0 ||
-            name == "glColor4fv" || name == "glColor4ub" || name == "glNormal3fv" || name == "glTexCoord2fv") {
+            name.rfind("glColor4", 0) == 0 || name.rfind("glNormal3", 0) == 0 || name.rfind("glTexCoord", 0) == 0 ||
+            name.rfind("glIndex", 0) == 0 || name.rfind("glRect", 0) == 0 || converting.count(name) != 0) {
             if (immediate.count(name) == 0) {
                 continue;
             }
@@ -2891,7 +2898,8 @@ struct GroupedState {
 const std::vector<GroupedState>& grouped_state()
 {
     static std::vector<GroupedState> all = {
-        {GL_CURRENT_COLOR, GL_CURRENT_BIT}, {GL_CURRENT_NORMAL, GL_CURRENT_BIT},
+        {GL_CURRENT_COLOR, GL_CURRENT_BIT}, {GL_CURRENT_INDEX, GL_CURRENT_BIT},
+        {GL_CURRENT_RASTER_INDEX, GL_CURRENT_BIT}, {GL_FOG_INDEX, GL_FOG_BIT}, {GL_CURRENT_NORMAL, GL_CURRENT_BIT},
         {GL_CURRENT_TEXTURE_COORDS, GL_CURRENT_BIT}, {GL_CURRENT_RASTER_POSITION, GL_CURRENT_BIT},
         {GL_CURRENT_RASTER_COLOR, GL_CURRENT_BIT}, {GL_CURRENT_RASTER_TEXTURE_COORDS, GL_CURRENT_BIT},
         {GL_CURRENT_RASTER_DISTANCE, GL_CURRENT_BIT}, {GL_POINT_SIZE, GL_POINT_BIT},
@@ -2947,6 +2955,8 @@ void move_all_state()
 {
     static const float vector[4] = {0.5f, 0.25f, 0.75f, 0.125f};
     static float positions[8] = {};
+    glIndexi(7);
+    glFogi(GL_FOG_INDEX, 7);
     glColor4fv(vector);
     glNormal3f(0.5f, 0.25f, 0.75f);
     glTexCoord2f(0.5f, 0.25f);
@@ -3274,6 +3284,653 @@ SXGL_CASE("state queries", the_four_types_convert)
     doubles[0] = 7.0;
     glGetDoublev(0x7777, doubles);
     check(glGetError() == GL_INVALID_ENUM && doubles[0] == 7.0, "an unknown name writes nothing");
+}
+
+// The vertex families (section 2.7): each function, called and from a list.
+struct Variant {
+    const char* name;
+    int count;
+    const char* type;
+    void (*call)();
+};
+
+// What table 2.6 makes of the values the colour and normal rows pass.
+double normalized(const std::string& type, int component)
+{
+    if (type == "f" || type == "d") {
+        return std::vector<double>{1.0, -1.0, 0.5, 0.25}[(size_t)component];
+    }
+    if (type[0] == 'u') {
+        return std::vector<double>{1.0, 0.0, 0.5, 0.2}[(size_t)component];
+    }
+    return std::vector<double>{1.0, -1.0, 0.5, 0.0}[(size_t)component];
+}
+
+// Calls it, and then through a list; both must leave the same values.
+void check_variant(const Variant& entry, GLenum name, const std::vector<double>& wanted, double tolerance,
+    void (*reset)())
+{
+    for (int listed = 0; listed < 2; ++listed) {
+        reset();
+        if (listed) {
+            const std::vector<double> before = state_of(name);
+            glNewList(1, GL_COMPILE);
+            entry.call();
+            glEndList();
+            check(state_of(name) == before, std::string(entry.name) + " records");
+            glCallList(1);
+        } else {
+            entry.call();
+        }
+        const std::vector<double> found = state_of(name);
+        bool right = glGetError() == GL_NO_ERROR;
+        for (size_t index = 0; index < wanted.size(); ++index) {
+            right = right && std::fabs(found[index] - wanted[index]) <= tolerance;
+        }
+        check(right, std::string(entry.name) + (listed ? " from a list" : ""));
+    }
+}
+
+SXGL_CASE("vertex specification", every_colour_normal_texture_and_index_call)
+{
+    Context context(16, 16);
+    const Variant colours[] = {
+        {"glColor3b", 3, "b", [] { glColor3b((GLbyte)127, (GLbyte)-128, (GLbyte)63); }},
+        {"glColor3bv", 3, "b", [] { const GLbyte v[] = {(GLbyte)127, (GLbyte)-128, (GLbyte)63}; glColor3bv(v); }},
+        {"glColor4b", 4, "b", [] { glColor4b((GLbyte)127, (GLbyte)-128, (GLbyte)63, (GLbyte)0); }},
+        {"glColor4bv", 4, "b", [] { const GLbyte v[] = {(GLbyte)127, (GLbyte)-128, (GLbyte)63, (GLbyte)0}; glColor4bv(v); }},
+        {"glColor3d", 3, "d", [] { glColor3d((GLdouble)1, (GLdouble)-1, (GLdouble)0.5); }},
+        {"glColor3dv", 3, "d", [] { const GLdouble v[] = {(GLdouble)1, (GLdouble)-1, (GLdouble)0.5}; glColor3dv(v); }},
+        {"glColor4d", 4, "d", [] { glColor4d((GLdouble)1, (GLdouble)-1, (GLdouble)0.5, (GLdouble)0.25); }},
+        {"glColor4dv", 4, "d", [] { const GLdouble v[] = {(GLdouble)1, (GLdouble)-1, (GLdouble)0.5, (GLdouble)0.25}; glColor4dv(v); }},
+        {"glColor3f", 3, "f", [] { glColor3f((GLfloat)1, (GLfloat)-1, (GLfloat)0.5); }},
+        {"glColor3fv", 3, "f", [] { const GLfloat v[] = {(GLfloat)1, (GLfloat)-1, (GLfloat)0.5}; glColor3fv(v); }},
+        {"glColor4f", 4, "f", [] { glColor4f((GLfloat)1, (GLfloat)-1, (GLfloat)0.5, (GLfloat)0.25); }},
+        {"glColor4fv", 4, "f", [] { const GLfloat v[] = {(GLfloat)1, (GLfloat)-1, (GLfloat)0.5, (GLfloat)0.25}; glColor4fv(v); }},
+        {"glColor3i", 3, "i", [] { glColor3i((GLint)INT32_MAX, (GLint)INT32_MIN, (GLint)1073741823); }},
+        {"glColor3iv", 3, "i", [] { const GLint v[] = {(GLint)INT32_MAX, (GLint)INT32_MIN, (GLint)1073741823}; glColor3iv(v); }},
+        {"glColor4i", 4, "i", [] { glColor4i((GLint)INT32_MAX, (GLint)INT32_MIN, (GLint)1073741823, (GLint)0); }},
+        {"glColor4iv", 4, "i", [] { const GLint v[] = {(GLint)INT32_MAX, (GLint)INT32_MIN, (GLint)1073741823, (GLint)0}; glColor4iv(v); }},
+        {"glColor3s", 3, "s", [] { glColor3s((GLshort)32767, (GLshort)-32768, (GLshort)16383); }},
+        {"glColor3sv", 3, "s", [] { const GLshort v[] = {(GLshort)32767, (GLshort)-32768, (GLshort)16383}; glColor3sv(v); }},
+        {"glColor4s", 4, "s", [] { glColor4s((GLshort)32767, (GLshort)-32768, (GLshort)16383, (GLshort)0); }},
+        {"glColor4sv", 4, "s", [] { const GLshort v[] = {(GLshort)32767, (GLshort)-32768, (GLshort)16383, (GLshort)0}; glColor4sv(v); }},
+        {"glColor3ub", 3, "ub", [] { glColor3ub((GLubyte)255, (GLubyte)0, (GLubyte)127); }},
+        {"glColor3ubv", 3, "ub", [] { const GLubyte v[] = {(GLubyte)255, (GLubyte)0, (GLubyte)127}; glColor3ubv(v); }},
+        {"glColor4ub", 4, "ub", [] { glColor4ub((GLubyte)255, (GLubyte)0, (GLubyte)127, (GLubyte)51); }},
+        {"glColor4ubv", 4, "ub", [] { const GLubyte v[] = {(GLubyte)255, (GLubyte)0, (GLubyte)127, (GLubyte)51}; glColor4ubv(v); }},
+        {"glColor3ui", 3, "ui", [] { glColor3ui((GLuint)UINT32_MAX, (GLuint)0, (GLuint)2147483647); }},
+        {"glColor3uiv", 3, "ui", [] { const GLuint v[] = {(GLuint)UINT32_MAX, (GLuint)0, (GLuint)2147483647}; glColor3uiv(v); }},
+        {"glColor4ui", 4, "ui", [] { glColor4ui((GLuint)UINT32_MAX, (GLuint)0, (GLuint)2147483647, (GLuint)858993459); }},
+        {"glColor4uiv", 4, "ui", [] { const GLuint v[] = {(GLuint)UINT32_MAX, (GLuint)0, (GLuint)2147483647, (GLuint)858993459}; glColor4uiv(v); }},
+        {"glColor3us", 3, "us", [] { glColor3us((GLushort)65535, (GLushort)0, (GLushort)32767); }},
+        {"glColor3usv", 3, "us", [] { const GLushort v[] = {(GLushort)65535, (GLushort)0, (GLushort)32767}; glColor3usv(v); }},
+        {"glColor4us", 4, "us", [] { glColor4us((GLushort)65535, (GLushort)0, (GLushort)32767, (GLushort)13107); }},
+        {"glColor4usv", 4, "us", [] { const GLushort v[] = {(GLushort)65535, (GLushort)0, (GLushort)32767, (GLushort)13107}; glColor4usv(v); }},
+    };
+    for (const Variant& entry : colours) {
+        std::vector<double> wanted;
+        for (int component = 0; component < 4; ++component) {
+            wanted.push_back(component < entry.count ? normalized(entry.type, component) : 1.0);
+        }
+        check_variant(entry, GL_CURRENT_COLOR, wanted, 0.005, [] { glColor4f(0.1f, 0.1f, 0.1f, 0.1f); });
+    }
+    const Variant normals[] = {
+        {"glNormal3b", 3, "b", [] { glNormal3b((GLbyte)127, (GLbyte)-128, (GLbyte)63); }},
+        {"glNormal3bv", 3, "b", [] { const GLbyte v[] = {(GLbyte)127, (GLbyte)-128, (GLbyte)63}; glNormal3bv(v); }},
+        {"glNormal3d", 3, "d", [] { glNormal3d((GLdouble)1, (GLdouble)-1, (GLdouble)0.5); }},
+        {"glNormal3dv", 3, "d", [] { const GLdouble v[] = {(GLdouble)1, (GLdouble)-1, (GLdouble)0.5}; glNormal3dv(v); }},
+        {"glNormal3f", 3, "f", [] { glNormal3f((GLfloat)1, (GLfloat)-1, (GLfloat)0.5); }},
+        {"glNormal3fv", 3, "f", [] { const GLfloat v[] = {(GLfloat)1, (GLfloat)-1, (GLfloat)0.5}; glNormal3fv(v); }},
+        {"glNormal3i", 3, "i", [] { glNormal3i((GLint)INT32_MAX, (GLint)INT32_MIN, (GLint)1073741823); }},
+        {"glNormal3iv", 3, "i", [] { const GLint v[] = {(GLint)INT32_MAX, (GLint)INT32_MIN, (GLint)1073741823}; glNormal3iv(v); }},
+        {"glNormal3s", 3, "s", [] { glNormal3s((GLshort)32767, (GLshort)-32768, (GLshort)16383); }},
+        {"glNormal3sv", 3, "s", [] { const GLshort v[] = {(GLshort)32767, (GLshort)-32768, (GLshort)16383}; glNormal3sv(v); }},
+    };
+    for (const Variant& entry : normals) {
+        check_variant(entry, GL_CURRENT_NORMAL,
+            {normalized(entry.type, 0), normalized(entry.type, 1), normalized(entry.type, 2)}, 0.005,
+            [] { glNormal3f(0.1f, 0.1f, 0.1f); });
+    }
+    const Variant coordinates[] = {
+        {"glTexCoord1d", 1, "d", [] { glTexCoord1d((GLdouble)2); }},
+        {"glTexCoord1dv", 1, "d", [] { const GLdouble v[] = {(GLdouble)2}; glTexCoord1dv(v); }},
+        {"glTexCoord2d", 2, "d", [] { glTexCoord2d((GLdouble)2, (GLdouble)-3); }},
+        {"glTexCoord2dv", 2, "d", [] { const GLdouble v[] = {(GLdouble)2, (GLdouble)-3}; glTexCoord2dv(v); }},
+        {"glTexCoord3d", 3, "d", [] { glTexCoord3d((GLdouble)2, (GLdouble)-3, (GLdouble)5); }},
+        {"glTexCoord3dv", 3, "d", [] { const GLdouble v[] = {(GLdouble)2, (GLdouble)-3, (GLdouble)5}; glTexCoord3dv(v); }},
+        {"glTexCoord4d", 4, "d", [] { glTexCoord4d((GLdouble)2, (GLdouble)-3, (GLdouble)5, (GLdouble)7); }},
+        {"glTexCoord4dv", 4, "d", [] { const GLdouble v[] = {(GLdouble)2, (GLdouble)-3, (GLdouble)5, (GLdouble)7}; glTexCoord4dv(v); }},
+        {"glTexCoord1f", 1, "f", [] { glTexCoord1f((GLfloat)2); }},
+        {"glTexCoord1fv", 1, "f", [] { const GLfloat v[] = {(GLfloat)2}; glTexCoord1fv(v); }},
+        {"glTexCoord2f", 2, "f", [] { glTexCoord2f((GLfloat)2, (GLfloat)-3); }},
+        {"glTexCoord2fv", 2, "f", [] { const GLfloat v[] = {(GLfloat)2, (GLfloat)-3}; glTexCoord2fv(v); }},
+        {"glTexCoord3f", 3, "f", [] { glTexCoord3f((GLfloat)2, (GLfloat)-3, (GLfloat)5); }},
+        {"glTexCoord3fv", 3, "f", [] { const GLfloat v[] = {(GLfloat)2, (GLfloat)-3, (GLfloat)5}; glTexCoord3fv(v); }},
+        {"glTexCoord4f", 4, "f", [] { glTexCoord4f((GLfloat)2, (GLfloat)-3, (GLfloat)5, (GLfloat)7); }},
+        {"glTexCoord4fv", 4, "f", [] { const GLfloat v[] = {(GLfloat)2, (GLfloat)-3, (GLfloat)5, (GLfloat)7}; glTexCoord4fv(v); }},
+        {"glTexCoord1i", 1, "i", [] { glTexCoord1i((GLint)2); }},
+        {"glTexCoord1iv", 1, "i", [] { const GLint v[] = {(GLint)2}; glTexCoord1iv(v); }},
+        {"glTexCoord2i", 2, "i", [] { glTexCoord2i((GLint)2, (GLint)-3); }},
+        {"glTexCoord2iv", 2, "i", [] { const GLint v[] = {(GLint)2, (GLint)-3}; glTexCoord2iv(v); }},
+        {"glTexCoord3i", 3, "i", [] { glTexCoord3i((GLint)2, (GLint)-3, (GLint)5); }},
+        {"glTexCoord3iv", 3, "i", [] { const GLint v[] = {(GLint)2, (GLint)-3, (GLint)5}; glTexCoord3iv(v); }},
+        {"glTexCoord4i", 4, "i", [] { glTexCoord4i((GLint)2, (GLint)-3, (GLint)5, (GLint)7); }},
+        {"glTexCoord4iv", 4, "i", [] { const GLint v[] = {(GLint)2, (GLint)-3, (GLint)5, (GLint)7}; glTexCoord4iv(v); }},
+        {"glTexCoord1s", 1, "s", [] { glTexCoord1s((GLshort)2); }},
+        {"glTexCoord1sv", 1, "s", [] { const GLshort v[] = {(GLshort)2}; glTexCoord1sv(v); }},
+        {"glTexCoord2s", 2, "s", [] { glTexCoord2s((GLshort)2, (GLshort)-3); }},
+        {"glTexCoord2sv", 2, "s", [] { const GLshort v[] = {(GLshort)2, (GLshort)-3}; glTexCoord2sv(v); }},
+        {"glTexCoord3s", 3, "s", [] { glTexCoord3s((GLshort)2, (GLshort)-3, (GLshort)5); }},
+        {"glTexCoord3sv", 3, "s", [] { const GLshort v[] = {(GLshort)2, (GLshort)-3, (GLshort)5}; glTexCoord3sv(v); }},
+        {"glTexCoord4s", 4, "s", [] { glTexCoord4s((GLshort)2, (GLshort)-3, (GLshort)5, (GLshort)7); }},
+        {"glTexCoord4sv", 4, "s", [] { const GLshort v[] = {(GLshort)2, (GLshort)-3, (GLshort)5, (GLshort)7}; glTexCoord4sv(v); }},
+    };
+    for (const Variant& entry : coordinates) {
+        const double values[] = {2, -3, 5, 7};
+        const double defaults[] = {0, 0, 0, 1};
+        std::vector<double> wanted;
+        for (int component = 0; component < 4; ++component) {
+            wanted.push_back(component < entry.count ? values[component] : defaults[component]);
+        }
+        check_variant(entry, GL_CURRENT_TEXTURE_COORDS, wanted, 0.0, [] { glTexCoord4f(8, 8, 8, 8); });
+    }
+    const Variant indexes[] = {
+        {"glIndexd", 1, "d", [] { glIndexd((GLdouble)9); }},
+        {"glIndexdv", 1, "d", [] { const GLdouble v[] = {(GLdouble)9}; glIndexdv(v); }},
+        {"glIndexf", 1, "f", [] { glIndexf((GLfloat)9); }},
+        {"glIndexfv", 1, "f", [] { const GLfloat v[] = {(GLfloat)9}; glIndexfv(v); }},
+        {"glIndexi", 1, "i", [] { glIndexi((GLint)9); }},
+        {"glIndexiv", 1, "i", [] { const GLint v[] = {(GLint)9}; glIndexiv(v); }},
+        {"glIndexs", 1, "s", [] { glIndexs((GLshort)9); }},
+        {"glIndexsv", 1, "s", [] { const GLshort v[] = {(GLshort)9}; glIndexsv(v); }},
+        {"glIndexub", 1, "ub", [] { glIndexub((GLubyte)9); }},
+        {"glIndexubv", 1, "ub", [] { const GLubyte v[] = {(GLubyte)9}; glIndexubv(v); }},
+    };
+    for (const Variant& entry : indexes) {
+        check_variant(entry, GL_CURRENT_INDEX, {9.0}, 0.0, [] { glIndexf(1.0f); });
+    }
+}
+
+// Pixel centres at integers, and a modelview that adds z to x, so z shows.
+void integer_pixels()
+{
+    GLfloat matrix[16] = {1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1};
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(-0.5, 15.5, -0.5, 15.5, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadMatrixf(matrix);
+}
+
+int lit_pixels(const Context& context)
+{
+    int count = 0;
+    for (uint32_t value : context.pixels) {
+        count += (value & 0xffffffu) != 0;
+    }
+    return count;
+}
+
+SXGL_CASE("vertex specification", every_vertex_call)
+{
+    Context context(16, 16);
+    integer_pixels();
+    const Variant vertices[] = {
+        {"glVertex2d", 2, "d", [] { glVertex2d((GLdouble)3, (GLdouble)5); }},
+        {"glVertex2dv", 2, "d", [] { const GLdouble v[] = {(GLdouble)3, (GLdouble)5}; glVertex2dv(v); }},
+        {"glVertex3d", 3, "d", [] { glVertex3d((GLdouble)1, (GLdouble)5, (GLdouble)2); }},
+        {"glVertex3dv", 3, "d", [] { const GLdouble v[] = {(GLdouble)1, (GLdouble)5, (GLdouble)2}; glVertex3dv(v); }},
+        {"glVertex4d", 4, "d", [] { glVertex4d((GLdouble)2, (GLdouble)10, (GLdouble)4, (GLdouble)2); }},
+        {"glVertex4dv", 4, "d", [] { const GLdouble v[] = {(GLdouble)2, (GLdouble)10, (GLdouble)4, (GLdouble)2}; glVertex4dv(v); }},
+        {"glVertex2f", 2, "f", [] { glVertex2f((GLfloat)3, (GLfloat)5); }},
+        {"glVertex2fv", 2, "f", [] { const GLfloat v[] = {(GLfloat)3, (GLfloat)5}; glVertex2fv(v); }},
+        {"glVertex3f", 3, "f", [] { glVertex3f((GLfloat)1, (GLfloat)5, (GLfloat)2); }},
+        {"glVertex3fv", 3, "f", [] { const GLfloat v[] = {(GLfloat)1, (GLfloat)5, (GLfloat)2}; glVertex3fv(v); }},
+        {"glVertex4f", 4, "f", [] { glVertex4f((GLfloat)2, (GLfloat)10, (GLfloat)4, (GLfloat)2); }},
+        {"glVertex4fv", 4, "f", [] { const GLfloat v[] = {(GLfloat)2, (GLfloat)10, (GLfloat)4, (GLfloat)2}; glVertex4fv(v); }},
+        {"glVertex2i", 2, "i", [] { glVertex2i((GLint)3, (GLint)5); }},
+        {"glVertex2iv", 2, "i", [] { const GLint v[] = {(GLint)3, (GLint)5}; glVertex2iv(v); }},
+        {"glVertex3i", 3, "i", [] { glVertex3i((GLint)1, (GLint)5, (GLint)2); }},
+        {"glVertex3iv", 3, "i", [] { const GLint v[] = {(GLint)1, (GLint)5, (GLint)2}; glVertex3iv(v); }},
+        {"glVertex4i", 4, "i", [] { glVertex4i((GLint)2, (GLint)10, (GLint)4, (GLint)2); }},
+        {"glVertex4iv", 4, "i", [] { const GLint v[] = {(GLint)2, (GLint)10, (GLint)4, (GLint)2}; glVertex4iv(v); }},
+        {"glVertex2s", 2, "s", [] { glVertex2s((GLshort)3, (GLshort)5); }},
+        {"glVertex2sv", 2, "s", [] { const GLshort v[] = {(GLshort)3, (GLshort)5}; glVertex2sv(v); }},
+        {"glVertex3s", 3, "s", [] { glVertex3s((GLshort)1, (GLshort)5, (GLshort)2); }},
+        {"glVertex3sv", 3, "s", [] { const GLshort v[] = {(GLshort)1, (GLshort)5, (GLshort)2}; glVertex3sv(v); }},
+        {"glVertex4s", 4, "s", [] { glVertex4s((GLshort)2, (GLshort)10, (GLshort)4, (GLshort)2); }},
+        {"glVertex4sv", 4, "s", [] { const GLshort v[] = {(GLshort)2, (GLshort)10, (GLshort)4, (GLshort)2}; glVertex4sv(v); }},
+    };
+    for (const Variant& entry : vertices) {
+        for (int listed = 0; listed < 2; ++listed) {
+            glClear(GL_COLOR_BUFFER_BIT);
+            if (listed) {
+                glNewList(1, GL_COMPILE);
+            }
+            glBegin(GL_POINTS);
+            entry.call();
+            glEnd();
+            if (listed) {
+                glEndList();
+                check(lit_pixels(context) == 0, std::string(entry.name) + " records");
+                glCallList(1);
+            }
+            check(pixel(context, 3, 15 - 5) == 0xffffffu && lit_pixels(context) == 1 && glGetError() == GL_NO_ERROR,
+                std::string(entry.name) + (listed ? " from a list" : ""));
+        }
+    }
+}
+
+SXGL_CASE("vertex specification", every_rectangle_call)
+{
+    Context context(16, 16);
+    const struct {
+        const char* name;
+        void (*call)();
+    } rectangles[] = {
+        {"glRectd", [] { glRectd((GLdouble)2, (GLdouble)3, (GLdouble)6, (GLdouble)9); }},
+        {"glRectdv", [] { const GLdouble a[] = {2, 3}; const GLdouble b[] = {6, 9}; glRectdv(a, b); }},
+        {"glRectf", [] { glRectf((GLfloat)2, (GLfloat)3, (GLfloat)6, (GLfloat)9); }},
+        {"glRectfv", [] { const GLfloat a[] = {2, 3}; const GLfloat b[] = {6, 9}; glRectfv(a, b); }},
+        {"glRecti", [] { glRecti((GLint)2, (GLint)3, (GLint)6, (GLint)9); }},
+        {"glRectiv", [] { const GLint a[] = {2, 3}; const GLint b[] = {6, 9}; glRectiv(a, b); }},
+        {"glRects", [] { glRects((GLshort)2, (GLshort)3, (GLshort)6, (GLshort)9); }},
+        {"glRectsv", [] { const GLshort a[] = {2, 3}; const GLshort b[] = {6, 9}; glRectsv(a, b); }},
+    };
+    for (const auto& entry : rectangles) {
+        for (int listed = 0; listed < 2; ++listed) {
+            glMatrixMode(GL_PROJECTION);
+            glLoadIdentity();
+            glOrtho(0, 16, 0, 16, -1, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            if (listed) {
+                glNewList(1, GL_COMPILE);
+                entry.call();
+                glEndList();
+                check(lit_pixels(context) == 0, std::string(entry.name) + " records");
+                glCallList(1);
+            } else {
+                entry.call();
+            }
+            check(lit_pixels(context) == 24 && pixel(context, 2, 12) == 0xffffffu && pixel(context, 5, 7) == 0xffffffu &&
+                    glGetError() == GL_NO_ERROR,
+                std::string(entry.name) + (listed ? " from a list" : ""));
+        }
+    }
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_CULL_FACE);
+    glRecti(6, 3, 2, 9);
+    check(lit_pixels(context) == 0, "opposite corners reverse the winding");
+    glBegin(GL_POINTS);
+    glRecti(0, 0, 1, 1);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "glRect inside glBegin");
+}
+
+SXGL_CASE("vertex specification", colours_outside_the_range_clamp_before_clipping)
+{
+    Context context(16, 16);
+    // Red goes from 3, clamped to 1, outside the left edge, to 0 at the right.
+    glBegin(GL_QUADS);
+    glColor3f(3.0f, 0.0f, 0.0f);
+    glVertex2f(-3.0f, -1.0f);
+    glColor3b(-128, -128, -128);
+    glVertex2f(1.0f, -1.0f);
+    glVertex2f(1.0f, 1.0f);
+    glColor3f(3.0f, 0.0f, 0.0f);
+    glVertex2f(-3.0f, 1.0f);
+    glEnd();
+    const int left = (int)(pixel(context, 0, 8) >> 16);
+    check(left > 115 && left < 130, "the edge is half way along a ramp from 1 (" + std::to_string(left) + ")");
+}
+
+SXGL_CASE("vertex specification", projective_texture_coordinates)
+{
+    Context context(16, 16);
+    const GLubyte texels[8] = {255, 0, 0, 255, 0, 255, 0, 255};
+    glBindTexture(GL_TEXTURE_2D, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glEnable(GL_TEXTURE_2D);
+    // s / q: 1 / 4 over the whole square, then 3 / 4.
+    glTexCoord4s(1, 0, 0, 4);
+    glRecti(-1, -1, 1, 1);
+    check(pixel(context, 8, 8) == 0xff0000u, "s over q");
+    glTexCoord4d(3, 0, 0, 4);
+    glRecti(-1, -1, 1, 1);
+    check(pixel(context, 8, 8) == 0x00ff00u, "another q");
+    // r reaches s through the texture matrix.
+    GLdouble matrix[16] = {0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1};
+    glMatrixMode(GL_TEXTURE);
+    glLoadMatrixd(matrix);
+    glTexCoord3d(0.75, 0.0, 0.25);
+    glRecti(-1, -1, 1, 1);
+    check(pixel(context, 8, 8) == 0xff0000u, "r through the texture matrix");
+}
+
+// Every type of every array, against the equivalent immediate call.
+template <typename T>
+void check_coordinates(const Context& context, GLenum type, const char* name)
+{
+    const T positions[3][4] = {{3, 5, 0, 1}, {1, 5, 2, 1}, {2, 10, 4, 2}};
+    const T tex[4] = {2, (T)-3, 5, 7};
+    for (int size = 2; size <= 4; ++size) {
+        // Unaligned data, and the element after a stride.
+        unsigned char raw[1 + 10 * sizeof(T)] = {};
+        std::memcpy(raw + 1 + sizeof(T) * 5, positions[size - 2], sizeof(T) * (size_t)size);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnableClientState(GL_VERTEX_ARRAY);
+        glVertexPointer(size, type, (GLsizei)(sizeof(T) * 5), raw + 1);
+        glDrawArrays(GL_POINTS, 1, 1);
+        check(pixel(context, 3, 10) == 0xffffffu && lit_pixels(context) == 1,
+            std::string("vertices of ") + std::to_string(size) + " " + name);
+    }
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    for (int size = 1; size <= 4; ++size) {
+        glTexCoordPointer(size, type, 0, tex);
+        glTexCoord4f(8, 8, 8, 8);
+        glArrayElement(0);
+        const std::vector<double> found = state_of(GL_CURRENT_TEXTURE_COORDS);
+        const double values[] = {2, -3, 5, 7};
+        bool right = true;
+        for (int component = 0; component < 4; ++component) {
+            right = right && found[(size_t)component] ==
+                (component < size ? values[component] : component == 3 ? 1.0 : 0.0);
+        }
+        check(right, std::string("texture coordinates of ") + std::to_string(size) + " " + name);
+    }
+    glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+}
+
+template <typename T>
+void check_attributes(GLenum type, const char* name, const std::vector<T>& values, bool normal)
+{
+    for (int size = 3; size <= 4; ++size) {
+        glEnableClientState(GL_COLOR_ARRAY);
+        glColorPointer(size, type, 0, values.data());
+        glArrayElement(0);
+        glDisableClientState(GL_COLOR_ARRAY);
+        const std::vector<double> found = state_of(GL_CURRENT_COLOR);
+        bool right = true;
+        for (int component = 0; component < 4; ++component) {
+            const double wanted = component < size ? normalized(name, component) : 1.0;
+            right = right && std::fabs(found[(size_t)component] - wanted) < 0.005;
+        }
+        check(right, std::string("colours of ") + std::to_string(size) + " " + name);
+    }
+    if (normal) {
+        glEnableClientState(GL_NORMAL_ARRAY);
+        glNormalPointer(type, 0, values.data());
+        glArrayElement(0);
+        glDisableClientState(GL_NORMAL_ARRAY);
+        const std::vector<double> found = state_of(GL_CURRENT_NORMAL);
+        check(std::fabs(found[0] - 1.0) < 0.005 && std::fabs(found[1] + 1.0) < 0.005 &&
+                std::fabs(found[2] - 0.5) < 0.005,
+            std::string("normals of ") + name);
+    }
+}
+
+SXGL_CASE("vertex arrays", every_type_of_every_array)
+{
+    Context context(16, 16);
+    integer_pixels();
+    check_coordinates<GLshort>(context, GL_SHORT, "s");
+    check_coordinates<GLint>(context, GL_INT, "i");
+    check_coordinates<GLfloat>(context, GL_FLOAT, "f");
+    check_coordinates<GLdouble>(context, GL_DOUBLE, "d");
+    check_attributes<GLbyte>(GL_BYTE, "b", {127, -128, 63, 0}, true);
+    check_attributes<GLshort>(GL_SHORT, "s", {32767, -32768, 16383, 0}, true);
+    check_attributes<GLint>(GL_INT, "i", {INT32_MAX, INT32_MIN, 1073741823, 0}, true);
+    check_attributes<GLfloat>(GL_FLOAT, "f", {1, -1, 0.5f, 0.25f}, true);
+    check_attributes<GLdouble>(GL_DOUBLE, "d", {1, -1, 0.5, 0.25}, true);
+    check_attributes<GLubyte>(GL_UNSIGNED_BYTE, "ub", {255, 0, 127, 51}, false);
+    check_attributes<GLushort>(GL_UNSIGNED_SHORT, "us", {65535, 0, 32767, 13107}, false);
+    check_attributes<GLuint>(GL_UNSIGNED_INT, "ui", {UINT32_MAX, 0, 2147483647, 858993459}, false);
+    const GLubyte small[] = {3, 9};
+    glEnableClientState(GL_INDEX_ARRAY);
+    glIndexPointer(GL_UNSIGNED_BYTE, 0, small);
+    glArrayElement(1);
+    check(integer(GL_CURRENT_INDEX) == 9, "colour indexes");
+    GLvoid* pointer = nullptr;
+    glGetPointerv(GL_INDEX_ARRAY_POINTER, &pointer);
+    check(pointer == small && glGetError() == GL_NO_ERROR, "glGetPointerv");
+    glGetPointerv(GL_VERTEX_ARRAY, &pointer);
+    check(glGetError() == GL_INVALID_ENUM && pointer == small, "glGetPointerv of another name");
+}
+
+SXGL_CASE("vertex arrays", pointer_errors)
+{
+    Context context(16, 16);
+    const struct {
+        void (*call)();
+        GLenum error;
+        const char* what;
+    } wrong[] = {
+        {[] { glVertexPointer(1, GL_FLOAT, 0, nullptr); }, GL_INVALID_VALUE, "one coordinate"},
+        {[] { glVertexPointer(5, GL_FLOAT, 0, nullptr); }, GL_INVALID_VALUE, "five coordinates"},
+        {[] { glVertexPointer(2, GL_BYTE, 0, nullptr); }, GL_INVALID_ENUM, "byte vertices"},
+        {[] { glVertexPointer(2, GL_FLOAT, -1, nullptr); }, GL_INVALID_VALUE, "negative stride"},
+        {[] { glVertexPointer(2, GL_BITMAP, 0, nullptr); }, GL_INVALID_ENUM, "a type far from the others"},
+        {[] { glVertexPointer(2, GL_2_BYTES, 0, nullptr); }, GL_INVALID_ENUM, "a list name type"},
+        {[] { glVertexPointer(2, 0, 0, nullptr); }, GL_INVALID_ENUM, "type 0"},
+        {[] { glColorPointer(2, GL_FLOAT, 0, nullptr); }, GL_INVALID_VALUE, "two colours"},
+        {[] { glNormalPointer(GL_UNSIGNED_BYTE, 0, nullptr); }, GL_INVALID_ENUM, "unsigned normals"},
+        {[] { glTexCoordPointer(0, GL_FLOAT, 0, nullptr); }, GL_INVALID_VALUE, "no coordinates"},
+        {[] { glTexCoordPointer(2, GL_UNSIGNED_SHORT, 0, nullptr); }, GL_INVALID_ENUM, "unsigned coordinates"},
+        {[] { glIndexPointer(GL_BYTE, 0, nullptr); }, GL_INVALID_ENUM, "signed byte indexes"},
+        {[] { glInterleavedArrays(GL_T4F_C4F_N3F_V4F + 1, 0, nullptr); }, GL_INVALID_ENUM, "interleaved format"},
+        {[] { glInterleavedArrays(GL_V2F, -1, nullptr); }, GL_INVALID_VALUE, "interleaved stride"},
+    };
+    for (const auto& entry : wrong) {
+        entry.call();
+        check(glGetError() == entry.error, entry.what);
+    }
+    check(!glIsEnabled(GL_VERTEX_ARRAY), "a refused interleaved format changes nothing");
+}
+
+SXGL_CASE("vertex arrays", every_interleaved_format)
+{
+    // Components of T, C, N and V per format, from table 2.5; a colour of -4
+    // is four bytes.
+    const int formats[14][4] = {{0, 0, 0, 2}, {0, 0, 0, 3}, {0, -4, 0, 2}, {0, -4, 0, 3}, {0, 3, 0, 3}, {0, 0, 3, 3},
+        {0, 4, 3, 3}, {2, 0, 0, 3}, {4, 0, 0, 4}, {2, -4, 0, 3}, {2, 3, 0, 3}, {2, 0, 3, 3}, {2, 4, 3, 3},
+        {4, 4, 3, 4}};
+    for (int format = 0; format < 14; ++format) {
+        for (int padded = 0; padded < 2; ++padded) {
+            Context context(16, 16);
+            integer_pixels();
+            glClear(GL_COLOR_BUFFER_BIT);
+            const int* parts = formats[format];
+            std::vector<float> element;
+            for (int index = 0; index < parts[0]; ++index) {
+                element.push_back((float)(index + 2));
+            }
+            if (parts[1] < 0) {
+                const GLubyte bytes[4] = {255, 0, 255, 255};
+                float packed;
+                std::memcpy(&packed, bytes, 4);
+                element.push_back(packed);
+            } else if (parts[1] > 0) {
+                const float colour[4] = {1, 0, 1, 1};
+                element.insert(element.end(), colour, colour + parts[1]);
+            }
+            if (parts[2] != 0) {
+                element.insert(element.end(), {0.5f, 0.25f, 0.75f});
+            }
+            const float position[4] = {3, 5, 0, 1};
+            element.insert(element.end(), position, position + parts[3]);
+            std::vector<float> data = element;
+            data.resize(element.size() + (padded ? 3 : 0), -9.0f);
+            data.insert(data.end(), element.begin(), element.end());
+            glEnableClientState(GL_INDEX_ARRAY);
+            glInterleavedArrays((GLenum)(GL_V2F + format),
+                padded ? (GLsizei)((element.size() + 3) * sizeof(float)) : 0, data.data());
+            bool right = glIsEnabled(GL_VERTEX_ARRAY) && !glIsEnabled(GL_INDEX_ARRAY) &&
+                (glIsEnabled(GL_COLOR_ARRAY) != 0) == (parts[1] != 0) &&
+                (glIsEnabled(GL_NORMAL_ARRAY) != 0) == (parts[2] != 0) &&
+                (glIsEnabled(GL_TEXTURE_COORD_ARRAY) != 0) == (parts[0] != 0);
+            glBegin(GL_POINTS);
+            glArrayElement(1);
+            glEnd();
+            right = right && pixel(context, 3, 10) == (parts[1] != 0 ? 0xff00ffu : 0xffffffu) &&
+                lit_pixels(context) == 1;
+            if (parts[2] != 0) {
+                right = right && state_of(GL_CURRENT_NORMAL)[2] == 0.75;
+            }
+            for (int index = 0; index < parts[0]; ++index) {
+                right = right && state_of(GL_CURRENT_TEXTURE_COORDS)[(size_t)index] == index + 2;
+            }
+            check(right && glGetError() == GL_NO_ERROR,
+                "format " + std::to_string(format) + (padded ? " with a stride" : ""));
+        }
+    }
+}
+
+SXGL_CASE("vertex arrays", array_element_is_recorded_as_its_commands)
+{
+    Context context(16, 16);
+    integer_pixels();
+    glClear(GL_COLOR_BUFFER_BIT);
+    GLint positions[] = {1, 1, 3, 5};
+    GLubyte colours[] = {0, 0, 0, 255, 0, 255};
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glVertexPointer(2, GL_INT, 0, positions);
+    glColorPointer(3, GL_UNSIGNED_BYTE, 0, colours);
+    glNewList(1, GL_COMPILE);
+    glBegin(GL_POINTS);
+    glArrayElement(1);
+    glEnd();
+    glEndList();
+    check(lit_pixels(context) == 0, "recorded");
+    positions[2] = 9;
+    colours[3] = 0;
+    glCallList(1);
+    check(pixel(context, 3, 10) == 0xff00ffu && lit_pixels(context) == 1, "with the values of that moment");
+    glArrayElement(0);
+    check(glGetError() == GL_INVALID_OPERATION, "its vertex outside glBegin is reported, as glVertex");
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glArrayElement(0);
+    check(glGetError() == GL_NO_ERROR && state_of(GL_CURRENT_COLOR)[0] == 0.0, "without a vertex array, attributes only");
+}
+
+// The variants that convert and call another function.
+SXGL_CASE("state setting variants", each_sets_the_state_and_records)
+{
+    Context context(16, 16);
+    static const GLdouble matrix[16] = {2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 5, 6, 7, 1};
+    static const GLint half[4] = {INT32_MAX, 0, 0, INT32_MAX};
+    static const GLint linear[1] = {GL_LINEAR};
+    static const GLint replace[1] = {GL_REPLACE};
+    static const GLfloat nearest[1] = {GL_NEAREST};
+    static const GLfloat decal[1] = {GL_DECAL};
+    static const GLfloat colour[4] = {0.5f, 2.0f, -1.0f, 1.0f};
+    glBindTexture(GL_TEXTURE_2D, 1);
+    const struct {
+        const char* name;
+        void (*call)();
+        std::vector<double> (*probe)();
+        std::vector<double> wanted;
+    } entries[] = {
+        {"glLoadMatrixd", [] { glLoadMatrixd(matrix); }, [] { return state_of(GL_MODELVIEW_MATRIX); },
+            std::vector<double>(matrix, matrix + 16)},
+        {"glMultMatrixd", [] { glMultMatrixd(matrix); }, [] { return state_of(GL_MODELVIEW_MATRIX); },
+            {4, 0, 0, 0, 0, 4, 0, 0, 0, 0, 4, 0, 15, 18, 21, 1}},
+        {"glTranslated", [] { glTranslated(1, 0, 0); }, [] { return state_of(GL_MODELVIEW_MATRIX); },
+            {4, 0, 0, 0, 0, 4, 0, 0, 0, 0, 4, 0, 19, 18, 21, 1}},
+        {"glScaled", [] { glScaled(0.5, 1, 2); }, [] { return state_of(GL_MODELVIEW_MATRIX); },
+            {2, 0, 0, 0, 0, 4, 0, 0, 0, 0, 8, 0, 19, 18, 21, 1}},
+        {"glRotated", [] { glRotated(180, 0, 0, 1); }, [] { return state_of(GL_MODELVIEW_MATRIX); },
+            {-2, 0, 0, 0, 0, -4, 0, 0, 0, 0, 8, 0, 19, 18, 21, 1}},
+        {"glFogiv colour", [] { glFogiv(GL_FOG_COLOR, half); }, [] { return state_of(GL_FOG_COLOR); }, {1, 0, 0, 1}},
+        {"glFogiv mode", [] { glFogiv(GL_FOG_MODE, linear); }, [] { return state_of(GL_FOG_MODE); }, {GL_LINEAR}},
+        {"glFogf index", [] { glFogf(GL_FOG_INDEX, 3.0f); }, [] { return state_of(GL_FOG_INDEX); }, {3}},
+        {"glTexParameterf", [] { glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP); },
+            [] { GLint v = -1; glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &v); return std::vector<double>{(double)v}; },
+            {GL_CLAMP}},
+        {"glTexParameterfv", [] { glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, nearest); },
+            [] { GLfloat v = -1; glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &v); return std::vector<double>{v}; },
+            {GL_NEAREST}},
+        {"glTexParameteriv", [] { glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, linear); },
+            [] { GLint v = -1; glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &v); return std::vector<double>{(double)v}; },
+            {GL_LINEAR}},
+        {"glTexEnvf", [] { glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL); },
+            [] { GLint v = -1; glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &v); return std::vector<double>{(double)v}; },
+            {GL_DECAL}},
+        {"glTexEnviv", [] { glTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, replace); },
+            [] { GLfloat v = -1; glGetTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &v); return std::vector<double>{v}; },
+            {GL_REPLACE}},
+        {"glTexEnvfv", [] { glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, decal); },
+            [] { GLfloat v = -1; glGetTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &v); return std::vector<double>{v}; },
+            {GL_DECAL}},
+        {"glTexEnviv colour", [] { glTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, half); },
+            [] { GLfloat v[4] = {}; glGetTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, v); return std::vector<double>(v, v + 4); },
+            {1, 0, 0, 1}},
+        {"glTexEnvfv colour", [] { glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, colour); },
+            [] { GLfloat v[4] = {}; glGetTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, v); return std::vector<double>(v, v + 4); },
+            {0.5, 1, 0, 1}},
+    };
+    for (const auto& entry : entries) {
+        const std::vector<double> before = entry.probe();
+        glNewList(1, GL_COMPILE);
+        entry.call();
+        glEndList();
+        const bool recorded = entry.probe() == before;
+        glCallList(1);
+        const std::vector<double> found = entry.probe();
+        bool right = recorded && found != before;
+        for (size_t index = 0; index < entry.wanted.size(); ++index) {
+            right = right && std::fabs(found[index] - entry.wanted[index]) < 1e-4;
+        }
+        check(right && glGetError() == GL_NO_ERROR, entry.name);
+    }
+    GLint integers[4] = {};
+    glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, integers);
+    check(integers[1] == INT32_MAX, "the environment colour maps to integers");
+    glPushAttrib(GL_TEXTURE_BIT);
+    glTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, half);
+    glPopAttrib();
+    GLfloat back[4] = {};
+    glGetTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, back);
+    check(back[0] == 0.5f, "and is in GL_TEXTURE_BIT");
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 1e30f);
+    check(glGetError() == GL_INVALID_ENUM, "a float that is no token");
+    glFogf(GL_FOG_MODE, -1e30f);
+    check(glGetError() == GL_INVALID_ENUM, "nor a fog mode");
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_SCISSOR_BOX, integers);
+    check(glGetError() == GL_INVALID_ENUM, "an unknown texture parameter");
+    glGetTexEnviv(GL_TEXTURE_ENV, GL_SCISSOR_BOX, integers);
+    check(glGetError() == GL_INVALID_ENUM, "an unknown environment parameter");
+}
+
+SXGL_CASE("state queries", texture_names_and_implementation_values)
+{
+    Context context(16, 16);
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    check(!glIsTexture(name) && !glIsTexture(0), "a generated name is not a texture yet");
+    glBindTexture(GL_TEXTURE_2D, name);
+    check(glIsTexture(name), "bound, it is");
+    glDeleteTextures(1, &name);
+    check(!glIsTexture(name), "deleted, it is not");
+    check(integer(GL_RED_BITS) == 8 && integer(GL_ALPHA_BITS) == 0 && integer(GL_DEPTH_BITS) == 24 &&
+            integer(GL_RGBA_MODE) == 1 && integer(GL_INDEX_MODE) == 0 && integer(GL_STEREO) == 0 &&
+            integer(GL_AUX_BUFFERS) == 0 && integer(GL_ACCUM_RED_BITS) == 0,
+        "the pixel format");
+    GLint dims[2] = {};
+    glGetIntegerv(GL_MAX_VIEWPORT_DIMS, dims);
+    glViewport(0, 0, dims[0] + 1, dims[1] + 1);
+    GLint viewport[4] = {};
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    check(viewport[2] == dims[0] && viewport[3] == dims[1], "a larger viewport clamps");
+    glIndexi(4);
+    glViewport(0, 0, 16, 16);
+    glRasterPos2i(0, 0);
+    glIndexi(5);
+    check(integer(GL_CURRENT_RASTER_INDEX) == 4, "the raster position takes the index");
 }
 
 } // namespace

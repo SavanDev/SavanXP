@@ -105,6 +105,7 @@ struct sxgl_texture {
     GLenum wrap_t;
     /* Moves whenever the texels change, so the GPU backend uploads again. */
     uint32_t generation;
+    int bound; /* ever: glGenTextures alone makes a name, not a texture */
     /* The GPU backend's copy, or NULL. */
     struct sxgl_gpu_texture* gpu;
 };
@@ -225,6 +226,7 @@ struct sxgl_raster_position {
     float colour[4];
     float tex[4];
     float distance;
+    float index;
     int valid;
 };
 
@@ -250,7 +252,7 @@ struct sxgl_client_attrib {
     GLbitfield mask;
     GLint pack[SXGL_STORE_COUNT];
     GLint unpack[SXGL_STORE_COUNT];
-    struct sxgl_array arrays[4]; /* vertex, colour, normal, texture coordinates */
+    struct sxgl_array arrays[5]; /* vertex, colour, normal, texture coordinates, index */
 };
 
 struct sxgl_context {
@@ -342,17 +344,20 @@ struct sxgl_context {
     float fog_start;
     float fog_end;
     float fog_colour[4];
+    float fog_index; /* kept, like current_index */
 
     struct sxgl_texture** textures; /* index = name - 1 */
     GLuint texture_capacity;
     GLuint bound_texture;
     GLenum texture_env;
+    float texture_env_colour[4];
     struct sxgl_tex_gen tex_gen[4]; /* s, t, r, q */
 
     /* current attributes */
     float current_colour[4];
     float current_normal[3];
-    float current_tex[2];
+    float current_tex[4];
+    float current_index; /* colour index: kept, never drawn with */
     struct sxgl_raster_position raster;
     GLint pack[SXGL_STORE_COUNT];
     GLint unpack[SXGL_STORE_COUNT];
@@ -369,6 +374,7 @@ struct sxgl_context {
     struct sxgl_array colour_array;
     struct sxgl_array normal_array;
     struct sxgl_array tex_array;
+    struct sxgl_array index_array;
 
     struct sxgl_list_state lists;
 
@@ -839,10 +845,15 @@ struct sxgl_context* sxgl_context_create_ex(const struct sx_bitmap* colour, unsi
     context->vertex_array.type = context->colour_array.type = GL_FLOAT;
     context->normal_array.type = context->tex_array.type = GL_FLOAT;
     context->normal_array.size = 3;
+    context->index_array.type = GL_FLOAT;
+    context->index_array.size = 1;
 
     context->texture_env = GL_MODULATE;
     sxgl_set4(context->current_colour, 1.0f, 1.0f, 1.0f, 1.0f);
     context->current_normal[2] = 1.0f;
+    context->current_tex[3] = 1.0f;
+    context->current_index = 1.0f;
+    context->raster.index = 1.0f;
 
     context->damage_x0 = context->width;
     context->damage_y0 = context->height;
@@ -1168,6 +1179,25 @@ static int sxgl_get_pixel_integer(const struct sxgl_context* context, GLenum nam
     case GL_BLEND_DST: *out = (GLint)context->blend_destination; return 1;
     case GL_FOG_MODE: *out = (GLint)context->fog_mode; return 1;
     case GL_PERSPECTIVE_CORRECTION_HINT: *out = (GLint)context->perspective_hint; return 1;
+    case GL_SUBPIXEL_BITS: *out = SXGL_SUBPIXEL_BITS; return 1;
+    /* The RGB visual both backends share: no destination alpha (the GPU's
+     * depth is 24 bits, and the software one a float). */
+    case GL_RED_BITS:
+    case GL_GREEN_BITS:
+    case GL_BLUE_BITS: *out = 8; return 1;
+    case GL_DEPTH_BITS: *out = 24; return 1;
+    case GL_RGBA_MODE: *out = 1; return 1;
+    case GL_ALPHA_BITS:
+    case GL_INDEX_BITS:
+    case GL_ACCUM_RED_BITS:
+    case GL_ACCUM_GREEN_BITS:
+    case GL_ACCUM_BLUE_BITS:
+    case GL_ACCUM_ALPHA_BITS:
+    case GL_AUX_BUFFERS:
+    case GL_INDEX_MODE:
+    case GL_STEREO: *out = 0; return 1;
+    case GL_INDEX_ARRAY_TYPE: *out = (GLint)context->index_array.type; return 1;
+    case GL_INDEX_ARRAY_STRIDE: *out = context->index_array.stride; return 1;
     case GL_FOG_HINT: *out = (GLint)context->fog_hint; return 1;
     case GL_VERTEX_ARRAY_SIZE: *out = context->vertex_array.size; return 1;
     case GL_VERTEX_ARRAY_TYPE: *out = (GLint)context->vertex_array.type; return 1;
@@ -1205,7 +1235,7 @@ static int sxgl_get_state(struct sxgl_context* context, GLenum name, float out[4
         *colour = 1;
         return 3;
     case GL_CURRENT_TEXTURE_COORDS:
-        sxgl_set4(out, context->current_tex[0], context->current_tex[1], 0.0f, 1.0f);
+        memcpy(out, context->current_tex, sizeof(context->current_tex));
         return 4;
     case GL_COLOR_CLEAR_VALUE:
         memcpy(out, context->clear_colour, sizeof(context->clear_colour));
@@ -1253,8 +1283,17 @@ static int sxgl_get_state(struct sxgl_context* context, GLenum name, float out[4
     case GL_CURRENT_RASTER_DISTANCE:
         out[0] = context->raster.distance;
         return 1;
+    case GL_CURRENT_INDEX:
+        out[0] = context->current_index;
+        return 1;
+    case GL_FOG_INDEX:
+        out[0] = context->fog_index;
+        return 1;
+    case GL_MAX_VIEWPORT_DIMS:
+        out[0] = out[1] = SXGL_MAX_WINDOW_COORD;
+        return 2;
     case GL_CURRENT_RASTER_INDEX:
-        out[0] = 1.0f;
+        out[0] = context->raster.index;
         return 1;
     case GL_COLOR_WRITEMASK: {
         int channel;
@@ -1602,8 +1641,8 @@ void glViewport(GLint x, GLint y, GLsizei width, GLsizei height)
     }
     context->viewport_x = x;
     context->viewport_y = y;
-    context->viewport_width = width;
-    context->viewport_height = height;
+    context->viewport_width = width < (int)SXGL_MAX_WINDOW_COORD ? width : (int)SXGL_MAX_WINDOW_COORD;
+    context->viewport_height = height < (int)SXGL_MAX_WINDOW_COORD ? height : (int)SXGL_MAX_WINDOW_COORD;
 }
 
 static float sxgl_clamp01(float value)
@@ -1858,6 +1897,49 @@ void glMultMatrixf(const GLfloat* matrix)
     }
     memcpy(factor.m, matrix, sizeof(factor.m));
     sxgl_multiply_current(context, &factor);
+}
+
+void glLoadMatrixd(const GLdouble* matrix)
+{
+    GLfloat converted[16];
+    int index;
+
+    if (matrix == 0) {
+        return;
+    }
+    for (index = 0; index < 16; ++index) {
+        converted[index] = (GLfloat)matrix[index];
+    }
+    glLoadMatrixf(converted);
+}
+
+void glMultMatrixd(const GLdouble* matrix)
+{
+    GLfloat converted[16];
+    int index;
+
+    if (matrix == 0) {
+        return;
+    }
+    for (index = 0; index < 16; ++index) {
+        converted[index] = (GLfloat)matrix[index];
+    }
+    glMultMatrixf(converted);
+}
+
+void glTranslated(GLdouble x, GLdouble y, GLdouble z)
+{
+    glTranslatef((GLfloat)x, (GLfloat)y, (GLfloat)z);
+}
+
+void glScaled(GLdouble x, GLdouble y, GLdouble z)
+{
+    glScalef((GLfloat)x, (GLfloat)y, (GLfloat)z);
+}
+
+void glRotated(GLdouble angle_degrees, GLdouble x, GLdouble y, GLdouble z)
+{
+    glRotatef((GLfloat)angle_degrees, (GLfloat)x, (GLfloat)y, (GLfloat)z);
 }
 
 /* The current mode's stack: its base, its top and its depth. */
@@ -2828,11 +2910,17 @@ void glColorMaterial(GLenum face, GLenum mode)
     sxgl_track_colour(context);
 }
 
+/* A float parameter that names a token; -1, which none is, when it cannot. */
+static GLint sxgl_enum_of(float value)
+{
+    return value >= 0.0f && value <= 65535.0f ? (GLint)value : -1;
+}
+
 static void sxgl_fog_scalar(struct sxgl_context* context, GLenum name, float value, const char* call)
 {
     switch (name) {
     case GL_FOG_MODE: {
-        GLenum mode = (GLenum)value;
+        GLenum mode = (GLenum)sxgl_enum_of(value);
         if (mode != GL_LINEAR && mode != GL_EXP && mode != GL_EXP2) {
             sxgl_raise(context, GL_INVALID_ENUM, call, "fog mode");
             return;
@@ -2852,6 +2940,9 @@ static void sxgl_fog_scalar(struct sxgl_context* context, GLenum name, float val
         return;
     case GL_FOG_END:
         context->fog_end = value;
+        return;
+    case GL_FOG_INDEX:
+        context->fog_index = value;
         return;
     default:
         sxgl_raise(context, GL_INVALID_ENUM, call, "parameter not in the subset");
@@ -2897,6 +2988,24 @@ void glFogfv(GLenum name, const GLfloat* values)
         return;
     }
     sxgl_fog_scalar(context, name, values[0], "glFogfv");
+}
+
+void glFogiv(GLenum name, const GLint* values)
+{
+    GLfloat converted[4];
+    int index;
+
+    if (values == 0) {
+        return;
+    }
+    if (name != GL_FOG_COLOR) {
+        glFogi(name, values[0]);
+        return;
+    }
+    for (index = 0; index < 4; ++index) {
+        converted[index] = sxgl_int_to_colour(values[index]);
+    }
+    glFogfv(name, converted);
 }
 
 /* ------------------------------------------------------------------------
@@ -3034,8 +3143,23 @@ void glBindTexture(GLenum target, GLuint name)
         sxgl_texture_init(texture);
         context->textures[name - 1] = texture;
     }
+    if (name != 0) {
+        sxgl_texture_object(context, name)->bound = 1;
+    }
     context->bound_texture = name;
     context->pipeline_dirty = 1;
+}
+
+GLboolean glIsTexture(GLuint name)
+{
+    struct sxgl_context* context = sxgl_enter("glIsTexture");
+    const struct sxgl_texture* texture;
+
+    if (context == 0) {
+        return GL_FALSE;
+    }
+    texture = sxgl_texture_object(context, name);
+    return texture != 0 && texture->bound ? GL_TRUE : GL_FALSE;
 }
 
 static void sxgl_pixel_store(GLenum name, double value, const char* call)
@@ -3926,6 +4050,157 @@ void glTexEnvi(GLenum target, GLenum name, GLint value)
     }
     context->texture_env = (GLenum)value;
     context->pipeline_dirty = 1;
+}
+
+void glTexParameterf(GLenum target, GLenum name, GLfloat value)
+{
+    glTexParameteri(target, name, sxgl_enum_of(value));
+}
+
+void glTexParameterfv(GLenum target, GLenum name, const GLfloat* values)
+{
+    if (values != 0) {
+        glTexParameteri(target, name, sxgl_enum_of(values[0]));
+    }
+}
+
+void glTexParameteriv(GLenum target, GLenum name, const GLint* values)
+{
+    if (values != 0) {
+        glTexParameteri(target, name, values[0]);
+    }
+}
+
+void glGetTexParameteriv(GLenum target, GLenum name, GLint* values)
+{
+    struct sxgl_context* context = sxgl_enter("glGetTexParameter");
+    const struct sxgl_texture* texture;
+
+    if (context == 0 || values == 0) {
+        return;
+    }
+    if (target != GL_TEXTURE_2D) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glGetTexParameter", "only GL_TEXTURE_2D");
+        return;
+    }
+    texture = sxgl_texture_object(context, context->bound_texture);
+    if (texture == 0) {
+        sxgl_raise(context, GL_INVALID_OPERATION, "glGetTexParameter", "texture 0 is bound");
+        return;
+    }
+    switch (name) {
+    case GL_TEXTURE_MIN_FILTER:
+        values[0] = (GLint)texture->min_filter;
+        return;
+    case GL_TEXTURE_MAG_FILTER:
+        values[0] = (GLint)texture->mag_filter;
+        return;
+    case GL_TEXTURE_WRAP_S:
+        values[0] = (GLint)texture->wrap_s;
+        return;
+    case GL_TEXTURE_WRAP_T:
+        values[0] = (GLint)texture->wrap_t;
+        return;
+    default:
+        sxgl_raise(context, GL_INVALID_ENUM, "glGetTexParameter", "parameter not in the subset");
+        return;
+    }
+}
+
+void glGetTexParameterfv(GLenum target, GLenum name, GLfloat* values)
+{
+    GLint value = -1;
+
+    if (values == 0) {
+        return;
+    }
+    glGetTexParameteriv(target, name, &value);
+    if (value != -1) {
+        values[0] = (GLfloat)value;
+    }
+}
+
+void glTexEnvf(GLenum target, GLenum name, GLfloat value)
+{
+    glTexEnvi(target, name, sxgl_enum_of(value));
+}
+
+void glTexEnvfv(GLenum target, GLenum name, const GLfloat* values)
+{
+    if (values == 0) {
+        return;
+    }
+    if (target != GL_TEXTURE_ENV || name != GL_TEXTURE_ENV_COLOR) {
+        glTexEnvi(target, name, sxgl_enum_of(values[0]));
+        return;
+    }
+    SXGL_SAVE(glTexEnvfv, "uub", (unsigned)target, (unsigned)name, (const void*)values, 4 * sizeof(*values));
+    struct sxgl_context* context = sxgl_enter("glTexEnvfv");
+
+    if (context != 0) {
+        sxgl_set4(context->texture_env_colour, sxgl_clamp01(values[0]), sxgl_clamp01(values[1]),
+            sxgl_clamp01(values[2]), sxgl_clamp01(values[3]));
+        context->pipeline_dirty = 1;
+    }
+}
+
+void glTexEnviv(GLenum target, GLenum name, const GLint* values)
+{
+    GLfloat converted[4];
+    int index;
+
+    if (values == 0) {
+        return;
+    }
+    if (target != GL_TEXTURE_ENV || name != GL_TEXTURE_ENV_COLOR) {
+        glTexEnvi(target, name, values[0]);
+        return;
+    }
+    for (index = 0; index < 4; ++index) {
+        converted[index] = sxgl_int_to_colour(values[index]);
+    }
+    glTexEnvfv(target, name, converted);
+}
+
+/* The texture environment's query, as how many values it has: 0 on error. */
+static int sxgl_get_tex_env(GLenum target, GLenum name, float out[4], const char* call)
+{
+    struct sxgl_context* context = sxgl_enter(call);
+
+    if (context == 0) {
+        return 0;
+    }
+    if (target == GL_TEXTURE_ENV && name == GL_TEXTURE_ENV_MODE) {
+        out[0] = (float)context->texture_env;
+        return 1;
+    }
+    if (target == GL_TEXTURE_ENV && name == GL_TEXTURE_ENV_COLOR) {
+        memcpy(out, context->texture_env_colour, sizeof(context->texture_env_colour));
+        return 4;
+    }
+    sxgl_raise(context, GL_INVALID_ENUM, call, 0);
+    return 0;
+}
+
+void glGetTexEnvfv(GLenum target, GLenum name, GLfloat* values)
+{
+    float found[4];
+    int count = values != 0 ? sxgl_get_tex_env(target, name, found, "glGetTexEnvfv") : 0;
+
+    if (count != 0) {
+        memcpy(values, found, (size_t)count * sizeof(*values));
+    }
+}
+
+void glGetTexEnviv(GLenum target, GLenum name, GLint* values)
+{
+    float found[4];
+    int count = values != 0 ? sxgl_get_tex_env(target, name, found, "glGetTexEnviv") : 0;
+    int index;
+
+    for (index = 0; index < count; ++index) {
+        values[index] = count == 4 ? sxgl_colour_to_int(found[index]) : (GLint)found[index];
+    }
 }
 
 /* ------------------------------------------------------------------------
@@ -5916,7 +6191,8 @@ static void sxgl_eye_normal(struct sxgl_context* context, float normal[3])
 static void sxgl_texture_coordinates(struct sxgl_context* context, const float object[4], const float eye[4],
     float out[4])
 {
-    float in[4] = {context->current_tex[0], context->current_tex[1], 0.0f, 1.0f};
+    float in[4] = {context->current_tex[0], context->current_tex[1], context->current_tex[2],
+        context->current_tex[3]};
     float sphere[2] = {0.0f, 0.0f};
     int coord;
 
@@ -6043,6 +6319,7 @@ static void sxgl_raster_pos(float x, float y, float z, float w, const char* call
     }
     memcpy(context->raster.tex, vertex.tex, sizeof(context->raster.tex));
     context->raster.distance = fabsf(eye[2] / (eye[3] != 0.0f ? eye[3] : 1.0f));
+    context->raster.index = context->current_index;
     context->raster.valid = 1;
 }
 
@@ -6479,7 +6756,12 @@ static void sxgl_vertex4(struct sxgl_context* context, float x, float y, float z
     if (context->lighting) {
         sxgl_light_vertex(context, eye, vertex.colour, vertex.back_colour);
     } else {
-        memcpy(vertex.colour, context->current_colour, sizeof(vertex.colour));
+        /* Clamped before clipping interpolates it (section 2.13.6): a signed
+         * or floating-point colour may be outside [0, 1]. */
+        int channel;
+        for (channel = 0; channel < 4; ++channel) {
+            vertex.colour[channel] = sxgl_clamp01(context->current_colour[channel]);
+        }
     }
     sxgl_texture_coordinates(context, object, eye, vertex.tex);
     /* GL lets the fog distance be the eye-space depth; it is what keeps fog
@@ -6670,9 +6952,9 @@ void glEnd(void)
     context->inside_begin = 0;
 }
 
-static void sxgl_immediate_vertex(float x, float y, float z)
+static void sxgl_immediate_vertex(float x, float y, float z, float w)
 {
-    SXGL_SAVE(glVertex3f, "ddd", (double)x, (double)y, (double)z);
+    SXGL_SAVE(glVertex4f, "dddd", (double)x, (double)y, (double)z, (double)w);
     struct sxgl_context* context = g_sxgl_current;
 
     if (context == 0) {
@@ -6683,27 +6965,10 @@ static void sxgl_immediate_vertex(float x, float y, float z)
         sxgl_raise(context, GL_INVALID_OPERATION, "glVertex", "outside glBegin/glEnd");
         return;
     }
-    sxgl_vertex4(context, x, y, z, 1.0f);
+    sxgl_vertex4(context, x, y, z, w);
 }
 
-void glVertex2f(GLfloat x, GLfloat y)
-{
-    sxgl_immediate_vertex(x, y, 0.0f);
-}
-
-void glVertex3f(GLfloat x, GLfloat y, GLfloat z)
-{
-    sxgl_immediate_vertex(x, y, z);
-}
-
-void glVertex3fv(const GLfloat* vertex)
-{
-    if (vertex != 0) {
-        sxgl_immediate_vertex(vertex[0], vertex[1], vertex[2]);
-    }
-}
-
-void glColor4f(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
+static void sxgl_immediate_colour(float red, float green, float blue, float alpha)
 {
     SXGL_SAVE(glColor4f, "dddd", (double)red, (double)green, (double)blue, (double)alpha);
     struct sxgl_context* context = g_sxgl_current;
@@ -6715,36 +6980,7 @@ void glColor4f(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
     sxgl_track_colour(context);
 }
 
-void glColor3f(GLfloat red, GLfloat green, GLfloat blue)
-{
-    glColor4f(red, green, blue, 1.0f);
-}
-
-void glColor3fv(const GLfloat* colour)
-{
-    if (colour != 0) {
-        glColor4f(colour[0], colour[1], colour[2], 1.0f);
-    }
-}
-
-void glColor4fv(const GLfloat* colour)
-{
-    if (colour != 0) {
-        glColor4f(colour[0], colour[1], colour[2], colour[3]);
-    }
-}
-
-void glColor3ub(GLubyte red, GLubyte green, GLubyte blue)
-{
-    glColor4f((float)red / 255.0f, (float)green / 255.0f, (float)blue / 255.0f, 1.0f);
-}
-
-void glColor4ub(GLubyte red, GLubyte green, GLubyte blue, GLubyte alpha)
-{
-    glColor4f((float)red / 255.0f, (float)green / 255.0f, (float)blue / 255.0f, (float)alpha / 255.0f);
-}
-
-void glNormal3f(GLfloat x, GLfloat y, GLfloat z)
+static void sxgl_immediate_normal(float x, float y, float z)
 {
     SXGL_SAVE(glNormal3f, "ddd", (double)x, (double)y, (double)z);
     struct sxgl_context* context = g_sxgl_current;
@@ -6757,31 +6993,202 @@ void glNormal3f(GLfloat x, GLfloat y, GLfloat z)
     context->current_normal[2] = z;
 }
 
-void glNormal3fv(const GLfloat* normal)
+static void sxgl_immediate_tex(float s, float t, float r, float q)
 {
-    if (normal != 0) {
-        glNormal3f(normal[0], normal[1], normal[2]);
+    SXGL_SAVE(glTexCoord4f, "dddd", (double)s, (double)t, (double)r, (double)q);
+
+    if (g_sxgl_current != 0) {
+        sxgl_set4(g_sxgl_current->current_tex, s, t, r, q);
     }
 }
 
-void glTexCoord2f(GLfloat s, GLfloat t)
+static void sxgl_immediate_index(float index)
 {
-    SXGL_SAVE(glTexCoord2f, "dd", (double)s, (double)t);
-    struct sxgl_context* context = g_sxgl_current;
+    SXGL_SAVE(glIndexf, "d", (double)index);
 
-    if (context == 0) {
+    if (g_sxgl_current != 0) {
+        g_sxgl_current->current_index = index;
+    }
+}
+
+/* glRect is defined as the polygon's four calls (section 2.10). */
+static void sxgl_rect(float x1, float y1, float x2, float y2)
+{
+    SXGL_SAVE(glRectf, "dddd", (double)x1, (double)y1, (double)x2, (double)y2);
+
+    if (sxgl_enter("glRect") == 0) {
         return;
     }
-    context->current_tex[0] = s;
-    context->current_tex[1] = t;
+    glBegin(GL_POLYGON);
+    sxgl_immediate_vertex(x1, y1, 0.0f, 1.0f);
+    sxgl_immediate_vertex(x2, y1, 0.0f, 1.0f);
+    sxgl_immediate_vertex(x2, y2, 0.0f, 1.0f);
+    sxgl_immediate_vertex(x1, y2, 0.0f, 1.0f);
+    glEnd();
 }
 
-void glTexCoord2fv(const GLfloat* coordinates)
-{
-    if (coordinates != 0) {
-        glTexCoord2f(coordinates[0], coordinates[1]);
+/* Integer colours and normals map linearly to [0, 1], or [-1, 1] when signed
+ * (table 2.6); floats are taken as they are. */
+#define SXGL_NORM_b(v) ((float)((2.0f * (float)(v) + 1.0f) / 255.0f))
+#define SXGL_NORM_s(v) ((float)((2.0f * (float)(v) + 1.0f) / 65535.0f))
+#define SXGL_NORM_i(v) sxgl_int_to_colour(v)
+#define SXGL_NORM_ub(v) ((float)(v) / 255.0f)
+#define SXGL_NORM_us(v) ((float)(v) / 65535.0f)
+#define SXGL_NORM_ui(v) ((float)((double)(v) / 4294967295.0))
+#define SXGL_NORM_f(v) (v)
+#define SXGL_NORM_d(v) ((float)(v))
+
+#define SXGL_COORDINATES(suffix, type)                                                                   \
+    void glVertex2##suffix(type x, type y)                                                               \
+    {                                                                                                    \
+        sxgl_immediate_vertex((float)x, (float)y, 0.0f, 1.0f);                                           \
+    }                                                                                                    \
+    void glVertex3##suffix(type x, type y, type z)                                                       \
+    {                                                                                                    \
+        sxgl_immediate_vertex((float)x, (float)y, (float)z, 1.0f);                                       \
+    }                                                                                                    \
+    void glVertex4##suffix(type x, type y, type z, type w)                                               \
+    {                                                                                                    \
+        sxgl_immediate_vertex((float)x, (float)y, (float)z, (float)w);                                   \
+    }                                                                                                    \
+    void glVertex2##suffix##v(const type* v)                                                             \
+    {                                                                                                    \
+        if (v != 0) {                                                                                    \
+            sxgl_immediate_vertex((float)v[0], (float)v[1], 0.0f, 1.0f);                                 \
+        }                                                                                                \
+    }                                                                                                    \
+    void glVertex3##suffix##v(const type* v)                                                             \
+    {                                                                                                    \
+        if (v != 0) {                                                                                    \
+            sxgl_immediate_vertex((float)v[0], (float)v[1], (float)v[2], 1.0f);                          \
+        }                                                                                                \
+    }                                                                                                    \
+    void glVertex4##suffix##v(const type* v)                                                             \
+    {                                                                                                    \
+        if (v != 0) {                                                                                    \
+            sxgl_immediate_vertex((float)v[0], (float)v[1], (float)v[2], (float)v[3]);                   \
+        }                                                                                                \
+    }                                                                                                    \
+    void glTexCoord1##suffix(type s)                                                                     \
+    {                                                                                                    \
+        sxgl_immediate_tex((float)s, 0.0f, 0.0f, 1.0f);                                                  \
+    }                                                                                                    \
+    void glTexCoord2##suffix(type s, type t)                                                             \
+    {                                                                                                    \
+        sxgl_immediate_tex((float)s, (float)t, 0.0f, 1.0f);                                              \
+    }                                                                                                    \
+    void glTexCoord3##suffix(type s, type t, type r)                                                     \
+    {                                                                                                    \
+        sxgl_immediate_tex((float)s, (float)t, (float)r, 1.0f);                                          \
+    }                                                                                                    \
+    void glTexCoord4##suffix(type s, type t, type r, type q)                                             \
+    {                                                                                                    \
+        sxgl_immediate_tex((float)s, (float)t, (float)r, (float)q);                                      \
+    }                                                                                                    \
+    void glTexCoord1##suffix##v(const type* v)                                                           \
+    {                                                                                                    \
+        if (v != 0) {                                                                                    \
+            sxgl_immediate_tex((float)v[0], 0.0f, 0.0f, 1.0f);                                           \
+        }                                                                                                \
+    }                                                                                                    \
+    void glTexCoord2##suffix##v(const type* v)                                                           \
+    {                                                                                                    \
+        if (v != 0) {                                                                                    \
+            sxgl_immediate_tex((float)v[0], (float)v[1], 0.0f, 1.0f);                                    \
+        }                                                                                                \
+    }                                                                                                    \
+    void glTexCoord3##suffix##v(const type* v)                                                           \
+    {                                                                                                    \
+        if (v != 0) {                                                                                    \
+            sxgl_immediate_tex((float)v[0], (float)v[1], (float)v[2], 1.0f);                             \
+        }                                                                                                \
+    }                                                                                                    \
+    void glTexCoord4##suffix##v(const type* v)                                                           \
+    {                                                                                                    \
+        if (v != 0) {                                                                                    \
+            sxgl_immediate_tex((float)v[0], (float)v[1], (float)v[2], (float)v[3]);                      \
+        }                                                                                                \
+    }                                                                                                    \
+    void glRect##suffix(type x1, type y1, type x2, type y2)                                              \
+    {                                                                                                    \
+        sxgl_rect((float)x1, (float)y1, (float)x2, (float)y2);                                           \
+    }                                                                                                    \
+    void glRect##suffix##v(const type* a, const type* b)                                                 \
+    {                                                                                                    \
+        if (a != 0 && b != 0) {                                                                          \
+            sxgl_rect((float)a[0], (float)a[1], (float)b[0], (float)b[1]);                               \
+        }                                                                                                \
     }
-}
+
+#define SXGL_COLOURS(suffix, type)                                                                       \
+    void glColor3##suffix(type r, type g, type b)                                                        \
+    {                                                                                                    \
+        sxgl_immediate_colour(SXGL_NORM_##suffix(r), SXGL_NORM_##suffix(g), SXGL_NORM_##suffix(b), 1.0f); \
+    }                                                                                                    \
+    void glColor4##suffix(type r, type g, type b, type a)                                                \
+    {                                                                                                    \
+        sxgl_immediate_colour(SXGL_NORM_##suffix(r), SXGL_NORM_##suffix(g), SXGL_NORM_##suffix(b),       \
+            SXGL_NORM_##suffix(a));                                                                      \
+    }                                                                                                    \
+    void glColor3##suffix##v(const type* v)                                                              \
+    {                                                                                                    \
+        if (v != 0) {                                                                                    \
+            glColor3##suffix(v[0], v[1], v[2]);                                                          \
+        }                                                                                                \
+    }                                                                                                    \
+    void glColor4##suffix##v(const type* v)                                                              \
+    {                                                                                                    \
+        if (v != 0) {                                                                                    \
+            glColor4##suffix(v[0], v[1], v[2], v[3]);                                                    \
+        }                                                                                                \
+    }
+
+#define SXGL_NORMALS(suffix, type)                                                                       \
+    void glNormal3##suffix(type x, type y, type z)                                                       \
+    {                                                                                                    \
+        sxgl_immediate_normal(SXGL_NORM_##suffix(x), SXGL_NORM_##suffix(y), SXGL_NORM_##suffix(z));      \
+    }                                                                                                    \
+    void glNormal3##suffix##v(const type* v)                                                             \
+    {                                                                                                    \
+        if (v != 0) {                                                                                    \
+            glNormal3##suffix(v[0], v[1], v[2]);                                                         \
+        }                                                                                                \
+    }
+
+#define SXGL_INDEXES(suffix, type)                                                                       \
+    void glIndex##suffix(type index)                                                                     \
+    {                                                                                                    \
+        sxgl_immediate_index((float)index);                                                              \
+    }                                                                                                    \
+    void glIndex##suffix##v(const type* index)                                                           \
+    {                                                                                                    \
+        if (index != 0) {                                                                                \
+            sxgl_immediate_index((float)*index);                                                         \
+        }                                                                                                \
+    }
+
+SXGL_COORDINATES(d, GLdouble)
+SXGL_COORDINATES(f, GLfloat)
+SXGL_COORDINATES(i, GLint)
+SXGL_COORDINATES(s, GLshort)
+SXGL_COLOURS(b, GLbyte)
+SXGL_COLOURS(d, GLdouble)
+SXGL_COLOURS(f, GLfloat)
+SXGL_COLOURS(i, GLint)
+SXGL_COLOURS(s, GLshort)
+SXGL_COLOURS(ub, GLubyte)
+SXGL_COLOURS(ui, GLuint)
+SXGL_COLOURS(us, GLushort)
+SXGL_NORMALS(b, GLbyte)
+SXGL_NORMALS(d, GLdouble)
+SXGL_NORMALS(f, GLfloat)
+SXGL_NORMALS(i, GLint)
+SXGL_NORMALS(s, GLshort)
+SXGL_INDEXES(d, GLdouble)
+SXGL_INDEXES(f, GLfloat)
+SXGL_INDEXES(i, GLint)
+SXGL_INDEXES(s, GLshort)
+SXGL_INDEXES(ub, GLubyte)
 
 /* ------------------------------------------------------------------------
  * Client arrays
@@ -6798,6 +7205,8 @@ static struct sxgl_array* sxgl_array_for(struct sxgl_context* context, GLenum ar
         return &context->normal_array;
     case GL_TEXTURE_COORD_ARRAY:
         return &context->tex_array;
+    case GL_INDEX_ARRAY:
+        return &context->index_array;
     default:
         return 0;
     }
@@ -6829,8 +7238,55 @@ void glDisableClientState(GLenum array)
     sxgl_client_state(array, 0, "glDisableClientState");
 }
 
-static void sxgl_set_array(struct sxgl_array* target, GLint size, GLenum type, GLsizei stride, const GLvoid* pointer)
+/* The bytes of one component, 0 for a type no array has. */
+static int sxgl_component_bytes(GLenum type)
 {
+    switch (type) {
+    case GL_BYTE:
+    case GL_UNSIGNED_BYTE:
+        return 1;
+    case GL_SHORT:
+    case GL_UNSIGNED_SHORT:
+        return 2;
+    case GL_INT:
+    case GL_UNSIGNED_INT:
+    case GL_FLOAT:
+        return 4;
+    case GL_DOUBLE:
+        return 8;
+    default:
+        return 0;
+    }
+}
+
+/* The types each array takes (table 2.4), as bits of type - GL_BYTE. */
+#define SXGL_TYPE_BIT(type) (1u << ((type) - GL_BYTE))
+#define SXGL_REAL_TYPES (SXGL_TYPE_BIT(GL_FLOAT) | SXGL_TYPE_BIT(GL_DOUBLE))
+#define SXGL_COORD_TYPES (SXGL_REAL_TYPES | SXGL_TYPE_BIT(GL_SHORT) | SXGL_TYPE_BIT(GL_INT))
+#define SXGL_NORMAL_TYPES (SXGL_COORD_TYPES | SXGL_TYPE_BIT(GL_BYTE))
+#define SXGL_INDEX_TYPES (SXGL_COORD_TYPES | SXGL_TYPE_BIT(GL_UNSIGNED_BYTE))
+#define SXGL_COLOUR_TYPES                                                                                \
+    (SXGL_NORMAL_TYPES | SXGL_TYPE_BIT(GL_UNSIGNED_BYTE) | SXGL_TYPE_BIT(GL_UNSIGNED_SHORT) |            \
+        SXGL_TYPE_BIT(GL_UNSIGNED_INT))
+
+static void sxgl_pointer(GLenum array, int smallest, int largest, unsigned types, GLint size, GLenum type,
+    GLsizei stride, const GLvoid* pointer, const char* call)
+{
+    struct sxgl_context* context = sxgl_enter(call);
+    struct sxgl_array* target;
+
+    if (context == 0) {
+        return;
+    }
+    if (sxgl_component_bytes(type) == 0 || (types & SXGL_TYPE_BIT(type)) == 0) {
+        sxgl_raise(context, GL_INVALID_ENUM, call, "type");
+        return;
+    }
+    if (size < smallest || size > largest || stride < 0) {
+        sxgl_raise(context, GL_INVALID_VALUE, call, "size or stride");
+        return;
+    }
+    target = sxgl_array_for(context, array);
     target->size = size;
     target->type = type;
     target->stride = stride;
@@ -6839,111 +7295,231 @@ static void sxgl_set_array(struct sxgl_array* target, GLint size, GLenum type, G
 
 void glVertexPointer(GLint size, GLenum type, GLsizei stride, const GLvoid* pointer)
 {
-    struct sxgl_context* context = sxgl_enter("glVertexPointer");
-
-    if (context == 0) {
-        return;
-    }
-    if (type != GL_FLOAT) {
-        sxgl_raise(context, GL_INVALID_ENUM, "glVertexPointer", "GL_FLOAT only");
-        return;
-    }
-    if (size < 2 || size > 4 || stride < 0) {
-        sxgl_raise(context, GL_INVALID_VALUE, "glVertexPointer", 0);
-        return;
-    }
-    sxgl_set_array(&context->vertex_array, size, type, stride, pointer);
+    sxgl_pointer(GL_VERTEX_ARRAY, 2, 4, SXGL_COORD_TYPES, size, type, stride, pointer, "glVertexPointer");
 }
 
 void glColorPointer(GLint size, GLenum type, GLsizei stride, const GLvoid* pointer)
 {
-    struct sxgl_context* context = sxgl_enter("glColorPointer");
-
-    if (context == 0) {
-        return;
-    }
-    if (type != GL_FLOAT && type != GL_UNSIGNED_BYTE) {
-        sxgl_raise(context, GL_INVALID_ENUM, "glColorPointer", "GL_FLOAT or GL_UNSIGNED_BYTE");
-        return;
-    }
-    if ((size != 3 && size != 4) || stride < 0) {
-        sxgl_raise(context, GL_INVALID_VALUE, "glColorPointer", 0);
-        return;
-    }
-    sxgl_set_array(&context->colour_array, size, type, stride, pointer);
+    sxgl_pointer(GL_COLOR_ARRAY, 3, 4, SXGL_COLOUR_TYPES, size, type, stride, pointer, "glColorPointer");
 }
 
 void glNormalPointer(GLenum type, GLsizei stride, const GLvoid* pointer)
 {
-    struct sxgl_context* context = sxgl_enter("glNormalPointer");
-
-    if (context == 0) {
-        return;
-    }
-    if (type != GL_FLOAT) {
-        sxgl_raise(context, GL_INVALID_ENUM, "glNormalPointer", "GL_FLOAT only");
-        return;
-    }
-    if (stride < 0) {
-        sxgl_raise(context, GL_INVALID_VALUE, "glNormalPointer", 0);
-        return;
-    }
-    sxgl_set_array(&context->normal_array, 3, type, stride, pointer);
+    sxgl_pointer(GL_NORMAL_ARRAY, 3, 3, SXGL_NORMAL_TYPES, 3, type, stride, pointer, "glNormalPointer");
 }
 
 void glTexCoordPointer(GLint size, GLenum type, GLsizei stride, const GLvoid* pointer)
 {
-    struct sxgl_context* context = sxgl_enter("glTexCoordPointer");
+    sxgl_pointer(GL_TEXTURE_COORD_ARRAY, 1, 4, SXGL_COORD_TYPES, size, type, stride, pointer, "glTexCoordPointer");
+}
+
+void glIndexPointer(GLenum type, GLsizei stride, const GLvoid* pointer)
+{
+    sxgl_pointer(GL_INDEX_ARRAY, 1, 1, SXGL_INDEX_TYPES, 1, type, stride, pointer, "glIndexPointer");
+}
+
+void glGetPointerv(GLenum name, GLvoid** out)
+{
+    struct sxgl_context* context = sxgl_enter("glGetPointerv");
+    const struct sxgl_array* array;
+
+    if (context == 0 || out == 0) {
+        return;
+    }
+    switch (name) {
+    case GL_VERTEX_ARRAY_POINTER:
+        array = &context->vertex_array;
+        break;
+    case GL_NORMAL_ARRAY_POINTER:
+        array = &context->normal_array;
+        break;
+    case GL_COLOR_ARRAY_POINTER:
+        array = &context->colour_array;
+        break;
+    case GL_INDEX_ARRAY_POINTER:
+        array = &context->index_array;
+        break;
+    case GL_TEXTURE_COORD_ARRAY_POINTER:
+        array = &context->tex_array;
+        break;
+    default:
+        sxgl_raise(context, GL_INVALID_ENUM, "glGetPointerv", 0);
+        return;
+    }
+    *out = (GLvoid*)array->pointer;
+}
+
+/* Table 2.5: sizes (0: the array is off) and byte offsets. */
+static const struct sxgl_interleaved {
+    unsigned char tex, colour, normal, vertex; /* components */
+    unsigned char colour_bytes; /* GL_UNSIGNED_BYTE colours */
+    unsigned char colour_at, normal_at, vertex_at, stride;
+} g_sxgl_interleaved[] = {
+    {0, 0, 0, 2, 0, 0, 0, 0, 8}, /* GL_V2F */
+    {0, 0, 0, 3, 0, 0, 0, 0, 12}, /* GL_V3F */
+    {0, 4, 0, 2, 1, 0, 0, 4, 12}, /* GL_C4UB_V2F */
+    {0, 4, 0, 3, 1, 0, 0, 4, 16}, /* GL_C4UB_V3F */
+    {0, 3, 0, 3, 0, 0, 0, 12, 24}, /* GL_C3F_V3F */
+    {0, 0, 3, 3, 0, 0, 0, 12, 24}, /* GL_N3F_V3F */
+    {0, 4, 3, 3, 0, 0, 16, 28, 40}, /* GL_C4F_N3F_V3F */
+    {2, 0, 0, 3, 0, 0, 0, 8, 20}, /* GL_T2F_V3F */
+    {4, 0, 0, 4, 0, 0, 0, 16, 32}, /* GL_T4F_V4F */
+    {2, 4, 0, 3, 1, 8, 0, 12, 24}, /* GL_T2F_C4UB_V3F */
+    {2, 3, 0, 3, 0, 8, 0, 20, 32}, /* GL_T2F_C3F_V3F */
+    {2, 0, 3, 3, 0, 0, 8, 20, 32}, /* GL_T2F_N3F_V3F */
+    {2, 4, 3, 3, 0, 8, 24, 36, 48}, /* GL_T2F_C4F_N3F_V3F */
+    {4, 4, 3, 4, 0, 16, 32, 44, 60}, /* GL_T4F_C4F_N3F_V4F */
+};
+
+void glInterleavedArrays(GLenum format, GLsizei stride, const GLvoid* pointer)
+{
+    struct sxgl_context* context = sxgl_enter("glInterleavedArrays");
+    const unsigned char* base = (const unsigned char*)pointer;
+    const struct sxgl_interleaved* layout;
 
     if (context == 0) {
         return;
     }
-    if (type != GL_FLOAT) {
-        sxgl_raise(context, GL_INVALID_ENUM, "glTexCoordPointer", "GL_FLOAT only");
+    if (format < GL_V2F || format > GL_T4F_C4F_N3F_V4F) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glInterleavedArrays", "format");
         return;
     }
-    if (size != 2 || stride < 0) {
-        sxgl_raise(context, GL_INVALID_VALUE, "glTexCoordPointer", "two coordinates only");
+    if (stride < 0) {
+        sxgl_raise(context, GL_INVALID_VALUE, "glInterleavedArrays", "negative stride");
         return;
     }
-    sxgl_set_array(&context->tex_array, size, type, stride, pointer);
+    layout = &g_sxgl_interleaved[format - GL_V2F];
+    stride = stride != 0 ? stride : layout->stride;
+    context->index_array.enabled = 0;
+    context->tex_array.enabled = layout->tex != 0;
+    if (layout->tex != 0) {
+        glTexCoordPointer(layout->tex, GL_FLOAT, stride, base);
+    }
+    context->colour_array.enabled = layout->colour != 0;
+    if (layout->colour != 0) {
+        glColorPointer(layout->colour, layout->colour_bytes ? GL_UNSIGNED_BYTE : GL_FLOAT, stride,
+            base + layout->colour_at);
+    }
+    context->normal_array.enabled = layout->normal != 0;
+    if (layout->normal != 0) {
+        glNormalPointer(GL_FLOAT, stride, base + layout->normal_at);
+    }
+    context->vertex_array.enabled = 1;
+    glVertexPointer(layout->vertex, GL_FLOAT, stride, base + layout->vertex_at);
 }
 
-static const unsigned char* sxgl_element(const struct sxgl_array* array, GLint index, int element_size)
+static const unsigned char* sxgl_element(const struct sxgl_array* array, GLint index)
 {
-    GLsizei stride = array->stride != 0 ? array->stride : array->size * element_size;
-    return array->pointer + (size_t)index * (size_t)stride;
+    GLsizei stride = array->stride != 0 ? array->stride : array->size * sxgl_component_bytes(array->type);
+    return array->pointer + (ptrdiff_t)index * stride;
 }
 
-/* One element of the enabled arrays; returns which attributes it has. */
-static unsigned sxgl_fetch_element(const struct sxgl_context* context, GLint index, struct sxgl_saved_vertex* out)
+/* One element of an array, over the components `out` already has; integers
+ * map linearly when `normalized`. The data may be unaligned. */
+static void sxgl_fetch(const struct sxgl_array* array, GLint index, int normalized, float* out)
 {
-    const float* position;
-    unsigned flags = 0;
+    const unsigned char* in = sxgl_element(array, index);
+    int component;
 
-    if (context->colour_array.enabled && context->colour_array.pointer != 0) {
-        flags |= SXGL_SAVED_COLOUR;
-        if (context->colour_array.type == GL_FLOAT) {
-            const float* c = (const float*)sxgl_element(&context->colour_array, index, (int)sizeof(float));
-            sxgl_set4(out->colour, c[0], c[1], c[2], context->colour_array.size == 4 ? c[3] : 1.0f);
-        } else {
-            const unsigned char* c = sxgl_element(&context->colour_array, index, 1);
-            sxgl_set4(out->colour, (float)c[0] / 255.0f, (float)c[1] / 255.0f, (float)c[2] / 255.0f,
-                context->colour_array.size == 4 ? (float)c[3] / 255.0f : 1.0f);
+    if (array->type == GL_FLOAT) {
+        memcpy(out, in, (size_t)array->size * sizeof(float));
+        return;
+    }
+#define FETCH(type, suffix)                                                          \
+    do {                                                                             \
+        type value;                                                                  \
+        memcpy(&value, in + (size_t)component * sizeof(value), sizeof(value));       \
+        out[component] = normalized ? SXGL_NORM_##suffix(value) : (float)value;      \
+    } while (0)
+    for (component = 0; component < array->size; ++component) {
+        switch (array->type) {
+        case GL_BYTE:
+            FETCH(GLbyte, b);
+            break;
+        case GL_UNSIGNED_BYTE:
+            FETCH(GLubyte, ub);
+            break;
+        case GL_SHORT:
+            FETCH(GLshort, s);
+            break;
+        case GL_UNSIGNED_SHORT:
+            FETCH(GLushort, us);
+            break;
+        case GL_INT:
+            FETCH(GLint, i);
+            break;
+        case GL_UNSIGNED_INT:
+            FETCH(GLuint, ui);
+            break;
+        default:
+            FETCH(GLdouble, d);
+            break;
         }
     }
-    if (context->normal_array.enabled && context->normal_array.pointer != 0) {
+#undef FETCH
+}
+
+static int sxgl_array_on(const struct sxgl_array* array)
+{
+    return array->enabled && array->pointer != 0;
+}
+
+/* One element of the enabled arrays; returns which attributes it has. The
+ * colour index is not among them: no drawing reads it. */
+static unsigned sxgl_fetch_element(const struct sxgl_context* context, GLint index, struct sxgl_saved_vertex* out)
+{
+    unsigned flags = 0;
+
+    if (sxgl_array_on(&context->colour_array)) {
+        flags |= SXGL_SAVED_COLOUR;
+        out->colour[3] = 1.0f;
+        sxgl_fetch(&context->colour_array, index, 1, out->colour);
+    }
+    if (sxgl_array_on(&context->normal_array)) {
         flags |= SXGL_SAVED_NORMAL;
-        memcpy(out->normal, sxgl_element(&context->normal_array, index, (int)sizeof(float)), sizeof(out->normal));
+        sxgl_fetch(&context->normal_array, index, 1, out->normal);
     }
-    if (context->tex_array.enabled && context->tex_array.pointer != 0) {
+    if (sxgl_array_on(&context->tex_array)) {
         flags |= SXGL_SAVED_TEX;
-        memcpy(out->tex, sxgl_element(&context->tex_array, index, (int)sizeof(float)), sizeof(out->tex));
+        sxgl_set4(out->tex, 0.0f, 0.0f, 0.0f, 1.0f);
+        sxgl_fetch(&context->tex_array, index, 0, out->tex);
     }
-    position = (const float*)sxgl_element(&context->vertex_array, index, (int)sizeof(float));
-    sxgl_set4(out->position, position[0], position[1], context->vertex_array.size >= 3 ? position[2] : 0.0f,
-        context->vertex_array.size == 4 ? position[3] : 1.0f);
+    if (sxgl_array_on(&context->vertex_array)) {
+        sxgl_set4(out->position, 0.0f, 0.0f, 0.0f, 1.0f);
+        sxgl_fetch(&context->vertex_array, index, 0, out->position);
+    }
     return flags;
+}
+
+/* The element's commands, one by one (section 2.8): recorded or run like
+ * any other, and legal between glBegin and glEnd. */
+void glArrayElement(GLint index)
+{
+    struct sxgl_context* context = g_sxgl_current;
+    struct sxgl_saved_vertex vertex;
+    unsigned flags;
+
+    if (context == 0) {
+        return;
+    }
+    flags = sxgl_fetch_element(context, index, &vertex);
+    if (sxgl_array_on(&context->index_array)) {
+        float value;
+        sxgl_fetch(&context->index_array, index, 0, &value);
+        glIndexf(value);
+    }
+    if (flags & SXGL_SAVED_COLOUR) {
+        glColor4fv(vertex.colour);
+    }
+    if (flags & SXGL_SAVED_NORMAL) {
+        glNormal3fv(vertex.normal);
+    }
+    if (flags & SXGL_SAVED_TEX) {
+        glTexCoord4fv(vertex.tex);
+    }
+    if (sxgl_array_on(&context->vertex_array)) {
+        glVertex4fv(vertex.position);
+    }
 }
 
 /* glArrayElement: the element sets the current attributes, then the vertex. */
@@ -7242,6 +7818,7 @@ static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context
         COPY(current_colour);
         COPY(current_normal);
         COPY(current_tex);
+        COPY(current_index);
         COPY(raster);
     }
     if (mask & GL_POINT_BIT) {
@@ -7292,6 +7869,7 @@ static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context
         COPY(fog_start);
         COPY(fog_end);
         COPY(fog_colour);
+        COPY(fog_index);
     }
     if (mask & GL_DEPTH_BUFFER_BIT) {
         COPY(depth_test);
@@ -7359,6 +7937,7 @@ static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context
         COPY(texture_2d);
         COPY(bound_texture);
         COPY(texture_env);
+        COPY(texture_env_colour);
         COPY(tex_gen);
     }
     if (mask & GL_SCISSOR_BIT) {
@@ -7461,6 +8040,7 @@ void glPushClientAttrib(GLbitfield mask)
     entry->arrays[1] = context->colour_array;
     entry->arrays[2] = context->normal_array;
     entry->arrays[3] = context->tex_array;
+    entry->arrays[4] = context->index_array;
 }
 
 void glPopClientAttrib(void)
@@ -7485,5 +8065,6 @@ void glPopClientAttrib(void)
         context->colour_array = entry->arrays[1];
         context->normal_array = entry->arrays[2];
         context->tex_array = entry->arrays[3];
+        context->index_array = entry->arrays[4];
     }
 }

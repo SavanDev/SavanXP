@@ -70,6 +70,7 @@ enum sxgl_list_op {
     SXGL_OP_glPixelMapusv,
     SXGL_OP_glTexParameteri,
     SXGL_OP_glTexEnvi,
+    SXGL_OP_glTexEnvfv,
     SXGL_OP_glTexGeni,
     SXGL_OP_glTexGeniv,
     SXGL_OP_glTexGenf,
@@ -84,9 +85,11 @@ enum sxgl_list_op {
     SXGL_OP_glEnd,
     SXGL_OP_glColor4f,
     SXGL_OP_glNormal3f,
-    SXGL_OP_glTexCoord2f,
+    SXGL_OP_glTexCoord4f,
     SXGL_OP_glRasterPos4f,
-    SXGL_OP_glVertex3f,
+    SXGL_OP_glVertex4f,
+    SXGL_OP_glIndexf,
+    SXGL_OP_glRectf,
     SXGL_OP_glCallList,
     SXGL_OP_glCallLists,
     SXGL_OP_glListBase,
@@ -141,7 +144,7 @@ struct sxgl_saved_vertex {
     float position[4];
     float colour[4];
     float normal[3];
-    float tex[2];
+    float tex[4];
 };
 #define SXGL_SAVED_COLOUR 0x1u
 #define SXGL_SAVED_NORMAL 0x2u

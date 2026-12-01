@@ -1,6 +1,6 @@
 # SxGL versions — from a subset to OpenGL, one version at a time
 
-> **Status: step 0 done (2026-11-26); step 1 in progress: lighting, mipmaps, points and lines, polygon offset for filled polygons, colour masking, stencil, the pixel calls, the texture matrix and texgen, display lists, and the attribute stacks done; the remaining vertex and state calls next.** It replaces the rule
+> **Status: step 0 done (2026-11-26); step 1 in progress: lighting, mipmaps, points and lines, polygon offset for filled polygons, colour masking, stencil, the pixel calls, the texture matrix and texgen, display lists, the attribute stacks, and the vertex families and arrays done; user clip planes next.** It replaces the rule
 > SxGL grew under — "the subset grows only when a consumer asks" — with a
 > target: the versions of OpenGL itself, 1.1 first. `<GL/gl.h>`,
 > `libsxgl.so.0.4` and `sxgl_get_proc_address` exist;
@@ -154,16 +154,16 @@ header and `SXGL.md`:
 | Area | Missing today |
 |---|---|
 | Primitives | **Done:** `GL_POINTS`, `GL_LINES`, `GL_LINE_STRIP`, `GL_LINE_LOOP`, `glPointSize`, `glLineWidth`, `glLineStipple`, `glPolygonOffset` for filled polygons. **Missing:** point, line and polygon smoothing; `glPolygonMode` (including line and point offset), `glPolygonStipple`; edge flags |
-| Vertex specification | The rest of the `glVertex`/`glColor`/`glNormal`/`glTexCoord` families (`d`, `i`, `s`, `b`, `ub`, `us`, 1–4 components); `glRect`; `glArrayElement`, `glInterleavedArrays`, `glEdgeFlagPointer`; every array type and size GL 1.1 allows |
-| Transform | **Done:** the texture matrix, projective q, `glTexGen` (object linear, eye linear, sphere map) and `glGetTexGen`. **Missing:** the `d` variants of the matrix calls; user clip planes (`glClipPlane`, at least 6) |
+| Vertex specification | **Done:** the `glVertex`, `glColor`, `glNormal`, `glTexCoord`, `glIndex` and `glRect` families; `glArrayElement`, `glInterleavedArrays`, `glIndexPointer`, every array type and size. **Missing:** `glEdgeFlagPointer`, with the edge flags |
+| Transform | **Done:** the texture matrix, projective q, `glTexGen` (object linear, eye linear, sphere map) and `glGetTexGen`; the `d` variants of the matrix calls. **Missing:** user clip planes (`glClipPlane`, at least 6) |
 | Lighting | **Done:** specular and `GL_SHININESS`, 8 lights, two-sided lighting, the local viewer, `GL_NORMALIZE` honoured, every `glLight`/`glLightModel`/`glMaterial` variant and their `glGet` |
-| Textures | **Done:** mipmaps, levels in `glTexImage2D` and the four mipmap minification filters. **Missing:** 1D textures; borders; proxy textures; `glCopyTexImage`/`glCopyTexSubImage`; `glGetTexImage`; `GL_BLEND` environment and its colour; priorities and residency; the remaining internal formats; `glTexParameterf/fv` |
+| Textures | **Done:** mipmaps, levels in `glTexImage2D` and the four mipmap minification filters; every variant of `glTexParameter` and `glTexEnv` and their `glGet`; `glIsTexture`. **Missing:** 1D textures; borders; proxy textures; `glCopyTexImage`/`glCopyTexSubImage`; `glGetTexImage`; `GL_BLEND` environment; priorities and residency; the remaining internal formats; `glGetTexLevelParameter` |
 | Pixels | **Done:** `glRasterPos`, `glBitmap`, `glPixelStore`, `glDrawPixels`, `glReadPixels`, `glCopyPixels`, `glPixelTransfer`, `glPixelMap` and its queries, `glPixelZoom` |
 | Fragment and framebuffer | **Done:** `glColorMask`; 8-bit stencil test, operations, masks and clears. **Missing:** `glLogicOp`; dithering (accepted); `glDrawBuffer`/`glReadBuffer` |
 | Display lists | **Done:** `glNewList`, `glEndList`, `glCallList(s)`, `glGenLists`, `glDeleteLists`, `glIsList`, `glListBase` |
 | Evaluators | `glMap1`/`glMap2`, `glEvalCoord`, `glEvalPoint`, `glMapGrid`, `glEvalMesh` |
 | Selection and feedback | `glRenderMode`, `glSelectBuffer`, `glFeedbackBuffer`, the name stack, `glPassThrough` |
-| State | **Done:** `glPushAttrib`/`glPopAttrib`, `glPushClientAttrib`/`glPopClientAttrib`; `glGetDoublev` and `glGet` of every attribute group's state in all four types. **Missing:** the framebuffer and limit tokens, `glGetPointerv`, the per-object queries; `glIsTexture` |
+| State | **Done:** `glPushAttrib`/`glPopAttrib`, `glPushClientAttrib`/`glPopClientAttrib`; `glGetDoublev` and `glGet` of every attribute group's state in all four types; the pixel format and its limits; `glGetPointerv`. **Missing:** `GL_DOUBLEBUFFER`, the point and line size ranges, and the tokens of what is missing above |
 
 Mipmaps are on this list, not a later one: the mipmap filters are GL 1.0
 core, and only their automatic generation waits for 1.4. That removes the
@@ -182,7 +182,7 @@ polygon offset, colour mask and stencil, the pixel calls, the texture matrix
 and texgen, display lists, the attribute stacks, all of them done. What is
 left, in order (decided 2026-12-01):
 
-1. The rest of the vertex families and the loose variants and queries.
+1. The rest of the vertex families and the loose variants and queries. **Done.**
 2. User clip planes.
 3. Textures: 1D, borders, proxies, `glCopyTex*`, `glGetTexImage`, the
    `GL_BLEND` environment, texture 0 as an object, the remaining formats.
@@ -195,10 +195,9 @@ left, in order (decided 2026-12-01):
 
 A consumer may pull an item forward.
 
-OpenGL 1.1 has 336 entry points, and `<GL/gl.h>` declares 155 of them
-(2026-12-01; 150 before the attribute stacks). Of the 181 missing, 103 are the
-`glVertex`, `glColor`, `glNormal`, `glTexCoord`, `glIndex` and `glRect`
-variants of block 1. The count does not measure work: borders, texture 0,
+OpenGL 1.1 has 336 entry points, and `<GL/gl.h>` declares 279 of them
+(2026-12-01; 150 before the attribute stacks, 155 before block 1). The count
+does not measure work: borders, texture 0,
 smoothing and the `glGet` tokens add no entry point.
 
 **Done when:** every entry point and token of OpenGL 1.1 that the pixel

@@ -266,14 +266,23 @@ static void sxgl_list_run_command(struct sxgl_list_state* lists, const union sxg
     case SXGL_OP_glNormal3f:
         glNormal3f((GLfloat)v[0].real, (GLfloat)v[1].real, (GLfloat)v[2].real);
         break;
-    case SXGL_OP_glTexCoord2f:
-        glTexCoord2f((GLfloat)v[0].real, (GLfloat)v[1].real);
+    case SXGL_OP_glTexCoord4f:
+        glTexCoord4f((GLfloat)v[0].real, (GLfloat)v[1].real, (GLfloat)v[2].real, (GLfloat)v[3].real);
         break;
     case SXGL_OP_glRasterPos4f:
         glRasterPos4f((GLfloat)v[0].real, (GLfloat)v[1].real, (GLfloat)v[2].real, (GLfloat)v[3].real);
         break;
-    case SXGL_OP_glVertex3f:
-        glVertex3f((GLfloat)v[0].real, (GLfloat)v[1].real, (GLfloat)v[2].real);
+    case SXGL_OP_glVertex4f:
+        glVertex4f((GLfloat)v[0].real, (GLfloat)v[1].real, (GLfloat)v[2].real, (GLfloat)v[3].real);
+        break;
+    case SXGL_OP_glIndexf:
+        glIndexf((GLfloat)v[0].real);
+        break;
+    case SXGL_OP_glRectf:
+        glRectf((GLfloat)v[0].real, (GLfloat)v[1].real, (GLfloat)v[2].real, (GLfloat)v[3].real);
+        break;
+    case SXGL_OP_glTexEnvfv:
+        glTexEnvfv((GLenum)v[0].word, (GLenum)v[1].word, (const GLfloat*)BLOB(2));
         break;
     case SXGL_OP_glCallList:
         sxgl_list_call(lists, (GLuint)v[0].word);
