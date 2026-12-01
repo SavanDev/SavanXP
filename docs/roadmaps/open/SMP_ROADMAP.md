@@ -705,7 +705,8 @@ never under TCG:
 - A syscall whose longest hold stays above a frame (16 ms) in normal use and
   cannot be shortened by deferring the work, the way block writeback did.
 - A consumer that needs the kernel in parallel: a port that does I/O from
-  several threads (Xash3D, a browser engine), overlapping storage requests
+  several threads (a browser engine, or Xash3D if it ever loads on a thread;
+  today's port does not), overlapping storage requests
   ([DRIVERS_ROADMAP.md](DRIVERS_ROADMAP.md), D4), a network server.
 - More than two cores by default.
 
@@ -1338,9 +1339,11 @@ Honestly: not yet, and the reason is worth writing down.
 **There were no threads** when this was written. A process was one context,
 so SMP parallelized *distinct processes* and nothing else; native threads
 ([THREADS_ROADMAP.md](../done/THREADS_ROADMAP.md)) now run in parallel too, and POSIX
-gets them with pthreads. The heaviest consumer in the
-system, Doom, is single-threaded — it does not get faster on four cores. What
-would genuinely improve is latency across the desktop: the compositor painting
+gets them with pthreads. The heaviest consumers in the system are games, Doom
+and Xash3D. Doom is single-threaded. Xash3D's client has a second thread, but
+only to send its sound: the engine, its software renderer and its mixer stay on
+the main one ([port notes](../../../ports/xash3d/README.md#graphical-client)).
+Neither renders faster on four cores. What would genuinely improve is latency across the desktop: the compositor painting
 on one core while an application computes on another, instead of taking turns
 through a single round-robin queue.
 
