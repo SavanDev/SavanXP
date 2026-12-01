@@ -90,6 +90,8 @@ enum sxgl_list_op {
     SXGL_OP_glCallList,
     SXGL_OP_glCallLists,
     SXGL_OP_glListBase,
+    SXGL_OP_glPushAttrib,
+    SXGL_OP_glPopAttrib,
     SXGL_OP_glTexImage2D,
     SXGL_OP_glTexSubImage2D,
     SXGL_OP_glDrawPixels,

@@ -281,6 +281,12 @@ static void sxgl_list_run_command(struct sxgl_list_state* lists, const union sxg
     case SXGL_OP_glCallLists:
         glCallLists((GLsizei)v[0].word, (GLenum)v[1].word, BLOB(2));
         break;
+    case SXGL_OP_glPushAttrib:
+        glPushAttrib((GLbitfield)v[0].word);
+        break;
+    case SXGL_OP_glPopAttrib:
+        glPopAttrib();
+        break;
     case SXGL_OP_glListBase:
         glListBase((GLuint)v[0].word);
         break;

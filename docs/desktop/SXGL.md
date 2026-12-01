@@ -332,13 +332,28 @@ fragment tests and blending.
 - A list being redefined keeps its old contents until `glEndList`, and for
   good if memory ran out meanwhile (`GL_OUT_OF_MEMORY` at `glEndList`).
 
+**Attribute stacks.** `glPushAttrib`, `glPopAttrib`, `glPushClientAttrib`,
+`glPopClientAttrib`, both stacks 16 deep, with every group of OpenGL 1.1.
+
+- The groups are one list of fields, `sxgl_copy_attribs`, used to save and to
+  restore. A new state variable joins its group there, and a capability
+  `GL_ENABLE_BIT` as well; the host test moves all the state `glGet` returns
+  and checks each group restores its own and nothing else.
+- The groups of what SxGL does not have yet (accumulation, evaluators, polygon
+  stipple) are accepted and empty.
+- `GL_TEXTURE_BIT` restores the parameters of the texture that was bound. If
+  that texture was deleted meanwhile, texture 0 is bound.
+- While `GL_COLOR_MATERIAL` is on after the pop, the material takes the
+  current colour, as it does whenever either changes.
+
 **Queries.** `glGetError`, `glGetString` (`GL_VERSION` is `"1.1 SxGL
-subset"`), `glGetIntegerv`/`glGetFloatv` for the viewport, the matrix mode, the
-three matrices, the stack depths, `GL_MAX_LIGHTS`, `GL_MAX_TEXTURE_SIZE`, the
-bound texture, the light model, the colour material face and parameter, and the
-shade model; `glIsEnabled`. `glFlush` and `glFinish` return at once, because
-every call has completed when it returns. `glHint` is accepted and ignored, as
-the specification allows.
+subset"`), and `glGetBooleanv`, `glGetIntegerv`, `glGetFloatv` and
+`glGetDoublev`, which convert what one function, `sxgl_query`, answers: every
+capability and client array, and the state of every attribute group. Not yet:
+the framebuffer's properties, the array pointers and most implementation
+limits. `glIsEnabled`. `glFlush` and `glFinish` return at once, because
+every call has completed when it returns. `glHint` is kept for
+queries and not acted on, as the specification allows.
 
 ## Where it differs from GL 1.1
 

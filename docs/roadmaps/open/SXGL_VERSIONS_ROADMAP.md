@@ -1,6 +1,6 @@
 # SxGL versions — from a subset to OpenGL, one version at a time
 
-> **Status: step 0 done (2026-11-26); step 1 in progress: lighting, mipmaps, points and lines, polygon offset for filled polygons, colour masking, stencil, the pixel calls, the texture matrix and texgen, and display lists done; the attribute stacks next.** It replaces the rule
+> **Status: step 0 done (2026-11-26); step 1 in progress: lighting, mipmaps, points and lines, polygon offset for filled polygons, colour masking, stencil, the pixel calls, the texture matrix and texgen, display lists, and the attribute stacks done; the remaining vertex and state calls next.** It replaces the rule
 > SxGL grew under — "the subset grows only when a consumer asks" — with a
 > target: the versions of OpenGL itself, 1.1 first. `<GL/gl.h>`,
 > `libsxgl.so.0.4` and `sxgl_get_proc_address` exist;
@@ -163,7 +163,7 @@ header and `SXGL.md`:
 | Display lists | **Done:** `glNewList`, `glEndList`, `glCallList(s)`, `glGenLists`, `glDeleteLists`, `glIsList`, `glListBase` |
 | Evaluators | `glMap1`/`glMap2`, `glEvalCoord`, `glEvalPoint`, `glMapGrid`, `glEvalMesh` |
 | Selection and feedback | `glRenderMode`, `glSelectBuffer`, `glFeedbackBuffer`, the name stack, `glPassThrough` |
-| State | `glPushAttrib`/`glPopAttrib`, `glPushClientAttrib`/`glPopClientAttrib`; every `glGet` (`glGetBooleanv` beyond `GL_COLOR_WRITEMASK`, `glGetDoublev`, `glGetPointerv`, and the per-object queries); `glIsTexture` |
+| State | **Done:** `glPushAttrib`/`glPopAttrib`, `glPushClientAttrib`/`glPopClientAttrib`; `glGetDoublev` and `glGet` of every attribute group's state in all four types. **Missing:** the framebuffer and limit tokens, `glGetPointerv`, the per-object queries; `glIsTexture` |
 
 Mipmaps are on this list, not a later one: the mipmap filters are GL 1.0
 core, and only their automatic generation waits for 1.4. That removes the
@@ -179,8 +179,27 @@ by default as GL says.
 Inside the step, the order is what programs written for GL use most, so the
 step is useful before it is finished: lighting and mipmaps, points and lines,
 polygon offset, colour mask and stencil, the pixel calls, the texture matrix
-and texgen, display lists, the attribute stacks; evaluators and selection and
-feedback last. A consumer may pull an item forward.
+and texgen, display lists, the attribute stacks, all of them done. What is
+left, in order (decided 2026-12-01):
+
+1. The rest of the vertex families and the loose variants and queries.
+2. User clip planes.
+3. Textures: 1D, borders, proxies, `glCopyTex*`, `glGetTexImage`, the
+   `GL_BLEND` environment, texture 0 as an object, the remaining formats.
+4. Polygons: `glPolygonMode`, stipple, edge flags, and smoothing of points,
+   lines and polygons.
+5. Framebuffer: `glLogicOp`, `glDrawBuffer`, `glReadBuffer`, and the calls of
+   the buffers and colour index mode SxGL has none of.
+6. Evaluators.
+7. Selection and feedback.
+
+A consumer may pull an item forward.
+
+OpenGL 1.1 has 336 entry points, and `<GL/gl.h>` declares 155 of them
+(2026-12-01; 150 before the attribute stacks). Of the 181 missing, 103 are the
+`glVertex`, `glColor`, `glNormal`, `glTexCoord`, `glIndex` and `glRect`
+variants of block 1. The count does not measure work: borders, texture 0,
+smoothing and the `glGet` tokens add no entry point.
 
 **Done when:** every entry point and token of OpenGL 1.1 that the pixel
 format choices above do not exclude is implemented on both backends, the

@@ -88,6 +88,33 @@ typedef double GLclampd;
 #define GL_COLOR_BUFFER_BIT 0x00004000
 #define GL_COLOR_WRITEMASK 0x0C23
 
+/* Attribute groups (glPushAttrib); the three buffer bits above are groups too */
+#define GL_CURRENT_BIT 0x00000001
+#define GL_POINT_BIT 0x00000002
+#define GL_LINE_BIT 0x00000004
+#define GL_POLYGON_BIT 0x00000008
+#define GL_POLYGON_STIPPLE_BIT 0x00000010
+#define GL_PIXEL_MODE_BIT 0x00000020
+#define GL_LIGHTING_BIT 0x00000040
+#define GL_FOG_BIT 0x00000080
+#define GL_ACCUM_BUFFER_BIT 0x00000200
+#define GL_VIEWPORT_BIT 0x00000800
+#define GL_TRANSFORM_BIT 0x00001000
+#define GL_ENABLE_BIT 0x00002000
+#define GL_HINT_BIT 0x00008000
+#define GL_EVAL_BIT 0x00010000
+#define GL_LIST_BIT 0x00020000
+#define GL_TEXTURE_BIT 0x00040000
+#define GL_SCISSOR_BIT 0x00080000
+#define GL_ALL_ATTRIB_BITS 0x000FFFFF
+#define GL_CLIENT_PIXEL_STORE_BIT 0x00000001
+#define GL_CLIENT_VERTEX_ARRAY_BIT 0x00000002
+#define GL_CLIENT_ALL_ATTRIB_BITS 0xFFFFFFFF
+#define GL_ATTRIB_STACK_DEPTH 0x0BB0
+#define GL_CLIENT_ATTRIB_STACK_DEPTH 0x0BB1
+#define GL_MAX_ATTRIB_STACK_DEPTH 0x0D35
+#define GL_MAX_CLIENT_ATTRIB_STACK_DEPTH 0x0D3B
+
 /* Stencil operations and state (GL_ZERO is also a stencil operation). */
 #define GL_KEEP 0x1E00
 #define GL_REPLACE 0x1E01
@@ -158,7 +185,24 @@ typedef double GLclampd;
 #define GL_LIGHT6 0x4006
 #define GL_LIGHT7 0x4007
 
-/* Queries (glGetIntegerv/glGetFloatv) */
+/* Queries (glGet) */
+#define GL_CURRENT_COLOR 0x0B00
+#define GL_CURRENT_NORMAL 0x0B02
+#define GL_CURRENT_TEXTURE_COORDS 0x0B03
+#define GL_CULL_FACE_MODE 0x0B45
+#define GL_FRONT_FACE 0x0B46
+#define GL_DEPTH_RANGE 0x0B70
+#define GL_DEPTH_WRITEMASK 0x0B72
+#define GL_DEPTH_CLEAR_VALUE 0x0B73
+#define GL_DEPTH_FUNC 0x0B74
+#define GL_MODELVIEW_STACK_DEPTH 0x0BA3
+#define GL_PROJECTION_STACK_DEPTH 0x0BA4
+#define GL_ALPHA_TEST_FUNC 0x0BC1
+#define GL_ALPHA_TEST_REF 0x0BC2
+#define GL_BLEND_DST 0x0BE0
+#define GL_BLEND_SRC 0x0BE1
+#define GL_SCISSOR_BOX 0x0C10
+#define GL_COLOR_CLEAR_VALUE 0x0C22
 #define GL_VIEWPORT 0x0BA2
 #define GL_MATRIX_MODE 0x0BA0
 #define GL_MODELVIEW_MATRIX 0x0BA6
@@ -354,8 +398,19 @@ typedef double GLclampd;
 #define GL_NORMAL_ARRAY 0x8075
 #define GL_COLOR_ARRAY 0x8076
 #define GL_TEXTURE_COORD_ARRAY 0x8078
+#define GL_VERTEX_ARRAY_SIZE 0x807A
+#define GL_VERTEX_ARRAY_TYPE 0x807B
+#define GL_VERTEX_ARRAY_STRIDE 0x807C
+#define GL_NORMAL_ARRAY_TYPE 0x807E
+#define GL_NORMAL_ARRAY_STRIDE 0x807F
+#define GL_COLOR_ARRAY_SIZE 0x8081
+#define GL_COLOR_ARRAY_TYPE 0x8082
+#define GL_COLOR_ARRAY_STRIDE 0x8083
+#define GL_TEXTURE_COORD_ARRAY_SIZE 0x8088
+#define GL_TEXTURE_COORD_ARRAY_TYPE 0x8089
+#define GL_TEXTURE_COORD_ARRAY_STRIDE 0x808A
 
-/* Hints are accepted and, as the specification allows, ignored. */
+/* Hints are kept for queries and, as the specification allows, not acted on. */
 #define GL_PERSPECTIVE_CORRECTION_HINT 0x0C50
 #define GL_FOG_HINT 0x0C54
 #define GL_DONT_CARE 0x1100
@@ -367,6 +422,7 @@ GLAPI const GLubyte* APIENTRY glGetString(GLenum name);
 GLAPI void APIENTRY glGetBooleanv(GLenum name, GLboolean* out);
 GLAPI void APIENTRY glGetIntegerv(GLenum name, GLint* out);
 GLAPI void APIENTRY glGetFloatv(GLenum name, GLfloat* out);
+GLAPI void APIENTRY glGetDoublev(GLenum name, GLdouble* out);
 GLAPI void APIENTRY glFlush(void);
 GLAPI void APIENTRY glFinish(void);
 GLAPI void APIENTRY glHint(GLenum target, GLenum mode);
@@ -527,6 +583,11 @@ GLAPI void APIENTRY glListBase(GLuint base);
 GLAPI GLuint APIENTRY glGenLists(GLsizei range);
 GLAPI void APIENTRY glDeleteLists(GLuint list, GLsizei range);
 GLAPI GLboolean APIENTRY glIsList(GLuint list);
+
+GLAPI void APIENTRY glPushAttrib(GLbitfield mask);
+GLAPI void APIENTRY glPopAttrib(void);
+GLAPI void APIENTRY glPushClientAttrib(GLbitfield mask);
+GLAPI void APIENTRY glPopClientAttrib(void);
 
 #ifdef __cplusplus
 }

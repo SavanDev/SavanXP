@@ -35,6 +35,8 @@
 #define SXGL_MODELVIEW_DEPTH 32
 #define SXGL_PROJECTION_DEPTH 4
 #define SXGL_TEXTURE_DEPTH 4
+#define SXGL_ATTRIB_DEPTH 16
+#define SXGL_CLIENT_ATTRIB_DEPTH 16
 #define SXGL_MAX_LIGHTS 8
 #define SXGL_MAX_PIXEL_MAP_TABLE 256
 #define SXGL_MAX_TEXTURE_SIZE 1024
@@ -242,6 +244,15 @@ struct sxgl_pixel_transfer {
     struct sxgl_pixel_map maps[10]; /* GL_PIXEL_MAP_I_TO_I through GL_PIXEL_MAP_A_TO_A */
 };
 
+struct sxgl_attrib;
+
+struct sxgl_client_attrib {
+    GLbitfield mask;
+    GLint pack[SXGL_STORE_COUNT];
+    GLint unpack[SXGL_STORE_COUNT];
+    struct sxgl_array arrays[4]; /* vertex, colour, normal, texture coordinates */
+};
+
 struct sxgl_context {
     struct sx_bitmap colour;
     /* The virgl backend, or NULL when rasterizing in software. */
@@ -360,6 +371,15 @@ struct sxgl_context {
     struct sxgl_array tex_array;
 
     struct sxgl_list_state lists;
+
+    GLenum perspective_hint;
+    GLenum fog_hint;
+
+    /* An entry is allocated the first time the stack reaches it. */
+    struct sxgl_attrib* attribs[SXGL_ATTRIB_DEPTH];
+    int attrib_top; /* entries in use */
+    struct sxgl_client_attrib client_attribs[SXGL_CLIENT_ATTRIB_DEPTH];
+    int client_attrib_top;
 
     struct sxgl_pipeline pipeline;
     int pipeline_dirty;
@@ -813,6 +833,13 @@ struct sxgl_context* sxgl_context_create_ex(const struct sx_bitmap* colour, unsi
     context->fog_start = 0.0f;
     context->fog_end = 1.0f;
 
+    context->perspective_hint = GL_DONT_CARE;
+    context->fog_hint = GL_DONT_CARE;
+    context->vertex_array.size = context->colour_array.size = context->tex_array.size = 4;
+    context->vertex_array.type = context->colour_array.type = GL_FLOAT;
+    context->normal_array.type = context->tex_array.type = GL_FLOAT;
+    context->normal_array.size = 3;
+
     context->texture_env = GL_MODULATE;
     sxgl_set4(context->current_colour, 1.0f, 1.0f, 1.0f, 1.0f);
     context->current_normal[2] = 1.0f;
@@ -880,6 +907,9 @@ void sxgl_context_destroy(struct sxgl_context* context)
         }
     }
     sxgl_list_destroy(&context->lists);
+    for (index = 0; index < SXGL_ATTRIB_DEPTH; ++index) {
+        free(context->attribs[index]);
+    }
     free(context->textures);
     free(context->depth);
     free(context->stencil);
@@ -1047,7 +1077,6 @@ static int sxgl_get_stencil_state(const struct sxgl_context* context, GLenum nam
 
     switch (name) {
     case GL_STENCIL_BITS: *out = SXGL_STENCIL_BITS; return 1;
-    case GL_STENCIL_TEST: *out = (GLuint)stencil->enabled; return 1;
     case GL_STENCIL_FUNC: *out = stencil->function; return 1;
     case GL_STENCIL_REF: *out = (GLuint)stencil->reference; return 1;
     case GL_STENCIL_VALUE_MASK: *out = stencil->value_mask; return 1;
@@ -1116,11 +1145,47 @@ static int sxgl_get_pixel_integer(const struct sxgl_context* context, GLenum nam
     case GL_LIST_INDEX: *out = (GLint)context->lists.index; return 1;
     case GL_LIST_MODE: *out = (GLint)context->lists.mode; return 1;
     case GL_MAX_LIST_NESTING: *out = SXGL_MAX_LIST_NESTING; return 1;
+    case GL_MAX_ATTRIB_STACK_DEPTH: *out = SXGL_ATTRIB_DEPTH; return 1;
+    case GL_ATTRIB_STACK_DEPTH: *out = context->attrib_top; return 1;
+    case GL_MAX_CLIENT_ATTRIB_STACK_DEPTH: *out = SXGL_CLIENT_ATTRIB_DEPTH; return 1;
+    case GL_CLIENT_ATTRIB_STACK_DEPTH: *out = context->client_attrib_top; return 1;
+    case GL_MODELVIEW_STACK_DEPTH: *out = context->modelview_top + 1; return 1;
+    case GL_PROJECTION_STACK_DEPTH: *out = context->projection_top + 1; return 1;
+    case GL_TEXTURE_STACK_DEPTH: *out = context->texture_top + 1; return 1;
+    case GL_MAX_MODELVIEW_STACK_DEPTH: *out = SXGL_MODELVIEW_DEPTH; return 1;
+    case GL_MAX_PROJECTION_STACK_DEPTH: *out = SXGL_PROJECTION_DEPTH; return 1;
+    case GL_MAX_TEXTURE_STACK_DEPTH: *out = SXGL_TEXTURE_DEPTH; return 1;
+    case GL_MAX_LIGHTS: *out = SXGL_MAX_LIGHTS; return 1;
+    case GL_MAX_TEXTURE_SIZE: *out = SXGL_MAX_TEXTURE_SIZE; return 1;
+    case GL_MATRIX_MODE: *out = (GLint)context->matrix_mode; return 1;
+    case GL_TEXTURE_BINDING_2D: *out = (GLint)context->bound_texture; return 1;
+    case GL_CULL_FACE_MODE: *out = (GLint)context->cull_mode; return 1;
+    case GL_FRONT_FACE: *out = (GLint)context->front_face; return 1;
+    case GL_DEPTH_WRITEMASK: *out = context->depth_mask; return 1;
+    case GL_DEPTH_FUNC: *out = (GLint)context->depth_func; return 1;
+    case GL_ALPHA_TEST_FUNC: *out = (GLint)context->alpha_func; return 1;
+    case GL_BLEND_SRC: *out = (GLint)context->blend_source; return 1;
+    case GL_BLEND_DST: *out = (GLint)context->blend_destination; return 1;
+    case GL_FOG_MODE: *out = (GLint)context->fog_mode; return 1;
+    case GL_PERSPECTIVE_CORRECTION_HINT: *out = (GLint)context->perspective_hint; return 1;
+    case GL_FOG_HINT: *out = (GLint)context->fog_hint; return 1;
+    case GL_VERTEX_ARRAY_SIZE: *out = context->vertex_array.size; return 1;
+    case GL_VERTEX_ARRAY_TYPE: *out = (GLint)context->vertex_array.type; return 1;
+    case GL_VERTEX_ARRAY_STRIDE: *out = context->vertex_array.stride; return 1;
+    case GL_NORMAL_ARRAY_TYPE: *out = (GLint)context->normal_array.type; return 1;
+    case GL_NORMAL_ARRAY_STRIDE: *out = context->normal_array.stride; return 1;
+    case GL_COLOR_ARRAY_SIZE: *out = context->colour_array.size; return 1;
+    case GL_COLOR_ARRAY_TYPE: *out = (GLint)context->colour_array.type; return 1;
+    case GL_COLOR_ARRAY_STRIDE: *out = context->colour_array.stride; return 1;
+    case GL_TEXTURE_COORD_ARRAY_SIZE: *out = context->tex_array.size; return 1;
+    case GL_TEXTURE_COORD_ARRAY_TYPE: *out = (GLint)context->tex_array.type; return 1;
+    case GL_TEXTURE_COORD_ARRAY_STRIDE: *out = context->tex_array.stride; return 1;
     default: return sxgl_get_pixel_store(context, name, out);
     }
 }
 
-/* Scalar or vector state shared by the queries. Colour values map linearly to integers. */
+/* Scalar or vector state shared by the queries. `colour` values (colours,
+ * normals, depths and the alpha reference) map linearly to integers. */
 static int sxgl_get_state(struct sxgl_context* context, GLenum name, float out[4], int* colour)
 {
     const float* pixel = sxgl_pixel_transfer_real(&context->transfer, name);
@@ -1131,6 +1196,47 @@ static int sxgl_get_state(struct sxgl_context* context, GLenum name, float out[4
         return 1;
     }
     switch (name) {
+    case GL_CURRENT_COLOR:
+        memcpy(out, context->current_colour, sizeof(context->current_colour));
+        *colour = 1;
+        return 4;
+    case GL_CURRENT_NORMAL:
+        memcpy(out, context->current_normal, sizeof(context->current_normal));
+        *colour = 1;
+        return 3;
+    case GL_CURRENT_TEXTURE_COORDS:
+        sxgl_set4(out, context->current_tex[0], context->current_tex[1], 0.0f, 1.0f);
+        return 4;
+    case GL_COLOR_CLEAR_VALUE:
+        memcpy(out, context->clear_colour, sizeof(context->clear_colour));
+        *colour = 1;
+        return 4;
+    case GL_DEPTH_CLEAR_VALUE:
+        out[0] = context->clear_depth;
+        *colour = 1;
+        return 1;
+    case GL_DEPTH_RANGE:
+        out[0] = context->depth_near;
+        out[1] = context->depth_far;
+        *colour = 1;
+        return 2;
+    case GL_ALPHA_TEST_REF:
+        out[0] = context->alpha_reference;
+        *colour = 1;
+        return 1;
+    case GL_FOG_COLOR:
+        memcpy(out, context->fog_colour, sizeof(context->fog_colour));
+        *colour = 1;
+        return 4;
+    case GL_FOG_DENSITY:
+        out[0] = context->fog_density;
+        return 1;
+    case GL_FOG_START:
+        out[0] = context->fog_start;
+        return 1;
+    case GL_FOG_END:
+        out[0] = context->fog_end;
+        return 1;
     case GL_CURRENT_RASTER_POSITION:
         memcpy(out, context->raster.position, sizeof(context->raster.position));
         return 4;
@@ -1157,15 +1263,6 @@ static int sxgl_get_state(struct sxgl_context* context, GLenum name, float out[4
         }
         return 4;
     }
-    case GL_POLYGON_OFFSET_POINT:
-        out[0] = (float)context->polygon_offset_point;
-        return 1;
-    case GL_POLYGON_OFFSET_LINE:
-        out[0] = (float)context->polygon_offset_line;
-        return 1;
-    case GL_POLYGON_OFFSET_FILL:
-        out[0] = (float)context->polygon_offset_fill;
-        return 1;
     case GL_POLYGON_OFFSET_FACTOR:
         out[0] = context->polygon_offset_factor;
         return 1;
@@ -1177,9 +1274,6 @@ static int sxgl_get_state(struct sxgl_context* context, GLenum name, float out[4
         return 1;
     case GL_LINE_WIDTH:
         out[0] = context->line_width;
-        return 1;
-    case GL_LINE_STIPPLE:
-        out[0] = (float)context->line_stipple;
         return 1;
     case GL_LINE_STIPPLE_PATTERN:
         out[0] = (float)context->line_stipple_pattern;
@@ -1206,161 +1300,148 @@ static int sxgl_get_state(struct sxgl_context* context, GLenum name, float out[4
     case GL_SHADE_MODEL:
         out[0] = (float)context->shade_model;
         return 1;
-    case GL_TEXTURE_STACK_DEPTH:
-        out[0] = (float)(context->texture_top + 1);
-        return 1;
-    case GL_MAX_TEXTURE_STACK_DEPTH:
-        out[0] = (float)SXGL_TEXTURE_DEPTH;
-        return 1;
-    case GL_MAX_LIGHTS:
-        out[0] = (float)SXGL_MAX_LIGHTS;
-        return 1;
     default:
         return 0;
     }
 }
 
+static int* sxgl_capability(struct sxgl_context* context, GLenum capability);
+static struct sxgl_array* sxgl_array_for(struct sxgl_context* context, GLenum array);
+
+/* What glEnable, or glEnableClientState, switches: both are queried alike. */
+static const int* sxgl_flag(struct sxgl_context* context, GLenum name)
+{
+    const int* flag = sxgl_capability(context, name);
+    const struct sxgl_array* array = sxgl_array_for(context, name);
+
+    return flag != 0 ? flag : array != 0 ? &array->enabled : 0;
+}
+
+/* Every glGet (section 6.1.2): the values of `name` and how many there are,
+ * 0 for a name that is not one. The four entry points only convert. */
+static int sxgl_query(struct sxgl_context* context, GLenum name, double out[16], int* colour, const char* call)
+{
+    const int* flag = sxgl_flag(context, name);
+    float values[16];
+    GLuint stencil;
+    GLint integer;
+    int count;
+    int index;
+
+    *colour = 0;
+    if (flag != 0) {
+        out[0] = *flag ? 1.0 : 0.0;
+        return 1;
+    }
+    if (sxgl_get_stencil_state(context, name, &stencil)) {
+        out[0] = (double)stencil;
+        return 1;
+    }
+    if (name == GL_VIEWPORT) {
+        out[0] = context->viewport_x;
+        out[1] = context->viewport_y;
+        out[2] = context->viewport_width;
+        out[3] = context->viewport_height;
+        return 4;
+    }
+    if (name == GL_SCISSOR_BOX) {
+        out[0] = context->scissor_x;
+        out[1] = context->scissor_y;
+        out[2] = context->scissor_width;
+        out[3] = context->scissor_height;
+        return 4;
+    }
+    if (sxgl_get_pixel_integer(context, name, &integer)) {
+        out[0] = integer;
+        return 1;
+    }
+    count = sxgl_get_matrix(context, name, values) ? 16 : sxgl_get_state(context, name, values, colour);
+    if (count == 0) {
+        sxgl_raise(context, GL_INVALID_ENUM, call, 0);
+    }
+    for (index = 0; index < count; ++index) {
+        out[index] = values[index];
+    }
+    return count;
+}
+
 void glGetBooleanv(GLenum name, GLboolean* out)
 {
     struct sxgl_context* context = sxgl_enter("glGetBooleanv");
-    GLuint stencil;
-    GLint storage;
-    float values[4];
-    int colour, count, channel;
+    double values[16];
+    int colour;
+    int count;
+    int index;
 
     if (context == 0 || out == 0) {
         return;
     }
-    if (sxgl_get_stencil_state(context, name, &stencil)) {
-        *out = stencil != 0 ? GL_TRUE : GL_FALSE;
-        return;
-    }
-    if (sxgl_get_pixel_integer(context, name, &storage)) {
-        *out = storage != 0 ? GL_TRUE : GL_FALSE;
-        return;
-    }
-    count = sxgl_get_state(context, name, values, &colour);
-    if (count == 0) {
-        sxgl_raise(context, GL_INVALID_ENUM, "glGetBooleanv", 0);
-        return;
-    }
-    for (channel = 0; channel < count; ++channel) {
-        out[channel] = values[channel] != 0.0f ? GL_TRUE : GL_FALSE;
+    count = sxgl_query(context, name, values, &colour, "glGetBooleanv");
+    for (index = 0; index < count; ++index) {
+        out[index] = values[index] != 0.0 ? GL_TRUE : GL_FALSE;
     }
 }
 
 void glGetIntegerv(GLenum name, GLint* out)
 {
     struct sxgl_context* context = sxgl_enter("glGetIntegerv");
-    GLuint stencil;
+    double values[16];
+    int colour;
+    int count;
+    int index;
 
     if (context == 0 || out == 0) {
         return;
     }
-    if (sxgl_get_stencil_state(context, name, &stencil)) {
-        *out = stencil > INT_MAX ? INT_MAX : (GLint)stencil;
-        return;
-    }
-    if (sxgl_get_pixel_integer(context, name, out)) {
-        return;
-    }
-    switch (name) {
-    case GL_VIEWPORT:
-        out[0] = context->viewport_x;
-        out[1] = context->viewport_y;
-        out[2] = context->viewport_width;
-        out[3] = context->viewport_height;
-        return;
-    case GL_MATRIX_MODE:
-        out[0] = (GLint)context->matrix_mode;
-        return;
-    case GL_MAX_TEXTURE_SIZE:
-        out[0] = SXGL_MAX_TEXTURE_SIZE;
-        return;
-    case GL_MAX_MODELVIEW_STACK_DEPTH:
-        out[0] = SXGL_MODELVIEW_DEPTH;
-        return;
-    case GL_MAX_PROJECTION_STACK_DEPTH:
-        out[0] = SXGL_PROJECTION_DEPTH;
-        return;
-    case GL_TEXTURE_BINDING_2D:
-        out[0] = (GLint)context->bound_texture;
-        return;
-    default: {
-        GLfloat matrix[16];
-        int colour;
-        int count;
-        int index;
-        count = sxgl_get_state(context, name, matrix, &colour);
-        if (count != 0) {
-            for (index = 0; index < count; ++index) {
-                if (name == GL_POINT_SIZE || name == GL_LINE_WIDTH ||
-                    name == GL_POLYGON_OFFSET_FACTOR || name == GL_POLYGON_OFFSET_UNITS ||
-                    name == GL_CURRENT_RASTER_POSITION || name == GL_CURRENT_RASTER_DISTANCE ||
-                    name == GL_CURRENT_RASTER_TEXTURE_COORDS || sxgl_pixel_transfer_real(&context->transfer, name) != 0) {
-                    GLfloat rounded = roundf(matrix[index]);
-                    if (rounded >= (float)INT_MAX) {
-                        out[index] = INT_MAX;
-                    } else if (rounded <= (float)INT_MIN) {
-                        out[index] = INT_MIN;
-                    } else {
-                        out[index] = isnan(rounded) ? 0 : (GLint)rounded;
-                    }
-                } else {
-                    out[index] = colour ? sxgl_colour_to_int(matrix[index]) : (GLint)matrix[index];
-                }
-            }
-            return;
+    count = sxgl_query(context, name, values, &colour, "glGetIntegerv");
+    for (index = 0; index < count; ++index) {
+        double rounded = round(values[index]);
+        if (isnan(rounded)) {
+            out[index] = 0;
+        } else if (colour) {
+            out[index] = sxgl_colour_to_int((float)values[index]);
+        } else if (rounded >= (double)INT_MAX) {
+            out[index] = INT_MAX;
+        } else if (rounded <= (double)INT_MIN) {
+            out[index] = INT_MIN;
+        } else {
+            out[index] = (GLint)rounded;
         }
-        if (sxgl_get_matrix(context, name, matrix)) {
-            for (index = 0; index < 16; ++index) {
-                out[index] = (GLint)matrix[index];
-            }
-            return;
-        }
-        sxgl_raise(context, GL_INVALID_ENUM, "glGetIntegerv", 0);
-        return;
-    }
     }
 }
 
 void glGetFloatv(GLenum name, GLfloat* out)
 {
     struct sxgl_context* context = sxgl_enter("glGetFloatv");
-    GLuint stencil;
-    GLint storage;
+    double values[16];
+    int colour;
+    int count;
+    int index;
 
     if (context == 0 || out == 0) {
         return;
     }
-    if (sxgl_get_stencil_state(context, name, &stencil)) {
-        *out = (GLfloat)stencil;
+    count = sxgl_query(context, name, values, &colour, "glGetFloatv");
+    for (index = 0; index < count; ++index) {
+        out[index] = (GLfloat)values[index];
+    }
+}
+
+void glGetDoublev(GLenum name, GLdouble* out)
+{
+    struct sxgl_context* context = sxgl_enter("glGetDoublev");
+    double values[16];
+    int colour;
+    int count;
+    int index;
+
+    if (context == 0 || out == 0) {
         return;
     }
-    if (sxgl_get_pixel_integer(context, name, &storage)) {
-        *out = (GLfloat)storage;
-        return;
+    count = sxgl_query(context, name, values, &colour, "glGetDoublev");
+    for (index = 0; index < count; ++index) {
+        out[index] = values[index];
     }
-    if (sxgl_get_matrix(context, name, out)) {
-        return;
-    }
-    {
-        float found[4];
-        int colour;
-        int count = sxgl_get_state(context, name, found, &colour);
-        if (count != 0) {
-            memcpy(out, found, (size_t)count * sizeof(float));
-            return;
-        }
-    }
-    if (name == GL_VIEWPORT) {
-        out[0] = (GLfloat)context->viewport_x;
-        out[1] = (GLfloat)context->viewport_y;
-        out[2] = (GLfloat)context->viewport_width;
-        out[3] = (GLfloat)context->viewport_height;
-        return;
-    }
-    sxgl_raise(context, GL_INVALID_ENUM, "glGetFloatv", 0);
 }
 
 void glFlush(void)
@@ -1398,6 +1479,12 @@ void glHint(GLenum target, GLenum mode)
     if ((target != GL_PERSPECTIVE_CORRECTION_HINT && target != GL_FOG_HINT) ||
         (mode != GL_DONT_CARE && mode != GL_FASTEST && mode != GL_NICEST)) {
         sxgl_raise(context, GL_INVALID_ENUM, "glHint", 0);
+        return;
+    }
+    if (target == GL_FOG_HINT) {
+        context->fog_hint = mode;
+    } else {
+        context->perspective_hint = mode;
     }
 }
 
@@ -1484,12 +1571,12 @@ void glDisable(GLenum capability)
 GLboolean glIsEnabled(GLenum capability)
 {
     struct sxgl_context* context = sxgl_enter("glIsEnabled");
-    int* flag;
+    const int* flag;
 
     if (context == 0) {
         return GL_FALSE;
     }
-    flag = sxgl_capability(context, capability);
+    flag = sxgl_flag(context, capability);
     if (flag == 0) {
         sxgl_raise(context, GL_INVALID_ENUM, "glIsEnabled", 0);
         return GL_FALSE;
@@ -7125,4 +7212,278 @@ GLboolean glIsList(GLuint list)
     struct sxgl_context* context = sxgl_enter("glIsList");
 
     return context != 0 && sxgl_list_exists(&context->lists, list) ? GL_TRUE : GL_FALSE;
+}
+
+/* ------------------------------------------------------------------------
+ * Attribute stacks (OpenGL 1.1, section 6.1.11; the groups are tables 6.5 to
+ * 6.25)
+ * ------------------------------------------------------------------------ */
+
+/* What glPushAttrib saved: `state` holds the fields of the groups in `mask`,
+ * and nothing else in it is defined. */
+struct sxgl_attrib {
+    GLbitfield mask;
+    GLenum min_filter; /* the bound texture's, with GL_TEXTURE_BIT */
+    GLenum mag_filter;
+    GLenum wrap_s;
+    GLenum wrap_t;
+    struct sxgl_context state;
+};
+
+/* Copies the groups in `mask`: the same list saves and restores. A state
+ * variable added to the context joins its group here, and a capability
+ * GL_ENABLE_BIT as well. */
+static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context* from, GLbitfield mask)
+{
+    int index;
+
+#define COPY(field) memcpy(&to->field, &from->field, sizeof(to->field))
+    if (mask & GL_CURRENT_BIT) {
+        COPY(current_colour);
+        COPY(current_normal);
+        COPY(current_tex);
+        COPY(raster);
+    }
+    if (mask & GL_POINT_BIT) {
+        COPY(point_size);
+    }
+    if (mask & GL_LINE_BIT) {
+        COPY(line_stipple);
+        COPY(line_width);
+        COPY(line_stipple_repeat);
+        COPY(line_stipple_pattern);
+    }
+    if (mask & GL_POLYGON_BIT) {
+        COPY(cull_face);
+        COPY(cull_mode);
+        COPY(front_face);
+        COPY(polygon_offset_point);
+        COPY(polygon_offset_line);
+        COPY(polygon_offset_fill);
+        COPY(polygon_offset_factor);
+        COPY(polygon_offset_units);
+    }
+    if (mask & GL_PIXEL_MODE_BIT) {
+        /* Not the pixel maps. */
+        COPY(transfer.scale);
+        COPY(transfer.bias);
+        COPY(transfer.zoom);
+        COPY(transfer.map_colour);
+        COPY(transfer.map_stencil);
+        COPY(transfer.index_shift);
+        COPY(transfer.index_offset);
+    }
+    if (mask & GL_LIGHTING_BIT) {
+        COPY(lighting);
+        COPY(colour_material);
+        COPY(colour_material_face);
+        COPY(colour_material_mode);
+        COPY(lights);
+        COPY(light_model_ambient);
+        COPY(light_model_local_viewer);
+        COPY(light_model_two_side);
+        COPY(materials);
+        COPY(shade_model);
+    }
+    if (mask & GL_FOG_BIT) {
+        COPY(fog);
+        COPY(fog_mode);
+        COPY(fog_density);
+        COPY(fog_start);
+        COPY(fog_end);
+        COPY(fog_colour);
+    }
+    if (mask & GL_DEPTH_BUFFER_BIT) {
+        COPY(depth_test);
+        COPY(depth_func);
+        COPY(depth_mask);
+        COPY(clear_depth);
+    }
+    if (mask & GL_STENCIL_BUFFER_BIT) {
+        COPY(stencil_state);
+        COPY(clear_stencil);
+    }
+    if (mask & GL_VIEWPORT_BIT) {
+        COPY(viewport_x);
+        COPY(viewport_y);
+        COPY(viewport_width);
+        COPY(viewport_height);
+        COPY(depth_near);
+        COPY(depth_far);
+    }
+    if (mask & GL_TRANSFORM_BIT) {
+        COPY(matrix_mode);
+        COPY(normalize);
+    }
+    if (mask & GL_ENABLE_BIT) {
+        COPY(depth_test);
+        COPY(stencil_state.enabled);
+        COPY(cull_face);
+        COPY(polygon_offset_point);
+        COPY(polygon_offset_line);
+        COPY(polygon_offset_fill);
+        COPY(lighting);
+        COPY(colour_material);
+        COPY(fog);
+        COPY(normalize);
+        COPY(alpha_test);
+        COPY(blend);
+        COPY(scissor_test);
+        COPY(line_stipple);
+        COPY(texture_2d);
+        for (index = 0; index < 4; ++index) {
+            COPY(tex_gen[index].enabled);
+        }
+        for (index = 0; index < SXGL_MAX_LIGHTS; ++index) {
+            COPY(lights[index].enabled);
+        }
+    }
+    if (mask & GL_COLOR_BUFFER_BIT) {
+        COPY(alpha_test);
+        COPY(alpha_func);
+        COPY(alpha_reference);
+        COPY(blend);
+        COPY(blend_source);
+        COPY(blend_destination);
+        COPY(clear_colour);
+        COPY(colour_mask);
+    }
+    if (mask & GL_HINT_BIT) {
+        COPY(perspective_hint);
+        COPY(fog_hint);
+    }
+    if (mask & GL_LIST_BIT) {
+        COPY(lists.base);
+    }
+    if (mask & GL_TEXTURE_BIT) {
+        COPY(texture_2d);
+        COPY(bound_texture);
+        COPY(texture_env);
+        COPY(tex_gen);
+    }
+    if (mask & GL_SCISSOR_BIT) {
+        COPY(scissor_test);
+        COPY(scissor_x);
+        COPY(scissor_y);
+        COPY(scissor_width);
+        COPY(scissor_height);
+    }
+#undef COPY
+}
+
+void glPushAttrib(GLbitfield mask)
+{
+    SXGL_SAVE(glPushAttrib, "u", (unsigned)mask);
+    struct sxgl_context* context = sxgl_enter("glPushAttrib");
+    const struct sxgl_texture* texture;
+    struct sxgl_attrib* entry;
+
+    if (context == 0) {
+        return;
+    }
+    if (context->attrib_top >= SXGL_ATTRIB_DEPTH) {
+        sxgl_raise(context, GL_STACK_OVERFLOW, "glPushAttrib", 0);
+        return;
+    }
+    entry = context->attribs[context->attrib_top];
+    if (entry == 0) {
+        entry = (struct sxgl_attrib*)malloc(sizeof(*entry));
+        if (entry == 0) {
+            sxgl_raise(context, GL_OUT_OF_MEMORY, "glPushAttrib", 0);
+            return;
+        }
+        context->attribs[context->attrib_top] = entry;
+    }
+    entry->mask = mask;
+    sxgl_copy_attribs(&entry->state, context, mask);
+    texture = sxgl_texture_object(context, context->bound_texture);
+    if ((mask & GL_TEXTURE_BIT) != 0 && texture != 0) {
+        entry->min_filter = texture->min_filter;
+        entry->mag_filter = texture->mag_filter;
+        entry->wrap_s = texture->wrap_s;
+        entry->wrap_t = texture->wrap_t;
+    }
+    context->attrib_top += 1;
+}
+
+void glPopAttrib(void)
+{
+    SXGL_SAVE(glPopAttrib, "");
+    struct sxgl_context* context = sxgl_enter("glPopAttrib");
+    const struct sxgl_attrib* entry;
+
+    if (context == 0) {
+        return;
+    }
+    if (context->attrib_top == 0) {
+        sxgl_raise(context, GL_STACK_UNDERFLOW, "glPopAttrib", 0);
+        return;
+    }
+    context->attrib_top -= 1;
+    entry = context->attribs[context->attrib_top];
+    sxgl_copy_attribs(context, &entry->state, entry->mask);
+    if ((entry->mask & GL_TEXTURE_BIT) != 0 && context->bound_texture != 0) {
+        struct sxgl_texture* texture = sxgl_texture_object(context, context->bound_texture);
+        if (texture != 0) {
+            texture->min_filter = entry->min_filter;
+            texture->mag_filter = entry->mag_filter;
+            texture->wrap_s = entry->wrap_s;
+            texture->wrap_t = entry->wrap_t;
+        } else {
+            /* Deleted since: deletion unbinds, here as anywhere. */
+            context->bound_texture = 0;
+        }
+    }
+    context->pipeline_dirty = 1;
+    /* The colour, the material or the tracking itself may have changed. */
+    if (entry->mask & (GL_CURRENT_BIT | GL_LIGHTING_BIT | GL_ENABLE_BIT)) {
+        sxgl_track_colour(context);
+    }
+}
+
+void glPushClientAttrib(GLbitfield mask)
+{
+    struct sxgl_context* context = sxgl_enter("glPushClientAttrib");
+    struct sxgl_client_attrib* entry;
+
+    if (context == 0) {
+        return;
+    }
+    if (context->client_attrib_top >= SXGL_CLIENT_ATTRIB_DEPTH) {
+        sxgl_raise(context, GL_STACK_OVERFLOW, "glPushClientAttrib", 0);
+        return;
+    }
+    entry = &context->client_attribs[context->client_attrib_top++];
+    entry->mask = mask;
+    memcpy(entry->pack, context->pack, sizeof(entry->pack));
+    memcpy(entry->unpack, context->unpack, sizeof(entry->unpack));
+    entry->arrays[0] = context->vertex_array;
+    entry->arrays[1] = context->colour_array;
+    entry->arrays[2] = context->normal_array;
+    entry->arrays[3] = context->tex_array;
+}
+
+void glPopClientAttrib(void)
+{
+    struct sxgl_context* context = sxgl_enter("glPopClientAttrib");
+    const struct sxgl_client_attrib* entry;
+
+    if (context == 0) {
+        return;
+    }
+    if (context->client_attrib_top == 0) {
+        sxgl_raise(context, GL_STACK_UNDERFLOW, "glPopClientAttrib", 0);
+        return;
+    }
+    entry = &context->client_attribs[--context->client_attrib_top];
+    if (entry->mask & GL_CLIENT_PIXEL_STORE_BIT) {
+        memcpy(context->pack, entry->pack, sizeof(context->pack));
+        memcpy(context->unpack, entry->unpack, sizeof(context->unpack));
+    }
+    if (entry->mask & GL_CLIENT_VERTEX_ARRAY_BIT) {
+        context->vertex_array = entry->arrays[0];
+        context->colour_array = entry->arrays[1];
+        context->normal_array = entry->arrays[2];
+        context->tex_array = entry->arrays[3];
+    }
 }

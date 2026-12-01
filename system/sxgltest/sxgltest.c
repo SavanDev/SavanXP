@@ -9,8 +9,8 @@
  * perspective textured quad under fog; then OpenGL 1.1 lighting, which both
  * backends take as lit vertex colours, mipmaps, points and lines, polygon
  * depth offset, colour masks, stencil, bitmaps, pixel rectangles and texture
- * coordinates (texture matrix, glTexGen, projective q), and display lists
- * against the scenes they record. The two rasterizers do
+ * coordinates (texture matrix, glTexGen, projective q), display lists against
+ * the scenes they record, and a scene drawn after glPopAttrib undid another. The two rasterizers do
  * not agree on every edge pixel, so the check is a tolerance per channel and a
  * budget of pixels allowed past it.
  *
@@ -1155,6 +1155,46 @@ static void draw_listed_points_and_lines(void)
     draw_listed(draw_points_and_lines);
 }
 
+/* Moves the state both backends translate, draws with it, and lets
+ * glPopAttrib undo it: the scene after it is the one drawn without. */
+static void draw_after_pop(void)
+{
+    static const float red[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    draw_points_and_lines();
+    glEnable(GL_LIGHTING);
+    glEnable(GL_COLOR_MATERIAL);
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, red);
+    glShadeModel(GL_FLAT);
+    glEnable(GL_FOG);
+    glFogi(GL_FOG_MODE, GL_LINEAR);
+    glFogfv(GL_FOG_COLOR, red);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_NEVER, 1, 0xff);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_NEVER, 0.5f);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ZERO, GL_ONE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_NEVER);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_FRONT_AND_BACK);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(5.0f, 5.0f);
+    glColorMask(GL_FALSE, GL_TRUE, GL_FALSE, GL_TRUE);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(3, 3, 5, 5);
+    glViewport(7, 7, 20, 20);
+    glDepthRange(0.4, 0.6);
+    glBegin(GL_QUADS);
+    quad(-1.0f, -1.0f, 1.0f, 1.0f, 0.0f);
+    glEnd();
+    glPopAttrib();
+    draw_scene();
+}
+
 static int channel_distance(uint32_t a, uint32_t b, int shift)
 {
     int left = (int)((a >> shift) & 0xffu);
@@ -1407,6 +1447,8 @@ int main(void)
     check_listed("display list: scene", draw_scene, draw_listed_scene, software_context, &software, gpu_context, &gpu);
     check_listed("display list: points and lines", draw_points_and_lines, draw_listed_points_and_lines,
         software_context, &software, gpu_context, &gpu);
+    /* What glPopAttrib restores, each backend draws with. */
+    check_listed("attribute stack", draw_scene, draw_after_pop, software_context, &software, gpu_context, &gpu);
     check(sxgl_context_backend(gpu_context) == gpu_backend, "the selected backend stays active");
 
     sxgl_context_destroy(gpu_context);

@@ -34,6 +34,7 @@ static const struct sxgl_proc_entry g_core_procs[] = {
     SXGL_PROC(glGetBooleanv),
     SXGL_PROC(glGetIntegerv),
     SXGL_PROC(glGetFloatv),
+    SXGL_PROC(glGetDoublev),
     SXGL_PROC(glFlush),
     SXGL_PROC(glFinish),
     SXGL_PROC(glHint),
@@ -179,6 +180,10 @@ static const struct sxgl_proc_entry g_core_procs[] = {
     SXGL_PROC(glGenLists),
     SXGL_PROC(glDeleteLists),
     SXGL_PROC(glIsList),
+    SXGL_PROC(glPushAttrib),
+    SXGL_PROC(glPopAttrib),
+    SXGL_PROC(glPushClientAttrib),
+    SXGL_PROC(glPopClientAttrib),
 };
 
 /* GL_EXT_bgra is a pixel format: it adds a token and no entry point. */

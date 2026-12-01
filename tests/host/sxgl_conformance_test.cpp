@@ -166,7 +166,7 @@ SXGL_CASE("binding", an_absent_name_resolves_to_null)
 {
     // GL 1.1 calls SxGL does not implement yet: absent, not stubbed.
     for (const char* name : {"glPolygonMode", "glLogicOp", "glMap1f",
-             "glPolygonStipple", "glClipPlane", "glPushAttrib"}) {
+             "glPolygonStipple", "glClipPlane", "glArrayElement"}) {
         check(sxgl_get_proc_address(name) == nullptr, std::string(name) + " is absent");
     }
     check(sxgl_get_proc_address("glclear") == nullptr, "names are case-sensitive");
@@ -2476,7 +2476,7 @@ GLint integer(GLenum name)
 SXGL_CASE("display lists", every_command_is_recorded_or_immediate_as_specified)
 {
     const std::set<std::string> immediate = {"glFlush", "glFinish", "glGetBooleanv", "glGetIntegerv", "glGetFloatv",
-        "glGetLightfv", "glGetLightiv", "glGetMaterialfv", "glGetMaterialiv", "glGetTexGeniv", "glGetTexGenfv",
+        "glGetDoublev", "glPushClientAttrib", "glPopClientAttrib", "glGetLightfv", "glGetLightiv", "glGetMaterialfv", "glGetMaterialiv", "glGetTexGeniv", "glGetTexGenfv",
         "glGetTexGendv", "glGetPixelMapfv", "glGetPixelMapuiv", "glGetPixelMapusv", "glReadPixels", "glGenTextures",
         "glDeleteTextures", "glPixelStorei", "glPixelStoref", "glEnableClientState", "glDisableClientState",
         "glVertexPointer", "glColorPointer", "glNormalPointer", "glTexCoordPointer", "glNewList", "glEndList",
@@ -2879,6 +2879,401 @@ SXGL_CASE("display lists", a_long_list_grows)
         all = all && pixel(context, index % 64, 63 - index / 64) == want;
     }
     check(all, "4096 coloured vertices come back");
+}
+
+// Every state variable that glGet returns, with the groups that hold it
+// (OpenGL 1.1, tables 6.5 to 6.25), and a command that moves all of them.
+struct GroupedState {
+    GLenum name;
+    GLbitfield groups;
+};
+
+const std::vector<GroupedState>& grouped_state()
+{
+    static std::vector<GroupedState> all = {
+        {GL_CURRENT_COLOR, GL_CURRENT_BIT}, {GL_CURRENT_NORMAL, GL_CURRENT_BIT},
+        {GL_CURRENT_TEXTURE_COORDS, GL_CURRENT_BIT}, {GL_CURRENT_RASTER_POSITION, GL_CURRENT_BIT},
+        {GL_CURRENT_RASTER_COLOR, GL_CURRENT_BIT}, {GL_CURRENT_RASTER_TEXTURE_COORDS, GL_CURRENT_BIT},
+        {GL_CURRENT_RASTER_DISTANCE, GL_CURRENT_BIT}, {GL_POINT_SIZE, GL_POINT_BIT},
+        {GL_LINE_WIDTH, GL_LINE_BIT}, {GL_LINE_STIPPLE_PATTERN, GL_LINE_BIT}, {GL_LINE_STIPPLE_REPEAT, GL_LINE_BIT},
+        {GL_LINE_STIPPLE, GL_LINE_BIT | GL_ENABLE_BIT}, {GL_CULL_FACE, GL_POLYGON_BIT | GL_ENABLE_BIT},
+        {GL_CULL_FACE_MODE, GL_POLYGON_BIT}, {GL_FRONT_FACE, GL_POLYGON_BIT},
+        {GL_POLYGON_OFFSET_FACTOR, GL_POLYGON_BIT}, {GL_POLYGON_OFFSET_UNITS, GL_POLYGON_BIT},
+        {GL_POLYGON_OFFSET_POINT, GL_POLYGON_BIT | GL_ENABLE_BIT},
+        {GL_POLYGON_OFFSET_LINE, GL_POLYGON_BIT | GL_ENABLE_BIT},
+        {GL_POLYGON_OFFSET_FILL, GL_POLYGON_BIT | GL_ENABLE_BIT},
+        {GL_MAP_COLOR, GL_PIXEL_MODE_BIT}, {GL_MAP_STENCIL, GL_PIXEL_MODE_BIT}, {GL_INDEX_SHIFT, GL_PIXEL_MODE_BIT},
+        {GL_INDEX_OFFSET, GL_PIXEL_MODE_BIT}, {GL_ZOOM_X, GL_PIXEL_MODE_BIT}, {GL_ZOOM_Y, GL_PIXEL_MODE_BIT},
+        {GL_RED_SCALE, GL_PIXEL_MODE_BIT}, {GL_DEPTH_BIAS, GL_PIXEL_MODE_BIT},
+        // Pixel maps and pixel storage are in no server group.
+        {GL_PIXEL_MAP_R_TO_R_SIZE, 0}, {GL_UNPACK_ROW_LENGTH, 0}, {GL_VERTEX_ARRAY, 0},
+        {GL_LIGHTING, GL_LIGHTING_BIT | GL_ENABLE_BIT}, {GL_COLOR_MATERIAL, GL_LIGHTING_BIT | GL_ENABLE_BIT},
+        {GL_COLOR_MATERIAL_FACE, GL_LIGHTING_BIT}, {GL_COLOR_MATERIAL_PARAMETER, GL_LIGHTING_BIT},
+        {GL_SHADE_MODEL, GL_LIGHTING_BIT}, {GL_LIGHT_MODEL_AMBIENT, GL_LIGHTING_BIT},
+        {GL_LIGHT_MODEL_LOCAL_VIEWER, GL_LIGHTING_BIT}, {GL_LIGHT_MODEL_TWO_SIDE, GL_LIGHTING_BIT},
+        {GL_FOG, GL_FOG_BIT | GL_ENABLE_BIT}, {GL_FOG_MODE, GL_FOG_BIT}, {GL_FOG_DENSITY, GL_FOG_BIT},
+        {GL_FOG_START, GL_FOG_BIT}, {GL_FOG_END, GL_FOG_BIT}, {GL_FOG_COLOR, GL_FOG_BIT},
+        {GL_DEPTH_TEST, GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT}, {GL_DEPTH_FUNC, GL_DEPTH_BUFFER_BIT},
+        {GL_DEPTH_WRITEMASK, GL_DEPTH_BUFFER_BIT}, {GL_DEPTH_CLEAR_VALUE, GL_DEPTH_BUFFER_BIT},
+        {GL_STENCIL_TEST, GL_STENCIL_BUFFER_BIT | GL_ENABLE_BIT}, {GL_STENCIL_FUNC, GL_STENCIL_BUFFER_BIT},
+        {GL_STENCIL_REF, GL_STENCIL_BUFFER_BIT}, {GL_STENCIL_VALUE_MASK, GL_STENCIL_BUFFER_BIT},
+        {GL_STENCIL_FAIL, GL_STENCIL_BUFFER_BIT}, {GL_STENCIL_PASS_DEPTH_FAIL, GL_STENCIL_BUFFER_BIT},
+        {GL_STENCIL_PASS_DEPTH_PASS, GL_STENCIL_BUFFER_BIT}, {GL_STENCIL_CLEAR_VALUE, GL_STENCIL_BUFFER_BIT},
+        {GL_STENCIL_WRITEMASK, GL_STENCIL_BUFFER_BIT}, {GL_VIEWPORT, GL_VIEWPORT_BIT},
+        {GL_DEPTH_RANGE, GL_VIEWPORT_BIT}, {GL_MATRIX_MODE, GL_TRANSFORM_BIT},
+        {GL_NORMALIZE, GL_TRANSFORM_BIT | GL_ENABLE_BIT},
+        // Matrices and their stacks are in no group.
+        {GL_MODELVIEW_MATRIX, 0}, {GL_MODELVIEW_STACK_DEPTH, 0},
+        {GL_ALPHA_TEST, GL_COLOR_BUFFER_BIT | GL_ENABLE_BIT}, {GL_ALPHA_TEST_FUNC, GL_COLOR_BUFFER_BIT},
+        {GL_ALPHA_TEST_REF, GL_COLOR_BUFFER_BIT}, {GL_BLEND, GL_COLOR_BUFFER_BIT | GL_ENABLE_BIT},
+        {GL_BLEND_SRC, GL_COLOR_BUFFER_BIT}, {GL_BLEND_DST, GL_COLOR_BUFFER_BIT},
+        {GL_COLOR_CLEAR_VALUE, GL_COLOR_BUFFER_BIT}, {GL_COLOR_WRITEMASK, GL_COLOR_BUFFER_BIT},
+        {GL_PERSPECTIVE_CORRECTION_HINT, GL_HINT_BIT}, {GL_FOG_HINT, GL_HINT_BIT}, {GL_LIST_BASE, GL_LIST_BIT},
+        {GL_TEXTURE_2D, GL_TEXTURE_BIT | GL_ENABLE_BIT}, {GL_TEXTURE_BINDING_2D, GL_TEXTURE_BIT},
+        {GL_SCISSOR_TEST, GL_SCISSOR_BIT | GL_ENABLE_BIT}, {GL_SCISSOR_BOX, GL_SCISSOR_BIT},
+    };
+    if (all.back().name == GL_SCISSOR_BOX) {
+        for (GLenum index = 0; index < 4; ++index) {
+            all.push_back({GL_TEXTURE_GEN_S + index, GL_TEXTURE_BIT | GL_ENABLE_BIT});
+        }
+        for (GLenum index = 0; index < 8; ++index) {
+            all.push_back({GL_LIGHT0 + index, GL_LIGHTING_BIT | GL_ENABLE_BIT});
+        }
+    }
+    return all;
+}
+
+void move_all_state()
+{
+    static const float vector[4] = {0.5f, 0.25f, 0.75f, 0.125f};
+    static float positions[8] = {};
+    glColor4fv(vector);
+    glNormal3f(0.5f, 0.25f, 0.75f);
+    glTexCoord2f(0.5f, 0.25f);
+    glTranslatef(0.25f, 0.5f, 0.125f);
+    glRasterPos2f(0.0f, 0.0f);
+    glPushMatrix();
+    glPointSize(3.0f);
+    glLineWidth(5.0f);
+    glLineStipple(7, 0x1234);
+    glCullFace(GL_FRONT);
+    glFrontFace(GL_CW);
+    glPolygonOffset(2.0f, 3.0f);
+    glPixelTransferi(GL_MAP_COLOR, 1);
+    glPixelTransferi(GL_MAP_STENCIL, 1);
+    glPixelTransferi(GL_INDEX_SHIFT, 2);
+    glPixelTransferi(GL_INDEX_OFFSET, 3);
+    glPixelTransferf(GL_RED_SCALE, 0.5f);
+    glPixelTransferf(GL_DEPTH_BIAS, 0.5f);
+    glPixelZoom(2.0f, 3.0f);
+    glPixelMapfv(GL_PIXEL_MAP_R_TO_R, 2, vector);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 9);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(2, GL_FLOAT, 16, positions);
+    glColorMaterial(GL_FRONT, GL_DIFFUSE);
+    glShadeModel(GL_FLAT);
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, vector);
+    glLightModeli(GL_LIGHT_MODEL_LOCAL_VIEWER, 1);
+    glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, 1);
+    glFogi(GL_FOG_MODE, GL_LINEAR);
+    glFogf(GL_FOG_DENSITY, 0.5f);
+    glFogf(GL_FOG_START, 2.0f);
+    glFogf(GL_FOG_END, 3.0f);
+    glFogfv(GL_FOG_COLOR, vector);
+    glDepthFunc(GL_GREATER);
+    glDepthMask(GL_FALSE);
+    glClearDepth(0.25);
+    glStencilFunc(GL_EQUAL, 5, 0x0f);
+    glStencilOp(GL_INCR, GL_DECR, GL_REPLACE);
+    glStencilMask(0x3c);
+    glClearStencil(7);
+    glViewport(1, 2, 3, 4);
+    glDepthRange(0.25, 0.75);
+    glAlphaFunc(GL_LESS, 0.5f);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    glClearColor(0.5f, 0.25f, 0.75f, 0.125f);
+    glColorMask(GL_FALSE, GL_TRUE, GL_FALSE, GL_TRUE);
+    glHint(GL_PERSPECTIVE_CORRECTION_HINT, GL_NICEST);
+    glHint(GL_FOG_HINT, GL_FASTEST);
+    glListBase(77);
+    glBindTexture(GL_TEXTURE_2D, 5);
+    glScissor(5, 6, 7, 8);
+    for (const GroupedState& entry : grouped_state()) {
+        // A server capability is in GL_ENABLE_BIT, and nothing else is.
+        if (entry.groups & GL_ENABLE_BIT) {
+            glEnable(entry.name);
+        }
+    }
+    glMatrixMode(GL_PROJECTION);
+}
+
+std::vector<double> state_of(GLenum name)
+{
+    std::vector<double> values(16, -12345.0);
+    glGetDoublev(name, values.data());
+    return values;
+}
+
+SXGL_CASE("attribute groups", each_group_saves_its_state_and_no_other)
+{
+    const GLbitfield groups[] = {GL_CURRENT_BIT, GL_POINT_BIT, GL_LINE_BIT, GL_POLYGON_BIT, GL_POLYGON_STIPPLE_BIT,
+        GL_PIXEL_MODE_BIT, GL_LIGHTING_BIT, GL_FOG_BIT, GL_DEPTH_BUFFER_BIT, GL_ACCUM_BUFFER_BIT,
+        GL_STENCIL_BUFFER_BIT, GL_VIEWPORT_BIT, GL_TRANSFORM_BIT, GL_ENABLE_BIT, GL_COLOR_BUFFER_BIT, GL_HINT_BIT,
+        GL_EVAL_BIT, GL_LIST_BIT, GL_TEXTURE_BIT, GL_SCISSOR_BIT, GL_ALL_ATTRIB_BITS, 0u};
+    for (const GLbitfield group : groups) {
+        Context context(16, 16);
+        std::vector<std::vector<double>> before;
+        for (const GroupedState& entry : grouped_state()) {
+            before.push_back(state_of(entry.name));
+        }
+        glPushAttrib(group);
+        move_all_state();
+        std::string wrong;
+        size_t index = 0;
+        for (const GroupedState& entry : grouped_state()) {
+            if (state_of(entry.name) == before[index++]) {
+                wrong += " unmoved " + std::to_string(entry.name);
+            }
+        }
+        glPopAttrib();
+        index = 0;
+        for (const GroupedState& entry : grouped_state()) {
+            if ((state_of(entry.name) == before[index++]) != ((entry.groups & group) != 0)) {
+                wrong += " " + std::to_string(entry.name);
+            }
+        }
+        check(wrong.empty() && glGetError() == GL_NO_ERROR, "group " + std::to_string(group) + wrong);
+    }
+}
+
+SXGL_CASE("attribute groups", lights_materials_and_texgen_come_back)
+{
+    Context context(16, 16);
+    const float moved[4] = {0.5f, 0.25f, 0.75f, 0.125f};
+    float value[4];
+    glPushAttrib(GL_LIGHTING_BIT | GL_TEXTURE_BIT);
+    for (GLenum name : {GL_AMBIENT, GL_DIFFUSE, GL_SPECULAR, GL_POSITION, GL_SPOT_DIRECTION}) {
+        glLightfv(GL_LIGHT7, name, moved);
+    }
+    glLightf(GL_LIGHT7, GL_SPOT_CUTOFF, 45.0f);
+    glLightf(GL_LIGHT7, GL_LINEAR_ATTENUATION, 2.0f);
+    glMaterialfv(GL_BACK, GL_EMISSION, moved);
+    glMaterialf(GL_FRONT, GL_SHININESS, 9.0f);
+    glTexGeni(GL_T, GL_TEXTURE_GEN_MODE, GL_OBJECT_LINEAR);
+    glTexGenfv(GL_T, GL_EYE_PLANE, moved);
+    glPopAttrib();
+    glGetLightfv(GL_LIGHT7, GL_DIFFUSE, value);
+    check(value[0] == 0.0f && value[3] == 1.0f, "light colour");
+    glGetLightfv(GL_LIGHT7, GL_POSITION, value);
+    check(value[0] == 0.0f && value[2] == 1.0f && value[3] == 0.0f, "light position");
+    glGetLightfv(GL_LIGHT7, GL_SPOT_CUTOFF, value);
+    check(value[0] == 180.0f, "spot cutoff");
+    glGetLightfv(GL_LIGHT7, GL_LINEAR_ATTENUATION, value);
+    check(value[0] == 0.0f, "attenuation");
+    glGetMaterialfv(GL_BACK, GL_EMISSION, value);
+    check(value[0] == 0.0f, "back material");
+    glGetMaterialfv(GL_FRONT, GL_SHININESS, value);
+    check(value[0] == 0.0f, "front shininess");
+    GLint mode = 0;
+    glGetTexGeniv(GL_T, GL_TEXTURE_GEN_MODE, &mode);
+    glGetTexGenfv(GL_T, GL_EYE_PLANE, value);
+    check(mode == GL_EYE_LINEAR && value[0] == 0.0f && value[1] == 1.0f, "texgen mode and plane");
+}
+
+SXGL_CASE("attribute groups", colour_material_tracks_what_was_restored)
+{
+    Context context(16, 16);
+    float value[4];
+    glEnable(GL_COLOR_MATERIAL);
+    glColor3f(1.0f, 0.0f, 0.0f);
+    glPushAttrib(GL_CURRENT_BIT);
+    glColor3f(0.0f, 1.0f, 0.0f);
+    glPopAttrib();
+    glGetMaterialfv(GL_FRONT, GL_DIFFUSE, value);
+    check(value[0] == 1.0f && value[1] == 0.0f, "the restored colour reaches the material");
+    glPushAttrib(GL_ENABLE_BIT);
+    glDisable(GL_COLOR_MATERIAL);
+    glColor3f(0.0f, 0.0f, 1.0f);
+    glPopAttrib();
+    glGetMaterialfv(GL_FRONT, GL_DIFFUSE, value);
+    check(value[0] == 0.0f && value[2] == 1.0f, "tracking restored follows the current colour");
+    glPushAttrib(GL_LIGHTING_BIT);
+    glDisable(GL_COLOR_MATERIAL);
+    glColor3f(0.0f, 1.0f, 0.0f);
+    glPopAttrib();
+    glGetMaterialfv(GL_FRONT, GL_DIFFUSE, value);
+    check(value[1] == 1.0f && value[2] == 0.0f, "over the saved material too");
+}
+
+SXGL_CASE("attribute groups", the_bound_texture_comes_back_with_its_parameters)
+{
+    Context context(16, 16);
+    const GLubyte texels[8] = {255, 0, 0, 255, 0, 255, 0, 255};
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glBindTexture(GL_TEXTURE_2D, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    textured_square(2.0f);
+    glFinish();
+    const std::vector<uint32_t> before = context.pixels;
+    glPushAttrib(GL_TEXTURE_BIT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glColor3f(0.0f, 0.0f, 1.0f);
+    textured_square(2.0f);
+    glFinish();
+    check(context.pixels != before, "the change is visible");
+    glBindTexture(GL_TEXTURE_2D, 2);
+    glPopAttrib();
+    textured_square(2.0f);
+    glFinish();
+    check(context.pixels == before && integer(GL_TEXTURE_BINDING_2D) == 1, "binding, filters, wrap and environment");
+
+    const GLuint name = 1;
+    glPushAttrib(GL_TEXTURE_BIT);
+    glBindTexture(GL_TEXTURE_2D, 2);
+    glDeleteTextures(1, &name);
+    glPopAttrib();
+    textured_square(1.0f);
+    check(integer(GL_TEXTURE_BINDING_2D) == 0 && glGetError() == GL_NO_ERROR, "a texture deleted meanwhile is unbound");
+}
+
+SXGL_CASE("attribute groups", the_stacks_nest_and_report_their_limits)
+{
+    Context context(16, 16);
+    const GLint depth = integer(GL_MAX_ATTRIB_STACK_DEPTH);
+    const GLint client_depth = integer(GL_MAX_CLIENT_ATTRIB_STACK_DEPTH);
+    check(depth >= 16 && client_depth >= 16, "16 deep");
+    glPopAttrib();
+    check(glGetError() == GL_STACK_UNDERFLOW, "underflow");
+    glPopClientAttrib();
+    check(glGetError() == GL_STACK_UNDERFLOW, "client underflow");
+    for (GLint level = 0; level < depth; ++level) {
+        glPointSize((float)(level + 1));
+        glPushAttrib(GL_POINT_BIT);
+    }
+    check(glGetError() == GL_NO_ERROR && integer(GL_ATTRIB_STACK_DEPTH) == depth, "filled");
+    glPushAttrib(GL_POINT_BIT);
+    check(glGetError() == GL_STACK_OVERFLOW && integer(GL_ATTRIB_STACK_DEPTH) == depth, "overflow changes nothing");
+    bool nested = true;
+    for (GLint level = depth; level > 0; --level) {
+        glPointSize(50.0f);
+        glPopAttrib();
+        nested = nested && integer(GL_POINT_SIZE) == level;
+    }
+    check(nested && integer(GL_ATTRIB_STACK_DEPTH) == 0, "each pop restores its own push");
+    for (GLint level = 0; level < client_depth; ++level) {
+        glPushClientAttrib(GL_CLIENT_ALL_ATTRIB_BITS);
+    }
+    check(glGetError() == GL_NO_ERROR && integer(GL_CLIENT_ATTRIB_STACK_DEPTH) == client_depth, "client filled");
+    glPushClientAttrib(0);
+    check(glGetError() == GL_STACK_OVERFLOW, "client overflow");
+    const struct {
+        void (*call)();
+        const char* name;
+    } calls[] = {{[] { glPushAttrib(0); }, "glPushAttrib"}, {[] { glPopAttrib(); }, "glPopAttrib"},
+        {[] { glPushClientAttrib(0); }, "glPushClientAttrib"}, {[] { glPopClientAttrib(); }, "glPopClientAttrib"}};
+    for (const auto& entry : calls) {
+        glBegin(GL_POINTS);
+        entry.call();
+        glEnd();
+        check(glGetError() == GL_INVALID_OPERATION, std::string(entry.name) + " inside glBegin");
+    }
+}
+
+SXGL_CASE("attribute groups", client_groups_are_separate)
+{
+    static float data[32] = {};
+    const GLenum store[] = {GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_UNPACK_ALIGNMENT, GL_UNPACK_SKIP_ROWS,
+        GL_UNPACK_LSB_FIRST};
+    const GLenum arrays[] = {GL_VERTEX_ARRAY, GL_COLOR_ARRAY, GL_NORMAL_ARRAY, GL_TEXTURE_COORD_ARRAY,
+        GL_VERTEX_ARRAY_SIZE, GL_VERTEX_ARRAY_STRIDE, GL_COLOR_ARRAY_SIZE, GL_COLOR_ARRAY_TYPE,
+        GL_COLOR_ARRAY_STRIDE, GL_NORMAL_ARRAY_STRIDE, GL_TEXTURE_COORD_ARRAY_SIZE, GL_TEXTURE_COORD_ARRAY_STRIDE};
+    for (GLbitfield mask : {0u, 1u, 2u, 0xffffffffu}) {
+        Context context(16, 16);
+        std::vector<GLint> before;
+        std::vector<GLenum> names(store, store + 5);
+        names.insert(names.end(), arrays, arrays + 12);
+        for (GLenum name : names) {
+            before.push_back(integer(name));
+        }
+        glPushClientAttrib(mask);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glPixelStorei(GL_PACK_ROW_LENGTH, 3);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS, 4);
+        glPixelStorei(GL_UNPACK_LSB_FIRST, 1);
+        for (int index = 0; index < 4; ++index) {
+            glEnableClientState(arrays[index]);
+        }
+        glVertexPointer(3, GL_FLOAT, 32, data);
+        glColorPointer(3, GL_UNSIGNED_BYTE, 32, data);
+        glNormalPointer(GL_FLOAT, 32, data);
+        glTexCoordPointer(2, GL_FLOAT, 32, data);
+        glPopClientAttrib();
+        bool right = true;
+        for (size_t index = 0; index < names.size(); ++index) {
+            const GLbitfield group = index < 5 ? GL_CLIENT_PIXEL_STORE_BIT : GL_CLIENT_VERTEX_ARRAY_BIT;
+            right = right && (integer(names[index]) == before[index]) == ((mask & group) != 0);
+        }
+        check(right && glGetError() == GL_NO_ERROR, "client mask " + std::to_string(mask));
+    }
+    Context context(16, 16);
+    check(integer(GL_VERTEX_ARRAY_SIZE) == 4 && integer(GL_COLOR_ARRAY_SIZE) == 4 &&
+            integer(GL_TEXTURE_COORD_ARRAY_SIZE) == 4 && integer(GL_NORMAL_ARRAY_TYPE) == GL_FLOAT,
+        "initial array state");
+    check(!glIsEnabled(GL_COLOR_ARRAY), "glIsEnabled takes the arrays");
+}
+
+SXGL_CASE("attribute groups", lists_record_the_server_stack_only)
+{
+    Context context(16, 16);
+    glNewList(1, GL_COMPILE);
+    glPushAttrib(GL_POINT_BIT);
+    glPointSize(9.0f);
+    glEndList();
+    glNewList(2, GL_COMPILE);
+    glPopAttrib();
+    glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+    glEndList();
+    check(integer(GL_ATTRIB_STACK_DEPTH) == 0 && integer(GL_CLIENT_ATTRIB_STACK_DEPTH) == 1, "recorded and immediate");
+    glCallList(1);
+    check(integer(GL_ATTRIB_STACK_DEPTH) == 1 && integer(GL_POINT_SIZE) == 9, "a list pushes");
+    glCallList(2);
+    check(integer(GL_POINT_SIZE) == 1 && integer(GL_CLIENT_ATTRIB_STACK_DEPTH) == 1, "another pops");
+}
+
+SXGL_CASE("state queries", the_four_types_convert)
+{
+    Context context(16, 16);
+    GLboolean flags[16];
+    GLfloat floats[16];
+    GLdouble doubles[16];
+    glClearColor(1.0f, 0.0f, 0.5f, 1.0f);
+    check(integer(GL_DEPTH_CLEAR_VALUE) == 2147483647, "depths map linearly to integers");
+    glGetDoublev(GL_COLOR_CLEAR_VALUE, doubles);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, floats);
+    glGetBooleanv(GL_COLOR_CLEAR_VALUE, flags);
+    check(doubles[0] == 1.0 && doubles[2] == 0.5 && floats[2] == 0.5f && flags[0] && !flags[1] && flags[2],
+        "a colour in each type");
+    glLoadIdentity();
+    glTranslatef(1.75f, -1.75f, 0.0f);
+    GLint matrix[16];
+    glGetIntegerv(GL_MODELVIEW_MATRIX, matrix);
+    glGetBooleanv(GL_MODELVIEW_MATRIX, flags);
+    check(matrix[12] == 2 && matrix[13] == -2 && flags[12] && !flags[14], "a matrix rounds to integers");
+    glGetDoublev(GL_VIEWPORT, doubles);
+    check(doubles[2] == 16.0 && doubles[3] == 16.0, "the viewport");
+    glGetFloatv(GL_MATRIX_MODE, floats);
+    check(floats[0] == (float)GL_MODELVIEW, "an enum as a float");
+    doubles[0] = 7.0;
+    glGetDoublev(0x7777, doubles);
+    check(glGetError() == GL_INVALID_ENUM && doubles[0] == 7.0, "an unknown name writes nothing");
 }
 
 } // namespace

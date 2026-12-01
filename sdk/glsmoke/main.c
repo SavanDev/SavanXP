@@ -273,7 +273,10 @@ int main(void) {
            lives_in((const void*)shared.get_proc_address("glTexGendv"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glGetTexGeniv"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glNewList"), "libsxgl") &&
-           lives_in((const void*)shared.get_proc_address("glCallLists"), "libsxgl"));
+           lives_in((const void*)shared.get_proc_address("glCallLists"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPushAttrib"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPopClientAttrib"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glGetDoublev"), "libsxgl"));
     report("glPolygonMode is absent", shared.get_proc_address("glPolygonMode") == 0);
     report("glNotACall is absent", shared.get_proc_address("glNotACall") == 0);
 
