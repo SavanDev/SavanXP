@@ -176,6 +176,12 @@ typedef double GLclampd;
 #define GL_TEXTURE_GEN_T 0x0C61
 #define GL_TEXTURE_GEN_R 0x0C62
 #define GL_TEXTURE_GEN_Q 0x0C63
+#define GL_CLIP_PLANE0 0x3000
+#define GL_CLIP_PLANE1 0x3001
+#define GL_CLIP_PLANE2 0x3002
+#define GL_CLIP_PLANE3 0x3003
+#define GL_CLIP_PLANE4 0x3004
+#define GL_CLIP_PLANE5 0x3005
 #define GL_LIGHT0 0x4000
 #define GL_LIGHT1 0x4001
 #define GL_LIGHT2 0x4002
@@ -231,6 +237,7 @@ typedef double GLclampd;
 #define GL_MAX_MODELVIEW_STACK_DEPTH 0x0D36
 #define GL_MAX_PROJECTION_STACK_DEPTH 0x0D38
 #define GL_MAX_LIGHTS 0x0D31
+#define GL_MAX_CLIP_PLANES 0x0D32
 #define GL_TEXTURE_BINDING_2D 0x8069
 #define GL_SHADE_MODEL 0x0B54
 #define GL_COLOR_MATERIAL_FACE 0x0B55
@@ -485,6 +492,8 @@ GLAPI void APIENTRY glMatrixMode(GLenum mode);
 GLAPI void APIENTRY glLoadIdentity(void);
 GLAPI void APIENTRY glLoadMatrixf(const GLfloat* matrix);
 GLAPI void APIENTRY glMultMatrixf(const GLfloat* matrix);
+GLAPI void APIENTRY glClipPlane(GLenum plane, const GLdouble* equation);
+GLAPI void APIENTRY glGetClipPlane(GLenum plane, GLdouble* equation);
 GLAPI void APIENTRY glLoadMatrixd(const GLdouble* matrix);
 GLAPI void APIENTRY glMultMatrixd(const GLdouble* matrix);
 GLAPI void APIENTRY glTranslated(GLdouble x, GLdouble y, GLdouble z);

@@ -280,7 +280,9 @@ int main(void) {
            lives_in((const void*)shared.get_proc_address("glVertex4sv"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glRectdv"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glArrayElement"), "libsxgl") &&
-           lives_in((const void*)shared.get_proc_address("glInterleavedArrays"), "libsxgl"));
+           lives_in((const void*)shared.get_proc_address("glInterleavedArrays"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glClipPlane"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glGetClipPlane"), "libsxgl"));
     report("glPolygonMode is absent", shared.get_proc_address("glPolygonMode") == 0);
     report("glNotACall is absent", shared.get_proc_address("glNotACall") == 0);
 

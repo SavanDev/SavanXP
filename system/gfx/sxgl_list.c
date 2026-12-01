@@ -100,6 +100,9 @@ static void sxgl_list_run_command(struct sxgl_list_state* lists, const union sxg
         glFrustum((GLdouble)v[0].real, (GLdouble)v[1].real, (GLdouble)v[2].real, (GLdouble)v[3].real,
             (GLdouble)v[4].real, (GLdouble)v[5].real);
         break;
+    case SXGL_OP_glClipPlane:
+        glClipPlane((GLenum)v[0].word, (const GLdouble*)BLOB(1));
+        break;
     case SXGL_OP_glOrtho:
         glOrtho((GLdouble)v[0].real, (GLdouble)v[1].real, (GLdouble)v[2].real, (GLdouble)v[3].real,
             (GLdouble)v[4].real, (GLdouble)v[5].real);

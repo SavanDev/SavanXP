@@ -180,6 +180,8 @@ static const struct sxgl_proc_entry g_core_procs[] = {
     SXGL_PROC(glGenLists),
     SXGL_PROC(glDeleteLists),
     SXGL_PROC(glIsList),
+    SXGL_PROC(glClipPlane),
+    SXGL_PROC(glGetClipPlane),
     SXGL_PROC(glLoadMatrixd),
     SXGL_PROC(glMultMatrixd),
     SXGL_PROC(glTranslated),

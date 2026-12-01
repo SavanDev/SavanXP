@@ -42,8 +42,12 @@
 #define SXGL_MAX_TEXTURE_SIZE 1024
 /* Levels 0 (1024) to 10 (1x1); the GPU backend takes as many. */
 #define SXGL_MAX_TEXTURE_LEVELS SXGL_GPU_MAX_LEVELS
-/* A triangle clipped by six planes has at most 3 + 6 vertices. */
-#define SXGL_CLIP_MAX_VERTICES 9
+#define SXGL_MAX_CLIP_PLANES 6
+/* The frustum's six planes, then the program's. */
+#define SXGL_FRUSTUM_PLANES 6
+#define SXGL_PLANES (SXGL_FRUSTUM_PLANES + SXGL_MAX_CLIP_PLANES)
+/* Each plane adds at most one vertex to a convex polygon. */
+#define SXGL_CLIP_MAX_VERTICES (3 + SXGL_PLANES)
 /* Perspective-correct texturing divides once per this many pixels and
  * interpolates linearly in between (Quake's 16-pixel spans). */
 #define SXGL_PERSPECTIVE_STEP 16
@@ -129,6 +133,7 @@ struct sxgl_array {
 /* A vertex after stage 1, in clip space. */
 struct sxgl_vertex {
     float clip[4];
+    float eye[4]; /* what the program's clip planes cut */
     float colour[4]; /* 0..1; the front face's when lit two-sided */
     float back_colour[4]; /* the back face's, when lit two-sided */
     float tex[4]; /* s, t, r, q */
@@ -294,6 +299,8 @@ struct sxgl_context {
     struct sxgl_matrix texture_matrix[SXGL_TEXTURE_DEPTH];
     int texture_top;
     int texture_matrix_identity;
+    float clip_planes[SXGL_MAX_CLIP_PLANES][4]; /* eye space, transformed when set */
+    int clip_plane_enabled[SXGL_MAX_CLIP_PLANES];
     float normal_matrix[9];
     int normal_matrix_dirty;
 
@@ -1166,6 +1173,7 @@ static int sxgl_get_pixel_integer(const struct sxgl_context* context, GLenum nam
     case GL_MAX_MODELVIEW_STACK_DEPTH: *out = SXGL_MODELVIEW_DEPTH; return 1;
     case GL_MAX_PROJECTION_STACK_DEPTH: *out = SXGL_PROJECTION_DEPTH; return 1;
     case GL_MAX_TEXTURE_STACK_DEPTH: *out = SXGL_TEXTURE_DEPTH; return 1;
+    case GL_MAX_CLIP_PLANES: *out = SXGL_MAX_CLIP_PLANES; return 1;
     case GL_MAX_LIGHTS: *out = SXGL_MAX_LIGHTS; return 1;
     case GL_MAX_TEXTURE_SIZE: *out = SXGL_MAX_TEXTURE_SIZE; return 1;
     case GL_MATRIX_MODE: *out = (GLint)context->matrix_mode; return 1;
@@ -1566,6 +1574,9 @@ static int* sxgl_capability(struct sxgl_context* context, GLenum capability)
     case GL_TEXTURE_GEN_Q:
         return &context->tex_gen[capability - GL_TEXTURE_GEN_S].enabled;
     default:
+        if (capability >= GL_CLIP_PLANE0 && capability < GL_CLIP_PLANE0 + SXGL_MAX_CLIP_PLANES) {
+            return &context->clip_plane_enabled[capability - GL_CLIP_PLANE0];
+        }
         if (capability >= GL_LIGHT0 && capability < GL_LIGHT0 + SXGL_MAX_LIGHTS) {
             return &context->lights[capability - GL_LIGHT0].enabled;
         }
@@ -4280,6 +4291,42 @@ static int sxgl_plane_to_eye(const struct sxgl_matrix* matrix, const double plan
     return 1;
 }
 
+void glClipPlane(GLenum plane, const GLdouble* equation)
+{
+    if (equation != 0) {
+        SXGL_SAVE(glClipPlane, "ub", (unsigned)plane, (const void*)equation, 4 * sizeof(*equation));
+    }
+    struct sxgl_context* context = sxgl_enter("glClipPlane");
+
+    if (context == 0 || equation == 0) {
+        return;
+    }
+    if (plane < GL_CLIP_PLANE0 || plane >= GL_CLIP_PLANE0 + SXGL_MAX_CLIP_PLANES) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glClipPlane", "no such plane");
+        return;
+    }
+    /* Undefined with a singular modelview: the plane keeps its value. */
+    (void)sxgl_plane_to_eye(&context->modelview[context->modelview_top], equation,
+        context->clip_planes[plane - GL_CLIP_PLANE0]);
+}
+
+void glGetClipPlane(GLenum plane, GLdouble* equation)
+{
+    struct sxgl_context* context = sxgl_enter("glGetClipPlane");
+    int index;
+
+    if (context == 0 || equation == 0) {
+        return;
+    }
+    if (plane < GL_CLIP_PLANE0 || plane >= GL_CLIP_PLANE0 + SXGL_MAX_CLIP_PLANES) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glGetClipPlane", "no such plane");
+        return;
+    }
+    for (index = 0; index < 4; ++index) {
+        equation[index] = context->clip_planes[plane - GL_CLIP_PLANE0][index];
+    }
+}
+
 static void sxgl_tex_gen_plane(GLenum coord, GLenum name, const double plane[4], const char* call)
 {
     struct sxgl_context* context = sxgl_enter(call);
@@ -5409,7 +5456,21 @@ static void sxgl_raster_triangle(struct sxgl_context* context, const struct sxgl
  * 2. Clipping and the viewport
  * ------------------------------------------------------------------------ */
 
-static float sxgl_plane_distance(const struct sxgl_vertex* vertex, int plane)
+/* The planes that cut now, as bits. */
+static unsigned sxgl_active_planes(const struct sxgl_context* context)
+{
+    unsigned active = (1u << SXGL_FRUSTUM_PLANES) - 1u;
+    int plane;
+
+    for (plane = 0; plane < SXGL_MAX_CLIP_PLANES; ++plane) {
+        if (context->clip_plane_enabled[plane]) {
+            active |= 1u << (SXGL_FRUSTUM_PLANES + plane);
+        }
+    }
+    return active;
+}
+
+static inline float sxgl_frustum_distance(const struct sxgl_vertex* vertex, int plane)
 {
     const float* c = vertex->clip;
     switch (plane) {
@@ -5428,12 +5489,25 @@ static float sxgl_plane_distance(const struct sxgl_vertex* vertex, int plane)
     }
 }
 
+static float sxgl_plane_distance(const struct sxgl_context* context, const struct sxgl_vertex* vertex, int plane)
+{
+    const float* p;
+    const float* e = vertex->eye;
+
+    if (plane < SXGL_FRUSTUM_PLANES) {
+        return sxgl_frustum_distance(vertex, plane);
+    }
+    p = context->clip_planes[plane - SXGL_FRUSTUM_PLANES];
+    return p[0] * e[0] + p[1] * e[1] + p[2] * e[2] + p[3] * e[3];
+}
+
 static void sxgl_lerp_vertex(struct sxgl_vertex* out, const struct sxgl_vertex* a, const struct sxgl_vertex* b, float t)
 {
     int index;
 
     for (index = 0; index < 4; ++index) {
         out->clip[index] = a->clip[index] + (b->clip[index] - a->clip[index]) * t;
+        out->eye[index] = a->eye[index] + (b->eye[index] - a->eye[index]) * t;
         out->colour[index] = a->colour[index] + (b->colour[index] - a->colour[index]) * t;
         out->tex[index] = a->tex[index] + (b->tex[index] - a->tex[index]) * t;
     }
@@ -5443,7 +5517,8 @@ static void sxgl_lerp_vertex(struct sxgl_vertex* out, const struct sxgl_vertex* 
 /* Sutherland-Hodgman against one plane. The intersection is always computed
  * from the inside vertex towards the outside one, so an edge shared by two
  * triangles is cut at exactly the same point in both. */
-static int sxgl_clip_plane(const struct sxgl_vertex* in, int count, struct sxgl_vertex* out, int plane)
+static int sxgl_clip_plane(const struct sxgl_context* context, const struct sxgl_vertex* in, int count,
+    struct sxgl_vertex* out, int plane)
 {
     int produced = 0;
     int index;
@@ -5451,8 +5526,8 @@ static int sxgl_clip_plane(const struct sxgl_vertex* in, int count, struct sxgl_
     for (index = 0; index < count; ++index) {
         const struct sxgl_vertex* current = &in[index];
         const struct sxgl_vertex* next = &in[(index + 1) % count];
-        float current_distance = sxgl_plane_distance(current, plane);
-        float next_distance = sxgl_plane_distance(next, plane);
+        float current_distance = sxgl_plane_distance(context, current, plane);
+        float next_distance = sxgl_plane_distance(context, next, plane);
 
         if (current_distance >= 0.0f) {
             out[produced++] = *current;
@@ -5552,7 +5627,7 @@ static void sxgl_gpu_state(struct sxgl_context* context, struct sxgl_gpu_state* 
 
 }
 
-/* Sends a triangle to VirGL, where clipping and culling take place. */
+/* Sends a triangle to VirGL, where frustum clipping and culling take place. */
 static int sxgl_gpu_draw(struct sxgl_context* context, const struct sxgl_vertex* a, const struct sxgl_vertex* b,
     const struct sxgl_vertex* c)
 {
@@ -5666,7 +5741,8 @@ static void sxgl_draw_triangle(struct sxgl_context* context, const struct sxgl_v
     int current = 0;
     int plane;
     int index;
-    unsigned outside_all = 0x3fu;
+    unsigned active = sxgl_active_planes(context);
+    unsigned outside_all = active;
     unsigned outside_any = 0;
     float area = 0.0f;
     float depth_offset = 0.0f;
@@ -5696,17 +5772,16 @@ static void sxgl_draw_triangle(struct sxgl_context* context, const struct sxgl_v
         }
     }
 
-    if (context->gpu != 0) {
-        if (sxgl_gpu_draw(context, &buffers[0][0], &buffers[0][1], &buffers[0][2]) == 0) {
-            return;
-        }
-        sxgl_gpu_lost(context);
-    }
-
     for (index = 0; index < 3; ++index) {
         unsigned outside = 0;
-        for (plane = 0; plane < 6; ++plane) {
-            if (sxgl_plane_distance(&buffers[0][index], plane) < 0.0f) {
+        for (plane = 0; plane < SXGL_FRUSTUM_PLANES && context->gpu == 0; ++plane) {
+            if (sxgl_frustum_distance(&buffers[0][index], plane) < 0.0f) {
+                outside |= 1u << plane;
+            }
+        }
+        for (plane = SXGL_FRUSTUM_PLANES; active >> plane != 0; ++plane) {
+            if ((active & (1u << plane)) != 0 &&
+                sxgl_plane_distance(context, &buffers[0][index], plane) < 0.0f) {
                 outside |= 1u << plane;
             }
         }
@@ -5716,11 +5791,34 @@ static void sxgl_draw_triangle(struct sxgl_context* context, const struct sxgl_v
     if (outside_all != 0) {
         return;
     }
-    for (plane = 0; plane < 6 && count >= 3; ++plane) {
+    /* The program's planes first, for both backends: the GPU then takes what
+     * is left and clips it to the frustum itself. */
+    for (plane = SXGL_FRUSTUM_PLANES; plane < SXGL_PLANES && count >= 3; ++plane) {
         if ((outside_any & (1u << plane)) == 0) {
             continue;
         }
-        count = sxgl_clip_plane(buffers[current], count, buffers[current ^ 1], plane);
+        count = sxgl_clip_plane(context, buffers[current], count, buffers[current ^ 1], plane);
+        current ^= 1;
+    }
+    if (context->gpu != 0 && count >= 3) {
+        for (index = 1; index + 1 < count; ++index) {
+            if (sxgl_gpu_draw(context, &buffers[current][0], &buffers[current][index],
+                    &buffers[current][index + 1]) != 0) {
+                break;
+            }
+        }
+        if (index + 1 >= count) {
+            return;
+        }
+        sxgl_gpu_lost(context);
+        /* The frustum was not tested for the GPU. */
+        outside_any = (1u << SXGL_FRUSTUM_PLANES) - 1u;
+    }
+    for (plane = 0; plane < SXGL_FRUSTUM_PLANES && count >= 3; ++plane) {
+        if ((outside_any & (1u << plane)) == 0) {
+            continue;
+        }
+        count = sxgl_clip_plane(context, buffers[current], count, buffers[current ^ 1], plane);
         current ^= 1;
     }
     if (count < 3) {
@@ -5895,10 +5993,11 @@ static void sxgl_draw_point(struct sxgl_context* context, const struct sxgl_vert
     struct sxgl_primitive_target target;
     int width = sxgl_primitive_width(context->point_size);
     float round_offset = (width & 1) ? 0.0f : 0.5f;
+    unsigned active = sxgl_active_planes(context);
     int plane;
 
-    for (plane = 0; plane < 6; ++plane) {
-        if (sxgl_plane_distance(vertex, plane) < 0.0f) {
+    for (plane = 0; active >> plane != 0; ++plane) {
+        if ((active & (1u << plane)) != 0 && sxgl_plane_distance(context, vertex, plane) < 0.0f) {
             return;
         }
     }
@@ -5956,6 +6055,7 @@ static void sxgl_draw_line(struct sxgl_context* context, const struct sxgl_verte
     double major, minor, dm, dn;
     int column, last, step, x_major, plane;
     int width = sxgl_primitive_width(context->line_width);
+    unsigned active = sxgl_active_planes(context);
 
     if (context->shade_model == GL_FLAT) {
         memcpy(clipped[0].colour, b->colour, sizeof(b->colour));
@@ -5963,9 +6063,13 @@ static void sxgl_draw_line(struct sxgl_context* context, const struct sxgl_verte
     if (context->primitive == GL_LINES) {
         context->line_stipple_phase = 0;
     }
-    for (plane = 0; plane < 6; ++plane) {
-        float d0 = sxgl_plane_distance(&clipped[0], plane);
-        float d1 = sxgl_plane_distance(&clipped[1], plane);
+    for (plane = 0; active >> plane != 0; ++plane) {
+        float d0, d1;
+        if ((active & (1u << plane)) == 0) {
+            continue;
+        }
+        d0 = sxgl_plane_distance(context, &clipped[0], plane);
+        d1 = sxgl_plane_distance(context, &clipped[1], plane);
         if (d0 < 0.0f && d1 < 0.0f) {
             return;
         }
@@ -6286,19 +6390,22 @@ static void sxgl_raster_pos(float x, float y, float z, float w, const char* call
     struct sxgl_window_vertex window;
     const float object[4] = {x, y, z, w};
     float eye[4];
+    unsigned active;
     int plane, channel;
 
     if (context == 0) {
         return;
     }
     context->raster.valid = 0;
+    active = sxgl_active_planes(context);
     sxgl_transform(&context->modelview[context->modelview_top], object, eye);
     sxgl_transform(&context->projection[context->projection_top], eye, vertex.clip);
     if (!(vertex.clip[3] > 0.0f) || !isfinite(vertex.clip[3])) {
         return;
     }
-    for (plane = 0; plane < 6; ++plane) {
-        if (!(sxgl_plane_distance(&vertex, plane) >= 0.0f)) {
+    memcpy(vertex.eye, eye, sizeof(eye));
+    for (plane = 0; active >> plane != 0; ++plane) {
+        if ((active & (1u << plane)) != 0 && !(sxgl_plane_distance(context, &vertex, plane) >= 0.0f)) {
             return;
         }
     }
@@ -6763,6 +6870,7 @@ static void sxgl_vertex4(struct sxgl_context* context, float x, float y, float z
             vertex.colour[channel] = sxgl_clamp01(context->current_colour[channel]);
         }
     }
+    memcpy(vertex.eye, eye, sizeof(eye));
     sxgl_texture_coordinates(context, object, eye, vertex.tex);
     /* GL lets the fog distance be the eye-space depth; it is what keeps fog
      * from swimming as the view turns. */
@@ -7891,9 +7999,12 @@ static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context
     }
     if (mask & GL_TRANSFORM_BIT) {
         COPY(matrix_mode);
+        COPY(clip_planes);
+        COPY(clip_plane_enabled);
         COPY(normalize);
     }
     if (mask & GL_ENABLE_BIT) {
+        COPY(clip_plane_enabled);
         COPY(depth_test);
         COPY(stencil_state.enabled);
         COPY(cull_face);

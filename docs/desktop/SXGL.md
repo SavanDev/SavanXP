@@ -335,6 +335,20 @@ fragment tests and blending.
 - A list being redefined keeps its old contents until `glEndList`, and for
   good if memory ran out meanwhile (`GL_OUT_OF_MEMORY` at `glEndList`).
 
+**Clip planes.** `glClipPlane` and `glGetClipPlane`, six planes
+(`GL_MAX_CLIP_PLANES`), over polygons, points, lines and the raster position.
+
+- The equation is taken to eye coordinates when set, with the modelview of that
+  moment; a singular one leaves the plane as it was.
+- The cut happens on the CPU for both backends, before the frustum's, on eye
+  coordinates each vertex keeps. VirGL receives what is left as a fan of
+  triangles, and only the triangles a plane crosses cost more than one.
+- A point is in or out by its centre, whatever its size.
+- With or without them, a smooth polygon in perspective that the frustum cuts
+  is coloured differently by the backends: both interpolate colour linearly in
+  the window, the software one over the clipped polygon and the GPU over the
+  whole one. `sxgltest` compares such polygons flat.
+
 **Attribute stacks.** `glPushAttrib`, `glPopAttrib`, `glPushClientAttrib`,
 `glPopClientAttrib`, both stacks 16 deep, with every group of OpenGL 1.1.
 
@@ -424,6 +438,11 @@ that was not idle: the ranges overlap):
 |---|---|---|
 | Lit, flat colour, depth | 1.26–1.63 M | 1.39–1.48 M |
 | Textured, fogged, depth | 1.03–1.07 M | 1.04–1.07 M |
+
+With user clip planes, none enabled (2026-12-01, same method, six runs): lit
+1.35–1.47 M before and 1.40–1.66 M after; textured 1.03–1.08 M before and
+1.03–1.06 M after, one run of 0.96 M apart. About 1 % on the textured scene, at
+the noise of the machine.
 
 Record the figure again whenever the rasterizer changes. Under QEMU with TCG
 expect an order of magnitude less; that, not the host figure, is what sizes a

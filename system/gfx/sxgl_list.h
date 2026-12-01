@@ -30,6 +30,7 @@ enum sxgl_list_op {
     SXGL_OP_glRotatef,
     SXGL_OP_glFrustum,
     SXGL_OP_glOrtho,
+    SXGL_OP_glClipPlane,
     SXGL_OP_glDepthFunc,
     SXGL_OP_glDepthMask,
     SXGL_OP_glStencilFunc,

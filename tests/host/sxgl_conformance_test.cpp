@@ -166,7 +166,7 @@ SXGL_CASE("binding", an_absent_name_resolves_to_null)
 {
     // GL 1.1 calls SxGL does not implement yet: absent, not stubbed.
     for (const char* name : {"glPolygonMode", "glLogicOp", "glMap1f",
-             "glPolygonStipple", "glClipPlane", "glEvalMesh2"}) {
+             "glPolygonStipple", "glEdgeFlag", "glEvalMesh2"}) {
         check(sxgl_get_proc_address(name) == nullptr, std::string(name) + " is absent");
     }
     check(sxgl_get_proc_address("glclear") == nullptr, "names are case-sensitive");
@@ -2481,7 +2481,7 @@ SXGL_CASE("display lists", every_command_is_recorded_or_immediate_as_specified)
         "glDeleteTextures", "glPixelStorei", "glPixelStoref", "glEnableClientState", "glDisableClientState",
         "glVertexPointer", "glColorPointer", "glNormalPointer", "glTexCoordPointer", "glNewList", "glEndList",
         "glDeleteLists", "glGetError", "glGetString", "glIsEnabled", "glIsList", "glGenLists",
-        "glIsTexture", "glIndexPointer", "glInterleavedArrays", "glGetPointerv", "glGetTexParameterfv",
+        "glGetClipPlane", "glIsTexture", "glIndexPointer", "glInterleavedArrays", "glGetPointerv", "glGetTexParameterfv",
         "glGetTexParameteriv", "glGetTexEnvfv", "glGetTexEnviv"};
     // These convert and call one that records. Their own cases record each.
     const std::set<std::string> converting = {"glLoadMatrixd", "glMultMatrixd", "glTranslated", "glScaled",
@@ -2943,6 +2943,9 @@ const std::vector<GroupedState>& grouped_state()
     if (all.back().name == GL_SCISSOR_BOX) {
         for (GLenum index = 0; index < 4; ++index) {
             all.push_back({GL_TEXTURE_GEN_S + index, GL_TEXTURE_BIT | GL_ENABLE_BIT});
+        }
+        for (GLenum index = 0; index < 6; ++index) {
+            all.push_back({GL_CLIP_PLANE0 + index, GL_TRANSFORM_BIT | GL_ENABLE_BIT});
         }
         for (GLenum index = 0; index < 8; ++index) {
             all.push_back({GL_LIGHT0 + index, GL_LIGHTING_BIT | GL_ENABLE_BIT});
@@ -3931,6 +3934,291 @@ SXGL_CASE("state queries", texture_names_and_implementation_values)
     glRasterPos2i(0, 0);
     glIndexi(5);
     check(integer(GL_CURRENT_RASTER_INDEX) == 4, "the raster position takes the index");
+}
+
+// One pixel per unit, the origin at the bottom left.
+void unit_pixels()
+{
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, 16, 0, 16, -16, 16);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+}
+
+void clip(GLenum plane, double a, double b, double c, double d)
+{
+    const GLdouble equation[4] = {a, b, c, d};
+    glClipPlane(plane, equation);
+    glEnable(plane);
+}
+
+SXGL_CASE("clip planes", every_plane_cuts_filled_polygons)
+{
+    Context context(16, 16);
+    unit_pixels();
+    check(integer(GL_MAX_CLIP_PLANES) >= 6, "at least six");
+    for (GLenum plane = GL_CLIP_PLANE0; plane < GL_CLIP_PLANE0 + 6; ++plane) {
+        for (GLenum mode : {GL_QUADS, GL_POLYGON, GL_TRIANGLE_FAN, GL_QUAD_STRIP, GL_TRIANGLE_STRIP}) {
+            const bool strip = mode == GL_QUAD_STRIP || mode == GL_TRIANGLE_STRIP;
+            glClear(GL_COLOR_BUFFER_BIT);
+            clip(plane, 1, 0, 0, -5);
+            glBegin(mode);
+            glVertex2i(0, 0);
+            glVertex2i(16, 0);
+            glVertex2i(strip ? 0 : 16, 16);
+            glVertex2i(strip ? 16 : 0, 16);
+            glEnd();
+            check(lit_pixels(context) == 11 * 16 && pixel(context, 4, 8) == 0 && pixel(context, 5, 8) == 0xffffffu,
+                "plane " + std::to_string(plane - GL_CLIP_PLANE0) + ", mode " + std::to_string(mode));
+        }
+        glDisable(plane);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glRecti(0, 0, 16, 16);
+        check(lit_pixels(context) == 256, "disabled, it cuts nothing");
+    }
+}
+
+SXGL_CASE("clip planes", planes_intersect)
+{
+    Context context(16, 16);
+    unit_pixels();
+    clip(GL_CLIP_PLANE0, 1, 0, 0, -2);
+    clip(GL_CLIP_PLANE1, -1, 0, 0, 9);
+    clip(GL_CLIP_PLANE2, 0, 1, 0, -3);
+    clip(GL_CLIP_PLANE3, 0, -1, 0, 12);
+    clip(GL_CLIP_PLANE4, 1, 1, 0, 0);
+    clip(GL_CLIP_PLANE5, 0, 0, 0, 0);
+    glRecti(-100, -100, 100, 100);
+    check(lit_pixels(context) == 7 * 9 && pixel(context, 2, 12) == 0xffffffu && pixel(context, 8, 4) == 0xffffffu,
+        "a box, beyond the frustum too");
+    // Blending once per pixel: the pieces neither overlap nor leave gaps.
+    glClear(GL_COLOR_BUFFER_BIT);
+    clip(GL_CLIP_PLANE4, 1, 2, 0, -20);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glColor3ub(100, 0, 0);
+    glRecti(-100, -100, 100, 100);
+    bool once = true;
+    for (uint32_t value : context.pixels) {
+        once = once && ((value & 0xffffffu) == 0 || (value & 0xffffffu) == 0x640000u);
+    }
+    check(once && lit_pixels(context) > 20, "each pixel drawn once");
+    glClear(GL_COLOR_BUFFER_BIT);
+    clip(GL_CLIP_PLANE5, 0, 0, 0, -1);
+    glRecti(0, 0, 16, 16);
+    check(lit_pixels(context) == 0, "a plane nothing is inside of");
+    check(glGetError() == GL_NO_ERROR, "no error");
+}
+
+SXGL_CASE("clip planes", the_modelview_transforms_the_equation_when_set)
+{
+    Context context(16, 16);
+    unit_pixels();
+    glTranslatef(4, 0, 0);
+    glScalef(2, 1, 1);
+    clip(GL_CLIP_PLANE0, 1, 0, 0, -2);
+    GLdouble found[4] = {};
+    glGetClipPlane(GL_CLIP_PLANE0, found);
+    check(found[0] == 0.5 && found[1] == 0.0 && found[2] == 0.0 && found[3] == -4.0, "kept in eye coordinates");
+    glLoadIdentity();
+    glRecti(0, 0, 16, 16);
+    check(lit_pixels(context) == 8 * 16 && pixel(context, 8, 8) == 0xffffffu && pixel(context, 7, 8) == 0,
+        "a later modelview does not move it");
+    glClear(GL_COLOR_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glTranslatef(2, 0, 0);
+    glRecti(-2, 0, 14, 16);
+    check(pixel(context, 10, 8) == 0xffffffu && pixel(context, 9, 8) == 0, "the projection moves the eye's plane");
+    glMatrixMode(GL_MODELVIEW);
+    glLoadMatrixd(std::vector<double>(16, 0.0).data());
+    clip(GL_CLIP_PLANE0, 9, 9, 9, 9);
+    glGetClipPlane(GL_CLIP_PLANE0, found);
+    check(found[0] == 0.5 && glGetError() == GL_NO_ERROR, "a singular modelview leaves it as it was");
+}
+
+SXGL_CASE("clip planes", attributes_interpolate_to_the_cut)
+{
+    Context context(16, 16);
+    unit_pixels();
+    const auto ramp = [] {
+        glClear(GL_COLOR_BUFFER_BIT);
+        glBegin(GL_QUADS);
+        glColor3f(0, 0, 0);
+        glVertex2i(0, 0);
+        glColor3f(1, 1, 1);
+        glVertex2i(16, 0);
+        glVertex2i(16, 16);
+        glColor3f(0, 0, 0);
+        glVertex2i(0, 16);
+        glEnd();
+    };
+    ramp();
+    const std::vector<uint32_t> whole = context.pixels;
+    clip(GL_CLIP_PLANE2, 1, 0.5, 0, -8);
+    ramp();
+    bool same = true;
+    int kept = 0;
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            const double distance = x + 0.5 + 0.5 * (15.5 - y) - 8;
+            const size_t at = (size_t)(y * 16 + x);
+            if (distance > 0.1) {
+                same = same && std::abs((int)(context.pixels[at] & 255u) - (int)(whole[at] & 255u)) <= 1;
+                kept += 1;
+            } else if (distance < -0.1) {
+                same = same && (context.pixels[at] & 0xffffffu) == 0;
+            }
+        }
+    }
+    check(same && kept > 100, "smooth colour, as without the cut");
+    glShadeModel(GL_FLAT);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_TRIANGLES);
+    glColor3ub(255, 0, 0);
+    glVertex2i(0, 0);
+    glVertex2i(32, 0);
+    glColor3ub(0, 255, 0);
+    glVertex2i(0, 32);
+    glEnd();
+    bool flat = lit_pixels(context) > 50;
+    for (uint32_t value : context.pixels) {
+        flat = flat && ((value & 0xffffffu) == 0 || (value & 0xffffffu) == 0x00ff00u);
+    }
+    check(flat, "flat colour, from a vertex cut away");
+}
+
+SXGL_CASE("clip planes", two_sided_lighting_and_culling_after_the_cut)
+{
+    Context context(16, 16);
+    const GLfloat red[4] = {1, 0, 0, 1};
+    const GLfloat green[4] = {0, 1, 0, 1};
+    unit_pixels();
+    clip(GL_CLIP_PLANE0, 1, 0, 0, -8);
+    glEnable(GL_LIGHTING);
+    glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, 1);
+    glMaterialfv(GL_FRONT, GL_EMISSION, red);
+    glMaterialfv(GL_BACK, GL_EMISSION, green);
+    glRecti(0, 0, 16, 16);
+    const uint32_t front = pixel(context, 12, 8);
+    glRecti(16, 0, 0, 16);
+    const uint32_t back = pixel(context, 12, 8);
+    check((front >> 16) == 255 && (front & 0xff00u) < 0xff00u && (back & 0xff00u) == 0xff00u && pixel(context, 4, 8) == 0,
+        "the face shown lights what is left");
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_CULL_FACE);
+    glRecti(16, 0, 0, 16);
+    check(lit_pixels(context) == 0, "back faces stay culled");
+    glRecti(0, 0, 16, 16);
+    check(lit_pixels(context) == 128, "front faces stay");
+}
+
+SXGL_CASE("clip planes", points_lines_and_the_raster_position)
+{
+    Context context(16, 16);
+    unit_pixels();
+    clip(GL_CLIP_PLANE5, 1, 0, 0, -8);
+    glBegin(GL_POINTS);
+    glVertex2f(7.5f, 3.5f);
+    glVertex2f(8.5f, 3.5f);
+    glEnd();
+    check(lit_pixels(context) == 1 && pixel(context, 8, 12) == 0xffffffu, "points");
+    glClear(GL_COLOR_BUFFER_BIT);
+    glPointSize(5.0f);
+    glBegin(GL_POINTS);
+    glVertex2f(8.5f, 8.5f);
+    glEnd();
+    check(lit_pixels(context) == 25, "a point is in or out by its centre");
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_LINES);
+    glVertex2f(0.0f, 5.5f);
+    glVertex2f(16.0f, 5.5f);
+    glVertex2f(16.0f, 7.5f);
+    glVertex2f(0.0f, 7.5f);
+    glVertex2f(0.0f, 9.5f);
+    glVertex2f(7.0f, 9.5f);
+    glEnd();
+    bool cut = true;
+    for (int x = 0; x < 16; ++x) {
+        // The pixel the cut falls on may go either way, and a segment does
+        // not draw the diamond it ends in (section 3.4.1): column 15.
+        cut = cut && (x == 8 || x == 7 || x == 15 || (pixel(context, x, 10) != 0) == (x > 8)) &&
+            (x == 8 || x == 7 || (pixel(context, x, 8) != 0) == (x > 8)) && pixel(context, x, 6) == 0;
+    }
+    check(cut, "lines, in both directions, and one all outside");
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_LINE_LOOP);
+    glVertex2f(2.5f, 2.5f);
+    glVertex2f(13.5f, 2.5f);
+    glVertex2f(13.5f, 13.5f);
+    glVertex2f(2.5f, 13.5f);
+    glEnd();
+    check(pixel(context, 13, 8) != 0 && pixel(context, 2, 8) == 0 && pixel(context, 11, 2) != 0, "a loop");
+    GLboolean valid = GL_TRUE;
+    glRasterPos2i(4, 4);
+    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
+    check(!valid, "a raster position outside is not valid");
+    glRasterPos2i(12, 4);
+    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
+    check(valid, "one inside is");
+}
+
+SXGL_CASE("clip planes", in_perspective)
+{
+    Context context(16, 16);
+    glMatrixMode(GL_PROJECTION);
+    glFrustum(-1, 1, -1, 1, 1, 100);
+    glMatrixMode(GL_MODELVIEW);
+    // Everything nearer than 4 goes: a floor seen from height 1 starts there.
+    clip(GL_CLIP_PLANE1, 0, 0, -1, -4);
+    glBegin(GL_QUADS);
+    glVertex3i(-50, -1, 10);
+    glVertex3i(50, -1, 10);
+    glVertex3i(50, -1, -90);
+    glVertex3i(-50, -1, -90);
+    glEnd();
+    // At depth 4 the floor is at y = -1/4: window y 6, row 9 from the top.
+    check(pixel(context, 8, 9) == 0xffffffu && pixel(context, 8, 10) == 0 && pixel(context, 8, 15) == 0,
+        "a polygon that passes behind the eye");
+}
+
+SXGL_CASE("clip planes", state_errors_lists_and_attributes)
+{
+    Context context(16, 16);
+    const GLdouble equation[4] = {1, 2, 3, 4};
+    GLdouble found[4] = {9, 9, 9, 9};
+    glGetClipPlane(GL_CLIP_PLANE5, found);
+    check(found[0] == 0 && found[3] == 0 && !glIsEnabled(GL_CLIP_PLANE5), "initially zero and disabled");
+    glClipPlane(GL_CLIP_PLANE0 + 6, equation);
+    check(glGetError() == GL_INVALID_ENUM, "a plane past the last");
+    glClipPlane(GL_CLIP_PLANE0 - 1, equation);
+    check(glGetError() == GL_INVALID_ENUM, "one before the first");
+    glGetClipPlane(GL_CLIP_PLANE0 + 6, found);
+    check(glGetError() == GL_INVALID_ENUM, "glGetClipPlane of one");
+    glEnable(GL_CLIP_PLANE0 + 6);
+    check(glGetError() == GL_INVALID_ENUM, "enabling one");
+    glBegin(GL_POINTS);
+    glClipPlane(GL_CLIP_PLANE0, equation);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "inside glBegin");
+    glNewList(1, GL_COMPILE);
+    glClipPlane(GL_CLIP_PLANE3, equation);
+    glEndList();
+    glGetClipPlane(GL_CLIP_PLANE3, found);
+    check(found[0] == 0, "recorded");
+    glCallList(1);
+    glGetClipPlane(GL_CLIP_PLANE3, found);
+    check(found[0] == 1 && found[1] == 2 && found[2] == 3 && found[3] == 4, "run from the list");
+    glPushAttrib(GL_TRANSFORM_BIT);
+    clip(GL_CLIP_PLANE3, 5, 6, 7, 8);
+    glPopAttrib();
+    glGetClipPlane(GL_CLIP_PLANE3, found);
+    check(found[0] == 1 && !glIsEnabled(GL_CLIP_PLANE3), "GL_TRANSFORM_BIT holds equations and enables");
+    glPushAttrib(GL_ENABLE_BIT);
+    clip(GL_CLIP_PLANE3, 5, 6, 7, 8);
+    glPopAttrib();
+    glGetClipPlane(GL_CLIP_PLANE3, found);
+    check(found[0] == 5 && !glIsEnabled(GL_CLIP_PLANE3), "GL_ENABLE_BIT only the enables");
 }
 
 } // namespace

@@ -10,8 +10,8 @@
  * backends take as lit vertex colours, mipmaps, points and lines, polygon
  * depth offset, colour masks, stencil, bitmaps, pixel rectangles and texture
  * coordinates (texture matrix, glTexGen, projective q), display lists against
- * the scenes they record, a scene drawn after glPopAttrib undid another, and
- * the other vertex calls and array types. The two rasterizers do
+ * the scenes they record, a scene drawn after glPopAttrib undid another, the
+ * other vertex calls and array types, and user clip planes. The two rasterizers do
  * not agree on every edge pixel, so the check is a tolerance per channel and a
  * budget of pixels allowed past it.
  *
@@ -1259,6 +1259,124 @@ static void draw_vertex_variants(void)
     glDeleteTextures(1, &name);
 }
 
+/* User clip planes over polygons, points and lines, textured and smooth, one
+ * polygon through the eye plane in perspective, and a depth-offset decal. */
+static void draw_clip_planes(void)
+{
+    static const uint32_t texels[4] = {0xffff0000u, 0xff00ff00u, 0xff0000ffu, 0xffffffffu};
+    static const GLdouble left[4] = {1, 0, 0, -24};
+    static const GLdouble slanted[4] = {1, 1, 0, -60};
+    static const GLdouble right[4] = {-1, 0, 0, 64};
+    static const GLdouble far_floor[4] = {0, 0, -1, -2};
+    GLuint name;
+    int x;
+
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClearDepth(1.0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, WIDTH, 0, HEIGHT, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_BGRA, GL_UNSIGNED_BYTE, texels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glColor3ub(255, 255, 255);
+
+    /* Bottom left: a textured square cut by three planes, blended so a pixel
+     * drawn twice shows, under a decal with polygon offset. */
+    glClipPlane(GL_CLIP_PLANE0, left);
+    glClipPlane(GL_CLIP_PLANE2, slanted);
+    glClipPlane(GL_CLIP_PLANE5, right);
+    glEnable(GL_CLIP_PLANE0);
+    glEnable(GL_CLIP_PLANE2);
+    glEnable(GL_CLIP_PLANE5);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glEnable(GL_TEXTURE_2D);
+    glColor3ub(100, 100, 100);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 0);
+    glVertex2i(8, 8);
+    glTexCoord2f(1, 0);
+    glVertex2i(72, 8);
+    glTexCoord2f(1, 1);
+    glVertex2i(72, 56);
+    glTexCoord2f(0, 1);
+    glVertex2i(8, 56);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-1.0f, -4.0f);
+    glColor3ub(0, 0, 100);
+    glRecti(44, 8, 72, 56);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+
+    /* Top left: points and lines under two of them. */
+    glDisable(GL_CLIP_PLANE2);
+    glColor3ub(255, 255, 0);
+    glBegin(GL_POINTS);
+    for (x = 10; x < 72; x += 4) {
+        glVertex2f((GLfloat)x + 0.5f, 70.5f);
+    }
+    glEnd();
+    glBegin(GL_LINES);
+    glVertex2f(8.0f, 80.5f);
+    glVertex2f(72.0f, 80.5f);
+    glVertex2f(72.0f, 110.5f);
+    glVertex2f(8.0f, 90.5f);
+    glEnd();
+
+    /* Above them, a smooth strip. */
+    glEnable(GL_CLIP_PLANE2);
+    glBegin(GL_QUADS);
+    glColor3ub(255, 0, 0);
+    glVertex2i(8, 112);
+    glVertex2i(72, 112);
+    glColor3ub(0, 0, 255);
+    glVertex2i(72, 119);
+    glVertex2i(8, 119);
+    glEnd();
+    glDisable(GL_CLIP_PLANE2);
+
+    /* Right: a floor that passes behind the eye, cut ahead of it. Flat: the
+     * backends interpolate colour along a frustum-clipped edge differently
+     * in perspective, with user planes or without. */
+    glShadeModel(GL_FLAT);
+    glDisable(GL_CLIP_PLANE0);
+    glDisable(GL_CLIP_PLANE5);
+    glClipPlane(GL_CLIP_PLANE1, far_floor);
+    glEnable(GL_CLIP_PLANE1);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glFrustum(-1, 1, -1, 1, 1, 100);
+    glViewport(88, 8, 64, 104);
+    glBegin(GL_QUADS);
+    glColor3ub(255, 0, 0);
+    glVertex3i(-40, -1, 6);
+    glColor3ub(0, 255, 0);
+    glVertex3i(40, -1, 6);
+    glColor3ub(0, 0, 255);
+    glVertex3i(40, -1, -60);
+    glColor3ub(255, 255, 255);
+    glVertex3i(-40, -1, -60);
+    glEnd();
+    glDeleteTextures(1, &name);
+    glMatrixMode(GL_MODELVIEW);
+    glPopAttrib();
+    glMatrixMode(GL_MODELVIEW);
+}
+
 static int channel_distance(uint32_t a, uint32_t b, int shift)
 {
     int left = (int)((a >> shift) & 0xffu);
@@ -1517,6 +1635,17 @@ int main(void)
         "arrays of shorts and doubles");
     check(pixel_at(&gpu, 40, HEIGHT - 1 - 90) == 0xff00ffu && pixel_at(&gpu, 120, HEIGHT - 1 - 90) == 0x00ffffu,
         "interleaved arrays and glRect");
+    compare_scene("clip planes", draw_clip_planes, software_context, &software, gpu_context, &gpu, MISMATCH_BUDGET);
+    check(pixel_at(&gpu, 20, HEIGHT - 1 - 50) == 0 && pixel_at(&gpu, 30, HEIGHT - 1 - 20) == 0 &&
+            pixel_at(&gpu, 34, HEIGHT - 1 - 46) == 0x000064u && pixel_at(&gpu, 68, HEIGHT - 1 - 20) == 0 &&
+            pixel_at(&gpu, 50, HEIGHT - 1 - 46) == 0x6464c8u,
+        "three planes cut a polygon, its decal with it");
+    check(pixel_at(&gpu, 18, HEIGHT - 1 - 70) == 0 && pixel_at(&gpu, 26, HEIGHT - 1 - 70) == 0xffff00u &&
+            pixel_at(&gpu, 20, HEIGHT - 1 - 80) == 0 && pixel_at(&gpu, 40, HEIGHT - 1 - 80) == 0xffff00u &&
+            pixel_at(&gpu, 68, HEIGHT - 1 - 80) == 0,
+        "points and lines");
+    check(pixel_at(&gpu, 120, HEIGHT - 1 - 30) == 0 && pixel_at(&gpu, 120, HEIGHT - 1 - 45) != 0,
+        "a floor through the eye plane");
     /* A recorded scene is the direct one, pixel for pixel, on each backend. */
     check_listed("display list: scene", draw_scene, draw_listed_scene, software_context, &software, gpu_context, &gpu);
     check_listed("display list: points and lines", draw_points_and_lines, draw_listed_points_and_lines,

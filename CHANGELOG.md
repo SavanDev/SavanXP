@@ -14,6 +14,8 @@ changes not released yet; each released version has its own file in
 - **SUN programs open shared libraries at run time: `sxn_library_open`, `sxn_library_symbol`, `sxn_library_close`,
   `sxn_library_address` (SDK 2.0)**, `<dlfcn.h>`'s counterpart over the same loader. A program that uses them exports
   its runtime: `DLOPEN`, `build-user.sh --export-dynamic`. [Run-time loading in SUN](docs/kernel/SHARED_LIBRARIES.md#run-time-loading-in-sun).
+- **SxGL has six user clip planes, on software and VirGL (SDK 2.0).** `glClipPlane`, `glGetClipPlane` and
+  `GL_CLIP_PLANE0` to `5` cut polygons, points, lines and the raster position.
 - **SxGL has every vertex call and array type of OpenGL 1.1, on software and VirGL (SDK 2.0).** The `glVertex`, `glColor`,
   `glNormal`, `glTexCoord`, `glIndex` and `glRect` families, `glArrayElement`, `glInterleavedArrays`, and the remaining
   variants and queries of matrices, fog, textures and their environment.
