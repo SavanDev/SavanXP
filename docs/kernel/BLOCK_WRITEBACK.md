@@ -71,6 +71,17 @@ after a completed ticket does not retroactively invalidate that ticket. Shutdown
 and explicitly synchronous kernel callers retain the blocking drain operation.
 The sync request stays in POSIX per-thread state, outside common process layout.
 
+The native calls that promise their change is on the disk before they return
+(`SXN_SYS_WRITE_FILE`, `FLUSH_FILE`, `MAKE_DIRECTORY`, `RENAME_PATH`,
+`DELETE_PATH`, `DELETE_DIRECTORY`) wait the same way: `fs::sync_deferred` on
+the volume, a checkpoint, and the thread parked on its ticket
+(`WaitReason::writeback`), which the tick's recheck of parked threads completes.
+They used to drain the queue inside the call with the kernel lock held: a rename
+held it 90-590 ms on a hard disk, 3.1 s once, and every core waited. The change
+is visible to other programs while its caller waits, as after a POSIX `rename`
+and before its `fsync`. With no idle core and no read, only the tick's forced
+step moves the queue, so a save on a busy machine can take longer than before.
+
 SxFS's deferred sync queues clean superblocks/journal headers in their existing
 order; FAT queues its device ordering point. Filesystem formats and the normal
 persistent-image build policy are unchanged. Kernel `memcmp` compares complete

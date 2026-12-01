@@ -292,14 +292,20 @@ bool sync_all() {
     }
     return ok;
 }
+bool sync_deferred(size_t mount_index) {
+    if (mount_index >= g_mount_count || !g_mounts[mount_index].in_use) {
+        return false;
+    }
+    const Mount& slot = g_mounts[mount_index];
+    return slot.driver->sync_deferred != nullptr ? slot.driver->sync_deferred(slot.volume) : sync(mount_index);
+}
+
 bool sync_all_deferred() {
     bool ok = true;
     for (size_t index = 0; index < g_mount_count; ++index) {
-        const Mount& slot = g_mounts[index];
-        if (!slot.in_use) continue;
-        if (slot.driver->sync_deferred) {
-            if (!slot.driver->sync_deferred(slot.volume)) ok = false;
-        } else if (slot.driver->sync && !slot.driver->sync(slot.volume)) ok = false;
+        if (g_mounts[index].in_use && !sync_deferred(index)) {
+            ok = false;
+        }
     }
     return ok;
 }

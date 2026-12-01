@@ -246,6 +246,10 @@ bool join_mount_path(const char* mount_point, const char* relative, char* out, s
 
 bool stats(size_t mount_index, VolumeStats& out);
 bool sync(size_t mount_index);
+// The same up to the device: what the volume owes is queued in order, and the
+// caller waits for a block::writeback_checkpoint taken after it. A driver with
+// nothing to defer syncs here.
+bool sync_deferred(size_t mount_index);
 // Every mounted volume; false if any failed.
 bool sync_all();
 bool sync_all_deferred();
