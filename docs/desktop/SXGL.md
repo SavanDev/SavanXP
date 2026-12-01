@@ -194,9 +194,13 @@ is cut, not dropped. Window coordinates are snapped to 1/16 pixel and
 rasterized with the **top-left fill rule**: a mesh covers every pixel once,
 never twice and never zero times, which the host test asserts by drawing
 meshes additively. Depth, `1/w` and the texture coordinates over `w` are
-interpolated in screen space; colour and fog are interpolated linearly
-(Gouraud). Texture coordinates are perspective-correct, divided every 16
-pixels and interpolated linearly in between.
+interpolated in screen space. Colour, fog and texture coordinates are
+perspective-correct, divided every 16 pixels and interpolated linearly in
+between; VirGL's shaders divide per fragment. Colour has to be: interpolated
+linearly in the window, it would depend on where the frustum cut the polygon,
+and the GPU and the software clip differently. A triangle where the linear
+colour and fog cannot be off by more than one level (every one in an
+orthographic view) skips the division.
 
 **Polygon offset.** `glPolygonOffset(factor, units)` adds a depth bias
 when `GL_POLYGON_OFFSET_FILL` is enabled. In software it uses the larger
@@ -344,10 +348,6 @@ fragment tests and blending.
   coordinates each vertex keeps. VirGL receives what is left as a fan of
   triangles, and only the triangles a plane crosses cost more than one.
 - A point is in or out by its centre, whatever its size.
-- With or without them, a smooth polygon in perspective that the frustum cuts
-  is coloured differently by the backends: both interpolate colour linearly in
-  the window, the software one over the clipped polygon and the GPU over the
-  whole one. `sxgltest` compares such polygons flat.
 
 **Attribute stacks.** `glPushAttrib`, `glPopAttrib`, `glPushClientAttrib`,
 `glPopClientAttrib`, both stacks 16 deep, with every group of OpenGL 1.1.
@@ -443,6 +443,11 @@ With user clip planes, none enabled (2026-12-01, same method, six runs): lit
 1.35–1.47 M before and 1.40–1.66 M after; textured 1.03–1.08 M before and
 1.03–1.06 M after, one run of 0.96 M apart. About 1 % on the textured scene, at
 the noise of the machine.
+
+With perspective-correct colour and fog (2026-12-01, same method, twelve runs,
+medians): lit 1.44 M before and 1.38 M after; textured 1.05 M before and 1.02 M
+after, 3 to 4 % less. The worst case, a window filled with smooth polygons in
+perspective over a depth buffer, goes from 104 M fragments/s to 83 M, 20 % less.
 
 Record the figure again whenever the rasterizer changes. Under QEMU with TCG
 expect an order of magnitude less; that, not the host figure, is what sizes a

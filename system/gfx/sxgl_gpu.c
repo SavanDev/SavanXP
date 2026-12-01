@@ -52,9 +52,9 @@ static const char k_vertex_shader[] =
     "  4: END\n";
 
 /* Fragment shaders, one per texture environment and fog, written the first
- * time a draw needs one. The software rasterizer interpolates colour and fog
- * linearly in screen space and texture coordinates with perspective; the
- * declarations do the same, so both backends agree. The arithmetic follows
+ * time a draw needs one. Colour, fog and texture coordinates are interpolated
+ * with perspective, as the software rasterizer does, so what the frustum cuts
+ * off a polygon does not change what is left. The arithmetic follows
  * the software spans: MODULATE multiplies, REPLACE takes the texel, DECAL
  * blends the texel's colour in by its alpha and keeps the fragment's alpha,
  * and fog mixes the fog colour in by (1 - factor). */
@@ -103,13 +103,13 @@ static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int 
     int projective)
 {
     memset(out, 0, sizeof(*out));
-    sxgl_gpu_text_add(out, "FRAG\nPROPERTY FS_COLOR0_WRITES_ALL_CBUFS 1\nDCL IN[0], COLOR, LINEAR\n");
+    sxgl_gpu_text_add(out, "FRAG\nPROPERTY FS_COLOR0_WRITES_ALL_CBUFS 1\nDCL IN[0], COLOR, PERSPECTIVE\n");
     if (env != SXGL_GPU_ENV_NONE) {
         sxgl_gpu_text_add(out, "DCL IN[1], GENERIC[0], PERSPECTIVE\n");
     }
     if (fog) {
-        sxgl_gpu_text_add(out, env != SXGL_GPU_ENV_NONE ? "DCL IN[2], GENERIC[1], LINEAR\n"
-                                                        : "DCL IN[1], GENERIC[1], LINEAR\n");
+        sxgl_gpu_text_add(out, env != SXGL_GPU_ENV_NONE ? "DCL IN[2], GENERIC[1], PERSPECTIVE\n"
+                                                        : "DCL IN[1], GENERIC[1], PERSPECTIVE\n");
     }
     sxgl_gpu_text_add(out, "DCL OUT[0], COLOR\n");
     if (env != SXGL_GPU_ENV_NONE) {

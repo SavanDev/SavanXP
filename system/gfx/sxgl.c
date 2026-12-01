@@ -148,6 +148,7 @@ struct sxgl_window_vertex {
     float q; /* the texture q over w: 1 / w unless the texture is projective */
     float sq; /* s / w */
     float tq; /* t / w */
+    float inverse_w;
     float colour[4]; /* 0..255 */
     float fog; /* 0..1 */
 };
@@ -173,6 +174,9 @@ struct sxgl_window_vertex {
  * routine: the generic one reads them from the pipeline. */
 #define SXGL_F_GENERIC 0x8000u
 #define SXGL_F_STENCIL_TEST 0x10000u
+/* Colour and fog divide by w. Per triangle, like VARY and TEX_LINEAR: each
+ * specialized routine has a twin with it. */
+#define SXGL_F_PERSPECTIVE 0x20000u
 
 struct sxgl_span {
     uint32_t* colour;
@@ -186,6 +190,10 @@ struct sxgl_span {
     int32_t dr, dg, db, da;
     int32_t fog; /* 16.16, 0..1 */
     int32_t dfog;
+    /* With SXGL_F_PERSPECTIVE, instead of the linear colour and fog above: 1/w
+     * and red, green, blue, alpha and fog over w, in 16.16 units. */
+    float w, dw;
+    float over_w[5], dover_w[5];
     float q, dq;
     float sq, dsq;
     float tq, dtq;
@@ -198,7 +206,7 @@ struct sxgl_pipeline;
 typedef uint64_t (*sxgl_span_fn)(const struct sxgl_pipeline* pipeline, const struct sxgl_span* span);
 
 struct sxgl_pipeline {
-    uint32_t features; /* without VARY and TEX_LINEAR, which are per triangle */
+    uint32_t features; /* without VARY, TEX_LINEAR and PERSPECTIVE, which are per triangle */
     struct sxgl_stencil_state stencil;
     GLenum depth_func;
     GLenum alpha_func;
@@ -217,8 +225,8 @@ struct sxgl_pipeline {
     int fog_blue;
     uint32_t alpha_bits; /* what the colour buffer's top byte gets */
     uint32_t rgb_write_mask; /* enabled bits in the packed colour pixel */
-    /* [vary][linear], chosen at validation */
-    sxgl_span_fn routine[2][2];
+    /* [vary][linear][perspective], chosen at validation */
+    sxgl_span_fn routine[2][2][2];
 };
 
 enum sxgl_pixel_store {
@@ -4708,6 +4716,33 @@ static inline void sxgl_stencil_write(const struct sxgl_stencil_state* stencil, 
     *pixel = (uint8_t)((*pixel & ~stencil->write_mask) | (value & stencil->write_mask));
 }
 
+/* Colour and fog at pixel x of the span and their steps to pixel x + steps,
+ * exact at both and linear between, as the texture coordinates are. Both are
+ * pixels the triangle covers, where 1/w is positive; the clamp is for what
+ * snapping the vertices to the subpixel grid moves. */
+static __attribute__((noinline)) void sxgl_perspective_segment(const struct sxgl_span* span, int x, int steps,
+    int32_t value[5], int32_t step[5])
+{
+    float w0 = span->w + span->dw * (float)x;
+    float w1 = w0 + span->dw * (float)steps;
+    float inverse0 = w0 > 0.0f ? 1.0f / w0 : 0.0f;
+    float inverse1 = w1 > 0.0f ? 1.0f / w1 : 0.0f;
+    float scale = steps > 0 ? 1.0f / (float)steps : 0.0f;
+    int index;
+
+    for (index = 0; index < 5; ++index) {
+        const float limit = index < 4 ? 255.0f * 65536.0f : 65536.0f;
+        float c0 = span->over_w[index] + span->dover_w[index] * (float)x;
+        float c1 = (c0 + span->dover_w[index] * (float)steps) * inverse1;
+
+        c0 *= inverse0;
+        c0 = c0 > 0.0f ? (c0 < limit ? c0 : limit) : 0.0f;
+        c1 = c1 > 0.0f ? (c1 < limit ? c1 : limit) : 0.0f;
+        value[index] = (int32_t)c0;
+        step[index] = (int32_t)((c1 - c0) * scale);
+    }
+}
+
 /* The one inner loop. Every specialized routine is this function with
  * `features` a compile-time constant, so each `if (features & ...)` folds away;
  * the generic routine is the same code with the features read at run time. */
@@ -4720,6 +4755,8 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
     float z = span->z;
     int32_t r = span->r, g = span->g, b = span->b, a = span->a;
     int32_t fog = span->fog;
+    int32_t value[5] = {0, 0, 0, 0, 0}; /* with SXGL_F_PERSPECTIVE, the segment's */
+    int32_t step[5] = {0, 0, 0, 0, 0};
     float q = span->q, sq = span->sq, tq = span->tq;
     int64_t u = 0, v = 0, du = 0, dv = 0;
     const struct sxgl_texture_level* level0 = texture != 0 ? &texture->levels[0] : 0;
@@ -4737,6 +4774,16 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
         int segment = count - x < SXGL_PERSPECTIVE_STEP ? count - x : SXGL_PERSPECTIVE_STEP;
         int end = x + segment;
 
+        if (features & SXGL_F_PERSPECTIVE) {
+            sxgl_perspective_segment(span, x, end == count ? segment - 1 : segment, value, step);
+            if (features & SXGL_F_VARY) {
+                r = value[0];
+                g = value[1];
+                b = value[2];
+                a = value[3];
+            }
+            fog = value[4];
+        }
         if (features & SXGL_F_TEX) {
             float inverse = sxgl_inverse_q(q);
             float next_q = q + span->dq * (float)segment;
@@ -4884,15 +4931,15 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
 
             if (features & SXGL_F_BLEND) {
                 uint32_t destination = colour[x];
-                int dr = (int)((destination >> 16) & 0xffu);
-                int dg = (int)((destination >> 8) & 0xffu);
-                int db = (int)(destination & 0xffu);
+                int old_r = (int)((destination >> 16) & 0xffu);
+                int old_g = (int)((destination >> 8) & 0xffu);
+                int old_b = (int)(destination & 0xffu);
                 if (features & SXGL_F_GENERIC) {
                     GLenum sf = pipeline->blend_source;
                     GLenum df = pipeline->blend_destination;
-                    cr = (cr * sxgl_blend_factor(sf, cr, dr, ca) + dr * sxgl_blend_factor(df, cr, dr, ca)) >> 8;
-                    cg = (cg * sxgl_blend_factor(sf, cg, dg, ca) + dg * sxgl_blend_factor(df, cg, dg, ca)) >> 8;
-                    cb = (cb * sxgl_blend_factor(sf, cb, db, ca) + db * sxgl_blend_factor(df, cb, db, ca)) >> 8;
+                    cr = (cr * sxgl_blend_factor(sf, cr, old_r, ca) + old_r * sxgl_blend_factor(df, cr, old_r, ca)) >> 8;
+                    cg = (cg * sxgl_blend_factor(sf, cg, old_g, ca) + old_g * sxgl_blend_factor(df, cg, old_g, ca)) >> 8;
+                    cb = (cb * sxgl_blend_factor(sf, cb, old_b, ca) + old_b * sxgl_blend_factor(df, cb, old_b, ca)) >> 8;
                     if (cr > 255) {
                         cr = 255;
                     }
@@ -4903,14 +4950,14 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
                         cb = 255;
                     }
                 } else if (features & SXGL_F_BLEND_ADD) {
-                    cr = cr + dr > 255 ? 255 : cr + dr;
-                    cg = cg + dg > 255 ? 255 : cg + dg;
-                    cb = cb + db > 255 ? 255 : cb + db;
+                    cr = cr + old_r > 255 ? 255 : cr + old_r;
+                    cg = cg + old_g > 255 ? 255 : cg + old_g;
+                    cb = cb + old_b > 255 ? 255 : cb + old_b;
                 } else {
                     int weight = ca + (ca >> 7);
-                    cr = dr + (((cr - dr) * weight) >> 8);
-                    cg = dg + (((cg - dg) * weight) >> 8);
-                    cb = db + (((cb - db) * weight) >> 8);
+                    cr = old_r + (((cr - old_r) * weight) >> 8);
+                    cg = old_g + (((cg - old_g) * weight) >> 8);
+                    cb = old_b + (((cb - old_b) * weight) >> 8);
                 }
             }
 
@@ -4933,13 +4980,13 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
                 z += span->dz;
             }
             if (features & SXGL_F_VARY) {
-                r += span->dr;
-                g += span->dg;
-                b += span->db;
-                a += span->da;
+                r += (features & SXGL_F_PERSPECTIVE) ? step[0] : span->dr;
+                g += (features & SXGL_F_PERSPECTIVE) ? step[1] : span->dg;
+                b += (features & SXGL_F_PERSPECTIVE) ? step[2] : span->db;
+                a += (features & SXGL_F_PERSPECTIVE) ? step[3] : span->da;
             }
             if (features & SXGL_F_FOG) {
-                fog += span->dfog;
+                fog += (features & SXGL_F_PERSPECTIVE) ? step[4] : span->dfog;
             }
             if (features & SXGL_F_TEX) {
                 u += du;
@@ -4957,6 +5004,10 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
     static uint64_t name(const struct sxgl_pipeline* pipeline, const struct sxgl_span* span)              \
     {                                                                                                     \
         return sxgl_span_core(pipeline, span, (features));                                                \
+    }                                                                                                     \
+    static uint64_t name##_perspective(const struct sxgl_pipeline* pipeline, const struct sxgl_span* span) \
+    {                                                                                                     \
+        return sxgl_span_core(pipeline, span, (features) | SXGL_F_PERSPECTIVE);                           \
     }
 
 #define SXGL_DEPTH (SXGL_F_DEPTH_TEST | SXGL_F_DEPTH_WRITE)
@@ -4968,7 +5019,10 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
  * textured and fogged, Gouraud-lit or (the needles) one colour per quad, with
  * alpha-tested cut-outs and an additive glow that ignores the fog. Anything
  * else takes the generic routine, correct and slower. */
-SXGL_SPECIALIZE(sxgl_span_flat_depth, SXGL_DEPTH)
+static uint64_t sxgl_span_flat_depth(const struct sxgl_pipeline* pipeline, const struct sxgl_span* span)
+{
+    return sxgl_span_core(pipeline, span, SXGL_DEPTH);
+}
 SXGL_SPECIALIZE(sxgl_span_smooth_depth, SXGL_DEPTH | SXGL_F_VARY)
 SXGL_SPECIALIZE(sxgl_span_world_nearest, SXGL_WORLD)
 SXGL_SPECIALIZE(sxgl_span_world_linear, SXGL_WORLD | SXGL_F_TEX_LINEAR)
@@ -4988,19 +5042,22 @@ struct sxgl_specialization {
     sxgl_span_fn routine;
 };
 
+#define SXGL_SPECIALIZED(features, routine) \
+    {(features), routine}, {(features) | SXGL_F_PERSPECTIVE, routine##_perspective}
+
 static const struct sxgl_specialization g_sxgl_specializations[] = {
     {SXGL_DEPTH, sxgl_span_flat_depth},
-    {SXGL_DEPTH | SXGL_F_VARY, sxgl_span_smooth_depth},
-    {SXGL_WORLD, sxgl_span_world_nearest},
-    {SXGL_WORLD | SXGL_F_TEX_LINEAR, sxgl_span_world_linear},
-    {SXGL_WORLD | SXGL_F_ALPHA_TEST, sxgl_span_world_cutout},
-    {SXGL_WORLD | SXGL_F_ALPHA_TEST | SXGL_F_TEX_LINEAR, sxgl_span_world_cutout_linear},
-    {SXGL_WORLD_TINTED, sxgl_span_tinted_nearest},
-    {SXGL_WORLD_TINTED | SXGL_F_TEX_LINEAR, sxgl_span_tinted_linear},
-    {SXGL_WORLD_TINTED | SXGL_F_ALPHA_TEST, sxgl_span_tinted_cutout},
-    {SXGL_WORLD_TINTED | SXGL_F_ALPHA_TEST | SXGL_F_TEX_LINEAR, sxgl_span_tinted_cutout_linear},
-    {SXGL_F_DEPTH_TEST | SXGL_F_VARY | SXGL_F_BLEND | SXGL_F_BLEND_ADD, sxgl_span_glow},
-    {SXGL_F_VARY, sxgl_span_smooth},
+    SXGL_SPECIALIZED(SXGL_DEPTH | SXGL_F_VARY, sxgl_span_smooth_depth),
+    SXGL_SPECIALIZED(SXGL_WORLD, sxgl_span_world_nearest),
+    SXGL_SPECIALIZED(SXGL_WORLD | SXGL_F_TEX_LINEAR, sxgl_span_world_linear),
+    SXGL_SPECIALIZED(SXGL_WORLD | SXGL_F_ALPHA_TEST, sxgl_span_world_cutout),
+    SXGL_SPECIALIZED(SXGL_WORLD | SXGL_F_ALPHA_TEST | SXGL_F_TEX_LINEAR, sxgl_span_world_cutout_linear),
+    SXGL_SPECIALIZED(SXGL_WORLD_TINTED, sxgl_span_tinted_nearest),
+    SXGL_SPECIALIZED(SXGL_WORLD_TINTED | SXGL_F_TEX_LINEAR, sxgl_span_tinted_linear),
+    SXGL_SPECIALIZED(SXGL_WORLD_TINTED | SXGL_F_ALPHA_TEST, sxgl_span_tinted_cutout),
+    SXGL_SPECIALIZED(SXGL_WORLD_TINTED | SXGL_F_ALPHA_TEST | SXGL_F_TEX_LINEAR, sxgl_span_tinted_cutout_linear),
+    SXGL_SPECIALIZED(SXGL_F_DEPTH_TEST | SXGL_F_VARY | SXGL_F_BLEND | SXGL_F_BLEND_ADD, sxgl_span_glow),
+    SXGL_SPECIALIZED(SXGL_F_VARY, sxgl_span_smooth),
 };
 
 /* The features of the routine being run, for the generic one: it is the only
@@ -5132,7 +5189,8 @@ static void sxgl_validate(struct sxgl_context* context)
             if (linear && (features & SXGL_F_TEX) != 0) {
                 key |= SXGL_F_TEX_LINEAR;
             }
-            pipeline->routine[vary][linear] = sxgl_find_routine(key);
+            pipeline->routine[vary][linear][0] = sxgl_find_routine(key);
+            pipeline->routine[vary][linear][1] = sxgl_find_routine(key | SXGL_F_PERSPECTIVE);
         }
     }
     context->pipeline_dirty = 0;
@@ -5278,6 +5336,40 @@ static int32_t sxgl_fixed(float value)
     return (int32_t)(value * 65536.0f);
 }
 
+/* Whether colour or fog needs perspective: whether interpolating it linearly
+ * in the window could be off by more than one colour level. Along an edge
+ * whose ends' w are in the ratio r that error is at most
+ * (sqrt(r) - 1) / (sqrt(r) + 1), which (r - 1) / 4 bounds, of the difference
+ * between them. An orthographic view never needs it. */
+static int sxgl_needs_perspective(const struct sxgl_window_vertex* v[3], int vary, int fog)
+{
+    float least = v[0]->inverse_w;
+    float most = least;
+    float difference = 0.0f;
+    int index;
+    int channel;
+
+    for (index = 1; index < 3; ++index) {
+        least = v[index]->inverse_w < least ? v[index]->inverse_w : least;
+        most = v[index]->inverse_w > most ? v[index]->inverse_w : most;
+    }
+    if (least == most) {
+        return 0;
+    }
+    for (index = 0; index < 3; ++index) {
+        const struct sxgl_window_vertex* next = v[(index + 1) % 3];
+        for (channel = 0; channel < 4 && vary; ++channel) {
+            float d = fabsf(v[index]->colour[channel] - next->colour[channel]);
+            difference = d > difference ? d : difference;
+        }
+        if (fog) {
+            float d = fabsf(v[index]->fog - next->fog) * 255.0f;
+            difference = d > difference ? d : difference;
+        }
+    }
+    return difference * (most - least) > 4.0f * least;
+}
+
 static void sxgl_raster_triangle(struct sxgl_context* context, const struct sxgl_window_vertex* v0,
     const struct sxgl_window_vertex* v1, const struct sxgl_window_vertex* v2, float depth_offset)
 {
@@ -5292,6 +5384,9 @@ static void sxgl_raster_triangle(struct sxgl_context* context, const struct sxgl
     int row;
     float dx1, dy1, dx2, dy2, determinant, inverse_determinant;
     struct sxgl_gradient z, q, sq, tq, r, g, b, a, fog;
+    struct sxgl_gradient w = {0};
+    struct sxgl_gradient over_w[5];
+    int perspective;
     const struct sxgl_pipeline* pipeline = &context->pipeline;
     int vary;
     int linear;
@@ -5366,10 +5461,24 @@ static void sxgl_raster_triangle(struct sxgl_context* context, const struct sxgl
 #undef SXGL_PLANE
 
     vary = sxgl_colours_differ(v[0], v[1], v[2]);
+    perspective = (vary || (pipeline->features & SXGL_F_FOG) != 0) &&
+        sxgl_needs_perspective(v, vary, (pipeline->features & SXGL_F_FOG) != 0);
+    if (__builtin_expect(perspective, 0)) {
+        w = sxgl_plane(v[0]->inverse_w, v[1]->inverse_w, v[2]->inverse_w, dx1, dy1, dx2, dy2, inverse_determinant);
+        for (index = 0; index < 5; ++index) {
+            float at[3];
+            int corner;
+            for (corner = 0; corner < 3; ++corner) {
+                at[corner] = (index < 4 ? v[corner]->colour[index] : v[corner]->fog) * 65536.0f * v[corner]->inverse_w;
+            }
+            over_w[index] = sxgl_plane(at[0], at[1], at[2], dx1, dy1, dx2, dy2, inverse_determinant);
+        }
+    }
     linear = (pipeline->features & SXGL_F_TEX) != 0 && (pipeline->features & SXGL_F_TEX_MIPMAP) == 0 &&
         sxgl_use_linear(pipeline->texture, v, determinant > 0.0f ? determinant * 0.5f : -determinant * 0.5f);
-    routine = pipeline->routine[vary][linear];
-    routine_features = pipeline->features | (vary ? SXGL_F_VARY : 0u) | (linear ? SXGL_F_TEX_LINEAR : 0u);
+    routine = pipeline->routine[vary][linear][perspective];
+    routine_features = pipeline->features | (vary ? SXGL_F_VARY : 0u) | (linear ? SXGL_F_TEX_LINEAR : 0u) |
+        (perspective ? SXGL_F_PERSPECTIVE : 0u);
     if (context->polygon_offset_fill && context->depth_test) {
         routine = sxgl_span_generic;
         routine_features |= SXGL_F_DEPTH_OFFSET;
@@ -5432,6 +5541,14 @@ static void sxgl_raster_triangle(struct sxgl_context* context, const struct sxgl
         span.da = sxgl_fixed(a.dx);
         span.fog = sxgl_fixed(sxgl_at(&fog, px, py));
         span.dfog = sxgl_fixed(fog.dx);
+        if (perspective) {
+            span.w = sxgl_at(&w, px, py);
+            span.dw = w.dx;
+            for (index = 0; index < 5; ++index) {
+                span.over_w[index] = sxgl_at(&over_w[index], px, py);
+                span.dover_w[index] = over_w[index].dx;
+            }
+        }
 
         context->stats.fragments_written += routine(pipeline, &span);
 
@@ -5558,6 +5675,7 @@ static void sxgl_to_window(const struct sxgl_context* context, const struct sxgl
     /* Triangles use buffer coordinates; point and line coverage uses GL's origin. */
     out->y = y_down ? (float)context->height - window_y : window_y;
     out->z = context->depth_near + (ndc_z + 1.0f) * 0.5f * (context->depth_far - context->depth_near);
+    out->inverse_w = inverse_w;
     out->q = in->tex[3] * inverse_w;
     out->sq = in->tex[0] * inverse_w;
     out->tq = in->tex[1] * inverse_w;
@@ -6134,6 +6252,11 @@ static void sxgl_draw_line(struct sxgl_context* context, const struct sxgl_verte
             sample.q = p.q + (q.q - p.q) * t;
             sample.sq = p.sq + (q.sq - p.sq) * t;
             sample.tq = p.tq + (q.tq - p.tq) * t;
+            /* Colour and fog with perspective, like a triangle's. */
+            {
+                float w = p.inverse_w + (q.inverse_w - p.inverse_w) * t;
+                t = w > 0.0f ? sxgl_clamp01(t * q.inverse_w / w) : t;
+            }
             sample.fog = p.fog + (q.fog - p.fog) * t;
             for (channel = 0; channel < 4; ++channel) {
                 sample.colour[channel] = p.colour[channel] + (q.colour[channel] - p.colour[channel]) * t;

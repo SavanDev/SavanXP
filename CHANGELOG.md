@@ -494,6 +494,8 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **SxGL interpolates colour and fog with perspective, on software and VirGL.** A smooth or fogged polygon in perspective
+  no longer changes colour with what the edge of the window cuts off it, nor between the two backends.
 - **`build.sh` no longer rebuilds nearly everything when the tree is reached through a symlink.** It resolves its
   directory to the physical path, so every spelling of it shares one set of build commands.
 - **`cp` preserves the source when two paths name the same file.** Files preserves added or changed

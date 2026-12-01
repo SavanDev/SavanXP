@@ -11,6 +11,7 @@
 // GL_EXTENSIONS is what <GL/glext.h> says. Step 1 adds OpenGL 1.1 a part at a
 // time, each with the cases of its section.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -4219,6 +4220,204 @@ SXGL_CASE("clip planes", state_errors_lists_and_attributes)
     glPopAttrib();
     glGetClipPlane(GL_CLIP_PLANE3, found);
     check(found[0] == 5 && !glIsEnabled(GL_CLIP_PLANE3), "GL_ENABLE_BIT only the enables");
+}
+
+// A floor at height -1 seen from the origin, 64 by 64 pixels, with a focal
+// length of 1: the pixel (x, y) below the horizon sees depth d = 1 / -ndc_y,
+// and the point ndc_x * d on it. `attribute` runs from 0 at depth `first` to 1
+// at `last`, the red across from x = -`half` to `half`.
+void perspective_floor(float first, float last, float half)
+{
+    glBegin(GL_QUADS);
+    glColor3f(0, 0, 0);
+    glVertex3f(-half, -1, -first);
+    glColor3f(1, 0, 0);
+    glVertex3f(half, -1, -first);
+    glColor3f(1, 1, 0);
+    glVertex3f(half, -1, -last);
+    glColor3f(0, 1, 0);
+    glVertex3f(-half, -1, -last);
+    glEnd();
+}
+
+void perspective_view()
+{
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glFrustum(-1, 1, -1, 1, 1, 100);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+}
+
+int worst_floor_error(const Context& context, float first, float last, float half, int* covered)
+{
+    int worst = 0;
+    *covered = 0;
+    for (int y = 33; y < 64; ++y) {
+        const double depth = 1.0 / ((y + 0.5) / 32.0 - 1.0);
+        for (int x = 0; x < 64; ++x) {
+            const double across = ((x + 0.5) / 32.0 - 1.0) * depth;
+            // Away from the polygon's own edges.
+            if (depth < first * 1.05 || depth > last * 0.95 || std::fabs(across) > half * 0.95) {
+                continue;
+            }
+            const uint32_t value = pixel(context, x, y);
+            const double red = (across + half) / (2.0 * half) * 255.0;
+            const double green = (depth - first) / (last - first) * 255.0;
+            worst = std::max(worst, (int)std::fabs((double)(value >> 16) - red));
+            worst = std::max(worst, (int)std::fabs((double)((value >> 8) & 255u) - green));
+            *covered += 1;
+        }
+    }
+    return worst;
+}
+
+SXGL_CASE("perspective", colour_interpolates_with_perspective)
+{
+    Context context(64, 64);
+    int covered = 0;
+    perspective_view();
+    perspective_floor(1.0f, 20.0f, 10.0f);
+    int worst = worst_floor_error(context, 1.0f, 20.0f, 10.0f, &covered);
+    check(covered > 1000 && worst <= 4, "a floor that crosses the sides of the frustum (worst " + std::to_string(worst) + ")");
+    glClear(GL_COLOR_BUFFER_BIT);
+    perspective_floor(2.0f, 20.0f, 1.8f);
+    worst = worst_floor_error(context, 2.0f, 20.0f, 1.8f, &covered);
+    check(covered > 100 && worst <= 4, "one inside it (worst " + std::to_string(worst) + ")");
+    // The polygon is the same one whatever the frustum cuts off it: it starts
+    // behind the eye.
+    glClear(GL_COLOR_BUFFER_BIT);
+    perspective_floor(-30.0f, 60.0f, 80.0f);
+    worst = worst_floor_error(context, -30.0f, 60.0f, 80.0f, &covered);
+    check(covered > 1000 && worst <= 4, "one from behind the eye (worst " + std::to_string(worst) + ")");
+    // Wound and started otherwise, the same.
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_TRIANGLES);
+    for (int triangle = 0; triangle < 2; ++triangle) {
+        for (int corner = 0; corner < 3; ++corner) {
+            const int which = triangle == 0 ? corner : (corner + 2) % 4;
+            const bool right = which == 1 || which == 2;
+            const bool far_side = which >= 2;
+            glColor3f(right ? 1.0f : 0.0f, far_side ? 1.0f : 0.0f, 0.0f);
+            glVertex3f(right ? 10.0f : -10.0f, -1.0f, far_side ? -20.0f : -1.0f);
+        }
+    }
+    glEnd();
+    worst = worst_floor_error(context, 1.0f, 20.0f, 10.0f, &covered);
+    check(covered > 1000 && worst <= 4, "two triangles (worst " + std::to_string(worst) + ")");
+}
+
+SXGL_CASE("perspective", textures_blending_and_masks_take_the_same_colour)
+{
+    Context context(64, 64);
+    const GLubyte white[4] = {255, 255, 255, 255};
+    int covered = 0;
+    perspective_view();
+    glBindTexture(GL_TEXTURE_2D, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glEnable(GL_TEXTURE_2D);
+    // A q on the texture coordinates is not the colour's divisor.
+    glTexCoord4f(0, 0, 0, 5);
+    perspective_floor(1.0f, 20.0f, 10.0f);
+    int worst = worst_floor_error(context, 1.0f, 20.0f, 10.0f, &covered);
+    check(worst <= 4, "modulated, with q (worst " + std::to_string(worst) + ")");
+    glDisable(GL_TEXTURE_2D);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    perspective_floor(1.0f, 20.0f, 10.0f);
+    worst = worst_floor_error(context, 1.0f, 20.0f, 10.0f, &covered);
+    check(worst <= 4, "added to black (worst " + std::to_string(worst) + ")");
+    bool black = true;
+    for (int x = 0; x < 64; ++x) {
+        black = black && pixel(context, x, 10) == 0;
+    }
+    check(black, "nothing above the horizon");
+}
+
+SXGL_CASE("perspective", fog_interpolates_with_perspective)
+{
+    Context context(64, 64);
+    const GLfloat black[4] = {0, 0, 0, 1};
+    perspective_view();
+    glEnable(GL_FOG);
+    glFogi(GL_FOG_MODE, GL_LINEAR);
+    glFogf(GL_FOG_START, 0.0f);
+    glFogf(GL_FOG_END, 40.0f);
+    glFogfv(GL_FOG_COLOR, black);
+    glBegin(GL_QUADS);
+    glColor3f(1, 1, 1);
+    glVertex3f(-30, -1, -1);
+    glVertex3f(30, -1, -1);
+    glVertex3f(30, -1, -39);
+    glVertex3f(-30, -1, -39);
+    glEnd();
+    int worst = 0;
+    for (int y = 34; y < 62; ++y) {
+        const double depth = 1.0 / ((y + 0.5) / 32.0 - 1.0);
+        for (int x = 0; x < 64; ++x) {
+            const double wanted = (1.0 - depth / 40.0) * 255.0;
+            worst = std::max(worst, (int)std::fabs((double)(pixel(context, x, y) & 255u) - wanted));
+        }
+    }
+    check(worst <= 4, "linear fog over a floor (worst " + std::to_string(worst) + ")");
+}
+
+SXGL_CASE("perspective", lines_interpolate_with_perspective)
+{
+    Context context(64, 64);
+    perspective_view();
+    for (int reversed = 0; reversed < 2; ++reversed) {
+        glClear(GL_COLOR_BUFFER_BIT);
+        glBegin(GL_LINES);
+        if (reversed) {
+            glColor3f(1, 1, 1);
+            glVertex3f(0.5f, -1, -50);
+        }
+        glColor3f(0, 0, 0);
+        glVertex3f(0.5f, -1, 10);
+        if (!reversed) {
+            glColor3f(1, 1, 1);
+            glVertex3f(0.5f, -1, -50);
+        }
+        glEnd();
+        int worst = 0;
+        int covered = 0;
+        for (int y = 35; y < 63; ++y) {
+            const double depth = 1.0 / ((y + 0.5) / 32.0 - 1.0);
+            for (int x = 30; x < 50; ++x) {
+                const uint32_t value = pixel(context, x, y);
+                if (value != 0) {
+                    worst = std::max(worst, (int)std::fabs((double)(value & 255u) - (depth + 10.0) / 60.0 * 255.0));
+                    covered += 1;
+                }
+            }
+        }
+        // The line's window y is a pixel coarse: far away, half a pixel is a
+        // good part of the depth.
+        check(covered >= 26 && worst <= 12, std::string(reversed ? "towards" : "away from") + " the eye (worst " +
+                std::to_string(worst) + ")");
+    }
+}
+
+SXGL_CASE("perspective", an_orthographic_ramp_is_linear)
+{
+    Context context(64, 64);
+    glBegin(GL_QUADS);
+    glColor3f(0, 0, 0);
+    glVertex2f(-1, -1);
+    glColor3f(1, 1, 1);
+    glVertex2f(1, -1);
+    glVertex2f(1, 1);
+    glColor3f(0, 0, 0);
+    glVertex2f(-1, 1);
+    glEnd();
+    int worst = 0;
+    for (int x = 0; x < 64; ++x) {
+        worst = std::max(worst, (int)std::fabs((double)(pixel(context, x, 20) & 255u) - (x + 0.5) / 64.0 * 255.0));
+    }
+    check(worst <= 1, "across the window (worst " + std::to_string(worst) + ")");
 }
 
 } // namespace

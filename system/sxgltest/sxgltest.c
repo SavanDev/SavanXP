@@ -11,7 +11,8 @@
  * depth offset, colour masks, stencil, bitmaps, pixel rectangles and texture
  * coordinates (texture matrix, glTexGen, projective q), display lists against
  * the scenes they record, a scene drawn after glPopAttrib undid another, the
- * other vertex calls and array types, and user clip planes. The two rasterizers do
+ * other vertex calls and array types, user clip planes, and colour and fog
+ * in perspective. The two rasterizers do
  * not agree on every edge pixel, so the check is a tolerance per channel and a
  * budget of pixels allowed past it.
  *
@@ -1349,10 +1350,7 @@ static void draw_clip_planes(void)
     glEnd();
     glDisable(GL_CLIP_PLANE2);
 
-    /* Right: a floor that passes behind the eye, cut ahead of it. Flat: the
-     * backends interpolate colour along a frustum-clipped edge differently
-     * in perspective, with user planes or without. */
-    glShadeModel(GL_FLAT);
+    /* Right: a smooth floor that passes behind the eye, cut ahead of it. */
     glDisable(GL_CLIP_PLANE0);
     glDisable(GL_CLIP_PLANE5);
     glClipPlane(GL_CLIP_PLANE1, far_floor);
@@ -1375,6 +1373,54 @@ static void draw_clip_planes(void)
     glMatrixMode(GL_MODELVIEW);
     glPopAttrib();
     glMatrixMode(GL_MODELVIEW);
+}
+
+/* Smooth, fogged polygons and a line in perspective that cross every side of
+ * the frustum: colour and fog are the whole polygon's, not the cut one's. */
+static void draw_perspective_colour(void)
+{
+    static const float fog_colour[4] = {0.0f, 0.0f, 0.4f, 1.0f};
+
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glFrustum(-1, 1, -0.75, 0.75, 1, 100);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glBegin(GL_QUADS);
+    glColor3ub(255, 0, 0);
+    glVertex3i(-40, -1, 20);
+    glColor3ub(0, 255, 0);
+    glVertex3i(40, -1, 20);
+    glColor3ub(0, 0, 255);
+    glVertex3i(40, -1, -60);
+    glColor3ub(255, 255, 255);
+    glVertex3i(-40, -1, -60);
+    glEnd();
+    glFogi(GL_FOG_MODE, GL_LINEAR);
+    glFogf(GL_FOG_START, 0.0f);
+    glFogf(GL_FOG_END, 60.0f);
+    glFogfv(GL_FOG_COLOR, fog_colour);
+    glEnable(GL_FOG);
+    glBegin(GL_QUADS);
+    glColor3ub(255, 255, 0);
+    glVertex3i(-30, 1, -1);
+    glVertex3i(30, 1, -1);
+    glColor3ub(255, 0, 255);
+    glVertex3i(30, 1, -55);
+    glVertex3i(-30, 1, -55);
+    glEnd();
+    glDisable(GL_FOG);
+    glBegin(GL_LINES);
+    glColor3ub(0, 0, 0);
+    glVertex3f(0.5f, -0.5f, 1.0f);
+    glColor3ub(255, 255, 255);
+    glVertex3f(0.5f, -0.5f, -40.0f);
+    glEnd();
+    glPopAttrib();
 }
 
 static int channel_distance(uint32_t a, uint32_t b, int shift)
@@ -1646,6 +1692,8 @@ int main(void)
         "points and lines");
     check(pixel_at(&gpu, 120, HEIGHT - 1 - 30) == 0 && pixel_at(&gpu, 120, HEIGHT - 1 - 45) != 0,
         "a floor through the eye plane");
+    compare_scene("perspective colour", draw_perspective_colour, software_context, &software, gpu_context, &gpu,
+        MISMATCH_BUDGET);
     /* A recorded scene is the direct one, pixel for pixel, on each backend. */
     check_listed("display list: scene", draw_scene, draw_listed_scene, software_context, &software, gpu_context, &gpu);
     check_listed("display list: points and lines", draw_points_and_lines, draw_listed_points_and_lines,
