@@ -9,6 +9,9 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
 
 ## Build — `build/`
 
+- [`DEVELOPING.md`](build/DEVELOPING.md) — the developer guide that used to be
+  the root README: requirements, `build.sh` commands, the QEMU machines, booting
+  a USB stick, external apps, persistence and the layout of the tree.
 - [`BUILD_CMAKE.md`](build/BUILD_CMAKE.md) — the native Bash/CMake build graph, tools,
   targets, external applications, version and build number, and persistent-image rules.
 - [`BUILD_LINUX.md`](build/BUILD_LINUX.md) — host packages, QEMU setup, official
@@ -227,8 +230,9 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   SXGUI-C as platform code: the no-system-call rule, what stays in each
   subsystem (the window client, the application frame), the toolkit's host, and
   the toolkit's known gaps with the workarounds programs carry for them.
-- [`SXGL.md`](desktop/SXGL.md) — SxGL, the 3D rasterizer: the GL 1.1 subset call by
-  call, who presents, and every deliberate difference from the specification.
+- [`SXGL.md`](desktop/SXGL.md) — SxGL, the 3D rasterizer: what it implements call by
+  call, `<GL/gl.h>` and `libsxgl`, who presents, and where it still differs from
+  the specification.
 - [`SXGL_DIAG.md`](desktop/SXGL_DIAG.md) — SxGL Diagnostic Tool (`sxgldiag`):
   where each page's figures come from, the 3D test of each backend and how it
   judges a frame, the saved report and `--selftest`.
@@ -359,7 +363,8 @@ all its phases have landed; the links to it move with it.
 
 - [`SYSTEM_LIMITS_ROADMAP.md`](roadmaps/open/SYSTEM_LIMITS_ROADMAP.md) — how many windows,
   descriptors and kernel objects fit today, the chain of limits from the owned windows
-  per process down to the kernel tables, what each raise costs, and the order to do them.
+  per process down to the kernel tables, a process's memory and the heap, which limits
+  become tables that grow and which stay fixed contracts, and the order to do them.
 - [`SMP_ROADMAP.md`](roadmaps/open/SMP_ROADMAP.md) — more than one core: startup, the big
   kernel lock, TLB shootdown and the lock's counters, all done; and phase 5,
   taking the lock apart, planned with the measurement that says when,
@@ -404,7 +409,7 @@ all its phases have landed; the links to it move with it.
 - [`WEBVIEWER_ROADMAP.md`](roadmaps/open/WEBVIEWER_ROADMAP.md) — Web Viewer, the native
   browser: its direction (downloads first, its own layout over NetSurf's MIT
   libraries, the modern web left to SSL and SSW), the completed network stages
-  N1–N5 with their checkpoints, and the stages D1 and E1–E7.
+  N1–N5 with their checkpoints, and the stages D1 and E1–E8.
 - [`FAT_ROADMAP.md`](roadmaps/open/FAT_ROADMAP.md) — the planned FAT driver: FatFs adopted
   under `vendor/`, how it maps onto `fs::Driver`, why the root stays SxFS, the
   ESP at `/boot`, and the phases.
@@ -421,6 +426,13 @@ all its phases have landed; the links to it move with it.
 - [`VIRGL_ROADMAP.md`](roadmaps/open/VIRGL_ROADMAP.md) — a hardware backend for SxGL:
   virgl in `virtio_gpu`, per-process 3D ioctls on `/dev/gpu0`, an in-tree virgl
   encoder, readback into the window surface, and the `--gl` QEMU machine.
+- [`VMSVGA_ROADMAP.md`](roadmaps/open/VMSVGA_ROADMAP.md) — a driver for the
+  VMware SVGA II adapter (VirtualBox VMSVGA, QEMU `-vga vmware`): research
+  first, then 2D, a VirtualBox harness as the gate, and SVGA3D for SxGL.
+- [`SXGL_VERSIONS_ROADMAP.md`](roadmaps/open/SXGL_VERSIONS_ROADMAP.md) — SxGL
+  from a documented subset to OpenGL's own versions: extensions as increments,
+  `GL_VERSION` raised only when a version is complete, `<GL/gl.h>` and a
+  shared `libsxgl`, and the steps from a complete 1.1 to 1.5.
 
 - [`TIMEZONE_ROADMAP.md`](roadmaps/open/TIMEZONE_ROADMAP.md) — local time: a POSIX `TZ`
   string owned by the kernel in `/system/time.cfg`, the RTC as `utc` or `local`

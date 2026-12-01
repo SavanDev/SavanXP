@@ -498,6 +498,22 @@ enum sxn_syscall_number {
      * current directory), -EINVAL (a relative path or "/"), -EACCES,
      * -EROFS. RemoveDirectory. */
     SXN_SYS_DELETE_DIRECTORY = 0x1052,
+    /* rdi = base of a view, rsi = SXN_SECTION_READ, _WRITE and _EXEC. The
+     * whole view gets that access, up to the grant it was mapped with, so
+     * the section's handle can be closed after the map. 0, -EINVAL (not a
+     * view's base, no access, other bits, or writable and executable),
+     * -EACCES (more than the grant). Same call as the POSIX protect_view.
+     * VirtualProtect on a mapped view. */
+    SXN_SYS_PROTECT_VIEW = 0x1053,
+    /* rdi = vnode handle. Positive opaque revision, changed by writes and reuse. */
+    SXN_SYS_FILE_REVISION = 0x1054,
+    /* rdi = absolute path, rsi = optional absolute witness path, rdx = two
+     * uint64_t revisions. Remove the first entry only if both revisions
+     * still match. A directory must be empty. A mismatch returns -EBUSY. */
+    SXN_SYS_DELETE_IF_UNCHANGED = 0x1055,
+    /* Like WRITE on a regular file. r10 points to the expected revision,
+     * updated on success. -EBUSY if another write intervened. */
+    SXN_SYS_WRITE_IF_UNCHANGED = 0x1056,
     /* rdi = absolute path, rsi = uid, rdx = gid; SXN_KEEP_ID keeps either.
      * Gives a file or a directory to someone else. Unlike the other path
      * calls it does not sync the volume, as POSIX's chown does not: the next
@@ -506,7 +522,7 @@ enum sxn_syscall_number {
      * relative path, or a volume that records no owners), -EACCES (the path
      * cannot be reached), -EROFS. SetNamedSecurityInfo with an owner; the
      * POSIX chown underneath. */
-    SXN_SYS_SET_OWNER = 0x1053,
+    SXN_SYS_SET_OWNER = 0x1057,
 };
 
 /* SXN_SYS_SET_OWNER: leave this id as it is. */

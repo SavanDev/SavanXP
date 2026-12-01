@@ -98,7 +98,14 @@ queue is consistent the whole time; only the device is busy.
 until the device answers. That wait ends on its own, because the core running
 the command needs nothing else to finish it: no lock, and no interrupt, since
 its own are off. An SCI routed to that core waits for the command to end.
-**Keep it that way.** A filesystem or block path that sleeps with the lock
+
+A read from a system call also waits for its disk without the lock, and its
+call may be halfway through a filesystem mutation then
+([BLOCK_WRITEBACK.md](BLOCK_WRITEBACK.md#reads-outside-the-kernel-lock)). A
+press that means shutdown while `block::waiting_unlocked()` is kept, and
+`power::run_deferred()` powers off at the next system call door or BSP tick
+with no read waiting. `/dev/power` is marked `reaches_storage`, so its calls
+park at the door while such a read waits. **Keep it that way.** A filesystem or block path that sleeps with the lock
 released, and needs something from a core holding it to wake up, would make
 this handler deadlock.
 

@@ -1,0 +1,2899 @@
+// SxGL against the OpenGL specification, on the host
+// (docs/roadmaps/open/SXGL_VERSIONS_ROADMAP.md).
+//
+// The conformance harness the roadmap's steps add to. Each case names the
+// part of the specification it checks, so a failure says which promise
+// broke, and the cases of a version are what lets GL_VERSION name it.
+// sxgl_test.cpp stays the test of how SxGL draws; this one is the test of
+// what it promises.
+//
+// Step 0 adds the binding: <GL/gl.h> and sxgl_get_proc_address agree, and
+// GL_EXTENSIONS is what <GL/glext.h> says. Step 1 adds OpenGL 1.1 a part at a
+// time, each with the cases of its section.
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <regex>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+extern "C" {
+#include "GL/glext.h"
+#include "sxgfx/sxgl.h"
+}
+
+#ifndef SXGL_GL_HEADER
+#error "SXGL_GL_HEADER must name include/GL/gl.h"
+#endif
+
+namespace {
+
+int g_failures = 0;
+int g_checks = 0;
+
+void check(bool ok, const std::string& what)
+{
+    ++g_checks;
+    if (!ok) {
+        ++g_failures;
+    }
+    std::printf("  %s %s\n", ok ? "ok  " : "FAIL", what.c_str());
+    std::fflush(nullptr);
+}
+
+using CaseFunction = void (*)();
+
+struct Case {
+    const char* section;
+    const char* name;
+    CaseFunction run;
+};
+
+std::vector<Case>& cases()
+{
+    static std::vector<Case> all;
+    return all;
+}
+
+struct Register {
+    Register(const char* section, const char* name, CaseFunction run)
+    {
+        cases().push_back({section, name, run});
+    }
+};
+
+// SXGL_CASE(section, name): a case of the specification section `section`,
+// named by its title, or "binding" for what OpenGL leaves to the platform,
+// such as wglGetProcAddress and the headers.
+#define SXGL_CASE(section, name)                                      \
+    void sxgl_case_##name();                                          \
+    const Register sxgl_register_##name(section, #name, sxgl_case_##name); \
+    void sxgl_case_##name()
+
+// A context over a small bitmap, current while it lives.
+struct Context {
+    std::vector<uint32_t> pixels;
+    sx_bitmap bitmap{};
+    sxgl_context* context = nullptr;
+
+    Context(int width, int height, sx_pixel_format format = SX_PIXEL_FORMAT_BGRX8888)
+        : pixels((size_t)width * (size_t)height, 0u)
+    {
+        bitmap.pixels = pixels.data();
+        bitmap.info.width = (uint32_t)width;
+        bitmap.info.height = (uint32_t)height;
+        bitmap.info.pitch = (uint32_t)width * 4u;
+        bitmap.info.bpp = 32u;
+        bitmap.info.buffer_size = bitmap.info.pitch * bitmap.info.height;
+        bitmap.format = format;
+        bitmap.owns_pixels = 0;
+        context = sxgl_context_create_ex(&bitmap, SXGL_CONTEXT_SOFTWARE);
+        sxgl_make_current(context);
+    }
+    ~Context()
+    {
+        sxgl_make_current(nullptr);
+        sxgl_context_destroy(context);
+    }
+};
+
+// The entry points <GL/gl.h> declares, read from the header itself so a
+// declaration added without registering it fails here.
+std::vector<std::string> declared_entry_points()
+{
+    std::ifstream file(SXGL_GL_HEADER);
+    std::stringstream text;
+    text << file.rdbuf();
+    const std::string source = text.str();
+    const std::regex declaration(R"(APIENTRY\s+(gl[A-Z]\w*)\s*\()");
+    std::vector<std::string> names;
+    for (auto it = std::sregex_iterator(source.begin(), source.end(), declaration); it != std::sregex_iterator(); ++it) {
+        names.push_back((*it)[1].str());
+    }
+    return names;
+}
+
+std::vector<std::string> split_extensions(const char* text)
+{
+    std::vector<std::string> names;
+    std::string current;
+    for (const char* ch = text; *ch != '\0'; ++ch) {
+        if (*ch == ' ') {
+            names.push_back(current);
+            current.clear();
+        } else {
+            current.push_back(*ch);
+        }
+    }
+    names.push_back(current);
+    return names;
+}
+
+SXGL_CASE("binding", every_declared_entry_point_resolves)
+{
+    const std::vector<std::string> names = declared_entry_points();
+    check(names.size() >= 70, "<GL/gl.h> was read (" + std::to_string(names.size()) + " entry points)");
+    std::set<sxgl_proc> distinct;
+    int missing = 0;
+    for (const std::string& name : names) {
+        const sxgl_proc proc = sxgl_get_proc_address(name.c_str());
+        if (proc == nullptr) {
+            ++missing;
+            check(false, name + " is declared and does not resolve");
+        }
+        distinct.insert(proc);
+    }
+    check(missing == 0, "every entry point <GL/gl.h> declares resolves by name");
+    check(distinct.size() == names.size(), "each name resolves to a function of its own");
+    // The other direction needs no check of its own: the table registers a
+    // function by taking its address, so it cannot name one no header
+    // declares.
+}
+
+SXGL_CASE("binding", a_name_resolves_to_the_function_itself)
+{
+    check(sxgl_get_proc_address("glClear") == (sxgl_proc)glClear, "glClear is glClear");
+    check(sxgl_get_proc_address("glDrawElements") == (sxgl_proc)glDrawElements, "glDrawElements is glDrawElements");
+    check(sxgl_get_proc_address("glTexImage2D") == (sxgl_proc)glTexImage2D, "glTexImage2D is glTexImage2D");
+}
+
+SXGL_CASE("binding", an_absent_name_resolves_to_null)
+{
+    // GL 1.1 calls SxGL does not implement yet: absent, not stubbed.
+    for (const char* name : {"glPolygonMode", "glLogicOp", "glMap1f",
+             "glPolygonStipple", "glClipPlane", "glPushAttrib"}) {
+        check(sxgl_get_proc_address(name) == nullptr, std::string(name) + " is absent");
+    }
+    check(sxgl_get_proc_address("glclear") == nullptr, "names are case-sensitive");
+    check(sxgl_get_proc_address("glClearX") == nullptr, "a longer name is not a prefix match");
+    check(sxgl_get_proc_address("") == nullptr, "the empty name is absent");
+    check(sxgl_get_proc_address(nullptr) == nullptr, "a null name is absent");
+}
+
+SXGL_CASE("binding", lookup_needs_no_current_context)
+{
+    sxgl_make_current(nullptr);
+    check(sxgl_get_proc_address("glBegin") == (sxgl_proc)glBegin, "glBegin resolves with no context current");
+}
+
+SXGL_CASE("state queries: glGetString", version_string_has_the_specified_form)
+{
+    Context context(4, 4);
+    check(context.context != nullptr, "a software context over a 4x4 bitmap");
+    const char* version = (const char*)glGetString(GL_VERSION);
+    check(version != nullptr, "GL_VERSION is a string");
+    if (version != nullptr) {
+        // "<major>.<minor>", optionally ".<release>", then a space and
+        // vendor-specific text.
+        check(std::regex_match(version, std::regex(R"(\d+\.\d+(\.\d+)?( .*)?)")),
+            std::string("GL_VERSION begins with major.minor: \"") + version + "\"");
+        check(std::strcmp(version, "1.1 SxGL subset") == 0,
+            "GL_VERSION still says subset: 1.1 is not complete (roadmap step 1)");
+    }
+#ifdef GL_VERSION_1_1
+    check(false, "GL_VERSION_1_1 is defined before 1.1 is complete");
+#else
+    check(true, "GL_VERSION_1_1 is not defined before 1.1 is complete");
+#endif
+}
+
+SXGL_CASE("state queries: glGetString", extensions_are_the_ones_glext_h_declares)
+{
+    Context context(4, 4);
+    const char* text = (const char*)glGetString(GL_EXTENSIONS);
+    check(text != nullptr, "GL_EXTENSIONS is a string");
+    if (text == nullptr) {
+        return;
+    }
+    const std::vector<std::string> names = split_extensions(text);
+    bool well_formed = true;
+    for (const std::string& name : names) {
+        well_formed = well_formed && name.rfind("GL_", 0) == 0 && name.size() > 3;
+    }
+    check(well_formed, std::string("names separated by single spaces, each GL_*: \"") + text + "\"");
+    const std::set<std::string> advertised(names.begin(), names.end());
+    check(advertised.size() == names.size(), "no extension is listed twice");
+    // Every extension <GL/glext.h> defines a macro for is advertised, and
+    // nothing else is.
+    std::set<std::string> declared;
+#ifdef GL_EXT_bgra
+    declared.insert("GL_EXT_bgra");
+#endif
+    check(advertised == declared, "GL_EXTENSIONS matches <GL/glext.h>");
+}
+
+
+// The colour of pixel (x, y) from the top, as 0xRRGGBB.
+uint32_t pixel(const Context& context, int x, int y)
+{
+    return context.pixels[(size_t)y * context.bitmap.info.width + (size_t)x] & 0x00ffffffu;
+}
+
+int channel(uint32_t colour, int shift)
+{
+    return (int)((colour >> shift) & 0xffu);
+}
+
+bool near(int got, double expected, int tolerance = 2)
+{
+    const int want = (int)(expected * 255.0 + 0.5);
+    return got >= want - tolerance && got <= want + tolerance;
+}
+
+// --- Points and lines (OpenGL 1.1 §§2.6, 2.11, 2.13.7, 3.3 and 3.4) -------
+
+void primitive_view()
+{
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, 16, 0, 16, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+}
+
+uint32_t window_pixel(const Context& context, int x, int y)
+{
+    return pixel(context, x, (int)context.bitmap.info.height - 1 - y);
+}
+
+SXGL_CASE("3.3 and 3.4: rasterization state", defaults_queries_and_errors)
+{
+    Context context(16, 16);
+    GLfloat size = 0, width = 0;
+    GLint factor = 0, pattern = 0, enabled = -1;
+
+    glGetFloatv(GL_POINT_SIZE, &size);
+    glGetFloatv(GL_LINE_WIDTH, &width);
+    glGetIntegerv(GL_LINE_STIPPLE_REPEAT, &factor);
+    glGetIntegerv(GL_LINE_STIPPLE_PATTERN, &pattern);
+    glGetIntegerv(GL_LINE_STIPPLE, &enabled);
+    check(size == 1 && width == 1 && factor == 1 && pattern == 0xffff && enabled == 0 &&
+        glIsEnabled(GL_LINE_STIPPLE) == GL_FALSE, "point and line rasterization defaults");
+
+    glPointSize(2.75f);
+    glLineWidth(1.75f);
+    glPointSize(0);
+    check(glGetError() == GL_INVALID_VALUE, "zero point size is rejected");
+    glLineWidth(-1);
+    check(glGetError() == GL_INVALID_VALUE, "negative line width is rejected");
+    glLineStipple(0, 0x1234);
+    glGetIntegerv(GL_LINE_STIPPLE_REPEAT, &factor);
+    check(factor == 1 && glGetError() == GL_NO_ERROR, "stipple repeat clamps to one");
+
+    glLineStipple(300, 0xaa55);
+    glEnable(GL_LINE_STIPPLE);
+    glBegin(GL_LINES);
+    glPointSize(4);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "PointSize is rejected inside Begin/End");
+    glBegin(GL_LINES);
+    glLineWidth(4);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "LineWidth is rejected inside Begin/End");
+    glBegin(GL_LINES);
+    glLineStipple(4, 0);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "LineStipple is rejected inside Begin/End");
+
+    glGetFloatv(GL_POINT_SIZE, &size);
+    glGetFloatv(GL_LINE_WIDTH, &width);
+    glGetIntegerv(GL_LINE_STIPPLE_REPEAT, &factor);
+    glGetIntegerv(GL_LINE_STIPPLE_PATTERN, &pattern);
+    glGetIntegerv(GL_LINE_STIPPLE, &enabled);
+    check(size == 2.75f && width == 1.75f && factor == 256 && pattern == 0xaa55 && enabled == 1,
+        "queries return the original widths and clamped stipple state after invalid calls");
+    GLint rounded = 0;
+    glGetIntegerv(GL_POINT_SIZE, &rounded);
+    check(rounded == 3, "integer query rounds the point size");
+}
+
+SXGL_CASE("3.3: points", odd_and_even_coverage_and_center_clipping)
+{
+    Context context(16, 16);
+    primitive_view();
+    glViewport(2, 2, 12, 12);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(2, 14, 2, 14, -1, 1);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_FRONT_AND_BACK);
+
+    glPointSize(2.6f);
+    glBegin(GL_POINTS);
+    glColor3f(1, 0, 0);
+    glVertex2f(2.75f, 3.25f);
+    glVertex2f(1.75f, 10.25f); // outside even though the square would overlap
+    glEnd();
+    glPointSize(2);
+    glBegin(GL_POINTS);
+    glColor3f(0, 1, 0);
+    glVertex2f(9.75f, 8.25f);
+    glEnd();
+    glPointSize(0.2f);
+    glBegin(GL_POINTS);
+    glColor3f(0, 0, 1);
+    glVertex2f(12.75f, 11.75f);
+    glEnd();
+
+    bool exact = true;
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            uint32_t expected = 0;
+            if (x >= 1 && x <= 3 && y >= 2 && y <= 4) expected = 0xff0000;
+            if (x >= 9 && x <= 10 && y >= 7 && y <= 8) expected = 0x00ff00;
+            if (x == 12 && y == 11) expected = 0x0000ff;
+            exact &= window_pixel(context, x, y) == expected;
+        }
+    }
+    check(exact && glGetError() == GL_NO_ERROR, "exact odd, even and minimum point coverage; outer point is clipped");
+}
+
+SXGL_CASE("2.6 and 3.4: lines", half_open_segments_and_array_assembly)
+{
+    Context context(16, 16);
+    primitive_view();
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glColor3ub(64, 0, 0);
+    glBegin(GL_LINE_STRIP);
+    glVertex2f(1.5f, 1.5f);
+    glVertex2f(5.5f, 5.5f);
+    glVertex2f(10.5f, 10.5f);
+    glEnd();
+    bool half_open = true;
+    for (int i = 0; i < 16; ++i) {
+        half_open &= window_pixel(context, i, i) == (i >= 1 && i < 10 ? 0x400000u : 0u);
+    }
+    check(half_open, "a diagonal strip covers its joint once and omits its final fragment");
+
+    glClear(GL_COLOR_BUFFER_BIT);
+    GLfloat vertices[][2] = {{2.5f, 2.5f}, {10.5f, 2.5f}, {10.5f, 10.5f}, {2.5f, 10.5f}};
+    const GLubyte indices[] = {1, 2, 3, 0};
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(2, GL_FLOAT, 0, vertices);
+    glDrawElements(GL_LINE_LOOP, 4, GL_UNSIGNED_BYTE, indices);
+    bool loop = true;
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            bool edge = x >= 2 && x <= 10 && y >= 2 && y <= 10 && (x == 2 || x == 10 || y == 2 || y == 10);
+            loop &= window_pixel(context, x, y) == (edge ? 0x400000u : 0u);
+        }
+    }
+    check(loop, "indexed line loop closes, drawing all four corners once");
+
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawArrays(GL_LINES, 0, 3);
+    check(window_pixel(context, 2, 2) == 0x400000 && window_pixel(context, 9, 2) == 0x400000 &&
+        window_pixel(context, 10, 2) == 0 && window_pixel(context, 10, 10) == 0,
+        "independent segments omit the final endpoint and an unmatched vertex");
+    glDrawArrays(GL_POINTS, 2, 1);
+    check(window_pixel(context, 10, 10) == 0x400000, "DrawArrays uses its first offset for points");
+}
+
+SXGL_CASE("3.4.2: line stipple and wide lines", repeat_and_phase_before_scissor)
+{
+    Context context(16, 16);
+    primitive_view();
+    glLineWidth(3);
+    glLineStipple(2, 0x0005);
+    glEnable(GL_LINE_STIPPLE);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(2, 0, 14, 16);
+    glBegin(GL_LINE_STRIP);
+    glVertex2f(0.5f, 5.5f);
+    glVertex2f(3.5f, 5.5f);
+    glVertex2f(8.5f, 5.5f);
+    glEnd();
+
+    bool strip = true;
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            strip &= window_pixel(context, x, y) == ((x == 4 || x == 5) && y >= 4 && y <= 6 ? 0xffffffu : 0u);
+        }
+    }
+    check(strip, "the strip keeps phase across joints and counts columns removed by scissor");
+
+    glDisable(GL_SCISSOR_TEST);
+    glLineWidth(2);
+    glLineStipple(1, 0x0001);
+    glBegin(GL_LINES);
+    glVertex2f(8.5f, 9.5f); glVertex2f(3.5f, 9.5f);
+    glVertex2f(12.5f, 9.5f); glVertex2f(12.5f, 13.5f);
+    glEnd();
+    // The even-width offset puts the reverse horizontal line between rows.
+    // The diamond-exit perturbation starts it left of the x=8 diamond.
+    check(window_pixel(context, 7, 8) == 0xffffff && window_pixel(context, 7, 9) == 0xffffff &&
+        window_pixel(context, 8, 9) == 0 && window_pixel(context, 7, 10) == 0 &&
+        window_pixel(context, 11, 9) == 0xffffff && window_pixel(context, 12, 9) == 0xffffff &&
+        window_pixel(context, 12, 10) == 0, "independent lines reset phase and widen in the minor direction");
+}
+
+SXGL_CASE("2.11 and 2.13: clipped lines", flat_colour_and_smooth_interpolation)
+{
+    Context context(16, 16);
+    primitive_view();
+    glShadeModel(GL_FLAT);
+    glBegin(GL_LINES);
+    glColor3f(1, 0, 0);
+    glVertex3f(1.5f, 3.5f, 0);
+    glColor3f(0, 1, 0);
+    glVertex3f(13.5f, 3.5f, 2);
+    glEnd();
+    check(window_pixel(context, 1, 3) == 0x00ff00 && window_pixel(context, 6, 3) == 0x00ff00 &&
+        window_pixel(context, 7, 3) == 0, "depth clipping preserves the original provoking vertex's colour");
+
+    glShadeModel(GL_SMOOTH);
+    glBegin(GL_LINES);
+    glColor3f(1, 0, 0); glVertex2f(-3.5f, 9.5f);
+    glColor3f(0, 0, 1); glVertex2f(4.5f, 9.5f);
+    glEnd();
+    uint32_t centre = window_pixel(context, 0, 9);
+    check(near(channel(centre, 16), 0.5) && near(channel(centre, 0), 0.5) &&
+        window_pixel(context, 4, 9) == 0, "the visible start interpolates from the unclipped endpoints");
+}
+
+// --- Polygon depth offset (OpenGL 1.1 §§3.5.5 and 3.5.6) --------------------
+
+void depth_quad(float depth)
+{
+    const GLfloat z = 1.0f - 2.0f * depth;
+    glBegin(GL_QUADS);
+    glVertex3f(2, 2, z);
+    glVertex3f(14, 2, z);
+    glVertex3f(14, 14, z);
+    glVertex3f(2, 14, z);
+    glEnd();
+}
+
+SXGL_CASE("3.5.6: polygon offset", initial_state_and_independent_enables)
+{
+    Context context(16, 16);
+    const GLenum modes[] = {GL_POLYGON_OFFSET_POINT, GL_POLYGON_OFFSET_LINE, GL_POLYGON_OFFSET_FILL};
+    GLfloat factor = 1.0f, units = 1.0f;
+    glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &factor);
+    glGetFloatv(GL_POLYGON_OFFSET_UNITS, &units);
+    check(factor == 0 && units == 0, "factor and units initially zero");
+    for (GLenum mode : modes) {
+        check(glIsEnabled(mode) == GL_FALSE, "each polygon offset starts disabled");
+    }
+
+    glPolygonOffset(-1.75f, 2.25f);
+    glBegin(GL_TRIANGLES);
+    glPolygonOffset(4, 5);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "PolygonOffset is rejected inside Begin/End");
+    glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &factor);
+    glGetFloatv(GL_POLYGON_OFFSET_UNITS, &units);
+    check(factor == -1.75f && units == 2.25f, "the rejected call preserves both signed parameters");
+    GLint integer = 0;
+    glGetIntegerv(GL_POLYGON_OFFSET_FACTOR, &integer);
+    check(integer == -2, "the integer query rounds negative factors");
+    glGetIntegerv(GL_POLYGON_OFFSET_UNITS, &integer);
+    check(integer == 2, "the integer query rounds units");
+
+    for (GLenum mode : modes) {
+        glEnable(mode);
+        bool independent = true;
+        for (GLenum candidate : modes) {
+            glGetIntegerv(candidate, &integer);
+            independent &= integer == (candidate == mode) && glIsEnabled(candidate) == (candidate == mode);
+        }
+        glDisable(mode);
+        check(independent && glIsEnabled(mode) == GL_FALSE, "the offset mode can be enabled and disabled independently");
+    }
+    check(glGetError() == GL_NO_ERROR, "all offset queries and enables are valid");
+}
+
+SXGL_CASE("3.5.5: polygon offset", units_bias_the_test_and_the_written_depth)
+{
+    Context context(16, 16);
+    primitive_view();
+    glEnable(GL_DEPTH_TEST);
+    glColor3f(1, 0, 0);
+    depth_quad(0.5f);
+
+    glPolygonOffset(7, -1);
+    glColor3f(0, 1, 0);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0xff0000, "disabled fill offset leaves coplanar depths equal");
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x00ff00, "negative units pull a flat polygon forward under LESS");
+
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDepthFunc(GL_EQUAL);
+    glColor3f(0, 0, 1);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x00ff00, "the biased depth was stored");
+    glDepthFunc(GL_GREATER);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x0000ff, "the stored depth is less than the original depth");
+
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-7, 1);
+    glDepthMask(GL_FALSE);
+    glColor3f(1, 1, 0);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0xffff00, "positive units push a flat polygon back under GREATER");
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDepthFunc(GL_EQUAL);
+    glColor3f(1, 1, 1);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0xffffff, "depth mask still suppresses the biased write");
+}
+
+SXGL_CASE("3.5.5: polygon offset", factor_uses_both_axes_in_window_depth)
+{
+    Context context(16, 16);
+    primitive_view();
+    glDepthRange(0.25, 0.75);
+    glEnable(GL_DEPTH_TEST);
+
+    for (bool y_major : {false, true}) {
+        const auto slope_triangle = [y_major](float depth_shift) {
+            const float zx = y_major ? 0.875f : -0.25f;
+            const float zy = y_major ? -0.25f : 0.875f;
+            glBegin(GL_TRIANGLES);
+            glVertex3f(2, 2, 0.5f - depth_shift);
+            glVertex3f(14, 2, zx - depth_shift);
+            glVertex3f(2, 14, zy - depth_shift);
+            glEnd();
+        };
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glColor3f(1, 0, 0);
+        slope_triangle(0);
+        // The larger window-depth slope has magnitude 1/64; the second draw
+        // starts 3/256 farther away. A factor of -0.5 is too small, -1 passes.
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glColor3f(0, 1, 0);
+        glPolygonOffset(-0.5f, 0);
+        slope_triangle(3.0f / 64.0f);
+        check(window_pixel(context, 5, 6) == 0xff0000, "half the window-depth slope cannot cover the gap");
+        glPolygonOffset(-1, 0);
+        slope_triangle(3.0f / 64.0f);
+        check(window_pixel(context, 5, 6) == 0x00ff00, "the dominant axis supplies the negative offset");
+    }
+}
+
+SXGL_CASE("3.5.5: polygon offset", a_clipped_triangle_keeps_one_offset)
+{
+    Context context(16, 16);
+    primitive_view();
+    glEnable(GL_DEPTH_TEST);
+    const auto triangle = [](float shift) {
+        glBegin(GL_TRIANGLES);
+        glVertex3f(-6, 2, 0.75f - shift);
+        glVertex3f(14, 2, -0.5f - shift);
+        glVertex3f(8, 14, -0.25f - shift);
+        glEnd();
+    };
+    glColor3f(1, 0, 0);
+    triangle(0);
+    glColor3f(0, 1, 0);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-1, -1);
+    triangle(1.0f / 32.0f);
+    check(window_pixel(context, 2, 3) == 0x00ff00 && window_pixel(context, 9, 9) == 0x00ff00 &&
+        window_pixel(context, 15, 2) == 0, "both pieces of the clipped triangle pass without changing its coverage");
+}
+
+SXGL_CASE("3.5.5: polygon offset", fragments_clamp_and_native_points_and_lines_are_unbiased)
+{
+    Context context(16, 16);
+    primitive_view();
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_POLYGON_OFFSET_POINT);
+    glEnable(GL_POLYGON_OFFSET_LINE);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glDepthFunc(GL_EQUAL);
+
+    for (float boundary : {0.0f, 1.0f}) {
+        glClearDepth(boundary);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glPolygonOffset(0, boundary == 0 ? -16777216.0f : 16777216.0f);
+        glColor3f(1, 0, 0);
+        depth_quad(0.5f);
+        check(window_pixel(context, 7, 6) == 0xff0000, "out-of-range biased fragment depth clamps to the buffer range");
+    }
+
+    glClearDepth(0.5);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glPolygonOffset(0, -16777216.0f);
+    glColor3f(0, 1, 0);
+    glBegin(GL_POINTS);
+    glVertex2f(5.5f, 6.5f);
+    glEnd();
+    glBegin(GL_LINES);
+    glVertex2f(8.5f, 6.5f);
+    glVertex2f(12.5f, 6.5f);
+    glEnd();
+    check(window_pixel(context, 5, 6) == 0x00ff00 && window_pixel(context, 9, 6) == 0x00ff00,
+        "native points and lines retain their original depths with every polygon offset enabled");
+
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glColor3f(0, 0, 1);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x0000ff, "point and line offset enables do not affect filled polygons");
+}
+
+// --- Colour write masks (OpenGL 1.1 §§4.2.2 and 4.2.3) ---------------------
+
+SXGL_CASE("4.2.2: colour write masks", rgba_state_and_begin_end_error)
+{
+    Context context(16, 16);
+    GLboolean b[5] = {};
+    GLint i[4] = {};
+    GLfloat f[4] = {};
+
+    b[4] = 42;
+    glGetBooleanv(GL_COLOR_WRITEMASK, b);
+    check(b[0] == GL_TRUE && b[1] == GL_TRUE && b[2] == GL_TRUE && b[3] == GL_TRUE && b[4] == 42,
+        "all four channels initially enabled; the query writes exactly four values");
+
+    glColorMask(2, GL_FALSE, GL_TRUE, GL_FALSE);
+    glBegin(GL_TRIANGLES);
+    glColorMask(GL_FALSE, GL_TRUE, GL_FALSE, GL_TRUE);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "ColorMask is rejected inside Begin/End");
+
+    glGetBooleanv(GL_COLOR_WRITEMASK, b);
+    glGetIntegerv(GL_COLOR_WRITEMASK, i);
+    glGetFloatv(GL_COLOR_WRITEMASK, f);
+    bool matches = true;
+    for (int channel = 0; channel < 4; ++channel) {
+        int expected = channel == 0 || channel == 2;
+        matches &= b[channel] == expected && i[channel] == expected && f[channel] == (float)expected;
+    }
+    check(matches && glGetError() == GL_NO_ERROR, "nonzero enables a channel, and every query preserves RGBA order");
+
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+    glGetBooleanv(GL_COLOR_WRITEMASK, b);
+    check(!b[0] && !b[1] && !b[2] && b[3], "alpha enable is stored independently of RGB");
+}
+
+SXGL_CASE("4.2.3: masked clears", preserves_unselected_channels_and_scissor)
+{
+    Context context(16, 16);
+    glClearColor(1, 1, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glColorMask(GL_TRUE, GL_FALSE, GL_TRUE, GL_FALSE);
+    glClearColor(0, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    check(window_pixel(context, 0, 0) == 0x00ffff && window_pixel(context, 15, 15) == 0x00ffff,
+        "full clear replaces red and blue while preserving green");
+
+    glColorMask(GL_FALSE, GL_TRUE, GL_FALSE, GL_TRUE);
+    glScissor(3, 5, 4, 6);
+    glEnable(GL_SCISSOR_TEST);
+    glClearColor(1, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    check(window_pixel(context, 3, 5) == 0x0000ff && window_pixel(context, 6, 10) == 0x0000ff &&
+        window_pixel(context, 2, 5) == 0x00ffff && window_pixel(context, 6, 11) == 0x00ffff,
+        "scissored clear changes only the enabled channel inside the scissor");
+
+    struct sx_rect damage = {};
+    sxgl_swap_buffers(context.context, nullptr);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+    const auto before = context.pixels;
+    glClear(GL_COLOR_BUFFER_BIT);
+    sxgl_swap_buffers(context.context, &damage);
+    check(context.pixels == before && damage.width == 0 && damage.height == 0,
+        "an alpha-only clear has no drawable channel and reports no colour damage");
+}
+
+SXGL_CASE("4.2.2: RGB visuals", bgra_bitmap_keeps_its_presentation_byte)
+{
+    Context context(16, 16, SX_PIXEL_FORMAT_BGRA8888);
+    primitive_view();
+    glClearColor(1, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glColorMask(GL_FALSE, GL_TRUE, GL_FALSE, GL_FALSE);
+    glColor4ub(0, 255, 0, 0);
+    depth_quad(0.5f);
+    check(context.pixels[9 * 16 + 7] == 0xffffff00u,
+        "partial RGB writes keep the BGRA bitmap opaque with alpha writes disabled");
+}
+
+SXGL_CASE("4.1 and 4.2.2: masked fragments", mask_applies_after_blending)
+{
+    Context context(16, 16);
+    primitive_view();
+    glClearColor(32.0f / 255, 64.0f / 255, 96.0f / 255, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glColorMask(GL_FALSE, GL_TRUE, GL_FALSE, GL_FALSE);
+    glColor3ub(16, 32, 48);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x206060, "the enabled channel blends with its original destination");
+
+    glColorMask(GL_TRUE, GL_FALSE, GL_TRUE, GL_FALSE);
+    glBlendFunc(GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA);
+    glColor4ub(128, 144, 160, 0);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x8060a0, "the RGB visual's destination alpha is one despite the mask");
+
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4ub(255, 255, 255, 0);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x8060a0, "disabling alpha writes leaves source alpha available for blending");
+
+    glDisable(GL_BLEND);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    glColor3ub(1, 2, 3);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x010203, "restoring all RGB channels takes effect on the next draw");
+}
+
+SXGL_CASE("4.2.2 and 4.2.3: depth with colour disabled", masked_draws_and_clears_still_write_depth)
+{
+    Context context(16, 16);
+    primitive_view();
+    glEnable(GL_DEPTH_TEST);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_GREATER, 0.5f);
+    glColor4f(1, 0, 0, 0);
+    depth_quad(0.125f);
+    glColor3f(1, 0, 0);
+    depth_quad(0.25f);
+    glDisable(GL_ALPHA_TEST);
+    glFinish();
+    check(window_pixel(context, 7, 6) == 0, "the depth-only draw leaves colour alone");
+
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glColor3f(0, 1, 0);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0, "the depth-only draw occludes a farther polygon");
+    glDepthFunc(GL_EQUAL);
+    depth_quad(0.25f);
+    check(window_pixel(context, 7, 6) == 0x00ff00, "alpha rejection still applies with every colour channel disabled");
+    glDepthFunc(GL_LESS);
+
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glClearDepth(0.75);
+    glClearColor(1, 1, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    check(window_pixel(context, 0, 0) == 0, "a combined clear preserves all masked colour channels");
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glColor3f(0, 0, 1);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x0000ff, "the combined clear still resets depth");
+}
+
+// --- Stencil (OpenGL 1.1 §§4.1.4, 4.1.5, 4.2.2 and 4.2.3) ------------------
+
+GLint stencil_state(GLenum name)
+{
+    GLint value = -1;
+    glGetIntegerv(name, &value);
+    return value;
+}
+
+SXGL_CASE("4.1.4: stencil state", stencil_defaults_queries_and_errors)
+{
+    Context context(16, 16);
+    check(glIsEnabled(GL_STENCIL_TEST) == GL_FALSE && stencil_state(GL_STENCIL_BITS) == 8,
+        "the framebuffer has eight stencil bits and testing starts disabled");
+    check(stencil_state(GL_STENCIL_FUNC) == GL_ALWAYS && stencil_state(GL_STENCIL_REF) == 0 &&
+            stencil_state(GL_STENCIL_VALUE_MASK) == 255 && stencil_state(GL_STENCIL_WRITEMASK) == 255 &&
+            stencil_state(GL_STENCIL_CLEAR_VALUE) == 0,
+        "initial comparison, masks and clear value");
+    check(stencil_state(GL_STENCIL_FAIL) == GL_KEEP && stencil_state(GL_STENCIL_PASS_DEPTH_FAIL) == GL_KEEP &&
+            stencil_state(GL_STENCIL_PASS_DEPTH_PASS) == GL_KEEP, "all three actions initially keep stencil");
+
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_GEQUAL, -5, 0x10f);
+    glStencilMask(0x1f0);
+    glStencilOp(GL_ZERO, GL_INCR, GL_DECR);
+    glClearStencil(-2);
+    check(glIsEnabled(GL_STENCIL_TEST) == GL_TRUE && stencil_state(GL_STENCIL_REF) == 0,
+        "enabling stencil and clamping a negative reference");
+    glStencilFunc(GL_GEQUAL, 999, 0x10f);
+    GLfloat value_mask = 0;
+    GLboolean enabled = GL_FALSE;
+    glGetFloatv(GL_STENCIL_VALUE_MASK, &value_mask);
+    glGetBooleanv(GL_STENCIL_TEST, &enabled);
+    check(enabled == GL_TRUE && value_mask == 0x10f && stencil_state(GL_STENCIL_REF) == 255 &&
+            stencil_state(GL_STENCIL_WRITEMASK) == 0x1f0 && stencil_state(GL_STENCIL_CLEAR_VALUE) == 254,
+        "query conversions, high reference clamp and low eight bits of the clear value");
+
+    glStencilFunc(GL_BLEND, 0, 0);
+    check(glGetError() == GL_INVALID_ENUM, "invalid comparison is rejected");
+    glStencilOp(GL_KEEP, GL_KEEP, GL_ALWAYS);
+    check(glGetError() == GL_INVALID_ENUM, "invalid action is rejected without changing the other actions");
+    for (void (*call)() : {+[] { glStencilFunc(GL_NEVER, 0, 0); }, +[] { glStencilMask(0); },
+                          +[] { glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP); }, +[] { glClearStencil(0); },
+                          +[] { glClear(GL_STENCIL_BUFFER_BIT); }}) {
+        glBegin(GL_TRIANGLES);
+        call();
+        glEnd();
+        check(glGetError() == GL_INVALID_OPERATION, "stencil state changes and clears are forbidden inside Begin/End");
+    }
+    check(stencil_state(GL_STENCIL_FUNC) == GL_GEQUAL && stencil_state(GL_STENCIL_REF) == 255 &&
+            stencil_state(GL_STENCIL_WRITEMASK) == 0x1f0 && stencil_state(GL_STENCIL_FAIL) == GL_ZERO &&
+            stencil_state(GL_STENCIL_PASS_DEPTH_FAIL) == GL_INCR && stencil_state(GL_STENCIL_PASS_DEPTH_PASS) == GL_DECR &&
+            stencil_state(GL_STENCIL_CLEAR_VALUE) == 254 && glGetError() == GL_NO_ERROR,
+        "rejected calls leave stencil state unchanged");
+}
+
+SXGL_CASE("4.1.4: stencil comparison", compares_masked_reference_to_masked_storage)
+{
+    Context context(16, 16);
+    primitive_view();
+    glClearStencil(0xa2);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glEnable(GL_STENCIL_TEST);
+    const struct { GLenum function; GLint reference; bool pass; } cases[] = {
+        {GL_NEVER, 0x72, false}, {GL_LESS, 0x71, true}, {GL_EQUAL, 0x72, true},
+        {GL_LEQUAL, 0x73, false}, {GL_GREATER, 0x73, true}, {GL_NOTEQUAL, 0x72, false},
+        {GL_GEQUAL, 0x71, false}, {GL_ALWAYS, 0x72, true},
+    };
+    for (const auto& entry : cases) {
+        glClear(GL_COLOR_BUFFER_BIT);
+        glStencilFunc(entry.function, entry.reference, 0x0f);
+        glColor3ub(255, 255, 255);
+        depth_quad(0.5f);
+        check(window_pixel(context, 7, 6) == (entry.pass ? 0xffffffu : 0),
+            "masked stencil comparison " + std::to_string(entry.function));
+    }
+}
+
+SXGL_CASE("4.1.4 and 4.2.2: stencil operations", updates_saturate_and_obey_the_write_mask)
+{
+    Context context(16, 16);
+    primitive_view();
+    glEnable(GL_STENCIL_TEST);
+    const struct { GLenum op; GLint initial; GLint reference; GLuint mask; GLint expected; } cases[] = {
+        {GL_KEEP, 0x55, 0, 0xff, 0x55}, {GL_ZERO, 0xbe, 0, 0x0f, 0xb0},
+        {GL_REPLACE, 0xa0, 0x3c, 0x0f, 0xac}, {GL_INVERT, 0x35, 0, 0xff, 0xca},
+        {GL_INCR, 0x7f, 0, 0xf0, 0x8f}, {GL_INCR, 255, 0, 0xff, 255},
+        {GL_DECR, 0x80, 0, 0x0f, 0x8f}, {GL_DECR, 0, 0, 0xff, 0},
+        {GL_REPLACE, 0x9a, 0, 0xff00, 0x9a},
+    };
+    for (const auto& entry : cases) {
+        glStencilMask(0xff);
+        glClearStencil(entry.initial);
+        glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        glStencilMask(entry.mask);
+        glStencilOp(GL_KEEP, GL_KEEP, entry.op);
+        glStencilFunc(GL_ALWAYS, entry.reference, 0);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        depth_quad(0.5f);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        glStencilFunc(GL_EQUAL, entry.expected, 0xff);
+        glColor3ub(255, 255, 255);
+        depth_quad(0.5f);
+        check(window_pixel(context, 7, 6) == 0xffffffu,
+            "stencil operation " + std::to_string(entry.op) + " on " + std::to_string(entry.initial));
+    }
+}
+
+SXGL_CASE("4.1.3–4.1.5: fragment ordering", alpha_stencil_and_depth_choose_the_correct_action)
+{
+    Context context(16, 16);
+    primitive_view();
+    glClearStencil(10);
+    glClearDepth(0.5);
+    glClear(GL_STENCIL_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_STENCIL_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_GREATER, 0.5f);
+    glStencilOp(GL_ZERO, GL_INCR, GL_DECR);
+    const struct { GLenum comparison; float depth; GLubyte alpha; GLint expected; } cases[] = {
+        {GL_NEVER, 0.75f, 0, 10}, {GL_NEVER, 0.25f, 255, 0},
+        {GL_ALWAYS, 0.75f, 255, 11}, {GL_ALWAYS, 0.25f, 255, 9},
+    };
+    for (const auto& entry : cases) {
+        glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glDepthMask(GL_FALSE);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glStencilFunc(entry.comparison, 0, 0xff);
+        glStencilOp(GL_ZERO, GL_INCR, GL_DECR);
+        glAlphaFunc(GL_GREATER, 0.5f);
+        glColor4ub(255, 0, 0, entry.alpha);
+        depth_quad(entry.depth);
+        glDepthMask(GL_TRUE);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glStencilFunc(GL_EQUAL, entry.expected, 0xff);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        glColor3ub(0, 255, 0);
+        depth_quad(0.375f);
+        check(window_pixel(context, 7, 6) == 0x00ff00u,
+            "alpha, stencil and depth produce stencil " + std::to_string(entry.expected));
+    }
+
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    glStencilFunc(GL_NEVER, 0, 0xff);
+    glColor3ub(255, 0, 0);
+    depth_quad(0.25f);
+    glDisable(GL_STENCIL_TEST);
+    glColor3ub(0, 255, 0);
+    depth_quad(0.375f);
+    check(window_pixel(context, 7, 6) == 0x00ff00u, "a stencil rejection writes neither colour nor depth");
+
+    glStencilOp(GL_ZERO, GL_ZERO, GL_ZERO);
+    depth_quad(0.125f);
+    glEnable(GL_STENCIL_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glStencilFunc(GL_EQUAL, 10, 0xff);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glColor3ub(0, 0, 255);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0x0000ffu, "disabling stencil bypasses all stencil writes");
+}
+
+SXGL_CASE("4.2.3: stencil clears", respects_scissor_and_mask_with_tests_disabled_or_failing)
+{
+    Context context(16, 16);
+    primitive_view();
+    glClearStencil(0xa5);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glStencilMask(0x0f);
+    glClearStencil(0x33);
+    glClear(GL_STENCIL_BUFFER_BIT);
+
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_NEVER, 0, 0xff);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_NEVER, 0);
+    glScissor(4, 5, 4, 3);
+    glEnable(GL_SCISSOR_TEST);
+    glStencilMask(0xf0);
+    glClearStencil(0x5a);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    glStencilMask(0xff00);
+    glClearStencil(0);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glDisable(GL_ALPHA_TEST);
+
+    sx_rect damage{};
+    sxgl_swap_buffers(context.context, nullptr);
+    glStencilMask(0);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    sxgl_swap_buffers(context.context, &damage);
+    check(damage.width == 0 && damage.height == 0, "stencil-only clear reports no colour damage");
+
+    glStencilFunc(GL_EQUAL, 0x53, 0xff);
+    glColor3ub(0, 255, 0);
+    depth_quad(0.5f);
+    glStencilFunc(GL_EQUAL, 0xa3, 0xff);
+    glColor3ub(0, 0, 255);
+    depth_quad(0.5f);
+    check(window_pixel(context, 4, 5) == 0x00ff00u && window_pixel(context, 7, 7) == 0x00ff00u &&
+            window_pixel(context, 3, 5) == 0x0000ffu && window_pixel(context, 7, 8) == 0x0000ffu,
+        "only masked bits in the scissor change, even with failing fragment tests");
+
+    Context other(16, 16);
+    primitive_view();
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_EQUAL, 0, 0xff);
+    depth_quad(0.5f);
+    check(window_pixel(other, 7, 6) == 0xffffffu, "a second context has its own stencil buffer");
+
+    sxgl_make_current(context.context);
+    check(sxgl_context_resize(context.context, &context.bitmap) == 0, "reattaching the software framebuffer succeeds");
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0, 0xff);
+    glColor3ub(255, 0, 0);
+    depth_quad(0.5f);
+    check(window_pixel(context, 7, 6) == 0xff0000u && glIsEnabled(GL_STENCIL_TEST),
+        "reattaching resets stencil contents and retains stencil state");
+}
+
+// --- Raster position, bitmap and storage ----------------------------------
+
+SXGL_CASE("2.12: raster position", transforms_and_captures_associated_state)
+{
+    Context context(16, 16);
+    GLfloat position[4], colour[4], tex[4], distance;
+    GLboolean valid;
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, position);
+    glGetFloatv(GL_CURRENT_RASTER_COLOR, colour);
+    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
+    check(position[0] == 0 && position[1] == 0 && position[2] == 0 && position[3] == 1 && valid,
+        "the default is window origin and valid");
+    check(colour[0] == 1 && colour[1] == 1 && colour[2] == 1 && colour[3] == 1,
+        "the initial raster colour is white");
+
+    glViewport(2, 4, 8, 8);
+    glDepthRange(0.25, 0.75);
+    glTranslatef(0.5f, -0.5f, 0.25f);
+    glColor4f(0.25f, 0.5f, 1.0f, 0.75f);
+    glTexCoord2f(0.75f, 0.25f);
+    const GLdouble coords[] = {0, 0, 0, 2};
+    glRasterPos4dv(coords);
+    glLoadIdentity();
+    glColor3f(0, 0, 0);
+    glTexCoord2f(0, 0);
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, position);
+    glGetFloatv(GL_CURRENT_RASTER_COLOR, colour);
+    glGetFloatv(GL_CURRENT_RASTER_TEXTURE_COORDS, tex);
+    glGetFloatv(GL_CURRENT_RASTER_DISTANCE, &distance);
+    check(position[0] == 8 && position[1] == 6 && position[2] == 0.5625f && position[3] == 2,
+        "raster position uses the modelview, viewport, depth range and clip W");
+    check(colour[0] == 0.25f && colour[1] == 0.5f && colour[2] == 1 && colour[3] == 0.75f &&
+            tex[0] == 0.75f && tex[1] == 0.25f && tex[2] == 0 && tex[3] == 1 && distance == 0.25f,
+        "raster attributes survive subsequent current attribute and matrix changes");
+
+    glRasterPos2i(-2, 0);
+    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
+    check(!valid, "a position outside the clip volume is invalid");
+    glBegin(GL_POINTS);
+    glRasterPos2s(0, 0);
+    glEnd();
+    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
+    check(glGetError() == GL_INVALID_OPERATION && !valid, "RasterPos inside Begin/End leaves the position invalid");
+    const GLshort edge[] = {-1, 1, 0};
+    glRasterPos3sv(edge);
+    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
+    check(glGetError() == GL_NO_ERROR && valid, "the clip-volume boundary is included");
+}
+
+SXGL_CASE("3.7: bitmaps", applies_origin_and_motion_and_uses_default_row_padding)
+{
+    Context context(16, 16);
+    GLfloat position[4];
+    primitive_view();
+    glColor3ub(255, 0, 0);
+    glRasterPos2f(5.75f, 6.25f);
+    glColor3ub(0, 0, 255);
+    const GLubyte mask[] = {0x80, 0xff, 0xff, 0xff, 0x40};
+    glBitmap(2, 2, 1.0f, 0.5f, 3.25f, -2.25f, mask);
+    check(window_pixel(context, 4, 5) == 0xff0000u && window_pixel(context, 5, 5) == 0 &&
+            window_pixel(context, 4, 6) == 0 && window_pixel(context, 5, 6) == 0xff0000u,
+        "bits are MSB-first in bottom-up rows aligned to four bytes");
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, position);
+    check(position[0] == 9 && position[1] == 4 && position[2] == 0.5f && position[3] == 1,
+        "bitmap movement preserves raster depth and clip W");
+    glBitmap(0, 0, 0, 0, -1, 1, nullptr);
+    glBitmap(1, 1, 0, 0, 0, 0, mask);
+    check(window_pixel(context, 8, 5) == 0xff0000u, "an empty bitmap still moves the raster position");
+
+    glRasterPos2i(17, 0);
+    glBitmap(1, 1, 0, 0, -16, 1, mask);
+    GLboolean valid;
+    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
+    check(!valid && window_pixel(context, 1, 1) == 0, "an invalid raster position discards the bitmap and its motion");
+    glRasterPos2i(2, 2);
+    glBitmap(-1, 1, 0, 0, 1, 1, mask);
+    check(glGetError() == GL_INVALID_VALUE, "negative bitmap dimensions are rejected");
+    glBegin(GL_POINTS);
+    glBitmap(1, 1, 0, 0, 1, 1, mask);
+    glEnd();
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, position);
+    check(glGetError() == GL_INVALID_OPERATION && position[0] == 2 && position[1] == 2 &&
+            window_pixel(context, 2, 2) == 0, "invalid bitmap calls neither move nor draw");
+}
+
+SXGL_CASE("2.12 and 3.7: raster lighting and fog", captures_lit_colour_and_applies_current_fog)
+{
+    Context context(16, 16);
+    primitive_view();
+    const GLfloat black[] = {0, 0, 0, 1};
+    const GLfloat red[] = {1, 0, 0, 1};
+    const GLfloat blue[] = {0, 0, 1, 1};
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, black);
+    glMaterialfv(GL_FRONT, GL_EMISSION, red);
+    glEnable(GL_LIGHTING);
+    glRasterPos3f(3.5f, 3.5f, -0.5f);
+    glMaterialfv(GL_FRONT, GL_EMISSION, blue);
+    glDisable(GL_LIGHTING);
+    glFogfv(GL_FOG_COLOR, blue);
+    glFogi(GL_FOG_MODE, GL_LINEAR);
+    glFogf(GL_FOG_START, 0);
+    glFogf(GL_FOG_END, 1);
+    glEnable(GL_FOG);
+    const GLubyte bit = 0x80;
+    glBitmap(1, 1, 0, 0, 0, 0, &bit);
+    uint32_t result = window_pixel(context, 3, 3);
+    check(near(channel(result, 16), 0.5, 1) && near(channel(result, 0), 0.5, 1) &&
+            channel(result, 8) == 0 && glGetError() == GL_NO_ERROR,
+        "bitmap fog uses the captured distance and lit colour with the current fog settings");
+}
+
+SXGL_CASE("3.6.1: pixel storage", state_conversion_and_bit_offsets)
+{
+    Context context(16, 16);
+    GLint value = 0;
+    GLfloat floating = 0;
+    GLboolean boolean = GL_FALSE;
+    glGetIntegerv(GL_PACK_ALIGNMENT, &value);
+    check(value == 4, "pack alignment defaults to four bytes");
+    glPixelStorei(GL_PACK_SKIP_ROWS, 16777217);
+    glGetIntegerv(GL_PACK_SKIP_ROWS, &value);
+    check(value == 16777217, "integer storage queries preserve all integer bits");
+    glPixelStoref(GL_UNPACK_ROW_LENGTH, 8.7f);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 7);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 1);
+    glPixelStoref(GL_UNPACK_LSB_FIRST, -0.1f);
+    glPixelStorei(GL_UNPACK_SWAP_BYTES, -3);
+    glGetFloatv(GL_UNPACK_ROW_LENGTH, &floating);
+    glGetBooleanv(GL_UNPACK_LSB_FIRST, &boolean);
+    glGetIntegerv(GL_UNPACK_SWAP_BYTES, &value);
+    check(floating == 9 && boolean && value == 1, "floating values round for integers and use nonzero for booleans");
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 3);
+    check(glGetError() == GL_INVALID_VALUE, "non-power-of-two alignment is rejected");
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, -1);
+    check(glGetError() == GL_INVALID_VALUE, "negative offsets are rejected");
+    glPixelStorei(GL_CURRENT_RASTER_POSITION_VALID, 0);
+    check(glGetError() == GL_INVALID_ENUM, "non-storage tokens are rejected");
+    glBegin(GL_POINTS);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "pixel storage is client state set outside Begin/End");
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &value);
+    check(value == 2, "an invalid storage call preserves the previous alignment");
+
+    primitive_view();
+    glRasterPos2i(2, 3);
+    const GLubyte mask[] = {0xff, 0xff, 0x80, 0x01, 0x00, 0x02};
+    glBitmap(3, 2, 0, 0, 0, 0, mask);
+    check(window_pixel(context, 2, 3) == 0xffffffu && window_pixel(context, 3, 3) == 0xffffffu &&
+            window_pixel(context, 4, 3) == 0 && window_pixel(context, 4, 4) == 0xffffffu &&
+            window_pixel(context, 2, 4) == 0 && window_pixel(context, 3, 4) == 0,
+        "row and bit offsets apply before alignment and LSB-first extraction across bytes");
+    {
+        Context other(16, 16);
+        glGetIntegerv(GL_UNPACK_ALIGNMENT, &value);
+        check(value == 4, "pixel storage state belongs to the context");
+    }
+}
+
+SXGL_CASE("3.6.1: texture unpack", aligns_uploads_and_applies_subimage_skips)
+{
+    Context context(16, 16);
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    const GLubyte image[] = {255, 0, 0, 0, 0, 255, 0};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 1, 2, 0, GL_RGB, GL_UNSIGNED_BYTE, image);
+    glEnable(GL_TEXTURE_2D);
+    primitive_view();
+    glTexCoord2f(0.5f, 0.75f);
+    glRasterPos2i(3, 3);
+    const GLubyte bit = 0x80;
+    glBitmap(1, 1, 0, 0, 0, 0, &bit);
+    check(window_pixel(context, 3, 3) == 0x00ff00u,
+        "bitmap samples at captured texture coordinates and the RGB upload has four-byte rows");
+
+    const GLubyte source[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255};
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 2);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 1);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 1);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 1, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, source);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+    glRasterPos2i(4, 3);
+    glTexCoord2f(0.5f, 0.25f);
+    glBitmap(1, 1, 0, 0, 0, 0, &bit);
+    check(window_pixel(context, 4, 3) == 0x0000ffu && glGetError() == GL_NO_ERROR,
+        "subimage source skips are independent of destination and later texture coordinates");
+}
+
+// --- Pixel rectangles (OpenGL 1.1 §§3.6 and 4.3) ----------------------------
+
+SXGL_CASE("3.6.2: pixel transfer", defaults_queries_and_map_conversion)
+{
+    Context context(16, 16);
+    GLint value = 0;
+    GLfloat real = 0;
+    GLboolean flag = GL_TRUE;
+    glGetIntegerv(GL_MAX_PIXEL_MAP_TABLE, &value);
+    check(value >= 32, "supports at least 32 entries per pixel map");
+    glGetIntegerv(GL_PIXEL_MAP_I_TO_R_SIZE, &value);
+    glGetPixelMapfv(GL_PIXEL_MAP_I_TO_R, &real);
+    glGetBooleanv(GL_MAP_COLOR, &flag);
+    check(value == 1 && real == 0 && !flag, "mapping starts disabled with one zero entry per map");
+    glGetFloatv(GL_RED_SCALE, &real);
+    check(real == 1, "the initial scale is one");
+    glGetFloatv(GL_DEPTH_BIAS, &real);
+    check(real == 0, "the initial bias is zero");
+    glGetFloatv(GL_ZOOM_Y, &real);
+    check(real == 1, "the initial zoom is one");
+
+    const GLushort red[] = {0, 32768, 65535};
+    const GLuint indices[] = {0, 0xffffffffu};
+    const GLfloat stencil[] = {0.49f, 3.6f};
+    GLfloat floats[3];
+    GLuint integers[3] = {};
+    GLushort shorts[3] = {};
+    glPixelMapusv(GL_PIXEL_MAP_R_TO_R, 3, red);
+    glPixelMapuiv(GL_PIXEL_MAP_I_TO_I, 2, indices);
+    glPixelMapfv(GL_PIXEL_MAP_S_TO_S, 2, stencil);
+    glGetIntegerv(GL_PIXEL_MAP_R_TO_R_SIZE, &value);
+    glGetPixelMapfv(GL_PIXEL_MAP_R_TO_R, floats);
+    glGetPixelMapusv(GL_PIXEL_MAP_R_TO_R, shorts);
+    check(value == 3 && floats[0] == 0 && std::abs(floats[1] - 32768.0f / 65535.0f) < 0.00001f &&
+            floats[2] == 1 && shorts[1] == 32768 && shorts[2] == 65535,
+        "component maps scale unsigned inputs and accept non-power-of-two lengths");
+    glGetPixelMapuiv(GL_PIXEL_MAP_I_TO_I, integers);
+    check(integers[1] == 0xffffffffu, "index maps preserve full unsigned indices");
+    glGetPixelMapuiv(GL_PIXEL_MAP_S_TO_S, integers);
+    check(integers[0] == 0 && integers[1] == 4, "stencil map floats round to integer indices");
+
+    glPixelTransferf(GL_INDEX_SHIFT, -1.6f);
+    glPixelTransferi(GL_INDEX_OFFSET, 16777217);
+    glPixelTransferf(GL_MAP_COLOR, -0.01f);
+    glPixelTransferi(GL_DEPTH_SCALE, -2);
+    glGetIntegerv(GL_INDEX_SHIFT, &value);
+    check(value == -2, "transfer indices round to nearest");
+    glGetIntegerv(GL_INDEX_OFFSET, &value);
+    check(value == 16777217, "integer offset is stored without float rounding");
+    glGetBooleanv(GL_MAP_COLOR, &flag);
+    glGetFloatv(GL_DEPTH_SCALE, &real);
+    check(flag && real == -2, "transfer setters perform boolean and real conversion");
+    glPixelMapusv(GL_PIXEL_MAP_I_TO_R, 3, red);
+    check(glGetError() == GL_INVALID_VALUE, "maps addressed by an index require power-of-two sizes");
+    glPixelMapusv(GL_PIXEL_MAP_R_TO_R, 0, red);
+    check(glGetError() == GL_INVALID_VALUE, "empty maps are rejected");
+    glPixelTransferi(GL_ZOOM_X, 3);
+    check(glGetError() == GL_INVALID_ENUM, "zoom is set with PixelZoom");
+    glGetPixelMapfv(GL_RED_BIAS, floats);
+    check(glGetError() == GL_INVALID_ENUM, "GetPixelMap validates its target");
+}
+
+SXGL_CASE("3.6.3: pixel zoom", uses_half_open_pixel_centres_and_keeps_raster_position)
+{
+    Context context(16, 16);
+    primitive_view();
+    glRasterPos2f(6.5f, 6.5f);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    const GLubyte rgb[] = {255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0};
+    glPixelZoom(-1, 1.5f);
+    glDrawPixels(2, 2, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+    check(window_pixel(context, 4, 6) == 0x00ff00 && window_pixel(context, 5, 6) == 0xff0000 &&
+            window_pixel(context, 4, 7) == 0x00ff00 && window_pixel(context, 5, 8) == 0x0000ff &&
+            window_pixel(context, 4, 8) == 0xffff00,
+        "negative X reverses columns and fractional Y samples by pixel centre");
+    check(window_pixel(context, 3, 6) == 0 && window_pixel(context, 6, 6) == 0 &&
+            window_pixel(context, 4, 9) == 0, "coverage excludes the upper and right edges");
+    GLfloat position[4];
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, position);
+    check(position[0] == 6.5 && position[1] == 6.5, "DrawPixels does not advance the raster position");
+
+    glRasterPos2f(10, 10);
+    glPixelZoom(0, 2);
+    glDrawPixels(1, 1, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+    check(window_pixel(context, 10, 10) == 0, "zero zoom generates no fragments");
+    glRasterPos2f(-1, 10);
+    glPixelZoom(2, 2);
+    glDrawPixels(1, 1, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+    check(window_pixel(context, 0, 10) == 0, "invalid raster position discards drawing");
+}
+
+SXGL_CASE("3.6.3 and 4.3.2: colour pixel data", unpack_pack_and_byte_order)
+{
+    Context context(16, 16, SX_PIXEL_FORMAT_BGRA8888);
+    primitive_view();
+    glRasterPos2i(2, 3);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 3);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 1);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 1);
+    glPixelStorei(GL_UNPACK_SWAP_BYTES, 1);
+    /* One red ushort at the second position of each eight-byte row. */
+    const GLubyte source[20] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0x80, 0x00};
+    glDrawPixels(1, 2, GL_RED, GL_UNSIGNED_SHORT, source);
+    check(window_pixel(context, 2, 3) == 0xff0000 && window_pixel(context, 2, 4) == 0x800000,
+        "draw honors unpack row layout and swapped 16-bit components");
+
+    glPixelStorei(GL_PACK_ALIGNMENT, 8);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 3);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 1);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 1);
+    glPixelStorei(GL_PACK_SWAP_BYTES, 1);
+    glScissor(0, 0, 0, 0);
+    glEnable(GL_SCISSOR_TEST);
+    GLubyte packed[48];
+    std::memset(packed, 0x55, sizeof(packed));
+    glReadPixels(2, 3, 1, 2, GL_LUMINANCE_ALPHA, GL_UNSIGNED_SHORT, packed);
+    check(packed[20] == 0xff && packed[21] == 0xff && packed[22] == 0xff && packed[23] == 0xff &&
+            packed[36] == 0x80 && packed[37] == 0x80 && packed[38] == 0xff && packed[39] == 0xff,
+        "read ignores scissor and packs swapped components, with alpha one");
+    check(packed[19] == 0x55 && packed[24] == 0x55 && packed[35] == 0x55,
+        "read preserves skipped pixels and row padding");
+
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_PACK_SWAP_BYTES, 0);
+    float linear[4] = {};
+    glPixelTransferf(GL_RED_SCALE, 0.5f);
+    glPixelTransferf(GL_GREEN_BIAS, 0.25f);
+    glReadPixels(2, 3, 1, 1, GL_RGBA, GL_FLOAT, linear);
+    check(linear[0] == 0.5f && linear[1] == 0.25f && linear[2] == 0.0f && linear[3] == 1.0f,
+        "read applies pixel transfer to the raw framebuffer colour");
+    check(glGetError() == GL_NO_ERROR, "all supported colour layouts are accepted");
+}
+
+SXGL_CASE("3.6.4: pixel transfer lookup", component_and_colour_index_draws)
+{
+    Context context(16, 16);
+    primitive_view();
+    const GLfloat red[] = {1.0f, 0.0f, 0.25f};
+    const GLfloat zero = 0;
+    const GLfloat one = 1;
+    glPixelMapfv(GL_PIXEL_MAP_R_TO_R, 3, red);
+    glPixelMapfv(GL_PIXEL_MAP_G_TO_G, 1, &zero);
+    glPixelMapfv(GL_PIXEL_MAP_B_TO_B, 1, &zero);
+    glPixelMapfv(GL_PIXEL_MAP_A_TO_A, 1, &one);
+    glPixelTransferi(GL_MAP_COLOR, 1);
+    glPixelTransferf(GL_RED_SCALE, -1);
+    glPixelTransferf(GL_RED_BIAS, 1);
+    const GLbyte bytes[] = {127, 63, -128};
+    glRasterPos2i(2, 3);
+    glDrawPixels(3, 1, GL_RED, GL_BYTE, bytes);
+    check(window_pixel(context, 2, 3) == 0xff0000 && window_pixel(context, 3, 3) == 0 &&
+            window_pixel(context, 4, 3) == 0x400000, "signed conversion, scale, bias, clamp and nearest map lookup");
+
+    const GLfloat index_to_green[] = {0, 1, 0, 0};
+    glPixelMapfv(GL_PIXEL_MAP_I_TO_G, 4, index_to_green);
+    glPixelMapfv(GL_PIXEL_MAP_I_TO_A, 1, &one);
+    glPixelTransferi(GL_INDEX_SHIFT, 1);
+    glPixelTransferi(GL_INDEX_OFFSET, 1);
+    const GLubyte bit = 0x80;
+    glRasterPos2i(2, 4);
+    glDrawPixels(2, 1, GL_COLOR_INDEX, GL_BITMAP, &bit);
+    check(window_pixel(context, 2, 4) == 0 && window_pixel(context, 3, 4) == 0x00ff00,
+        "index draws always use the index-to-RGBA maps after shift and offset");
+}
+
+SXGL_CASE("4.3.3: colour copies", snapshots_overlap_and_applies_transfer_once)
+{
+    Context context(16, 16);
+    primitive_view();
+    glRasterPos2i(2, 2);
+    const GLubyte rgba[] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255};
+    glDrawPixels(3, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glPixelTransferf(GL_RED_SCALE, 0.5f);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 100);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 100);
+    glRasterPos2i(3, 2);
+    glCopyPixels(2, 2, 3, 1, GL_COLOR);
+    check(window_pixel(context, 2, 2) == 0xff0000 && window_pixel(context, 3, 2) == 0x800000 &&
+            window_pixel(context, 4, 2) == 0x00ff00 && window_pixel(context, 5, 2) == 0x0000ff,
+        "overlapping copy reads the original source with one transfer and no client layout");
+}
+
+SXGL_CASE("4.3: depth pixels", draws_tests_reads_and_copies_depth)
+{
+    Context context(16, 16);
+    primitive_view();
+    glClearDepth(0.75);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glColor3ub(0, 255, 0);
+    glRasterPos2i(2, 3);
+    glPixelTransferf(GL_DEPTH_SCALE, 0.5f);
+    glPixelTransferf(GL_DEPTH_BIAS, 0.125f);
+    const GLfloat depth[] = {0.5f, 2.0f};
+    glDrawPixels(2, 1, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
+    check(window_pixel(context, 2, 3) == 0x00ff00 && window_pixel(context, 3, 3) == 0,
+        "depth rectangles take colour from raster state and test the transferred depth");
+
+    GLfloat read[2];
+    glReadPixels(2, 3, 2, 1, GL_DEPTH_COMPONENT, GL_FLOAT, read);
+    check(read[0] == 0.3125f && read[1] == 0.5f, "depth read applies transfer and keeps the rejected fragment out");
+    glDepthFunc(GL_ALWAYS);
+    glColor3ub(255, 0, 0);
+    glRasterPos2i(4, 4);
+    glCopyPixels(2, 3, 2, 1, GL_DEPTH);
+    glPixelTransferf(GL_DEPTH_SCALE, 1);
+    glPixelTransferf(GL_DEPTH_BIAS, 0);
+    glReadPixels(4, 4, 2, 1, GL_DEPTH_COMPONENT, GL_FLOAT, read);
+    check(read[0] == 0.3125f && read[1] == 0.5f && window_pixel(context, 4, 4) == 0xff0000,
+        "depth copy applies transfer once and uses the destination raster colour");
+}
+
+SXGL_CASE("4.3: stencil pixels", bypasses_fragment_tests_and_respects_masks_and_pack_bits)
+{
+    Context context(16, 16);
+    primitive_view();
+    glClearStencil(0xa0);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glStencilMask(0x0f);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_NEVER, 0, 0xff);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_NEVER);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_NEVER, 0);
+    glScissor(3, 3, 2, 1);
+    glEnable(GL_SCISSOR_TEST);
+    const GLuint map[] = {7, 6, 5, 4};
+    glPixelMapuiv(GL_PIXEL_MAP_S_TO_S, 4, map);
+    glPixelTransferi(GL_INDEX_SHIFT, -1);
+    glPixelTransferi(GL_INDEX_OFFSET, 1);
+    glPixelTransferi(GL_MAP_STENCIL, 1);
+    glRasterPos2i(2, 3);
+    const GLubyte indices[] = {0, 2, 4};
+    glDrawPixels(3, 1, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, indices);
+    glPixelTransferi(GL_INDEX_SHIFT, 0);
+    glPixelTransferi(GL_INDEX_OFFSET, 0);
+    glPixelTransferi(GL_MAP_STENCIL, 0);
+    GLubyte read[3];
+    glReadPixels(2, 3, 3, 1, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, read);
+    check(read[0] == 0xa0 && read[1] == 0xa5 && read[2] == 0xa4,
+        "stencil draw honors scissor, index shift, offset, mapping and write mask and bypasses fragment tests");
+
+    glDisable(GL_SCISSOR_TEST);
+    glScissor(0, 0, 0, 0);
+    glRasterPos2i(6, 3);
+    glPixelTransferi(GL_INDEX_OFFSET, 1);
+    glCopyPixels(3, 3, 2, 1, GL_STENCIL);
+    glPixelTransferi(GL_INDEX_OFFSET, 0);
+    glReadPixels(6, 3, 2, 1, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, read);
+    check(read[0] == 0xa6 && read[1] == 0xa5 && window_pixel(context, 6, 3) == 0,
+        "stencil copy preserves masked bits, applies index transfer and leaves colour alone");
+
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 2);
+    glPixelStorei(GL_PACK_LSB_FIRST, 1);
+    GLubyte bits = 0xff;
+    glReadPixels(6, 3, 2, 1, GL_STENCIL_INDEX, GL_BITMAP, &bits);
+    check(bits == 0xfb, "stencil bitmap read packs low bits and preserves neighboring bits");
+}
+
+SXGL_CASE("3.6.4 and 3.8.1: texture pixel transfer", uploads_and_subimages_share_pixel_conversion)
+{
+    Context context(16, 16);
+    primitive_view();
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glEnable(GL_TEXTURE_2D);
+    glTexCoord2f(0.5f, 0.5f);
+    glPixelTransferf(GL_RED_SCALE, 0.5f);
+    glPixelTransferf(GL_BLUE_BIAS, 0.25f);
+    const GLushort texel[] = {65535, 0, 0};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGB, GL_UNSIGNED_SHORT, texel);
+
+    const GLubyte mark = 0x80;
+    glRasterPos2i(5, 5);
+    glBitmap(1, 1, 0, 0, 0, 0, &mark);
+    check(window_pixel(context, 5, 5) == 0x800040, "texture upload applies scaling and bias before storage");
+
+    const GLfloat green[] = {0, 1};
+    const GLfloat alpha = 1;
+    const GLubyte index = 1;
+    glPixelMapfv(GL_PIXEL_MAP_I_TO_G, 2, green);
+    glPixelMapfv(GL_PIXEL_MAP_I_TO_A, 1, &alpha);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, &index);
+    glRasterPos2i(6, 5);
+    glBitmap(1, 1, 0, 0, 0, 0, &mark);
+    check(window_pixel(context, 6, 5) == 0x00ff00 && glGetError() == GL_NO_ERROR,
+        "indexed subimage uploads use index-to-RGBA mapping");
+}
+
+SXGL_CASE("3.6 and 4.3: pixel operation errors", rejects_bad_enum_dimension_and_begin_end)
+{
+    Context context(16, 16);
+    GLubyte pixel[4] = {};
+    glDrawPixels(-1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    check(glGetError() == GL_INVALID_VALUE, "DrawPixels rejects negative dimensions");
+    glDrawPixels(1, 1, GL_RGBA, GL_BITMAP, pixel);
+    check(glGetError() == GL_INVALID_ENUM, "GL_BITMAP only encodes index pixels");
+    glReadPixels(0, 0, 1, 1, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, pixel);
+    check(glGetError() == GL_INVALID_OPERATION, "RGBA contexts cannot read colour indices");
+    glCopyPixels(0, 0, 1, 1, GL_RGB);
+    check(glGetError() == GL_INVALID_ENUM, "CopyPixels requires a buffer selector");
+    const auto check_inside = [](const auto& draw, const char* name) {
+        glBegin(GL_POINTS);
+        draw();
+        glEnd();
+        check(glGetError() == GL_INVALID_OPERATION, name);
+    };
+    check_inside([&] { glDrawPixels(1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel); }, "DrawPixels inside Begin");
+    check_inside([&] { glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel); }, "ReadPixels inside Begin");
+    check_inside([] { glCopyPixels(0, 0, 1, 1, GL_COLOR); }, "CopyPixels inside Begin");
+    check_inside([] { glPixelZoom(2, 2); }, "PixelZoom inside Begin");
+    check_inside([] { glPixelTransferi(GL_MAP_COLOR, 1); }, "PixelTransfer inside Begin");
+    check_inside([] { const GLfloat zero = 0; glPixelMapfv(GL_PIXEL_MAP_R_TO_R, 1, &zero); }, "PixelMap inside Begin");
+}
+
+// --- Lighting --------------------------------------------------------------
+
+std::string rgb(uint32_t colour)
+{
+    char text[16];
+    std::snprintf(text, sizeof(text), "#%06x", colour);
+    return text;
+}
+
+// A square over the whole 8x8 viewport, at eye depth -1, facing the viewer
+// (normal +z), wound counter-clockwise unless `clockwise`.
+void lit_square(bool clockwise = false)
+{
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(-1.0, 1.0, -1.0, 1.0, 0.5, 10.0);
+    glMatrixMode(GL_MODELVIEW);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glNormal3f(0.0f, 0.0f, 1.0f);
+    glBegin(GL_QUADS);
+    if (clockwise) {
+        glVertex3f(-1.0f, -1.0f, -1.0f);
+        glVertex3f(-1.0f, 1.0f, -1.0f);
+        glVertex3f(1.0f, 1.0f, -1.0f);
+        glVertex3f(1.0f, -1.0f, -1.0f);
+    } else {
+        glVertex3f(-1.0f, -1.0f, -1.0f);
+        glVertex3f(1.0f, -1.0f, -1.0f);
+        glVertex3f(1.0f, 1.0f, -1.0f);
+        glVertex3f(-1.0f, 1.0f, -1.0f);
+    }
+    glEnd();
+    glFinish();
+}
+
+// Lighting with nothing but what the case sets: no global ambient, a black
+// material, light 0 directional along +z.
+void dark_scene()
+{
+    const GLfloat black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    const GLfloat along_z[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, black);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, black);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, black);
+    glLightfv(GL_LIGHT0, GL_POSITION, along_z);
+    glEnable(GL_LIGHTING);
+    glEnable(GL_LIGHT0);
+}
+
+bool equal4(const GLfloat* got, float a, float b, float c, float d)
+{
+    return got[0] == a && got[1] == b && got[2] == c && got[3] == d;
+}
+
+SXGL_CASE("lighting", initial_state_is_the_specified_one)
+{
+    Context context(8, 8);
+    GLfloat v[4] = {};
+    GLint i[4] = {};
+    glGetIntegerv(GL_MAX_LIGHTS, i);
+    check(i[0] >= 8, "GL_MAX_LIGHTS is at least 8 (" + std::to_string(i[0]) + ")");
+    glGetLightfv(GL_LIGHT0, GL_DIFFUSE, v);
+    check(equal4(v, 1, 1, 1, 1), "light 0 diffuse is (1, 1, 1, 1)");
+    glGetLightfv(GL_LIGHT0, GL_SPECULAR, v);
+    check(equal4(v, 1, 1, 1, 1), "light 0 specular is (1, 1, 1, 1)");
+    glGetLightfv(GL_LIGHT7, GL_DIFFUSE, v);
+    check(equal4(v, 0, 0, 0, 1), "light 7 diffuse is (0, 0, 0, 1)");
+    glGetLightfv(GL_LIGHT7, GL_SPECULAR, v);
+    check(equal4(v, 0, 0, 0, 1), "light 7 specular is (0, 0, 0, 1)");
+    glGetLightfv(GL_LIGHT3, GL_POSITION, v);
+    check(equal4(v, 0, 0, 1, 0), "a light's position is (0, 0, 1, 0)");
+    glGetLightfv(GL_LIGHT3, GL_SPOT_DIRECTION, v);
+    check(v[0] == 0 && v[1] == 0 && v[2] == -1, "its spot direction is (0, 0, -1)");
+    glGetLightfv(GL_LIGHT3, GL_SPOT_CUTOFF, v);
+    check(v[0] == 180.0f, "its spot cutoff is 180");
+    glGetLightfv(GL_LIGHT3, GL_CONSTANT_ATTENUATION, v);
+    check(v[0] == 1.0f, "its constant attenuation is 1");
+    glGetMaterialfv(GL_FRONT, GL_AMBIENT, v);
+    check(equal4(v, 0.2f, 0.2f, 0.2f, 1), "material ambient is (0.2, 0.2, 0.2, 1)");
+    glGetMaterialfv(GL_BACK, GL_DIFFUSE, v);
+    check(equal4(v, 0.8f, 0.8f, 0.8f, 1), "back material diffuse is (0.8, 0.8, 0.8, 1)");
+    glGetMaterialfv(GL_FRONT, GL_SPECULAR, v);
+    check(equal4(v, 0, 0, 0, 1), "material specular is (0, 0, 0, 1)");
+    glGetMaterialfv(GL_FRONT, GL_SHININESS, v);
+    check(v[0] == 0.0f, "material shininess is 0");
+    glGetMaterialfv(GL_FRONT, GL_COLOR_INDEXES, v);
+    check(v[0] == 0 && v[1] == 1 && v[2] == 1, "material colour indexes are (0, 1, 1)");
+    glGetFloatv(GL_LIGHT_MODEL_AMBIENT, v);
+    check(equal4(v, 0.2f, 0.2f, 0.2f, 1), "the light model ambient is (0.2, 0.2, 0.2, 1)");
+    glGetIntegerv(GL_LIGHT_MODEL_LOCAL_VIEWER, i);
+    check(i[0] == 0, "the viewer is infinite");
+    glGetIntegerv(GL_LIGHT_MODEL_TWO_SIDE, i);
+    check(i[0] == 0, "lighting is one-sided");
+    glGetIntegerv(GL_COLOR_MATERIAL_FACE, i);
+    check(i[0] == GL_FRONT_AND_BACK, "GL_COLOR_MATERIAL_FACE is GL_FRONT_AND_BACK");
+    glGetIntegerv(GL_COLOR_MATERIAL_PARAMETER, i);
+    check(i[0] == GL_AMBIENT_AND_DIFFUSE, "GL_COLOR_MATERIAL_PARAMETER is GL_AMBIENT_AND_DIFFUSE");
+    check(glIsEnabled(GL_NORMALIZE) == GL_FALSE, "GL_NORMALIZE is off");
+    check(glIsEnabled(GL_LIGHT7) == GL_FALSE, "light 7 is off");
+    check(glGetError() == GL_NO_ERROR, "no query raised an error");
+}
+
+SXGL_CASE("lighting", parameters_and_their_errors)
+{
+    Context context(8, 8);
+    GLfloat v[4] = {};
+    GLint i[4] = {};
+
+    glEnable(GL_LIGHT7);
+    check(glIsEnabled(GL_LIGHT7) == GL_TRUE && glGetError() == GL_NO_ERROR, "GL_LIGHT7 is a capability");
+    glEnable(GL_LIGHT0 + 8);
+    check(glGetError() == GL_INVALID_ENUM, "GL_LIGHT0 + GL_MAX_LIGHTS is not");
+
+    // The position is stored in eye coordinates: the modelview of the call.
+    const GLfloat position[4] = {1.0f, 2.0f, 3.0f, 1.0f};
+    glTranslatef(10.0f, 0.0f, 0.0f);
+    glLightfv(GL_LIGHT1, GL_POSITION, position);
+    glLoadIdentity();
+    glGetLightfv(GL_LIGHT1, GL_POSITION, v);
+    check(equal4(v, 11, 2, 3, 1), "glLightfv(GL_POSITION) is transformed by the modelview of the call");
+
+    // Integer colours map linearly: the largest integer is 1.0, and back.
+    const GLint full[4] = {2147483647, 0, -2147483647 - 1, 2147483647};
+    glLightiv(GL_LIGHT2, GL_SPECULAR, full);
+    glGetLightfv(GL_LIGHT2, GL_SPECULAR, v);
+    check(v[0] == 1.0f && std::fabs(v[1]) < 1e-6f && v[2] == -1.0f, "glLightiv maps colour integers to [-1, 1]");
+    glGetLightiv(GL_LIGHT2, GL_SPECULAR, i);
+    check(i[0] == 2147483647 && i[2] == -2147483647 - 1, "glGetLightiv maps them back");
+    glLighti(GL_LIGHT2, GL_SPOT_EXPONENT, 7);
+    glGetLightiv(GL_LIGHT2, GL_SPOT_EXPONENT, i);
+    check(i[0] == 7, "a scalar converts directly");
+    check(glGetError() == GL_NO_ERROR, "no error so far");
+
+    glLightf(GL_LIGHT0, GL_DIFFUSE, 1.0f);
+    check(glGetError() == GL_INVALID_ENUM, "glLightf with a vector parameter is GL_INVALID_ENUM");
+    glLightf(GL_LIGHT0, GL_SPOT_EXPONENT, 129.0f);
+    check(glGetError() == GL_INVALID_VALUE, "a spot exponent above 128 is GL_INVALID_VALUE");
+    glLightModelf(GL_LIGHT_MODEL_AMBIENT, 1.0f);
+    check(glGetError() == GL_INVALID_ENUM, "glLightModelf with the ambient vector is GL_INVALID_ENUM");
+    glMaterialf(GL_FRONT, GL_AMBIENT, 1.0f);
+    check(glGetError() == GL_INVALID_ENUM, "glMaterialf takes only GL_SHININESS");
+    glMaterialf(GL_FRONT, GL_SHININESS, 128.5f);
+    check(glGetError() == GL_INVALID_VALUE, "a shininess above 128 is GL_INVALID_VALUE");
+    glGetMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, v);
+    check(glGetError() == GL_INVALID_ENUM, "glGetMaterial names one face");
+    glGetMaterialfv(GL_FRONT, GL_AMBIENT_AND_DIFFUSE, v);
+    check(glGetError() == GL_INVALID_ENUM, "GL_AMBIENT_AND_DIFFUSE is not a query");
+
+    glMateriali(GL_BACK, GL_SHININESS, 64);
+    glGetMaterialiv(GL_BACK, GL_SHININESS, i);
+    glGetMaterialfv(GL_FRONT, GL_SHININESS, v);
+    check(i[0] == 64 && v[0] == 0.0f, "GL_BACK sets the back material alone");
+    glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, 1);
+    glGetIntegerv(GL_LIGHT_MODEL_TWO_SIDE, i);
+    check(i[0] == 1, "glLightModeli sets two-sided lighting");
+    glColorMaterial(GL_BACK, GL_SPECULAR);
+    glGetIntegerv(GL_COLOR_MATERIAL_FACE, i);
+    check(i[0] == GL_BACK && glGetError() == GL_NO_ERROR, "glColorMaterial takes GL_BACK and GL_SPECULAR");
+
+    // Inside glBegin/glEnd, glMaterial is legal and glLight is not.
+    const GLfloat red[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+    glBegin(GL_TRIANGLES);
+    glMaterialfv(GL_FRONT, GL_EMISSION, red);
+    const GLenum material_error = glGetError();
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, red);
+    const GLenum light_error = glGetError();
+    glEnd();
+    check(material_error == GL_NO_ERROR, "glMaterial between glBegin and glEnd is legal");
+    check(light_error == GL_INVALID_OPERATION, "glLight between glBegin and glEnd is GL_INVALID_OPERATION");
+}
+
+SXGL_CASE("lighting", specular_follows_the_half_vector)
+{
+    // Light 0 at 60 degrees from the normal, infinite viewer: the half
+    // vector is 30 degrees off it, so the specular term is cos(30)^10.
+    Context context(8, 8);
+    dark_scene();
+    const GLfloat slanted[4] = {0.0f, std::sqrt(3.0f) / 2.0f, 0.5f, 0.0f};
+    const GLfloat red[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+    glLightfv(GL_LIGHT0, GL_POSITION, slanted);
+    glMaterialfv(GL_FRONT, GL_SPECULAR, red);
+    glMaterialf(GL_FRONT, GL_SHININESS, 10.0f);
+    lit_square();
+    const double expected = std::pow(std::cos(3.14159265358979 / 6.0), 10.0);
+    const uint32_t got = pixel(context, 4, 4);
+    check(near(channel(got, 16), expected) && channel(got, 8) == 0 && channel(got, 0) == 0,
+        "the highlight is cos(30)^10 of red: " + rgb(got));
+
+    // No specular light where there is no diffuse light, even at shininess 0.
+    const GLfloat behind[4] = {0.0f, 0.0f, -1.0f, 0.0f};
+    glLightfv(GL_LIGHT0, GL_POSITION, behind);
+    glMaterialf(GL_FRONT, GL_SHININESS, 0.0f);
+    lit_square();
+    check(pixel(context, 4, 4) == 0, "a light behind the surface adds no highlight: " + rgb(pixel(context, 4, 4)));
+}
+
+SXGL_CASE("lighting", a_local_viewer_moves_the_highlight)
+{
+    // Light along +z onto a square at depth -1 whose corners are at
+    // (+-1, +-1). Infinite viewer: n.h = 1, the full highlight. Local viewer:
+    // every corner sees the eye along (-+1, -+1, 1)/sqrt(3), so n.h is
+    // (1 + 1/sqrt(3)) / |(1/sqrt(3), 1/sqrt(3), 1 + 1/sqrt(3))| at each.
+    Context context(8, 8);
+    dark_scene();
+    const GLfloat white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    glMaterialfv(GL_FRONT, GL_SPECULAR, white);
+    glMaterialf(GL_FRONT, GL_SHININESS, 20.0f);
+    lit_square();
+    check(pixel(context, 4, 4) == 0xffffffu, "infinite viewer: the full highlight, " + rgb(pixel(context, 4, 4)));
+    glLightModeli(GL_LIGHT_MODEL_LOCAL_VIEWER, GL_TRUE);
+    lit_square();
+    const double k = 1.0 / std::sqrt(3.0);
+    const double n_dot_h = (1.0 + k) / std::sqrt(2.0 * k * k + (1.0 + k) * (1.0 + k));
+    const uint32_t got = pixel(context, 4, 4);
+    check(near(channel(got, 0), std::pow(n_dot_h, 20.0)), "local viewer: (n.h)^20, " + rgb(got));
+}
+
+SXGL_CASE("lighting", two_sided_lighting_lights_the_back_with_its_own_material)
+{
+    // The front material is diffuse green, the back one emits red and is
+    // diffuse blue. The square is wound clockwise, so it shows its back.
+    Context context(8, 8);
+    dark_scene();
+    const GLfloat green[4] = {0.0f, 1.0f, 0.0f, 1.0f};
+    const GLfloat red[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+    const GLfloat blue[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    glMaterialfv(GL_FRONT, GL_DIFFUSE, green);
+    glMaterialfv(GL_BACK, GL_EMISSION, red);
+    glMaterialfv(GL_BACK, GL_DIFFUSE, blue);
+    lit_square(true);
+    check(pixel(context, 4, 4) == 0x00ff00u, "one-sided: a back face shows the front material, " +
+            rgb(pixel(context, 4, 4)));
+    glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, GL_TRUE);
+    lit_square(true);
+    // The back face's normal is reversed, so the light along +z is behind it
+    // and the blue diffuse adds nothing.
+    check(pixel(context, 4, 4) == 0xff0000u, "two-sided: the back material, with the normal reversed, " +
+            rgb(pixel(context, 4, 4)));
+    lit_square(false);
+    check(pixel(context, 4, 4) == 0x00ff00u, "two-sided: a front face keeps the front material, " +
+            rgb(pixel(context, 4, 4)));
+    glFrontFace(GL_CW);
+    lit_square(true);
+    check(pixel(context, 4, 4) == 0x00ff00u, "glFrontFace(GL_CW) decides which face that is, " +
+            rgb(pixel(context, 4, 4)));
+}
+
+SXGL_CASE("lighting", normals_are_normalized_only_when_asked)
+{
+    // glScalef(2) shrinks the transformed normal to length 1/2.
+    Context context(8, 8);
+    dark_scene();
+    const GLfloat grey[4] = {0.5f, 0.5f, 0.5f, 1.0f};
+    glMaterialfv(GL_FRONT, GL_DIFFUSE, grey);
+    glScalef(2.0f, 2.0f, 2.0f);
+    // The square is drawn at half size so it still covers the viewport.
+    auto draw = [&]() {
+        glMatrixMode(GL_PROJECTION);
+        glLoadIdentity();
+        glOrtho(-1.0, 1.0, -1.0, 1.0, 0.5, 10.0);
+        glMatrixMode(GL_MODELVIEW);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glNormal3f(0.0f, 0.0f, 1.0f);
+        glBegin(GL_QUADS);
+        glVertex3f(-0.5f, -0.5f, -0.5f);
+        glVertex3f(0.5f, -0.5f, -0.5f);
+        glVertex3f(0.5f, 0.5f, -0.5f);
+        glVertex3f(-0.5f, 0.5f, -0.5f);
+        glEnd();
+        glFinish();
+    };
+    draw();
+    uint32_t got = pixel(context, 4, 4);
+    check(near(channel(got, 8), 0.25), "GL_NORMALIZE off: the scaled normal halves the diffuse, " + rgb(got));
+    glEnable(GL_NORMALIZE);
+    draw();
+    got = pixel(context, 4, 4);
+    check(near(channel(got, 8), 0.5), "GL_NORMALIZE on: unit length again, " + rgb(got));
+}
+
+SXGL_CASE("lighting", eight_lights_each_contribute)
+{
+    Context context(8, 8);
+    dark_scene();
+    const GLfloat white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    const GLfloat tenth[4] = {0.1f, 0.1f, 0.1f, 1.0f};
+    const GLfloat along_z[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+    glMaterialfv(GL_FRONT, GL_DIFFUSE, white);
+    for (GLenum light = GL_LIGHT0; light <= GL_LIGHT7; ++light) {
+        glLightfv(light, GL_DIFFUSE, tenth);
+        glLightfv(light, GL_POSITION, along_z);
+        glEnable(light);
+    }
+    lit_square();
+    uint32_t got = pixel(context, 4, 4);
+    check(near(channel(got, 16), 0.8), "eight lights of 0.1 add to 0.8, " + rgb(got));
+    glDisable(GL_LIGHT7);
+    lit_square();
+    got = pixel(context, 4, 4);
+    check(near(channel(got, 16), 0.7), "light 7 off takes its 0.1 away, " + rgb(got));
+}
+
+SXGL_CASE("lighting", colour_material_tracks_the_current_colour)
+{
+    Context context(8, 8);
+    GLfloat v[4] = {};
+    glColor4f(0.1f, 0.2f, 0.3f, 0.4f);
+    glEnable(GL_COLOR_MATERIAL);
+    glGetMaterialfv(GL_BACK, GL_DIFFUSE, v);
+    check(equal4(v, 0.1f, 0.2f, 0.3f, 0.4f), "enabling it copies the current colour into the material");
+    glColor4f(0.5f, 0.6f, 0.7f, 0.8f);
+    glGetMaterialfv(GL_FRONT, GL_AMBIENT, v);
+    check(equal4(v, 0.5f, 0.6f, 0.7f, 0.8f), "a new colour reaches the tracked parameters");
+    glGetMaterialfv(GL_FRONT, GL_SPECULAR, v);
+    check(equal4(v, 0, 0, 0, 1), "an untracked one keeps its value");
+    glDisable(GL_COLOR_MATERIAL);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    glGetMaterialfv(GL_FRONT, GL_DIFFUSE, v);
+    check(equal4(v, 0.5f, 0.6f, 0.7f, 0.8f), "disabled, the material keeps the last tracked colour");
+    glColorMaterial(GL_FRONT, GL_EMISSION);
+    glEnable(GL_COLOR_MATERIAL);
+    glColor4f(0.25f, 0.5f, 0.75f, 1.0f);
+    glGetMaterialfv(GL_FRONT, GL_EMISSION, v);
+    GLfloat back[4] = {};
+    glGetMaterialfv(GL_BACK, GL_EMISSION, back);
+    check(equal4(v, 0.25f, 0.5f, 0.75f, 1.0f) && equal4(back, 0, 0, 0, 1),
+        "glColorMaterial(GL_FRONT, GL_EMISSION) tracks the front emission alone");
+}
+
+
+// --- Texturing: mipmaps ----------------------------------------------------
+
+// The solid colour of level i of the test chain, as 0xRRGGBB.
+const uint32_t kLevelColours[7] = {0xff0000u, 0x00ff00u, 0x0000ffu, 0xffff00u, 0x00ffffu, 0xff00ffu, 0xffffffu};
+
+// Level `level` of a 64x64 chain: `size` by `size`, all one colour.
+void solid_level(int level, int size, uint32_t colour, GLint internal_format = GL_RGBA)
+{
+    std::vector<unsigned char> texels((size_t)size * (size_t)size * 4u);
+    for (size_t index = 0; index < (size_t)size * (size_t)size; ++index) {
+        texels[index * 4 + 0] = (unsigned char)(colour >> 16);
+        texels[index * 4 + 1] = (unsigned char)(colour >> 8);
+        texels[index * 4 + 2] = (unsigned char)colour;
+        texels[index * 4 + 3] = 255;
+    }
+    glTexImage2D(GL_TEXTURE_2D, level, internal_format, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels.data());
+}
+
+// A bound 64x64 texture with all seven levels, level i in kLevelColours[i].
+GLuint mip_chain(GLenum min_filter)
+{
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    for (int level = 0; level < 7; ++level) {
+        solid_level(level, 64 >> level, kLevelColours[level]);
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (GLint)min_filter);
+    return name;
+}
+
+// A square over the 16x16 viewport textured with s and t from 0 to
+// `repeat`: rho is 64 * repeat / 16 texels per pixel, the same everywhere.
+void textured_square(float repeat)
+{
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_TEXTURE_2D);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0.0f, 0.0f);
+    glVertex2f(-1.0f, -1.0f);
+    glTexCoord2f(repeat, 0.0f);
+    glVertex2f(1.0f, -1.0f);
+    glTexCoord2f(repeat, repeat);
+    glVertex2f(1.0f, 1.0f);
+    glTexCoord2f(0.0f, repeat);
+    glVertex2f(-1.0f, 1.0f);
+    glEnd();
+    glFinish();
+}
+
+// The repeat that makes lambda = log2(rho) the given value.
+float repeat_for_lambda(double lambda)
+{
+    return (float)(std::pow(2.0, lambda) * 16.0 / 64.0);
+}
+
+SXGL_CASE("texturing: mipmaps", the_level_follows_lambda)
+{
+    Context context(16, 16);
+    mip_chain(GL_NEAREST_MIPMAP_NEAREST);
+    struct Expect {
+        double lambda;
+        int level;
+        const char* why;
+    };
+    for (const Expect& expect : {Expect{-1.0, 0, "magnified: level 0"}, Expect{1.0, 1, "lambda 1: level 1"},
+             Expect{1.4, 1, "lambda 1.4 rounds to level 1"}, Expect{1.6, 2, "lambda 1.6 rounds to level 2"},
+             Expect{3.0, 3, "lambda 3: level 3"}, Expect{8.0, 6, "past the last level: the 1x1 one"}}) {
+        textured_square(repeat_for_lambda(expect.lambda));
+        const uint32_t got = pixel(context, 8, 8);
+        check(got == kLevelColours[expect.level], std::string("GL_NEAREST_MIPMAP_NEAREST, ") + expect.why + ": " +
+                rgb(got));
+    }
+}
+
+SXGL_CASE("texturing: mipmaps", linear_mipmaps_blend_the_two_levels_around_lambda)
+{
+    Context context(16, 16);
+    mip_chain(GL_LINEAR_MIPMAP_LINEAR);
+    textured_square(repeat_for_lambda(1.5));
+    uint32_t got = pixel(context, 8, 8);
+    check(channel(got, 16) == 0 && near(channel(got, 8), 0.5, 3) && near(channel(got, 0), 0.5, 3),
+        "lambda 1.5: half level 1, half level 2, " + rgb(got));
+    textured_square(repeat_for_lambda(2.75));
+    got = pixel(context, 8, 8);
+    // Level 2 is blue, level 3 yellow: a quarter of blue, three of yellow.
+    check(near(channel(got, 16), 0.75, 3) && near(channel(got, 8), 0.75, 3) && near(channel(got, 0), 0.25, 3),
+        "lambda 2.75: a quarter of level 2, three quarters of level 3, " + rgb(got));
+
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_LINEAR);
+    textured_square(repeat_for_lambda(1.5));
+    got = pixel(context, 8, 8);
+    check(channel(got, 16) == 0 && near(channel(got, 8), 0.5, 3) && near(channel(got, 0), 0.5, 3),
+        "GL_NEAREST_MIPMAP_LINEAR blends the levels too, " + rgb(got));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
+    textured_square(repeat_for_lambda(1.6));
+    got = pixel(context, 8, 8);
+    check(got == kLevelColours[2], "GL_LINEAR_MIPMAP_NEAREST takes the nearest level alone, " + rgb(got));
+}
+
+SXGL_CASE("texturing: mipmaps", an_incomplete_texture_disables_texturing)
+{
+    Context context(16, 16);
+    glColor3f(0.5f, 0.5f, 0.5f);
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    solid_level(0, 64, kLevelColours[0]);
+    textured_square(1.0f);
+    check(near(channel(pixel(context, 8, 8), 16), 0.5) && near(channel(pixel(context, 8, 8), 8), 0.5),
+        "the initial minification filter mipmaps: level 0 alone is incomplete, " + rgb(pixel(context, 8, 8)));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    textured_square(1.0f);
+    check(pixel(context, 8, 8) == 0x800000u || pixel(context, 8, 8) == 0x7f0000u,
+        "with GL_LINEAR, level 0 alone is complete, " + rgb(pixel(context, 8, 8)));
+
+    // Complete, lambda 2 takes level 2, blue, modulated by the grey: 0x00007f.
+    // Incomplete, the square is the grey itself.
+    mip_chain(GL_NEAREST_MIPMAP_NEAREST);
+    solid_level(3, 4, kLevelColours[3]); // level 3 of a 64x64 chain is 8x8
+    textured_square(1.0f);
+    check(pixel(context, 8, 8) == 0x808080u, "a level of the wrong size makes it incomplete, " +
+            rgb(pixel(context, 8, 8)));
+    solid_level(3, 8, kLevelColours[3], GL_RGB);
+    textured_square(1.0f);
+    check(pixel(context, 8, 8) == 0x808080u, "so does a level of another internal format, " +
+            rgb(pixel(context, 8, 8)));
+    solid_level(3, 8, kLevelColours[3]);
+    textured_square(1.0f);
+    check(pixel(context, 8, 8) == 0x00007fu || pixel(context, 8, 8) == 0x000080u,
+        "and redefining it right completes it again, " + rgb(pixel(context, 8, 8)));
+}
+
+SXGL_CASE("texturing: mipmaps", a_level_is_sampled_at_its_own_scale)
+{
+    // Level 1 (32x32) is red on its left half and green on its right. At
+    // lambda 1 the square spans s from 0 to 0.5: the left half of every
+    // level, so red, never green.
+    Context context(16, 16);
+    mip_chain(GL_NEAREST_MIPMAP_NEAREST);
+    std::vector<unsigned char> halves(32 * 32 * 4, 0);
+    for (int y = 0; y < 32; ++y) {
+        for (int x = 0; x < 32; ++x) {
+            unsigned char* texel = &halves[((size_t)y * 32 + (size_t)x) * 4];
+            texel[x < 16 ? 0 : 1] = 255;
+            texel[3] = 255;
+        }
+    }
+    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA, 32, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE, halves.data());
+    textured_square(repeat_for_lambda(1.0));
+    bool all_red = true;
+    for (int x = 0; x < 16; ++x) {
+        all_red = all_red && pixel(context, x, 8) == 0xff0000u;
+    }
+    check(all_red, "s from 0 to 0.5 stays in the left half of level 1, " + rgb(pixel(context, 12, 8)));
+}
+
+SXGL_CASE("texturing: mipmaps", rho_is_the_larger_of_the_two_directions)
+{
+    // Squeezed along one axis only: rho takes the larger scale factor.
+    Context context(16, 16);
+    mip_chain(GL_NEAREST_MIPMAP_NEAREST);
+    auto stretched = [&](float s_repeat, float t_repeat) {
+        glMatrixMode(GL_PROJECTION);
+        glLoadIdentity();
+        glOrtho(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0);
+        glMatrixMode(GL_MODELVIEW);
+        glLoadIdentity();
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_TEXTURE_2D);
+        glBegin(GL_QUADS);
+        glTexCoord2f(0.0f, 0.0f);
+        glVertex2f(-1.0f, -1.0f);
+        glTexCoord2f(s_repeat, 0.0f);
+        glVertex2f(1.0f, -1.0f);
+        glTexCoord2f(s_repeat, t_repeat);
+        glVertex2f(1.0f, 1.0f);
+        glTexCoord2f(0.0f, t_repeat);
+        glVertex2f(-1.0f, 1.0f);
+        glEnd();
+        glFinish();
+    };
+    stretched(repeat_for_lambda(2.0), repeat_for_lambda(-1.0));
+    check(pixel(context, 8, 8) == kLevelColours[2], "minified along x alone: level 2, " + rgb(pixel(context, 8, 8)));
+    stretched(repeat_for_lambda(-1.0), repeat_for_lambda(2.0));
+    check(pixel(context, 8, 8) == kLevelColours[2], "minified along y alone: level 2, " + rgb(pixel(context, 8, 8)));
+}
+
+SXGL_CASE("texturing: mipmaps", the_switch_to_minification_is_at_c)
+{
+    // Level 0 is a texel checkerboard of black and white. At lambda 0.25 the
+    // texture is minified, but with a GL_LINEAR magnification filter and a
+    // GL_NEAREST_MIPMAP_* minification one, c is 0.5 and the magnification
+    // filter applies: bilinear, so greys. With GL_NEAREST for both, c is 0
+    // and the nearest texel of level 0 is taken: black or white only.
+    Context context(16, 16);
+    mip_chain(GL_NEAREST_MIPMAP_NEAREST);
+    std::vector<unsigned char> checker(64 * 64 * 4, 0);
+    for (int y = 0; y < 64; ++y) {
+        for (int x = 0; x < 64; ++x) {
+            unsigned char* texel = &checker[((size_t)y * 64 + (size_t)x) * 4];
+            const unsigned char value = ((x ^ y) & 1) != 0 ? 255 : 0;
+            texel[0] = texel[1] = texel[2] = value;
+            texel[3] = 255;
+        }
+    }
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, checker.data());
+    auto greys = [&]() {
+        int count = 0;
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 16; ++x) {
+                const int value = channel(pixel(context, x, y), 0);
+                count += value != 0 && value != 255 ? 1 : 0;
+            }
+        }
+        return count;
+    };
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    textured_square(repeat_for_lambda(0.25));
+    const int linear_greys = greys();
+    check(linear_greys > 0, "GL_LINEAR magnification below c = 0.5 filters bilinearly (" +
+            std::to_string(linear_greys) + " grey pixels)");
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    textured_square(repeat_for_lambda(0.25));
+    check(greys() == 0, "GL_NEAREST for both: c = 0, the nearest texel (" + std::to_string(greys()) + " grey pixels)");
+}
+
+SXGL_CASE("texturing: mipmaps", under_perspective_the_level_grows_with_distance)
+{
+    // A floor from just below the eye to far away, under the solid chain:
+    // going up the screen towards the horizon, each row samples the same
+    // level as the row below it or a later one, from level 0 to the last.
+    Context context(32, 32);
+    mip_chain(GL_NEAREST_MIPMAP_NEAREST);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glFrustum(-1.0, 1.0, -1.0, 1.0, 1.0, 400.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_TEXTURE_2D);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0.0f, 0.0f);
+    glVertex3f(-1.0f, -1.0f, -1.0f);
+    glTexCoord2f(0.25f, 0.0f);
+    glVertex3f(1.0f, -1.0f, -1.0f);
+    glTexCoord2f(0.25f, 50.0f);
+    glVertex3f(1.0f, -1.0f, -390.0f);
+    glTexCoord2f(0.0f, 50.0f);
+    glVertex3f(-1.0f, -1.0f, -390.0f);
+    glEnd();
+    glFinish();
+    auto level_of = [](uint32_t colour) {
+        for (int level = 0; level < 7; ++level) {
+            if (kLevelColours[level] == colour) {
+                return level;
+            }
+        }
+        return -1;
+    };
+    int previous = 0;
+    int highest = 0;
+    bool monotonic = true;
+    bool known = true;
+    std::string levels;
+    for (int y = 31; y >= 17; --y) {
+        const int level = level_of(pixel(context, 16, y));
+        known = known && level >= 0;
+        monotonic = monotonic && level >= previous;
+        previous = level > previous ? level : previous;
+        highest = level > highest ? level : highest;
+        levels += std::to_string(level);
+    }
+    check(known, "every row samples one level of the chain: " + levels);
+    check(monotonic, "the level never falls towards the horizon: " + levels);
+    check(level_of(pixel(context, 16, 31)) == 0 && highest == 6, "from level 0 near the eye to the last: " + levels);
+}
+
+SXGL_CASE("texturing: mipmaps", a_rectangular_chain_ends_at_one_by_one)
+{
+    // 8x2, 4x1, 2x1, 1x1: once one dimension reaches 1 it stays there.
+    Context context(16, 16);
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    const int sizes[4][2] = {{8, 2}, {4, 1}, {2, 1}, {1, 1}};
+    for (int level = 0; level < 4; ++level) {
+        std::vector<unsigned char> texels((size_t)sizes[level][0] * (size_t)sizes[level][1] * 4u, 0);
+        for (size_t index = 0; index < texels.size() / 4; ++index) {
+            texels[index * 4 + 1] = 255;
+            texels[index * 4 + 3] = 255;
+        }
+        glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, sizes[level][0], sizes[level][1], 0, GL_RGBA, GL_UNSIGNED_BYTE,
+            texels.data());
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    textured_square(8.0f);
+    check(pixel(context, 8, 8) == 0x00ff00u, "8x2 to 1x1 is complete and samples, " + rgb(pixel(context, 8, 8)));
+}
+
+SXGL_CASE("texturing: mipmaps", levels_are_specified_and_updated_one_at_a_time)
+{
+    Context context(16, 16);
+    mip_chain(GL_NEAREST_MIPMAP_NEAREST);
+    const unsigned char white[4 * 4 * 4] = {};
+    std::vector<unsigned char> grey(32 * 32 * 4, 128);
+    glTexSubImage2D(GL_TEXTURE_2D, 1, 0, 0, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, grey.data());
+    textured_square(repeat_for_lambda(1.0));
+    check(pixel(context, 8, 8) == 0x808080u, "glTexSubImage2D at level 1 changes level 1, " +
+            rgb(pixel(context, 8, 8)));
+    textured_square(repeat_for_lambda(2.0));
+    check(pixel(context, 8, 8) == kLevelColours[2], "and nothing else, " + rgb(pixel(context, 8, 8)));
+    check(glGetError() == GL_NO_ERROR, "no error so far");
+
+    glTexImage2D(GL_TEXTURE_2D, -1, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    check(glGetError() == GL_INVALID_VALUE, "a negative level is GL_INVALID_VALUE");
+    glTexImage2D(GL_TEXTURE_2D, 11, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    check(glGetError() == GL_INVALID_VALUE, "a level past log2(GL_MAX_TEXTURE_SIZE) is GL_INVALID_VALUE");
+    GLuint fresh = 0;
+    glGenTextures(1, &fresh);
+    glBindTexture(GL_TEXTURE_2D, fresh);
+    solid_level(0, 4, kLevelColours[0]);
+    glTexSubImage2D(GL_TEXTURE_2D, 1, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    check(glGetError() == GL_INVALID_OPERATION, "glTexSubImage2D at a level never specified is GL_INVALID_OPERATION");
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    check(glGetError() == GL_INVALID_ENUM, "a mipmapping magnification filter is GL_INVALID_ENUM");
+    for (GLenum filter : {GL_NEAREST_MIPMAP_NEAREST, GL_LINEAR_MIPMAP_NEAREST, GL_NEAREST_MIPMAP_LINEAR,
+             GL_LINEAR_MIPMAP_LINEAR}) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (GLint)filter);
+    }
+    check(glGetError() == GL_NO_ERROR, "the four mipmapping minification filters are accepted");
+}
+
+// The texture coordinates a vertex gets, through the raster position, which
+// goes through the same generation and texture matrix.
+bool raster_tex_is(float s, float t, float r, float q)
+{
+    GLfloat got[4] = {-99.0f, -99.0f, -99.0f, -99.0f};
+    const float want[4] = {s, t, r, q};
+    glGetFloatv(GL_CURRENT_RASTER_TEXTURE_COORDS, got);
+    for (int index = 0; index < 4; ++index) {
+        if (!(std::fabs(got[index] - want[index]) < 1e-5f)) {
+            std::printf("  got (%g %g %g %g)\n", got[0], got[1], got[2], got[3]);
+            return false;
+        }
+    }
+    return true;
+}
+
+SXGL_CASE("coordinate transformations: texture matrix", the_texture_matrix_has_a_stack_and_queries)
+{
+    Context context(16, 16);
+    GLint depth = 0;
+    GLint most = 0;
+    GLfloat matrix[16] = {};
+    glMatrixMode(GL_TEXTURE);
+    glGetIntegerv(GL_TEXTURE_STACK_DEPTH, &depth);
+    glGetIntegerv(GL_MAX_TEXTURE_STACK_DEPTH, &most);
+    check(depth == 1 && most >= 2, "the stack starts with one matrix and holds at least two");
+    glTranslatef(0.25f, 0.5f, 0.0f);
+    for (GLint level = 1; level < most; ++level) {
+        glPushMatrix();
+    }
+    check(glGetError() == GL_NO_ERROR, "it holds GL_MAX_TEXTURE_STACK_DEPTH matrices");
+    glGetIntegerv(GL_TEXTURE_STACK_DEPTH, &depth);
+    check(depth == most, "GL_TEXTURE_STACK_DEPTH counts them");
+    glPushMatrix();
+    check(glGetError() == GL_STACK_OVERFLOW, "one more is GL_STACK_OVERFLOW");
+    glLoadIdentity();
+    glRasterPos2f(0.0f, 0.0f);
+    check(raster_tex_is(0, 0, 0, 1), "an identity on top transforms nothing");
+    glPopMatrix();
+    glRasterPos2f(0.0f, 0.0f);
+    check(raster_tex_is(0.25f, 0.5f, 0, 1), "glPopMatrix brings the translation back");
+    glGetFloatv(GL_TEXTURE_MATRIX, matrix);
+    check(matrix[12] == 0.25f && matrix[13] == 0.5f && matrix[0] == 1.0f, "GL_TEXTURE_MATRIX returns it");
+    glGetFloatv(GL_MODELVIEW_MATRIX, matrix);
+    check(matrix[12] == 0.0f, "the modelview is another matrix");
+    for (GLint level = 2; level < most; ++level) {
+        glPopMatrix();
+    }
+    glPopMatrix();
+    check(glGetError() == GL_STACK_UNDERFLOW, "popping the last matrix is GL_STACK_UNDERFLOW");
+}
+
+SXGL_CASE("coordinate transformations: texture matrix", the_texture_matrix_moves_what_is_sampled)
+{
+    Context context(16, 16);
+    const unsigned char texels[2][4] = {{255, 0, 0, 255}, {0, 255, 0, 255}};
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glMatrixMode(GL_TEXTURE);
+    glTranslatef(0.5f, 0.0f, 0.0f);
+    textured_square(1.0f);
+    check(pixel(context, 3, 8) == 0x00ff00u && pixel(context, 12, 8) == 0xff0000u,
+        "a translation by half exchanges the two texels");
+    glMatrixMode(GL_TEXTURE);
+    glLoadIdentity();
+    textured_square(1.0f);
+    check(pixel(context, 3, 8) == 0xff0000u && pixel(context, 12, 8) == 0x00ff00u, "the identity restores them");
+}
+
+SXGL_CASE("texture coordinate generation", linear_generation_uses_object_and_eye_planes)
+{
+    Context context(16, 16);
+    const GLfloat object_plane[4] = {1.0f, 2.0f, 0.0f, 0.5f};
+    const GLdouble eye_plane[4] = {0.0, 1.0, 0.0, 0.25};
+    const GLint q_plane[4] = {0, 0, 0, 2};
+    GLfloat got[4] = {};
+    glTexCoord2f(0.125f, 0.375f);
+    glMatrixMode(GL_MODELVIEW);
+    glTranslatef(0.25f, 0.5f, 0.0f);
+    glScalef(0.5f, 0.25f, 1.0f);
+    // The eye plane goes through the inverse of this modelview.
+    glTexGendv(GL_T, GL_EYE_PLANE, eye_plane);
+    glGetTexGenfv(GL_T, GL_EYE_PLANE, got);
+    check(std::fabs(got[0]) < 1e-5f && std::fabs(got[1] - 4.0f) < 1e-5f && std::fabs(got[3] + 1.75f) < 1e-5f,
+        "GL_EYE_PLANE is stored times the inverse modelview");
+    glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_OBJECT_LINEAR);
+    glTexGenfv(GL_S, GL_OBJECT_PLANE, object_plane);
+    glRasterPos2f(0.5f, 0.75f);
+    check(raster_tex_is(0.125f, 0.375f, 0, 1), "nothing is generated until it is enabled");
+    glEnable(GL_TEXTURE_GEN_S);
+    glRasterPos2f(0.5f, 0.75f);
+    check(raster_tex_is(2.5f, 0.375f, 0, 1), "object linear replaces s alone");
+    glEnable(GL_TEXTURE_GEN_T);
+    glRasterPos2f(0.5f, 0.75f);
+    check(raster_tex_is(2.5f, 1.0f, 0, 1), "under the modelview it was set with, the eye plane sees object space");
+    glLoadIdentity();
+    glRasterPos2f(0.5f, 0.75f);
+    check(raster_tex_is(2.5f, 1.25f, 0, 1), "and stays in eye space when the modelview changes");
+    glTexGenf(GL_Q, GL_TEXTURE_GEN_MODE, (GLfloat)GL_OBJECT_LINEAR);
+    glTexGeniv(GL_Q, GL_OBJECT_PLANE, q_plane);
+    glEnable(GL_TEXTURE_GEN_Q);
+    glEnable(GL_TEXTURE_GEN_R);
+    glMatrixMode(GL_TEXTURE);
+    glScalef(2.0f, 1.0f, 1.0f);
+    glTranslatef(0.0f, 1.0f, 0.5f);
+    glRasterPos2f(0.5f, 0.75f);
+    check(raster_tex_is(5.0f, 3.25f, 1.0f, 2.0f), "the texture matrix follows, over all four coordinates");
+    check(glGetError() == GL_NO_ERROR, "no error");
+}
+
+SXGL_CASE("texture coordinate generation", sphere_map_reflects_the_view_direction)
+{
+    Context context(16, 16);
+    glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_SPHERE_MAP);
+    glTexGeni(GL_T, GL_TEXTURE_GEN_MODE, GL_SPHERE_MAP);
+    glEnable(GL_TEXTURE_GEN_S);
+    glEnable(GL_TEXTURE_GEN_T);
+    glNormal3f(0.0f, 0.0f, 1.0f);
+    glRasterPos3f(0.0f, 0.0f, -1.0f);
+    check(raster_tex_is(0.5f, 0.5f, 0, 1), "facing the viewer is the centre of the map");
+    // u = (3, 0, -4) / 5 reflects to (0.6, 0, 0.8); m = 2 sqrt(3.6).
+    glRasterPos3f(0.6f, 0.0f, -0.8f);
+    check(raster_tex_is((float)(0.6 / (2.0 * std::sqrt(3.6)) + 0.5), 0.5f, 0, 1), "an oblique view leans along s");
+    // GL_NORMALIZE applies to this normal as it does to lighting's.
+    glNormal3f(0.0f, 0.0f, 3.0f);
+    glEnable(GL_NORMALIZE);
+    glRasterPos3f(0.0f, 0.6f, -0.8f);
+    check(raster_tex_is(0.5f, (float)(0.6 / (2.0 * std::sqrt(3.6)) + 0.5), 0, 1), "GL_NORMALIZE rescales the normal");
+    // The normal is the eye-space one.
+    glMatrixMode(GL_MODELVIEW);
+    glRotatef(90.0f, 0.0f, 1.0f, 0.0f);
+    glNormal3f(-1.0f, 0.0f, 0.0f);
+    glRasterPos3f(1.0f, 0.0f, 0.0f);
+    check(raster_tex_is(0.5f, 0.5f, 0, 1), "the normal is transformed to eye space");
+}
+
+SXGL_CASE("texture coordinate generation", state_and_errors)
+{
+    Context context(16, 16);
+    GLint mode[4] = {};
+    GLint plane[4] = {9, 9, 9, 9};
+    GLdouble eye[4] = {};
+    const GLfloat sphere = (GLfloat)GL_SPHERE_MAP;
+    for (GLenum coord : {GL_S, GL_T, GL_R, GL_Q}) {
+        const int index = (int)(coord - GL_S);
+        glGetTexGeniv(coord, GL_TEXTURE_GEN_MODE, mode);
+        glGetTexGeniv(coord, GL_OBJECT_PLANE, plane);
+        glGetTexGendv(coord, GL_EYE_PLANE, eye);
+        bool ok = mode[0] == GL_EYE_LINEAR && !glIsEnabled(GL_TEXTURE_GEN_S + (GLenum)index);
+        for (int c = 0; c < 4; ++c) {
+            const int want = c == index && index < 2 ? 1 : 0;
+            ok = ok && plane[c] == want && eye[c] == want;
+        }
+        check(ok, "initial state of coordinate " + std::to_string(index));
+    }
+    glTexGeni(GL_R, GL_TEXTURE_GEN_MODE, GL_SPHERE_MAP);
+    check(glGetError() == GL_INVALID_ENUM, "GL_SPHERE_MAP on r is GL_INVALID_ENUM");
+    glTexGenfv(GL_Q, GL_TEXTURE_GEN_MODE, &sphere);
+    check(glGetError() == GL_INVALID_ENUM, "GL_SPHERE_MAP on q is GL_INVALID_ENUM");
+    glTexGend(GL_S, GL_OBJECT_PLANE, 1.0);
+    check(glGetError() == GL_INVALID_ENUM, "a plane through the scalar form is GL_INVALID_ENUM");
+    glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_LINEAR);
+    check(glGetError() == GL_INVALID_ENUM, "an unknown mode is GL_INVALID_ENUM");
+    glTexGeni(GL_TEXTURE_2D, GL_TEXTURE_GEN_MODE, GL_EYE_LINEAR);
+    check(glGetError() == GL_INVALID_ENUM, "an unknown coordinate is GL_INVALID_ENUM");
+    glGetTexGeniv(GL_S, GL_TEXTURE_ENV_MODE, mode);
+    check(glGetError() == GL_INVALID_ENUM, "an unknown query is GL_INVALID_ENUM");
+    glBegin(GL_TRIANGLES);
+    glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_SPHERE_MAP);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "glTexGen inside glBegin is GL_INVALID_OPERATION");
+    glGetTexGeniv(GL_S, GL_TEXTURE_GEN_MODE, mode);
+    check(mode[0] == GL_EYE_LINEAR, "and none of them changed the state");
+}
+
+// s = 1.5x and q = 1 + x over a square with x from 0 to 1.
+void projective_square(float q_at_0, float q_at_1)
+{
+    const GLfloat s_plane[4] = {1.5f, 0.0f, 0.0f, 0.0f};
+    const GLfloat q_plane[4] = {q_at_1 - q_at_0, 0.0f, 0.0f, q_at_0};
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0.0, 1.0, 0.0, 1.0, -1.0, 1.0);
+    glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_OBJECT_LINEAR);
+    glTexGeni(GL_Q, GL_TEXTURE_GEN_MODE, GL_OBJECT_LINEAR);
+    glTexGenfv(GL_S, GL_OBJECT_PLANE, s_plane);
+    glTexGenfv(GL_Q, GL_OBJECT_PLANE, q_plane);
+    glEnable(GL_TEXTURE_GEN_S);
+    glEnable(GL_TEXTURE_GEN_Q);
+    glEnable(GL_TEXTURE_2D);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_QUADS);
+    glVertex2f(0.0f, 0.0f);
+    glVertex2f(1.0f, 0.0f);
+    glVertex2f(1.0f, 1.0f);
+    glVertex2f(0.0f, 1.0f);
+    glEnd();
+    glFinish();
+}
+
+SXGL_CASE("texturing: projective coordinates", q_divides_per_fragment)
+{
+    Context context(64, 64);
+    const unsigned char texels[2][4] = {{255, 0, 0, 255}, {0, 255, 0, 255}};
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    projective_square(1.0f, 2.0f);
+    // s / q crosses 0.5 at x = 0.5; dividing at the vertices would at 0.667.
+    check(pixel(context, 29, 32) == 0xff0000u, "left of x = 0.5 the first texel, " + rgb(pixel(context, 29, 32)));
+    check(pixel(context, 35, 32) == 0x00ff00u, "right of it the second, " + rgb(pixel(context, 35, 32)));
+
+    glBegin(GL_POINTS);
+    glVertex2f(10.5f / 64.0f, 0.5f);
+    glVertex2f(45.5f / 64.0f, 0.5f);
+    glEnd();
+    glFinish();
+    check(pixel(context, 10, 31) == 0xff0000u && pixel(context, 45, 31) == 0x00ff00u, "points divide by q");
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_LINES);
+    glVertex2f(0.0f, 0.5078125f);
+    glVertex2f(1.0f, 0.5078125f);
+    glEnd();
+    glFinish();
+    check(pixel(context, 29, 31) == 0xff0000u && pixel(context, 35, 31) == 0x00ff00u, "lines divide by q");
+}
+
+SXGL_CASE("texturing: projective coordinates", a_q_of_zero_stays_in_the_texture)
+{
+    Context context(64, 64);
+    mip_chain(GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    for (GLenum filter : {GL_NEAREST, GL_LINEAR, GL_NEAREST_MIPMAP_NEAREST, GL_LINEAR_MIPMAP_LINEAR}) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (GLint)filter);
+        projective_square(-1.0f, 1.0f);
+        check(pixel(context, 32, 32) != 0u && pixel(context, 0, 0) != 0u, "q crossing zero draws texels");
+        projective_square(0.0f, 0.0f);
+        check(pixel(context, 32, 32) != 0u, "q of zero everywhere draws texels");
+        glBegin(GL_LINES);
+        glVertex2f(0.0f, 0.5f);
+        glVertex2f(1.0f, 0.5f);
+        glEnd();
+    }
+    glRasterPos2f(0.5f, 0.5f);
+    glBitmap(1, 1, 0.0f, 0.0f, 0.0f, 0.0f, (const GLubyte[]){0x80});
+    check(glGetError() == GL_NO_ERROR, "and raises no error");
+}
+
+void list_quad(float x0, float x1)
+{
+    glBegin(GL_QUADS);
+    glVertex2f(x0, -1.0f);
+    glVertex2f(x1, -1.0f);
+    glVertex2f(x1, 1.0f);
+    glVertex2f(x0, 1.0f);
+    glEnd();
+}
+
+GLint integer(GLenum name)
+{
+    GLint value = -12345;
+    glGetIntegerv(name, &value);
+    return value;
+}
+
+// Every void entry point is either recorded or runs at once, and the
+// specification says which (section 5.4). Called through the library's own
+// table, so one added to the header without deciding fails here.
+SXGL_CASE("display lists", every_command_is_recorded_or_immediate_as_specified)
+{
+    const std::set<std::string> immediate = {"glFlush", "glFinish", "glGetBooleanv", "glGetIntegerv", "glGetFloatv",
+        "glGetLightfv", "glGetLightiv", "glGetMaterialfv", "glGetMaterialiv", "glGetTexGeniv", "glGetTexGenfv",
+        "glGetTexGendv", "glGetPixelMapfv", "glGetPixelMapuiv", "glGetPixelMapusv", "glReadPixels", "glGenTextures",
+        "glDeleteTextures", "glPixelStorei", "glPixelStoref", "glEnableClientState", "glDisableClientState",
+        "glVertexPointer", "glColorPointer", "glNormalPointer", "glTexCoordPointer", "glNewList", "glEndList",
+        "glDeleteLists", "glGetError", "glGetString", "glIsEnabled", "glIsList", "glGenLists"};
+    std::stringstream text;
+    text << std::ifstream(SXGL_SOURCE).rdbuf();
+    const std::string source = text.str();
+    bool all = !source.empty();
+    for (const std::string& name : declared_entry_points()) {
+        // Defined through a macro or a shared helper that records.
+        if (name.rfind("glRasterPos", 0) == 0 || name.rfind("glVertex", 0) == 0 || name.rfind("glColor3", 0) == 0 ||
+            name == "glColor4fv" || name == "glColor4ub" || name == "glNormal3fv" || name == "glTexCoord2fv") {
+            if (immediate.count(name) == 0) {
+                continue;
+            }
+        }
+        const std::regex definition("\n\\w[\\w \\*]* \\*?" + name + "\\([^{]*\\)\n\\{\n([\\s\\S]*?)\n\\}\n");
+        std::smatch match;
+        if (!std::regex_search(source, match, definition)) {
+            check(false, name + " has no definition");
+            all = false;
+            continue;
+        }
+        const std::string body = match[1].str();
+        const bool records = body.find("SXGL_SAVE") != std::string::npos ||
+            body.find("sxgl_save_arrays") != std::string::npos;
+        if (records == (immediate.count(name) != 0)) {
+            check(false, name + (records ? " records and must not" : " does not record"));
+            all = false;
+        }
+    }
+    check(all, "every entry point is on the right side");
+}
+
+SXGL_CASE("display lists", compile_records_and_call_runs)
+{
+    Context context(16, 16);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glNewList(5, GL_COMPILE);
+    check(integer(GL_LIST_INDEX) == 5 && integer(GL_LIST_MODE) == GL_COMPILE, "the list being built is reported");
+    check(!glIsList(5), "and is not a list yet");
+    glColor3f(1.0f, 0.0f, 0.0f);
+    list_quad(-1.0f, 1.0f);
+    glEnable(GL_BLEND);
+    glMatrixMode(GL_PROJECTION);
+    glEndList();
+    check(integer(GL_LIST_INDEX) == 0 && integer(GL_LIST_MODE) == 0, "nothing is, after glEndList");
+    check(glIsList(5), "now it is a list");
+    glFinish();
+    check(pixel(context, 8, 8) == 0u && !glIsEnabled(GL_BLEND) && integer(GL_MATRIX_MODE) == GL_MODELVIEW,
+        "GL_COMPILE changed nothing");
+    glCallList(5);
+    glFinish();
+    check(pixel(context, 8, 8) == 0xff0000u && glIsEnabled(GL_BLEND) && integer(GL_MATRIX_MODE) == GL_PROJECTION,
+        "glCallList did it all");
+    check(integer(GL_MAX_LIST_NESTING) >= 64, "GL_MAX_LIST_NESTING is at least 64");
+    glCallList(999);
+    check(glGetError() == GL_NO_ERROR, "calling an undefined list does nothing");
+}
+
+SXGL_CASE("display lists", compile_and_execute_runs_each_command_once)
+{
+    Context context(16, 16);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glMatrixMode(GL_MODELVIEW);
+    glNewList(1, GL_COMPILE);
+    glTranslatef(1.0f, 0.0f, 0.0f);
+    glEndList();
+    glNewList(2, GL_COMPILE_AND_EXECUTE);
+    glColor3ub(64, 0, 0);
+    list_quad(-1.0f, 1.0f);
+    glCallList(1);
+    glEndList();
+    glFinish();
+    GLfloat matrix[16];
+    glGetFloatv(GL_MODELVIEW_MATRIX, matrix);
+    check(pixel(context, 8, 8) == 0x400000u && matrix[12] == 1.0f, "once while compiling");
+    glLoadIdentity();
+    glCallList(2);
+    glFinish();
+    glGetFloatv(GL_MODELVIEW_MATRIX, matrix);
+    check(pixel(context, 8, 8) == 0x800000u && matrix[12] == 1.0f, "and once when called");
+}
+
+SXGL_CASE("display lists", errors_belong_to_the_execution)
+{
+    Context context(16, 16);
+    glNewList(1, GL_COMPILE);
+    glEnable(0x7777);
+    glEnd();
+    glDrawElements(GL_TRIANGLES, 3, GL_FLOAT, nullptr);
+    glEndList();
+    check(glGetError() == GL_NO_ERROR, "compiling raises nothing");
+    glCallList(1);
+    check(glGetError() == GL_INVALID_ENUM, "running does");
+    struct Wrong {
+        void (*record)();
+        GLenum error;
+        const char* what;
+    };
+    static const float light[4] = {};
+    const Wrong wrong[] = {
+        {[] { glEnd(); }, GL_INVALID_OPERATION, "glEnd without glBegin"},
+        {[] { glLightfv(GL_LIGHT0, 0x7777, light); }, GL_INVALID_ENUM, "an unknown light parameter"},
+        {[] { glMaterialfv(GL_FRONT, 0x7777, light); }, GL_INVALID_ENUM, "an unknown material parameter"},
+        {[] { glPixelMapfv(GL_PIXEL_MAP_R_TO_R, 100000, light); }, GL_INVALID_VALUE, "a table too large to read"},
+        {[] { glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4096, 4096, 0, GL_RGBA, GL_UNSIGNED_BYTE, light); },
+            GL_INVALID_VALUE, "an image too large to read"},
+        {[] { glDrawPixels(1, 1, 0x7777, GL_UNSIGNED_BYTE, light); }, GL_INVALID_ENUM, "an unknown pixel format"},
+        {[] { glDrawPixels(-1, 1, GL_RGBA, GL_UNSIGNED_BYTE, light); }, GL_INVALID_VALUE, "a negative size"},
+        {[] { glBitmap(-1, 1, 0, 0, 0, 0, (const GLubyte*)light); }, GL_INVALID_VALUE, "a negative bitmap"},
+        {[] { glDrawArrays(0x7777, 0, 3); }, GL_INVALID_ENUM, "an unknown primitive"},
+        {[] { glDrawArrays(GL_TRIANGLES, 0, -1); }, GL_INVALID_VALUE, "a negative count"},
+        {[] { glDrawElements(GL_TRIANGLES, 3, GL_FLOAT, light); }, GL_INVALID_ENUM, "an unknown index type"},
+        {[] { glCallLists(-1, GL_INT, light); }, GL_INVALID_VALUE, "a negative list count"},
+        {[] { glCallLists(1, 0x7777, light); }, GL_INVALID_ENUM, "an unknown list name type"},
+        {[] { glBegin(GL_POINTS); glListBase(1); glEnd(); }, GL_INVALID_OPERATION, "glListBase inside glBegin"},
+        {[] { glBegin(GL_POINTS); glDrawArrays(GL_POINTS, 0, 0); glEnd(); }, GL_INVALID_OPERATION,
+            "glDrawArrays inside glBegin"},
+    };
+    for (const Wrong& entry : wrong) {
+        glNewList(2, GL_COMPILE);
+        entry.record();
+        glEndList();
+        const bool quiet = glGetError() == GL_NO_ERROR;
+        glCallList(2);
+        check(quiet && glGetError() == entry.error, entry.what);
+        check(glGetError() == GL_NO_ERROR, "once");
+    }
+}
+
+SXGL_CASE("display lists", building_errors)
+{
+    Context context(16, 16);
+    glNewList(0, GL_COMPILE);
+    check(glGetError() == GL_INVALID_VALUE, "list 0");
+    glNewList(1, GL_RENDERER);
+    check(glGetError() == GL_INVALID_ENUM, "mode");
+    glEndList();
+    check(glGetError() == GL_INVALID_OPERATION, "glEndList without glNewList");
+    glNewList(1, GL_COMPILE);
+    glNewList(2, GL_COMPILE);
+    check(glGetError() == GL_INVALID_OPERATION, "glNewList while building");
+    glEndList();
+    check(glIsList(1) && !glIsList(2), "and the first goes on");
+    glBegin(GL_POINTS);
+    glNewList(3, GL_COMPILE);
+    glEndList();
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION && !glIsList(3), "inside glBegin");
+    check(glGenLists(-1) == 0 && glGetError() == GL_INVALID_VALUE, "glGenLists of a negative range");
+    glDeleteLists(1, -1);
+    check(glGetError() == GL_INVALID_VALUE && glIsList(1), "glDeleteLists of a negative range");
+    glNewList(7, GL_COMPILE);
+    glEnable(GL_FOG);
+    // Destroyed with the context while still being built.
+}
+
+SXGL_CASE("display lists", names_are_generated_in_runs_and_deleted)
+{
+    Context context(16, 16);
+    check(glGenLists(0) == 0 && glGetError() == GL_NO_ERROR, "an empty range");
+    const GLuint first = glGenLists(3);
+    check(first != 0 && glIsList(first) && glIsList(first + 2) && !glIsList(first + 3), "three names in a row");
+    glNewList(first + 5, GL_COMPILE);
+    glEndList();
+    const GLuint two = glGenLists(2);
+    check(two == first + 3, "a run that fits the gap");
+    const GLuint four = glGenLists(4);
+    check(four > first + 5, "one that does not goes past it");
+    glDeleteLists(first + 1, 2);
+    check(glIsList(first) && !glIsList(first + 1) && !glIsList(first + 2) && glIsList(first + 3), "a range deleted");
+    check(glGenLists(2) == first + 1, "and its names used again");
+    glNewList(0xffffffffu, GL_COMPILE);
+    glEnable(GL_FOG);
+    glEndList();
+    glCallList(0xffffffffu);
+    check(glIsList(0xffffffffu) && glIsEnabled(GL_FOG), "the largest name costs no table");
+    check(glGenLists(2) != 0 && glGetError() == GL_NO_ERROR, "generation goes on below it");
+    glDeleteLists(2, 0x7fffffff);
+    glDeleteLists(0xfffffff0u, 1000);
+    check(!glIsList(0xffffffffu) && glGetError() == GL_NO_ERROR, "a range past the last name");
+}
+
+SXGL_CASE("display lists", a_redefined_list_keeps_its_contents_until_the_end)
+{
+    Context context(16, 16);
+    glNewList(1, GL_COMPILE);
+    glEnable(GL_FOG);
+    glEndList();
+    glNewList(1, GL_COMPILE_AND_EXECUTE);
+    glEnable(GL_BLEND);
+    glCallList(1);
+    glEndList();
+    check(glIsEnabled(GL_FOG) && glIsEnabled(GL_BLEND), "the old one runs while the new one is built");
+    glDisable(GL_FOG);
+    glDisable(GL_BLEND);
+    glCallList(1);
+    check(!glIsEnabled(GL_FOG) && glIsEnabled(GL_BLEND), "and the new one, calling itself, ends at the nesting limit");
+}
+
+SXGL_CASE("display lists", call_lists_takes_every_name_type)
+{
+    Context context(16, 16);
+    for (GLuint name : {100u, 200u, 356u, 65636u}) {
+        glNewList(name, GL_COMPILE);
+        glTranslatef((float)name, 0.0f, 0.0f);
+        glEndList();
+    }
+    const auto called = [](GLuint base, GLsizei count, GLenum type, const void* names) {
+        GLfloat matrix[16];
+        glLoadIdentity();
+        glListBase(base);
+        glCallLists(count, type, names);
+        glGetFloatv(GL_MODELVIEW_MATRIX, matrix);
+        return matrix[12];
+    };
+    const GLbyte bytes[] = {-100, 0};
+    const GLubyte ubytes[] = {100, 200};
+    const GLshort shorts[] = {-100};
+    const GLushort ushorts[] = {356};
+    const GLint ints[] = {-100};
+    const GLuint uints[] = {65636};
+    const GLfloat floats[] = {-100.0f, 0.75f};
+    const GLubyte big[] = {0, 1, 0, 100};
+    check(called(200, 2, GL_BYTE, bytes) == 300.0f, "GL_BYTE, from a base");
+    check(integer(GL_LIST_BASE) == 200, "GL_LIST_BASE");
+    check(called(0, 2, GL_UNSIGNED_BYTE, ubytes) == 300.0f, "GL_UNSIGNED_BYTE");
+    check(called(200, 1, GL_SHORT, shorts) == 100.0f, "GL_SHORT");
+    check(called(0, 1, GL_UNSIGNED_SHORT, ushorts) == 356.0f, "GL_UNSIGNED_SHORT");
+    check(called(200, 1, GL_INT, ints) == 100.0f, "GL_INT");
+    check(called(0, 1, GL_UNSIGNED_INT, uints) == 65636.0f, "GL_UNSIGNED_INT");
+    check(called(200, 2, GL_FLOAT, floats) == 300.0f, "GL_FLOAT");
+    check(called(0, 1, GL_2_BYTES, big + 1) == 0.0f && called(0, 1, GL_2_BYTES, big + 2) == 100.0f, "GL_2_BYTES");
+    check(called(0, 1, GL_3_BYTES, big + 1) == 65636.0f, "GL_3_BYTES");
+    check(called(0, 1, GL_4_BYTES, big) == 65636.0f, "GL_4_BYTES");
+    // Recorded: the names are copied, the base is the one at execution.
+    GLubyte changing[] = {50};
+    glNewList(1, GL_COMPILE);
+    glCallLists(1, GL_UNSIGNED_BYTE, changing);
+    glEndList();
+    changing[0] = 0;
+    glLoadIdentity();
+    glListBase(150);
+    glCallList(1);
+    GLfloat matrix[16];
+    glGetFloatv(GL_MODELVIEW_MATRIX, matrix);
+    check(matrix[12] == 200.0f, "a recorded glCallLists copies its names and uses the base of the moment");
+    check(glGetError() == GL_NO_ERROR, "no error");
+}
+
+SXGL_CASE("display lists", a_list_can_run_inside_begin_and_end)
+{
+    Context context(16, 16);
+    glNewList(1, GL_COMPILE);
+    glColor3f(0.0f, 1.0f, 0.0f);
+    glVertex2f(-1.0f, -1.0f);
+    glVertex2f(1.0f, -1.0f);
+    glEndList();
+    glNewList(2, GL_COMPILE);
+    glCallList(1);
+    glEndList();
+    glBegin(GL_QUADS);
+    glCallList(2);
+    glVertex2f(1.0f, 1.0f);
+    glVertex2f(-1.0f, 1.0f);
+    glEnd();
+    glFinish();
+    check(glGetError() == GL_NO_ERROR && pixel(context, 8, 8) == 0x00ff00u, "vertices from nested lists");
+}
+
+SXGL_CASE("display lists", client_data_is_copied)
+{
+    Context context(16, 16);
+    GLfloat vertices[][3] = {{-1, -1, 0}, {1, -1, 0}, {1, 1, 0}, {-1, 1, 0}};
+    GLubyte colours[][4] = {{255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255}};
+    GLushort indices[] = {0, 1, 2, 0, 2, 3};
+    GLfloat matrix[16] = {2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 3, 0, 0, 1};
+    GLfloat ambient[4] = {0.5f, 0.25f, 0.125f, 1.0f};
+    GLfloat map[] = {0.0f, 1.0f};
+    glVertexPointer(3, GL_FLOAT, 0, vertices);
+    glColorPointer(4, GL_UNSIGNED_BYTE, 0, colours);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glNewList(1, GL_COMPILE);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, indices);
+    glEndList();
+    glNewList(2, GL_COMPILE);
+    glDrawArrays(GL_QUADS, 0, 4);
+    glEndList();
+    glNewList(3, GL_COMPILE);
+    glLoadMatrixf(matrix);
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, ambient);
+    glPixelMapfv(GL_PIXEL_MAP_R_TO_R, 2, map);
+    glEndList();
+    std::memset(vertices, 0, sizeof(vertices));
+    std::memset(colours, 0, sizeof(colours));
+    std::memset(indices, 0, sizeof(indices));
+    std::memset(matrix, 0, sizeof(matrix));
+    std::memset(ambient, 0, sizeof(ambient));
+    map[1] = 0.0f;
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glDisableClientState(GL_COLOR_ARRAY);
+    for (GLuint list : {1u, 2u}) {
+        glClear(GL_COLOR_BUFFER_BIT);
+        glCallList(list);
+        glFinish();
+        check(pixel(context, 2, 2) == 0xff00ffu && pixel(context, 13, 13) == 0xff00ffu,
+            list == 1 ? "glDrawElements keeps its vertices" : "glDrawArrays keeps its vertices");
+    }
+    glCallList(3);
+    GLfloat got[16];
+    glGetFloatv(GL_MODELVIEW_MATRIX, got);
+    check(got[0] == 2.0f && got[12] == 3.0f, "matrices");
+    glGetFloatv(GL_LIGHT_MODEL_AMBIENT, got);
+    check(got[1] == 0.25f, "light model");
+    glGetPixelMapfv(GL_PIXEL_MAP_R_TO_R, got);
+    check(got[1] == 1.0f, "pixel maps");
+    check(glGetError() == GL_NO_ERROR, "no error");
+}
+
+SXGL_CASE("display lists", images_use_the_pixel_storage_of_compilation)
+{
+    Context context(16, 16);
+    // Two texels, red and green, inside rows four texels long after a skipped
+    // row and texel, with the bytes of each component swapped.
+    std::vector<GLushort> image(4 * 2 * 4, 0x1234);
+    const GLushort texels[2][4] = {{0xffff, 0, 0, 0xffff}, {0, 0x00ff, 0, 0xffff}};
+    std::memcpy(&image[(4 + 1) * 4], texels, sizeof(texels));
+    GLubyte bits[2] = {0xff, 0x02}; // row 1, bit 1 in LSB-first order
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 4);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 1);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 1);
+    glPixelStorei(GL_UNPACK_SWAP_BYTES, 1);
+    glNewList(1, GL_COMPILE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 1, 0, GL_RGBA, GL_UNSIGNED_SHORT, image.data());
+    glEndList();
+    glNewList(2, GL_COMPILE);
+    glDrawPixels(2, 1, GL_RGBA, GL_UNSIGNED_SHORT, image.data());
+    glEndList();
+    glNewList(4, GL_COMPILE);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 1, 0, 1, 1, GL_RGBA, GL_UNSIGNED_SHORT, image.data());
+    glEndList();
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 8);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glPixelStorei(GL_UNPACK_LSB_FIRST, 1);
+    glNewList(3, GL_COMPILE);
+    glBitmap(1, 1, 0, 0, 0, 0, bits);
+    glEndList();
+    std::fill(image.begin(), image.end(), (GLushort)0);
+    bits[1] = 0;
+    glCallList(1);
+    check(integer(GL_UNPACK_ROW_LENGTH) == 8 && integer(GL_UNPACK_SWAP_BYTES) == 1 &&
+            integer(GL_UNPACK_ALIGNMENT) == 1,
+        "running a list leaves the pixel storage alone");
+    textured_square(1.0f);
+    check(pixel(context, 3, 8) == 0xff0000u && near(channel(pixel(context, 12, 8), 8), 0xff00 / 65535.0),
+        "the texture image");
+    glCallList(4);
+    textured_square(1.0f);
+    check(pixel(context, 12, 8) == 0xff0000u, "the texture subimage");
+    glDisable(GL_TEXTURE_2D);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glRasterPos2f(0.0f, 0.0f);
+    glCallList(2);
+    glFinish();
+    check(pixel(context, 8, 7) == 0xff0000u && channel(pixel(context, 9, 7), 8) > 250, "the pixel rectangle");
+    glColor3f(0.0f, 0.0f, 1.0f);
+    glRasterPos2f(-0.5f, 0.0f);
+    glCallList(3);
+    glFinish();
+    check(pixel(context, 4, 7) == 0x0000ffu, "the bitmap");
+    check(glGetError() == GL_NO_ERROR, "no error");
+}
+
+SXGL_CASE("display lists", a_long_list_grows)
+{
+    Context context(64, 64);
+    glMatrixMode(GL_PROJECTION);
+    glOrtho(0, 64, 0, 64, -1, 1);
+    glNewList(1, GL_COMPILE);
+    glBegin(GL_POINTS);
+    for (int index = 0; index < 64 * 64; ++index) {
+        glColor3ub((GLubyte)(index & 0xff), (GLubyte)(index >> 8), 77);
+        glVertex2f((float)(index % 64) + 0.5f, (float)(index / 64) + 0.5f);
+    }
+    glEnd();
+    glEndList();
+    glCallList(1);
+    glFinish();
+    bool all = true;
+    for (int index = 0; index < 64 * 64; ++index) {
+        const uint32_t want = ((uint32_t)(index & 0xff) << 16) | ((uint32_t)(index >> 8) << 8) | 77u;
+        all = all && pixel(context, index % 64, 63 - index / 64) == want;
+    }
+    check(all, "4096 coloured vertices come back");
+}
+
+} // namespace
+
+int main()
+{
+    const char* section = nullptr;
+    for (const Case& entry : cases()) {
+        if (section == nullptr || std::strcmp(section, entry.section) != 0) {
+            section = entry.section;
+            std::printf("%s\n", section);
+        }
+        std::printf(" %s\n", entry.name);
+        entry.run();
+    }
+    std::printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);
+    return g_failures == 0 ? 0 : 1;
+}

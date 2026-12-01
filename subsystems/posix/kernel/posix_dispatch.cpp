@@ -24,6 +24,40 @@ static void register_posix_process_state(void) {
     subsystem::register_wait_recheck(subsystem::Id::posix, &posix::recheck_parked_poll);
 }
 
+// The POSIX calls that may run while a read owns storage
+// (subsystem::register_storage_free): sleeping, the clock, poll, events and
+// waits, sockets, and reads, writes, ioctls and closes on a descriptor that
+// is no file; the native calls it forwards, as the native layer says.
+static bool posix_call_avoids_storage(process::Process& proc, const process::SavedContext& context) {
+    switch (context.rax) {
+        case SAVANXP_SYS_YIELD:
+        case SAVANXP_SYS_UPTIME_MS:
+        case SAVANXP_SYS_SLEEP_MS:
+        case SAVANXP_SYS_GETPID:
+        case SAVANXP_SYS_REALTIME:
+        case SAVANXP_SYS_MONOTONIC_NS:
+        case SAVANXP_SYS_POLL:
+        case SAVANXP_SYS_EVENT_SET:
+        case SAVANXP_SYS_EVENT_RESET:
+        case SAVANXP_SYS_WAIT_ONE:
+        case SAVANXP_SYS_WAIT_MANY:
+        case SAVANXP_SYS_TIMER_SET:
+        case SAVANXP_SYS_TIMER_CANCEL:
+        case SAVANXP_SYS_SEMAPHORE_RELEASE:
+        case SAVANXP_SYS_SENDTO:
+        case SAVANXP_SYS_RECVFROM:
+            return true;
+        case SAVANXP_SYS_READ:
+        case SAVANXP_SYS_WRITE:
+        case SAVANXP_SYS_IOCTL:
+        case SAVANXP_SYS_CLOSE:
+            return process::handle_avoids_storage(proc, context.rdi);
+        default:
+            return process::native_call_open_to_all_subsystems(context.rax) &&
+                process::native_call_avoids_storage(proc, context);
+    }
+}
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -53,6 +87,7 @@ namespace process {
 // translation units is not something to rely on for a kernel image.
 void initialize_posix_subsystem() {
     register_posix_process_state();
+    subsystem::register_storage_free(subsystem::Id::posix, &posix_call_avoids_storage);
 }
 
 namespace {
@@ -268,8 +303,10 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
             // (idle_writeback_step says which cores, and how). USB hot plug
             // runs here too: enumerating a device takes long waits that do
             // not belong in the timer tick.
+            // Neither runs while a read owns storage, which is that read's:
+            // the core halts instead.
             if (caller.idle && !has_runnable_non_idle() &&
-                !idle_writeback_step() && !usb::service()) {
+                (block::waiting_unlocked() || (!idle_writeback_step() && !usb::service()))) {
                 smp::wait_for_interrupt();
             }
             self.state = State::ready;
@@ -939,6 +976,9 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
             return context;
         case SAVANXP_SYS_UNMAP_VIEW:
             context->rax = static_cast<uint64_t>(unmap_view_address(caller, context->rdi));
+            return context;
+        case SAVANXP_SYS_PROTECT_VIEW:
+            context->rax = static_cast<uint64_t>(protect_view_address(caller, context->rdi, static_cast<uint32_t>(context->rsi)));
             return context;
         case SAVANXP_SYS_PIPE_SEND_HANDLE:
             context->rax = static_cast<uint64_t>(pipe_send_handle(caller, context->rdi, context->rsi));

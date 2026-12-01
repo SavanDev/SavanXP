@@ -384,6 +384,64 @@ static void test_view_at(void) {
     check(sxn_log("nativetest: view at done") == 0);
 }
 
+/* A view whose access changes after its section's handle is closed: the
+ * view holds the section and its grant (SXN_SYS_PROTECT_VIEW). */
+static void test_protect_view(void) {
+    const uint64_t base = 0x10000000ull;
+    long section = sxn_section_create(2u * 4096u, SXN_SECTION_READ | SXN_SECTION_WRITE);
+    char* fault_argv[2];
+    int32_t status = 0;
+    long child;
+
+    check(section >= 0);
+    if (section < 0) {
+        return;
+    }
+    check(sxn_map_view_at(section, base, SXN_SECTION_READ | SXN_SECTION_WRITE) == (long)base);
+    check(sxn_close(section) == 0);
+    volatile uint32_t* words = (volatile uint32_t*)(uintptr_t)base;
+    words[0] = 0x9207EC7u;
+    words[1024] = 0x55u;
+    check(sxn_protect_view(base, SXN_SECTION_READ) == 0);
+    check(words[0] == 0x9207EC7u && words[1024] == 0x55u);
+    /* More than the grant, writable and executable, no access, other bits,
+     * and an address that is not a view's base. */
+    check(sxn_protect_view(base, SXN_SECTION_READ | SXN_SECTION_EXEC) == -SAVANXP_EACCES);
+    check(sxn_protect_view(base, SXN_SECTION_READ | SXN_SECTION_WRITE | SXN_SECTION_EXEC) == -SAVANXP_EINVAL);
+    check(sxn_protect_view(base, 0) == -SAVANXP_EINVAL);
+    check(sxn_protect_view(base, SXN_SECTION_READ | (1u << 8)) == -SAVANXP_EINVAL);
+    check(sxn_protect_view(base + 4096u, SXN_SECTION_READ) == -SAVANXP_EINVAL);
+    check(sxn_protect_view(base, SXN_SECTION_READ | SXN_SECTION_WRITE) == 0);
+    words[1024] = 0x66u;
+    check(words[1024] == 0x66u);
+    check(sxn_unmap_view(base) == 0);
+
+    /* A write to a view made read-only ends the process with a #PF. */
+    fault_argv[0] = "/bin/nativetest.sxe";
+    fault_argv[1] = "protect-fault";
+    child = sxn_spawn("/bin/nativetest.sxe", fault_argv, 2);
+    check(child > 0);
+    if (child > 0) {
+        check(sxn_waitpid(child, &status) == child && status == 128 + 14); /* a #PF */
+    }
+    check(sxn_log("nativetest: protect view done") == 0);
+}
+
+static void protect_fault_child(void) {
+    const uint64_t base = 0x10000000ull;
+    long section = sxn_section_create(4096u, SXN_SECTION_READ | SXN_SECTION_WRITE);
+    if (section < 0 || sxn_map_view_at(section, base, SXN_SECTION_READ | SXN_SECTION_WRITE) != (long)base) {
+        sxn_exit(1);
+    }
+    (void)sxn_close(section);
+    *(volatile uint32_t*)(uintptr_t)base = 1u;
+    if (sxn_protect_view(base, SXN_SECTION_READ) != 0) {
+        sxn_exit(2);
+    }
+    *(volatile uint32_t*)(uintptr_t)base = 2u;
+    sxn_exit(3);
+}
+
 static int streq(const char* a, const char* b) {
     while (*a != '\0' && *a == *b) {
         a += 1;
@@ -2249,7 +2307,11 @@ static void preferences_flush(struct sxnaudio_control* control, uint32_t id) {
     struct savanxp_audiod_jack_policy_reply policy;
     struct savanxp_audiod_preference_reply preferences;
     long pause = sxn_event_create(0);
-    uint64_t deadline = sxn_clock_ns()+5000000000ull;
+    /* Two files and three syncs: how long that takes is the host's disk. The
+     * test asserts that the flush completes and what it saved; the limit only
+     * ends a hang, and the time goes to the log. */
+    const uint64_t start = sxn_clock_ns();
+    const uint64_t deadline = start+60000000000ull;
     int done = 0;
     check(sxnaudio_preferences_flush(control,id) == 0);
     while (!done && sxn_clock_ns() < deadline) {
@@ -2258,9 +2320,10 @@ static void preferences_flush(struct sxnaudio_control* control, uint32_t id) {
         result = sxnaudio_control_receive_full(control,&snapshot,&endpoint,&policy,&preferences);
         if (result == 4 && preferences.request_id == id) {
             char log[128];
-            (void)snprintf(log,sizeof(log),"nativetest: preference flush result=%d flags=%u generation=%llu saved=%llu error=%d",
+            (void)snprintf(log,sizeof(log),"nativetest: preference flush result=%d flags=%u generation=%llu saved=%llu error=%d ms=%u",
                 preferences.result,preferences.flags,(unsigned long long)preferences.generation,
-                (unsigned long long)preferences.saved_generation,preferences.last_error);
+                (unsigned long long)preferences.saved_generation,preferences.last_error,
+                (unsigned)((sxn_clock_ns()-start)/1000000ull));
             (void)sxn_log(log);
             check(!preferences.result && !preferences.last_error &&
                   preferences.flags == SAVANXP_AUDIOD_PREFERENCE_ENABLED && preferences.generation == preferences.saved_generation);
@@ -2615,7 +2678,22 @@ static void test_file_positions(void) {
     check(sxn_open_file("/users/native-seek-test", 4) == -SAVANXP_EINVAL);
     check(sxn_seek_file(1000, 0, SXN_SEEK_START) == -SAVANXP_EBADF);
     check(sxn_query_file(1000, &info) == -SAVANXP_EBADF);
-    check(sxn_delete_path("/users/native-seek-test") == 0);
+    const char* source = "/users/native-seek-test";
+    const char* copy = "/users/native-seek-witness";
+    check(sxn_write_file(copy, "a", 1) == 0);
+    long original = sxn_open_file(source, SXN_FILE_READ);
+    long witness = sxn_open_file(copy, SXN_FILE_WRITE);
+    check(original >= 0 && witness >= 0);
+    uint64_t revisions[2] = {(uint64_t)sxn_file_revision(original), (uint64_t)sxn_file_revision(witness)};
+    uint64_t old = revisions[1];
+    check(sxn_write_if_unchanged(witness, "b", 1, &revisions[1]) == 1 && revisions[1] != old);
+    check(sxn_write_if_unchanged(witness, "x", 1, &old) == -SAVANXP_EBUSY);
+    check(sxn_delete_if_unchanged(source, copy, (uint64_t[]){revisions[0], old}) == -SAVANXP_EBUSY);
+    check(sxn_delete_if_unchanged(source, source, (uint64_t[]){revisions[0], revisions[0]}) == -SAVANXP_EBUSY);
+    check(sxn_delete_if_unchanged(source, copy, revisions) == 0);
+    check(sxn_query_path(source, &info) == -SAVANXP_ENOENT);
+    check(sxn_close(original) == 0 && sxn_close(witness) == 0);
+    check(sxn_delete_path(copy) == 0);
 
     /* Directories: only an empty one goes. */
     result = sxn_make_directory("/users/native-rmdir-test");
@@ -4665,6 +4743,9 @@ int main(int argc, char** argv) {
     if (argc > 1 && streq(argv[1], "fault32")) {
         fault32_child();
     }
+    if (argc > 1 && streq(argv[1], "protect-fault")) {
+        protect_fault_child();
+    }
     if (argc > 1 && streq(argv[1], "syscall-trap")) {
         syscall_trap_child();
     }
@@ -5607,6 +5688,7 @@ int main(int argc, char** argv) {
     test_drag_calls();
     test_clipboard_changes();
     test_view_at();
+    test_protect_view();
     test_file_sections();
     test_system_time();
     test_pointer_speed();

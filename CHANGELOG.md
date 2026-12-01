@@ -8,6 +8,39 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **A section view's access can change after the map: `SXN_SYS_PROTECT_VIEW`, `sxn_protect_view` and POSIX's
+  `protect_view` (SDK 2.0)**, within the view's grant and never writable and executable, so the section's handle can be
+  closed once the view is mapped ([SECTIONS.md](docs/kernel/SECTIONS.md#protect_view-a-views-access-after-the-map)).
+- **SUN programs open shared libraries at run time: `sxn_library_open`, `sxn_library_symbol`, `sxn_library_close`,
+  `sxn_library_address` (SDK 2.0)**, `<dlfcn.h>`'s counterpart over the same loader. A program that uses them exports
+  its runtime: `DLOPEN`, `build-user.sh --export-dynamic`. [Run-time loading in SUN](docs/kernel/SHARED_LIBRARIES.md#run-time-loading-in-sun).
+- **SxGL has display lists, on software and VirGL (SDK 2.0).** `glNewList`, `glEndList`, `glCallList`, `glCallLists`,
+  `glListBase`, `glGenLists`, `glDeleteLists` and `glIsList`, with every command GL 1.1 lets a list hold.
+- **SxGL has the texture matrix, generated texture coordinates and projective texturing, on software and VirGL (SDK 2.0).**
+  `glMatrixMode(GL_TEXTURE)`, `glTexGen` (object linear, eye linear, sphere map), `glGetTexGen` and `GL_TEXTURE_GEN_*`;
+  the texture coordinate `q` divides `s` and `t` per fragment.
+- **SxGL draws, reads and copies colour, depth and stencil rectangles on software and VirGL (SDK 2.0).**
+  `glDrawPixels`, `glReadPixels` and `glCopyPixels` use GL pixel transfer and lookup tables.
+  `glPixelZoom` scales or reflects drawn and copied rectangles.
+- **SxGL draws one-bit images with `glRasterPos` and `glBitmap` on software and VirGL (SDK 2.0).**
+  `glPixelStore` configures row alignment and offsets for bitmaps and texture uploads.
+- **SxGL provides 8-bit stencil buffers on software and VirGL (SDK 2.0).**
+  `glStencilFunc`, `glStencilOp`, `glStencilMask` and `glClearStencil` control stencil testing, writes and clears.
+- **SxGL supports `glColorMask` on software and VirGL (SDK 2.0).**
+  Draws and clears preserve disabled colour channels, and `GL_COLOR_WRITEMASK` reports the four enables.
+- **SxGL supports `glPolygonOffset` on software and VirGL (SDK 2.0).**
+  Enable `GL_POLYGON_OFFSET_FILL` to control depth fighting between filled polygons.
+- **SxGL draws points, lines, strips and loops on software and VirGL (SDK 2.0).**
+  `glPointSize`, `glLineWidth` and `glLineStipple` control their rasterization.
+- **SxGL textures have mipmaps (SDK 2.0):** levels 0 to 10 in `glTexImage2D`/`glTexSubImage2D` and the four
+  `GL_*_MIPMAP_*` minification filters, in software and on the GPU. A new texture starts with GL's
+  `GL_NEAREST_MIPMAP_LINEAR`, so one with level 0 alone needs another filter. [SXGL.md](docs/desktop/SXGL.md#what-is-implemented).
+- **SxGL lights as OpenGL 1.1 specifies: specular, eight lights, the local viewer, two-sided lighting (SDK 2.0).** Every
+  `glLight`, `glLightModel`, `glMaterial` variant and `glGetLight`/`glGetMaterial`. A normal is rescaled only when
+  `GL_NORMALIZE` is on, no longer always. [SxGL versions](docs/roadmaps/open/SXGL_VERSIONS_ROADMAP.md#step-1--opengl-11-complete).
+- **Programs written for OpenGL reach SxGL: `<GL/gl.h>`, `<GL/glext.h>`, `libsxgl.so.0.4` and `sxgl_get_proc_address` (SDK 2.0).**
+  Map SxGL by `DT_NEEDED` or `dlopen` and resolve each entry point by name; an unimplemented one is null. Scenario
+  `gl-smoke`, host test `sxgl-conformance-test`. [SxGL versions](docs/roadmaps/open/SXGL_VERSIONS_ROADMAP.md).
 - **SUN programs can start a child in a directory: `SXN_SPAWN_FLAG_DIRECTORY`, `sxn_spawn_ex_in` (SDK 2.0).**
   `CreateProcess`'s `lpCurrentDirectory`; a POSIX child starts there and `getcwd` answers it
   ([Slice 32](docs/kernel/KERNEL_NATIVE_API.md#slice-32-spawning-in-a-directory)).
@@ -20,6 +53,9 @@ changes not released yet; each released version has its own file in
 - **Win32 programs draw TrueType text: `gdi32` over `libsxfont` through `winhost`, with Windows XP's metrics.** Any size,
   style and charset from `/system/fonts` and `C:\windows\fonts`: `ExtTextOutW`, `GetCharWidthW`, `GetOutlineTextMetricsW`,
   `EnumFontFamiliesExW`, `StretchDIBits`, `CreatePen`; fixture `text.exe`. [Text](docs/userland/WIN32.md#user32-and-gdi32).
+- **Win32 programs get a RichEdit control: SSW's own `msftedit.dll` with `RICHEDIT50W` (WP7a).** Text, lines, caret,
+  selections by keyboard and pointer, scrolling, undo and redo, the `EN_` notifications and copy and paste of text, as
+  Windows XP's control answers them; fixture `richedit.exe`, scenario `win32-richedit`. [RichEdit](docs/userland/WIN32.md#richedit).
 - **Display Properties gains an Appearance tab: interface fonts and font smoothing, applied live (SDK 2.0).** Face and
   size for window text and title bars in `appearance.cfg`; Effects moved there. `sxnwm_settings_changed`,
   `gfx_settings_changed`, `SAVANXP_WM_EVENT_SETTINGS`; `appearance-smoke`. [Appearance](docs/desktop/DISPLAY_PROPERTIES.md#appearance).
@@ -92,8 +128,9 @@ changes not released yet; each released version has its own file in
 - **The Xash3D port reads loose files and PAK archives on SavanXP.** The port builds
   `filesystem_stdio.so` and `xash3d-fsprobe` for POSIX. [Port notes](ports/xash3d/README.md).
 
-- **Linux can prepare a UEFI SavanXP disk.** `build.sh prepare-disk` creates GPT, EFI and SxFS on a new image or
-  an explicitly selected whole disk. `SAVANXP_DISK_IMAGE` also accepts an existing SxFS partition for port installs.
+- **Linux can prepare and update a UEFI SavanXP disk.** `build.sh prepare-disk` creates GPT, EFI and SxFS on a new image or
+  an explicitly selected whole disk; `build.sh update-disk` brings one up to the current build in place, keeping the
+  installed ports and the user's files. `SAVANXP_DISK_IMAGE` also accepts an existing SxFS partition for port installs.
 
 - **QEMU can use a personal SxFS volume.** `build.sh run` and `debug` accept `--disk-image` or `--disk-device`.
   Physical volumes use a temporary overlay unless `--disk-write` is given.
@@ -131,6 +168,15 @@ changes not released yet; each released version has its own file in
   pinned and unmodified under `vendor/netsurf/`, built as static archives for SUN and the host, with the libdom/libcss
   glue in `system/webview/engine/`. Host test and scenario `webengine-test`; Perl and gperf are now build requirements
   ([WEBVIEWER_ENGINE.md](docs/desktop/WEBVIEWER_ENGINE.md)).
+- **Web Viewer lays pages out in CSS boxes** (E4, E5, E6): margins that collapse, borders, padding, widths and heights,
+  line boxes with `white-space`, `line-height`, `vertical-align`, `text-align` and `text-indent`, list markers,
+  `float` and `clear` with text wrapping beside floats, `position` (relative, absolute, fixed) with `z-index`,
+  `overflow` clipping, tables with automatic layout and HTML's table attributes, and images in the layout (PNG, BMP,
+  JPEG, GIF) loaded after the page, remote ones on picture threads of their own, replacing the paragraph renderer. Host test
+  `webengine-layout-test` ([WEBVIEWER.md](docs/desktop/WEBVIEWER.md#layout-and-paint-e4-e5-e6)).
+- **Web Viewer has a Favorites menu:** Add to Favorites and Remove from Favorites for the page on screen, then a row
+  per favorite, kept in the profile's `Settings/webview-favorites`. A new profile starts with Motherfucking Website and
+  the Acid2 test. Host test `webview-favorites-test` ([WEBVIEWER.md](docs/desktop/WEBVIEWER.md#favorites)).
 - **SDK:** `<string.h>` declares `strcasecmp` and `strncasecmp` under `_DEFAULT_SOURCE`, `_BSD_SOURCE` or `_GNU_SOURCE`.
 - **Web Viewer downloads** (D1): an attachment or a type it does not show is saved instead: Save As with the server's
   name, a download worker beside the page's, a `.part` renamed only when whole, and a modeless File Download window with
@@ -154,7 +200,8 @@ changes not released yet; each released version has its own file in
   ([DISK_MANAGEMENT.md](docs/userland/DISK_MANAGEMENT.md#why-calls-not-devdiskn)).
 - **HTTPS** (N5): `sxnhttp` opens `https://` over TLS 1.2/1.3 through the OpenSSL port, validating chain, name or
   address and dates, with SNI and only `http/1.1`, and distinct `SXNHTTP_ERROR_TLS_*` errors and no bypass; Web Viewer
-  shows a lock in its status bar. Smoke `https-smoke` (fixture `tools/tls_fixture.py`) and `https-unseeded`
+  shows a lock in its status bar. Clients on several threads work at once. Smoke `https-smoke` (fixture
+  `tools/tls_fixture.py`) and `https-unseeded`
   ([HTTP.md](docs/net/HTTP.md#https)).
 - **OpenSSL 3.5.3 port** (N5): `ports/openssl` builds `/lib/libcrypto.so.0.4` and `/lib/libssl.so.0.4` for SUN and
   POSIX programs alike and installs the Mozilla CA store as `/system/ssl/cert.pem`, both pinned in the provenance
@@ -315,11 +362,35 @@ changes not released yet; each released version has its own file in
   `framebuffer::validate` and host test `framebuffer-layout-test`; nothing calls it yet, output is unchanged.
   It accepts 32-bit BGR and names it so callers can warn. FB1a of [FRAMEBUFFER_ROADMAP.md](docs/roadmaps/open/FRAMEBUFFER_ROADMAP.md).
 
+- **Progressive JPEG opens: `libsximg` decodes SOF2, so Image Viewer, wallpapers and previews show it at every scale.**
+  A source past 3x4096x4096 coefficients returns `SX_IMAGE_ERROR_LIMIT`; `SX_IMAGE_ERROR_JPEG_PROGRESSIVE` now means
+  differential (SOF6) only. I7 of [IMAGE_VIEWER_ROADMAP.md](docs/roadmaps/open/IMAGE_VIEWER_ROADMAP.md); [Progressive JPEG](docs/media/IMAGE_FORMATS.md#progressive-jpeg).
+
+- **A right click on a program in the Start menu's cascades opens its menu: Open, Pin to Start Menu and Send To
+  Desktop,** over the cascade, which stays open, as in Windows XP. Scenario `shoot.sh --scenario programsmenu`;
+  see [START_MENU.md](docs/desktop/START_MENU.md#a-programs-context-menu).
+
+- **A right click on a taskbar button opens its window's menu: Restore, Minimize, Maximize and Close,** enabled by the
+  window's state, as Windows XP's. New shell requests `SAVANXP_WM_SHELL_MAXIMIZE`, `_RESTORE`, `_CLOSE` and list flags
+  `SAVANXP_WM_WINDOW_FLAG_MAXIMIZED`, `_FIXED_SIZE`; [DESKTOP_ARCHITECTURE.md](docs/desktop/DESKTOP_ARCHITECTURE.md#the-taskbar-buttons-menu).
+
 ### Changed
 
 - **`audiod` is a SUN program**, `/system/audiod.sxe` from `system/audiod`; `/bin/audiod` is retired. Its protocol and
   preferences files are unchanged; its log lines are all English. SUN gains `sxn_set_owner` (`SXN_SYS_SET_OWNER`), POSIX's `chown`, which
   its save worker uses to give the person their preferences ([AUDIO_DAEMON.md](docs/media/AUDIO_DAEMON.md)).
+- **A disk read from a system call waits outside the kernel lock** on an SMP machine (slice 5.2): the reading call
+  owns storage meanwhile, and any other call that might reach the VFS, a filesystem or the block layer parks at the
+  door and starts again when the read ends. Each subsystem names its storage-free calls
+  (`subsystem::register_storage_free`) ([BLOCK_WRITEBACK.md](docs/kernel/BLOCK_WRITEBACK.md#reads-outside-the-kernel-lock)).
+- **Nightwood's self-test reads the frame with `glReadPixels` and reports the active SxGL renderer.**
+- **The SDK's Native demo and Native widgets examples are listed under Diagnostics**, beside Widgets and the other
+  test programs, no longer under Accessories.
+- **WordPad loads its RichEdit control and shows its first MFC window: the Win32 loader holds 256 regions
+  (`SXW_MAX_REGIONS`, was 64)**, and SSW writes `wsprintfW`, `LoadBitmapW`, and `comdlg32`'s `PrintDlgW` and
+  `CommDlgExtendedError`, which find no printer. [WordPad](docs/userland/WIN32.md#wordpad).
+- **A process can hold 256 section views (`kMaxSectionViews`, was 128)**, and `winhost` no longer keeps a handle per
+  loaded region, so a Win32 program's images no longer use its 64 descriptors. WordPad with MFC holds 104 views.
 - **The desktop is a SUN program**, `/system/desktop.sxe` from `system/desktop`; `/bin/desktop` is retired. Background,
   taskbar, Start menu and popups behave as before; programs it starts still begin in the profile or a shortcut's
   `workdir`. The calendar and the layout popup now read in English. SUN gains `mime_icon_load` (SDK 2.0), POSIX's
@@ -419,6 +490,17 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **`build.sh` no longer rebuilds nearly everything when the tree is reached through a symlink.** It resolves its
+  directory to the physical path, so every spelling of it shares one set of build commands.
+- **`cp` preserves the source when two paths name the same file.** Files preserves added or changed
+  entries on cross-volume moves and reports incomplete directory reads. SDK 2.0 exposes file revisions,
+  conditional writes and removal, descriptor truncation, and honors exclusive creation.
+- **A program's heap is no longer capped at eight arenas: it grows until the kernel refuses a section.** Xash3D's
+  campaign stopped on `_Mem_Alloc: out of memory` after a few levels at 1920x1080, with memory to spare; each arena is
+  now up to 64 MiB. [Process memory](docs/roadmaps/open/SYSTEM_LIMITS_ROADMAP.md#process-memory).
+- **The `win32-solitaire` scenario runs Solitaire again.** `win32test.sxe`
+  matched its options by prefix, so `--solitaire` started the drag source of
+  `--source` instead; options now have to match whole.
 - **Device Manager no longer lists QEMU's virtio sound card as a failed `ac97`.**
   The AC'97 driver matched it by class code and took it over; it now also needs
   AC'97's two I/O BARs.

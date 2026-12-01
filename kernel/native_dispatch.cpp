@@ -406,7 +406,7 @@ int native_read_directory(Process& proc, uint64_t handle, uint64_t user_out, siz
     }
     const vfs::Vnode* child = vfs::next_entry(directory->cursor);
     if (child == nullptr) {
-        return 0;
+        return -vfs::last_error();
     }
     // On the heap: the entry carries a 256-byte name.
     sxn_directory_entry* entry = static_cast<sxn_directory_entry*>(heap::allocate(sizeof(sxn_directory_entry)));
@@ -507,6 +507,46 @@ int64_t native_seek_file(Process& proc, uint64_t handle, uint64_t offset, uint64
     uint64_t position = 0;
     const sx_status status = sx::seek_file(*file, static_cast<int64_t>(offset), from, position);
     return status != sx::kStatusOk ? sx::negative_error(status) : static_cast<int64_t>(position);
+}
+
+uint64_t file_revision(const vfs::Vnode& node) {
+    return (static_cast<uint64_t>(vfs::node_number(node)) << 32) | node.content_generation;
+}
+
+int native_write_if_unchanged(Thread& self, uint64_t handle, uint64_t buffer, size_t size, uint64_t user_revision) {
+    auto* file = file_handle(*self.process, handle, object::access_write);
+    if (!file || file->node->type != vfs::NodeType::file) return -SX_EBADF;
+    uint64_t revision;
+    if (!sx::validate_user_range(user_revision, sizeof(revision), true) ||
+        !sx::copy_from_user(&revision, user_revision, sizeof(revision))) return -SX_EINVAL;
+    if (file_revision(*file->node) != revision) return -SX_EBUSY;
+    const int written = native_write(self, handle, buffer, size);
+    if (written < 0) return written;
+    revision = file_revision(*file->node);
+    if (!process::write_to_process_memory(*self.process, user_revision, &revision, sizeof(revision))) return -SX_EINVAL;
+    return written;
+}
+
+int native_delete_if_unchanged(Process& proc, uint64_t user_path, uint64_t user_witness, uint64_t user_revisions) {
+    uint64_t revisions[2];
+    if (!sx::copy_from_user(revisions, user_revisions, sizeof(revisions))) return -SX_EINVAL;
+    vfs::PathBuffer path;
+    sx_status status = native_absolute_path(proc, user_path, path);
+    if (status != sx::kStatusOk) return sx::negative_error(status);
+    const vfs::Vnode* node = vfs::open(proc.credentials, path, 0, 0);
+    if (!node) return -vfs::last_error();
+    if (file_revision(*node) != revisions[0]) return -SX_EBUSY;
+    if (user_witness) {
+        vfs::PathBuffer witness;
+        status = native_absolute_path(proc, user_witness, witness);
+        if (status != sx::kStatusOk) return sx::negative_error(status);
+        const vfs::Vnode* copy = vfs::open(proc.credentials, witness, 0, 0);
+        if (!copy) return -vfs::last_error();
+        if (copy == node || file_revision(*copy) != revisions[1]) return -SX_EBUSY;
+    }
+    // The checks and the normal permission-checked removal share the kernel lock.
+    return node->type == vfs::NodeType::directory ? process::rmdir_path(proc, path)
+                                                  : process::unlink_path(proc, path);
 }
 
 int native_set_file_size(Process& proc, uint64_t handle, uint64_t size) {
@@ -1328,6 +1368,45 @@ int install_io_object(Process& proc, object::IoObject* file) {
 // nada de POSIX.
 void initialize_native_subsystem() {
     subsystem::register_process_state_size(subsystem::Id::native, 0);
+    subsystem::register_storage_free(subsystem::Id::native, &native_call_avoids_storage);
+}
+
+/* What the desktop, its services and audio call in steady state, none of
+ * which reaches the VFS, a filesystem or the block layer: waits, events,
+ * the clock, the display, sockets, and reads, writes and requests on a
+ * handle that is no file (handle_avoids_storage). Closing a file parks too:
+ * a sibling's read may be using the object the handle names. */
+bool native_call_avoids_storage(Process& proc, const SavedContext& context) {
+    switch (context.rax) {
+        case SXN_SYS_LOG:
+        case SXN_SYS_EVENT_SET:
+        case SXN_SYS_EVENT_RESET:
+        case SXN_SYS_WAIT_ONE:
+        case SXN_SYS_WAIT_MANY:
+        case SXN_SYS_WAIT_IO:
+        case SXN_SYS_WAIT_ADDRESS:
+        case SXN_SYS_WAKE_ADDRESS:
+        case SXN_SYS_CLOCK:
+        case SXN_SYS_SYSTEM_TIME:
+        case SXN_SYS_GFX_INFO:
+        case SXN_SYS_GFX_ACQUIRE:
+        case SXN_SYS_GFX_RELEASE:
+        case SXN_SYS_GFX_PRESENT:
+        case SXN_SYS_SOCKET_STATUS:
+        case SXN_SYS_SOCKET_SENDTO:
+        case SXN_SYS_SOCKET_RECVFROM:
+        // Pipe ends into the caller's table, each slot found and filled at once.
+        case SXN_SYS_PORT_ACCEPT:
+        case SXN_SYS_PORT_ACCEPT_EX:
+            return true;
+        case SXN_SYS_READ:
+        case SXN_SYS_WRITE:
+        case SXN_SYS_DEVICE_CONTROL:
+        case SXN_SYS_CLOSE:
+            return handle_avoids_storage(proc, context.rdi);
+        default:
+            return false;
+    }
 }
 
 /* The native calls any subsystem's processes may make: the object floor
@@ -1350,10 +1429,15 @@ bool native_call_open_to_all_subsystems(uint64_t number) {
         case SXN_SYS_MAP_VIEW:
         case SXN_SYS_MAP_VIEW_AT:
         case SXN_SYS_UNMAP_VIEW:
+        case SXN_SYS_PROTECT_VIEW:
         case SXN_SYS_CLOSE:
         case SXN_SYS_DUPLICATE:
         case SXN_SYS_READ:
         case SXN_SYS_WRITE:
+        case SXN_SYS_WRITE_IF_UNCHANGED:
+        case SXN_SYS_FILE_REVISION:
+        case SXN_SYS_DELETE_IF_UNCHANGED:
+        case SXN_SYS_SET_FILE_SIZE:
         case SXN_SYS_OPEN_FILE:
         case SXN_SYS_OPEN_DIRECTORY:
         case SXN_SYS_READ_DIRECTORY:
@@ -1732,6 +1816,10 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
         case SXN_SYS_UNMAP_VIEW:
             context->rax = static_cast<uint64_t>(unmap_view_address(*caller, context->rdi));
             return context;
+        case SXN_SYS_PROTECT_VIEW:
+            context->rax = static_cast<uint64_t>(protect_view_address(*caller, context->rdi,
+                static_cast<uint32_t>(context->rsi)));
+            return context;
         // Graficos: mismos internals (display::*) y misma sesion exclusiva por
         // pid que los ioctls GPU de posix (kernel/gpu_device.cpp). La sesion se
         // libera sola al morir el proceso (display::release_session_for en el
@@ -1912,6 +2000,17 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             return context;
         case SXN_SYS_SEEK_FILE:
             context->rax = static_cast<uint64_t>(native_seek_file(*caller, context->rdi, context->rsi, context->rdx));
+            return context;
+        case SXN_SYS_WRITE_IF_UNCHANGED:
+            context->rax = native_write_if_unchanged(*self, context->rdi, context->rsi, context->rdx, context->r10);
+            return context;
+        case SXN_SYS_FILE_REVISION: {
+            const auto* file = file_handle(*caller, context->rdi, object::access_query);
+            context->rax = file ? file_revision(*file->node) : static_cast<uint64_t>(-SX_EBADF);
+            return context;
+        }
+        case SXN_SYS_DELETE_IF_UNCHANGED:
+            context->rax = native_delete_if_unchanged(*caller, context->rdi, context->rsi, context->rdx);
             return context;
         case SXN_SYS_SET_FILE_SIZE:
             context->rax = static_cast<uint64_t>(native_set_file_size(*caller, context->rdi, context->rsi));

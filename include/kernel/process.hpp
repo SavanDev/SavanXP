@@ -116,6 +116,9 @@ enum class WaitReason : uint8_t {
     // A file lock another owner holds (kernel/file_lock.cpp): lock_request
     // says which, and whoever frees the range grants it.
     file_lock = 4,
+    // Parked at the system call door while a read owned storage; the call
+    // starts again from the beginning when it ends.
+    storage = 5,
 };
 
 struct HandleEntry {
@@ -262,6 +265,9 @@ SavedContext* dispatch_native_syscall(SavedContext* context);
 /* True for the native calls other subsystems may forward to the native
  * dispatcher (the object floor, not the lifecycle calls). */
 bool native_call_open_to_all_subsystems(uint64_t number);
+// The native calls that may run while a read owns storage
+// (subsystem::register_storage_free); POSIX asks it for the ones it forwards.
+bool native_call_avoids_storage(Process& proc, const SavedContext& context);
 // Each subsystem declares its private per-process state and its dispatchers.
 // The kernel allocates and frees the state without interpreting it (isolation
 // slice B). Linux's lives in subsystems/linux/kernel/.
@@ -430,6 +436,7 @@ int open_section_handle(Process& proc, uint64_t fd, uint32_t flags);
 int64_t map_view_base_handle(Process& proc, uint64_t fd, uint64_t base, uint32_t flags);
 int64_t map_view_handle(Process& proc, uint64_t fd, uint32_t flags);
 int unmap_view_address(Process& proc, uint64_t base_address);
+int protect_view_address(Process& proc, uint64_t base_address, uint32_t flags);
 int wait_on_handle(Thread& self, uint64_t fd, int64_t timeout_ms);
 int wait_on_many_handles(Thread& self, uint64_t user_handles, size_t count, bool wait_all, int64_t timeout_ms);
 // Shared child-wait core behind both WAITPID paths (see kernel/process.cpp).
@@ -525,6 +532,11 @@ bool grow_user_stack(uint64_t fault_address);
 // retried. False otherwise, and the fault ends the process.
 bool fault_in_user_region(uint64_t fault_address, uint64_t error_code);
 SavedContext* handle_syscall(SavedContext* context);
+// Whether the object behind `handle` can be read, written or controlled while
+// a read owns storage: a pipe, a socket, a terminal, a waitable object, or a
+// device that never reaches a disk. A file or a free slot cannot. For the
+// subsystems' subsystem::register_storage_free predicates.
+bool handle_avoids_storage(Process& proc, uint64_t handle);
 // An invalid opcode from ring 3: a `syscall` instruction for a subsystem with
 // a trap dispatcher, dispatched like handle_syscall; anything else ends the
 // process with status 128 + 6.

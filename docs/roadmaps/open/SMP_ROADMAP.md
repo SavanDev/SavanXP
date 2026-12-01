@@ -1,7 +1,8 @@
 # SMP — running SavanXP on more than one core
 
-> **Status: phases 0 to 4 done, on master. [Phase 5](#phase-5--taking-the-lock-apart--planned),
-> taking the big kernel lock apart, is planned and not started.** The
+> **Status: phases 0 to 4 done, on master. [Phase 5](#phase-5--taking-the-lock-apart--in-progress),
+> taking the big kernel lock apart, is in progress: 5.0 and most of 5.1 are
+> done, and slice 5.2 has writeback and reads outside the lock.** The
 > measurement it was waiting for is taken: on a desktop in use the lock is
 > free nine tenths of the time, so splitting it by subsystem waits. Storage is
 > the exception — a 4 MB copy holds the lock for most of a minute — and its
@@ -495,7 +496,7 @@ What it actually took:
   `-cpu max,-x2apic` is the better way to test xAPIC: it drops only the x2APIC.
 
 **Not done, on purpose: splitting the BKL**, which became
-[phase 5](#phase-5--taking-the-lock-apart--planned). Each subsystem is split when
+[phase 5](#phase-5--taking-the-lock-apart--in-progress). Each subsystem is split when
 `smp-stats` shows it is the one, and not before. What the counters showed when
 this phase closed is [below](#what-the-counters-showed); the candidates, in the
 order the global counts suggest, and what each split must respect, are the
@@ -599,7 +600,7 @@ picks a destination CPU instead of pinning to the BSP
 mode, since an x2APIC ID does not necessarily fit in the 8 bits the current
 write uses.
 
-## Phase 5 — taking the lock apart — **PLANNED**
+## Phase 5 — taking the lock apart — **IN PROGRESS**
 
 **Goal:** kernel work on one core stops excluding kernel work on another, one
 subsystem at a time, and no device wait freezes the machine. Every slice
@@ -704,7 +705,8 @@ never under TCG:
 - A syscall whose longest hold stays above a frame (16 ms) in normal use and
   cannot be shortened by deferring the work, the way block writeback did.
 - A consumer that needs the kernel in parallel: a port that does I/O from
-  several threads (Xash3D, a browser engine), overlapping storage requests
+  several threads (a browser engine, or Xash3D if it ever loads on a thread;
+  today's port does not), overlapping storage requests
   ([DRIVERS_ROADMAP.md](DRIVERS_ROADMAP.md), D4), a network server.
 - More than two cores by default.
 
@@ -944,7 +946,7 @@ disk waits. What it must respect:
   ([VIRGL_ROADMAP.md](VIRGL_ROADMAP.md): up to 2 s spinning) and Azalia's
   ([AZALIA_ROADMAP.md](AZALIA_ROADMAP.md), AZ-3).
 
-**State: the first cut landed; acceptance not met yet.** An application
+**State: writeback and reads wait outside the lock; acceptance not met yet.** An application
 processor's idle waits for its writeback command with the kernel lock released
 and interrupts off (`smp::run_without_kernel_lock`); the BSP's idle no longer
 steps on an SMP machine. The command is chosen and applied under the lock, the
@@ -952,7 +954,7 @@ queue stays consistent and readable meanwhile, and any path that needs a
 driver under the lock settles the command first
 ([BLOCK_WRITEBACK.md](../../kernel/BLOCK_WRITEBACK.md#draining)). Power-off
 waits for it the same way ([POWER.md](../../kernel/POWER.md#why-it-may-run-from-an-interrupt)).
-`make_room`, `sync` and reads still wait under the lock.
+`make_room` and `sync` still wait under the lock.
 
 Measured on 2026-11-20, 2-core TCG, the Ryzen 5 1600 host, `audio-preferences`:
 
@@ -1024,15 +1026,15 @@ loses no ticks.
   [BLOCK_WRITEBACK.md](../../kernel/BLOCK_WRITEBACK.md#draining)) still runs
   under the lock; one run showed a 143 ms tick hold before the copy started.
 
-**Reads outside the lock: built and measured, not merged.** Branch
-`smp-storage-owner` (910fa017) takes reads out the "single owner" way. A read
+**Reads outside the lock: merged on 2026-12-01.** Built as branch
+`smp-storage-owner` (910fa017), it takes reads out the "single owner" way. A read
 of a disk from a system call on an SMP machine waits for the device with the
 lock released, and for that long it owns storage (`block::waiting_unlocked()`).
 The system call doors park every call its subsystem has not declared
 storage-free (`subsystem::register_storage_free`) and restart it from its
 `syscall` when the read ends; the tick and the idle skip their storage work;
 a volume node's last release and a power-button shutdown wait for a safe
-point. The branch's BLOCK_WRITEBACK.md, "Reads outside the kernel lock",
+point. [BLOCK_WRITEBACK.md](../../kernel/BLOCK_WRITEBACK.md#reads-outside-the-kernel-lock)
 describes it. The copy, measured as above:
 
 | | `held` | Ticks lost | Longest hold |
@@ -1043,7 +1045,7 @@ describes it. The copy, measured as above:
 What the copy still holds the lock for is its writes into the queue, about
 100 ms in each 2 s window.
 
-It is not on master because `audio-preferences` regresses under 2-core TCG.
+It waited to be merged because `audio-preferences` regresses under 2-core TCG.
 Each variant ran in one worktree, interleaved run by run with `b04c1632` in
 another whose path has the same length (see the build-path trap in
 [Known traps](#known-traps)):
@@ -1120,15 +1122,65 @@ What `audiod` loses under TCG, and what was ruled out on the way (probes in
   0 of 6. A comparison under TCG holds only between kernels that carry the
   same probes.
 
-**Owed before it can merge:**
-1. *Bring the branch up to master* and run the area's scenarios on it, with
-   `audio-preferences` repeated under KVM.
-2. *`SXN_SYS_PORT_ACCEPT` and `PORT_ACCEPT_EX` are not storage-free.* `audiod`
-   calls one every turn of its loop, so it parks during every read, though
-   the call touches only handles and pipes.
-3. *The tick's forced step,* above, and the copy's writes.
-4. *`audio-preferences` itself.* Without any of this it fails about one run in
+**What the merge checked and changed.** Brought up to master, the branch passed
+the area's scenarios and the Linux ones, and `audio-preferences` under KVM 6
+of 6 with no HDA underrun and no boot stall. Reading the code found two
+races, fixed with it; no test reproduces either:
+- closing a file was storage-free, so a thread could free the open file its
+  sibling's read was using. A close of a file now parks;
+- a native spawn's start directory is set once the child can run, so a disk
+  read in that lookup let it run meanwhile. That lookup reads under the lock.
+
+The 4 MB copy has not been measured again since those fixes.
+
+**Still owed in 5.2:**
+1. *A call off the list waits for a whole run of reads.* Every read wakes
+   the parked calls and the next one parks them again: one call parked up to
+   149 times in a row, for 29 ms, beside a process reading in a loop.
+   Accepting a connection on a port is storage-free now, but it was not the
+   weight this list gave it: `audiod` accepts once per connection, not every
+   turn, and waited about 1 ms each time. `SAVANXP_SYS_PROC_INFO`,
+   `SXN_SYS_SET_THREAD_BASE`, `SXN_SYS_SET_NONBLOCKING` and opening files
+   cost it more (2026-12-01, KVM, 2 cores, a temporary probe, host in use).
+2. *The tick's forced step,* above, and the copy's writes.
+3. *`audio-preferences` itself.* Without any of this it fails about one run in
    three under TCG, mostly on a gap of 22-43 ms with no underrun in the guest.
+4. *A writer starved beside a continuous reader; a read now carries the
+   queue.* While a read waits without the lock it owns storage, so neither the
+   idle nor the tick steps the writeback queue, and back-to-back reads left it
+   almost no turn. A read now runs one writeback command before its own when a
+   sync waits or the oldest record is due
+   ([the device](../../kernel/BLOCK_WRITEBACK.md#reads-outside-the-kernel-lock)).
+   The first preferences flush of `audio-preferences` (two files, three
+   syncs), its 5 s deadline raised to 60 s to time it, beside a process reading
+   `system.mp3` without a pause; KVM, 2 cores, 2026-12-01, two interleaved
+   rounds of three runs, boots that failed left out. The kernel alone changes:
+
+   | Disk | | Before (ad2b4075) | Reads outside the lock (5d88c7fe) | With the carried command |
+   | --- | --- | --- | --- | --- |
+   | RAM | Runs | 6 | 5 | 6 |
+   | | First flush | 3.5-9.5 s | 22.3-44.2 s | 0.14-0.15 s |
+   | | HDA drops, a run | 0 | 0-12 | 0 |
+   | | Ticks lost, worst window | 14-26 ms | 14-107 ms | 23-40 ms |
+   | Hard disk | Runs | 6 | 6 | 5 |
+   | | First flush | 18.7-24.1 s | 22.6-45.5 s | 0.7-3.6 s |
+   | | HDA underruns, a run | 1-18 | 0-14 | 0-1 |
+   | | Ticks lost, worst window | 2.1-4.7 s | 0.2-2.8 s | 0.04-0.6 s |
+
+   Re-parking (item 1), the first suspect, was not the cause. The test's 5 s
+   deadline measured the host's disk as much as the feature; it is 60 s now
+   and the log carries the time. A run passes with 14 underruns. The
+   starvation is older than the slice: with the same reader 6348e58a and
+   04d80076 lose 22-27 s of ticks, `READ` holding the lock for 99% of the
+   window looked at. What improved it between 04d80076 and ad2b4075 was not
+   measured; 47dcca1c (reads of 64 KiB, not 256 bytes) is the candidate.
+   Those two ran with their own userland, so they do not compare exactly.
+5. *Ticks lost beside a paced reader.* With 20 ms between 64 KiB blocks, hard
+   disk, three runs each, the worst window lost 0.5-3.2 s before, 0.6-3.5 s
+   with reads outside the lock and 0.5-0.7 s with the carried command, which
+   is too few runs to say it helps. 04d80076 loses 1.7 and 3.6 s. The tick's
+   own handler stays under 0.6 ms and no `smp-stats` line covers the window:
+   what holds the machine is not known.
 
 Done when the 4 MB copy of the table above leaves `held` and the compositor's
 frame rate where an idle desktop has them, and the tick clock loses no time.
@@ -1305,9 +1357,11 @@ Honestly: not yet, and the reason is worth writing down.
 **There were no threads** when this was written. A process was one context,
 so SMP parallelized *distinct processes* and nothing else; native threads
 ([THREADS_ROADMAP.md](../done/THREADS_ROADMAP.md)) now run in parallel too, and POSIX
-gets them with pthreads. The heaviest consumer in the
-system, Doom, is single-threaded — it does not get faster on four cores. What
-would genuinely improve is latency across the desktop: the compositor painting
+gets them with pthreads. The heaviest consumers in the system are games, Doom
+and Xash3D. Doom is single-threaded. Xash3D's client has a second thread, but
+only to send its sound: the engine, its software renderer and its mixer stay on
+the main one ([port notes](../../../ports/xash3d/README.md#graphical-client)).
+Neither renders faster on four cores. What would genuinely improve is latency across the desktop: the compositor painting
 on one core while an application computes on another, instead of taking turns
 through a single round-robin queue.
 

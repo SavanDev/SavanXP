@@ -6,7 +6,8 @@ the subsystem's name. Its source tree keeps the API's name
 (`subsystems/win32/`), its code the `sxw_` prefix, and its host program is
 `winhost`.
 
-> **Status: W6 complete (2026-11-13). WordPad's WP4 complete (2026-11-25).**
+> **Status: W6 complete (2026-11-13). WordPad's WP6 complete (2026-11-26);
+> WP7a, [RichEdit](#richedit)'s text, written (2026-11-27).**
 > The user's Windows XP [WordPad](#wordpad) and its MFC load and start up
 > to their first window. SSW handles [software exceptions](#software-exceptions),
 > runs [threads](#threads), and has [files](#files), heaps, atoms and
@@ -39,7 +40,7 @@ subsystems/win32/
   pe/            the PE32 parser and mapper, portable C
   loader/        the process loader, portable C
   dlls/          ntdll, kernel32, msvcrt, advapi32, gdi32, user32, shell32,
-                 comctl32, ole32, comdlg32, shlwapi (PE32); common/ holds the
+                 comctl32, ole32, comdlg32, shlwapi, msftedit (PE32); common/ holds the
                  code page, regions, memcpy and declared entry points they
                  share; declared.py generates those from each declared.txt
   fixtures/      hello, initorder (+ alpha.dll, beta.dll), missing, startup,
@@ -56,7 +57,7 @@ On the disk image, under `/system/win/drive_c` (the guest's `C:`):
 
 ```text
 windows/system32/   ntdll, kernel32, msvcrt, advapi32, gdi32, user32, shell32,
-                    comctl32, ole32, comdlg32 and shlwapi .dll
+                    comctl32, ole32, comdlg32, shlwapi and msftedit .dll
 tests/              the fixtures, when the test applications are built
 ```
 
@@ -249,8 +250,8 @@ Windows XP's own bases (`ntdll.dll` at `0x7C900000`, `kernel32.dll` at
 `0x7C800000`, `msvcrt.dll` at `0x77C10000`, `advapi32.dll` at `0x77DD0000`,
 `gdi32.dll` at `0x77F10000`, `user32.dll` at `0x7E410000`, `shell32.dll` at
 `0x7C9C0000`, `comctl32.dll` at `0x5D090000`, `ole32.dll` at `0x774E0000`,
-`comdlg32.dll` at `0x763B0000`, `shlwapi.dll` at `0x77F60000`), so none of
-them relocates. `include/windows.h` is the subsystem's own header;
+`comdlg32.dll` at `0x763B0000`, `shlwapi.dll` at `0x77F60000`,
+`msftedit.dll` at `0x4B460000`), so none of them relocates. `include/windows.h` is the subsystem's own header;
 it declares what the DLLs and fixtures use and grows with the W0 matrix.
 `dlls/common/codepage.c`, compiled into the DLLs that need it, converts
 between UTF-16 and the "ANSI" code page, Windows-1252, the one Windows XP uses
@@ -263,12 +264,13 @@ in Western European languages.
 | `msvcrt.dll` | Solitaire's eighteen; the Unicode start-up (`__wgetmainargs`, `_wcmdln`, `__p___argc`, `__p___wargv`), `_onexit`, `__dllonexit`, `setlocale`, `abort`, `_purecall`, `std::terminate`, `type_info`'s destructor; the heap (`malloc`, `calloc`, `realloc`, `free`, `_msize`, `_expand`) and the `mem` functions; wide strings, `wcstol`, `wcstoul`, `wcstod`, `_wtoi`, `_wtol`, `_itow`, `_ltow`, `_ultow`, `iswdigit`, `iswspace`, `strcmp`, `strcpy`; `abs`, `labs`, `fabs`, `floor`, `ceil`, `modf`, `_ftol`; `_vsnwprintf`, `_snwprintf`, `swprintf`, `vswprintf`; the full list is `dlls/msvcrt/msvcrt.def` |
 | `advapi32.dll` | Solitaire's six (`RegCreateKeyExW`, `RegOpenKeyExA`, `RegQueryValueExW`, `RegQueryValueExA`, `RegSetValueExW`, `RegCloseKey`) and `RegOpenKeyExW` |
 | `gdi32.dll` | The matrix's twenty-seven: `GetStockObject`, `SelectObject`, `DeleteObject`, `CreateSolidBrush`, `SetBrushOrgEx`, `PatBlt`, `SetROP2`, `MoveToEx`, `LineTo`, `LineDDA`, `SetPixel`, `GetPixel`, `PtVisible`, `GetDeviceCaps`, `CreateFontW`, `TextOutW`, `SetTextColor`, `SetBkColor`, `GetTextExtentPoint32W`, `GetTextMetricsW`, `CreateCompatibleDC`, `DeleteDC`, `CreateCompatibleBitmap`, `BitBlt`, `StretchBlt`, `GetObjectA`, `GetDCOrgEx`; for WordPad, `GetObjectW` and `CreateFontIndirectW`; private: `SxwCreateSurfaceDC`, `SxwSurfaceOfDC`, `SxwCreateBitmapFromDIB`, `SxwSetBkMode` |
-| `user32.dll` | The matrix's sixty-two: windows and messages (classes, creation and destruction, showing, moving, enabling, focus, the message calls, painting, capture, keys, timers, the rectangle helpers, `DrawTextW`, `FrameRect`, `InvertRect`, `GetSysColor`, `SetCursorPos`, `ShowCursor`), resources (`LoadBitmapA`, `LoadStringW`, `LoadStringA`, `LoadIconW`, `LoadCursorW`, `LoadImageW`, `LoadAcceleratorsW`, `TranslateAcceleratorW`), menus (`GetMenu`, `EnableMenuItem`), dialogs (`DialogBoxParamW`, `EndDialog`, `GetDlgItem`, `CheckDlgButton`, `IsDlgButtonChecked`, `CheckRadioButton`, `MessageBoxW`) and `WinHelpW`; for WordPad, `GetSystemMetrics`, `GetSysColorBrush`, `RegisterClipboardFormatW`, `FindWindowW`, `GetActiveWindow`, `GetCursorPos` and the rest of the rectangle helpers; the full list is `dlls/user32/user32.def`. Private: `SxwDialogBoxIndirectParamW` |
+| `user32.dll` | The matrix's sixty-two: windows and messages (classes, creation and destruction, showing, moving, enabling, focus, the message calls, painting, capture, keys, timers, the rectangle helpers, `DrawTextW`, `FrameRect`, `InvertRect`, `GetSysColor`, `SetCursorPos`, `ShowCursor`), resources (`LoadBitmapA` and `W`, `LoadStringW`, `LoadStringA`, `LoadIconW`, `LoadCursorW`, `LoadImageW`, `LoadAcceleratorsW`, `TranslateAcceleratorW`), menus (`GetMenu`, `EnableMenuItem`), dialogs (`DialogBoxParamW`, `EndDialog`, `GetDlgItem`, `CheckDlgButton`, `IsDlgButtonChecked`, `CheckRadioButton`, `MessageBoxW`) and `WinHelpW`; for WordPad, `GetSystemMetrics`, `GetSysColorBrush`, `RegisterClipboardFormatW`, `FindWindowW`, `GetActiveWindow`, `GetCursorPos`, `wsprintfW` and the rest of the rectangle helpers; the full list is `dlls/user32/user32.def`. Private: `SxwDialogBoxIndirectParamW` |
 | `shell32.dll` | `ShellAboutW` |
 | `comctl32.dll` | `InitCommonControlsEx`, which registers nothing: Solitaire uses no common control |
 | `ole32.dll` | `OleInitialize`, `OleUninitialize`, `CoRegisterMessageFilter`, `CoTaskMemAlloc`, `CoTaskMemFree`: the minimum WordPad and MFC need ([WIN32_WORDPAD_ROADMAP.md](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md#ole-is-the-minimum-wordpad-and-mfc-need)) |
 | `shlwapi.dll` | `PathFindFileNameW` |
-| `comdlg32.dll` | Declared entry points only (below) |
+| `comdlg32.dll` | `PrintDlgW`, which finds no printer, and `CommDlgExtendedError` ([WordPad](#wordpad)) |
+| `msftedit.dll` | The `RICHEDIT50W` class, registered when it attaches, and `RichEditWndProc` ([RichEdit](#richedit)); the `IID_IRichEditOle`, `IID_IRichEditOleCallback`, `IID_ITextServices`, `IID_ITextHost` and `IID_ITextHost2` GUIDs |
 
 The table lists what is written. Each DLL also exports the entry points of
 its `declared.txt`, below.
@@ -950,6 +952,93 @@ fixture, in `win32-harness-test` and in the `win32-drop` scenario. A Win32
 program as a drag source (`DoDragDrop`) and OLE's `RegisterDragDrop` targets
 are not there yet.
 
+## RichEdit
+
+`dlls/msftedit/` is SSW's `msftedit.dll`, at Windows XP's base
+(`0x4B460000`), with the `RICHEDIT50W` class WordPad's document is made of
+([the plan's decision](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md#richedit-is-written-here-2026-11-21)).
+WP7a, the text, is written: `text.c` keeps it and converts it in and out,
+`layout.c` breaks it into lines, `undo.c` keeps undo and redo, and
+`msftedit.c` is the window. Every rule below is what Microsoft's
+`msftedit.dll` answered `richedit.exe` on Windows XP RTM, and the fixture's
+two outputs are byte for byte that control's.
+
+- **The class.** Registered when the DLL attaches: `CS_GLOBALCLASS |
+  CS_PARENTDC | CS_DBLCLKS`, four bytes of window extra, no cursor (the
+  control sets the I-beam on `WM_SETCURSOR`), `COLOR_WINDOW` behind. Only
+  `RICHEDIT50W`; `RichEdit20W` is `riched20.dll`'s, which nothing loads.
+- **The text** is paragraphs ending in one CR, and the document ends in one
+  more paragraph mark that is not part of the text: `WM_GETTEXTLENGTH` of
+  "abc" is 3, but selecting everything gives 0 to 4, and `EM_GETLINE`
+  returns each paragraph's last line with its CR, the last one included.
+  Coming in (`WM_SETTEXT`, `EM_REPLACESEL`, a paste), CR LF and a lone LF
+  are a CR and CR CR LF is a space; a single-line control keeps what comes
+  before the first line break. Going out, `WM_GETTEXT` writes CR LF;
+  `EM_GETTEXTEX` and `EM_GETTEXTRANGE` write the CR alone unless asked
+  (`GT_USECRLF`). `EM_GETTEXTLENGTHEX` is exact with `GTL_NUMCHARS`,
+  `GTL_PRECISE` or no flag, twice the length otherwise, and
+  `E_INVALIDARG` for characters and bytes together.
+- **Lines** are as wide as the formatting rectangle, which is the client
+  area less a pixel left and right (`EM_SETRECT` moves it and keeps it as
+  insets from the client area's edges, so it follows a scroll bar that
+  comes; `EM_SETRECTNP` only stores it for the next layout), less the
+  selection bar's 8 pixels with `ECO_SELECTIONBAR`. A line breaks after a
+  run of spaces, which stays at its end however wide, or after a hyphen; a
+  word wider than the line breaks where it stops fitting. `EM_SETTARGETDEVICE`
+  with a line width of 1 stops wrapping. Widths are `gdi32`'s
+  (`GetCharWidthW`), tabs stop every 48 pixels, every line is the font's
+  height, and `EM_CHARFROMPOS` gives the boundary nearest the point.
+- **Selections** a program sets (`EM_EXSETSEL`, `EM_SETSEL`) return the
+  new end: a negative start puts the caret at the end, a negative end runs
+  past the last paragraph mark, which a collapsed selection cannot sit
+  after; a range given backwards keeps its anchor at the higher end. The
+  old highlight and the new one are each painted at once, and the view
+  follows the caret. A selection the user makes is painted once. Shift+End
+  takes the paragraph mark; a drag past the end of a paragraph's line takes
+  it too. A double click selects the word and the spaces after it, and a
+  press on the selection drags it: dropped elsewhere in the control, the
+  text moves, as one undo, and stays selected.
+- **Notifications.** `EN_CHANGE`, `EN_SELCHANGE` and `EN_VSCROLL` go out as
+  `EM_SETEVENTMASK` asks; `EN_UPDATE` goes out with every paint whatever the
+  mask, and `EN_MAXTEXT`, `EN_SETFOCUS`, `EN_KILLFOCUS` always. Their order
+  is Windows XP's: a paint, then `EN_SELCHANGE`, then `EN_CHANGE`.
+  `WM_SETTEXT` of empty text over empty text sends nothing; a paste sends
+  `EN_SELCHANGE` even when the caret stays, and so do Delete and
+  Backspace. A control destroyed while the clipboard holds its copy sends
+  `EN_SAVECLIPBOARD`.
+- **Undo** keeps 100 actions (`EM_SETUNDOLIMIT`). Typing grows one action
+  until something else happens or `EM_STOPGROUPTYPING`; `WM_SETTEXT` and an
+  `EM_REPLACESEL` that is not undoable empty both lists. Undoing selects
+  what comes back, except after Backspace, where the caret goes after it;
+  redoing leaves the caret after what goes in again. `EM_GETMODIFY` answers
+  -1 when modified.
+- **The limit** is 32,767 characters, 65,536 for a limit of 0. Typing and
+  pasting stop at it with `EN_MAXTEXT`; `EM_REPLACESEL` does not, and
+  `WM_SETTEXT` raises it to the text's length.
+- **Scrolling.** A window made with `WS_VSCROLL` loses it until its text is
+  taller than the view; then the bar comes with a range of the text's
+  height and a page of the view's, and goes when the text fits again,
+  keeping its range. `EM_SETOPTIONS` writes the style back from the options
+  with the `WS_VSCROLL` the window was made with, as a bit only, without
+  recalculating the frame. Page Up and Page Down move the view a page less
+  a line, Page Down as far as the last line at the top, and the caret as
+  many lines as the view moved. `SB_THUMBPOSITION` scrolls to the pixel
+  without `EN_VSCROLL`.
+- **Words** (`EM_FINDWORDBREAK`, Ctrl with the arrows, Backspace and
+  Delete): letters and digits, punctuation, the hyphen (which a line may
+  break after), spaces, and the paragraph mark are each a class, and a word
+  is a run of one class followed by its spaces.
+- **The clipboard** is `user32`'s plain one: a copy puts `CF_UNICODETEXT`
+  with CR LF, and a paste takes it, dropping the text's last paragraph mark.
+  Windows XP's control also offers OLE's formats and RTF, and pastes its own
+  copy back as RTF, which keeps that mark; until WP7c's RTF, the control
+  recognizes its own copy by the clipboard's sequence number.
+
+Not there yet: formats (WP7b), streams and RTF (WP7c), finding text and the
+OLE interfaces (WP7d), horizontal scrolling, and the I-beam pointer, which
+waits for `SetCursor` (only declared). Inside WordPad's process the DLL does
+not load yet: see [WordPad](#wordpad).
+
 ## The registry
 
 `HKEY_CURRENT_USER` is one text file per user, kept by the host
@@ -1016,17 +1105,19 @@ Each fixture is built here and runs unchanged on Windows XP.
 | `startup.exe` | It starts the way `sol.exe` does: the same runtime imports, an SEH frame at `fs:[0]` with `_except_handler3`, C and C++ initializers through `_initterm`, `__getmainargs`, the tail of `_acmdln`, a `WinMain`. Then every non-GUI function of the matrix, failure paths included: `rand` after two seeds, `MulDiv`'s rounding and overflow, a missing module and procedure, `beta.dll` loaded at run time and found by name and ordinal, 115 `LPTR` blocks, and the registry (a counter, `ERROR_MORE_DATA`, a size query, an ANSI read, the value name `Atrás`, a missing value and key) | Run twice as `startup.exe alpha "two words" 3`: `expected/startup-1.out` then `startup-2.out`, where the counter reads back the first run's 1 as 2; status 5 |
 | `window.exe` | A top-level window with a child, painted with the matrix's drawing calls (`PatBlt` with `PATCOPY`, `BLACKNESS` and `DSTINVERT`, `FrameRect`, `InvertRect`, lines in every octant under `R2_COPYPEN` and `R2_NOT`, `SetPixel`, `TextOutW`, a bold `CreateFontW`, `DrawTextW`), two chained timers (one with a timer procedure), and its input script: clicks, a double click, a right click, a click on the child, a captured drag, keys with Shift, an invalidated rectangle, and the frame's close. It writes the messages it gets (the list it keeps is in `logged()`) and, on the key P, its client area outside the text box as runs of colour read back with `GetPixel` | `expected/window.out`, status 3 |
 | `cards.exe` | Loads the user's own `cards.dll` from its folder with `LoadLibraryA` and draws, with `cdtInit`, `cdtDrawExt` and `cdtTerm`, the 52 faces and 12 backs at 71x96 on Solitaire's green, the other modes (inverted, the empty pile's marks, X, O) on a few cards, and the 12 backs at 33x62 as the Deck dialog does. It writes a CRC-32 of each drawing's pixels read back with `GetPixel`, or, with the argument `pixels`, the pixels themselves | `expected/cards.out`, status 0. The pixel listing describes Microsoft's art and is kept with the user's files, never here |
-| `wstartup.exe` | It starts as `wordpad.exe` does, a Unicode program over `msvcrt.dll` (`__wgetmainargs`, `_wcmdln`, `_onexit`), then checks what WordPad's and MFC's start-up need, failure paths included: moveable and fixed global memory, local memory, the C heap, TLS, critical sections, the interlocked functions, the version, `lstr` functions, code pages (1252 and UTF-8, a default character), the wide C strings, number conversions both ways, `floor`, `ceil` and `modf`, the wide printf family (integers, strings, floating point with its edges, lengths, truncation), module paths cut short, resources by id, `"#100"` and name, rectangles, registered clipboard formats, a font's `LOGFONTW`, the registry, `OleInitialize` twice and `__dllonexit`. It prints no path, handle, TLS index, locale or screen size | Run as `wstartup.exe alpha "two words" 3`: `expected/wstartup.out`, status 5 |
+| `wstartup.exe` | It starts as `wordpad.exe` does, a Unicode program over `msvcrt.dll` (`__wgetmainargs`, `_wcmdln`, `_onexit`), then checks what WordPad's and MFC's start-up need, failure paths included: moveable and fixed global memory, local memory, the C heap, TLS, critical sections, the interlocked functions, the version, `lstr` functions, code pages (1252 and UTF-8, a default character), the wide C strings, number conversions both ways, `floor`, `ceil` and `modf`, the wide printf family (integers, strings, floating point with its edges, lengths, truncation), module paths cut short, resources by id, `"#100"` and name, rectangles, registered clipboard formats, a font's `LOGFONTW`, the registry, `OleInitialize` twice, `wsprintfW` and its limit, `PrintDlgW` with no printer and `__dllonexit`. It prints no path, handle, TLS index, locale or screen size | Run as `wstartup.exe alpha "two words" 3`: `expected/wstartup.out`, status 5 |
 | `files.exe` | WP4: in its own folder, `CreateFileW` with every disposition, reads, writes, `SetFilePointer` past the end and before the start, `SetEndOfFile`, `GetFileTime` against the clock, share modes, another spelling of a name, folders, `FindFirstFileW` with masks, deletes and moves, full paths, the current directory, the volume, and the file-time conversions at their limits. It prints no handle, time, drive letter or serial | Run from a folder on C:: `expected/files.out`, status 0 |
 | `memory.exe` | WP4: the process heap, private heaps (growing, zeroing, in place, a fixed maximum), moveable memory shared for DDE, and local and global atoms (integer atoms, case, references, the name length limits) | `expected/memory.out`, status 0 |
 | `locale.exe` | WP4: every value `GetLocaleInfoW` has for English (United States), dates and times from the locale's pictures and others with every flag, their enumerations, `CompareStringW` on pairs with each flag, and win.ini's defaults | `expected/locale.out`, status 0 |
 | `threads.exe` | WP3, with `tlog.dll` and `tquiet.dll`: a thread started suspended, suspend counts, TLS slots and static TLS with its callbacks, thread notifications in order and `DisableThreadLibraryCalls`, events, mutexes, semaphores and waits, a contended critical section, `_beginthreadex` with a priority, a message-only window on the second thread taking sent, posted and thread messages, and a thread left waiting as the process ends | `expected/threads.out`, status 5 |
-| `resource.exe` | Its own resources (`resource.rc`): strings, bitmaps in both header formats at 1, 4 and 24 bits, an icon, a cursor and an accelerator table. It loads them as `sol.exe` does, then copies, converts and stretches the bitmaps (grown by 2, grown to odd sizes, shrunk), and drives the accelerators with posted keys | `expected/resource.out`, status 0 |
+| `resource.exe` | Its own resources (`resource.rc`): strings, bitmaps in both header formats at 1, 4 and 24 bits, an icon, a cursor and an accelerator table. It loads them as `sol.exe` does, and bitmaps with `LoadBitmapW` too, then copies, converts and stretches the bitmaps (grown by 2, grown to odd sizes, shrunk), and drives the accelerators with posted keys | `expected/resource.out`, status 0 |
 | `dialog.exe` | A menu of two popups with separators and an accelerator shown after a tab, an accelerator table, and two dialogs built from the same resource types and styles as `sol.exe`'s (`dialog.rc`): one of owner-drawn buttons with a default and a cancel button, like Deck, and one of group boxes, radio buttons the program checks itself, automatic check boxes and static text left and right, like Options; then `MessageBoxW`, `ShellAboutW` and `InitCommonControlsEx`. Its input script uses the menus by pointer and by keyboard alone, a grayed item, both dialogs by pointer and by keyboard (Tab, arrows, Space, mnemonics, Enter, Escape), an accelerator for a menu command and one for a command no menu has. It writes the messages its procedures get (the list is in `logged()`), where each control is, the buttons' states, and pixels of the controls outside their text | `expected/dialog.out`, status 5 |
 | `hooks.exe` | WP5, what MFC does to every window: the CBT, window procedure, message and filter hooks with their codes and order, `CallNextHookEx` and unhooking; subclassing with `SetWindowLongW` and `CallWindowProcW`, window longs, the system classes and properties; the window tree; positions, deferred positions, `SetParent`, non-client edges and scroll bars, show and focus; carets; `ScrollWindowEx`; menus built and changed at run time; a modeless and a modal dialog built in memory, driven through `IsDialogMessageW`. It needs no input, writes the messages its procedures and hooks get (the list is in `logged()`) and prints no handle or screen position | `expected/hooks.out`, status 0 |
 | `controls.exe` | WP5: Edit, ListBox, ComboBox (simple, drop-down, drop-down list, owner-drawn) and ScrollBar controls asked every message the profile uses, then driven by its input script (typing, selections, clicks, double clicks, keys, the lists dropped and chosen from, the scroll bars' arrows, track and thumb, a context menu); it writes their notifications, owner-drawn measures and drawings, styles, sizes and final state, and on F2 the controls' pixels outside their text. It dumps the window with a drop-down list open and with the context menu open | `expected/controls.out`, status 0 |
 | `clip.exe` | WP5: the clipboard calls refused while it is closed; text, Rich Text Format and a format of its own set and read back; the formats Windows makes and their order, the owner, the sequence, a format rendered when asked for, `WM_DESTROYCLIPBOARD`; a file list read with `DragQueryFileW` and `DragQueryPoint`, wide and ANSI, and `DragAcceptFiles`. With `put` it leaves text, RTF and its own format; with `get` it writes what another program left. With `drop` it shows a window that takes files, with a child that does not, and writes the first `WM_DROPFILES` it gets: the names with `DragQueryFileW` and the point with `DragQueryPoint` | `expected/clip.out`; run as `clip.exe put` then `clip.exe get`: `clip-put.out` and `clip-get.out`; status 0. `clip-drop.out` is the harness's: an input script cannot drag from another program on Windows XP |
 | `text.exe` | WP6: with `liberation`, the three Liberation families added with `AddFontResourceW`; without it, Arial, Times New Roman and Courier New. Per face, style and size (-8 to -72, 0, 12, 20): `GetTextMetricsW`, `GetCharWidthW` over ASCII, an extent, `GetOutlineTextMetricsW`, `GetTextCharsetInfo`; the faces substituted for missing families, weights, ANSI and wide widths, three enumerations; then pictures read back with `GetPixel`: the ink's box and count for opaque, clipped, aligned, positioned, underlined and transparent text, the grey levels of a smoothed line, and CRCs of `StretchDIBits` (4, 8 and 24 bits), `R2_XORPEN` lines, `Rectangle`, `CreateBitmap` blits and `PATCOPY`. It prints the screen's depth and `SPI_GETFONTSMOOTHING` first | `expected/text-liberation.out`, Windows XP RTM's, compared through `tests/host/win32_text_compare.py` (ink counts within 3%, grey levels within one, family lines in any order, the faces substituted for missing families skipped: XP has Arial there); `text-savanxp.out`, the harness's own, byte for byte, which `win32test` holds `winhost` to outside the substituted faces. Plain `text.exe` against XP's output is `win32-text-xp-test`, with the user's own XP fonts (`SAVANXP_WIN32_TEXT`), a pixel per glyph of slack |
+
+| `richedit.exe` | WP7a: `RICHEDIT50W` from `msftedit.dll` next to it, at Liberation Sans -13 (given to Windows XP from the files beside it). Without arguments: the class, the control's defaults, then text set and read back with every length and text message, selections, replacements, undo and redo, `WM_CHAR`, the limit, lines and positions both ways, the formatting rectangle, wrapping, the options, scrolling, every `EM_FINDWORDBREAK` code at every position, the clipboard, read-only and a single-line control, with every `WM_COMMAND` and `WM_NOTIFY` its parent gets. With `input`, driven by its input script: typing, the caret and selections by keyboard, deleting, undo, the clipboard, clicks, a double click, drags that select and one that moves text, scrolling by typing and by page; F2 writes the state, and a dump holds the control with a selection, where no caret blinks | Microsoft's own `msftedit.dll` on Windows XP RTM: `expected/richedit.out` and, run as `richedit.exe input`, `richedit-input.out`; status 0 |
 
 The bytes Windows XP wrote are kept in `subsystems/win32/fixtures/expected/`
 (`-text` in `.gitattributes`: CRLF and Windows-1252 as they came). Both hosts'
@@ -1069,9 +1160,9 @@ these files built with Clang and lld 23.1.4:
 | `startup.exe` | `e1d9283206f99e0748495794d9df3a1cc7b1c529a7fb1b4079cc21fe5d7ad9ba` |
 | `window.exe` | `1ec8351db7662ff5471b7bd587ef1734da6fca73416def7e4d39b91875e30dba` |
 | `cards.exe` | `940f7be09e9f614497ef2b889bebab73233dccdbf8c37b9d68e190c1e60cbcca` |
-| `resource.exe` | `bf9ca037356201d43996cf64670e301c4e63699ec8902f5b753d146ab0404c43` |
+| `resource.exe` | `2734d6053b6276d50ba277448a49cb2153cd59fe5dc07eb33135b74c46b251fc` (2026-11-27) |
 | `dialog.exe` | `2378b6b12d0b486e7cf59fffca46ce2ef137f909905824dec91d5e9fe57836e8` |
-| `wstartup.exe` | `af71162775ebce60f5e4d270ef63586e51f75e027c9ada29c63061a78771b5b9` (2026-11-21) |
+| `wstartup.exe` | `d8ca7ac3c0e6b8c9a92032585a053d627f44d0553175f920d52c889a0b6bbe2a` (2026-11-27; its `PrintDlgW` line on the English Windows XP, which has no printer) |
 | `files.exe` | `893a956e8b18a9f809136feba5d97ede2121317a420004c0ebc65fd2b1dd2554` (2026-11-25) |
 | `memory.exe` | `8be7fbf78b8ede6d847b70234e9c9645a831fad0918fc892f5d576e18aca06d1` (2026-11-25) |
 | `locale.exe` | `ca1fc79771bd4d8f5476107f7dc377170d7c8cbfee89dbad978e70c21722c493` (2026-11-26, on the English Windows XP) |
@@ -1081,6 +1172,7 @@ these files built with Clang and lld 23.1.4:
 | `hooks.exe` | `44c41cea36ae717d97af9e482120ae967274c8bd0f129d23d0a44f9518ef724f` (2026-11-25) |
 | `controls.exe` | `d3479f319704dcfdfa1e2b8fe8e7f509705eebe46f21dbb02284423cfd2212ca` (2026-11-25) |
 | `clip.exe` | `a38ab7dcfa1c567eaedadd5fbf4698fc7f45c31b30cd48c8ee466d4b28506e9a` (2026-11-25) |
+| `richedit.exe` | `e35e5b1f41a250dc17208cf33c666fb495461589f5d8de8a940e267cce327569` (2026-11-27, on the English Windows XP, with the user's `msftedit.dll` beside it) |
 
 A different compiler version may change the bytes, not the behaviour; when
 a fixture changes, it is run on Windows XP again and this table follows. The
@@ -1220,9 +1312,11 @@ every section and file; if not, `winhost` exits with 124.
 It is the same loader as the harness over a different platform:
 
 - **Memory.** Each region is its own section, granted read, write and execute
-  and viewed at its address with `SXN_SYS_MAP_VIEW_AT`. An image run is
-  filled through a read-write view, then unmapped and mapped again read-only
-  or read-execute. No view is ever writable and executable.
+  and viewed at its address with `SXN_SYS_MAP_VIEW_AT`; the section's handle
+  is closed right after, since the view keeps the section. An image run is
+  filled through the read-write view, then made read-only or read-execute
+  with `SXN_SYS_PROTECT_VIEW`. No view is ever writable and executable, and
+  a region costs a view (`kMaxSectionViews`, 256) but no descriptor.
 - **Files.** `sxn_query_path`, `sxn_open_file` and `sxn_read`, the whole file
   read into the native heap and freed once the load ends.
 - **The gate.** The 32-bit code segment is `0x2b`, 64-bit code `0x23`, data
@@ -1435,10 +1529,24 @@ reaches MFC's delay-load lookup for `ole32!CoFreeUnusedLibraries` (WP9). The
 missing export raises a software exception, and the guest exits with
 `0xc06d007f`.
 
-What the run reaches and is only declared is on the debug output; since WP5
-the start-up up to that first window reaches none (MFC's message-filter
-hook is installed). WordPad's look for its Word converters next to it
-(`GetFileAttributesW`) finds none, and it goes on without them.
+Since WP7a the DLL is there, and WordPad loads it. The loader keeps up to
+256 mapped regions (`SXW_MAX_REGIONS`), one per protection run of each image
+plus stacks and heaps; WordPad holds 104 once the control is in, which the
+64 the table had before could not hold. Each region costs `winhost` a view
+and no handle (`SXN_SYS_PROTECT_VIEW`), and a process has 256 views. With
+the control loaded WordPad formats with `wsprintfW`, loads its bitmaps with
+`LoadBitmapW`, and asks its delay-loaded `comdlg32!PrintDlgW` for the
+default printer, which SavanXP does not have (D3: `PDERR_NODEFAULTPRN`, as
+Windows XP answers with none installed). It then shows MFC's own "Imposible
+crear el documento vacío" box, its first window: making the empty document
+fails further on, in what WP7d and WP9 bring (MFC's `CRichEditView` and
+`COleServerDoc`), and has not been traced yet.
+
+What the run reaches and is only declared is on the debug output. Up to
+that box it is `ole32!StringFromCLSID`, `user32!SetCursor`,
+`kernel32!GetShortPathNameW`, `kernel32!FormatMessageW` and
+`user32!AdjustWindowRectEx`. WordPad's look for its Word converters next to
+it (`GetFileAttributesW`) finds none, and it goes on without them.
 
 ## Solitaire
 
@@ -1522,7 +1630,8 @@ produced for the same files. A failed load must also name its cause and
 release every mapping and file. `window.exe`, `dialog.exe` and
 `controls.exe` play their input scripts, and what they dump must equal the
 golden images (`expected/window.ppm.gz`, `dialog-menu.ppm.gz`,
-`dialog-settings.ppm.gz`, `controls-dropdown.ppm.gz`, `controls-menu.ppm.gz`);
+`dialog-settings.ppm.gz`, `controls-dropdown.ppm.gz`, `controls-menu.ppm.gz`),
+as must `richedit.exe input`'s (`richedit-selection.ppm.gz`);
 `clip.exe put` and `clip.exe get` share one `--clipboard` file;
 a different one is kept in the build directory as `win32-NAME-actual.ppm`.
 
@@ -1543,7 +1652,7 @@ the golden image, while the guest compares the messages and the status
 with Windows XP's. Run it under `--accel kvm` as well.
 
 After the console fixtures `win32test.sxe` starts `windowd` and runs the
-windowed ones, `hooks.exe` and `clip.exe`, then the clipboard across
+windowed ones, `hooks.exe`, `clip.exe` and `richedit.exe`, then the clipboard across
 subsystems: `clip.exe put` leaves its formats, `win32test` checks the set on
 `/dev/clipboard` with SUN's calls and writes the same set itself, and
 `clip.exe get` must print what Windows XP printed after `put`.
@@ -1562,6 +1671,9 @@ and, once its window is up, a small SUN window the host presses on to start
 a drag of two files, then drags onto `clip.exe`'s window and releases:
 `clip.exe` must write `clip-drop.out` and the source hear that the drop
 took a copy ([DRAG_AND_DROP.md](../desktop/DRAG_AND_DROP.md)).
+`win32-richedit` (`win32test.sxe --richedit`, `tools/win32_richedit_smoke.py`)
+runs `richedit.exe input`: the control driven by its script, what its parent
+hears against Windows XP's, and its dump against the golden image.
 
 `win32-wordpad-test` starts the user's `wordpad.exe` through the harness,
 with `mfc42u.dll` and `mfc42loc.dll` from `SAVANXP_WIN32_WORDPAD/system32`

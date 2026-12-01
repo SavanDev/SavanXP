@@ -10,6 +10,7 @@ Dispatcher g_trap_table[static_cast<size_t>(Id::count)] = {};
 size_t g_state_size[static_cast<size_t>(Id::count)] = {};
 size_t g_thread_state_size[static_cast<size_t>(Id::count)] = {};
 WaitRecheck g_wait_recheck[static_cast<size_t>(Id::count)] = {};
+StorageFree g_storage_free[static_cast<size_t>(Id::count)] = {};
 StateHook g_state_copied[static_cast<size_t>(Id::count)] = {};
 StateHook g_state_released[static_cast<size_t>(Id::count)] = {};
 StartDirectory g_start_directory[static_cast<size_t>(Id::count)] = {};
@@ -30,6 +31,9 @@ void reset() {
         bytes = 0;
     }
     for (auto& hook : g_wait_recheck) {
+        hook = nullptr;
+    }
+    for (auto& hook : g_storage_free) {
         hook = nullptr;
     }
     for (size_t index = 0; index < static_cast<size_t>(Id::count); ++index) {
@@ -153,6 +157,22 @@ void recheck_parked_thread(process::Thread& thread, uint64_t now_ms, bool honour
     if (hook != nullptr) {
         hook(thread, now_ms, honour_deadline);
     }
+}
+
+void register_storage_free(Id id, StorageFree fn) {
+    const auto index = static_cast<size_t>(id);
+    if (index >= static_cast<size_t>(Id::count)) {
+        return;
+    }
+    g_storage_free[index] = fn;
+}
+
+bool runs_without_storage(Id id, process::Process& proc, const process::SavedContext& context) {
+    const auto index = static_cast<size_t>(id);
+    if (index >= static_cast<size_t>(Id::count) || g_storage_free[index] == nullptr) {
+        return false;
+    }
+    return g_storage_free[index](proc, context);
 }
 
 void register_trap_dispatcher(Id id, Dispatcher fn) {

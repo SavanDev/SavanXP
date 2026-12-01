@@ -855,7 +855,8 @@ static void nw_face_photo(const struct nw_landmark* landmark)
 static int nw_selftest(void)
 {
     struct sxgl_stats stats;
-    const uint32_t* pixels;
+    GLubyte (*pixels)[4];
+    int pixel_count;
     int glow = 0;
     int lit = 0;
     int index;
@@ -871,6 +872,7 @@ static int nw_selftest(void)
         nw_report("NIGHTWOOD SELFTEST FAIL");
         return 1;
     }
+    nw_report((const char*)glGetString(GL_RENDERER));
     nw_world_generate(&g_game.world, 0x5eed);
     g_game.rng.state = 77;
     nw_check(nw_world_upload_textures(&g_game.world) == 0, "seven procedural textures upload");
@@ -927,25 +929,29 @@ static int nw_selftest(void)
     g_game.warden.x = 0.0f;
     g_game.warden.z = -5.0f;
     g_game.warden.yaw = 0.0f;
+    pixel_count = g_game.render_width * g_game.render_height;
+    pixels = calloc((size_t)pixel_count, sizeof(*pixels));
+    nw_check(pixels != 0, "allocate the frame readback buffer");
+    if (pixels == 0) {
+        nw_report("NIGHTWOOD SELFTEST FAIL");
+        return 1;
+    }
     sxgl_reset_stats(g_game.gl);
     start = sxn_clock_ns();
     for (index = 0; index < 10; ++index) {
         nw_world_render(&g_game.world, &g_game.camera, &g_game.warden, 1,
             (float)g_game.render_width / (float)g_game.render_height);
     }
-    /* On the GPU backend the frames are queued: wait for them, and for the
-     * image to reach the render target, before timing and reading it. */
-    glFinish();
+    /* The readback waits for the queued frames on the GPU backend. */
+    glReadPixels(0, 0, g_game.render_width, g_game.render_height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
     elapsed = sxn_clock_ns() - start;
     sxgl_get_stats(g_game.gl, &stats);
-    nw_check(glGetError() == GL_NO_ERROR, "the frame raises no GL error");
+    nw_check(glGetError() == GL_NO_ERROR, "rendering and reading the frame raise no GL error");
     nw_check(stats.triangles_rasterized > 10u * 400u, "the frame draws hundreds of triangles");
-    pixels = g_game.render.pixels;
-    for (index = 0; index < g_game.render_width * g_game.render_height; ++index) {
-        uint32_t pixel = pixels[index];
-        int r = (int)((pixel >> 16) & 0xffu);
-        int g = (int)((pixel >> 8) & 0xffu);
-        int b = (int)(pixel & 0xffu);
+    for (index = 0; index < pixel_count; ++index) {
+        int r = pixels[index][0];
+        int g = pixels[index][1];
+        int b = pixels[index][2];
         if (r > 140 && g < r / 2 && b < r / 2) {
             glow += 1;
         }
@@ -953,8 +959,9 @@ static int nw_selftest(void)
             lit += 1;
         }
     }
+    free(pixels);
     nw_check(glow > 0, "the Warden's eyes glow");
-    nw_check(lit > g_game.render_width * g_game.render_height / 20, "the flashlight lights the ground ahead");
+    nw_check(lit > pixel_count / 20, "the flashlight lights the ground ahead");
     nw_log_count("nightwood: microseconds per frame ", (int)(elapsed / 10u / 1000u));
     nw_log_count("nightwood: triangles per frame ", (int)(stats.triangles_rasterized / 10u));
 

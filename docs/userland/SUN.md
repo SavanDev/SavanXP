@@ -64,6 +64,7 @@ the name of the layer, not a rename of its symbols.
 | Randomness | `include/sxn/sxn.h` (`sxn_random_bytes`, `sxn_random_status`) | the kernel CSPRNG's bytes and state; refuses while unseeded ([RANDOM.md](../kernel/RANDOM.md)) | `BCryptGenRandom` |
 | Clock validity | `include/sxn/sxn.h` (`sxn_clock_status`) | whether the date can be believed, its source and why not ([TIME.md](../kernel/TIME.md#can-the-date-be-believed)) | -- |
 | HTTP | `include/sxn/sxnhttp.h`, `system/runtime/sxnhttp.c` | GET over HTTP/1.1 and validated HTTPS: strict framing, redirects, budgets, cancellable; downloads of any length through a sink ([HTTP.md](../net/HTTP.md)) | WinINet's `InternetOpenUrl` |
+| Run-time loading | `include/sxn/sxnlibrary.h`, `system/runtime/sxnlibrary.c` | open a shared library by name in a PIE program, find its symbols, release it; the shared loader's scopes, with statuses instead of a held message ([SHARED_LIBRARIES.md](../kernel/SHARED_LIBRARIES.md#run-time-loading-in-sun)) | `LoadLibrary`, `GetProcAddress` |
 | Runtime | `system/runtime/sxn_runtime.c` | start-up, `malloc` over SXN sections, `exit` and returning from `main` ([NATIVE_HEAP.md](NATIVE_HEAP.md)) | the CRT |
 | Resources | `<program>.sunres.h`, generated | the program's `.sxres` compiled in: title, accent, window style, 16x16 icon | `.rsrc`, `LoadIcon` |
 | Shared rendering | SXGFX, SXCHROME, SXGUI-C (`system/gfx`, `include/sxgfx`) | 2D painting, system bevels, the Win9x toolkit; call-free code, usable from SUN | GDI, `DrawEdge`, `comctl32` |
@@ -194,6 +195,7 @@ the Win32 API belongs to the planned Win32 subsystem, not to this table.
 | `CreateEvent`, `SetEvent`, `ResetEvent` | `sxn_event_*` | done |
 | `CreateFileMapping`, `MapViewOfFile` | `sxn_section_create`, `sxn_map_view` | done |
 | `MapViewOfFileEx` (a chosen base) | `sxn_map_view_at` | done (K2 of the Win32 roadmap; consumer: the Win32 loader) |
+| `VirtualProtect` on a mapped view | `sxn_protect_view` (the whole view, within its grant; slice 33) | done; consumer: `winhost`, which closes each region's handle after the map |
 | `CreateFileMapping` over a file (`SEC_IMAGE`'s shared text) | `sxn_section_open_range` (read-only, one section per file range system-wide) | done; consumer: the loader shared by SUN and POSIX ([SHARED_LIBRARIES.md](../kernel/SHARED_LIBRARIES.md#one-loader-over-sxn)) |
 | Implicitly linked DLLs (the import table, shared text) | `savanxp_program(... NATIVE LINK_PROFILE PIE DEPENDS lib...)`: `DT_NEEDED`, mapped before `main` by the loader POSIX uses too | done: `libmath` (consumer `sunlibtest`) and the toolkit, `libsxgui` and `libgfx2d` (`SAVANXP_SUN_TOOLKIT`: Task Manager, Log Viewer, Sound, Mouse, Display Properties, Disk Management, SxGL Diagnostic) ([SHARED_LIBRARIES.md](../kernel/SHARED_LIBRARIES.md#the-toolkit-split-into-neutral-and-host)) |
 | `ReadFile` / `WriteFile` on pipes and devices | `sxn_read`, `sxn_write`, `sxn_set_nonblocking` | done |
@@ -301,8 +303,14 @@ write it in place without emptying it, and `sxn_create_file` with
 `SXN_CREATE_READ` or'd in gives a handle that reads too. `sxn_seek_file`
 moves a handle's position from the start, the current position or the end,
 past the end included (a write there leaves zeros in the gap), and returns
-the new one, 64 bits wide. `sxn_set_file_size` cuts or grows a file open for
-writing, leaving the position where it is; `sxn_query_file` answers what
+the new one, 64 bits wide. `sxn_file_revision` identifies the current contents
+of an open vnode. `sxn_write_if_unchanged` writes through the handle and
+updates its expected revision. `sxn_delete_if_unchanged` removes a name
+only while its revision and that of an optional witness name still match.
+Files uses these operations during cross-volume moves. A revision is local
+to a live vnode and can expire on cache eviction. `sxn_set_file_size` cuts or
+grows a file open for writing and leaves its position unchanged.
+`sxn_query_file` answers what
 `sxn_query_path` does for an open handle. `sxn_delete_directory` removes an
 empty directory: `-ENOTEMPTY`, `-ENOTDIR`, `-EBUSY` while it is held.
 `winhost`'s files are the consumer (WIN32.md, "Files"); `nativetest` covers

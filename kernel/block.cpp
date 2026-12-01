@@ -231,6 +231,13 @@ struct InFlight {
 InFlight g_in_flight = {};
 uint64_t g_command_sequence = 0;
 
+// A read waiting for its disk with the kernel lock released. No command is
+// begun meanwhile, so the one it waited for is the last before its own.
+block::UnlockedWait g_unlocked_wait = nullptr;
+bool g_reading_unlocked = false;
+// The newest durability frontier a caller asked to wait for.
+uint64_t g_wanted_ticket = 0;
+
 enum class Prepared {
     nothing,   // the queue is empty, or stuck behind a failed device
     finished,  // an ordering point with nothing to flush: popped already
@@ -583,6 +590,81 @@ void copy_ata_string(const uint16_t* identify, size_t first_word, size_t word_co
     out[kept - start] = 0;
 }
 
+namespace {
+
+struct UnlockedRead {
+    const Device* device;
+    uint32_t lba;
+    uint32_t count;
+    void* buffer;
+    bool command_running;
+    bool command_ours;
+    bool ok;
+};
+
+// Without the kernel lock: the command another core was executing ends
+// first (its records stay queued until that core completes them, so the
+// overlay still sees them), then the read.
+void run_unlocked_read(void* context) {
+    UnlockedRead& job = *static_cast<UnlockedRead*>(context);
+    if (job.command_ours) {
+        execute();
+    } else if (job.command_running) {
+        while (!__atomic_load_n(&g_in_flight.done, __ATOMIC_ACQUIRE)) {
+            __builtin_ia32_pause();
+        }
+    }
+    job.ok = job.device->ops->read(job.device->context, job.lba, job.count, job.buffer);
+}
+
+// The queue must move although a reader keeps the disk: somebody waits for it
+// to be durable, or its oldest record is past the age the tick forces a step
+// at.
+bool drain_wanted() {
+    return g_queue_head != nullptr &&
+        (g_wanted_ticket > g_completed_ticket || g_clock_ms - g_queue_head->queued_ms >= kMaxAgeMs);
+}
+
+// The device read of a disk that queues its writes: without the kernel lock
+// when the kernel allows it here, under it otherwise. Without the lock it
+// carries one writeback command first when the queue must move: no idle or
+// tick steps while a read owns storage, so back-to-back reads would stop it.
+bool read_device(const Device& device, uint32_t lba, uint32_t sector_count, void* buffer) {
+    if (g_unlocked_wait != nullptr && !g_reading_unlocked) {
+        UnlockedRead job = {&device, lba, sector_count, buffer,
+                            g_in_flight.active && !__atomic_load_n(&g_in_flight.done, __ATOMIC_ACQUIRE), false, false};
+        if (!job.command_running && drain_wanted()) {
+            settle();
+            job.command_ours = prepare() == Prepared::command;
+        }
+        g_reading_unlocked = true;
+        const bool waited = g_unlocked_wait(run_unlocked_read, &job);
+        g_reading_unlocked = false;
+        if (waited) {
+            // A command that finished meanwhile is completed here if the core
+            // that ran it has not done so yet.
+            settle();
+            return job.ok;
+        }
+        if (job.command_ours) {
+            // Not run, so nothing of it is done: its records are still queued.
+            g_in_flight.active = false;
+        }
+    }
+    settle();
+    return device.ops->read(device.context, lba, sector_count, buffer);
+}
+
+} // namespace
+
+void set_unlocked_wait(UnlockedWait wait) {
+    g_unlocked_wait = wait;
+}
+
+bool waiting_unlocked() {
+    return g_reading_unlocked;
+}
+
 bool read(size_t index, uint32_t lba, uint32_t sector_count, void* buffer) {
     Device* device = nullptr;
     if (!device_for_index(index, device) ||
@@ -605,8 +687,13 @@ bool read(size_t index, uint32_t lba, uint32_t sector_count, void* buffer) {
         }
         ++g_cache_stats.misses;
     }
-    settle();
-    if (!device->ops->read(device->context, lba, sector_count, buffer)) {
+    if (!defers(*device)) {
+        // A partition forwards to its disk's read, which settles and waits
+        // for the disk itself; a ramdisk shares nothing with a disk command.
+        if (!device->ops->read(device->context, lba, sector_count, buffer)) {
+            return false;
+        }
+    } else if (!read_device(*device, lba, sector_count, buffer)) {
         return false;
     }
     if (defers(*device)) {
@@ -743,6 +830,7 @@ bool writeback_checkpoint(uint64_t& ticket) {
         if (device.present && device.writable && defers(device) && !flush(i)) return false;
     }
     ticket = g_last_ticket;
+    g_wanted_ticket = ticket;
     return true;
 }
 WritebackCompletion writeback_completion(uint64_t ticket) {
@@ -761,6 +849,11 @@ bool writeback_step() {
 }
 
 BackgroundStep begin_writeback_step(uint64_t& command) {
+    // A read owns the disk; its overlay of the queue must see no command
+    // land between its device read and its return.
+    if (g_reading_unlocked) {
+        return BackgroundStep::none;
+    }
     // Another core's command still running makes that core the drain; waiting
     // for it here would wait with the kernel lock held.
     if (g_in_flight.active && !__atomic_load_n(&g_in_flight.done, __ATOMIC_ACQUIRE)) {
@@ -793,8 +886,9 @@ void finish_writeback_step(uint64_t command) {
 
 void writeback_tick(uint64_t now_ms) {
     g_clock_ms = now_ms;
-    // A command in flight is the drain already running on another core.
-    if (g_in_flight.active) {
+    // A command in flight is the drain already running on another core; a
+    // read waiting without the lock owns the disk.
+    if (g_in_flight.active || g_reading_unlocked) {
         return;
     }
     if (g_queue_head == nullptr || now_ms - g_queue_head->queued_ms < kMaxAgeMs ||

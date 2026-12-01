@@ -19,6 +19,9 @@ struct Device {
     // on what this descriptor has already seen (the clipboard's changes).
     int (*ioctl_state)(uint64_t& state, uint64_t request, uint64_t argument, uint32_t granted_access) = nullptr;
     bool (*can_read_state)(uint64_t state) = nullptr;
+    // Some request reaches a disk (/dev/power syncs the volumes): its calls
+    // wait while a read owns storage (process::handle_avoids_storage).
+    bool reaches_storage = false;
 };
 
 void initialize();

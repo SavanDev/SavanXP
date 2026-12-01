@@ -383,6 +383,10 @@ void report_health(bool) {
 }
 
 // One device here: draining everything is flushing it.
+bool waiting_unlocked() {
+    return false;
+}
+
 bool sync_all() {
     return flush(0);
 }

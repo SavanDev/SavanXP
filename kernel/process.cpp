@@ -23,6 +23,7 @@
 #include "kernel/panic.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/pcspeaker.hpp"
+#include "kernel/power.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/rtc.hpp"
 #include "kernel/smp.hpp"
@@ -635,6 +636,12 @@ bool runnable_here(const process::Thread& thread) {
     if (thread.state != process::State::ready || thread.process->idle) {
         return false;
     }
+    // A thread is ready from allocate_thread on, but has nothing to run until
+    // its creator gives it a context. Under the lock nobody saw that gap; a
+    // spawn that reads its image from disk now waits without the lock in it.
+    if (thread.context == nullptr) {
+        return false;
+    }
     const bool in_kernel = thread.context != nullptr && (thread.context->cs & 0x3) == 0;
     if (in_kernel && thread.cpu != this_cpu().index) {
         return false;
@@ -908,10 +915,12 @@ void recheck_parked_threads(uint64_t current_tick, bool honour_deadline) {
         if (thread.state != process::State::blocked_wait) {
             continue;
         }
-        // Only a wake or its deadline ends an address wait, and only a
-        // grant a file-lock wait; neither is a subsystem's park.
+        // Only a wake or its deadline ends an address wait, only a grant a
+        // file-lock wait, and only the end of the read a storage park; none
+        // is a subsystem's park.
         if (thread.wait_reason == process::WaitReason::address ||
-            thread.wait_reason == process::WaitReason::file_lock) {
+            thread.wait_reason == process::WaitReason::file_lock ||
+            thread.wait_reason == process::WaitReason::storage) {
             continue;
         }
         // An object wait that names a stream has no signal to wake it: the
@@ -2269,8 +2278,14 @@ bool add_spawn_handles(process::Process& proc, const process::Process& parent, c
     return true;
 }
 
+// The child can already run here, and a refusal reaps it, so a read the
+// lookup needs must not let it: it waits for the disk under the kernel lock.
+bool g_keep_lock_for_reads = false;
+
 int set_spawn_directory(process::Process& proc, const char* directory) {
+    g_keep_lock_for_reads = true;
     const int result = subsystem::set_start_directory(proc.subsystem_id, proc, directory);
+    g_keep_lock_for_reads = false;
     if (result != 0) {
         reap_process(proc);
     }
@@ -2442,6 +2457,16 @@ int unmap_view_address(process::Process& proc, uint64_t base_address) {
     return sx::unmap_view(proc, base_address);
 }
 
+/* flags are SAVANXP_SECTION_READ, _WRITE and _EXEC only: no default access,
+ * and no view flag, since sharing on fork was decided at the map. */
+int protect_view_address(process::Process& proc, uint64_t base_address, uint32_t flags) {
+    const uint32_t known = SAVANXP_SECTION_READ | SAVANXP_SECTION_WRITE | SAVANXP_SECTION_EXEC;
+    if (flags == 0 || (flags & ~known) != 0) {
+        return negative_error(SX_EINVAL);
+    }
+    return sx::protect_view(proc, base_address, object_access_for_section_flags(flags, object::access_none));
+}
+
 namespace {
 
 // The thread's own timer for sleep_via_timer, made on its first sleep and
@@ -2560,6 +2585,10 @@ bool copy_spawn_strings(const Process& proc, uint64_t user_array, int count, Spa
 }
 
 
+namespace {
+bool wait_for_disk_unlocked(void (*work)(void*), void* context);
+} // namespace
+
 void initialize() {
     memset(g_processes, 0, sizeof(g_processes));
     memset(g_threads, 0, sizeof(g_threads));
@@ -2584,6 +2613,7 @@ void initialize() {
     initialize_posix_subsystem();
     initialize_native_subsystem();
     initialize_linux_subsystem();
+    block::set_unlocked_wait(&wait_for_disk_unlocked);
 
     g_ready = true;
 }
@@ -3187,6 +3217,92 @@ SavedContext* finish_user_call(Thread* caller, SavedContext* result);
 
 } // namespace
 
+namespace {
+
+// --- Reads outside the kernel lock ------------------------------------------
+//
+// A read of a disk waits for it with the kernel lock released when it comes
+// from a system call on an SMP machine (block::set_unlocked_wait). For that
+// long it owns storage: the VFS, the filesystems and the block layer may be
+// halfway through something on its core, so nothing else may run them. The
+// doors keep them out: a system call that might reach them parks before it
+// has done anything (park_for_storage) and starts again when the read ends;
+// the tick and the idle skip their storage work; the releases and power-offs
+// that come from elsewhere wait for a safe point (storage_safe_point). See
+// docs/kernel/BLOCK_WRITEBACK.md, "Reads outside the kernel lock".
+
+// Each parked call goes to a free idle core at once; with none left, this
+// core hands itself over when the reading call returns, as a tick's wakeup
+// does: audiod parks here when it opens a file, and a 20 ms slice is longer
+// than its device can wait.
+void wake_storage_waiters() {
+    for (Thread& thread : used_thread_slots()) {
+        if (thread.state != State::blocked_wait || thread.wait_reason != WaitReason::storage) {
+            continue;
+        }
+        thread.wait_reason = WaitReason::none;
+        thread.state = State::ready;
+        process::detail::reset_time_slice(thread);
+        if (!smp::kick_free_core()) {
+            note_woken(thread);
+        }
+    }
+}
+
+bool wait_for_disk_unlocked(void (*work)(void*), void* context) {
+    Thread* const self = this_cpu().current;
+    if (g_keep_lock_for_reads || smp::online_count() <= 1 || self == nullptr || self->process->idle ||
+        !smp::lock_held_for_system_call()) {
+        return false;
+    }
+    smp::run_system_call_without_kernel_lock(work, context);
+    // They run once this call gives the lock up; by then the read is over.
+    wake_storage_waiters();
+    return true;
+}
+
+// The call starts again from its `int 0x80` or `syscall` (two bytes each)
+// once the read is over. Nothing of it has run, so nothing is undone.
+SavedContext* park_for_storage(Thread& self, SavedContext* context) {
+    context->rip -= 2;
+    clear_wait_state(self);
+    self.wait_reason = WaitReason::storage;
+    self.wake_deadline_ms = 0;
+    self.state = State::blocked_wait;
+    return choose_next_context(context);
+}
+
+// No code is halfway through storage here: no read owns it, and every other
+// path into it runs to the end under the lock. What was put off while one did
+// runs now.
+void storage_safe_point() {
+    vfs::release_deferred();
+    power::run_deferred();
+}
+
+} // namespace
+
+bool handle_avoids_storage(Process& proc, uint64_t handle) {
+    object::Header* const header = process::detail::lookup_handle(proc, handle, 0);
+    if (header == nullptr) {
+        return false;
+    }
+    const object::IoObject* const file = object::as_io(header);
+    if (file == nullptr) {
+        return true;
+    }
+    switch (file->kind) {
+        case HandleKind::tty:
+        case HandleKind::pipe:
+        case HandleKind::socket:
+            return true;
+        case HandleKind::device:
+            return file->device != nullptr && !file->device->reaches_storage;
+        default:
+            return false;
+    }
+}
+
 SavedContext* handle_syscall(SavedContext* context) {
     // The system call ABI is defined for 64-bit callers only. From 32-bit code
     // the upper halves of the registers are undefined, so none of them is
@@ -3198,10 +3314,18 @@ SavedContext* handle_syscall(SavedContext* context) {
     Thread* const caller = this_cpu().current;
     const subsystem::Id id = caller != nullptr ? caller->process->subsystem_id : subsystem::Id::posix;
     smp::tag_lock_hold(static_cast<uint32_t>(id), static_cast<uint32_t>(context->rax));
-    // The one point where no kernel code is halfway through a lookup with an
-    // unretained Vnode pointer: published directories are given back here
-    // when the tree runs low (docs/roadmaps/open/VFS_ROADMAP.md, VFS-C).
-    vfs::trim_if_low();
+    if (block::waiting_unlocked()) {
+        if (caller != nullptr && !subsystem::runs_without_storage(id, *caller->process, *context)) {
+            return park_for_storage(*caller, context);
+        }
+    } else {
+        storage_safe_point();
+        // The one point where no kernel code is halfway through a lookup with
+        // an unretained Vnode pointer: published directories are given back
+        // here when the tree runs low (docs/roadmaps/open/VFS_ROADMAP.md,
+        // VFS-C). Not while a read owns storage: its lookup may be one.
+        vfs::trim_if_low();
+    }
     return finish_user_call(caller, subsystem::dispatch(id, context));
 }
 
@@ -3226,7 +3350,14 @@ SavedContext* handle_invalid_opcode(SavedContext* context) {
             // system call, tagged like one.
             smp::reclassify_lock_hold(smp::Door::syscall);
             smp::tag_lock_hold(static_cast<uint32_t>(proc.subsystem_id), static_cast<uint32_t>(context->rax));
-            vfs::trim_if_low();
+            if (block::waiting_unlocked()) {
+                if (!subsystem::runs_without_storage(proc.subsystem_id, proc, *context)) {
+                    return park_for_storage(*caller, context);
+                }
+            } else {
+                storage_safe_point();
+                vfs::trim_if_low();
+            }
             return finish_user_call(caller, trap(context));
         }
     }
@@ -3326,6 +3457,11 @@ SavedContext* handle_timer_tick(SavedContext* context) {
         // The writeback queue's clock, and its drain of last resort when no
         // core has gone idle for a while.
         block::writeback_tick(current_tick);
+        // Releases and a power-off put off while a read owned storage, when
+        // no system call comes to run them.
+        if (!block::waiting_unlocked()) {
+            storage_safe_point();
+        }
         // What the IOMMU logged since the last look: faults, mostly.
         iommu::tick(current_tick);
         // Sections of views unmapped while another core shared the address

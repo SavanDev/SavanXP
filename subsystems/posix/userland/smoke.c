@@ -376,6 +376,7 @@ int main(void) {
     const char* echo_argv[] = {"/bin/echo", "smoke-echo", 0};
     const char* cat_argv[] = {"/bin/cat", "/smoke/sh.txt", 0};
     const char* ls_argv[] = {"/bin/ls", "/bin", 0};
+    const char* cp_alias_argv[] = {"/bin/cp", "/smoke/readme.copy", "/disk/smoke/./readme.copy", 0};
     const char* cp_argv[] = {"/bin/cp", "/README", "/smoke/readme.copy", 0};
     const char* mv_argv[] = {"/bin/mv", "/smoke/readme.copy", "/smoke/readme.moved", 0};
     const char* rm_argv[] = {"/bin/rm", "/smoke/readme.moved", 0};
@@ -501,6 +502,7 @@ int main(void) {
         !run_and_expect("/bin/cat", cat_argv, 2, 0) ||
         !run_and_expect("/bin/ls", ls_argv, 2, 0) ||
         !run_and_expect("/bin/cp", cp_argv, 3, 0) ||
+        !run_and_expect("/bin/cp", cp_alias_argv, 3, 1) ||
         !validate_file_contains("/smoke/readme.copy", "SavanXP") ||
         !run_and_expect("/bin/mv", mv_argv, 3, 0) ||
         !file_exists("/smoke/readme.moved") ||

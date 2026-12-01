@@ -3,10 +3,10 @@
  * files, http:// and validated https://, by name or address.
  *
  * Pages load on a network worker of the window's; HTML and plain text are
- * shown using computed CSS styles and a paragraph renderer. Anything else
- * is a file, saved by download.c on a worker of its own.
- *
- * Images use a placeholder and table cells stack as separate lines.
+ * laid out by the engine (engine/) from computed CSS styles and painted
+ * here. Images load after the page, local ones at once and remote ones on
+ * the same worker. Anything else is a file, saved by download.c on a worker
+ * of its own.
  */
 
 #include "sxgfx/gfx2d.h"
@@ -15,8 +15,13 @@
 #include "sxn/sxndns.h"
 #include "sxn/sxnhttp.h"
 #include "sxn/sxngui.h"
+#include "sxn/sxnprofile.h"
 #include "download.h"
+#include "favorites.h"
+#include "picture_gif.h"
 #include "engine/webengine.h"
+#include "engine/webengine_box.h"
+#include "savanxp/img.h"
 #include "webview.sunres.h"
 #include "icons.inc"
 #include "../gfx/toolbar_glyphs/icons.inc"
@@ -44,6 +49,10 @@
 #define WEBVIEW_MENU_BACK 30
 #define WEBVIEW_MENU_FORWARD 31
 #define WEBVIEW_MENU_STOP 32
+#define WEBVIEW_MENU_FAVORITE_ADD 40
+#define WEBVIEW_MENU_FAVORITE_REMOVE 41
+/* The favorites themselves, one id each from here. */
+#define WEBVIEW_MENU_FAVORITE_FIRST 100
 
 #define WEBVIEW_CONTENT_WIDTH 600
 #define WEBVIEW_CONTENT_HEIGHT 470
@@ -89,37 +98,6 @@
 
 #define WEBVIEW_HISTORY_MAX 32
 
-/* Style runs cover the paragraph text. Link runs also index g_links. */
-struct webview_run {
-    int start;
-    int length;
-    uint32_t color;
-    int bold;
-    int underline;
-    int link;
-};
-
-/* Inline style boundaries: pushed whenever the active style changes, consumed
- * into runs at the next flush. Offsets are into g_cur. */
-struct webview_mark {
-    int offset;
-    uint32_t color;
-    int bold;
-    int underline;
-    int link;
-};
-
-/* Style and paragraph spacing of the active block. */
-struct webview_block {
-    int gap;
-    int heading;
-    int indent;
-    int align;
-    int face;
-    int hasBg;
-    uint32_t bg;
-};
-
 #define WEBVIEW_OPEN_WIDTH 340
 #define WEBVIEW_OPEN_HEIGHT 112
 #define WEBVIEW_ABOUT_WIDTH 330
@@ -152,6 +130,239 @@ struct webview_sheet {
     struct webview_sheet *next;
 };
 
+/* ---- images (E6) -------------------------------------------------------------
+ *
+ * The page's pictures, by resolved URL: what each <img> of the tree shows
+ * (docs/desktop/WEBVIEWER.md#images). The engine has each image's state and
+ * natural size; the pixels are here. They belong to the page on screen and
+ * go with it; a tree built again for the same page (View Source and back)
+ * finds them here instead of loading them again.
+ */
+
+#define WEBVIEW_IMAGE_SIDE 2048u
+#define WEBVIEW_IMAGE_PIXELS (2048u * 2048u)
+/* Decoded pixels a page may hold, and bytes one image may take to arrive. */
+#define WEBVIEW_IMAGE_BUDGET ((size_t)64 * 1024 * 1024)
+#define WEBVIEW_IMAGE_FILE_MAX ((size_t)8 * 1024 * 1024)
+
+struct webview_picture
+{
+    char url[SXNHTTP_URL_CAP];
+    uint8_t state;
+    /* Asked of the worker, waiting. */
+    int requested;
+    struct sx_bitmap bitmap;
+    /* Its natural size, which a big JPEG's bitmap may be smaller than. */
+    int width;
+    int height;
+    struct webview_picture *next;
+};
+
+/* The decoded picture: pixels `width` by `height`, malloc'd, for a natural
+ * size `natural_width` by `natural_height`. */
+struct webview_decoded
+{
+    uint32_t *pixels;
+    int width;
+    int height;
+    int natural_width;
+    int natural_height;
+    int alpha;
+};
+
+/* A remote picture for the worker to fetch and decode: the worker fills
+ * the result fields and hands the job back. */
+struct webview_image_job
+{
+    uint32_t page;
+    struct sxn_ipv4_endpoint dns;
+    char url[SXNHTTP_URL_CAP];
+    int ok;
+    struct webview_decoded decoded;
+    struct webview_image_job *next;
+};
+
+static struct webview_picture *g_pictures;
+static size_t g_picture_bytes;
+/* What each image of g_tree shows: g_tree->images[i] is g_tree_pictures[i],
+ * NULL when it has none. */
+static struct webview_picture **g_tree_pictures;
+/* Changes with every page committed, so late pictures of the last page are
+ * dropped. */
+static uint32_t g_page_id = 1;
+
+static void webview_free_jobs(struct webview_image_job *jobs)
+{
+    while (jobs != NULL)
+    {
+        struct webview_image_job *next = jobs->next;
+
+        free(jobs->decoded.pixels);
+        free(jobs);
+        jobs = next;
+    }
+}
+
+static void webview_free_pictures(void)
+{
+    while (g_pictures != NULL)
+    {
+        struct webview_picture *next = g_pictures->next;
+
+        sx_bitmap_destroy(&g_pictures->bitmap);
+        free(g_pictures);
+        g_pictures = next;
+    }
+    g_picture_bytes = 0;
+}
+
+/* Decodes a picture to 0xAARRGGBB, transparency kept: GIF's first frame
+ * through libnsgif (picture_gif.h), PNG and BMP with their alpha and JPEG
+ * opaque and reduced when it is big through libsximg
+ * (docs/media/IMAGE_FORMATS.md). 0, or -1 when the format is not one of
+ * those, the picture is too big or it does not decode. No system calls: the
+ * worker runs it too. */
+static int webview_decode_image(const unsigned char *data, size_t size, struct webview_decoded *decoded)
+{
+    uint32_t **pixels = &decoded->pixels;
+    int *alpha = &decoded->alpha;
+    uint32_t natural_w = 0;
+    uint32_t natural_h = 0;
+    uint32_t format = sx_image_format(data, size);
+    uint32_t w = 0;
+    uint32_t h = 0;
+    uint32_t *out;
+
+    *pixels = NULL;
+    *alpha = 0;
+    if (webview_gif_is(data, size))
+    {
+        int gif_width = 0;
+        int gif_height = 0;
+
+        /* GIF through libnsgif: the first frame, its transparency kept. */
+        if (webview_gif_decode(data, size, WEBVIEW_IMAGE_SIDE, &out, &gif_width, &gif_height) != 0)
+        {
+            return -1;
+        }
+        w = natural_w = (uint32_t)gif_width;
+        h = natural_h = (uint32_t)gif_height;
+        *alpha = 1;
+    }
+    else if (format == SX_IMAGE_FORMAT_PNG)
+    {
+        struct sx_png_image image = {0};
+
+        if (sx_png_info(data, size, &w, &h) != 0 || w > WEBVIEW_IMAGE_SIDE || h > WEBVIEW_IMAGE_SIDE ||
+            (uint64_t)w * h > WEBVIEW_IMAGE_PIXELS || sx_png_decode_argb(data, size, &image) != 0)
+        {
+            return -1;
+        }
+        out = malloc((size_t)image.width * image.height * sizeof(*out));
+        if (out == NULL)
+        {
+            sx_png_free(&image);
+            return -1;
+        }
+        memcpy(out, image.pixels, (size_t)image.width * image.height * sizeof(*out));
+        w = image.width;
+        h = image.height;
+        sx_png_free(&image);
+        *alpha = 1;
+        natural_w = w;
+        natural_h = h;
+    }
+    else if (format == SX_IMAGE_FORMAT_BMP)
+    {
+        if (sx_bmp_info(data, size, &w, &h) != 0 || w > WEBVIEW_IMAGE_SIDE || h > WEBVIEW_IMAGE_SIDE ||
+            (uint64_t)w * h > WEBVIEW_IMAGE_PIXELS)
+        {
+            return -1;
+        }
+        out = malloc((size_t)w * h * sizeof(*out));
+        if (out == NULL || sx_bmp_decode_argb_into(data, size, out, (size_t)w * h) != 0)
+        {
+            free(out);
+            return -1;
+        }
+        *alpha = 1;
+        natural_w = w;
+        natural_h = h;
+    }
+    else if (format == SX_IMAGE_FORMAT_JPEG)
+    {
+        /* A big photograph is reduced while it decodes. */
+        struct sx_image_options options = { WEBVIEW_IMAGE_SIDE, WEBVIEW_IMAGE_SIDE, WEBVIEW_IMAGE_PIXELS, 0 };
+        struct sx_image_metadata meta;
+
+        if (sx_image_info(data, size, &options, &meta) != SX_IMAGE_OK)
+        {
+            return -1;
+        }
+        w = meta.width;
+        h = meta.height;
+        out = malloc((size_t)w * h * sizeof(*out));
+        if (out == NULL || sx_image_decode_into(data, size, &options, out, (size_t)w * h, NULL) != SX_IMAGE_OK)
+        {
+            free(out);
+            return -1;
+        }
+        /* A reduced photograph keeps its own size for the page. */
+        natural_w = meta.source_width;
+        natural_h = meta.source_height;
+        for (size_t i = 0; i < (size_t)w * h; ++i)
+        {
+            out[i] |= 0xff000000u;
+        }
+    }
+    else
+    {
+        return -1;
+    }
+    if (w == 0 || h == 0)
+    {
+        free(out);
+        return -1;
+    }
+    *pixels = out;
+    decoded->width = (int)w;
+    decoded->height = (int)h;
+    decoded->natural_width = (int)natural_w;
+    decoded->natural_height = (int)natural_h;
+    return 0;
+}
+
+/* Gives `picture` the decoded pixels (taking them) and the page's budget a
+ * share of them; failed when the budget is spent. */
+static void webview_picture_take(struct webview_picture *picture, const struct webview_decoded *decoded)
+{
+    uint32_t *pixels = decoded->pixels;
+    int width = decoded->width;
+    int height = decoded->height;
+    int alpha = decoded->alpha;
+    size_t bytes = (size_t)width * (size_t)height * sizeof(uint32_t);
+
+    if (pixels == NULL || g_picture_bytes + bytes > WEBVIEW_IMAGE_BUDGET)
+    {
+        free(pixels);
+        picture->state = WEBENGINE_IMAGE_FAILED;
+        return;
+    }
+    g_picture_bytes += bytes;
+    memset(&picture->bitmap, 0, sizeof(picture->bitmap));
+    picture->bitmap.pixels = pixels;
+    picture->bitmap.info.width = (uint32_t)width;
+    picture->bitmap.info.height = (uint32_t)height;
+    picture->bitmap.info.pitch = (uint32_t)width * sizeof(uint32_t);
+    picture->bitmap.info.bpp = 32;
+    picture->bitmap.info.buffer_size = (uint32_t)bytes;
+    picture->bitmap.format = alpha ? SX_PIXEL_FORMAT_BGRA8888 : SX_PIXEL_FORMAT_BGRX8888;
+    picture->bitmap.owns_pixels = 1;
+    picture->width = decoded->natural_width;
+    picture->height = decoded->natural_height;
+    picture->state = WEBENGINE_IMAGE_READY;
+}
+
 static struct webview_bytes g_raw;
 static dom_document *g_document;
 static struct webview_sheet *g_sheets;
@@ -164,58 +375,17 @@ static char g_history[WEBVIEW_HISTORY_MAX][WEBVIEW_PATH_CAPACITY];
 static int g_hist_count = 0;
 static int g_hist_index = -1;
 
-static char **g_links;
-static size_t g_links_capacity;
-static int g_link_count = 0;
-
-static struct webview_run *g_runs;
-static size_t g_runs_capacity;
-static int g_run_count = 0;
-
-static struct webview_mark *g_marks;
-static size_t g_marks_capacity;
-static int g_mark_count = 0;
-
-/* The DOM walk saves and restores the active style as it enters and leaves
- * elements. Marks snapshot it at offsets in the current paragraph. */
-static struct webview_mark g_inline;
-
-static uint32_t g_page_bg;
-
-/* Clickable fragments from the last paint, in window coordinates. */
-struct webview_link_run {
-    int link;
-    int x1;
-    int x2;
-    int y;
-    int height;
-};
-
-static struct webview_link_run *g_link_runs;
-static size_t g_link_runs_capacity;
-static size_t g_link_run_count;
-static struct sx_rect g_text_area;
+/* The page on screen as the engine's boxes (docs/desktop/WEBVIEWER_ENGINE.md),
+ * built when the page or the view changes and laid out again when the width
+ * does. */
+static struct webengine_tree *g_tree;
+/* View Source (Ctrl+U) shows the page's bytes instead of the page. */
 static int g_show_source = 0;
-
-struct webview_para {
-    char *text;
-    int length;
-    int first_run;
-    int run_count;
-    int height;
-    int heading; /* 0 = body, 1..3 = h1..h3 */
-    int rule;    /* 1 = <hr>, text unused */
-    int indent;  /* 1 = list item */
-    int gap;     /* pixels of air above this paragraph */
-    int align; /* 0 = left, 1 = center, 2 = right */
-    int hasBg;
-    uint32_t bg;
-    int face; /* 0 = UI, 1 = title */
-};
-
-static struct webview_para *g_paras;
-static size_t g_paras_capacity;
-static int g_para_count = 0;
+/* The page's area on screen and where its canvas origin is, scrolled, from
+ * the last paint: what hit testing reads. */
+static struct sx_rect g_page_area;
+static int g_page_x;
+static int g_page_y;
 
 static char g_path[WEBVIEW_PATH_CAPACITY];
 static char g_title[WEBVIEW_TITLE_CAPACITY];
@@ -235,7 +405,8 @@ static int g_plain = 0;
 
 static struct sx_rect g_view;
 static int g_total_height = 0;
-static int g_measured_width = -1;
+static int g_layout_width = -1;
+static int g_layout_height = -1;
 
 static struct sxgui_dialog g_open_dialog;
 static struct sxgui_widget g_open_widgets[4];
@@ -244,8 +415,6 @@ static char g_open_path[WEBVIEW_PATH_CAPACITY];
 static struct sxgui_dialog g_about_dialog;
 static struct sxgui_widget g_about_widgets[5];
 
-static struct webview_bytes g_cur;
-static struct webview_block g_pending;
 
 /* Vectors grow geometrically and keep their previous storage on failure. */
 static void *webview_reserve(void *data, size_t *capacity, size_t count, size_t item)
@@ -298,209 +467,16 @@ static int webview_append(struct webview_bytes *buffer, const void *bytes, size_
 
 static void webview_reset_document(void)
 {
-    for (int i = 0; i < g_para_count; ++i)
-    {
-        free(g_paras[i].text);
-    }
-    for (int i = 0; i < g_link_count; ++i)
-    {
-        free(g_links[i]);
-    }
-    g_para_count = 0;
-    g_link_count = 0;
-    g_run_count = 0;
-    g_mark_count = 0;
-    g_link_run_count = 0;
-    g_cur.length = 0;
+    webengine_tree_free(g_tree);
+    g_tree = NULL;
+    free(g_tree_pictures);
+    g_tree_pictures = NULL;
     g_document_failed = 0;
-    g_inline = (struct webview_mark){ .color = 0xff000000, .link = -1 };
-    g_page_bg = SXGUI_COLOR_FIELD;
-    memset(&g_pending, 0, sizeof(g_pending));
-}
-
-static void webview_push_mark(void)
-{
-    struct webview_mark *marks;
-    int offset = (int)g_cur.length;
-
-    g_inline.offset = offset;
-    if (g_mark_count > 0 && g_marks[g_mark_count - 1].offset == offset)
-    {
-        g_marks[g_mark_count - 1] = g_inline;
-        return;
-    }
-    marks = webview_reserve(g_marks, &g_marks_capacity, (size_t)g_mark_count + 1, sizeof(*marks));
-    if (marks == NULL)
-    {
-        g_document_failed = 1;
-        return;
-    }
-    g_marks = marks;
-    g_marks[g_mark_count++] = g_inline;
-}
-
-static void webview_close_marks(struct webview_para *para)
-{
-    para->first_run = g_run_count;
-    for (int i = 0; i < g_mark_count; ++i)
-    {
-        const struct webview_mark *mark = &g_marks[i];
-        int end = i + 1 < g_mark_count ? g_marks[i + 1].offset : para->length;
-        struct webview_run *runs;
-
-        if (end > para->length)
-        {
-            end = para->length;
-        }
-        if (end <= mark->offset)
-        {
-            continue;
-        }
-        runs = g_run_count < INT_MAX ?
-            webview_reserve(g_runs, &g_runs_capacity, (size_t)g_run_count + 1, sizeof(*runs)) : NULL;
-        if (runs == NULL)
-        {
-            g_document_failed = 1;
-            break;
-        }
-        g_runs = runs;
-        g_runs[g_run_count++] = (struct webview_run){
-            .start = mark->offset, .length = end - mark->offset,
-            .color = mark->color, .bold = mark->bold, .underline = mark->underline, .link = mark->link,
-        };
-    }
-    para->run_count = g_run_count - para->first_run;
-}
-
-static void webview_open_anchor(const char *target)
-{
-    char **links;
-
-    if (target[0] == '\0' || strlen(target) >= WEBVIEW_PATH_CAPACITY)
-    {
-        return;
-    }
-    links = webview_reserve(g_links, &g_links_capacity, (size_t)g_link_count + 1, sizeof(*links));
-    if (links == NULL)
-    {
-        g_document_failed = 1;
-        return;
-    }
-    g_links = links;
-    links[g_link_count] = strdup(target);
-    if (links[g_link_count] == NULL)
-    {
-        g_document_failed = 1;
-        return;
-    }
-    g_inline.link = g_link_count++;
 }
 
 static int webview_html_space(unsigned char value)
 {
     return value == ' ' || value == '\t' || value == '\n' || value == '\r' || value == '\f';
-}
-
-static void webview_cur_append_text(const char *text, size_t length)
-{
-    for (size_t i = 0; i < length && !g_document_failed; ++i)
-    {
-        unsigned char value = (unsigned char)text[i];
-
-        if (webview_html_space(value))
-        {
-            if (g_cur.length == 0 || g_cur.data[g_cur.length - 1] == ' ')
-            {
-                continue;
-            }
-            value = ' ';
-        }
-        if (value >= 32 && webview_append(&g_cur, &value, 1) != 0)
-        {
-            g_document_failed = 1;
-        }
-    }
-}
-
-static struct webview_para *webview_push_para(const char *text, int length, int heading,
-    int rule, int indent, int gap)
-{
-    struct webview_para *paras;
-    struct webview_para *para;
-    char *copy = NULL;
-
-    paras = webview_reserve(g_paras, &g_paras_capacity, (size_t)g_para_count + 1, sizeof(*paras));
-    if (paras == NULL)
-    {
-        g_document_failed = 1;
-        return NULL;
-    }
-    g_paras = paras;
-    if (length > 0)
-    {
-        copy = malloc((size_t)length + 1);
-        if (copy == NULL)
-        {
-            g_document_failed = 1;
-            return NULL;
-        }
-        memcpy(copy, text, (size_t)length);
-        copy[length] = '\0';
-    }
-    para = &g_paras[g_para_count++];
-    *para = (struct webview_para){
-        .text = copy, .length = length, .heading = heading, .rule = rule,
-        .indent = indent, .gap = gap, .face = heading >= 1 && heading <= 3,
-    };
-    return para;
-}
-
-static void webview_push_literal(const char *text, int heading, int rule, int indent, int gap)
-{
-    (void)webview_push_para(text, (int)strlen(text), heading, rule, indent, gap);
-}
-
-static void webview_flush_text(void)
-{
-    while (g_cur.length > 0 && g_cur.data[g_cur.length - 1] == ' ')
-    {
-        --g_cur.length;
-    }
-    if (g_cur.length > 0)
-    {
-        struct webview_para *para = webview_push_para(g_cur.data, (int)g_cur.length,
-            g_pending.heading, 0, g_pending.indent, g_pending.gap);
-        if (para != NULL)
-        {
-            para->face = g_pending.face;
-            para->align = g_pending.align;
-            para->hasBg = g_pending.hasBg;
-            para->bg = g_pending.bg;
-            webview_close_marks(para);
-        }
-        g_pending.gap = 0;
-    }
-    g_cur.length = 0;
-    g_mark_count = 0;
-    webview_push_mark();
-}
-
-static dom_string *webview_attribute(dom_node *node, const char *key)
-{
-    dom_string *name = NULL;
-    dom_string *value = NULL;
-
-    if (dom_string_create((const uint8_t *)key, strlen(key), &name) != DOM_NO_ERR)
-    {
-        g_document_failed = 1;
-        return NULL;
-    }
-    if (dom_element_get_attribute(node, name, &value) != DOM_NO_ERR)
-    {
-        g_document_failed = 1;
-    }
-    dom_string_unref(name);
-    return value;
 }
 
 static void webview_set_title(const char *text, size_t length)
@@ -540,18 +516,6 @@ static void webview_set_title(const char *text, size_t length)
     g_title[used] = '\0';
 }
 
-/* Defaults from CSS 2.1 Appendix D and HTML's rendering rules, adapted
- * to the viewer's two bitmap faces and paragraph renderer. */
-static const char k_webview_ua[] =
-    "html, body, div, p, blockquote, h1, h2, h3, ul, ol, hr {display:block}"
-    "head, script, style, title, link, template {display:none}"
-    "h1, h2, h3 {font-size:large}"
-    "li {display:list-item}"
-    "table {display:table} tr {display:table-row} td, th {display:table-cell}"
-    "b, strong {font-weight:bold}"
-    "u {text-decoration:underline}"
-    "a:link {color:blue; text-decoration:underline}";
-
 static uint32_t webview_color_over(css_color color, uint32_t background)
 {
     unsigned alpha = color >> 24;
@@ -569,222 +533,67 @@ static uint32_t webview_color_over(css_color color, uint32_t background)
     return result;
 }
 
-static void webview_block_style(struct webview_block *block, const css_computed_style *style,
-    const css_unit_ctx *units)
-{
-    css_fixed size;
-    css_unit unit;
-    css_color background = 0;
-    uint8_t align = css_computed_text_align(style);
+/* ---- the engine's fonts ----------------------------------------------------
+ *
+ * The page is laid out with the painter's faces: the UI face for text under
+ * 18 CSS pixels, the title face from there, the console's for monospace.
+ * Bold is the bitmap fake bold, a second strike a pixel to the right, so it
+ * adds a pixel a character. The painter gives no ascent, so it comes from
+ * the baked faces' proportions (system/gfx/gfx_font_*.inc). */
 
-    block->align = align == CSS_TEXT_ALIGN_CENTER ? 1 : align == CSS_TEXT_ALIGN_RIGHT ? 2 : 0;
-    css_computed_font_size(style, &size, &unit);
-    block->face = css_unit_len2css_px(style, units, size, unit) >= INTTOFIX(18);
-    css_computed_background_color(style, &background);
-    if (background >> 24)
-    {
-        block->bg = webview_color_over(background, block->hasBg ? block->bg : g_page_bg);
-        block->hasBg = 1;
-    }
+static int webview_font_face(void *user, int size, bool bold, bool monospace)
+{
+    (void)user;
+    (void)bold;
+    return monospace ? SX_FONT_MONO : size >= 18 ? SX_FONT_UI_TITLE : SX_FONT_UI;
 }
 
-struct webview_dom_frame {
-    dom_node *node;
-    css_computed_style *style;
-    struct webview_mark previous;
-    struct webview_block previous_block;
-    int restore_inline;
-    int block;
+static int webview_font_width(void *user, int face, bool bold, const char *text, size_t length)
+{
+    struct sx_painter *painter = &g_app.ui.painter;
+    char small[256];
+    char *copy = length < sizeof(small) ? small : malloc(length + 1);
+    int characters = 0;
+    int width;
+    int previous;
+
+    (void)user;
+    for (size_t i = 0; i < length; ++i)
+    {
+        characters += ((unsigned char)text[i] & 0xc0) != 0x80;
+    }
+    if (copy == NULL)
+    {
+        return characters * 8;
+    }
+    memcpy(copy, text, length);
+    copy[length] = '\0';
+    previous = sx_painter_set_font(painter, face);
+    width = sx_painter_text_width(painter, copy);
+    (void)sx_painter_set_font(painter, previous);
+    if (copy != small)
+    {
+        free(copy);
+    }
+    return width + (bold ? characters : 0);
+}
+
+static void webview_font_metrics(void *user, int face, int *ascent, int *descent)
+{
+    struct sx_painter *painter = &g_app.ui.painter;
+    int previous = sx_painter_set_font(painter, face);
+    int height = sx_painter_text_height(painter);
+
+    (void)user;
+    (void)sx_painter_set_font(painter, previous);
+    *ascent = face == SX_FONT_UI_TITLE ? height * 12 / 17 : face == SX_FONT_MONO ? height * 13 / 16
+                                                                             : height * 11 / 13;
+    *descent = height - *ascent;
+}
+
+static const struct webengine_fonts k_webview_fonts = {
+    0, webview_font_face, webview_font_width, webview_font_metrics,
 };
-
-static void webview_begin_block(struct webview_dom_frame *frame, const css_unit_ctx *units,
-    int gap, int heading, int indent)
-{
-    webview_flush_text();
-    frame->previous_block = g_pending;
-    frame->block = 1;
-    g_pending.gap = gap;
-    g_pending.heading = heading;
-    g_pending.indent = indent;
-    webview_block_style(&g_pending, frame->style, units);
-}
-
-/* Keep the paragraph model for layout while reading its visual properties
- * from the cascade. Text decorations propagate through descendant runs. */
-static int webview_enter_element(struct webview_dom_frame *frame, const char *name,
-    const css_unit_ctx *units)
-{
-    dom_node *node = frame->node;
-    const css_computed_style *style = frame->style;
-    css_color color = 0;
-    uint8_t display = css_computed_display(style, 0);
-    int heading = name[0] == 'h' && name[1] >= '1' && name[1] <= '3' && name[2] == '\0'
-        ? name[1] - '0' : 0;
-
-    if (strcmp(name, "title") == 0)
-    {
-        dom_string *value = NULL;
-        if (dom_node_get_text_content(node, &value) != DOM_NO_ERR)
-        {
-            g_document_failed = 1;
-        }
-        if (value != NULL)
-        {
-            webview_set_title(dom_string_data(value), dom_string_byte_length(value));
-            dom_string_unref(value);
-        }
-        return 0;
-    }
-    /* Head normally has display:none; walk its children for the window title. */
-    if (strcmp(name, "head") == 0)
-    {
-        return 1;
-    }
-    if (display == CSS_DISPLAY_NONE || strcmp(name, "script") == 0 ||
-        strcmp(name, "template") == 0 || strcmp(name, "style") == 0)
-    {
-        return 0;
-    }
-    if (strcmp(name, "html") == 0 || strcmp(name, "body") == 0)
-    {
-        css_color background = 0;
-
-        css_computed_background_color(style, &background);
-        g_page_bg = webview_color_over(background, g_page_bg);
-        webview_block_style(&g_pending, style, units);
-        g_pending.hasBg = 0;
-    }
-    else if (strcmp(name, "hr") == 0)
-    {
-        webview_flush_text();
-        webview_push_literal("", 0, 1, 0, 4);
-        return 0;
-    }
-    else if (strcmp(name, "br") == 0)
-    {
-        webview_flush_text();
-        return 0;
-    }
-    else if (display == CSS_DISPLAY_LIST_ITEM)
-    {
-        webview_begin_block(frame, units, 1, 0, 1);
-    }
-    else if (display == CSS_DISPLAY_TABLE_CELL)
-    {
-        webview_begin_block(frame, units, 0, 0, 0);
-    }
-    else if (display == CSS_DISPLAY_BLOCK || display == CSS_DISPLAY_TABLE ||
-             display == CSS_DISPLAY_TABLE_ROW)
-    {
-        webview_begin_block(frame, units, heading == 1 ? 8 : heading > 0 ? 6 : 2, heading, 0);
-    }
-
-    frame->previous = g_inline;
-    css_computed_color(style, &color);
-    g_inline.color = color;
-    uint8_t weight = css_computed_font_weight(style);
-    g_inline.bold = weight == CSS_FONT_WEIGHT_BOLD || weight == CSS_FONT_WEIGHT_BOLDER ||
-        weight >= CSS_FONT_WEIGHT_700;
-    g_inline.underline |= (css_computed_text_decoration(style) & CSS_TEXT_DECORATION_UNDERLINE) != 0;
-    if (strcmp(name, "a") == 0)
-    {
-        dom_string *href = webview_attribute(node, "href");
-        if (href != NULL)
-        {
-            webview_open_anchor(dom_string_data(href));
-            dom_string_unref(href);
-        }
-    }
-    if (frame->previous.color != g_inline.color || frame->previous.bold != g_inline.bold ||
-        frame->previous.underline != g_inline.underline || frame->previous.link != g_inline.link)
-    {
-        frame->restore_inline = 1;
-        webview_push_mark();
-    }
-    if (strcmp(name, "img") == 0)
-    {
-        webview_cur_append_text(" [image] ", sizeof(" [image] ") - 1);
-    }
-    return 1;
-}
-
-static int webview_enter_node(struct webview_dom_frame *frame, struct webengine_styles *styles,
-    const css_computed_style *parent)
-{
-    dom_node *node = frame->node;
-    dom_node_type type;
-    dom_string *value = NULL;
-
-    if (dom_node_get_node_type(node, &type) != DOM_NO_ERR)
-    {
-        g_document_failed = 1;
-        return 0;
-    }
-    if (type == DOM_TEXT_NODE)
-    {
-        if (dom_node_get_node_value(node, &value) != DOM_NO_ERR)
-        {
-            g_document_failed = 1;
-        }
-        if (value != NULL)
-        {
-            webview_cur_append_text(dom_string_data(value), dom_string_byte_length(value));
-            dom_string_unref(value);
-        }
-        return 0;
-    }
-    if (type != DOM_ELEMENT_NODE)
-    {
-        return 0;
-    }
-    char name[16] = {0};
-    if (dom_node_get_node_name(node, &value) != DOM_NO_ERR)
-    {
-        g_document_failed = 1;
-        return 0;
-    }
-    size_t length = dom_string_byte_length(value);
-    if (length < sizeof(name))
-    {
-        const char *text = dom_string_data(value);
-        for (size_t i = 0; i < length; ++i)
-        {
-            char ch = text[i];
-            name[i] = ch >= 'A' && ch <= 'Z' ? (char)(ch + 'a' - 'A') : ch;
-        }
-    }
-    dom_string_unref(value);
-    frame->style = webengine_style_element(styles, (dom_element *)node, parent);
-    if (frame->style == NULL)
-    {
-        g_document_failed = 1;
-        return 0;
-    }
-    return webview_enter_element(frame, name, styles->units);
-}
-
-static void webview_leave_node(struct webview_dom_frame *frame)
-{
-    if (frame->block)
-    {
-        webview_flush_text();
-        g_pending = frame->previous_block;
-    }
-    if (frame->restore_inline)
-    {
-        g_inline = frame->previous;
-        webview_push_mark();
-    }
-}
-
-static void webview_release_frame(struct webview_dom_frame *frame)
-{
-    if (frame->style != NULL)
-    {
-        css_computed_style_destroy(frame->style);
-    }
-    dom_node_unref(frame->node);
-}
 
 static struct webengine_sheet_source webview_link_sheet(void *user, dom_element *element)
 {
@@ -801,68 +610,71 @@ static struct webengine_sheet_source webview_link_sheet(void *user, dom_element 
     };
 }
 
-static void webview_parse(void)
+/* The document's <title>, for the window and the status bar. */
+static void webview_find_title(dom_document *document)
+{
+    dom_string *name = NULL;
+    dom_nodelist *list = NULL;
+    dom_node *title = NULL;
+    dom_string *text = NULL;
+    uint32_t count = 0;
+
+    if (dom_string_create((const uint8_t *)"title", 5, &name) != DOM_NO_ERR)
+    {
+        return;
+    }
+    if (dom_document_get_elements_by_tag_name(document, name, &list) == DOM_NO_ERR && list != NULL &&
+        dom_nodelist_get_length(list, &count) == DOM_NO_ERR && count > 0 &&
+        dom_nodelist_item(list, 0, &title) == DOM_NO_ERR && title != NULL &&
+        dom_node_get_text_content(title, &text) == DOM_NO_ERR && text != NULL)
+    {
+        webview_set_title(dom_string_data(text), dom_string_byte_length(text));
+    }
+    dom_string_unref(text);
+    dom_node_unref(title);
+    if (list != NULL)
+    {
+        dom_nodelist_unref(list);
+    }
+    dom_string_unref(name);
+}
+
+/* The boxes of `document`, styled with the user-agent sheet, its own sheets
+ * and the fetched ones; NULL when that fails. */
+static struct webengine_tree *webview_build_tree(dom_document *document, const char *url,
+    struct webview_sheet *sheets)
 {
     struct webengine_styles styles;
-    struct webview_sheet *next_sheet = g_sheets;
-    dom_element *root = NULL;
-    struct webview_dom_frame *stack = NULL;
-    size_t depth = 0;
-    size_t capacity = 0;
+    struct webview_sheet *next_sheet = sheets;
+    struct webengine_tree *tree;
 
-    if (g_document == NULL || g_ua == NULL || webengine_styles_open(
-            &styles, g_document, g_path, g_ua, webview_link_sheet, &next_sheet) != 0)
+    if (document == NULL || g_ua == NULL || webengine_styles_open(
+            &styles, document, url, g_ua, webview_link_sheet, &next_sheet) != 0)
+    {
+        return NULL;
+    }
+    tree = webengine_tree_build(document, &styles, &k_webview_fonts);
+    webengine_styles_close(&styles);
+    return tree;
+}
+
+static void webview_attach_images(int load);
+static void webview_drop_images(void);
+static void webview_take_images(void);
+
+static void webview_parse(void)
+{
+    if (g_document != NULL)
+    {
+        webview_find_title(g_document);
+    }
+    g_tree = webview_build_tree(g_document, g_path, g_sheets);
+    if (g_tree == NULL)
     {
         g_document_failed = 1;
         return;
     }
-    if (dom_document_get_document_element(g_document, &root) != DOM_NO_ERR)
-    {
-        g_document_failed = 1;
-    }
-    dom_node *node = (dom_node *)root;
-    webview_push_mark();
-    /* Keep the node references and the composed parent styles on the heap. */
-    while (node != NULL && !g_document_failed)
-    {
-        struct webview_dom_frame *frames = webview_reserve(stack, &capacity, depth + 1, sizeof(*stack));
-        if (frames == NULL)
-        {
-            g_document_failed = 1;
-            break;
-        }
-        stack = frames;
-        stack[depth] = (struct webview_dom_frame){ .node = node };
-        css_computed_style *parent = depth == 0 ? NULL : stack[depth - 1].style;
-        node = NULL;
-        if (webview_enter_node(&stack[depth], &styles, parent) &&
-            dom_node_get_first_child(stack[depth].node, &node) != DOM_NO_ERR)
-        {
-            g_document_failed = 1;
-        }
-        ++depth;
-        while (node == NULL && depth > 0 && !g_document_failed)
-        {
-            struct webview_dom_frame *frame = &stack[--depth];
-            webview_leave_node(frame);
-            if (depth > 0 && dom_node_get_next_sibling(frame->node, &node) != DOM_NO_ERR)
-            {
-                g_document_failed = 1;
-            }
-            webview_release_frame(frame);
-        }
-    }
-    dom_node_unref(node);
-    while (depth > 0)
-    {
-        webview_release_frame(&stack[--depth]);
-    }
-    free(stack);
-    webengine_styles_close(&styles);
-    if (!g_document_failed)
-    {
-        webview_flush_text();
-    }
+    webview_attach_images(1);
 }
 
 /* ---- document loading ------------------------------------------------------ */
@@ -901,7 +713,7 @@ static void webview_refresh_status(void)
 
 static void webview_invalidate_layout(void)
 {
-    g_measured_width = -1;
+    g_layout_width = -1;
     WEBVIEW_SCROLL->value = 0;
     sxngui_app_request_repaint(&g_app);
 }
@@ -909,30 +721,33 @@ static void webview_invalidate_layout(void)
 static int webview_open_location(const char *location, int push, int hist_target);
 static void webview_navigate(const char *address, int push);
 
+/* The welcome page, shown with no file open: HTML of its own, laid out as
+ * any page is. */
+static const char k_webview_welcome[] =
+    "<h1>Web Viewer</h1>"
+    "<p>A minimal browser for local files and HTTP by name or IP, in the spirit of IE 1.1. "
+    "It lays pages out with CSS boxes, follows links and redirects, and shows source with "
+    "Ctrl+U.</p><hr>"
+    "<ul><li>Type a path or an http:// address up there and press Go (or Enter). "
+    "File &gt; Open (F3) works too: try /system/samples/welcome.html.</li>"
+    "<li>Double-clicking an .html file in Files opens it here.</li></ul>"
+    "<p>Pages load in the background, and their pictures after them: "
+    "Stop (Esc) drops a slow one.</p>";
+
 static void webview_show_welcome(void)
 {
+    dom_document *document;
+
     g_has_file = 0;
     g_path[0] = '\0';
     webview_reset_document();
     free(g_raw.data);
     g_raw = (struct webview_bytes){0};
     g_title[0] = '\0';
-    webview_push_literal("Web Viewer", 1, 0, 0, 0);
-    webview_push_literal(
-        "A minimal browser for local files and HTTP by name or IP, in the spirit "
-        "of IE 1.1. This version fetches pages, follows links and redirects, "
-        "paints a first CSS and shows source with Ctrl+U.",
-        0, 0, 0, 2);
-    webview_push_literal("", 0, 1, 0, 4);
-    webview_push_literal("Type a path or an http:// address up there "
-                      "and press Go (or Enter). File > Open (F3) works too: try "
-                      "/system/samples/welcome.html.",
-        0, 0, 1, 2);
-    webview_push_literal("Double-clicking an .html file in Files opens it here.", 0, 0, 1, 1);
-    webview_push_literal(
-        "Pages load in the background: Stop (Esc) drops a slow one. "
-        "Not in this version: images.",
-        0, 0, 0, 2);
+    document = webengine_parse_html((const uint8_t *)k_webview_welcome, sizeof(k_webview_welcome) - 1,
+        NULL, NULL, 0);
+    g_tree = webview_build_tree(document, "", NULL);
+    dom_node_unref(document);
     webview_refresh_status();
     webview_invalidate_layout();
 }
@@ -984,43 +799,6 @@ static void webview_free_sheets(struct webview_sheet *sheets)
     }
 }
 
-/* View Source: the raw buffer as plain lines, no tag stripping and no entity
- * decoding (source must show &amp; as typed). Control bytes are dropped, tabs
- * become two spaces so columns survive. */
-static void webview_build_source(void)
-{
-    size_t cursor = 0;
-
-    while (cursor < g_raw.length && !g_document_failed)
-    {
-        g_cur.length = 0;
-        while (cursor < g_raw.length)
-        {
-            unsigned char value = (unsigned char)g_raw.data[cursor++];
-            int result = 0;
-
-            if (value == '\n')
-            {
-                break;
-            }
-            if (value == '\t')
-            {
-                result = webview_append(&g_cur, "  ", 2);
-            }
-            else if (value >= 32 && value != 127)
-            {
-                result = webview_append(&g_cur, &value, 1);
-            }
-            if (result != 0)
-            {
-                g_document_failed = 1;
-                return;
-            }
-        }
-        (void)webview_push_para(g_cur.data, (int)g_cur.length, 0, 0, 0, 0);
-    }
-}
-
 /* The window title names the page, as "<title> - Web Viewer". */
 static void webview_update_title(void)
 {
@@ -1045,7 +823,10 @@ static void webview_render_current(void)
     g_title[0] = '\0';
     if (g_show_source || g_plain)
     {
-        webview_build_source();
+        /* View Source and text/plain: the bytes as they came, lines kept. */
+        g_tree = webengine_tree_text(g_raw.data != NULL ? g_raw.data : "", g_raw.length, 16,
+            &k_webview_fonts);
+        g_document_failed = g_tree == NULL;
     }
     else
     {
@@ -1058,10 +839,6 @@ static void webview_render_current(void)
     }
     else
     {
-        if (g_para_count == 0)
-        {
-            webview_push_literal("(Empty document)", 0, 0, 0, 0);
-        }
         webview_refresh_status();
     }
     webview_update_title();
@@ -1082,9 +859,15 @@ static void webview_render_current(void)
  * Stop and closing the window set the cancel event, which every wait of the
  * worker checks first; the worker hands results back through sxngui_app_wake,
  * and on_wake takes them on the UI thread.
+ *
+ * The page's pictures have threads of their own, WEBVIEW_PICTURE_THREADS of
+ * them, each with its own resolver, client and cancel event, taking jobs from
+ * one queue under the same lock: a picture that stalls holds one thread, not
+ * the pictures after it, nor the next navigation.
  */
 
 #define WEBVIEW_WORKER_STACK (64 * 1024)
+#define WEBVIEW_PICTURE_THREADS 3
 
 enum webview_load_outcome
 {
@@ -1138,6 +921,12 @@ static int g_result_ready;
 static uint32_t g_progress_id;
 static char g_progress[WEBVIEW_STATUS_CAPACITY];
 static int g_progress_percent;
+/* Pictures waiting for a picture thread, first to go first. */
+static struct webview_image_job *g_images_queue;
+static struct webview_image_job **g_images_tail = &g_images_queue;
+/* Pictures the picture threads have fetched, oldest last. */
+static struct webview_image_job *g_images_done;
+static int g_pictures_quit;
 
 static long g_work_event = -1;   /* auto-reset: a request, or quitting, is waiting */
 static long g_cancel_event = -1; /* manual-reset: drop what is being loaded */
@@ -1146,6 +935,22 @@ static unsigned char g_worker_stack[WEBVIEW_WORKER_STACK] __attribute__((aligned
 
 /* The worker's own. */
 static struct sxndns_resolver g_resolver;
+
+/* A picture thread: what it owns, and its cancel event (manual-reset), reset
+ * as it takes a job, so a cancel set after that point is for that job. */
+struct webview_picture_thread
+{
+    long thread;
+    long cancel;
+    struct sxndns_resolver resolver;
+    struct sxnhttp_client http;
+    struct sxnhttp_response response;
+    unsigned char stack[WEBVIEW_WORKER_STACK] __attribute__((aligned(16)));
+};
+
+static struct webview_picture_thread g_picture_threads[WEBVIEW_PICTURE_THREADS];
+static int g_picture_thread_count;
+static long g_picture_event = -1; /* auto-reset: a job, or quitting, is waiting */
 
 /* The UI's own: the DNS server the next request carries (--dns, dns://). The
  * worker hands it to its resolver, which empties its cache when it changes. */
@@ -1512,6 +1317,166 @@ static void webview_fetch_sheets(const struct webview_request *request, struct w
     }
 }
 
+static int webview_image_head(void *user, const struct sxnhttp_response *response)
+{
+    (void)user;
+    return response->status < 200 || response->status >= 300;
+}
+
+/* Keeps a picture's bytes, up to what one picture may take. */
+static long webview_image_body(void *user, const unsigned char *data, size_t length)
+{
+    struct webview_bytes *body = user;
+
+    if (body->length + length > WEBVIEW_IMAGE_FILE_MAX)
+    {
+        return -1;
+    }
+    return webview_append(body, data, length);
+}
+
+/* On a picture thread: one picture, fetched, decoded and handed to the UI,
+ * unless a cancel came for it. */
+static void webview_fetch_picture(struct webview_picture_thread *self, struct webview_image_job *job)
+{
+    struct webview_bytes body = {0};
+    struct sxnhttp_request load = {
+        .url = job->url,
+        .cancel = self->cancel,
+        .user_agent = "SavanXP-WebViewer/" SAVANXP_VERSION_STRING,
+        .user = &body,
+        .head = webview_image_head,
+        .sink = webview_image_body,
+        .sink_keep_total = 1,
+    };
+
+    sxndns_set_server(&self->resolver, &job->dns);
+    long status = sxnhttp_get(&self->http, &load, &self->response);
+    job->ok = status == 0 && (self->response.flags & SXNHTTP_RESPONSE_HEAD_ONLY) == 0 && body.data != NULL &&
+        webview_decode_image((const unsigned char *)body.data, body.length, &job->decoded) == 0;
+    free(body.data);
+    if (status == SXNHTTP_ERROR_CANCELLED)
+    {
+        webview_free_jobs(job);
+        return;
+    }
+    webview_lock();
+    job->next = g_images_done;
+    g_images_done = job;
+    webview_unlock();
+    (void)sxngui_app_wake(&g_app);
+}
+
+/* A picture thread: takes the queue's first job while there is one, and
+ * wakes a sibling when it leaves more behind. */
+static void webview_picture_main(void *argument)
+{
+    struct webview_picture_thread *self = argument;
+
+    sxnhttp_client_init(&self->http, &self->resolver);
+    for (;;)
+    {
+        struct webview_image_job *job = NULL;
+        int more = 0;
+
+        webview_lock();
+        if (g_pictures_quit)
+        {
+            webview_unlock();
+            (void)sxn_event_set(g_picture_event);
+            sxn_thread_exit(0);
+        }
+        if (g_images_queue != NULL)
+        {
+            job = g_images_queue;
+            g_images_queue = job->next;
+            if (g_images_queue == NULL)
+            {
+                g_images_tail = &g_images_queue;
+            }
+            job->next = NULL;
+            more = g_images_queue != NULL;
+            (void)sxn_event_reset(self->cancel);
+        }
+        webview_unlock();
+        if (job == NULL)
+        {
+            (void)sxn_wait_one(g_picture_event, -1);
+            continue;
+        }
+        if (more)
+        {
+            (void)sxn_event_set(g_picture_event);
+        }
+        webview_fetch_picture(self, job);
+    }
+}
+
+/* Under the lock: the queue is emptied and every picture in flight is
+ * cancelled. */
+static void webview_cancel_pictures_locked(void)
+{
+    webview_free_jobs(g_images_queue);
+    g_images_queue = NULL;
+    g_images_tail = &g_images_queue;
+    for (int i = 0; i < g_picture_thread_count; ++i)
+    {
+        (void)sxn_event_set(g_picture_threads[i].cancel);
+    }
+}
+
+/* Starts the picture threads; the window loads no remote picture without
+ * them. */
+static void webview_start_pictures(void)
+{
+    g_picture_event = sxn_event_create(0);
+    if (g_picture_event < 0)
+    {
+        return;
+    }
+    for (int i = 0; i < WEBVIEW_PICTURE_THREADS; ++i)
+    {
+        struct webview_picture_thread *thread = &g_picture_threads[i];
+
+        sxndns_init(&thread->resolver);
+        thread->cancel = sxn_event_create(SXN_EVENT_MANUAL_RESET);
+        if (thread->cancel < 0)
+        {
+            break;
+        }
+        thread->thread = sxn_thread_create(webview_picture_main, thread, thread->stack + sizeof(thread->stack), 0);
+        if (thread->thread < 0)
+        {
+            break;
+        }
+        g_picture_thread_count = i + 1;
+    }
+}
+
+/* Closing the window: the picture threads drop their loads and end. */
+static void webview_stop_pictures(void)
+{
+    int ended = 1;
+
+    webview_lock();
+    g_pictures_quit = 1;
+    webview_cancel_pictures_locked();
+    webview_unlock();
+    (void)sxn_event_set(g_picture_event);
+    for (int i = 0; i < g_picture_thread_count; ++i)
+    {
+        if (sxn_wait_one(g_picture_threads[i].thread, 2000) < 0)
+        {
+            ended = 0;
+        }
+    }
+    if (ended)
+    {
+        webview_free_jobs(g_images_done);
+        g_images_done = NULL;
+    }
+}
+
 /* The worker thread: one request at a time, each with the cancel event
  * cleared as it is taken, so a cancel set after that point is for it. */
 static void webview_worker_main(void *argument)
@@ -1545,9 +1510,9 @@ static void webview_worker_main(void *argument)
         {
             continue;
         }
+        sxndns_set_server(&g_resolver, &request.dns);
         memset(&result, 0, sizeof(result));
         result.id = request.id;
-        sxndns_set_server(&g_resolver, &request.dns);
         if (request.sheets != NULL)
         {
             webview_fetch_sheets(&request, &result);
@@ -1618,11 +1583,15 @@ static int webview_cancel_navigation(void)
     return 1;
 }
 
-/* Stop (the toolbar's Stop, Esc, View > Stop): the page on screen stays. */
+static int webview_stop_images(void);
+static int webview_pictures_pending(void);
+
+/* Stop (the toolbar's Stop, Esc, View > Stop): the page on screen stays,
+ * and so do the pictures it has; those still loading fail. */
 static void webview_stop(void)
 {
     webview_status_takes_over();
-    if (webview_cancel_navigation())
+    if (webview_cancel_navigation() | webview_stop_images())
     {
         snprintf(g_status, sizeof(g_status), "Stopped.");
         webview_sync_address();
@@ -1764,6 +1733,7 @@ static void webview_commit_page(struct webview_result *result, dom_document *doc
 
     g_nav.id = 0;
     webview_set_loading(0);
+    webview_drop_images();
     free(g_raw.data);
     webview_free_sheets(g_sheets);
     dom_node_unref(g_document);
@@ -1836,6 +1806,7 @@ static void on_wake(struct sxngui_app *app)
 
     (void)app;
     webview_download_wake();
+    webview_take_images();
     webview_lock();
     if (g_progress_id != 0 && g_progress_id == nav.id)
     {
@@ -1943,6 +1914,262 @@ static void webview_stop_worker(void)
     }
 }
 
+
+/* ---- the page's pictures ------------------------------------------------------ */
+
+/* Where an <img src> of the page points: an http(s) URL, or a local path
+ * from a local page. A page loaded over https:// takes only https://
+ * pictures, as it takes only https:// stylesheets. 0, or -1. */
+static int webview_resolve_image(const char *src, char *out, size_t capacity)
+{
+    if (webview_resolve_against(g_path, src, out, capacity) != 0)
+    {
+        return -1;
+    }
+    if (webview_location_is_http(out))
+    {
+        return strncmp(g_path, "https://", 8) == 0 && strncmp(out, "https://", 8) != 0 ? -1 : 0;
+    }
+    if (webview_location_is_http(g_path))
+    {
+        return -1;
+    }
+    if (strncmp(out, "file://", 7) == 0)
+    {
+        memmove(out, out + 7, strlen(out + 7) + 1);
+    }
+    return out[0] == '/' && out[1] != '/' ? 0 : -1;
+}
+
+static struct webview_picture *webview_picture_for(const char *url)
+{
+    for (struct webview_picture *picture = g_pictures; picture != NULL; picture = picture->next)
+    {
+        if (strcmp(picture->url, url) == 0)
+        {
+            return picture;
+        }
+    }
+    struct webview_picture *picture = calloc(1, sizeof(*picture));
+    if (picture != NULL)
+    {
+        snprintf(picture->url, sizeof(picture->url), "%s", url);
+        picture->state = WEBENGINE_IMAGE_LOADING;
+        picture->next = g_pictures;
+        g_pictures = picture;
+    }
+    return picture;
+}
+
+/* A local picture, read and decoded at once. */
+static void webview_load_local_picture(struct webview_picture *picture)
+{
+    struct webview_bytes bytes = {0};
+    struct webview_decoded decoded = {0};
+
+    picture->state = WEBENGINE_IMAGE_FAILED;
+    if (webview_read_file(picture->url, &bytes) == NULL && bytes.length <= WEBVIEW_IMAGE_FILE_MAX &&
+        webview_decode_image((const unsigned char *)bytes.data, bytes.length, &decoded) == 0)
+    {
+        webview_picture_take(picture, &decoded);
+    }
+    free(bytes.data);
+}
+
+/* Gives the tree's images what the page has of them. With `load`, a local
+ * picture is loaded at once and the remote ones not asked for yet go to
+ * the picture threads' queue, in the order of the page. */
+static void webview_attach_images(int load)
+{
+    struct webview_image_job *jobs = NULL;
+    struct webview_image_job **tail = &jobs;
+
+    if (g_tree == NULL)
+    {
+        return;
+    }
+    if (g_tree_pictures == NULL && g_tree->image_count > 0)
+    {
+        g_tree_pictures = calloc(g_tree->image_count, sizeof(*g_tree_pictures));
+        if (g_tree_pictures == NULL)
+        {
+            for (size_t i = 0; i < g_tree->image_count; ++i)
+            {
+                g_tree->images[i].state = WEBENGINE_IMAGE_FAILED;
+            }
+            return;
+        }
+    }
+    for (size_t i = 0; i < g_tree->image_count; ++i)
+    {
+        struct webengine_image *image = &g_tree->images[i];
+        struct webview_picture *picture = g_tree_pictures[i];
+        char url[SXNHTTP_URL_CAP];
+
+        if (picture == NULL)
+        {
+            if (image->url == NULL || webview_resolve_image(image->url, url, sizeof(url)) != 0 ||
+                (picture = webview_picture_for(url)) == NULL)
+            {
+                image->state = WEBENGINE_IMAGE_FAILED;
+                continue;
+            }
+            g_tree_pictures[i] = picture;
+        }
+        if (load && picture->state == WEBENGINE_IMAGE_LOADING && !picture->requested)
+        {
+            if (!webview_location_is_http(picture->url))
+            {
+                webview_load_local_picture(picture);
+            }
+            else if (g_picture_thread_count == 0)
+            {
+                picture->state = WEBENGINE_IMAGE_FAILED;
+            }
+            else
+            {
+                struct webview_image_job *job = calloc(1, sizeof(*job));
+
+                if (job == NULL)
+                {
+                    picture->state = WEBENGINE_IMAGE_FAILED;
+                }
+                else
+                {
+                    job->page = g_page_id;
+                    job->dns = g_dns_server;
+                    snprintf(job->url, sizeof(job->url), "%s", picture->url);
+                    *tail = job;
+                    tail = &job->next;
+                    picture->requested = 1;
+                }
+            }
+        }
+        image->state = picture->state;
+        image->width = picture->width;
+        image->height = picture->height;
+    }
+    if (jobs == NULL)
+    {
+        return;
+    }
+    webview_lock();
+    *g_images_tail = jobs;
+    g_images_tail = tail;
+    webview_unlock();
+    (void)sxn_event_set(g_picture_event);
+    webview_refresh_commands();
+}
+
+/* A new page: the last one's pictures go, and the picture threads stop
+ * fetching them. */
+static void webview_drop_images(void)
+{
+    if (++g_page_id == 0)
+    {
+        ++g_page_id;
+    }
+    free(g_tree_pictures);
+    g_tree_pictures = NULL;
+    webview_free_pictures();
+    webview_lock();
+    webview_cancel_pictures_locked();
+    webview_unlock();
+}
+
+/* Some picture of the page is still on its way: Stop stops it. */
+static int webview_pictures_pending(void)
+{
+    for (const struct webview_picture *picture = g_pictures; picture != NULL; picture = picture->next)
+    {
+        if (picture->requested)
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The pictures still loading fail, and the picture threads stop fetching
+ * them. 1 if there were any. */
+static int webview_stop_images(void)
+{
+    int any = 0;
+
+    for (struct webview_picture *picture = g_pictures; picture != NULL; picture = picture->next)
+    {
+        if (picture->requested)
+        {
+            picture->requested = 0;
+            picture->state = WEBENGINE_IMAGE_FAILED;
+            any = 1;
+        }
+    }
+    if (!any)
+    {
+        return 0;
+    }
+    webview_lock();
+    webview_cancel_pictures_locked();
+    webview_unlock();
+    webview_attach_images(0);
+    g_layout_width = -1;
+    sxngui_app_request_repaint(&g_app);
+    webview_refresh_commands();
+    return 1;
+}
+
+/* On the UI thread: the pictures the picture threads have finished. The page is laid
+ * out again, where it was scrolled to, when one of them is its own. */
+static void webview_take_images(void)
+{
+    struct webview_image_job *done;
+    int changed = 0;
+
+    webview_lock();
+    done = g_images_done;
+    g_images_done = NULL;
+    webview_unlock();
+    while (done != NULL)
+    {
+        struct webview_image_job *job = done;
+
+        done = job->next;
+        job->next = NULL;
+        if (job->page == g_page_id)
+        {
+            for (struct webview_picture *picture = g_pictures; picture != NULL; picture = picture->next)
+            {
+                if (picture->requested && strcmp(picture->url, job->url) == 0)
+                {
+                    picture->requested = 0;
+                    if (job->ok)
+                    {
+                        webview_picture_take(picture, &job->decoded);
+                        job->decoded.pixels = NULL;
+                    }
+                    else
+                    {
+                        picture->state = WEBENGINE_IMAGE_FAILED;
+                    }
+                    changed = 1;
+                    break;
+                }
+            }
+        }
+        webview_free_jobs(job);
+    }
+    if (changed && g_tree != NULL && !g_show_source && !g_plain)
+    {
+        webview_attach_images(0);
+        g_layout_width = -1;
+        sxngui_app_request_repaint(&g_app);
+    }
+    if (changed)
+    {
+        webview_refresh_commands();
+    }
+}
 
 /* The single front door for every navigation: address bar, links, history,
  * dialogs, argv. Resolves `location` against the current page. A local file
@@ -2157,108 +2384,16 @@ static void webview_navigate(const char *address, int push)
 
 /* ---- layout and painting ----------------------------------------------------
  *
- * Paragraphs are wrapped against the live viewport width on every paint, so a
- * resize reflows for free. Measuring and drawing share webview_next_line: the
- * measure pass runs first (only when the width changed), then the draw pass
- * reuses it with a scroll offset.
+ * The engine lays the page out (docs/desktop/WEBVIEWER_ENGINE.md) at the
+ * width of the page's area, again only when that width changes, so a resize
+ * reflows. Painting walks the blocks for their backgrounds and borders, then
+ * the line fragments for inline boxes, text and markers, skipping what lies
+ * outside the visible area.
  */
-
-/* Cuts the next visual line and reports its byte range in the paragraph. */
-static int webview_bold_extra(int para, int start, int end);
-
-static int webview_next_line(struct sx_painter *painter, int para, int *start, int avail,
-    char out[WEBVIEW_LINE_BUFFER])
-{
-    const char *text = g_paras[para].text;
-    int length = g_paras[para].length;
-    int offset = *start;
-    int end;
-    int limit;
-    int accepted;
-    char trial[WEBVIEW_LINE_BUFFER];
-
-    while (offset < length && text[offset] == ' ')
-    {
-        ++offset;
-    }
-    if (offset >= length)
-    {
-        return -1;
-    }
-    *start = offset;
-    limit = length - offset < WEBVIEW_LINE_BUFFER ? length : offset + WEBVIEW_LINE_BUFFER - 1;
-    while (limit > offset + 1 && limit < length && ((unsigned char)text[limit] & 0xc0) == 0x80)
-    {
-        --limit;
-    }
-    accepted = offset;
-    end = offset;
-    while (end < limit)
-    {
-        int count;
-
-        while (end < limit && text[end] == ' ')
-        {
-            ++end;
-        }
-        if (end == limit)
-        {
-            break;
-        }
-        while (end < limit && text[end] != ' ')
-        {
-            ++end;
-        }
-        if (accepted > offset && end == limit && limit < length && text[limit] != ' ')
-        {
-            break;
-        }
-        count = end - offset;
-        memcpy(trial, text + offset, (size_t)count);
-        trial[count] = '\0';
-        if (sx_painter_text_width(painter, trial) + webview_bold_extra(para, offset, end) > avail)
-        {
-            if (accepted == offset)
-            {
-                /* A word wider than a line still advances, at a UTF-8 boundary. */
-                while (end > offset)
-                {
-                    int shorter = end - 1;
-
-                    while (shorter > offset && ((unsigned char)text[shorter] & 0xc0) == 0x80)
-                    {
-                        --shorter;
-                    }
-                    if (shorter == offset)
-                    {
-                        break;
-                    }
-                    end = shorter;
-                    trial[end - offset] = '\0';
-                    if (sx_painter_text_width(painter, trial) + webview_bold_extra(para, offset, end) <= avail)
-                    {
-                        break;
-                    }
-                }
-                accepted = end;
-            }
-            break;
-        }
-        accepted = end;
-    }
-    memcpy(out, text + offset, (size_t)(accepted - offset));
-    out[accepted - offset] = '\0';
-    return accepted;
-}
-
-static int webview_line_height(struct sx_painter *painter, int heading)
-{
-    return sx_painter_text_height(painter) + (heading ? 6 : 2);
-}
 
 static int webview_page_height(void)
 {
-    int height = g_view.height - 2 * (SXGUI_BORDER_SUNKEN + SXGUI_TEXT_PAD);
+    int height = g_view.height - 2 * SXGUI_BORDER_SUNKEN;
 
     return height > 0 ? height : 1;
 }
@@ -2266,6 +2401,13 @@ static int webview_page_height(void)
 static int webview_scroll_max(void)
 {
     int max = g_total_height - webview_page_height();
+
+    /* overflow: hidden on the viewport: the page does not scroll (CSS 2.1
+     * 11.1.1). */
+    if (g_tree != NULL && g_tree->viewport_overflow == CSS_OVERFLOW_HIDDEN)
+    {
+        return 0;
+    }
 
     return max > 0 ? max : 0;
 }
@@ -2289,41 +2431,25 @@ static void webview_set_scroll(int value)
     }
 }
 
-static void webview_measure(struct sx_painter *painter, int avail)
+/* Lays the page out in the page's area, `width` wide, and sizes the scroll
+ * bar after it. The area's height is the viewport of fixed boxes. */
+static void webview_measure(int width)
 {
-    int index;
-    int height = 0;
-    char line[WEBVIEW_LINE_BUFFER];
-
-    for (index = 0; index < g_para_count; ++index)
+    g_layout_width = width;
+    g_layout_height = webview_page_height();
+    g_total_height = 0;
+    if (g_tree != NULL)
     {
-        int offset = 0;
-        int next;
-
-        int top = height;
-
-        if (g_paras[index].rule)
+        if (webengine_layout(g_tree, &k_webview_fonts, width, g_layout_height) == 0)
         {
-            g_paras[index].height = 4 + 10;
-            height += g_paras[index].height;
-            continue;
+            g_total_height = g_tree->height;
         }
-        (void)sx_painter_set_font(painter, g_paras[index].face ? SX_FONT_UI_TITLE : SX_FONT_UI);
-        if (index > 0)
+        else
         {
-            height += g_paras[index].gap;
+            webview_reset_document();
+            snprintf(g_status, sizeof(g_status), "Not enough memory to lay out this document.");
         }
-        while ((next = webview_next_line(painter, index, &offset, avail, line)) >= 0)
-        {
-            height += webview_line_height(painter, g_paras[index].heading);
-            offset = next;
-        }
-        height += g_paras[index].heading ? 4 : 2;
-        g_paras[index].height = height - top;
     }
-    (void)sx_painter_set_font(painter, SX_FONT_UI);
-    g_total_height = height;
-    g_measured_width = avail;
     WEBVIEW_SCROLL->range_max = webview_scroll_max();
     WEBVIEW_SCROLL->page = webview_page_height();
     if (WEBVIEW_SCROLL->value > WEBVIEW_SCROLL->range_max)
@@ -2332,141 +2458,412 @@ static void webview_measure(struct sx_painter *painter, int avail)
     }
 }
 
-/* Extra width of [start, end): one pixel per bold character for the
- * double-strike. Whole-paragraph bold counts everything. */
-static int webview_bold_extra(int para, int start, int end)
+/* The canvas behind everything: the page's colour over the field's. */
+static uint32_t webview_canvas(void)
 {
-    int extra = 0;
-    int i;
+    return g_tree != NULL ? webview_color_over(g_tree->canvas, SXGUI_COLOR_FIELD) : SXGUI_COLOR_FIELD;
+}
 
-    if (end <= start)
-    {
-        return 0;
-    }
-    for (i = g_paras[para].first_run; i < g_paras[para].first_run + g_paras[para].run_count; ++i)
-    {
-        int run_start;
-        int run_end;
+/* What is painted behind `box`: the backgrounds of it and its ancestors,
+ * composed over the canvas, for colours with an alpha channel. */
+static uint32_t webview_backdrop(const struct webengine_box *box)
+{
+    const struct webengine_box *chain[32];
+    int count = 0;
+    uint32_t color;
 
-        if (g_runs[i].start >= end)
-        {
-            break;
-        }
-        if (!g_runs[i].bold)
+    for (; box != NULL && count < 32; box = box->parent)
+    {
+        if (box->type != WEBENGINE_BOX_BLOCK && box->type != WEBENGINE_BOX_INLINE)
         {
             continue;
         }
-        run_start = g_runs[i].start > start ? g_runs[i].start : start;
-        run_end = g_runs[i].start + g_runs[i].length < end ? g_runs[i].start + g_runs[i].length
-                                                           : end;
-        if (run_end > run_start)
+        if ((box->style->background >> 24) != 0 && box != g_tree->canvas_source)
         {
-            extra += run_end - run_start;
-        }
-    }
-    return extra;
-}
-
-/* One text run: double-strike when bold (the bitmap fake-bold). */
-static void webview_draw_run_text(struct sx_painter *painter, int x, int y, const char *text,
-    uint32_t color, int bold)
-{
-    sx_painter_draw_text(painter, x, y, text, color);
-    if (bold)
-    {
-        sx_painter_draw_text(painter, x + 1, y, text, color);
-    }
-}
-
-/* Width of the first `length` bytes of `text` in the painter's active font. */
-static int webview_prefix_width(struct sx_painter *painter, const char *text, int length)
-{
-    char piece[WEBVIEW_LINE_BUFFER];
-    int copy = length;
-
-    if (copy < 0)
-    {
-        copy = 0;
-    }
-    if (copy >= (int)sizeof(piece))
-    {
-        copy = (int)sizeof(piece) - 1;
-    }
-    memcpy(piece, text, (size_t)copy);
-    piece[copy] = '\0';
-    return sx_painter_text_width(painter, piece);
-}
-
-/* Paints each styled run once and records clickable glyph spans. */
-static void webview_paint_runs(struct sx_painter *painter, int para, int start,
-    int end, int x, int y, int height, uint32_t background)
-{
-    const char *text = g_paras[para].text;
-    int i;
-
-    for (i = g_paras[para].first_run; i < g_paras[para].first_run + g_paras[para].run_count; ++i)
-    {
-        int run_start;
-        int run_end;
-        int x1;
-        int x2;
-        char piece[WEBVIEW_LINE_BUFFER];
-        int piece_length;
-        uint32_t color;
-
-        if (g_runs[i].start >= end)
-        {
-            break;
-        }
-        run_start = g_runs[i].start > start ? g_runs[i].start : start;
-        run_end = g_runs[i].start + g_runs[i].length < end ? g_runs[i].start + g_runs[i].length : end;
-        if (run_end <= run_start)
-        {
-            continue;
-        }
-        color = webview_color_over(g_runs[i].color, background);
-        x1 = x + webview_prefix_width(painter, text + start, run_start - start) +
-            webview_bold_extra(para, start, run_start);
-        x2 = x + webview_prefix_width(painter, text + start, run_end - start) +
-            webview_bold_extra(para, start, run_end);
-        piece_length = run_end - run_start;
-        if (piece_length >= (int)sizeof(piece))
-        {
-            piece_length = (int)sizeof(piece) - 1;
-        }
-        memcpy(piece, text + run_start, (size_t)piece_length);
-        piece[piece_length] = '\0';
-        webview_draw_run_text(painter, x1, y, piece, color, g_runs[i].bold);
-        if (g_runs[i].underline && x2 > x1)
-        {
-            sx_painter_hline(painter, x1, y + height - 3, x2 - x1, color);
-        }
-        if (g_runs[i].link >= 0)
-        {
-            struct webview_link_run *runs = webview_reserve(g_link_runs, &g_link_runs_capacity,
-                g_link_run_count + 1, sizeof(*runs));
-
-            if (runs != NULL)
+            chain[count++] = box;
+            if ((box->style->background >> 24) == 255)
             {
-                g_link_runs = runs;
-                g_link_runs[g_link_run_count++] = (struct webview_link_run){
-                    .link = g_runs[i].link, .x1 = x1, .x2 = x2, .y = y, .height = height,
-                };
+                break;
             }
         }
     }
+    color = webview_canvas();
+    while (count > 0)
+    {
+        color = webview_color_over(chain[--count]->style->background, color);
+    }
+    return color;
 }
 
+static uint32_t webview_shade(uint32_t color, int light)
+{
+    uint32_t result = 0;
+
+    for (unsigned shift = 0; shift < 24; shift += 8)
+    {
+        unsigned value = (color >> shift) & 255;
+
+        value = light ? value + (255 - value) * 3 / 4 : value;
+        result |= value << shift;
+    }
+    return result;
+}
+
+/* One side of a border as a band, dashed or dotted when its style says. */
+static void webview_border_band(struct sx_painter *painter, struct sx_rect band, uint8_t style,
+    int horizontal, uint32_t color)
+{
+    int length = horizontal ? band.width : band.height;
+    int thickness = horizontal ? band.height : band.width;
+    int on = style == CSS_BORDER_STYLE_DOTTED ? thickness : thickness * 3;
+
+    if (style != CSS_BORDER_STYLE_DOTTED && style != CSS_BORDER_STYLE_DASHED)
+    {
+        if (style == CSS_BORDER_STYLE_DOUBLE && thickness >= 3)
+        {
+            int line = (thickness + 1) / 3;
+
+            sx_painter_fill_rect(painter, horizontal
+                ? sx_rect_make(band.x, band.y, band.width, line) : sx_rect_make(band.x, band.y, line, band.height),
+                color);
+            sx_painter_fill_rect(painter, horizontal
+                ? sx_rect_make(band.x, band.y + thickness - line, band.width, line)
+                : sx_rect_make(band.x + thickness - line, band.y, line, band.height), color);
+            return;
+        }
+        sx_painter_fill_rect(painter, band, color);
+        return;
+    }
+    if (on < 1)
+    {
+        on = 1;
+    }
+    for (int offset = 0; offset < length; offset += on * 2)
+    {
+        int piece = offset + on <= length ? on : length - offset;
+
+        sx_painter_fill_rect(painter, horizontal
+            ? sx_rect_make(band.x + offset, band.y, piece, band.height)
+            : sx_rect_make(band.x, band.y + offset, band.width, piece), color);
+    }
+}
+
+/* A box's borders around (x, y, width, height), its border box. inset,
+ * outset, groove and ridge shade the colour, lighter on one pair of sides. */
+static void webview_paint_borders(struct sx_painter *painter, const struct webengine_box_style *style,
+    int x, int y, int width, int height, int left_edge, int right_edge, uint32_t backdrop)
+{
+    const int top = style->border_width[WEBENGINE_TOP];
+    const int bottom = style->border_width[WEBENGINE_BOTTOM];
+    const int left = left_edge ? style->border_width[WEBENGINE_LEFT] : 0;
+    const int right = right_edge ? style->border_width[WEBENGINE_RIGHT] : 0;
+    const struct sx_rect bands[4] = {
+        sx_rect_make(x, y, width, top),
+        sx_rect_make(x + width - right, y + top, right, height - top - bottom),
+        sx_rect_make(x, y + height - bottom, width, bottom),
+        sx_rect_make(x, y + top, left, height - top - bottom),
+    };
+
+    for (int side = 0; side < 4; ++side)
+    {
+        uint8_t kind = style->border_style[side];
+        uint32_t color;
+        int light = 0;
+
+        if (bands[side].width <= 0 || bands[side].height <= 0)
+        {
+            continue;
+        }
+        color = webview_color_over(style->border_color[side], backdrop);
+        if (kind == CSS_BORDER_STYLE_INSET || kind == CSS_BORDER_STYLE_GROOVE)
+        {
+            light = side == WEBENGINE_BOTTOM || side == WEBENGINE_RIGHT;
+        }
+        else if (kind == CSS_BORDER_STYLE_OUTSET || kind == CSS_BORDER_STYLE_RIDGE)
+        {
+            light = side == WEBENGINE_TOP || side == WEBENGINE_LEFT;
+        }
+        webview_border_band(painter, bands[side], kind, side == WEBENGINE_TOP || side == WEBENGINE_BOTTOM,
+            webview_shade(color, light));
+    }
+}
+
+static int webview_visible(const struct webengine_box_style *style)
+{
+    return style->visibility != CSS_VISIBILITY_HIDDEN && style->visibility != CSS_VISIBILITY_COLLAPSE;
+}
+
+/* An image's picture in the content box of its border box (x, y, width,
+ * height), scaled to it; a broken image's frame when it failed. Nothing
+ * while it loads. */
+static void webview_paint_image(struct sx_painter *painter, const struct webengine_box *box, int x, int y,
+    int width, int height)
+{
+    const struct webview_picture *picture = g_tree_pictures != NULL && box->image >= 0 &&
+        (size_t)box->image < g_tree->image_count ? g_tree_pictures[box->image] : NULL;
+    struct sx_rect content = sx_rect_make(
+        x + box->border[WEBENGINE_LEFT] + box->padding[WEBENGINE_LEFT],
+        y + box->border[WEBENGINE_TOP] + box->padding[WEBENGINE_TOP],
+        width - box->border[WEBENGINE_LEFT] - box->padding[WEBENGINE_LEFT] - box->padding[WEBENGINE_RIGHT] -
+            box->border[WEBENGINE_RIGHT],
+        height - box->border[WEBENGINE_TOP] - box->padding[WEBENGINE_TOP] - box->padding[WEBENGINE_BOTTOM] -
+            box->border[WEBENGINE_BOTTOM]);
+
+    if (content.width <= 0 || content.height <= 0)
+    {
+        return;
+    }
+    if (picture != NULL && picture->state == WEBENGINE_IMAGE_READY)
+    {
+        const struct sx_bitmap *bitmap = &picture->bitmap;
+        int same = content.width == (int)bitmap->info.width && content.height == (int)bitmap->info.height;
+
+        sx_painter_draw_scaled_bitmap(painter, bitmap, content,
+            sx_rect_make(0, 0, (int)bitmap->info.width, (int)bitmap->info.height),
+            same ? SX_SCALE_NEAREST : SX_SCALE_BILINEAR);
+        return;
+    }
+    if (g_tree->images[box->image].state == WEBENGINE_IMAGE_FAILED && content.width > 2 && content.height > 2)
+    {
+        /* Broken: a sunken frame, as browsers draw one. */
+        sx_painter_hline(painter, content.x, content.y, content.width, 0x808080);
+        sx_painter_vline(painter, content.x, content.y, content.height, 0x808080);
+        sx_painter_hline(painter, content.x, content.y + content.height - 1, content.width, 0xc0c0c0);
+        sx_painter_vline(painter, content.x + content.width - 1, content.y, content.height, 0xc0c0c0);
+    }
+}
+
+/* A cell with nothing in it, for empty-cells: hide (CSS 2.1 17.6.1.1). */
+static int webview_cell_empty(const struct webengine_box *box)
+{
+    for (const struct webengine_box *child = box->first; child != NULL; child = child->next)
+    {
+        if (child->type != WEBENGINE_BOX_BLOCK || webengine_box_floats(child) || child->first != NULL ||
+            child->line_count > 0)
+        {
+            return 0;
+        }
+    }
+    return box->line_count == 0;
+}
+
+/* A block's background, then its borders. A table paints them around its
+ * table box, not its captions; a row and a row group paint their
+ * backgrounds under each of their cells, not in the spacing between them
+ * (CSS 2.1 17.5.1), and no borders. */
+static void webview_paint_block(struct sx_painter *painter, const struct webengine_box *box, int top, int bottom)
+{
+    int y = g_page_y + box->y;
+    int height = box->height;
+    uint32_t backdrop;
+
+    if (box->table_role == WEBENGINE_TABLE_ROW || box->table_role == WEBENGINE_TABLE_ROW_GROUP ||
+        box->table_role == WEBENGINE_TABLE_HEADER_GROUP || box->table_role == WEBENGINE_TABLE_FOOTER_GROUP)
+    {
+        return;
+    }
+    if (box->table_role == WEBENGINE_TABLE_TABLE)
+    {
+        y = g_page_y + box->table_y;
+        height = box->table_height;
+    }
+    if (!webview_visible(box->style) || y >= bottom || y + height <= top)
+    {
+        return;
+    }
+    if (box->table_role == WEBENGINE_TABLE_CELL && box->style->empty_cells == CSS_EMPTY_CELLS_HIDE &&
+        webview_cell_empty(box))
+    {
+        return;
+    }
+    backdrop = webview_backdrop(box->parent);
+    if (box->table_role == WEBENGINE_TABLE_CELL)
+    {
+        /* The row group's background, then the row's, under the cell. */
+        const struct webengine_box *row = box->parent;
+        const struct webengine_box *group = row != NULL ? row->parent : NULL;
+        const struct webengine_box *layers[2] = { group, row };
+
+        for (int i = 0; i < 2; ++i)
+        {
+            const struct webengine_box *layer = layers[i];
+
+            if (layer != NULL && layer->table_role != WEBENGINE_TABLE_TABLE && webview_visible(layer->style) &&
+                (layer->style->background >> 24) != 0)
+            {
+                sx_painter_fill_rect(painter, sx_rect_make(g_page_x + box->x, y, box->width, height),
+                    webview_color_over(layer->style->background, webview_backdrop(layer->parent)));
+            }
+        }
+    }
+    if ((box->style->background >> 24) != 0 && box != g_tree->canvas_source)
+    {
+        sx_painter_fill_rect(painter, sx_rect_make(g_page_x + box->x, y, box->width, height),
+            webview_color_over(box->style->background, backdrop));
+    }
+    webview_paint_borders(painter, box->style, g_page_x + box->x, y, box->width, height, 1, 1,
+        webview_backdrop(box));
+    if (box->image >= 0)
+    {
+        webview_paint_image(painter, box, g_page_x + box->x, y, box->width, height);
+    }
+}
+
+/* A piece of text, drawn as the painter wants it: NUL-terminated. */
+static void webview_draw_text(struct sx_painter *painter, int x, int y, const char *text, size_t length,
+    uint32_t color, int bold)
+{
+    char small[512];
+    char *copy = length < sizeof(small) ? small : malloc(length + 1);
+
+    if (copy == NULL)
+    {
+        return;
+    }
+    memcpy(copy, text, length);
+    copy[length] = '\0';
+    sx_painter_draw_text(painter, x, y, copy, color);
+    if (bold)
+    {
+        sx_painter_draw_text(painter, x + 1, y, copy, color);
+    }
+    if (copy != small)
+    {
+        free(copy);
+    }
+}
+
+static void webview_paint_fragment(struct sx_painter *painter, const struct webengine_fragment *fragment)
+{
+    const struct webengine_box *box = fragment->box;
+    const struct webengine_box_style *style = box->style;
+    const int x = g_page_x + fragment->x;
+    const int y = g_page_y + fragment->y;
+    const int baseline = g_page_y + fragment->baseline;
+    const uint32_t backdrop = webview_backdrop(box->parent);
+    const uint32_t color = webview_color_over(style->color, backdrop);
+
+    if (!webview_visible(style))
+    {
+        return;
+    }
+    switch (fragment->type)
+    {
+    case WEBENGINE_FRAGMENT_INLINE:
+        if ((style->background >> 24) != 0)
+        {
+            sx_painter_fill_rect(painter, sx_rect_make(x, y, fragment->width, fragment->height),
+                webview_color_over(style->background, backdrop));
+        }
+        webview_paint_borders(painter, style, x, y, fragment->width, fragment->height, fragment->left_edge,
+            fragment->right_edge, webview_backdrop(box));
+        break;
+    case WEBENGINE_FRAGMENT_IMAGE:
+        if ((style->background >> 24) != 0)
+        {
+            sx_painter_fill_rect(painter, sx_rect_make(x, y, fragment->width, fragment->height),
+                webview_color_over(style->background, backdrop));
+        }
+        webview_paint_borders(painter, style, x, y, fragment->width, fragment->height, 1, 1,
+            webview_backdrop(box));
+        webview_paint_image(painter, box, x, y, fragment->width, fragment->height);
+        break;
+    case WEBENGINE_FRAGMENT_TEXT:
+    {
+        int ascent = baseline - y;
+
+        (void)sx_painter_set_font(painter, style->face);
+        webview_draw_text(painter, x, y, box->text + fragment->start, fragment->length, color, style->bold);
+        if (style->decoration & CSS_TEXT_DECORATION_UNDERLINE)
+        {
+            sx_painter_hline(painter, x, baseline + 1, fragment->width, color);
+        }
+        if (style->decoration & CSS_TEXT_DECORATION_OVERLINE)
+        {
+            sx_painter_hline(painter, x, y, fragment->width, color);
+        }
+        if (style->decoration & CSS_TEXT_DECORATION_LINE_THROUGH)
+        {
+            sx_painter_hline(painter, x, baseline - ascent / 3, fragment->width, color);
+        }
+        break;
+    }
+    case WEBENGINE_FRAGMENT_MARKER:
+    {
+        struct sx_rect shape = sx_rect_make(x, y, fragment->width, fragment->height);
+
+        if (box->text != NULL)
+        {
+            (void)sx_painter_set_font(painter, style->face);
+            webview_draw_text(painter, x, y, box->text, box->length, color, style->bold);
+        }
+        else if (style->list_style_type == CSS_LIST_STYLE_TYPE_SQUARE)
+        {
+            sx_painter_fill_rect(painter, shape, color);
+        }
+        else if (style->list_style_type == CSS_LIST_STYLE_TYPE_CIRCLE)
+        {
+            sx_painter_draw_ellipse(painter, shape, color);
+        }
+        else
+        {
+            sx_painter_fill_ellipse(painter, shape, color);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/* The link under (x, y) in the window, from the last paint's layout: the
+ * topmost, so the painting order is walked backwards. */
 static int webview_link_at(int x, int y, char *target, size_t capacity)
 {
-    for (size_t i = 0; i < g_link_run_count; ++i)
+    if (g_tree == NULL || !sx_rect_contains_point(g_page_area, x, y))
     {
-        const struct webview_link_run *run = &g_link_runs[i];
+        return 0;
+    }
+    for (size_t i = g_tree->paint_count; i > 0; --i)
+    {
+        const struct webengine_paint *item = &g_tree->paint[i - 1];
+        const struct webengine_box *box = item->box;
+        int px = x - g_page_x;
+        int py = y - (item->fixed ? g_page_area.y : g_page_area.y - WEBVIEW_SCROLL->value);
 
-        if (y >= run->y && y < run->y + run->height && x >= run->x1 && x < run->x2)
+        if (item->clip.on && (px < item->clip.x || px >= item->clip.x + item->clip.width || py < item->clip.y ||
+            py >= item->clip.y + item->clip.height))
         {
-            snprintf(target, capacity, "%s", g_links[run->link]);
+            continue;
+        }
+        if (item->kind == WEBENGINE_PAINT_BLOCK && box->image >= 0 && box->link >= 0 && px >= box->x &&
+            px < box->x + box->width && py >= box->y && py < box->y + box->height)
+        {
+            /* A block-level image in a link. */
+            snprintf(target, capacity, "%s", g_tree->links[box->link]);
             return 1;
+        }
+        if (item->kind != WEBENGINE_PAINT_LINES)
+        {
+            continue;
+        }
+        for (size_t l = box->first_line; l < box->first_line + box->line_count; ++l)
+        {
+            const struct webengine_line *line = &g_tree->lines[l];
+
+            for (size_t f = line->first_fragment; f < line->first_fragment + line->fragment_count; ++f)
+            {
+                const struct webengine_fragment *fragment = &g_tree->fragments[f];
+                int link = fragment->box->link;
+
+                if (link >= 0 && fragment->type != WEBENGINE_FRAGMENT_MARKER &&
+                    px >= fragment->x && px < fragment->x + fragment->width &&
+                    py >= fragment->y && py < fragment->y + fragment->height)
+                {
+                    snprintf(target, capacity, "%s", g_tree->links[link]);
+                    return 1;
+                }
+            }
         }
     }
     return 0;
@@ -2476,13 +2873,9 @@ static void on_paint(struct sxngui_app *app)
 {
     struct sx_painter *painter = &app->ui.painter;
     struct sx_rect interior;
-    int text_left;
-    int avail;
-    int y;
-    int index;
-    char line[WEBVIEW_LINE_BUFFER];
+    int top;
+    int bottom;
 
-    (void)app;
     if (g_page_secure && g_has_file)
     {
         const struct sx_rect zone = WEBVIEW_ZONE->rect;
@@ -2493,107 +2886,86 @@ static void on_paint(struct sxngui_app *app)
     sxgui_draw_sunken_edge(painter, g_view);
     interior = sx_rect_make(g_view.x + SXGUI_BORDER_SUNKEN, g_view.y + SXGUI_BORDER_SUNKEN,
         g_view.width - SXGUI_BORDER_SUNKEN * 2, g_view.height - SXGUI_BORDER_SUNKEN * 2);
-    sx_painter_fill_rect(painter, interior, g_page_bg);
-    /* The text area keeps the scrollbar strip clear on the right. */
+    /* The page keeps the scrollbar strip clear on the right. */
     interior.width -= SXGUI_SCROLLBAR_THICKNESS + SXGUI_GAP;
-    text_left = interior.x + SXGUI_TEXT_PAD + SXGUI_BORDER_SUNKEN;
-    avail = interior.width - (text_left - interior.x) - SXGUI_TEXT_PAD;
-    if (avail < 40)
+    if (interior.width < 40)
     {
-        avail = 40;
+        interior.width = 40;
     }
-    if (avail != g_measured_width)
+    if (interior.width != g_layout_width || webview_page_height() != g_layout_height)
     {
         int before = WEBVIEW_SCROLL->value;
 
-        webview_measure(painter, avail);
+        webview_measure(interior.width);
         if (WEBVIEW_SCROLL->value != before)
         {
             sxngui_app_request_repaint(&g_app);
         }
     }
-    if (!sx_painter_push_clip(painter, interior))
+    sx_painter_fill_rect(painter, sx_rect_make(interior.x, interior.y,
+        g_view.width - SXGUI_BORDER_SUNKEN * 2, interior.height), webview_canvas());
+    g_page_area = interior;
+    g_page_x = interior.x;
+    g_page_y = interior.y - WEBVIEW_SCROLL->value;
+    if (g_tree == NULL || !sx_painter_push_clip(painter, interior))
     {
         return;
     }
-    g_text_area = sx_rect_make(text_left, interior.y, avail, interior.height);
-    g_link_run_count = 0;
-    y = interior.y + SXGUI_TEXT_PAD - WEBVIEW_SCROLL->value;
-    for (index = 0; index < g_para_count; ++index)
+    top = interior.y;
+    bottom = interior.y + interior.height;
+    /* In the engine's order: backgrounds, floats, then text (CSS 2.1
+     * Appendix E). */
+    for (size_t i = 0; i < g_tree->paint_count; ++i)
     {
-        int offset = 0;
-        int next;
-        int height;
-        int line_x;
+        const struct webengine_paint *item = &g_tree->paint[i];
+        const struct webengine_box *box = item->box;
 
-        if (y + g_paras[index].height < interior.y)
+        /* Fixed boxes stay where they are while the page scrolls. */
+        g_page_y = item->fixed ? interior.y : interior.y - WEBVIEW_SCROLL->value;
+        if (item->clip.on && !sx_painter_push_clip(painter, sx_rect_make(g_page_x + item->clip.x,
+            g_page_y + item->clip.y, item->clip.width, item->clip.height)))
         {
-            y += g_paras[index].height;
             continue;
         }
-        if (y > interior.y + interior.height)
+        if (item->kind == WEBENGINE_PAINT_BLOCK)
         {
-            break;
+            webview_paint_block(painter, box, top, bottom);
         }
-        if (g_paras[index].rule)
+        else if (item->kind == WEBENGINE_PAINT_MARKER)
         {
-            y += 4;
-            if (y >= interior.y - 8 && y <= interior.y + interior.height + 8)
-            {
-                sx_painter_hline(painter, text_left, y, avail, SXGUI_COLOR_SHADOW);
-                sx_painter_hline(painter, text_left, y + 1, avail, SXGUI_COLOR_LIGHT);
-            }
-            y += 10;
-            continue;
-        }
-        (void)sx_painter_set_font(painter, g_paras[index].face ? SX_FONT_UI_TITLE : SX_FONT_UI);
-        height = webview_line_height(painter, g_paras[index].heading);
-        line_x = text_left + (g_paras[index].indent ? 16 : 0);
-        if (index > 0)
-        {
-            y += g_paras[index].gap;
-        }
-        while (y <= interior.y + interior.height &&
-               (next = webview_next_line(painter, index, &offset, avail, line)) >= 0)
-        {
-            if (y + height >= interior.y && y <= interior.y + interior.height)
-            {
-                int width = sx_painter_text_width(painter, line) +
-                            webview_bold_extra(index, offset, next);
-                int draw_x = line_x;
-                uint32_t background = g_paras[index].hasBg ? g_paras[index].bg : g_page_bg;
+            const struct webengine_fragment marker = {
+                .type = WEBENGINE_FRAGMENT_MARKER, .box = box, .x = box->x, .y = box->y,
+                .width = box->width, .height = box->height, .baseline = box->y + box->height,
+                .length = box->length,
+            };
 
-                if (g_paras[index].align == 1)
+            if (g_page_y + box->y < bottom && g_page_y + box->y + box->height > top)
+            {
+                webview_paint_fragment(painter, &marker);
+            }
+        }
+        else
+        {
+            for (size_t l = box->first_line; l < box->first_line + box->line_count; ++l)
+            {
+                const struct webengine_line *line = &g_tree->lines[l];
+
+                if (g_page_y + line->y >= bottom || g_page_y + line->y + line->height <= top)
                 {
-                    draw_x = text_left + (avail - width) / 2;
+                    continue;
                 }
-                else if (g_paras[index].align == 2)
+                for (size_t f = line->first_fragment; f < line->first_fragment + line->fragment_count; ++f)
                 {
-                    draw_x = text_left + avail - width;
-                }
-                if (draw_x < text_left)
-                {
-                    draw_x = text_left;
-                }
-                if (g_paras[index].hasBg)
-                {
-                    sx_painter_fill_rect(painter,
-                        sx_rect_make(text_left, y, avail, height), g_paras[index].bg);
-                }
-                if (g_paras[index].run_count == 0)
-                {
-                    sx_painter_draw_text(painter, draw_x, y, line, SXGUI_COLOR_TEXT);
-                }
-                else
-                {
-                    webview_paint_runs(painter, index, offset, next, draw_x, y, height, background);
+                    webview_paint_fragment(painter, &g_tree->fragments[f]);
                 }
             }
-            y += height;
-            offset = next;
         }
-        y += g_paras[index].heading ? 4 : 2;
+        if (item->clip.on)
+        {
+            sx_painter_pop_clip(painter);
+        }
     }
+    g_page_y = interior.y - WEBVIEW_SCROLL->value;
     (void)sx_painter_set_font(painter, SX_FONT_UI);
     sx_painter_pop_clip(painter);
 }
@@ -2683,7 +3055,7 @@ static void webview_layout(struct sxngui_app *app)
 static void on_resize(struct sxngui_app *app)
 {
     webview_layout(app);
-    g_measured_width = -1;
+    g_layout_width = -1;
 }
 
 /* ---- interaction -------------------------------------------------------------- */
@@ -2696,6 +3068,8 @@ static void on_scroll_changed(struct sxgui_widget *widget, void *user)
 }
 
 static void on_menu_command(int id, void *user);
+static void webview_favorites_change(int add);
+static void webview_favorites_open(int index);
 
 static void on_back(struct sxgui_widget *widget, void *user)
 {
@@ -2815,11 +3189,21 @@ static void on_menu_command(int id, void *user)
     case WEBVIEW_MENU_SOURCE:
         webview_toggle_source();
         break;
+    case WEBVIEW_MENU_FAVORITE_ADD:
+        webview_favorites_change(1);
+        break;
+    case WEBVIEW_MENU_FAVORITE_REMOVE:
+        webview_favorites_change(0);
+        break;
     case WEBVIEW_MENU_ABOUT:
         sxgui_dialog_begin(&g_app.ui, &g_about_dialog, WEBVIEW_ABOUT_WIDTH,
             WEBVIEW_ABOUT_HEIGHT);
         break;
     default:
+        if (id >= WEBVIEW_MENU_FAVORITE_FIRST && id < WEBVIEW_MENU_FAVORITE_FIRST + WEBVIEW_FAVORITES_MAX)
+        {
+            webview_favorites_open(id - WEBVIEW_MENU_FAVORITE_FIRST);
+        }
         break;
     }
 }
@@ -2847,7 +3231,7 @@ static void webview_hover(int x, int y)
 {
     char href[WEBVIEW_PATH_CAPACITY];
     char target[WEBVIEW_PATH_CAPACITY];
-    int over = sx_rect_contains_point(g_text_area, x, y) &&
+    int over = sx_rect_contains_point(g_page_area, x, y) &&
                webview_link_at(x, y, href, sizeof(href));
 
     /* The link as it would be opened, absolute, not as the page wrote it. */
@@ -2912,7 +3296,7 @@ static int on_pointer(struct sxngui_app *app, const struct savanxp_gui_pointer_e
     left = (event->buttons & SAVANXP_MOUSE_BUTTON_LEFT) != 0;
     if (left && !g_prev_left)
     {
-        g_press_in_text = sx_rect_contains_point(g_text_area, event->x, event->y);
+        g_press_in_text = sx_rect_contains_point(g_page_area, event->x, event->y);
     }
     if (!left && g_prev_left)
     {
@@ -2920,7 +3304,7 @@ static int on_pointer(struct sxngui_app *app, const struct savanxp_gui_pointer_e
 
         g_press_in_text = 0;
         g_prev_left = 0;
-        if (pressed && sx_rect_contains_point(g_text_area, event->x, event->y))
+        if (pressed && sx_rect_contains_point(g_page_area, event->x, event->y))
         {
             char target[WEBVIEW_PATH_CAPACITY];
 
@@ -2946,7 +3330,7 @@ static int on_key(struct sxngui_app *app, const struct savanxp_input_event *even
     {
         return 0;
     }
-    if (event->key == SAVANXP_KEY_ESC && g_nav.id != 0)
+    if (event->key == SAVANXP_KEY_ESC && (g_nav.id != 0 || webview_pictures_pending()))
     {
         webview_stop(); /* Esc stops a load; otherwise it closes, as ever */
         return 1;
@@ -3116,12 +3500,171 @@ static void webview_button_enable(struct sxgui_widget *widget, int enabled)
     }
 }
 
+/* ---- favorites ------------------------------------------------------------------
+ *
+ * The Favorites menu, as Internet Explorer 5 had it: add or remove the page
+ * on screen, then one row per favorite. The list lives in the person's
+ * profile (sxn_settings_path, WEBVIEW_FAVORITES_FILE); a profile without the
+ * file starts with webview_favorites_defaults. */
+
+static struct webview_favorites g_favorites;
+static char g_favorites_text[WEBVIEW_FAVORITES_TEXT_CAP];
+
+#define WEBVIEW_FAVORITES_FIXED 2
+/* Its place in k_menus. */
+#define WEBVIEW_FAVORITES_MENU 3
+static struct sxgui_menu_item k_favorites_items[WEBVIEW_FAVORITES_FIXED + 1 + WEBVIEW_FAVORITES_MAX] = {
+    {"Add to Favorites", WEBVIEW_MENU_FAVORITE_ADD, 0},
+    {"Remove from Favorites", WEBVIEW_MENU_FAVORITE_REMOVE, 0},
+};
+
+static void webview_favorites_load(void)
+{
+    char path[WEBVIEW_PATH_CAPACITY];
+    long handle = -1;
+    size_t total = 0;
+
+    if (sxn_settings_path(WEBVIEW_FAVORITES_FILE, 0, path, sizeof(path)) == 0)
+    {
+        handle = sxn_open_file(path, SXN_FILE_READ);
+    }
+    if (handle < 0)
+    {
+        webview_favorites_defaults(&g_favorites);
+        return;
+    }
+    while (total + 1 < sizeof(g_favorites_text))
+    {
+        long result = sxn_read(handle, g_favorites_text + total,
+            (unsigned long)(sizeof(g_favorites_text) - 1 - total));
+
+        if (result <= 0)
+        {
+            break;
+        }
+        total += (size_t)result;
+    }
+    (void)sxn_close(handle);
+    webview_favorites_parse(&g_favorites, g_favorites_text, total);
+}
+
+/* 0, or the negative status; the status bar says when it fails. */
+static long webview_favorites_save(void)
+{
+    char path[WEBVIEW_PATH_CAPACITY];
+    size_t length = webview_favorites_format(&g_favorites, g_favorites_text, sizeof(g_favorites_text));
+    long result = length == 0 ? -1 : sxn_settings_path(WEBVIEW_FAVORITES_FILE, 1, path, sizeof(path));
+
+    return result < 0 ? result : sxn_write_file(path, g_favorites_text, (unsigned long)length);
+}
+
+static const char *webview_favorites_page_name(void)
+{
+    return g_title[0] != '\0' ? g_title : g_path;
+}
+
+/* Adds or removes the page on screen, saves the list and says so. */
+static void webview_favorites_change(int add)
+{
+    const int index = webview_favorites_find(&g_favorites, g_path);
+    char name[WEBVIEW_FAVORITE_NAME_CAP];
+
+    if (!g_has_file || (add ? index >= 0 : index < 0))
+    {
+        return;
+    }
+    if (add)
+    {
+        const int added = webview_favorites_add(&g_favorites, g_path, webview_favorites_page_name());
+
+        if (added < 0)
+        {
+            webview_status_takes_over();
+            snprintf(g_status, sizeof(g_status), "Favorites is full; remove one first.");
+            return;
+        }
+        snprintf(name, sizeof(name), "%s", g_favorites.items[added].name);
+    }
+    else
+    {
+        snprintf(name, sizeof(name), "%s", g_favorites.items[index].name);
+        (void)webview_favorites_remove(&g_favorites, index);
+    }
+    webview_status_takes_over();
+    if (webview_favorites_save() < 0)
+    {
+        snprintf(g_status, sizeof(g_status), "Favorites could not be saved.");
+    }
+    else
+    {
+        snprintf(g_status, sizeof(g_status), add ? "Added %s to Favorites." : "Removed %s from Favorites.", name);
+    }
+    webview_refresh_commands();
+}
+
+static void webview_favorites_open(int index)
+{
+    if (index >= 0 && index < g_favorites.count)
+    {
+        char url[WEBVIEW_FAVORITE_URL_CAP];
+
+        /* Copied: navigating may change the list's rows under it. */
+        snprintf(url, sizeof(url), "%s", g_favorites.items[index].url);
+        (void)webview_open_location(url, 1, -1);
+    }
+}
+
+static const struct sxgui_menu_item k_help_items[] = {
+    {"About Web Viewer", WEBVIEW_MENU_ABOUT, 0},
+};
+
+/* Not const: webview_favorites_refresh_menu sets the Favorites menu's rows. */
+static struct sxgui_menu k_menus[] = {
+    {"File", k_file_items, (int)(sizeof(k_file_items) / sizeof(k_file_items[0]))},
+    {"Go", k_go_items, (int)(sizeof(k_go_items) / sizeof(k_go_items[0]))},
+    {"View", k_view_items, (int)(sizeof(k_view_items) / sizeof(k_view_items[0]))},
+    {"Favorites", k_favorites_items, WEBVIEW_FAVORITES_FIXED},
+    {"Help", k_help_items, (int)(sizeof(k_help_items) / sizeof(k_help_items[0]))},
+};
+
+static struct sxgui_menubar g_menubar = {
+    k_menus,
+    (int)(sizeof(k_menus) / sizeof(k_menus[0])),
+    -1,
+    -1,
+    on_menu_command,
+    0
+};
+
+/* The Favorites menu after the list and the page on screen: Add for a page
+ * not in it, Remove for one that is, which is also checked in the list. */
+static void webview_favorites_refresh_menu(void)
+{
+    const int current = g_has_file ? webview_favorites_find(&g_favorites, g_path) : -1;
+    int count = WEBVIEW_FAVORITES_FIXED;
+
+    k_favorites_items[0].flags =
+        g_has_file && current < 0 && g_favorites.count < WEBVIEW_FAVORITES_MAX ? 0 : SXGUI_MENU_DISABLED;
+    k_favorites_items[1].flags = current >= 0 ? 0 : SXGUI_MENU_DISABLED;
+    if (g_favorites.count > 0)
+    {
+        k_favorites_items[count++] = (struct sxgui_menu_item){0, 0, 0};
+    }
+    for (int index = 0; index < g_favorites.count; ++index)
+    {
+        k_favorites_items[count++] = (struct sxgui_menu_item){
+            g_favorites.items[index].name, WEBVIEW_MENU_FAVORITE_FIRST + index,
+            index == current ? SXGUI_MENU_CHECKED : 0};
+    }
+    k_menus[WEBVIEW_FAVORITES_MENU].item_count = count;
+}
+
 /* One place decides what can be done now, so a grey button and a grey menu
  * item never disagree (as in Files). Back and Forward stay with
  * webview_refresh_nav, which calls this. */
 static void webview_refresh_commands(void)
 {
-    const int loading = g_nav.id != 0;
+    const int loading = g_nav.id != 0 || webview_pictures_pending();
     const int back = g_hist_index > 0;
     const int forward = g_hist_index >= 0 && g_hist_index + 1 < g_hist_count;
     const int count_view = (int)(sizeof(k_view_items) / sizeof(k_view_items[0]));
@@ -3140,27 +3683,9 @@ static void webview_refresh_commands(void)
     webview_menu_enable(k_page_items, count_page, WEBVIEW_MENU_FORWARD, forward);
     webview_menu_enable(k_page_items, count_page, WEBVIEW_MENU_RELOAD, g_has_file);
     webview_menu_enable(k_page_items, count_page, WEBVIEW_MENU_SOURCE, g_has_file);
+    webview_favorites_refresh_menu();
 }
 
-static const struct sxgui_menu_item k_help_items[] = {
-    {"About Web Viewer", WEBVIEW_MENU_ABOUT, 0},
-};
-
-static const struct sxgui_menu k_menus[] = {
-    {"File", k_file_items, (int)(sizeof(k_file_items) / sizeof(k_file_items[0]))},
-    {"Go", k_go_items, (int)(sizeof(k_go_items) / sizeof(k_go_items[0]))},
-    {"View", k_view_items, (int)(sizeof(k_view_items) / sizeof(k_view_items[0]))},
-    {"Help", k_help_items, (int)(sizeof(k_help_items) / sizeof(k_help_items[0]))},
-};
-
-static struct sxgui_menubar g_menubar = {
-    k_menus,
-    (int)(sizeof(k_menus) / sizeof(k_menus[0])),
-    -1,
-    -1,
-    on_menu_command,
-    0
-};
 
 int main(int argc, char **argv)
 {
@@ -3259,12 +3784,14 @@ int main(int argc, char **argv)
         g_worker = sxn_thread_create(webview_worker_main, 0,
             g_worker_stack + sizeof(g_worker_stack), 0);
     }
+    webview_start_pictures();
     webview_download_init(&g_app);
     if (webengine_init() == 0)
     {
-        g_ua = webengine_stylesheet("", (const uint8_t *)k_webview_ua, sizeof(k_webview_ua) - 1, false);
+        g_ua = webengine_stylesheet("", (const uint8_t *)webengine_ua_css, webengine_ua_css_length, false);
     }
 
+    webview_favorites_load();
     webview_show_welcome();
     /* argv carries an optional resolver override plus the location to open:
      * `webview --dns 10.0.2.2:5353 http://name/page`. Files launches us with
@@ -3317,6 +3844,7 @@ int main(int argc, char **argv)
         int exit_code = sxngui_app_run(&g_app);
 
         webview_stop_worker();
+        webview_stop_pictures();
         webview_download_shutdown();
         webview_clear_result(&g_pending_page);
         dom_node_unref(g_pending_document);
@@ -3326,15 +3854,9 @@ int main(int argc, char **argv)
         {
             css_stylesheet_destroy(g_ua);
         }
-        webengine_fini();
         webview_reset_document();
+        webengine_fini();
         free(g_raw.data);
-        free(g_cur.data);
-        free(g_paras);
-        free(g_links);
-        free(g_runs);
-        free(g_marks);
-        free(g_link_runs);
         return exit_code;
     }
 }

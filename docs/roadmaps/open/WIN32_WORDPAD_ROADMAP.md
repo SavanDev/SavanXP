@@ -1,10 +1,10 @@
 # Windows XP WordPad on SSW — the second Win32 profile
 
-> **Status: WP1 to WP6 complete (2026-11-26). WordPad starts up to its
-> first window; SSW handles x86 software exceptions, runs a second thread,
-> has WordPad's files, heaps, atoms and locale, the hooks, positions,
-> standard controls and clipboard MFC needs, and TrueType text and the
-> pictures its frame draws.** This is the plan of
+> **Status: WP1 to WP6 complete (2026-11-26); WP7a done (2026-11-27). WordPad
+> starts up to its first window; SSW handles x86 software exceptions, runs a
+> second thread, has WordPad's files, heaps, atoms and locale, the hooks,
+> positions, standard controls and clipboard MFC needs, TrueType text and
+> the pictures its frame draws, and its own RichEdit control's text.** This is the plan of
 > [W7](WIN32_SUBSYSTEM_ROADMAP.md#w7--later-profiles)'s first named profile.
 > Its inventory, the W0 record taken before any code, is
 > [WIN32_WORDPAD_PROFILE.md](../../userland/WIN32_WORDPAD_PROFILE.md); every
@@ -475,6 +475,24 @@ Size XL, in parts, each its own commits.
   (words, lines, a drag that moves the selection), scrolling, undo and redo,
   `EN_*` notifications as `EM_SETEVENTMASK` asks, copy and paste through
   `user32`'s clipboard in RTF and text.
+
+  **Done (2026-11-27), RTF on the clipboard excepted.** `richedit.exe`,
+  driven by messages and by its input script, writes byte for byte what it
+  wrote with Microsoft's `msftedit.dll` on Windows XP RTM, and the control
+  with a selection is XP's on screen but for one pixel of a glyph's ink
+  (`win32-harness-test`, `win32-hello`, `win32-richedit`). Copy and paste
+  carry text; the RTF on the clipboard comes with 7c's writer and reader,
+  and until then the control knows its own copy by the clipboard's sequence
+  number, so pasting it keeps its last paragraph mark as XP's RTF does. See
+  [WIN32.md](../../userland/WIN32.md#richedit), "RichEdit".
+
+  WordPad loads it since the loader's table holds 256 regions
+  (`SXW_MAX_REGIONS`, was 64; WordPad holds 104 with the control), each a
+  view and no handle in `winhost` (`SXN_SYS_PROTECT_VIEW`). With it WordPad
+  reaches `wsprintfW`, `LoadBitmapW` and WP8's `comdlg32!PrintDlgW`, written
+  ahead for it: `PrintDlgW` finds no printer (D3). WordPad then shows MFC's
+  "Imposible crear el documento vacío" box
+  ([WIN32.md](../../userland/WIN32.md#wordpad)).
 - **7b, formats.** `CHARFORMAT2` (face, size, bold, italic, underline,
   colour, charset) and `PARAFORMAT2` (alignment, indents, tab stops,
   bullets), set and read by range; the word-wrap modes WordPad's Options
@@ -509,7 +527,10 @@ Size L.
   `FINDMSGSTRING`; `GetOpenFileNameW` and `GetSaveFileNameW`, drawn here
   (D2), with their list of types, `DEFAULTFORMATDIALOG` appended to Save
   As, `CDM_*` and `CDN_*`; `GetFileTitleW`; `CommDlgExtendedError`;
-  `PageSetupDlgW` and `PrintDlgExW`, which find no printer (D3).
+  `PageSetupDlgW`, `PrintDlgExW` and `PrintDlgW`, which find no printer
+  (D3); `PrintDlgW` for the default printer, and `CommDlgExtendedError`,
+  came early with 7a, since WordPad asks it at start-up. Shown, the dialog
+  still has to say there is no printer.
 
 **Done when:** a fixture drives each control and dialog by pointer and by
 keyboard and matches Windows XP outside text, as `dialog.exe` did for W5.

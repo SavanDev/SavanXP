@@ -263,6 +263,26 @@ Two things stayed on purpose, and the guard says so:
   inverted; renaming 345 call sites to a name nobody else uses would be
   cosmetics, not isolation.
 
+## Slice 33: a view's access after the map
+
+What lets `winhost` close a region's section handle once the view is in
+place, so a Win32 process's regions stop costing descriptors (WP7 of
+[WIN32_WORDPAD_ROADMAP.md](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md)).
+
+- `SXN_SYS_PROTECT_VIEW` (`0x1053`): rdi = the base of a view, rsi =
+  `SXN_SECTION_READ`, `_WRITE`, `_EXEC`. The whole view gets that access,
+  up to the grant it was mapped with, which the view keeps
+  (`SectionView::max_access`). `-EINVAL` for an address that is not a
+  view's base, no access, other bits, or writable and executable;
+  `-EACCES` past the grant. `VirtualProtect` on a mapped view. POSIX has
+  the same call as `protect_view` (`SAVANXP_SYS_PROTECT_VIEW`, 79).
+  [SECTIONS.md](./SECTIONS.md#protect_view-a-views-access-after-the-map)
+  has the rules.
+
+`nativetest` lowers a view to read-only after closing its handle, raises it
+back, checks the refusals, and has a child die with a `#PF` writing to the
+lowered view.
+
 ## Slice 32: spawning in a directory
 
 What the SUN desktop needs to open a shortcut with `workdir=`
@@ -316,12 +336,22 @@ of them (`lseek`, `ftruncate`, `fstat`, `rmdir`).
 - `SXN_SYS_DELETE_DIRECTORY` (`0x1052`): rdi = absolute path. An empty
   directory, through POSIX's `rmdir_path`, then the volume is synced; the
   root is `-EINVAL`.
-- `SXN_SYS_SET_OWNER` (`0x1053`): rdi = absolute path, rsi = uid, rdx = gid,
+- `SXN_SYS_SET_OWNER` (`0x1057`): rdi = absolute path, rsi = uid, rdx = gid,
   `SXN_KEEP_ID` to keep either. POSIX's `chown_path` underneath: only a caller
   acting as the system (`-EPERM`), and, like `chown`, the volume is not synced;
   the next rename or flush makes it durable. `audiod`'s save worker gives the
   person their preferences with it; `nativetest` checks both ids, a kept one,
   a relative path, a missing file, and the user's refusal.
+
+`SXN_SYS_FILE_REVISION` (0x1054) returns an opaque revision for an open
+vnode. `SXN_SYS_WRITE_IF_UNCHANGED` (0x1056) takes the write arguments and
+a pointer to that revision in r10. It checks the revision before writing
+and returns the updated revision through the same pointer.
+`SXN_SYS_DELETE_IF_UNCHANGED` (0x1055) takes an absolute path in rdi,
+an optional distinct witness path in rsi and a pair of revisions in rdx.
+It checks both names and removes the first under the same kernel lock.
+Removal requires the usual permissions and an empty directory. A stale
+revision gives `-EBUSY`. A revision can expire on vnode cache eviction.
 
 `nativetest` writes, seeks and reads back a file, past its end, grows and
 cuts it, opens it to write in place, refuses the size change and a write to

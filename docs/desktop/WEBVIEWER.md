@@ -3,8 +3,8 @@
 > Web Viewer runs on SUN as `/system/webview.sxe` (N1), loads remote pages on a
 > network worker with Stop (N3) through SUN's HTTP loader (N4), over validated
 > HTTPS (N5), and saves what it does not show (D1). It parses HTML through
-> libhubbub and libdom (E2) and computes styles with libcss (E3). See the
-> [roadmap](../roadmaps/open/WEBVIEWER_ROADMAP.md).
+> libhubbub and libdom (E2), computes styles with libcss (E3) and lays pages
+> out in CSS boxes (E4) with floats and positioning (E5). See the [roadmap](../roadmaps/open/WEBVIEWER_ROADMAP.md).
 >
 > It is built only when the OpenSSL port is (`ports/openssl/build.sh`, then
 > `./build.sh build`); without it the image has no Web Viewer and the registry
@@ -13,8 +13,8 @@
 `/system/webview.sxe` ("Web Viewer", also launched as `webview`) is the in-tree
 browser prototype, in the spirit of IE 1.1, with an address bar, history, menus,
 local files and HTTP fetching by name or IP. libhubbub builds a libdom tree.
-libcss selects and composes the styles. Web Viewer projects the styled tree
-onto paragraphs and inline runs, then wraps and paints the text.
+libcss selects and composes the styles. The engine turns the styled tree
+into CSS boxes and lays them out, and Web Viewer paints the result.
 
 This document pins what it renders and what it openly ignores, so later
 milestones extend a contract instead of rediscovering it.
@@ -38,7 +38,7 @@ One function (`webview_refresh_commands`) enables the toolbar and the menus,
 so a grey button and a grey menu item never disagree: Stop only while a page
 loads, Refresh and Source once there is a page, Back and Forward with the
 history. Menus: File (Open, Exit), Go (Back, Forward, Home Page), View (Stop,
-Refresh, Top and End of page, View Source), Help. A right click on the page
+Refresh, Top and End of page, View Source), Favorites (below), Help. A right click on the page
 opens its context menu (Back, Forward, Refresh, View Source). Home opens
 `file:///system/samples/welcome.html`.
 
@@ -46,6 +46,38 @@ The window title names the page (`<title> - Web Viewer`), and so does its
 taskbar button. With the pointer on a link the status bar shows where it
 leads, as an absolute URL; the next status message takes the bar back, and
 the link shows again when the pointer moves.
+
+## Favorites
+
+The Favorites menu, after View, as Internet Explorer 5 had it
+(`system/webview/favorites.c`):
+
+- **Add to Favorites** adds the page on screen, named by its `<title>` (its
+  URL when it has none), and the status bar says `Added <name> to
+  Favorites.` It is grey with no page, for a page already there, and when
+  the list holds its 24. **Remove from Favorites** takes the page on screen
+  out and is grey for one that is not a favorite.
+- Under a separator, one row per favorite in the order they were added; the
+  page on screen is checked. A row opens its URL as typing it would, into
+  the history.
+- Names collapse runs of spaces and are cut with `...` to fit a menu row
+  (47 bytes, never inside a UTF-8 character).
+- The list is `webview-favorites` in the person's Settings folder
+  (`sxn_settings_path`), written whole on every change: a `#` header line,
+  then a line per favorite, the URL, a tab and the name. Blank lines and
+  other `#` lines are skipped when it is read, so it can be edited by hand.
+- A profile without the file starts with two pages that measure the browser:
+  `https://motherfuckingwebsite.com/` and `http://acid2.acidtests.org/`.
+  Once a change is saved the file decides, so an emptied list stays empty.
+
+`webview-favorites-test` checks the list and its text on the host; the
+`webview` scenario's Favorites steps (`webview_favorites` in
+`tools/shoot_session.py`) check the menu, adding, opening and removing on
+screen. They are off for now and checked by hand: under KVM the click on Add
+to Favorites sometimes leaves the menu open with nothing added (5 of 10 full
+runs on 2026-11-27, none of 10 runs cut after that step). When it works, the
+press reaches the window and the save takes about 165 ms; a failing run has
+not been caught with that logging, so the cause is open.
 
 ## Native frontend and I/O
 
@@ -170,23 +202,98 @@ screen at 800×600 CSS pixels. Alternate stylesheets, `@import`, the
 interactive states (`:hover`, `:visited`, `:active`, `:focus`, `:target`)
 and quirks mode are deferred.
 
-## Properties
+## Layout and paint (E4, E5, E6)
 
-| Computed property | Paragraph renderer |
-|---|---|
-| `color` | Text and links use the computed color |
-| `background-color` | Page background or a paragraph-width color band |
-| `text-align` | Left, center or right; justified text aligns left |
-| `font-weight` | Bold text gets a one-pixel double strike, counted in wrapping |
-| `text-decoration` | Underlines propagate to descendant text |
-| `font-size` | Paragraphs use the title face at 18 CSS pixels or more and the UI face otherwise |
-| `display` | `none` hides a subtree; blocks, list items and table cells feed the paragraph model |
+Web Viewer lays pages out with the engine's box tree and normal flow
+([WEBVIEWER_ENGINE.md](WEBVIEWER_ENGINE.md#the-box-tree)): blocks with
+margins (collapsing), borders, padding, widths and heights, and line boxes
+with wrapping, `white-space`, `line-height`, `vertical-align`, `text-align`,
+`text-indent` and list markers. Floats and `clear`
+([WEBVIEWER_ENGINE.md](WEBVIEWER_ENGINE.md#floats)) take boxes out of that
+flow and wrap the text beside them, and `position`
+([WEBVIEWER_ENGINE.md](WEBVIEWER_ENGINE.md#positioning)) moves boxes relative to
+it or out of it. `overflow` other than `visible`
+([WEBVIEWER_ENGINE.md](WEBVIEWER_ENGINE.md#overflow)) clips a box's content,
+and on the root or `body` keeps the page from scrolling when `hidden`.
+Tables ([WEBVIEWER_ENGINE.md](WEBVIEWER_ENGINE.md#tables)) lay their cells
+out in rows and columns, with HTML's table attributes (`border`,
+`cellspacing`, `cellpadding`, `width`, `height`, `bgcolor`, `align`,
+`valign`, `nowrap`, `colspan`, `rowspan`) and `align=""` on blocks and
+`<center>` aligning the blocks inside. Images take part in layout at their
+sizes ([Images](#images)). The user-agent sheet is the engine's
+`webengine_ua_css`, CSS 2.1's Appendix D with HTML's heading sizes, so
+`body` has its 8 pixels of margin and paragraphs and headings their em
+margins.
 
-An `<a href>` remains clickable under author styling. The default UA sheet
-uses blue, underlined links and a larger face for the first three heading
-levels. Backgrounds and text with an alpha channel blend over the painted
-background. The box tree, geometry from CSS and per-run fonts are future
-layout work.
+- **The viewport.** The layout viewport is the page's area, the window less
+  its frame and the scroll bar. The page is laid out again only when its
+  size changes, so a resize reflows; scrolling repaints from the same
+  layout.
+- **Faces.** Text under 18 CSS pixels uses the UI face and larger text the
+  title face; `monospace` (`pre`, `code`, `tt`, `kbd`, `samp`) uses the
+  console's. Bold is the bitmap double strike, one pixel more per character,
+  counted in the layout. Italic has no face yet and draws upright. The
+  painter gives no ascent, so baselines use the baked faces' proportions.
+- **Paint.** The canvas takes the root's background, or body's (CSS 2.1
+  14.2). Then the engine's painting order (`webengine_tree.paint`): each
+  block's background and borders in tree order, the floats whole, then the
+  line fragments, then positioned boxes by `z-index`
+  ([WEBVIEWER_ENGINE.md](WEBVIEWER_ENGINE.md#painting-order)). A table
+  paints its background and borders around its rows, not its captions; a
+  row's or row group's background shows under each of its cells, not in
+  the spacing between them, and `empty-cells: hide` leaves an empty cell
+  unpainted. Fixed boxes
+  are painted where they are on the screen, whatever the scroll. The line
+  fragments are: an inline's background and borders on each line it
+  spans, text, its underline, overline or line-through, and markers. Disc,
+  circle and square are drawn shapes; numbers are text. Border styles
+  `dotted`, `dashed` and `double` are drawn as such; `inset`, `outset`,
+  `groove` and `ridge` light one pair of sides. Colours with an alpha
+  channel blend over the backgrounds behind them. `visibility: hidden`
+  keeps the space and paints nothing.
+- **Images** are painted scaled to their content box, smoothly when the
+  size differs from the picture's, with the transparency of PNG and BMP
+  over what is behind them. A picture still loading paints nothing; a
+  broken one a sunken frame.
+- **Links.** A link is the text, inline boxes and images of an `<a href>`, hit
+  tested against the last paint's fragments, topmost first; a link clipped
+  away by overflow cannot be clicked.
+- **View Source and text/plain** are the engine's plain-text tree
+  (`webengine_tree_text`): the bytes as they came, newlines kept, tabs to the
+  next eighth column, wrapped at spaces, with 8 pixels of padding.
+- **The welcome page** is a small HTML document of its own, laid out like
+  any page.
+
+## Images
+
+A page's pictures load after the page is shown
+([WEBVIEWER_ENGINE.md](WEBVIEWER_ENGINE.md#images) has how they are laid out).
+Each `<img src>` resolves against the page: an `http://` or `https://` URL,
+or a local path from a local page. A page loaded over `https://` takes only
+`https://` pictures, as it takes only `https://` stylesheets; `data:` and
+other schemes fail. A local picture is read and decoded at once. Remote ones
+go, in the order of the page, to a queue that three picture threads of the
+window take from, apart from the network worker that loads pages: each
+thread fetches a picture through `sxnhttp` with its own resolver, decodes it
+there and hands it back as soon as it is done, and the page is laid out
+again where it was scrolled to. A picture that stalls holds one thread, not
+the pictures after it nor the next navigation. Stop and Esc are enabled
+while pictures are on their way, as for a load: they make the rest fail and
+keep the page. A new page cancels them too, and a picture that comes back
+for a page no longer on screen is dropped.
+
+- **Formats.** PNG, BMP and JPEG through libsximg
+  ([IMAGE_FORMATS.md](../media/IMAGE_FORMATS.md)), PNG and BMP with their
+  alpha, and GIF through NetSurf's libnsgif
+  ([WEBVIEWER_ENGINE.md](WEBVIEWER_ENGINE.md#what-is-vendored)) with its
+  transparency; an animated GIF shows its first frame. A JPEG over 2048
+  pixels a side is reduced while it decodes and keeps its own size on the
+  page; a PNG, BMP or GIF that big fails.
+- **Budgets.** A picture may take 8 MiB to arrive, and a page's decoded
+  pictures 64 MiB; past that a picture fails.
+- **The same picture** used twice on a page is fetched once. The pictures
+  belong to the page on screen: View Source and back finds them, a new page
+  starts again.
 
 ## Names
 
@@ -205,10 +312,12 @@ server empties the window's DNS cache.
 
 ## What it is not (yet)
 
-Images use an `[image]` marker, tables stack their cells, and fragments reload
-the page top. The raw document, paragraphs, runs and links grow with the
-page. View Source keeps the
-original bytes, and long lines wrap in both views.
+Animated GIFs do not animate. `inline-block` and the other inline-level displays are laid out as inline
+boxes, and `inline-table` as a table at block level. `border-collapse:
+collapse` lays out as `separate`, and `table-layout: fixed` as `auto`. `overflow: auto` and `scroll` clip without scroll bars of their own.
+Fragments reload the page top. A word wider than the page is cut
+rather than overflowing (the engine's emergency break), and there is no
+horizontal scroll.
 
 ## Verification
 
@@ -249,7 +358,16 @@ scrolls to the end, checks a decoded HTML entity and follows the last link.
 The E3 page asserts glyph colors from linked CSS, selector matches,
 cascade order, media and inline declarations. The scenario follows a
 styled link, checks the rendered page after View Source, and stops a
-navigation waiting for a stylesheet.
+navigation waiting for a stylesheet. The E5 step opens `e5-float-text.html`
+and asserts the text inside a float and the text wrapping beside one, then
+`e5-position-text.html` for a relative inline and an absolute box, and
+`e5-overflow.html`, whose clipped lines must not show. The E6 step opens
+`e6-table-cells.html` and asserts text on a cell's background, on a row's
+background under its cell, and in a cell spanning two columns; then
+`e6-image-stall.html`, whose page and arrived pictures (a PNG, and the
+first frame of an animated GIF and no other) must show while its first
+picture, ahead of them, never arrives, and `e6-images.html`, loaded while that
+picture is still pending, whose pictures must be painted.
 The SUN socket contract is checked by `smoke native-network` and
 `smoke native-network-offline`, including pending ARP, cancellation,
 initialization without a NIC, route timeout and TCP refusal/reset/retry errors.
