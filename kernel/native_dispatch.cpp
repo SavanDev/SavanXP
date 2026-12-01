@@ -1360,8 +1360,8 @@ void initialize_native_subsystem() {
 /* What the desktop, its services and audio call in steady state, none of
  * which reaches the VFS, a filesystem or the block layer: waits, events,
  * the clock, the display, sockets, and reads, writes and requests on a
- * handle that is no file (handle_avoids_storage). Closing is in: the last
- * release of a file waits for the read on its own (vfs::release_deferred). */
+ * handle that is no file (handle_avoids_storage). Closing a file parks too:
+ * a sibling's read may be using the object the handle names. */
 bool native_call_avoids_storage(Process& proc, const SavedContext& context) {
     switch (context.rax) {
         case SXN_SYS_LOG:
@@ -1381,11 +1381,11 @@ bool native_call_avoids_storage(Process& proc, const SavedContext& context) {
         case SXN_SYS_SOCKET_STATUS:
         case SXN_SYS_SOCKET_SENDTO:
         case SXN_SYS_SOCKET_RECVFROM:
-        case SXN_SYS_CLOSE:
             return true;
         case SXN_SYS_READ:
         case SXN_SYS_WRITE:
         case SXN_SYS_DEVICE_CONTROL:
+        case SXN_SYS_CLOSE:
             return handle_avoids_storage(proc, context.rdi);
         default:
             return false;

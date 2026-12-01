@@ -174,8 +174,8 @@ the tick, one core) it waits under it as before.
   its `rip` moved back over `int 0x80` or `syscall`, and starts again from the
   beginning when the read ends. The lists hold what the desktop and audio call
   in steady state: sleeping, the clock, waits and events, `poll`, sockets,
-  closing, the display, and reads, writes and requests on a handle that is no
-  file (`process::handle_avoids_storage`; `/dev/power` reaches storage and is
+  the display, and reads, writes, requests and closes on a handle that is no
+  file, whose object a sibling's read may be using (`process::handle_avoids_storage`; `/dev/power` reaches storage and is
   out). The Linux subsystem registers none: its calls all park.
 - **The other ways in wait too.** The idle neither steps the writeback queue
   nor services USB (`umass` registers disks); the tick does no forced step.
@@ -198,7 +198,8 @@ the tick, one core) it waits under it as before.
   refuses a thread without one. A process slot is `alive` from the start of
   its spawn: nothing a storage-free call or another door does creates or ends
   a relationship with a process that has no runnable thread yet, which is
-  what keeps that gap harmless.
+  what keeps that gap harmless. A spawn's start directory is set once the
+  child can run, so its lookup reads under the lock (`set_spawn_directory`).
 
 ## Failure
 

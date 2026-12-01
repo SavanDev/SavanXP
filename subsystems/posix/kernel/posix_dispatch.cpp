@@ -26,7 +26,7 @@ static void register_posix_process_state(void) {
 
 // The POSIX calls that may run while a read owns storage
 // (subsystem::register_storage_free): sleeping, the clock, poll, events and
-// waits, sockets, closing, and reads, writes and ioctls on a descriptor that
+// waits, sockets, and reads, writes, ioctls and closes on a descriptor that
 // is no file; the native calls it forwards, as the native layer says.
 static bool posix_call_avoids_storage(process::Process& proc, const process::SavedContext& context) {
     switch (context.rax) {
@@ -46,11 +46,11 @@ static bool posix_call_avoids_storage(process::Process& proc, const process::Sav
         case SAVANXP_SYS_SEMAPHORE_RELEASE:
         case SAVANXP_SYS_SENDTO:
         case SAVANXP_SYS_RECVFROM:
-        case SAVANXP_SYS_CLOSE:
             return true;
         case SAVANXP_SYS_READ:
         case SAVANXP_SYS_WRITE:
         case SAVANXP_SYS_IOCTL:
+        case SAVANXP_SYS_CLOSE:
             return process::handle_avoids_storage(proc, context.rdi);
         default:
             return process::native_call_open_to_all_subsystems(context.rax) &&

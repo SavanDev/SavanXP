@@ -2278,8 +2278,14 @@ bool add_spawn_handles(process::Process& proc, const process::Process& parent, c
     return true;
 }
 
+// The child can already run here, and a refusal reaps it, so a read the
+// lookup needs must not let it: it waits for the disk under the kernel lock.
+bool g_keep_lock_for_reads = false;
+
 int set_spawn_directory(process::Process& proc, const char* directory) {
+    g_keep_lock_for_reads = true;
     const int result = subsystem::set_start_directory(proc.subsystem_id, proc, directory);
+    g_keep_lock_for_reads = false;
     if (result != 0) {
         reap_process(proc);
     }
@@ -3245,7 +3251,7 @@ void wake_storage_waiters() {
 
 bool wait_for_disk_unlocked(void (*work)(void*), void* context) {
     Thread* const self = this_cpu().current;
-    if (smp::online_count() <= 1 || self == nullptr || self->process->idle ||
+    if (g_keep_lock_for_reads || smp::online_count() <= 1 || self == nullptr || self->process->idle ||
         !smp::lock_held_for_system_call()) {
         return false;
     }
