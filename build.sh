@@ -3,7 +3,9 @@
 # resolves the preset-like options and prepares Linux-only external tools.
 set -euo pipefail
 
-ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# The physical path: reached through a symlink, the tree would get another
+# spelling in every command, and Ninja would rebuild nearly all of it.
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 BUILD_DIR=${SAVANXP_BUILD_DIR:-"$ROOT/build/linux"}
 OUTPUT_ROOT=${SAVANXP_OUTPUT_ROOT:-"$ROOT/build"}
 BUILD_TYPE=${SAVANXP_BUILD_TYPE:-Debug}

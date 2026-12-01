@@ -1,6 +1,6 @@
 # SxGL versions — from a subset to OpenGL, one version at a time
 
-> **Status: step 0 done (2026-11-26); step 1 in progress: lighting, mipmaps, points and lines, polygon offset for filled polygons, and colour masking done.** It replaces the rule
+> **Status: step 0 done (2026-11-26); step 1 in progress: lighting, mipmaps, points and lines, polygon offset for filled polygons, colour masking, stencil, the pixel calls, the texture matrix and texgen done; display lists next.** It replaces the rule
 > SxGL grew under — "the subset grows only when a consumer asks" — with a
 > target: the versions of OpenGL itself, 1.1 first. `<GL/gl.h>`,
 > `libsxgl.so.0.4` and `sxgl_get_proc_address` exist;
@@ -155,7 +155,7 @@ header and `SXGL.md`:
 |---|---|
 | Primitives | **Done:** `GL_POINTS`, `GL_LINES`, `GL_LINE_STRIP`, `GL_LINE_LOOP`, `glPointSize`, `glLineWidth`, `glLineStipple`, `glPolygonOffset` for filled polygons. **Missing:** point, line and polygon smoothing; `glPolygonMode` (including line and point offset), `glPolygonStipple`; edge flags |
 | Vertex specification | The rest of the `glVertex`/`glColor`/`glNormal`/`glTexCoord` families (`d`, `i`, `s`, `b`, `ub`, `us`, 1–4 components); `glRect`; `glArrayElement`, `glInterleavedArrays`, `glEdgeFlagPointer`; every array type and size GL 1.1 allows |
-| Transform | The texture matrix; the `d` variants of the matrix calls; user clip planes (`glClipPlane`, at least 6); `glTexGen` (object linear, eye linear, sphere map) |
+| Transform | **Done:** the texture matrix, projective q, `glTexGen` (object linear, eye linear, sphere map) and `glGetTexGen`. **Missing:** the `d` variants of the matrix calls; user clip planes (`glClipPlane`, at least 6) |
 | Lighting | **Done:** specular and `GL_SHININESS`, 8 lights, two-sided lighting, the local viewer, `GL_NORMALIZE` honoured, every `glLight`/`glLightModel`/`glMaterial` variant and their `glGet` |
 | Textures | **Done:** mipmaps, levels in `glTexImage2D` and the four mipmap minification filters. **Missing:** 1D textures; borders; proxy textures; `glCopyTexImage`/`glCopyTexSubImage`; `glGetTexImage`; `GL_BLEND` environment and its colour; priorities and residency; the remaining internal formats; `glTexParameterf/fv` |
 | Pixels | **Done:** `glRasterPos`, `glBitmap`, `glPixelStore`, `glDrawPixels`, `glReadPixels`, `glCopyPixels`, `glPixelTransfer`, `glPixelMap` and its queries, `glPixelZoom` |

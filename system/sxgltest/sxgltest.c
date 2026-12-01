@@ -8,8 +8,10 @@
  * under each environment and filter, an update between two draws, and a
  * perspective textured quad under fog; then OpenGL 1.1 lighting, which both
  * backends take as lit vertex colours, mipmaps, points and lines, polygon
- * depth offset, colour masks and stencil. The two rasterizers do not agree on every edge pixel, so the check is a tolerance
- * per channel and a budget of pixels allowed past it.
+ * depth offset, colour masks, stencil, bitmaps, pixel rectangles and texture
+ * coordinates (texture matrix, glTexGen, projective q). The two rasterizers do
+ * not agree on every edge pixel, so the check is a tolerance per channel and a
+ * budget of pixels allowed past it.
  *
  * Without a 3D device the GPU context falls back to software, which the test
  * reports and accepts. Prints SXGLTEST PASS or SXGLTEST FAIL.
@@ -1021,6 +1023,109 @@ static void draw_pixel_rectangles(void)
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 }
 
+/* Texture matrix, glTexGen and projective texturing. The rectangles use a
+ * two by two texture, so each has few texel edges. */
+static void draw_texture_coordinates(void)
+{
+    static const uint32_t texels[4] = {0xffff0000u, 0xff00ff00u, 0xff0000ffu, 0xffffffffu};
+    static const GLfloat s_object[4] = {1.5f / 64.0f, 0.0f, 0.0f, 0.0f};
+    static const GLfloat q_object[4] = {1.0f / 64.0f, 0.0f, 0.0f, 1.0f};
+    static const GLfloat s_eye[4] = {1.0f / 64.0f, 0.0f, 0.0f, 0.0f};
+    static const GLfloat t_eye[4] = {0.0f, 1.0f / 48.0f, 0.0f, 0.0f};
+    GLuint name;
+
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, WIDTH, 0, HEIGHT, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_BGRA, GL_UNSIGNED_BYTE, texels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+
+    /* Bottom left: the texture matrix shifts s by half. */
+    glMatrixMode(GL_TEXTURE);
+    glPushMatrix();
+    glTranslatef(0.5f, 0.0f, 0.0f);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 0);
+    glVertex2f(8, 8);
+    glTexCoord2f(1, 0);
+    glVertex2f(72, 8);
+    glTexCoord2f(1, 1);
+    glVertex2f(72, 56);
+    glTexCoord2f(0, 1);
+    glVertex2f(8, 56);
+    glEnd();
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+
+    /* Bottom right: q grows from 1 to 2, so s / q reaches 0.5 half way. */
+    glTexCoord2f(0.0f, 0.25f);
+    glPushMatrix();
+    glTranslatef(88.0f, 8.0f, 0.0f);
+    glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_OBJECT_LINEAR);
+    glTexGenfv(GL_S, GL_OBJECT_PLANE, s_object);
+    glTexGeni(GL_Q, GL_TEXTURE_GEN_MODE, GL_OBJECT_LINEAR);
+    glTexGenfv(GL_Q, GL_OBJECT_PLANE, q_object);
+    glEnable(GL_TEXTURE_GEN_S);
+    glEnable(GL_TEXTURE_GEN_Q);
+    glBegin(GL_QUADS);
+    quad(0, 0, 64, 40, 0);
+    glEnd();
+    glBegin(GL_LINES);
+    glVertex2f(0.0f, 44.5f);
+    glVertex2f(64.0f, 44.5f);
+    glEnd();
+    glDisable(GL_TEXTURE_GEN_Q);
+
+    /* Top left: the eye plane keeps the modelview it was set under. */
+    glLoadIdentity();
+    glTranslatef(8.0f, 64.0f, 0.0f);
+    glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_EYE_LINEAR);
+    glTexGeni(GL_T, GL_TEXTURE_GEN_MODE, GL_EYE_LINEAR);
+    glTexGenfv(GL_S, GL_EYE_PLANE, s_eye);
+    glTexGenfv(GL_T, GL_EYE_PLANE, t_eye);
+    glEnable(GL_TEXTURE_GEN_T);
+    glLoadIdentity();
+    glBegin(GL_QUADS);
+    quad(8, 64, 72, 112, 0);
+    glEnd();
+
+    /* Top right: a sphere map in perspective, over a plane facing the eye.
+     * Left of the axis the reflection leans to s < 0.5. */
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glFrustum(-1, 1, -0.75, 0.75, 1, 10);
+    glMatrixMode(GL_MODELVIEW);
+    glViewport(88, 64, 64, 48);
+    glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_SPHERE_MAP);
+    glTexGeni(GL_T, GL_TEXTURE_GEN_MODE, GL_SPHERE_MAP);
+    glNormal3f(0, 0, 1);
+    glBegin(GL_QUADS);
+    quad(-2, -1.5f, 2, 1.5f, -2);
+    glEnd();
+
+    glDisable(GL_TEXTURE_GEN_S);
+    glDisable(GL_TEXTURE_GEN_T);
+    glDisable(GL_TEXTURE_2D);
+    glDeleteTextures(1, &name);
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glMatrixMode(GL_MODELVIEW);
+    glPopMatrix();
+    glLoadIdentity();
+}
+
 static int channel_distance(uint32_t a, uint32_t b, int shift)
 {
     int left = (int)((a >> shift) & 0xffu);
@@ -1215,6 +1320,21 @@ int main(void)
             pixel_at(&gpu, 76, HEIGHT - 1 - 36) == 0x00ffffu &&
             pixel_at(&gpu, 77, HEIGHT - 1 - 36) == 0,
         "rectangles preserve checked colour, depth-copy colour and masked stencil coverage");
+    compare_scene("texture coordinates", draw_texture_coordinates, software_context, &software, gpu_context, &gpu,
+        MISMATCH_BUDGET);
+    check(pixel_at(&gpu, 20, HEIGHT - 1 - 20) == 0x00ff00u && pixel_at(&gpu, 60, HEIGHT - 1 - 20) == 0xff0000u,
+        "the texture matrix shifts the texels");
+    check(pixel_at(&gpu, 88 + 27, HEIGHT - 1 - 20) == 0xff0000u &&
+            pixel_at(&gpu, 88 + 37, HEIGHT - 1 - 20) == 0x00ff00u &&
+            pixel_at(&gpu, 88 + 27, HEIGHT - 1 - 52) == 0xff0000u &&
+            pixel_at(&gpu, 88 + 37, HEIGHT - 1 - 52) == 0x00ff00u,
+        "q divides per fragment, for triangles and lines");
+    check(pixel_at(&gpu, 20, HEIGHT - 1 - 70) == 0xff0000u && pixel_at(&gpu, 60, HEIGHT - 1 - 70) == 0x00ff00u &&
+            pixel_at(&gpu, 20, HEIGHT - 1 - 106) == 0x0000ffu && pixel_at(&gpu, 60, HEIGHT - 1 - 106) == 0xffffffu,
+        "eye planes generate in eye space");
+    check(pixel_at(&gpu, 100, HEIGHT - 1 - 70) == 0xff0000u && pixel_at(&gpu, 140, HEIGHT - 1 - 70) == 0x00ff00u &&
+            pixel_at(&gpu, 100, HEIGHT - 1 - 106) == 0x0000ffu && pixel_at(&gpu, 140, HEIGHT - 1 - 106) == 0xffffffu,
+        "the sphere map follows the reflection");
     check(sxgl_context_backend(gpu_context) == gpu_backend, "the selected backend stays active");
 
     sxgl_context_destroy(gpu_context);

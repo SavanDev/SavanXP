@@ -269,7 +269,9 @@ int main(void) {
            lives_in((const void*)shared.get_proc_address("glPixelTransferf"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glPixelMapusv"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glGetPixelMapfv"), "libsxgl") &&
-           lives_in((const void*)shared.get_proc_address("glPixelZoom"), "libsxgl"));
+           lives_in((const void*)shared.get_proc_address("glPixelZoom"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glTexGendv"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glGetTexGeniv"), "libsxgl"));
     report("glPolygonMode is absent", shared.get_proc_address("glPolygonMode") == 0);
     report("glNotACall is absent", shared.get_proc_address("glNotACall") == 0);
 

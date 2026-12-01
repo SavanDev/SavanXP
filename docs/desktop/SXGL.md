@@ -99,8 +99,9 @@ and the order of work are in
   and fog linearly in screen space, as the software spans do. `sxgltest`
   (`./build.sh smoke sxgl-gpu-test --gl`) draws scenes with both (state,
   textures, lighting, mipmaps, points and lines, polygon offset, colour
-  masking, stencil, bitmaps, and pixel rectangles) with a tolerance of 6 per
-  channel. The state, texture, lighting and mipmap scenes allow 0.5% of pixels
+  masking, stencil, bitmaps, pixel rectangles, and texture coordinates) with a
+  tolerance of 6 per channel. The state, texture, lighting, mipmap and texture
+  coordinate scenes allow 0.5% of pixels
   past that tolerance. The scenes for points and lines, polygon offset, colour
   masking, stencil, bitmaps, and pixel rectangles require every pixel within
   it. Where a texel edge falls exactly on a pixel centre the two may pick
@@ -170,7 +171,22 @@ state as for triangles. Point and line antialiasing are pending.
 **Transform.** `glMatrixMode` (`GL_MODELVIEW`, 32 deep; `GL_PROJECTION`, 4
 deep), `glLoadIdentity`, `glLoadMatrixf`, `glMultMatrixf`, `glPushMatrix`,
 `glPopMatrix`, `glTranslatef`, `glScalef`, `glRotatef`, `glFrustum`, `glOrtho`,
-`glViewport`, `glDepthRange`. No texture matrix.
+`glViewport`, `glDepthRange`. `GL_TEXTURE` (4 deep) is the texture matrix,
+applied to all four coordinates after generation, with `GL_TEXTURE_MATRIX` and
+the texture stack depth queries.
+
+**Texture coordinate generation.** `glTexGen{i,f,d}{,v}` and
+`glGetTexGen{i,f,d}v`, enabled per coordinate with `GL_TEXTURE_GEN_S/T/R/Q`:
+object linear, eye linear and, for s and t, sphere map. An eye plane is
+multiplied by the inverse of the modelview when it is set. With a singular
+modelview, which the specification leaves undefined, the plane keeps its
+previous value. Generation runs per vertex on the CPU for both backends, and
+the raster position's coordinates go through it and the texture matrix too.
+
+**Projective texturing.** The span routines' perspective divisor is q/w, not
+1/w, so a q other than 1 costs the software nothing. VirGL divides in the
+fragment shader (`TXP`) only for triangles with such a q. Where q is zero the
+result is undefined, but the software spans stay within the texture.
 
 **Clipping and rasterization.** Every triangle is clipped against the six
 planes of the view volume in clip space, so geometry crossing the near plane
@@ -298,7 +314,7 @@ fragment tests and blending.
 
 **Queries.** `glGetError`, `glGetString` (`GL_VERSION` is `"1.1 SxGL
 subset"`), `glGetIntegerv`/`glGetFloatv` for the viewport, the matrix mode, the
-two matrices, the stack depths, `GL_MAX_LIGHTS`, `GL_MAX_TEXTURE_SIZE`, the
+three matrices, the stack depths, `GL_MAX_LIGHTS`, `GL_MAX_TEXTURE_SIZE`, the
 bound texture, the light model, the colour material face and parameter, and the
 shade model; `glIsEnabled`. `glFlush` and `glFinish` return at once, because
 every call has completed when it returns. `glHint` is accepted and ignored, as
@@ -352,6 +368,14 @@ second for a lit scene and a textured, fogged one. On the development host
 |---|---|---|
 | Lit, flat colour, depth | ~1.2 M | ~29 M |
 | Textured, fogged, depth | ~0.86 M | ~20 M |
+
+With the texture matrix, `glTexGen` and projective q (2026-12-01, clang `-O2`,
+four runs alternated with the version before them):
+
+| Scene | Before, triangles/s | After, triangles/s |
+|---|---|---|
+| Lit, flat colour, depth | 1.48–1.77 M | 1.43–1.70 M |
+| Textured, fogged, depth | 1.09 M | 1.06–1.08 M |
 
 Record the figure again whenever the rasterizer changes. Under QEMU with TCG
 expect an order of magnitude less; that, not the host figure, is what sizes a

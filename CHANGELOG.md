@@ -14,6 +14,9 @@ changes not released yet; each released version has its own file in
 - **SUN programs open shared libraries at run time: `sxn_library_open`, `sxn_library_symbol`, `sxn_library_close`,
   `sxn_library_address` (SDK 2.0)**, `<dlfcn.h>`'s counterpart over the same loader. A program that uses them exports
   its runtime: `DLOPEN`, `build-user.sh --export-dynamic`. [Run-time loading in SUN](docs/kernel/SHARED_LIBRARIES.md#run-time-loading-in-sun).
+- **SxGL has the texture matrix, generated texture coordinates and projective texturing, on software and VirGL (SDK 2.0).**
+  `glMatrixMode(GL_TEXTURE)`, `glTexGen` (object linear, eye linear, sphere map), `glGetTexGen` and `GL_TEXTURE_GEN_*`;
+  the texture coordinate `q` divides `s` and `t` per fragment.
 - **SxGL draws, reads and copies colour, depth and stencil rectangles on software and VirGL (SDK 2.0).**
   `glDrawPixels`, `glReadPixels` and `glCopyPixels` use GL pixel transfer and lookup tables.
   `glPixelZoom` scales or reflects drawn and copied rectangles.
@@ -482,6 +485,8 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **`build.sh` no longer rebuilds nearly everything when the tree is reached through a symlink.** It resolves its
+  directory to the physical path, so every spelling of it shares one set of build commands.
 - **`cp` preserves the source when two paths name the same file.** Files preserves added or changed
   entries on cross-volume moves and reports incomplete directory reads. SDK 2.0 exposes file revisions,
   conditional writes and removal, descriptor truncation, and honors exclusive creation.

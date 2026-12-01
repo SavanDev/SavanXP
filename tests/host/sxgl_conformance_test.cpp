@@ -166,7 +166,7 @@ SXGL_CASE("binding", an_absent_name_resolves_to_null)
 {
     // GL 1.1 calls SxGL does not implement yet: absent, not stubbed.
     for (const char* name : {"glPolygonMode", "glLogicOp", "glNewList",
-             "glPolygonStipple", "glTexGeni", "glPushAttrib"}) {
+             "glPolygonStipple", "glNewList", "glPushAttrib"}) {
         check(sxgl_get_proc_address(name) == nullptr, std::string(name) + " is absent");
     }
     check(sxgl_get_proc_address("glclear") == nullptr, "names are case-sensitive");
@@ -2195,6 +2195,262 @@ SXGL_CASE("texturing: mipmaps", levels_are_specified_and_updated_one_at_a_time)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (GLint)filter);
     }
     check(glGetError() == GL_NO_ERROR, "the four mipmapping minification filters are accepted");
+}
+
+// The texture coordinates a vertex gets, through the raster position, which
+// goes through the same generation and texture matrix.
+bool raster_tex_is(float s, float t, float r, float q)
+{
+    GLfloat got[4] = {-99.0f, -99.0f, -99.0f, -99.0f};
+    const float want[4] = {s, t, r, q};
+    glGetFloatv(GL_CURRENT_RASTER_TEXTURE_COORDS, got);
+    for (int index = 0; index < 4; ++index) {
+        if (!(std::fabs(got[index] - want[index]) < 1e-5f)) {
+            std::printf("  got (%g %g %g %g)\n", got[0], got[1], got[2], got[3]);
+            return false;
+        }
+    }
+    return true;
+}
+
+SXGL_CASE("coordinate transformations: texture matrix", the_texture_matrix_has_a_stack_and_queries)
+{
+    Context context(16, 16);
+    GLint depth = 0;
+    GLint most = 0;
+    GLfloat matrix[16] = {};
+    glMatrixMode(GL_TEXTURE);
+    glGetIntegerv(GL_TEXTURE_STACK_DEPTH, &depth);
+    glGetIntegerv(GL_MAX_TEXTURE_STACK_DEPTH, &most);
+    check(depth == 1 && most >= 2, "the stack starts with one matrix and holds at least two");
+    glTranslatef(0.25f, 0.5f, 0.0f);
+    for (GLint level = 1; level < most; ++level) {
+        glPushMatrix();
+    }
+    check(glGetError() == GL_NO_ERROR, "it holds GL_MAX_TEXTURE_STACK_DEPTH matrices");
+    glGetIntegerv(GL_TEXTURE_STACK_DEPTH, &depth);
+    check(depth == most, "GL_TEXTURE_STACK_DEPTH counts them");
+    glPushMatrix();
+    check(glGetError() == GL_STACK_OVERFLOW, "one more is GL_STACK_OVERFLOW");
+    glLoadIdentity();
+    glRasterPos2f(0.0f, 0.0f);
+    check(raster_tex_is(0, 0, 0, 1), "an identity on top transforms nothing");
+    glPopMatrix();
+    glRasterPos2f(0.0f, 0.0f);
+    check(raster_tex_is(0.25f, 0.5f, 0, 1), "glPopMatrix brings the translation back");
+    glGetFloatv(GL_TEXTURE_MATRIX, matrix);
+    check(matrix[12] == 0.25f && matrix[13] == 0.5f && matrix[0] == 1.0f, "GL_TEXTURE_MATRIX returns it");
+    glGetFloatv(GL_MODELVIEW_MATRIX, matrix);
+    check(matrix[12] == 0.0f, "the modelview is another matrix");
+    for (GLint level = 2; level < most; ++level) {
+        glPopMatrix();
+    }
+    glPopMatrix();
+    check(glGetError() == GL_STACK_UNDERFLOW, "popping the last matrix is GL_STACK_UNDERFLOW");
+}
+
+SXGL_CASE("coordinate transformations: texture matrix", the_texture_matrix_moves_what_is_sampled)
+{
+    Context context(16, 16);
+    const unsigned char texels[2][4] = {{255, 0, 0, 255}, {0, 255, 0, 255}};
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glMatrixMode(GL_TEXTURE);
+    glTranslatef(0.5f, 0.0f, 0.0f);
+    textured_square(1.0f);
+    check(pixel(context, 3, 8) == 0x00ff00u && pixel(context, 12, 8) == 0xff0000u,
+        "a translation by half exchanges the two texels");
+    glMatrixMode(GL_TEXTURE);
+    glLoadIdentity();
+    textured_square(1.0f);
+    check(pixel(context, 3, 8) == 0xff0000u && pixel(context, 12, 8) == 0x00ff00u, "the identity restores them");
+}
+
+SXGL_CASE("texture coordinate generation", linear_generation_uses_object_and_eye_planes)
+{
+    Context context(16, 16);
+    const GLfloat object_plane[4] = {1.0f, 2.0f, 0.0f, 0.5f};
+    const GLdouble eye_plane[4] = {0.0, 1.0, 0.0, 0.25};
+    const GLint q_plane[4] = {0, 0, 0, 2};
+    GLfloat got[4] = {};
+    glTexCoord2f(0.125f, 0.375f);
+    glMatrixMode(GL_MODELVIEW);
+    glTranslatef(0.25f, 0.5f, 0.0f);
+    glScalef(0.5f, 0.25f, 1.0f);
+    // The eye plane goes through the inverse of this modelview.
+    glTexGendv(GL_T, GL_EYE_PLANE, eye_plane);
+    glGetTexGenfv(GL_T, GL_EYE_PLANE, got);
+    check(std::fabs(got[0]) < 1e-5f && std::fabs(got[1] - 4.0f) < 1e-5f && std::fabs(got[3] + 1.75f) < 1e-5f,
+        "GL_EYE_PLANE is stored times the inverse modelview");
+    glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_OBJECT_LINEAR);
+    glTexGenfv(GL_S, GL_OBJECT_PLANE, object_plane);
+    glRasterPos2f(0.5f, 0.75f);
+    check(raster_tex_is(0.125f, 0.375f, 0, 1), "nothing is generated until it is enabled");
+    glEnable(GL_TEXTURE_GEN_S);
+    glRasterPos2f(0.5f, 0.75f);
+    check(raster_tex_is(2.5f, 0.375f, 0, 1), "object linear replaces s alone");
+    glEnable(GL_TEXTURE_GEN_T);
+    glRasterPos2f(0.5f, 0.75f);
+    check(raster_tex_is(2.5f, 1.0f, 0, 1), "under the modelview it was set with, the eye plane sees object space");
+    glLoadIdentity();
+    glRasterPos2f(0.5f, 0.75f);
+    check(raster_tex_is(2.5f, 1.25f, 0, 1), "and stays in eye space when the modelview changes");
+    glTexGenf(GL_Q, GL_TEXTURE_GEN_MODE, (GLfloat)GL_OBJECT_LINEAR);
+    glTexGeniv(GL_Q, GL_OBJECT_PLANE, q_plane);
+    glEnable(GL_TEXTURE_GEN_Q);
+    glEnable(GL_TEXTURE_GEN_R);
+    glMatrixMode(GL_TEXTURE);
+    glScalef(2.0f, 1.0f, 1.0f);
+    glTranslatef(0.0f, 1.0f, 0.5f);
+    glRasterPos2f(0.5f, 0.75f);
+    check(raster_tex_is(5.0f, 3.25f, 1.0f, 2.0f), "the texture matrix follows, over all four coordinates");
+    check(glGetError() == GL_NO_ERROR, "no error");
+}
+
+SXGL_CASE("texture coordinate generation", sphere_map_reflects_the_view_direction)
+{
+    Context context(16, 16);
+    glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_SPHERE_MAP);
+    glTexGeni(GL_T, GL_TEXTURE_GEN_MODE, GL_SPHERE_MAP);
+    glEnable(GL_TEXTURE_GEN_S);
+    glEnable(GL_TEXTURE_GEN_T);
+    glNormal3f(0.0f, 0.0f, 1.0f);
+    glRasterPos3f(0.0f, 0.0f, -1.0f);
+    check(raster_tex_is(0.5f, 0.5f, 0, 1), "facing the viewer is the centre of the map");
+    // u = (3, 0, -4) / 5 reflects to (0.6, 0, 0.8); m = 2 sqrt(3.6).
+    glRasterPos3f(0.6f, 0.0f, -0.8f);
+    check(raster_tex_is((float)(0.6 / (2.0 * std::sqrt(3.6)) + 0.5), 0.5f, 0, 1), "an oblique view leans along s");
+    // GL_NORMALIZE applies to this normal as it does to lighting's.
+    glNormal3f(0.0f, 0.0f, 3.0f);
+    glEnable(GL_NORMALIZE);
+    glRasterPos3f(0.0f, 0.6f, -0.8f);
+    check(raster_tex_is(0.5f, (float)(0.6 / (2.0 * std::sqrt(3.6)) + 0.5), 0, 1), "GL_NORMALIZE rescales the normal");
+    // The normal is the eye-space one.
+    glMatrixMode(GL_MODELVIEW);
+    glRotatef(90.0f, 0.0f, 1.0f, 0.0f);
+    glNormal3f(-1.0f, 0.0f, 0.0f);
+    glRasterPos3f(1.0f, 0.0f, 0.0f);
+    check(raster_tex_is(0.5f, 0.5f, 0, 1), "the normal is transformed to eye space");
+}
+
+SXGL_CASE("texture coordinate generation", state_and_errors)
+{
+    Context context(16, 16);
+    GLint mode[4] = {};
+    GLint plane[4] = {9, 9, 9, 9};
+    GLdouble eye[4] = {};
+    const GLfloat sphere = (GLfloat)GL_SPHERE_MAP;
+    for (GLenum coord : {GL_S, GL_T, GL_R, GL_Q}) {
+        const int index = (int)(coord - GL_S);
+        glGetTexGeniv(coord, GL_TEXTURE_GEN_MODE, mode);
+        glGetTexGeniv(coord, GL_OBJECT_PLANE, plane);
+        glGetTexGendv(coord, GL_EYE_PLANE, eye);
+        bool ok = mode[0] == GL_EYE_LINEAR && !glIsEnabled(GL_TEXTURE_GEN_S + (GLenum)index);
+        for (int c = 0; c < 4; ++c) {
+            const int want = c == index && index < 2 ? 1 : 0;
+            ok = ok && plane[c] == want && eye[c] == want;
+        }
+        check(ok, "initial state of coordinate " + std::to_string(index));
+    }
+    glTexGeni(GL_R, GL_TEXTURE_GEN_MODE, GL_SPHERE_MAP);
+    check(glGetError() == GL_INVALID_ENUM, "GL_SPHERE_MAP on r is GL_INVALID_ENUM");
+    glTexGenfv(GL_Q, GL_TEXTURE_GEN_MODE, &sphere);
+    check(glGetError() == GL_INVALID_ENUM, "GL_SPHERE_MAP on q is GL_INVALID_ENUM");
+    glTexGend(GL_S, GL_OBJECT_PLANE, 1.0);
+    check(glGetError() == GL_INVALID_ENUM, "a plane through the scalar form is GL_INVALID_ENUM");
+    glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_LINEAR);
+    check(glGetError() == GL_INVALID_ENUM, "an unknown mode is GL_INVALID_ENUM");
+    glTexGeni(GL_TEXTURE_2D, GL_TEXTURE_GEN_MODE, GL_EYE_LINEAR);
+    check(glGetError() == GL_INVALID_ENUM, "an unknown coordinate is GL_INVALID_ENUM");
+    glGetTexGeniv(GL_S, GL_TEXTURE_ENV_MODE, mode);
+    check(glGetError() == GL_INVALID_ENUM, "an unknown query is GL_INVALID_ENUM");
+    glBegin(GL_TRIANGLES);
+    glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_SPHERE_MAP);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "glTexGen inside glBegin is GL_INVALID_OPERATION");
+    glGetTexGeniv(GL_S, GL_TEXTURE_GEN_MODE, mode);
+    check(mode[0] == GL_EYE_LINEAR, "and none of them changed the state");
+}
+
+// s = 1.5x and q = 1 + x over a square with x from 0 to 1.
+void projective_square(float q_at_0, float q_at_1)
+{
+    const GLfloat s_plane[4] = {1.5f, 0.0f, 0.0f, 0.0f};
+    const GLfloat q_plane[4] = {q_at_1 - q_at_0, 0.0f, 0.0f, q_at_0};
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0.0, 1.0, 0.0, 1.0, -1.0, 1.0);
+    glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_OBJECT_LINEAR);
+    glTexGeni(GL_Q, GL_TEXTURE_GEN_MODE, GL_OBJECT_LINEAR);
+    glTexGenfv(GL_S, GL_OBJECT_PLANE, s_plane);
+    glTexGenfv(GL_Q, GL_OBJECT_PLANE, q_plane);
+    glEnable(GL_TEXTURE_GEN_S);
+    glEnable(GL_TEXTURE_GEN_Q);
+    glEnable(GL_TEXTURE_2D);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_QUADS);
+    glVertex2f(0.0f, 0.0f);
+    glVertex2f(1.0f, 0.0f);
+    glVertex2f(1.0f, 1.0f);
+    glVertex2f(0.0f, 1.0f);
+    glEnd();
+    glFinish();
+}
+
+SXGL_CASE("texturing: projective coordinates", q_divides_per_fragment)
+{
+    Context context(64, 64);
+    const unsigned char texels[2][4] = {{255, 0, 0, 255}, {0, 255, 0, 255}};
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    projective_square(1.0f, 2.0f);
+    // s / q crosses 0.5 at x = 0.5; dividing at the vertices would at 0.667.
+    check(pixel(context, 29, 32) == 0xff0000u, "left of x = 0.5 the first texel, " + rgb(pixel(context, 29, 32)));
+    check(pixel(context, 35, 32) == 0x00ff00u, "right of it the second, " + rgb(pixel(context, 35, 32)));
+
+    glBegin(GL_POINTS);
+    glVertex2f(10.5f / 64.0f, 0.5f);
+    glVertex2f(45.5f / 64.0f, 0.5f);
+    glEnd();
+    glFinish();
+    check(pixel(context, 10, 31) == 0xff0000u && pixel(context, 45, 31) == 0x00ff00u, "points divide by q");
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_LINES);
+    glVertex2f(0.0f, 0.5078125f);
+    glVertex2f(1.0f, 0.5078125f);
+    glEnd();
+    glFinish();
+    check(pixel(context, 29, 31) == 0xff0000u && pixel(context, 35, 31) == 0x00ff00u, "lines divide by q");
+}
+
+SXGL_CASE("texturing: projective coordinates", a_q_of_zero_stays_in_the_texture)
+{
+    Context context(64, 64);
+    mip_chain(GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    for (GLenum filter : {GL_NEAREST, GL_LINEAR, GL_NEAREST_MIPMAP_NEAREST, GL_LINEAR_MIPMAP_LINEAR}) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (GLint)filter);
+        projective_square(-1.0f, 1.0f);
+        check(pixel(context, 32, 32) != 0u && pixel(context, 0, 0) != 0u, "q crossing zero draws texels");
+        projective_square(0.0f, 0.0f);
+        check(pixel(context, 32, 32) != 0u, "q of zero everywhere draws texels");
+        glBegin(GL_LINES);
+        glVertex2f(0.0f, 0.5f);
+        glVertex2f(1.0f, 0.5f);
+        glEnd();
+    }
+    glRasterPos2f(0.5f, 0.5f);
+    glBitmap(1, 1, 0.0f, 0.0f, 0.0f, 0.0f, (const GLubyte[]){0x80});
+    check(glGetError() == GL_NO_ERROR, "and raises no error");
 }
 
 } // namespace

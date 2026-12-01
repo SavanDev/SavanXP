@@ -145,6 +145,10 @@ typedef double GLclampd;
 #define GL_BLEND 0x0BE2
 #define GL_SCISSOR_TEST 0x0C11
 #define GL_TEXTURE_2D 0x0DE1
+#define GL_TEXTURE_GEN_S 0x0C60
+#define GL_TEXTURE_GEN_T 0x0C61
+#define GL_TEXTURE_GEN_R 0x0C62
+#define GL_TEXTURE_GEN_Q 0x0C63
 #define GL_LIGHT0 0x4000
 #define GL_LIGHT1 0x4001
 #define GL_LIGHT2 0x4002
@@ -159,6 +163,9 @@ typedef double GLclampd;
 #define GL_MATRIX_MODE 0x0BA0
 #define GL_MODELVIEW_MATRIX 0x0BA6
 #define GL_PROJECTION_MATRIX 0x0BA7
+#define GL_TEXTURE_MATRIX 0x0BA8
+#define GL_TEXTURE_STACK_DEPTH 0x0BA5
+#define GL_MAX_TEXTURE_STACK_DEPTH 0x0D39
 #define GL_MAX_TEXTURE_SIZE 0x0D33
 #define GL_MAX_MODELVIEW_STACK_DEPTH 0x0D36
 #define GL_MAX_PROJECTION_STACK_DEPTH 0x0D38
@@ -177,6 +184,7 @@ typedef double GLclampd;
 /* Matrices */
 #define GL_MODELVIEW 0x1700
 #define GL_PROJECTION 0x1701
+#define GL_TEXTURE 0x1702
 
 /* Shading */
 #define GL_FLAT 0x1D00
@@ -318,6 +326,18 @@ typedef double GLclampd;
 #define GL_MODULATE 0x2100
 #define GL_DECAL 0x2101
 
+/* Texture coordinate generation */
+#define GL_S 0x2000
+#define GL_T 0x2001
+#define GL_R 0x2002
+#define GL_Q 0x2003
+#define GL_EYE_LINEAR 0x2400
+#define GL_OBJECT_LINEAR 0x2401
+#define GL_SPHERE_MAP 0x2402
+#define GL_TEXTURE_GEN_MODE 0x2500
+#define GL_OBJECT_PLANE 0x2501
+#define GL_EYE_PLANE 0x2502
+
 /* Client arrays */
 #define GL_VERTEX_ARRAY 0x8074
 #define GL_NORMAL_ARRAY 0x8075
@@ -408,6 +428,15 @@ GLAPI void APIENTRY glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y
     GLenum format, GLenum type, const GLvoid* pixels);
 GLAPI void APIENTRY glTexParameteri(GLenum target, GLenum name, GLint value);
 GLAPI void APIENTRY glTexEnvi(GLenum target, GLenum name, GLint value);
+GLAPI void APIENTRY glTexGeni(GLenum coord, GLenum name, GLint value);
+GLAPI void APIENTRY glTexGeniv(GLenum coord, GLenum name, const GLint* values);
+GLAPI void APIENTRY glTexGenf(GLenum coord, GLenum name, GLfloat value);
+GLAPI void APIENTRY glTexGenfv(GLenum coord, GLenum name, const GLfloat* values);
+GLAPI void APIENTRY glTexGend(GLenum coord, GLenum name, GLdouble value);
+GLAPI void APIENTRY glTexGendv(GLenum coord, GLenum name, const GLdouble* values);
+GLAPI void APIENTRY glGetTexGeniv(GLenum coord, GLenum name, GLint* values);
+GLAPI void APIENTRY glGetTexGenfv(GLenum coord, GLenum name, GLfloat* values);
+GLAPI void APIENTRY glGetTexGendv(GLenum coord, GLenum name, GLdouble* values);
 
 GLAPI void APIENTRY glRasterPos2d(GLdouble x, GLdouble y);
 GLAPI void APIENTRY glRasterPos2dv(const GLdouble* coords);

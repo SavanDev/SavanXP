@@ -28,7 +28,7 @@
 /* Room left for the draw that closes the open run, which a flush appends. */
 #define SXGL_GPU_COMMAND_RESERVE (VIRGL_DRAW_VBO_SIZE + 1u)
 #define SXGL_GPU_VERTEX_BUFFER_BYTES (1024u * 1024u)
-/* position, colour, (s, t, 0, lod), (fog colour rgb, fog factor) */
+/* position, colour, (s, t, 0, lod or q), (fog colour rgb, fog factor) */
 #define SXGL_GPU_VERTEX_FLOATS 16u
 #define SXGL_GPU_VERTEX_STRIDE (SXGL_GPU_VERTEX_FLOATS * 4u)
 #define SXGL_GPU_VERTEX_CAPACITY (SXGL_GPU_VERTEX_BUFFER_BYTES / SXGL_GPU_VERTEX_STRIDE)
@@ -62,7 +62,7 @@ static const char k_vertex_shader[] =
 #define SXGL_GPU_ENV_MODULATE 1u
 #define SXGL_GPU_ENV_REPLACE 2u
 #define SXGL_GPU_ENV_DECAL 3u
-#define SXGL_GPU_FRAGMENT_VARIANTS 16u
+#define SXGL_GPU_FRAGMENT_VARIANTS 32u
 
 struct sxgl_gpu_text {
     char text[768];
@@ -99,7 +99,8 @@ static void sxgl_gpu_text_op(struct sxgl_gpu_text* out, const char* text)
     sxgl_gpu_text_add(out, "\n");
 }
 
-static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int fog, int explicit_lod)
+static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int fog, int explicit_lod,
+    int projective)
 {
     memset(out, 0, sizeof(*out));
     sxgl_gpu_text_add(out, "FRAG\nPROPERTY FS_COLOR0_WRITES_ALL_CBUFS 1\nDCL IN[0], COLOR, LINEAR\n");
@@ -118,7 +119,8 @@ static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int 
     sxgl_gpu_text_op(out, "MOV TEMP[0], IN[0]");
     if (env != SXGL_GPU_ENV_NONE) {
         sxgl_gpu_text_op(out, explicit_lod ? "TXL TEMP[1], IN[1], SAMP[0], 2D"
-                                           : "TEX TEMP[1], IN[1], SAMP[0], 2D");
+                : projective                       ? "TXP TEMP[1], IN[1], SAMP[0], 2D"
+                                                   : "TEX TEMP[1], IN[1], SAMP[0], 2D");
         if (env == SXGL_GPU_ENV_MODULATE) {
             sxgl_gpu_text_op(out, "MUL TEMP[0], TEMP[0], TEMP[1]");
         } else if (env == SXGL_GPU_ENV_REPLACE) {
@@ -870,10 +872,12 @@ static void sxgl_gpu_apply(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* st
     {
         uint32_t env = sxgl_gpu_env(state);
         int explicit_lod = env != SXGL_GPU_ENV_NONE && state->explicit_lod;
-        uint32_t variant = env * 2u + (state->fog ? 1u : 0u) + (explicit_lod ? 8u : 0u);
+        int projective = env != SXGL_GPU_ENV_NONE && !explicit_lod && state->projective;
+        uint32_t variant = env * 2u + (state->fog ? 1u : 0u) + (explicit_lod ? 8u : 0u) +
+            (projective ? 16u : 0u);
         if (gpu->fragment[variant] == 0u) {
             struct sxgl_gpu_text text;
-            sxgl_gpu_fragment_text(&text, env, state->fog, explicit_lod);
+            sxgl_gpu_fragment_text(&text, env, state->fog, explicit_lod, projective);
             gpu->fragment[variant] = sxgl_gpu_create_shader(gpu, PIPE_SHADER_FRAGMENT, text.text, text.length);
         }
         if (gpu->bound_fragment != gpu->fragment[variant]) {
@@ -1167,15 +1171,16 @@ int sxgl_gpu_resize(struct sxgl_gpu* gpu, int width, int height)
  * Drawing
  * ------------------------------------------------------------------------ */
 
-static void sxgl_gpu_put(float* out, const struct sxgl_gpu_vertex* vertex, const float fog_colour[4])
+static void sxgl_gpu_put(float* out, const struct sxgl_gpu_vertex* vertex, const struct sxgl_gpu_state* state)
 {
     memcpy(out, vertex->clip, 4u * sizeof(float));
     memcpy(out + 4, vertex->colour, 4u * sizeof(float));
     out[8] = vertex->tex[0];
     out[9] = vertex->tex[1];
     out[10] = 0.0f;
-    out[11] = vertex->lod;
-    memcpy(out + 12, fog_colour, 3u * sizeof(float));
+    /* TXL takes the level from w, and TXP the divisor. */
+    out[11] = state->projective ? vertex->q : vertex->lod;
+    memcpy(out + 12, state->fog_colour, 3u * sizeof(float));
     out[15] = vertex->fog;
 }
 
@@ -1195,9 +1200,9 @@ int sxgl_gpu_triangle(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* state, 
         return -1;
     }
     out = gpu->vertices + (size_t)gpu->vertex_count * SXGL_GPU_VERTEX_FLOATS;
-    sxgl_gpu_put(out, a, state->fog_colour);
-    sxgl_gpu_put(out + SXGL_GPU_VERTEX_FLOATS, b, state->fog_colour);
-    sxgl_gpu_put(out + 2u * SXGL_GPU_VERTEX_FLOATS, c, state->fog_colour);
+    sxgl_gpu_put(out, a, state);
+    sxgl_gpu_put(out + SXGL_GPU_VERTEX_FLOATS, b, state);
+    sxgl_gpu_put(out + 2u * SXGL_GPU_VERTEX_FLOATS, c, state);
     gpu->vertex_count += 3u;
     return 0;
 }
