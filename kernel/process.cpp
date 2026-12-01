@@ -923,6 +923,16 @@ void recheck_parked_threads(uint64_t current_tick, bool honour_deadline) {
             thread.wait_reason == process::WaitReason::storage) {
             continue;
         }
+        // The queue's progress signals nobody: the tick looks, as it does for
+        // POSIX's sync.
+        if (thread.wait_reason == process::WaitReason::writeback) {
+            const auto completion = block::writeback_completion(thread.wait_ticket);
+            if (completion != block::WritebackCompletion::pending) {
+                process::detail::complete_blocked_wait(thread,
+                    completion == block::WritebackCompletion::complete ? 0 : negative_error(SX_EIO));
+            }
+            continue;
+        }
         // An object wait that names a stream has no signal to wake it: the
         // stream becoming readable is noticed here, where pipe writes, object
         // signals and the tick already come to look.
@@ -1563,6 +1573,14 @@ int complete_blocked_wait(process::Thread& thread, int result) {
     process::detail::reset_time_slice(thread);
     note_woken(thread);
     return result;
+}
+
+int park_for_writeback(process::Thread& self, uint64_t ticket) {
+    clear_wait_state(self);
+    self.wait_reason = process::WaitReason::writeback;
+    self.wait_ticket = ticket;
+    self.state = process::State::blocked_wait;
+    return process::kBlockedResult;
 }
 
 short poll_open_file(const object::IoObject* file, short events) {

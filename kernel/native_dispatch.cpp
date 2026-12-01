@@ -5,6 +5,7 @@
 
 #include "arch/cpu.hpp"
 #include "abi/savanxp_native_abi.h"
+#include "kernel/block.hpp"
 #include "kernel/console.hpp"
 #include "kernel/device.hpp"
 #include "kernel/display.hpp"
@@ -274,7 +275,28 @@ int native_open_file(Process& proc, uint64_t user_path, uint32_t access) {
     return handle;
 }
 
-int native_write_file(Process& proc, uint64_t user_path, uint64_t user_bytes, size_t count) {
+/* What a call changed is on the disk before it returns, as POSIX's fsync has
+ * it: the volume's writes are queued in order and the thread parks until the
+ * queue passes them. Draining it here would hold the kernel lock for as long
+ * as the disk takes. 0, an error, or kBlockedResult when the thread parked. */
+int sync_volume_of(Thread& self, const char* path) {
+    const size_t mount = fs::owner_of(path);
+    if (mount == fs::kInvalidMount) {
+        return 0;
+    }
+    uint64_t ticket = 0;
+    if (!fs::sync_deferred(mount) || !block::writeback_checkpoint(ticket)) {
+        return sx::negative_error(SX_EIO);
+    }
+    const auto completion = block::writeback_completion(ticket);
+    if (completion == block::WritebackCompletion::pending) {
+        return detail::park_for_writeback(self, ticket);
+    }
+    return completion == block::WritebackCompletion::complete ? 0 : sx::negative_error(SX_EIO);
+}
+
+int native_write_file(Thread& self, uint64_t user_path, uint64_t user_bytes, size_t count) {
+    Process& proc = *self.process;
     vfs::PathBuffer path;
     if (path == nullptr) {
         return sx::negative_error(SX_ENOMEM);
@@ -303,9 +325,7 @@ int native_write_file(Process& proc, uint64_t user_path, uint64_t user_bytes, si
         const int error = vfs::last_error();
         return sx::negative_error(static_cast<sx_status>(error != 0 ? error : SX_EIO));
     }
-    const size_t mount = fs::owner_of(path);
-    if (mount != fs::kInvalidMount && !fs::sync(mount)) return sx::negative_error(SX_EIO);
-    return 0;
+    return sync_volume_of(self, path);
 }
 
 // The absolute path at user_path into `path`, or why not.
@@ -456,7 +476,8 @@ int native_create_file(Process& proc, uint64_t user_path, uint64_t disposition) 
     return handle;
 }
 
-int native_flush_file(Process& proc, uint64_t handle) {
+int native_flush_file(Thread& self, uint64_t handle) {
+    Process& proc = *self.process;
     object::IoObject* file = detail::fd_to_io_object(proc, handle, object::access_write);
     if (file == nullptr || file->kind != HandleKind::vnode || file->node == nullptr ||
         file->node->type != vfs::NodeType::file || (file->open_flags & open_write) == 0) {
@@ -470,9 +491,7 @@ int native_flush_file(Process& proc, uint64_t handle) {
     if (!vfs::path_of(*file->node, path, path.capacity())) {
         return 0;
     }
-    const size_t mount = fs::owner_of(path);
-    if (mount != fs::kInvalidMount && !fs::sync(mount)) return sx::negative_error(SX_EIO);
-    return 0;
+    return sync_volume_of(self, path);
 }
 
 // A regular file handle of the caller, with at least `access`; nullptr for
@@ -710,25 +729,19 @@ int native_unlock_file(Process& proc, uint64_t handle, uint64_t offset, uint64_t
     return file_lock::open_file_unlock(*file, offset, last);
 }
 
-/* What a path call changed is on the disk before it returns, as a whole-file
- * save is (SXN_SYS_WRITE_FILE). */
-int sync_volume_of(const char* path) {
-    const size_t mount = fs::owner_of(path);
-    if (mount != fs::kInvalidMount && !fs::sync(mount)) return sx::negative_error(SX_EIO);
-    return 0;
-}
-
-int native_make_directory(Process& proc, uint64_t user_path) {
+int native_make_directory(Thread& self, uint64_t user_path) {
+    Process& proc = *self.process;
     vfs::PathBuffer path;
     const sx_status status = native_absolute_path(proc, user_path, path);
     if (status != sx::kStatusOk) {
         return sx::negative_error(status);
     }
     const int made = process::mkdir_path(proc, path, 0700);
-    return made != 0 ? made : sync_volume_of(path);
+    return made != 0 ? made : sync_volume_of(self, path);
 }
 
-int native_rename_path(Process& proc, uint64_t user_old, uint64_t user_new) {
+int native_rename_path(Thread& self, uint64_t user_old, uint64_t user_new) {
+    Process& proc = *self.process;
     vfs::PathBuffer old_path;
     vfs::PathBuffer new_path;
     sx_status status = native_absolute_path(proc, user_old, old_path);
@@ -737,20 +750,22 @@ int native_rename_path(Process& proc, uint64_t user_old, uint64_t user_new) {
         return sx::negative_error(status);
     }
     const int renamed = process::rename_path(proc, old_path, new_path);
-    return renamed != 0 ? renamed : sync_volume_of(new_path);
+    return renamed != 0 ? renamed : sync_volume_of(self, new_path);
 }
 
-int native_delete_path(Process& proc, uint64_t user_path) {
+int native_delete_path(Thread& self, uint64_t user_path) {
+    Process& proc = *self.process;
     vfs::PathBuffer path;
     const sx_status status = native_absolute_path(proc, user_path, path);
     if (status != sx::kStatusOk) {
         return sx::negative_error(status);
     }
     const int deleted = process::unlink_path(proc, path);
-    return deleted != 0 ? deleted : sync_volume_of(path);
+    return deleted != 0 ? deleted : sync_volume_of(self, path);
 }
 
-int native_delete_directory(Process& proc, uint64_t user_path) {
+int native_delete_directory(Thread& self, uint64_t user_path) {
+    Process& proc = *self.process;
     vfs::PathBuffer path;
     const sx_status status = native_absolute_path(proc, user_path, path);
     if (status != sx::kStatusOk) {
@@ -761,7 +776,7 @@ int native_delete_directory(Process& proc, uint64_t user_path) {
         return sx::negative_error(SX_EINVAL);
     }
     const int removed = process::rmdir_path(proc, path);
-    return removed != 0 ? removed : sync_volume_of(path);
+    return removed != 0 ? removed : sync_volume_of(self, path);
 }
 
 /* Devices live under /dev; a native process names them without the
@@ -1451,6 +1466,15 @@ bool native_call_open_to_all_subsystems(uint64_t number) {
     }
 }
 
+// For the calls that may have parked the thread on the writeback queue.
+SavedContext* finish_native(SavedContext& context, int result) {
+    if (result == kBlockedResult) {
+        return choose_next_context(&context);
+    }
+    context.rax = static_cast<uint64_t>(result);
+    return &context;
+}
+
 SavedContext* dispatch_native_syscall(SavedContext* context) {
     Thread* const self = sx::current_thread();
     if (self == nullptr) {
@@ -1922,8 +1946,7 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             context->rax = static_cast<uint64_t>(native_open_file(*caller, context->rdi, static_cast<uint32_t>(context->rsi)));
             return context;
         case SXN_SYS_WRITE_FILE:
-            context->rax = static_cast<uint64_t>(native_write_file(*caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx)));
-            return context;
+            return finish_native(*context, native_write_file(*self, context->rdi, context->rsi, static_cast<size_t>(context->rdx)));
         case SXN_SYS_QUERY_PATH:
             context->rax = static_cast<uint64_t>(native_query_path(*caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx)));
             return context;
@@ -1937,8 +1960,7 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             context->rax = static_cast<uint64_t>(native_create_file(*caller, context->rdi, context->rsi));
             return context;
         case SXN_SYS_FLUSH_FILE:
-            context->rax = static_cast<uint64_t>(native_flush_file(*caller, context->rdi));
-            return context;
+            return finish_native(*context, native_flush_file(*self, context->rdi));
         case SXN_SYS_LOCK_FILE: {
             const int result = native_lock_file(*self, context->rdi, context->rsi, context->rdx, context->r10);
             if (result == kBlockedResult) {
@@ -1960,8 +1982,7 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             context->rax = static_cast<uint64_t>(native_clock_status(context->rdi));
             return context;
         case SXN_SYS_MAKE_DIRECTORY:
-            context->rax = static_cast<uint64_t>(native_make_directory(*caller, context->rdi));
-            return context;
+            return finish_native(*context, native_make_directory(*self, context->rdi));
         case SXN_SYS_QUERY_IDENTITY: {
             const sxn_identity identity = {
                 caller->credentials.uid, caller->credentials.euid, caller->credentials.gid, 0u};
@@ -1972,14 +1993,11 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             return context;
         }
         case SXN_SYS_RENAME_PATH:
-            context->rax = static_cast<uint64_t>(native_rename_path(*caller, context->rdi, context->rsi));
-            return context;
+            return finish_native(*context, native_rename_path(*self, context->rdi, context->rsi));
         case SXN_SYS_DELETE_PATH:
-            context->rax = static_cast<uint64_t>(native_delete_path(*caller, context->rdi));
-            return context;
+            return finish_native(*context, native_delete_path(*self, context->rdi));
         case SXN_SYS_DELETE_DIRECTORY:
-            context->rax = static_cast<uint64_t>(native_delete_directory(*caller, context->rdi));
-            return context;
+            return finish_native(*context, native_delete_directory(*self, context->rdi));
         case SXN_SYS_SEEK_FILE:
             context->rax = static_cast<uint64_t>(native_seek_file(*caller, context->rdi, context->rsi, context->rdx));
             return context;

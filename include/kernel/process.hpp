@@ -119,6 +119,9 @@ enum class WaitReason : uint8_t {
     // Parked at the system call door while a read owned storage; the call
     // starts again from the beginning when it ends.
     storage = 5,
+    // A native call whose change is made and waits for the writeback queue to
+    // carry it to the disk; wait_ticket is the frontier it waits for.
+    writeback = 6,
 };
 
 struct HandleEntry {

@@ -59,6 +59,9 @@ int begin_object_wait(Thread& self, object::Header* const* handles, size_t count
 // The POSIX translation uses these too (slice C): to complete a poll and to
 // evaluate a descriptor.
 int complete_blocked_wait(Thread& thread, int result);
+// Parks `self` until the writeback queue passes `ticket`
+// (block::writeback_checkpoint). Returns kBlockedResult.
+int park_for_writeback(Thread& self, uint64_t ticket);
 short poll_open_file(const object::IoObject* file, short events);
 void wake_waiters_for_object(object::Header* handle_object);
 void terminate_process(Process& proc, int exit_code);

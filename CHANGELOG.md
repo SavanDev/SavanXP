@@ -487,6 +487,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **A SUN program's rename, new folder, removal or save no longer stops the machine while the disk works**
+  (`sxn_rename_path`, `sxn_make_directory`, `sxn_write_file`, `sxn_flush_file` and the deletes): only the calling
+  thread waits, as in POSIX's `fsync`. See [BLOCK_WRITEBACK.md](docs/kernel/BLOCK_WRITEBACK.md).
 - **`build.sh` no longer rebuilds nearly everything when the tree is reached through a symlink.** It resolves its
   directory to the physical path, so every spelling of it shares one set of build commands.
 - **`cp` preserves the source when two paths name the same file.** Files preserves added or changed
