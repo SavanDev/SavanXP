@@ -54,6 +54,7 @@ struct sxgl_gpu_vertex {
     float clip[4];
     float colour[4];
     float tex[2];
+    float q; /* divides tex, when the state is projective */
     float fog;
     float lod;
 };
@@ -96,6 +97,7 @@ struct sxgl_gpu_state {
     int texture_height;
     uint32_t texture_generation;
     int explicit_lod;
+    int projective; /* some vertex has q other than 1; never with explicit_lod */
     GLenum texture_env;
     GLenum min_filter;
     GLenum mag_filter;

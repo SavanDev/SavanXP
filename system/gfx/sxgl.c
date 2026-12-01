@@ -33,6 +33,7 @@
 
 #define SXGL_MODELVIEW_DEPTH 32
 #define SXGL_PROJECTION_DEPTH 4
+#define SXGL_TEXTURE_DEPTH 4
 #define SXGL_MAX_LIGHTS 8
 #define SXGL_MAX_PIXEL_MAP_TABLE 256
 #define SXGL_MAX_TEXTURE_SIZE 1024
@@ -105,6 +106,14 @@ struct sxgl_texture {
     struct sxgl_gpu_texture* gpu;
 };
 
+/* One coordinate's glTexGen state. */
+struct sxgl_tex_gen {
+    int enabled;
+    GLenum mode;
+    float object_plane[4];
+    float eye_plane[4]; /* eye space, transformed when it was set */
+};
+
 struct sxgl_array {
     int enabled;
     GLint size;
@@ -118,7 +127,7 @@ struct sxgl_vertex {
     float clip[4];
     float colour[4]; /* 0..1; the front face's when lit two-sided */
     float back_colour[4]; /* the back face's, when lit two-sided */
-    float tex[2];
+    float tex[4]; /* s, t, r, q */
     float fog; /* 1 = no fog, 0 = all fog colour */
 };
 
@@ -127,7 +136,7 @@ struct sxgl_window_vertex {
     float x; /* colour buffer pixels, y down */
     float y;
     float z; /* window depth, 0..1 */
-    float q; /* 1 / w */
+    float q; /* the texture q over w: 1 / w unless the texture is projective */
     float sq; /* s / w */
     float tq; /* t / w */
     float colour[4]; /* 0..255 */
@@ -268,6 +277,9 @@ struct sxgl_context {
     int modelview_top;
     struct sxgl_matrix projection[SXGL_PROJECTION_DEPTH];
     int projection_top;
+    struct sxgl_matrix texture_matrix[SXGL_TEXTURE_DEPTH];
+    int texture_top;
+    int texture_matrix_identity;
     float normal_matrix[9];
     int normal_matrix_dirty;
 
@@ -323,6 +335,7 @@ struct sxgl_context {
     GLuint texture_capacity;
     GLuint bound_texture;
     GLenum texture_env;
+    struct sxgl_tex_gen tex_gen[4]; /* s, t, r, q */
 
     /* current attributes */
     float current_colour[4];
@@ -478,6 +491,9 @@ static struct sxgl_matrix* sxgl_current_matrix(struct sxgl_context* context)
     if (context->matrix_mode == GL_PROJECTION) {
         return &context->projection[context->projection_top];
     }
+    if (context->matrix_mode == GL_TEXTURE) {
+        return &context->texture_matrix[context->texture_top];
+    }
     return &context->modelview[context->modelview_top];
 }
 
@@ -485,6 +501,16 @@ static void sxgl_matrix_changed(struct sxgl_context* context)
 {
     if (context->matrix_mode == GL_MODELVIEW) {
         context->normal_matrix_dirty = 1;
+    } else if (context->matrix_mode == GL_TEXTURE) {
+        const float* m = context->texture_matrix[context->texture_top].m;
+        int index;
+
+        context->texture_matrix_identity = 1;
+        for (index = 0; index < 16; ++index) {
+            if (m[index] != (index % 5 == 0 ? 1.0f : 0.0f)) {
+                context->texture_matrix_identity = 0;
+            }
+        }
     }
 }
 
@@ -688,6 +714,13 @@ struct sxgl_context* sxgl_context_create_ex(const struct sx_bitmap* colour, unsi
     context->matrix_mode = GL_MODELVIEW;
     sxgl_matrix_identity(&context->modelview[0]);
     sxgl_matrix_identity(&context->projection[0]);
+    sxgl_matrix_identity(&context->texture_matrix[0]);
+    context->texture_matrix_identity = 1;
+    for (index = 0; index < 4; ++index) {
+        context->tex_gen[index].mode = GL_EYE_LINEAR;
+    }
+    context->tex_gen[0].object_plane[0] = context->tex_gen[0].eye_plane[0] = 1.0f;
+    context->tex_gen[1].object_plane[1] = context->tex_gen[1].eye_plane[1] = 1.0f;
     context->normal_matrix_dirty = 1;
 
     context->raster.position[3] = 1.0f;
@@ -975,6 +1008,8 @@ static int sxgl_get_matrix(struct sxgl_context* context, GLenum name, GLfloat* o
         matrix = &context->modelview[context->modelview_top];
     } else if (name == GL_PROJECTION_MATRIX) {
         matrix = &context->projection[context->projection_top];
+    } else if (name == GL_TEXTURE_MATRIX) {
+        matrix = &context->texture_matrix[context->texture_top];
     } else {
         return 0;
     }
@@ -1146,6 +1181,12 @@ static int sxgl_get_state(struct sxgl_context* context, GLenum name, float out[4
         return 1;
     case GL_SHADE_MODEL:
         out[0] = (float)context->shade_model;
+        return 1;
+    case GL_TEXTURE_STACK_DEPTH:
+        out[0] = (float)(context->texture_top + 1);
+        return 1;
+    case GL_MAX_TEXTURE_STACK_DEPTH:
+        out[0] = (float)SXGL_TEXTURE_DEPTH;
         return 1;
     case GL_MAX_LIGHTS:
         out[0] = (float)SXGL_MAX_LIGHTS;
@@ -1368,6 +1409,11 @@ static int* sxgl_capability(struct sxgl_context* context, GLenum capability)
         return &context->line_stipple;
     case GL_TEXTURE_2D:
         return &context->texture_2d;
+    case GL_TEXTURE_GEN_S:
+    case GL_TEXTURE_GEN_T:
+    case GL_TEXTURE_GEN_R:
+    case GL_TEXTURE_GEN_Q:
+        return &context->tex_gen[capability - GL_TEXTURE_GEN_S].enabled;
     default:
         if (capability >= GL_LIGHT0 && capability < GL_LIGHT0 + SXGL_MAX_LIGHTS) {
             return &context->lights[capability - GL_LIGHT0].enabled;
@@ -1644,8 +1690,8 @@ void glMatrixMode(GLenum mode)
     if (context == 0) {
         return;
     }
-    if (mode != GL_MODELVIEW && mode != GL_PROJECTION) {
-        sxgl_raise(context, GL_INVALID_ENUM, "glMatrixMode", "only GL_MODELVIEW and GL_PROJECTION");
+    if (mode != GL_MODELVIEW && mode != GL_PROJECTION && mode != GL_TEXTURE) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glMatrixMode", "GL_MODELVIEW, GL_PROJECTION or GL_TEXTURE");
         return;
     }
     context->matrix_mode = mode;
@@ -1685,51 +1731,65 @@ void glMultMatrixf(const GLfloat* matrix)
     sxgl_multiply_current(context, &factor);
 }
 
+/* The current mode's stack: its base, its top and its depth. */
+static struct sxgl_matrix* sxgl_matrix_stack(struct sxgl_context* context, int** top, int* depth, const char** name)
+{
+    switch (context->matrix_mode) {
+    case GL_PROJECTION:
+        *top = &context->projection_top;
+        *depth = SXGL_PROJECTION_DEPTH;
+        *name = "projection stack";
+        return context->projection;
+    case GL_TEXTURE:
+        *top = &context->texture_top;
+        *depth = SXGL_TEXTURE_DEPTH;
+        *name = "texture stack";
+        return context->texture_matrix;
+    default:
+        *top = &context->modelview_top;
+        *depth = SXGL_MODELVIEW_DEPTH;
+        *name = "modelview stack";
+        return context->modelview;
+    }
+}
+
 void glPushMatrix(void)
 {
     struct sxgl_context* context = sxgl_enter("glPushMatrix");
+    struct sxgl_matrix* stack;
+    const char* name;
+    int* top;
+    int depth;
 
     if (context == 0) {
         return;
     }
-    if (context->matrix_mode == GL_PROJECTION) {
-        if (context->projection_top + 1 >= SXGL_PROJECTION_DEPTH) {
-            sxgl_raise(context, GL_STACK_OVERFLOW, "glPushMatrix", "projection stack");
-            return;
-        }
-        context->projection[context->projection_top + 1] = context->projection[context->projection_top];
-        context->projection_top += 1;
+    stack = sxgl_matrix_stack(context, &top, &depth, &name);
+    if (*top + 1 >= depth) {
+        sxgl_raise(context, GL_STACK_OVERFLOW, "glPushMatrix", name);
         return;
     }
-    if (context->modelview_top + 1 >= SXGL_MODELVIEW_DEPTH) {
-        sxgl_raise(context, GL_STACK_OVERFLOW, "glPushMatrix", "modelview stack");
-        return;
-    }
-    context->modelview[context->modelview_top + 1] = context->modelview[context->modelview_top];
-    context->modelview_top += 1;
+    stack[*top + 1] = stack[*top];
+    *top += 1;
 }
 
 void glPopMatrix(void)
 {
     struct sxgl_context* context = sxgl_enter("glPopMatrix");
+    const char* name;
+    int* top;
+    int depth;
 
     if (context == 0) {
         return;
     }
-    if (context->matrix_mode == GL_PROJECTION) {
-        if (context->projection_top == 0) {
-            sxgl_raise(context, GL_STACK_UNDERFLOW, "glPopMatrix", "projection stack");
-            return;
-        }
-        context->projection_top -= 1;
+    (void)sxgl_matrix_stack(context, &top, &depth, &name);
+    if (*top == 0) {
+        sxgl_raise(context, GL_STACK_UNDERFLOW, "glPopMatrix", name);
         return;
     }
-    if (context->modelview_top == 0) {
-        sxgl_raise(context, GL_STACK_UNDERFLOW, "glPopMatrix", "modelview stack");
-        return;
-    }
-    context->modelview_top -= 1;
-    context->normal_matrix_dirty = 1;
+    *top -= 1;
+    sxgl_matrix_changed(context);
 }
 
 void glTranslatef(GLfloat x, GLfloat y, GLfloat z)
@@ -3558,6 +3618,229 @@ void glTexEnvi(GLenum target, GLenum name, GLint value)
 }
 
 /* ------------------------------------------------------------------------
+ * Texture coordinate generation (OpenGL 1.1, section 2.10.4)
+ * ------------------------------------------------------------------------ */
+
+static struct sxgl_tex_gen* sxgl_tex_gen_for(struct sxgl_context* context, GLenum coord, const char* call)
+{
+    if (coord < GL_S || coord > GL_Q) {
+        sxgl_raise(context, GL_INVALID_ENUM, call, "coordinate");
+        return 0;
+    }
+    return &context->tex_gen[coord - GL_S];
+}
+
+static void sxgl_tex_gen_mode(GLenum coord, GLenum name, double value, const char* call)
+{
+    struct sxgl_context* context = sxgl_enter(call);
+    struct sxgl_tex_gen* gen;
+
+    if (context == 0 || (gen = sxgl_tex_gen_for(context, coord, call)) == 0) {
+        return;
+    }
+    if (name != GL_TEXTURE_GEN_MODE) {
+        sxgl_raise(context, GL_INVALID_ENUM, call, "parameter");
+        return;
+    }
+    if (value != GL_OBJECT_LINEAR && value != GL_EYE_LINEAR &&
+        (value != GL_SPHERE_MAP || coord == GL_R || coord == GL_Q)) {
+        sxgl_raise(context, GL_INVALID_ENUM, call, "mode");
+        return;
+    }
+    gen->mode = (GLenum)value;
+}
+
+/* plane times the inverse of the modelview: row vector p with p * M = plane,
+ * by Gauss-Jordan elimination on the transpose. 0 when M is singular. */
+static int sxgl_plane_to_eye(const struct sxgl_matrix* matrix, const double plane[4], float out[4])
+{
+    double rows[4][5];
+    int column, row, index;
+
+    for (row = 0; row < 4; ++row) {
+        for (column = 0; column < 4; ++column) {
+            rows[row][column] = (double)matrix->m[row * 4 + column];
+        }
+        rows[row][4] = plane[row];
+    }
+    for (column = 0; column < 4; ++column) {
+        int pivot = column;
+        for (row = column + 1; row < 4; ++row) {
+            if (fabs(rows[row][column]) > fabs(rows[pivot][column])) {
+                pivot = row;
+            }
+        }
+        if (!(fabs(rows[pivot][column]) > 0.0)) {
+            return 0;
+        }
+        for (index = 0; index < 5; ++index) {
+            double swap = rows[column][index];
+            rows[column][index] = rows[pivot][index];
+            rows[pivot][index] = swap;
+        }
+        for (row = 0; row < 4; ++row) {
+            double factor = rows[row][column] / rows[column][column];
+            if (row == column) {
+                continue;
+            }
+            for (index = column; index < 5; ++index) {
+                rows[row][index] -= factor * rows[column][index];
+            }
+        }
+    }
+    for (row = 0; row < 4; ++row) {
+        out[row] = (float)(rows[row][4] / rows[row][row]);
+    }
+    return 1;
+}
+
+static void sxgl_tex_gen_plane(GLenum coord, GLenum name, const double plane[4], const char* call)
+{
+    struct sxgl_context* context = sxgl_enter(call);
+    struct sxgl_tex_gen* gen;
+
+    if (context == 0 || (gen = sxgl_tex_gen_for(context, coord, call)) == 0) {
+        return;
+    }
+    if (name == GL_OBJECT_PLANE) {
+        sxgl_set4(gen->object_plane, (float)plane[0], (float)plane[1], (float)plane[2], (float)plane[3]);
+    } else {
+        /* The specification leaves a singular modelview undefined: the
+         * plane then keeps its previous value. */
+        (void)sxgl_plane_to_eye(&context->modelview[context->modelview_top], plane, gen->eye_plane);
+    }
+}
+
+static int sxgl_tex_gen_get(GLenum coord, GLenum name, float out[4], const char* call)
+{
+    struct sxgl_context* context = sxgl_enter(call);
+    const struct sxgl_tex_gen* gen;
+
+    if (context == 0 || (gen = sxgl_tex_gen_for(context, coord, call)) == 0) {
+        return 0;
+    }
+    switch (name) {
+    case GL_TEXTURE_GEN_MODE:
+        out[0] = (float)gen->mode;
+        return 1;
+    case GL_OBJECT_PLANE:
+        memcpy(out, gen->object_plane, sizeof(gen->object_plane));
+        return 4;
+    case GL_EYE_PLANE:
+        memcpy(out, gen->eye_plane, sizeof(gen->eye_plane));
+        return 4;
+    default:
+        sxgl_raise(context, GL_INVALID_ENUM, call, "parameter");
+        return 0;
+    }
+}
+
+void glTexGeni(GLenum coord, GLenum name, GLint value)
+{
+    sxgl_tex_gen_mode(coord, name, (double)value, "glTexGeni");
+}
+
+void glTexGeniv(GLenum coord, GLenum name, const GLint* values)
+{
+    double plane[4] = {0.0, 0.0, 0.0, 0.0};
+    int count = name == GL_OBJECT_PLANE || name == GL_EYE_PLANE ? 4 : 1;
+    int index;
+
+    if (values == 0) {
+        return;
+    }
+    if (count == 1) {
+        sxgl_tex_gen_mode(coord, name, (double)values[0], "glTexGeniv");
+        return;
+    }
+    for (index = 0; index < count; ++index) {
+        plane[index] = (double)values[index];
+    }
+    sxgl_tex_gen_plane(coord, name, plane, "glTexGeniv");
+}
+
+void glGetTexGeniv(GLenum coord, GLenum name, GLint* values)
+{
+    float found[4];
+    int count = values != 0 ? sxgl_tex_gen_get(coord, name, found, "glGetTexGeniv") : 0;
+    int index;
+
+    for (index = 0; index < count; ++index) {
+        values[index] = sxgl_round_int(found[index]);
+    }
+}
+
+void glTexGenf(GLenum coord, GLenum name, GLfloat value)
+{
+    sxgl_tex_gen_mode(coord, name, (double)value, "glTexGenf");
+}
+
+void glTexGenfv(GLenum coord, GLenum name, const GLfloat* values)
+{
+    double plane[4] = {0.0, 0.0, 0.0, 0.0};
+    int count = name == GL_OBJECT_PLANE || name == GL_EYE_PLANE ? 4 : 1;
+    int index;
+
+    if (values == 0) {
+        return;
+    }
+    if (count == 1) {
+        sxgl_tex_gen_mode(coord, name, (double)values[0], "glTexGenfv");
+        return;
+    }
+    for (index = 0; index < count; ++index) {
+        plane[index] = (double)values[index];
+    }
+    sxgl_tex_gen_plane(coord, name, plane, "glTexGenfv");
+}
+
+void glGetTexGenfv(GLenum coord, GLenum name, GLfloat* values)
+{
+    float found[4];
+    int count = values != 0 ? sxgl_tex_gen_get(coord, name, found, "glGetTexGenfv") : 0;
+    int index;
+
+    for (index = 0; index < count; ++index) {
+        values[index] = (GLfloat)found[index];
+    }
+}
+
+void glTexGend(GLenum coord, GLenum name, GLdouble value)
+{
+    sxgl_tex_gen_mode(coord, name, (double)value, "glTexGend");
+}
+
+void glTexGendv(GLenum coord, GLenum name, const GLdouble* values)
+{
+    double plane[4] = {0.0, 0.0, 0.0, 0.0};
+    int count = name == GL_OBJECT_PLANE || name == GL_EYE_PLANE ? 4 : 1;
+    int index;
+
+    if (values == 0) {
+        return;
+    }
+    if (count == 1) {
+        sxgl_tex_gen_mode(coord, name, (double)values[0], "glTexGendv");
+        return;
+    }
+    for (index = 0; index < count; ++index) {
+        plane[index] = (double)values[index];
+    }
+    sxgl_tex_gen_plane(coord, name, plane, "glTexGendv");
+}
+
+void glGetTexGendv(GLenum coord, GLenum name, GLdouble* values)
+{
+    float found[4];
+    int count = values != 0 ? sxgl_tex_gen_get(coord, name, found, "glGetTexGendv") : 0;
+    int index;
+
+    for (index = 0; index < count; ++index) {
+        values[index] = (GLdouble)found[index];
+    }
+}
+
+/* ------------------------------------------------------------------------
  * 4. Span routines
  * ------------------------------------------------------------------------ */
 
@@ -3686,6 +3969,30 @@ static inline struct sxgl_mip_choice sxgl_choose_mip(const struct sxgl_texture* 
     return choice;
 }
 
+/* A texture coordinate over q. A projective q may be zero, where the result
+ * is undefined but has to stay finite. */
+static inline float sxgl_inverse_q(float q)
+{
+    return fabsf(q) > 1e-30f ? 1.0f / q : 0.0f;
+}
+
+/* A 16.16 texture coordinate, bounded so that stepping it across a segment
+ * cannot overflow. NaN, from an undefined coordinate, takes the lower bound. */
+static inline int64_t sxgl_texel_fixed(float value)
+{
+    if (!(value > -0x1p55f)) {
+        return -((int64_t)1 << 55);
+    }
+    return value < 0x1p55f ? (int64_t)value : (int64_t)1 << 55;
+}
+
+static inline float sxgl_lambda_of(float rho_squared)
+{
+    /* log2(sqrt(x)) = log2(x) / 2; bounded, because rho has no limit where a
+     * projective q reaches zero. */
+    return rho_squared > 0.0f ? 0.5f * log2f(rho_squared < 1e30f ? rho_squared : 1e30f) : -1.0f;
+}
+
 /* lambda = log2(rho) where the span's q, s/w and t/w are q, sq and tq, for a
  * texture of width by height texels at level 0. rho is the one the
  * specification prefers to its approximations: the larger of the lengths of
@@ -3704,8 +4011,7 @@ static inline float sxgl_lambda(const struct sxgl_span* span, float q, float sq,
     float along_y = dudy * dudy + dvdy * dvdy;
     float rho_squared = along_x > along_y ? along_x : along_y;
 
-    /* log2(sqrt(x)) = log2(x) / 2 */
-    return rho_squared > 0.0f ? 0.5f * log2f(rho_squared) : -1.0f;
+    return sxgl_lambda_of(rho_squared);
 }
 
 /* A blend factor for one channel: source (s) and destination (d) colour, both
@@ -3784,19 +4090,19 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
         int end = x + segment;
 
         if (features & SXGL_F_TEX) {
-            float inverse = 1.0f / q;
+            float inverse = sxgl_inverse_q(q);
             float next_q = q + span->dq * (float)segment;
             float next_sq = sq + span->dsq * (float)segment;
             float next_tq = tq + span->dtq * (float)segment;
-            float next_inverse = 1.0f / next_q;
+            float next_inverse = sxgl_inverse_q(next_q);
             float u0 = sq * inverse * texture_width;
             float v0 = tq * inverse * texture_height;
             float u1 = next_sq * next_inverse * texture_width;
             float v1 = next_tq * next_inverse * texture_height;
-            u = (int64_t)u0;
-            v = (int64_t)v0;
-            du = (int64_t)((u1 - u0) / (float)segment);
-            dv = (int64_t)((v1 - v0) / (float)segment);
+            u = sxgl_texel_fixed(u0);
+            v = sxgl_texel_fixed(v0);
+            du = sxgl_texel_fixed((u1 - u0) / (float)segment);
+            dv = sxgl_texel_fixed((v1 - v0) / (float)segment);
             if (features & SXGL_F_TEX_EXPLICIT_LOD) {
                 lambda = span->lod;
             } else if (features & SXGL_F_TEX_MIPMAP) {
@@ -4308,8 +4614,9 @@ static int sxgl_use_linear(const struct sxgl_texture* texture, const struct sxgl
         return texture->mag_filter == GL_LINEAR;
     }
     for (index = 0; index < 3; ++index) {
-        s[index] = v[index]->sq / v[index]->q * (float)texture->levels[0].width;
-        t[index] = v[index]->tq / v[index]->q * (float)texture->levels[0].height;
+        float inverse = sxgl_inverse_q(v[index]->q);
+        s[index] = v[index]->sq * inverse * (float)texture->levels[0].width;
+        t[index] = v[index]->tq * inverse * (float)texture->levels[0].height;
     }
     texel_area = fabsf((s[1] - s[0]) * (t[2] - t[0]) - (s[2] - s[0]) * (t[1] - t[0]));
     if (texel_area > pixel_area) {
@@ -4527,9 +4834,8 @@ static void sxgl_lerp_vertex(struct sxgl_vertex* out, const struct sxgl_vertex* 
     for (index = 0; index < 4; ++index) {
         out->clip[index] = a->clip[index] + (b->clip[index] - a->clip[index]) * t;
         out->colour[index] = a->colour[index] + (b->colour[index] - a->colour[index]) * t;
+        out->tex[index] = a->tex[index] + (b->tex[index] - a->tex[index]) * t;
     }
-    out->tex[0] = a->tex[0] + (b->tex[0] - a->tex[0]) * t;
-    out->tex[1] = a->tex[1] + (b->tex[1] - a->tex[1]) * t;
     out->fog = a->fog + (b->fog - a->fog) * t;
 }
 
@@ -4576,7 +4882,7 @@ static void sxgl_to_window(const struct sxgl_context* context, const struct sxgl
     /* Triangles use buffer coordinates; point and line coverage uses GL's origin. */
     out->y = y_down ? (float)context->height - window_y : window_y;
     out->z = context->depth_near + (ndc_z + 1.0f) * 0.5f * (context->depth_far - context->depth_near);
-    out->q = inverse_w;
+    out->q = in->tex[3] * inverse_w;
     out->sq = in->tex[0] * inverse_w;
     out->tq = in->tex[1] * inverse_w;
     for (index = 0; index < 4; ++index) {
@@ -4668,6 +4974,10 @@ static int sxgl_gpu_draw(struct sxgl_context* context, const struct sxgl_vertex*
         memcpy(vertices[index].colour, source[index]->colour, sizeof(vertices[index].colour));
         vertices[index].tex[0] = source[index]->tex[0];
         vertices[index].tex[1] = source[index]->tex[1];
+        vertices[index].q = source[index]->tex[3];
+        if (state.texture != 0 && vertices[index].q != 1.0f) {
+            state.projective = 1;
+        }
         vertices[index].fog = source[index]->fog;
         vertices[index].lod = 0.0f;
     }
@@ -4910,8 +5220,8 @@ static void sxgl_primitive_rect(struct sxgl_context* context, const struct sxgl_
             for (channel = 0; channel < 4; ++channel) {
                 corners[corner].colour[channel] = v->colour[channel] / 255.0f;
             }
-            corners[corner].tex[0] = v->sq / v->q;
-            corners[corner].tex[1] = v->tq / v->q;
+            corners[corner].tex[0] = v->sq * sxgl_inverse_q(v->q);
+            corners[corner].tex[1] = v->tq * sxgl_inverse_q(v->q);
             corners[corner].fog = v->fog;
             /* VirGL's sampler switches filters at lambda = 0. For the GL
              * filters that switch at 0.5, send magnification explicitly. */
@@ -5128,7 +5438,7 @@ static void sxgl_draw_line(struct sxgl_context* context, const struct sxgl_verte
                 float du = (q.sq * p.q - p.sq * q.q) * inverse_squared * texture->levels[0].width;
                 float dv = (q.tq * p.q - p.tq * q.q) * inverse_squared * texture->levels[0].height;
                 float rho_squared = (du * du + dv * dv) / length_squared;
-                lod = rho_squared > 0.0f ? 0.5f * log2f(rho_squared) : -1.0f;
+                lod = sxgl_lambda_of(rho_squared);
             }
             sxgl_primitive_rect(context, &target, &sample, lod, x, y, x_major ? 1 : width, x_major ? width : 1);
             break;
@@ -5249,11 +5559,9 @@ static void sxgl_light_face(const struct sxgl_context* context, const struct sxg
     out[3] = sxgl_clamp01(material->diffuse[3]);
 }
 
-/* Lights a vertex: the front face's colour into `front`, and the back face's
- * into `back` when the light model is two-sided. */
-static void sxgl_light_vertex(struct sxgl_context* context, const float eye[4], float front[4], float back[4])
+/* The current normal in eye space. */
+static void sxgl_eye_normal(struct sxgl_context* context, float normal[3])
 {
-    float normal[3];
     int index;
 
     if (context->normal_matrix_dirty) {
@@ -5275,6 +5583,68 @@ static void sxgl_light_vertex(struct sxgl_context* context, const float eye[4], 
             normal[2] /= length;
         }
     }
+}
+
+/* The vertex's texture coordinates: the current ones, those glTexGen
+ * replaces, then all four through the texture matrix. */
+static void sxgl_texture_coordinates(struct sxgl_context* context, const float object[4], const float eye[4],
+    float out[4])
+{
+    float in[4] = {context->current_tex[0], context->current_tex[1], 0.0f, 1.0f};
+    float sphere[2] = {0.0f, 0.0f};
+    int coord;
+
+    if ((context->tex_gen[0].enabled && context->tex_gen[0].mode == GL_SPHERE_MAP) ||
+        (context->tex_gen[1].enabled && context->tex_gen[1].mode == GL_SPHERE_MAP)) {
+        float w = eye[3] != 0.0f ? eye[3] : 1.0f;
+        float u[3] = {eye[0] / w, eye[1] / w, eye[2] / w};
+        float length = sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+        float normal[3];
+        float reflected[3];
+        float twice_dot;
+        float m;
+        int index;
+
+        sxgl_eye_normal(context, normal);
+        for (index = 0; index < 3; ++index) {
+            u[index] = length > 1e-12f ? u[index] / length : 0.0f;
+        }
+        twice_dot = 2.0f * (normal[0] * u[0] + normal[1] * u[1] + normal[2] * u[2]);
+        for (index = 0; index < 3; ++index) {
+            reflected[index] = u[index] - normal[index] * twice_dot;
+        }
+        m = 2.0f * sqrtf(reflected[0] * reflected[0] + reflected[1] * reflected[1] +
+            (reflected[2] + 1.0f) * (reflected[2] + 1.0f));
+        /* m is 0 only at the map's rim, where the direction is undefined. */
+        sphere[0] = m > 1e-12f ? reflected[0] / m + 0.5f : 0.5f;
+        sphere[1] = m > 1e-12f ? reflected[1] / m + 0.5f : 0.5f;
+    }
+    for (coord = 0; coord < 4; ++coord) {
+        const struct sxgl_tex_gen* gen = &context->tex_gen[coord];
+        const float* plane = gen->mode == GL_OBJECT_LINEAR ? gen->object_plane : gen->eye_plane;
+        const float* point = gen->mode == GL_OBJECT_LINEAR ? object : eye;
+
+        if (!gen->enabled) {
+            continue;
+        }
+        in[coord] = gen->mode == GL_SPHERE_MAP
+            ? sphere[coord]
+            : plane[0] * point[0] + plane[1] * point[1] + plane[2] * point[2] + plane[3] * point[3];
+    }
+    if (context->texture_matrix_identity) {
+        memcpy(out, in, sizeof(in));
+    } else {
+        sxgl_transform(&context->texture_matrix[context->texture_top], in, out);
+    }
+}
+
+/* Lights a vertex: the front face's colour into `front`, and the back face's
+ * into `back` when the light model is two-sided. */
+static void sxgl_light_vertex(struct sxgl_context* context, const float eye[4], float front[4], float back[4])
+{
+    float normal[3];
+
+    sxgl_eye_normal(context, normal);
     sxgl_light_face(context, &context->materials[0], normal, eye, front);
     if (context->light_model_two_side) {
         normal[0] = -normal[0];
@@ -5334,8 +5704,7 @@ static void sxgl_raster_pos(float x, float y, float z, float w, const char* call
     } else {
         memcpy(vertex.colour, context->current_colour, sizeof(vertex.colour));
     }
-    vertex.tex[0] = context->current_tex[0];
-    vertex.tex[1] = context->current_tex[1];
+    sxgl_texture_coordinates(context, object, eye, vertex.tex);
     vertex.fog = 1.0f;
     sxgl_to_window(context, &vertex, &window, 0);
     if (!isfinite(window.x) || !isfinite(window.y) || !isfinite(window.z)) {
@@ -5345,7 +5714,7 @@ static void sxgl_raster_pos(float x, float y, float z, float w, const char* call
     for (channel = 0; channel < 4; ++channel) {
         context->raster.colour[channel] = sxgl_clamp01(vertex.colour[channel]);
     }
-    sxgl_set4(context->raster.tex, vertex.tex[0], vertex.tex[1], 0.0f, 1.0f);
+    memcpy(context->raster.tex, vertex.tex, sizeof(context->raster.tex));
     context->raster.distance = fabsf(eye[2] / (eye[3] != 0.0f ? eye[3] : 1.0f));
     context->raster.valid = 1;
 }
@@ -5577,8 +5946,8 @@ static struct sxgl_window_vertex sxgl_raster_fragment(const struct sxgl_context*
 
     fragment.z = context->raster.position[2];
     fragment.q = 1.0f;
-    fragment.sq = context->raster.tex[0] / context->raster.tex[3];
-    fragment.tq = context->raster.tex[1] / context->raster.tex[3];
+    fragment.sq = context->raster.tex[0] * sxgl_inverse_q(context->raster.tex[3]);
+    fragment.tq = context->raster.tex[1] * sxgl_inverse_q(context->raster.tex[3]);
     fragment.fog = context->fog ? sxgl_fog_factor(context, context->raster.distance) : 1.0f;
     for (channel = 0; channel < 4; ++channel) {
         fragment.colour[channel] = context->raster.colour[channel] * 255.0f;
@@ -5780,8 +6149,7 @@ static void sxgl_vertex4(struct sxgl_context* context, float x, float y, float z
     } else {
         memcpy(vertex.colour, context->current_colour, sizeof(vertex.colour));
     }
-    vertex.tex[0] = context->current_tex[0];
-    vertex.tex[1] = context->current_tex[1];
+    sxgl_texture_coordinates(context, object, eye, vertex.tex);
     /* GL lets the fog distance be the eye-space depth; it is what keeps fog
      * from swimming as the view turns. */
     vertex.fog = context->fog ? sxgl_fog_factor(context, fabsf(eye[2] / (eye[3] != 0.0f ? eye[3] : 1.0f))) : 1.0f;
