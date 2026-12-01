@@ -2307,7 +2307,11 @@ static void preferences_flush(struct sxnaudio_control* control, uint32_t id) {
     struct savanxp_audiod_jack_policy_reply policy;
     struct savanxp_audiod_preference_reply preferences;
     long pause = sxn_event_create(0);
-    uint64_t deadline = sxn_clock_ns()+5000000000ull;
+    /* Two files and three syncs: how long that takes is the host's disk. The
+     * test asserts that the flush completes and what it saved; the limit only
+     * ends a hang, and the time goes to the log. */
+    const uint64_t start = sxn_clock_ns();
+    const uint64_t deadline = start+60000000000ull;
     int done = 0;
     check(sxnaudio_preferences_flush(control,id) == 0);
     while (!done && sxn_clock_ns() < deadline) {
@@ -2316,9 +2320,10 @@ static void preferences_flush(struct sxnaudio_control* control, uint32_t id) {
         result = sxnaudio_control_receive_full(control,&snapshot,&endpoint,&policy,&preferences);
         if (result == 4 && preferences.request_id == id) {
             char log[128];
-            (void)snprintf(log,sizeof(log),"nativetest: preference flush result=%d flags=%u generation=%llu saved=%llu error=%d",
+            (void)snprintf(log,sizeof(log),"nativetest: preference flush result=%d flags=%u generation=%llu saved=%llu error=%d ms=%u",
                 preferences.result,preferences.flags,(unsigned long long)preferences.generation,
-                (unsigned long long)preferences.saved_generation,preferences.last_error);
+                (unsigned long long)preferences.saved_generation,preferences.last_error,
+                (unsigned)((sxn_clock_ns()-start)/1000000ull));
             (void)sxn_log(log);
             check(!preferences.result && !preferences.last_error &&
                   preferences.flags == SAVANXP_AUDIOD_PREFERENCE_ENABLED && preferences.generation == preferences.saved_generation);

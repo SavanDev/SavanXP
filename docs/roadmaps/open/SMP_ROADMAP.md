@@ -1167,14 +1167,14 @@ The 4 MB copy has not been measured again since those fixes.
    | | HDA underruns, a run | 1-18 | 0-14 | 0-1 |
    | | Ticks lost, worst window | 2.1-4.7 s | 0.2-2.8 s | 0.04-0.6 s |
 
-   Re-parking (item 1), the first suspect, was not the cause. The test's
-   deadline measures the host's disk as much as the feature, and a run passes
-   with 14 underruns. The starvation is older than the slice: with the same
-   reader 6348e58a and 04d80076 lose 22-27 s of ticks, `READ` holding the lock
-   for 99% of the window looked at. What improved it between 04d80076 and
-   ad2b4075 was not measured; 47dcca1c (reads of 64 KiB, not 256 bytes) is the
-   candidate. Those two ran with their own userland, so they do not compare
-   exactly.
+   Re-parking (item 1), the first suspect, was not the cause. The test's 5 s
+   deadline measured the host's disk as much as the feature; it is 60 s now
+   and the log carries the time. A run passes with 14 underruns. The
+   starvation is older than the slice: with the same reader 6348e58a and
+   04d80076 lose 22-27 s of ticks, `READ` holding the lock for 99% of the
+   window looked at. What improved it between 04d80076 and ad2b4075 was not
+   measured; 47dcca1c (reads of 64 KiB, not 256 bytes) is the candidate.
+   Those two ran with their own userland, so they do not compare exactly.
 5. *Ticks lost beside a paced reader.* With 20 ms between 64 KiB blocks, hard
    disk, three runs each, the worst window lost 0.5-3.2 s before, 0.6-3.5 s
    with reads outside the lock and 0.5-0.7 s with the carried command, which
