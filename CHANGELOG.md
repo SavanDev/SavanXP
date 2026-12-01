@@ -481,6 +481,8 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **`build.sh` no longer rebuilds nearly everything when the tree is reached through a symlink.** It resolves its
+  directory to the physical path, so every spelling of it shares one set of build commands.
 - **`cp` preserves the source when two paths name the same file.** Files preserves added or changed
   entries on cross-volume moves and reports incomplete directory reads. SDK 2.0 exposes file revisions,
   conditional writes and removal, descriptor truncation, and honors exclusive creation.
