@@ -9,7 +9,8 @@
  * perspective textured quad under fog; then OpenGL 1.1 lighting, which both
  * backends take as lit vertex colours, mipmaps, points and lines, polygon
  * depth offset, colour masks, stencil, bitmaps, pixel rectangles and texture
- * coordinates (texture matrix, glTexGen, projective q). The two rasterizers do
+ * coordinates (texture matrix, glTexGen, projective q), and display lists
+ * against the scenes they record. The two rasterizers do
  * not agree on every edge pixel, so the check is a tolerance per channel and a
  * budget of pixels allowed past it.
  *
@@ -1126,6 +1127,34 @@ static void draw_texture_coordinates(void)
     glLoadIdentity();
 }
 
+/* Records a scene and draws it through a list that calls its list. */
+static void draw_listed(void (*scene)(void))
+{
+    GLuint list = glGenLists(2);
+
+    glNewList(list, GL_COMPILE);
+    scene();
+    glEndList();
+    glNewList(list + 1, GL_COMPILE);
+    glCallList(list);
+    glEndList();
+    /* What GL_COMPILE drew, if anything, shows in the cleared frame. */
+    glClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glCallList(list + 1);
+    glDeleteLists(list, 2);
+}
+
+static void draw_listed_scene(void)
+{
+    draw_listed(draw_scene);
+}
+
+static void draw_listed_points_and_lines(void)
+{
+    draw_listed(draw_points_and_lines);
+}
+
 static int channel_distance(uint32_t a, uint32_t b, int shift)
 {
     int left = (int)((a >> shift) & 0xffu);
@@ -1190,6 +1219,45 @@ static void compare_scene(const char* name, void (*scene)(void), struct sxgl_con
         mismatches, WIDTH * HEIGHT, TOLERANCE, worst, budget);
     report(line);
     check(mismatches <= budget, "the GPU image matches the software one");
+}
+
+static void check_listed(const char* name, void (*direct)(void), void (*listed)(void),
+    struct sxgl_context* software_context, struct sx_bitmap* software, struct sxgl_context* gpu_context,
+    struct sx_bitmap* gpu)
+{
+    uint32_t* reference = malloc(sizeof(uint32_t) * WIDTH * HEIGHT);
+    int backend;
+
+    if (reference == 0) {
+        check(0, "memory for the reference frame");
+        return;
+    }
+    for (backend = 0; backend < 2; ++backend) {
+        const struct sx_bitmap* bitmap = backend == 0 ? software : gpu;
+        struct sxgl_context* context = backend == 0 ? software_context : gpu_context;
+        struct sx_rect damage;
+        char line[160];
+        int different = 0;
+        int index;
+
+        sxgl_make_current(context);
+        direct();
+        sxgl_swap_buffers(context, &damage);
+        for (index = 0; index < WIDTH * HEIGHT; ++index) {
+            reference[index] = pixel_at(bitmap, index % WIDTH, index / WIDTH);
+        }
+        listed();
+        check(glGetError() == GL_NO_ERROR, "the listed scene raises no error");
+        sxgl_swap_buffers(context, &damage);
+        for (index = 0; index < WIDTH * HEIGHT; ++index) {
+            different += reference[index] != pixel_at(bitmap, index % WIDTH, index / WIDTH);
+        }
+        snprintf(line, sizeof(line), "sxgltest: %s, %s: %d pixels differ", name, backend == 0 ? "software" : "gpu",
+            different);
+        report(line);
+        check(different == 0, "a recorded scene draws what the direct one does");
+    }
+    free(reference);
 }
 
 int main(void)
@@ -1335,6 +1403,10 @@ int main(void)
     check(pixel_at(&gpu, 100, HEIGHT - 1 - 70) == 0xff0000u && pixel_at(&gpu, 140, HEIGHT - 1 - 70) == 0x00ff00u &&
             pixel_at(&gpu, 100, HEIGHT - 1 - 106) == 0x0000ffu && pixel_at(&gpu, 140, HEIGHT - 1 - 106) == 0xffffffu,
         "the sphere map follows the reflection");
+    /* A recorded scene is the direct one, pixel for pixel, on each backend. */
+    check_listed("display list: scene", draw_scene, draw_listed_scene, software_context, &software, gpu_context, &gpu);
+    check_listed("display list: points and lines", draw_points_and_lines, draw_listed_points_and_lines,
+        software_context, &software, gpu_context, &gpu);
     check(sxgl_context_backend(gpu_context) == gpu_backend, "the selected backend stays active");
 
     sxgl_context_destroy(gpu_context);

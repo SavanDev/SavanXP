@@ -36,5 +36,6 @@ midi    subsystems/posix/sdk/v1/runtime/sxmidi.c
 gl      system/gfx/sxgl.c
 gl      system/gfx/sxgl_gpu.c
 gl      system/gfx/sxgl_gpu_device.c
+gl      system/gfx/sxgl_list.c
 gl      system/gfx/sxgl_procs.c
 setjmp  subsystems/posix/sdk/v1/runtime/setjmp.S

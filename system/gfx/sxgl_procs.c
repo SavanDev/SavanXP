@@ -171,6 +171,14 @@ static const struct sxgl_proc_entry g_core_procs[] = {
     SXGL_PROC(glTexCoordPointer),
     SXGL_PROC(glDrawArrays),
     SXGL_PROC(glDrawElements),
+    SXGL_PROC(glNewList),
+    SXGL_PROC(glEndList),
+    SXGL_PROC(glCallList),
+    SXGL_PROC(glCallLists),
+    SXGL_PROC(glListBase),
+    SXGL_PROC(glGenLists),
+    SXGL_PROC(glDeleteLists),
+    SXGL_PROC(glIsList),
 };
 
 /* GL_EXT_bgra is a pixel format: it adds a token and no entry point. */

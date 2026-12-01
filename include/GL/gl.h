@@ -227,6 +227,17 @@ typedef double GLclampd;
 #define GL_INT 0x1404
 #define GL_UNSIGNED_INT 0x1405
 #define GL_FLOAT 0x1406
+#define GL_2_BYTES 0x1407
+#define GL_3_BYTES 0x1408
+#define GL_4_BYTES 0x1409
+
+/* Display lists */
+#define GL_COMPILE 0x1300
+#define GL_COMPILE_AND_EXECUTE 0x1301
+#define GL_LIST_MODE 0x0B30
+#define GL_MAX_LIST_NESTING 0x0B31
+#define GL_LIST_BASE 0x0B32
+#define GL_LIST_INDEX 0x0B33
 
 /* Raster position */
 #define GL_CURRENT_RASTER_COLOR 0x0B04
@@ -507,6 +518,15 @@ GLAPI void APIENTRY glNormalPointer(GLenum type, GLsizei stride, const GLvoid* p
 GLAPI void APIENTRY glTexCoordPointer(GLint size, GLenum type, GLsizei stride, const GLvoid* pointer);
 GLAPI void APIENTRY glDrawArrays(GLenum mode, GLint first, GLsizei count);
 GLAPI void APIENTRY glDrawElements(GLenum mode, GLsizei count, GLenum type, const GLvoid* indices);
+
+GLAPI void APIENTRY glNewList(GLuint list, GLenum mode);
+GLAPI void APIENTRY glEndList(void);
+GLAPI void APIENTRY glCallList(GLuint list);
+GLAPI void APIENTRY glCallLists(GLsizei count, GLenum type, const GLvoid* names);
+GLAPI void APIENTRY glListBase(GLuint base);
+GLAPI GLuint APIENTRY glGenLists(GLsizei range);
+GLAPI void APIENTRY glDeleteLists(GLuint list, GLsizei range);
+GLAPI GLboolean APIENTRY glIsList(GLuint list);
 
 #ifdef __cplusplus
 }

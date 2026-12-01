@@ -13,7 +13,7 @@ differs from the specification.
 | | |
 |---|---|
 | Headers | `include/GL/gl.h` and `include/GL/glext.h` (OpenGL), `include/sxgfx/sxgl.h` (the context) |
-| Source | `system/gfx/sxgl.c`, `sxgl_procs.c` (runtime group `gl` in `units.txt`) |
+| Source | `system/gfx/sxgl.c`, `sxgl_list.c`, `sxgl_procs.c` (runtime group `gl` in `units.txt`) |
 | Library | `/lib/libsxgl.so.0.4` |
 | Host tests | `tests/host/sxgl_test.cpp`, `./build.sh smoke sxgl-test`; `tests/host/sxgl_conformance_test.cpp` |
 | Consumers | `/bin/gears` (POSIX), `/system/nightwood.sxe` (SUN), `/system/sxgldiag.sxe` (SUN, [SXGL_DIAG.md](SXGL_DIAG.md)) |
@@ -311,6 +311,26 @@ Clears apply the mask and the scissor, and depth writes use their own enable.
 SxGL exposes an RGB visual with destination alpha equal to one and uses the
 bitmap's top byte for presentation. Source alpha still participates in
 fragment tests and blending.
+
+**Display lists.** `glNewList` (`GL_COMPILE`, `GL_COMPILE_AND_EXECUTE`),
+`glEndList`, `glCallList`, `glCallLists` (the ten name types), `glListBase`,
+`glGenLists`, `glDeleteLists`, `glIsList`, and the `GL_LIST_BASE`,
+`GL_LIST_INDEX`, `GL_LIST_MODE` and `GL_MAX_LIST_NESTING` (64) queries.
+
+- A list is the commands themselves: an operation and its arguments, run by
+  calling the entry point again with recording off. Both backends see what
+  they would have seen without it; it saves the program's calls, not the
+  transform.
+- An entry point a list can hold opens with `SXGL_SAVE`, before its own
+  checks, because its errors belong to the execution. One added without it
+  fails the host test, which sorts every function of `<GL/gl.h>` into recorded
+  and immediate as section 5.4 does.
+- What the program passes by pointer is copied when recorded: images are
+  unpacked with the pixel storage of that moment and kept tightly packed, and
+  a client array draw keeps its vertices. An image or table whose command will
+  fail is not read. Pixel transfer, unlike pixel storage, applies when it runs.
+- A list being redefined keeps its old contents until `glEndList`, and for
+  good if memory ran out meanwhile (`GL_OUT_OF_MEMORY` at `glEndList`).
 
 **Queries.** `glGetError`, `glGetString` (`GL_VERSION` is `"1.1 SxGL
 subset"`), `glGetIntegerv`/`glGetFloatv` for the viewport, the matrix mode, the

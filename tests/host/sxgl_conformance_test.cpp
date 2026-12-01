@@ -165,8 +165,8 @@ SXGL_CASE("binding", a_name_resolves_to_the_function_itself)
 SXGL_CASE("binding", an_absent_name_resolves_to_null)
 {
     // GL 1.1 calls SxGL does not implement yet: absent, not stubbed.
-    for (const char* name : {"glPolygonMode", "glLogicOp", "glNewList",
-             "glPolygonStipple", "glNewList", "glPushAttrib"}) {
+    for (const char* name : {"glPolygonMode", "glLogicOp", "glMap1f",
+             "glPolygonStipple", "glClipPlane", "glPushAttrib"}) {
         check(sxgl_get_proc_address(name) == nullptr, std::string(name) + " is absent");
     }
     check(sxgl_get_proc_address("glclear") == nullptr, "names are case-sensitive");
@@ -2451,6 +2451,434 @@ SXGL_CASE("texturing: projective coordinates", a_q_of_zero_stays_in_the_texture)
     glRasterPos2f(0.5f, 0.5f);
     glBitmap(1, 1, 0.0f, 0.0f, 0.0f, 0.0f, (const GLubyte[]){0x80});
     check(glGetError() == GL_NO_ERROR, "and raises no error");
+}
+
+void list_quad(float x0, float x1)
+{
+    glBegin(GL_QUADS);
+    glVertex2f(x0, -1.0f);
+    glVertex2f(x1, -1.0f);
+    glVertex2f(x1, 1.0f);
+    glVertex2f(x0, 1.0f);
+    glEnd();
+}
+
+GLint integer(GLenum name)
+{
+    GLint value = -12345;
+    glGetIntegerv(name, &value);
+    return value;
+}
+
+// Every void entry point is either recorded or runs at once, and the
+// specification says which (section 5.4). Called through the library's own
+// table, so one added to the header without deciding fails here.
+SXGL_CASE("display lists", every_command_is_recorded_or_immediate_as_specified)
+{
+    const std::set<std::string> immediate = {"glFlush", "glFinish", "glGetBooleanv", "glGetIntegerv", "glGetFloatv",
+        "glGetLightfv", "glGetLightiv", "glGetMaterialfv", "glGetMaterialiv", "glGetTexGeniv", "glGetTexGenfv",
+        "glGetTexGendv", "glGetPixelMapfv", "glGetPixelMapuiv", "glGetPixelMapusv", "glReadPixels", "glGenTextures",
+        "glDeleteTextures", "glPixelStorei", "glPixelStoref", "glEnableClientState", "glDisableClientState",
+        "glVertexPointer", "glColorPointer", "glNormalPointer", "glTexCoordPointer", "glNewList", "glEndList",
+        "glDeleteLists", "glGetError", "glGetString", "glIsEnabled", "glIsList", "glGenLists"};
+    std::stringstream text;
+    text << std::ifstream(SXGL_SOURCE).rdbuf();
+    const std::string source = text.str();
+    bool all = !source.empty();
+    for (const std::string& name : declared_entry_points()) {
+        // Defined through a macro or a shared helper that records.
+        if (name.rfind("glRasterPos", 0) == 0 || name.rfind("glVertex", 0) == 0 || name.rfind("glColor3", 0) == 0 ||
+            name == "glColor4fv" || name == "glColor4ub" || name == "glNormal3fv" || name == "glTexCoord2fv") {
+            if (immediate.count(name) == 0) {
+                continue;
+            }
+        }
+        const std::regex definition("\n\\w[\\w \\*]* \\*?" + name + "\\([^{]*\\)\n\\{\n([\\s\\S]*?)\n\\}\n");
+        std::smatch match;
+        if (!std::regex_search(source, match, definition)) {
+            check(false, name + " has no definition");
+            all = false;
+            continue;
+        }
+        const std::string body = match[1].str();
+        const bool records = body.find("SXGL_SAVE") != std::string::npos ||
+            body.find("sxgl_save_arrays") != std::string::npos;
+        if (records == (immediate.count(name) != 0)) {
+            check(false, name + (records ? " records and must not" : " does not record"));
+            all = false;
+        }
+    }
+    check(all, "every entry point is on the right side");
+}
+
+SXGL_CASE("display lists", compile_records_and_call_runs)
+{
+    Context context(16, 16);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glNewList(5, GL_COMPILE);
+    check(integer(GL_LIST_INDEX) == 5 && integer(GL_LIST_MODE) == GL_COMPILE, "the list being built is reported");
+    check(!glIsList(5), "and is not a list yet");
+    glColor3f(1.0f, 0.0f, 0.0f);
+    list_quad(-1.0f, 1.0f);
+    glEnable(GL_BLEND);
+    glMatrixMode(GL_PROJECTION);
+    glEndList();
+    check(integer(GL_LIST_INDEX) == 0 && integer(GL_LIST_MODE) == 0, "nothing is, after glEndList");
+    check(glIsList(5), "now it is a list");
+    glFinish();
+    check(pixel(context, 8, 8) == 0u && !glIsEnabled(GL_BLEND) && integer(GL_MATRIX_MODE) == GL_MODELVIEW,
+        "GL_COMPILE changed nothing");
+    glCallList(5);
+    glFinish();
+    check(pixel(context, 8, 8) == 0xff0000u && glIsEnabled(GL_BLEND) && integer(GL_MATRIX_MODE) == GL_PROJECTION,
+        "glCallList did it all");
+    check(integer(GL_MAX_LIST_NESTING) >= 64, "GL_MAX_LIST_NESTING is at least 64");
+    glCallList(999);
+    check(glGetError() == GL_NO_ERROR, "calling an undefined list does nothing");
+}
+
+SXGL_CASE("display lists", compile_and_execute_runs_each_command_once)
+{
+    Context context(16, 16);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glMatrixMode(GL_MODELVIEW);
+    glNewList(1, GL_COMPILE);
+    glTranslatef(1.0f, 0.0f, 0.0f);
+    glEndList();
+    glNewList(2, GL_COMPILE_AND_EXECUTE);
+    glColor3ub(64, 0, 0);
+    list_quad(-1.0f, 1.0f);
+    glCallList(1);
+    glEndList();
+    glFinish();
+    GLfloat matrix[16];
+    glGetFloatv(GL_MODELVIEW_MATRIX, matrix);
+    check(pixel(context, 8, 8) == 0x400000u && matrix[12] == 1.0f, "once while compiling");
+    glLoadIdentity();
+    glCallList(2);
+    glFinish();
+    glGetFloatv(GL_MODELVIEW_MATRIX, matrix);
+    check(pixel(context, 8, 8) == 0x800000u && matrix[12] == 1.0f, "and once when called");
+}
+
+SXGL_CASE("display lists", errors_belong_to_the_execution)
+{
+    Context context(16, 16);
+    glNewList(1, GL_COMPILE);
+    glEnable(0x7777);
+    glEnd();
+    glDrawElements(GL_TRIANGLES, 3, GL_FLOAT, nullptr);
+    glEndList();
+    check(glGetError() == GL_NO_ERROR, "compiling raises nothing");
+    glCallList(1);
+    check(glGetError() == GL_INVALID_ENUM, "running does");
+    struct Wrong {
+        void (*record)();
+        GLenum error;
+        const char* what;
+    };
+    static const float light[4] = {};
+    const Wrong wrong[] = {
+        {[] { glEnd(); }, GL_INVALID_OPERATION, "glEnd without glBegin"},
+        {[] { glLightfv(GL_LIGHT0, 0x7777, light); }, GL_INVALID_ENUM, "an unknown light parameter"},
+        {[] { glMaterialfv(GL_FRONT, 0x7777, light); }, GL_INVALID_ENUM, "an unknown material parameter"},
+        {[] { glPixelMapfv(GL_PIXEL_MAP_R_TO_R, 100000, light); }, GL_INVALID_VALUE, "a table too large to read"},
+        {[] { glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4096, 4096, 0, GL_RGBA, GL_UNSIGNED_BYTE, light); },
+            GL_INVALID_VALUE, "an image too large to read"},
+        {[] { glDrawPixels(1, 1, 0x7777, GL_UNSIGNED_BYTE, light); }, GL_INVALID_ENUM, "an unknown pixel format"},
+        {[] { glDrawPixels(-1, 1, GL_RGBA, GL_UNSIGNED_BYTE, light); }, GL_INVALID_VALUE, "a negative size"},
+        {[] { glBitmap(-1, 1, 0, 0, 0, 0, (const GLubyte*)light); }, GL_INVALID_VALUE, "a negative bitmap"},
+        {[] { glDrawArrays(0x7777, 0, 3); }, GL_INVALID_ENUM, "an unknown primitive"},
+        {[] { glDrawArrays(GL_TRIANGLES, 0, -1); }, GL_INVALID_VALUE, "a negative count"},
+        {[] { glDrawElements(GL_TRIANGLES, 3, GL_FLOAT, light); }, GL_INVALID_ENUM, "an unknown index type"},
+        {[] { glCallLists(-1, GL_INT, light); }, GL_INVALID_VALUE, "a negative list count"},
+        {[] { glCallLists(1, 0x7777, light); }, GL_INVALID_ENUM, "an unknown list name type"},
+        {[] { glBegin(GL_POINTS); glListBase(1); glEnd(); }, GL_INVALID_OPERATION, "glListBase inside glBegin"},
+        {[] { glBegin(GL_POINTS); glDrawArrays(GL_POINTS, 0, 0); glEnd(); }, GL_INVALID_OPERATION,
+            "glDrawArrays inside glBegin"},
+    };
+    for (const Wrong& entry : wrong) {
+        glNewList(2, GL_COMPILE);
+        entry.record();
+        glEndList();
+        const bool quiet = glGetError() == GL_NO_ERROR;
+        glCallList(2);
+        check(quiet && glGetError() == entry.error, entry.what);
+        check(glGetError() == GL_NO_ERROR, "once");
+    }
+}
+
+SXGL_CASE("display lists", building_errors)
+{
+    Context context(16, 16);
+    glNewList(0, GL_COMPILE);
+    check(glGetError() == GL_INVALID_VALUE, "list 0");
+    glNewList(1, GL_RENDERER);
+    check(glGetError() == GL_INVALID_ENUM, "mode");
+    glEndList();
+    check(glGetError() == GL_INVALID_OPERATION, "glEndList without glNewList");
+    glNewList(1, GL_COMPILE);
+    glNewList(2, GL_COMPILE);
+    check(glGetError() == GL_INVALID_OPERATION, "glNewList while building");
+    glEndList();
+    check(glIsList(1) && !glIsList(2), "and the first goes on");
+    glBegin(GL_POINTS);
+    glNewList(3, GL_COMPILE);
+    glEndList();
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION && !glIsList(3), "inside glBegin");
+    check(glGenLists(-1) == 0 && glGetError() == GL_INVALID_VALUE, "glGenLists of a negative range");
+    glDeleteLists(1, -1);
+    check(glGetError() == GL_INVALID_VALUE && glIsList(1), "glDeleteLists of a negative range");
+    glNewList(7, GL_COMPILE);
+    glEnable(GL_FOG);
+    // Destroyed with the context while still being built.
+}
+
+SXGL_CASE("display lists", names_are_generated_in_runs_and_deleted)
+{
+    Context context(16, 16);
+    check(glGenLists(0) == 0 && glGetError() == GL_NO_ERROR, "an empty range");
+    const GLuint first = glGenLists(3);
+    check(first != 0 && glIsList(first) && glIsList(first + 2) && !glIsList(first + 3), "three names in a row");
+    glNewList(first + 5, GL_COMPILE);
+    glEndList();
+    const GLuint two = glGenLists(2);
+    check(two == first + 3, "a run that fits the gap");
+    const GLuint four = glGenLists(4);
+    check(four > first + 5, "one that does not goes past it");
+    glDeleteLists(first + 1, 2);
+    check(glIsList(first) && !glIsList(first + 1) && !glIsList(first + 2) && glIsList(first + 3), "a range deleted");
+    check(glGenLists(2) == first + 1, "and its names used again");
+    glNewList(0xffffffffu, GL_COMPILE);
+    glEnable(GL_FOG);
+    glEndList();
+    glCallList(0xffffffffu);
+    check(glIsList(0xffffffffu) && glIsEnabled(GL_FOG), "the largest name costs no table");
+    check(glGenLists(2) != 0 && glGetError() == GL_NO_ERROR, "generation goes on below it");
+    glDeleteLists(2, 0x7fffffff);
+    glDeleteLists(0xfffffff0u, 1000);
+    check(!glIsList(0xffffffffu) && glGetError() == GL_NO_ERROR, "a range past the last name");
+}
+
+SXGL_CASE("display lists", a_redefined_list_keeps_its_contents_until_the_end)
+{
+    Context context(16, 16);
+    glNewList(1, GL_COMPILE);
+    glEnable(GL_FOG);
+    glEndList();
+    glNewList(1, GL_COMPILE_AND_EXECUTE);
+    glEnable(GL_BLEND);
+    glCallList(1);
+    glEndList();
+    check(glIsEnabled(GL_FOG) && glIsEnabled(GL_BLEND), "the old one runs while the new one is built");
+    glDisable(GL_FOG);
+    glDisable(GL_BLEND);
+    glCallList(1);
+    check(!glIsEnabled(GL_FOG) && glIsEnabled(GL_BLEND), "and the new one, calling itself, ends at the nesting limit");
+}
+
+SXGL_CASE("display lists", call_lists_takes_every_name_type)
+{
+    Context context(16, 16);
+    for (GLuint name : {100u, 200u, 356u, 65636u}) {
+        glNewList(name, GL_COMPILE);
+        glTranslatef((float)name, 0.0f, 0.0f);
+        glEndList();
+    }
+    const auto called = [](GLuint base, GLsizei count, GLenum type, const void* names) {
+        GLfloat matrix[16];
+        glLoadIdentity();
+        glListBase(base);
+        glCallLists(count, type, names);
+        glGetFloatv(GL_MODELVIEW_MATRIX, matrix);
+        return matrix[12];
+    };
+    const GLbyte bytes[] = {-100, 0};
+    const GLubyte ubytes[] = {100, 200};
+    const GLshort shorts[] = {-100};
+    const GLushort ushorts[] = {356};
+    const GLint ints[] = {-100};
+    const GLuint uints[] = {65636};
+    const GLfloat floats[] = {-100.0f, 0.75f};
+    const GLubyte big[] = {0, 1, 0, 100};
+    check(called(200, 2, GL_BYTE, bytes) == 300.0f, "GL_BYTE, from a base");
+    check(integer(GL_LIST_BASE) == 200, "GL_LIST_BASE");
+    check(called(0, 2, GL_UNSIGNED_BYTE, ubytes) == 300.0f, "GL_UNSIGNED_BYTE");
+    check(called(200, 1, GL_SHORT, shorts) == 100.0f, "GL_SHORT");
+    check(called(0, 1, GL_UNSIGNED_SHORT, ushorts) == 356.0f, "GL_UNSIGNED_SHORT");
+    check(called(200, 1, GL_INT, ints) == 100.0f, "GL_INT");
+    check(called(0, 1, GL_UNSIGNED_INT, uints) == 65636.0f, "GL_UNSIGNED_INT");
+    check(called(200, 2, GL_FLOAT, floats) == 300.0f, "GL_FLOAT");
+    check(called(0, 1, GL_2_BYTES, big + 1) == 0.0f && called(0, 1, GL_2_BYTES, big + 2) == 100.0f, "GL_2_BYTES");
+    check(called(0, 1, GL_3_BYTES, big + 1) == 65636.0f, "GL_3_BYTES");
+    check(called(0, 1, GL_4_BYTES, big) == 65636.0f, "GL_4_BYTES");
+    // Recorded: the names are copied, the base is the one at execution.
+    GLubyte changing[] = {50};
+    glNewList(1, GL_COMPILE);
+    glCallLists(1, GL_UNSIGNED_BYTE, changing);
+    glEndList();
+    changing[0] = 0;
+    glLoadIdentity();
+    glListBase(150);
+    glCallList(1);
+    GLfloat matrix[16];
+    glGetFloatv(GL_MODELVIEW_MATRIX, matrix);
+    check(matrix[12] == 200.0f, "a recorded glCallLists copies its names and uses the base of the moment");
+    check(glGetError() == GL_NO_ERROR, "no error");
+}
+
+SXGL_CASE("display lists", a_list_can_run_inside_begin_and_end)
+{
+    Context context(16, 16);
+    glNewList(1, GL_COMPILE);
+    glColor3f(0.0f, 1.0f, 0.0f);
+    glVertex2f(-1.0f, -1.0f);
+    glVertex2f(1.0f, -1.0f);
+    glEndList();
+    glNewList(2, GL_COMPILE);
+    glCallList(1);
+    glEndList();
+    glBegin(GL_QUADS);
+    glCallList(2);
+    glVertex2f(1.0f, 1.0f);
+    glVertex2f(-1.0f, 1.0f);
+    glEnd();
+    glFinish();
+    check(glGetError() == GL_NO_ERROR && pixel(context, 8, 8) == 0x00ff00u, "vertices from nested lists");
+}
+
+SXGL_CASE("display lists", client_data_is_copied)
+{
+    Context context(16, 16);
+    GLfloat vertices[][3] = {{-1, -1, 0}, {1, -1, 0}, {1, 1, 0}, {-1, 1, 0}};
+    GLubyte colours[][4] = {{255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255}, {255, 0, 255, 255}};
+    GLushort indices[] = {0, 1, 2, 0, 2, 3};
+    GLfloat matrix[16] = {2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 3, 0, 0, 1};
+    GLfloat ambient[4] = {0.5f, 0.25f, 0.125f, 1.0f};
+    GLfloat map[] = {0.0f, 1.0f};
+    glVertexPointer(3, GL_FLOAT, 0, vertices);
+    glColorPointer(4, GL_UNSIGNED_BYTE, 0, colours);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glNewList(1, GL_COMPILE);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, indices);
+    glEndList();
+    glNewList(2, GL_COMPILE);
+    glDrawArrays(GL_QUADS, 0, 4);
+    glEndList();
+    glNewList(3, GL_COMPILE);
+    glLoadMatrixf(matrix);
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, ambient);
+    glPixelMapfv(GL_PIXEL_MAP_R_TO_R, 2, map);
+    glEndList();
+    std::memset(vertices, 0, sizeof(vertices));
+    std::memset(colours, 0, sizeof(colours));
+    std::memset(indices, 0, sizeof(indices));
+    std::memset(matrix, 0, sizeof(matrix));
+    std::memset(ambient, 0, sizeof(ambient));
+    map[1] = 0.0f;
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glDisableClientState(GL_COLOR_ARRAY);
+    for (GLuint list : {1u, 2u}) {
+        glClear(GL_COLOR_BUFFER_BIT);
+        glCallList(list);
+        glFinish();
+        check(pixel(context, 2, 2) == 0xff00ffu && pixel(context, 13, 13) == 0xff00ffu,
+            list == 1 ? "glDrawElements keeps its vertices" : "glDrawArrays keeps its vertices");
+    }
+    glCallList(3);
+    GLfloat got[16];
+    glGetFloatv(GL_MODELVIEW_MATRIX, got);
+    check(got[0] == 2.0f && got[12] == 3.0f, "matrices");
+    glGetFloatv(GL_LIGHT_MODEL_AMBIENT, got);
+    check(got[1] == 0.25f, "light model");
+    glGetPixelMapfv(GL_PIXEL_MAP_R_TO_R, got);
+    check(got[1] == 1.0f, "pixel maps");
+    check(glGetError() == GL_NO_ERROR, "no error");
+}
+
+SXGL_CASE("display lists", images_use_the_pixel_storage_of_compilation)
+{
+    Context context(16, 16);
+    // Two texels, red and green, inside rows four texels long after a skipped
+    // row and texel, with the bytes of each component swapped.
+    std::vector<GLushort> image(4 * 2 * 4, 0x1234);
+    const GLushort texels[2][4] = {{0xffff, 0, 0, 0xffff}, {0, 0x00ff, 0, 0xffff}};
+    std::memcpy(&image[(4 + 1) * 4], texels, sizeof(texels));
+    GLubyte bits[2] = {0xff, 0x02}; // row 1, bit 1 in LSB-first order
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 4);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 1);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 1);
+    glPixelStorei(GL_UNPACK_SWAP_BYTES, 1);
+    glNewList(1, GL_COMPILE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 1, 0, GL_RGBA, GL_UNSIGNED_SHORT, image.data());
+    glEndList();
+    glNewList(2, GL_COMPILE);
+    glDrawPixels(2, 1, GL_RGBA, GL_UNSIGNED_SHORT, image.data());
+    glEndList();
+    glNewList(4, GL_COMPILE);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 1, 0, 1, 1, GL_RGBA, GL_UNSIGNED_SHORT, image.data());
+    glEndList();
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 8);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glPixelStorei(GL_UNPACK_LSB_FIRST, 1);
+    glNewList(3, GL_COMPILE);
+    glBitmap(1, 1, 0, 0, 0, 0, bits);
+    glEndList();
+    std::fill(image.begin(), image.end(), (GLushort)0);
+    bits[1] = 0;
+    glCallList(1);
+    check(integer(GL_UNPACK_ROW_LENGTH) == 8 && integer(GL_UNPACK_SWAP_BYTES) == 1 &&
+            integer(GL_UNPACK_ALIGNMENT) == 1,
+        "running a list leaves the pixel storage alone");
+    textured_square(1.0f);
+    check(pixel(context, 3, 8) == 0xff0000u && near(channel(pixel(context, 12, 8), 8), 0xff00 / 65535.0),
+        "the texture image");
+    glCallList(4);
+    textured_square(1.0f);
+    check(pixel(context, 12, 8) == 0xff0000u, "the texture subimage");
+    glDisable(GL_TEXTURE_2D);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glRasterPos2f(0.0f, 0.0f);
+    glCallList(2);
+    glFinish();
+    check(pixel(context, 8, 7) == 0xff0000u && channel(pixel(context, 9, 7), 8) > 250, "the pixel rectangle");
+    glColor3f(0.0f, 0.0f, 1.0f);
+    glRasterPos2f(-0.5f, 0.0f);
+    glCallList(3);
+    glFinish();
+    check(pixel(context, 4, 7) == 0x0000ffu, "the bitmap");
+    check(glGetError() == GL_NO_ERROR, "no error");
+}
+
+SXGL_CASE("display lists", a_long_list_grows)
+{
+    Context context(64, 64);
+    glMatrixMode(GL_PROJECTION);
+    glOrtho(0, 64, 0, 64, -1, 1);
+    glNewList(1, GL_COMPILE);
+    glBegin(GL_POINTS);
+    for (int index = 0; index < 64 * 64; ++index) {
+        glColor3ub((GLubyte)(index & 0xff), (GLubyte)(index >> 8), 77);
+        glVertex2f((float)(index % 64) + 0.5f, (float)(index / 64) + 0.5f);
+    }
+    glEnd();
+    glEndList();
+    glCallList(1);
+    glFinish();
+    bool all = true;
+    for (int index = 0; index < 64 * 64; ++index) {
+        const uint32_t want = ((uint32_t)(index & 0xff) << 16) | ((uint32_t)(index >> 8) << 8) | 77u;
+        all = all && pixel(context, index % 64, 63 - index / 64) == want;
+    }
+    check(all, "4096 coloured vertices come back");
 }
 
 } // namespace

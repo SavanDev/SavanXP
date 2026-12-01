@@ -896,6 +896,7 @@ add_test(NAME sxgui-design-test COMMAND savanxp-sxgui-design-test)
 add_executable(savanxp-sxgl-test
     system/gfx/sxgl.c
     system/gfx/sxgl_gpu.c
+    system/gfx/sxgl_list.c
     system/gfx/sxgl_procs.c
     tests/host/sxgl_gpu_device_stub.c
     tests/host/sxgl_test.cpp)
@@ -910,12 +911,14 @@ endif()
 add_executable(savanxp-sxgl-conformance-test
     system/gfx/sxgl.c
     system/gfx/sxgl_gpu.c
+    system/gfx/sxgl_list.c
     system/gfx/sxgl_procs.c
     tests/host/sxgl_gpu_device_stub.c
     tests/host/sxgl_conformance_test.cpp)
 target_include_directories(savanxp-sxgl-conformance-test PRIVATE "${CMAKE_SOURCE_DIR}/include" "${CMAKE_SOURCE_DIR}/system/gfx")
 target_compile_definitions(savanxp-sxgl-conformance-test PRIVATE
-    "SXGL_GL_HEADER=\"${CMAKE_SOURCE_DIR}/include/GL/gl.h\"")
+    "SXGL_GL_HEADER=\"${CMAKE_SOURCE_DIR}/include/GL/gl.h\""
+    "SXGL_SOURCE=\"${CMAKE_SOURCE_DIR}/system/gfx/sxgl.c\"")
 set_target_properties(savanxp-sxgl-conformance-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
 if(SAVANXP_HOST_LIBM)
     target_link_libraries(savanxp-sxgl-conformance-test PRIVATE ${SAVANXP_HOST_LIBM})
