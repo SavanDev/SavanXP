@@ -1133,12 +1133,35 @@ races, fixed with it; no test reproduces either:
 The 4 MB copy has not been measured again since those fixes.
 
 **Still owed in 5.2:**
-1. *`SXN_SYS_PORT_ACCEPT` and `PORT_ACCEPT_EX` are not storage-free.* `audiod`
-   calls one every turn of its loop, so it parks during every read, though
-   the call touches only handles and pipes.
+1. *A call off the list waits for a whole run of reads.* Every read wakes
+   the parked calls and the next one parks them again: one call parked up to
+   149 times in a row, for 29 ms, beside a process reading in a loop.
+   Accepting a connection on a port is storage-free now, but it was not the
+   weight this list gave it: `audiod` accepts once per connection, not every
+   turn, and waited about 1 ms each time. `SAVANXP_SYS_PROC_INFO`,
+   `SXN_SYS_SET_THREAD_BASE`, `SXN_SYS_SET_NONBLOCKING` and opening files
+   cost it more (2026-12-01, KVM, 2 cores, a temporary probe, host in use).
 2. *The tick's forced step,* above, and the copy's writes.
 3. *`audio-preferences` itself.* Without any of this it fails about one run in
    three under TCG, mostly on a gap of 22-43 ms with no underrun in the guest.
+4. *A writer starves beside a continuous reader, and reads outside the lock
+   made it worse.* The first preferences flush of `audio-preferences` (two
+   files, three syncs), with its 5 s deadline raised to 60 s to time it, under
+   KVM on 2 cores on 2026-12-01, three to six runs each:
+
+   | Reader of `system.mp3` | Disk | Before (ad2b4075) | Master (5d88c7fe) |
+   | --- | --- | --- | --- |
+   | none | RAM | 65-77 ms | 51-74 ms |
+   | 20 ms between 64 KiB blocks | RAM | 63-89 ms | 74-95 ms |
+   | continuous | RAM | 6.6-12.2 s | 22.5-40.5 s |
+   | none | hard disk | 1.6-5.0 s | 0.7-1.3 s |
+   | 20 ms between 64 KiB blocks | hard disk | 0.7-5.3 s | 4.8-5.3 s |
+   | continuous | hard disk | 20.6-25.5 s | 41.3-48.3 s |
+
+   With a continuous reader the flush always came, 2 to 4 times later than
+   before. Parked calls that each read wakes and the next one parks again
+   (item 1) are the suspect; it has not been shown. The test's deadline
+   measures the host's disk as much as the feature.
 
 Done when the 4 MB copy of the table above leaves `held` and the compositor's
 frame rate where an idle desktop has them, and the tick clock loses no time.

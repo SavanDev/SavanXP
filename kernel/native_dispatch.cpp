@@ -1381,6 +1381,9 @@ bool native_call_avoids_storage(Process& proc, const SavedContext& context) {
         case SXN_SYS_SOCKET_STATUS:
         case SXN_SYS_SOCKET_SENDTO:
         case SXN_SYS_SOCKET_RECVFROM:
+        // Pipe ends into the caller's table, each slot found and filled at once.
+        case SXN_SYS_PORT_ACCEPT:
+        case SXN_SYS_PORT_ACCEPT_EX:
             return true;
         case SXN_SYS_READ:
         case SXN_SYS_WRITE:
