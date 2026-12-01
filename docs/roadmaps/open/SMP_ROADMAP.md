@@ -1,7 +1,8 @@
 # SMP — running SavanXP on more than one core
 
-> **Status: phases 0 to 4 done, on master. [Phase 5](#phase-5--taking-the-lock-apart--planned),
-> taking the big kernel lock apart, is planned and not started.** The
+> **Status: phases 0 to 4 done, on master. [Phase 5](#phase-5--taking-the-lock-apart--in-progress),
+> taking the big kernel lock apart, is in progress: 5.0 and most of 5.1 are
+> done, and slice 5.2 has writeback and reads outside the lock.** The
 > measurement it was waiting for is taken: on a desktop in use the lock is
 > free nine tenths of the time, so splitting it by subsystem waits. Storage is
 > the exception — a 4 MB copy holds the lock for most of a minute — and its
@@ -495,7 +496,7 @@ What it actually took:
   `-cpu max,-x2apic` is the better way to test xAPIC: it drops only the x2APIC.
 
 **Not done, on purpose: splitting the BKL**, which became
-[phase 5](#phase-5--taking-the-lock-apart--planned). Each subsystem is split when
+[phase 5](#phase-5--taking-the-lock-apart--in-progress). Each subsystem is split when
 `smp-stats` shows it is the one, and not before. What the counters showed when
 this phase closed is [below](#what-the-counters-showed); the candidates, in the
 order the global counts suggest, and what each split must respect, are the
@@ -599,7 +600,7 @@ picks a destination CPU instead of pinning to the BSP
 mode, since an x2APIC ID does not necessarily fit in the 8 bits the current
 write uses.
 
-## Phase 5 — taking the lock apart — **PLANNED**
+## Phase 5 — taking the lock apart — **IN PROGRESS**
 
 **Goal:** kernel work on one core stops excluding kernel work on another, one
 subsystem at a time, and no device wait freezes the machine. Every slice
@@ -944,7 +945,7 @@ disk waits. What it must respect:
   ([VIRGL_ROADMAP.md](VIRGL_ROADMAP.md): up to 2 s spinning) and Azalia's
   ([AZALIA_ROADMAP.md](AZALIA_ROADMAP.md), AZ-3).
 
-**State: the first cut landed; acceptance not met yet.** An application
+**State: writeback and reads wait outside the lock; acceptance not met yet.** An application
 processor's idle waits for its writeback command with the kernel lock released
 and interrupts off (`smp::run_without_kernel_lock`); the BSP's idle no longer
 steps on an SMP machine. The command is chosen and applied under the lock, the
@@ -952,7 +953,7 @@ queue stays consistent and readable meanwhile, and any path that needs a
 driver under the lock settles the command first
 ([BLOCK_WRITEBACK.md](../../kernel/BLOCK_WRITEBACK.md#draining)). Power-off
 waits for it the same way ([POWER.md](../../kernel/POWER.md#why-it-may-run-from-an-interrupt)).
-`make_room`, `sync` and reads still wait under the lock.
+`make_room` and `sync` still wait under the lock.
 
 Measured on 2026-11-20, 2-core TCG, the Ryzen 5 1600 host, `audio-preferences`:
 
@@ -1024,15 +1025,15 @@ loses no ticks.
   [BLOCK_WRITEBACK.md](../../kernel/BLOCK_WRITEBACK.md#draining)) still runs
   under the lock; one run showed a 143 ms tick hold before the copy started.
 
-**Reads outside the lock: built and measured, not merged.** Branch
-`smp-storage-owner` (910fa017) takes reads out the "single owner" way. A read
+**Reads outside the lock: merged on 2026-12-01.** Built as branch
+`smp-storage-owner` (910fa017), it takes reads out the "single owner" way. A read
 of a disk from a system call on an SMP machine waits for the device with the
 lock released, and for that long it owns storage (`block::waiting_unlocked()`).
 The system call doors park every call its subsystem has not declared
 storage-free (`subsystem::register_storage_free`) and restart it from its
 `syscall` when the read ends; the tick and the idle skip their storage work;
 a volume node's last release and a power-button shutdown wait for a safe
-point. The branch's BLOCK_WRITEBACK.md, "Reads outside the kernel lock",
+point. [BLOCK_WRITEBACK.md](../../kernel/BLOCK_WRITEBACK.md#reads-outside-the-kernel-lock)
 describes it. The copy, measured as above:
 
 | | `held` | Ticks lost | Longest hold |
@@ -1043,7 +1044,7 @@ describes it. The copy, measured as above:
 What the copy still holds the lock for is its writes into the queue, about
 100 ms in each 2 s window.
 
-It is not on master because `audio-preferences` regresses under 2-core TCG.
+It waited to be merged because `audio-preferences` regresses under 2-core TCG.
 Each variant ran in one worktree, interleaved run by run with `b04c1632` in
 another whose path has the same length (see the build-path trap in
 [Known traps](#known-traps)):
@@ -1120,14 +1121,23 @@ What `audiod` loses under TCG, and what was ruled out on the way (probes in
   0 of 6. A comparison under TCG holds only between kernels that carry the
   same probes.
 
-**Owed before it can merge:**
-1. *Bring the branch up to master* and run the area's scenarios on it, with
-   `audio-preferences` repeated under KVM.
-2. *`SXN_SYS_PORT_ACCEPT` and `PORT_ACCEPT_EX` are not storage-free.* `audiod`
+**What the merge checked and changed.** Brought up to master, the branch passed
+the area's scenarios and the Linux ones, and `audio-preferences` under KVM 6
+of 6 with no HDA underrun and no boot stall. Reading the code found two
+races, fixed with it; no test reproduces either:
+- closing a file was storage-free, so a thread could free the open file its
+  sibling's read was using. A close of a file now parks;
+- a native spawn's start directory is set once the child can run, so a disk
+  read in that lookup let it run meanwhile. That lookup reads under the lock.
+
+The 4 MB copy has not been measured again since those fixes.
+
+**Still owed in 5.2:**
+1. *`SXN_SYS_PORT_ACCEPT` and `PORT_ACCEPT_EX` are not storage-free.* `audiod`
    calls one every turn of its loop, so it parks during every read, though
    the call touches only handles and pipes.
-3. *The tick's forced step,* above, and the copy's writes.
-4. *`audio-preferences` itself.* Without any of this it fails about one run in
+2. *The tick's forced step,* above, and the copy's writes.
+3. *`audio-preferences` itself.* Without any of this it fails about one run in
    three under TCG, mostly on a gap of 22-43 ms with no underrun in the guest.
 
 Done when the 4 MB copy of the table above leaves `held` and the compositor's
