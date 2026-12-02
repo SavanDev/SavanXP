@@ -1,18 +1,28 @@
 /* Launch the client in a window and expose its console to QEMU's serial log.
- * It passes no -basedir, -rodir or -ref, as the Start menu does not, so the
- * smoke covers the profile and /games/xash3d defaults. */
+ * It passes no -basedir or -rodir, as the Start menu does not, so the smoke
+ * covers the profile and /games/xash3d defaults. Its own arguments go to the
+ * client before the map, which is how the smoke selects ref_gl. */
 #include <fcntl.h>
 #include <unistd.h>
 
-int main(void)
+int main(int argc, char **argv)
 {
     int serial = open("/dev/serial", O_WRONLY);
     if (serial < 0 || dup2(serial, 1) < 0 || dup2(serial, 2) < 0)
         return 1;
     close(serial);
-    char *argv[] = {
+    char *fixed[] = {
         "/bin/xash3d-client", "-windowed", "-width", "640", "-height", "480", "-dev", "2",
-        "+sv_lan", "1", "+map", "c0a0", 0,
     };
-    return execv(argv[0], argv);
+    char *map[] = {"+sv_lan", "1", "+map", "c0a0"};
+    char *args[32];
+    int count = 0;
+    for (unsigned i = 0; i < sizeof(fixed) / sizeof(*fixed); ++i)
+        args[count++] = fixed[i];
+    for (int i = 1; i < argc && count < 27; ++i)
+        args[count++] = argv[i];
+    for (unsigned i = 0; i < sizeof(map) / sizeof(*map); ++i)
+        args[count++] = map[i];
+    args[count] = 0;
+    return execv(args[0], args);
 }

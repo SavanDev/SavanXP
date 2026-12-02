@@ -8,6 +8,11 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **The Xash3D client draws with OpenGL: `ref_gl.so` on SxGL, selected with `-ref gl`.** The client maps
+  `libsxgl.so.0.4` only for that renderer; `-sxglsoft` keeps it off the GPU. `ref_soft` stays the default. The
+  `xash3d-client-gl` smoke plays `c0a0` under it. [Port notes](ports/xash3d/README.md#opengl-renderer).
+- **The Xash3D client installs `extras.pk3`, the engine's menu images, fonts and data:** the main menu's minimize and
+  close buttons are no longer blank squares. Packed from the pinned `xash-extras` without its touch controls and logos.
 - **POSIX has ISO C's `rand`, `srand` and `RAND_MAX` (SDK 2.0).**
 - **A section view's access can change after the map: `SXN_SYS_PROTECT_VIEW`, `sxn_protect_view` and POSIX's
   `protect_view` (SDK 2.0)**, within the view's grant and never writable and executable, so the section's handle can be

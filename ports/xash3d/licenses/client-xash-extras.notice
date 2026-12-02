@@ -1,0 +1,17 @@
+name=Xash3D extras
+license=mixed: LGPL-2.1-or-later (Wine's Tahoma), OFL-1.1 (Fira Sans), zlib (SDL_GameControllerDB), MPL-2.0 (Mozilla CA certificates); the menu images and bitmap fonts declare none
+copyright=The Wine project authors (tahoma.ttf)
+copyright=The Mozilla Foundation and Telefonica S.A. (Fira Sans)
+copyright=Sam Lantinga and the SDL_GameControllerDB contributors (gamecontrollerdb.txt)
+copyright=FWGS and the Xash3D FWGS contributors (menu images and fonts)
+origin=https://github.com/FWGS/xash-extras
+version=commit 12190635bb007566cd587a75e31e9e7cdf0574cb
+used-in=/games/xash3d/valve/extras.pk3
+note=Packed without touch_default/, gfx/touch/, touch_presets/ and logos/, which SavanXP may not or need not ship.
+source=ports/xash3d in https://github.com/SavanDev/SavanXP (upstream pin and packing recipe)
+provenance=Xash3D extras
+text=assets/desktop/fonts/LICENSE-LGPL-2.1.txt
+text=ports/xash3d/licenses/tahoma-LICENSE.txt
+text=ports/xash3d/licenses/FiraSans-OFL.txt
+text=ports/xash3d/licenses/SDL_GameControllerDB-zlib.txt
+text=ports/openssl/licenses/MPL-2.0.txt

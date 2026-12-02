@@ -3,14 +3,17 @@
 
 from __future__ import annotations
 
+import argparse
 import fcntl
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 from dedicated_smoke import ROOT
 from run_qemu import build_qemu_args, find_qemu, prepare_image
@@ -22,6 +25,17 @@ TAG_CATEGORY = 0x0103
 # The floor audio-ports-offline uses for audible PCM in QEMU's recording.
 MIN_RMS = 0.001
 SAVE_NAME = "savanxp_client"
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# The launcher's arguments for each renderer. ref_gl draws with a software
+# SxGL context, so the run does not depend on the host's GPU.
+RENDERERS = {
+    "soft": ("", ()),
+    "gl": (" -ref gl -sxglsoft", (
+        "Renderer /games/xash3d/ref_gl.so initialized",
+        "GL_CheckExtension: OpenGL 1.1.0 - enabled",
+        "Video: presented the first SxGL frame",
+    )),
+}
 
 
 def run(command, **kwargs):
@@ -31,6 +45,36 @@ def run(command, **kwargs):
 def require_marker(serial: Path, marker: str, timeout: float) -> None:
     if not wait_for_marker(serial, marker, timeout=timeout):
         raise RuntimeError(f"guest did not report {marker!r}")
+
+
+def require_console_line(serial: Path, line: str, timeout: float) -> None:
+    """Like require_marker, on the console without the engine's colour codes."""
+    deadline = time.monotonic() + timeout
+    while True:
+        if line in ANSI.sub("", serial.read_text(errors="replace")):
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"guest did not report {line!r}")
+        time.sleep(0.2)
+
+
+def power_off(session: Session, serial: Path) -> None:
+    """Power the guest off with the power button, as a user would.
+
+    power::shutdown() drains the writeback queue and syncs the volumes, so
+    the save and its thumbnail are on the disk the test reads. Stopping QEMU
+    outright loses whatever the queue still holds.
+    """
+    session.qmp.cmd("system_powerdown")
+    deadline = time.monotonic() + 60
+    while session.qmp.cmd("query-status")["status"] != "shutdown":
+        if time.monotonic() >= deadline:
+            raise RuntimeError("the guest did not power off")
+        time.sleep(0.5)
+    console = serial.read_text(errors="replace")
+    for failure in ("power: a volume did not sync", "power: the writeback queue did not drain"):
+        if failure in console:
+            raise RuntimeError(f"the shutdown reported {failure!r}")
 
 
 def elf_section(data: bytes, wanted: str) -> bytes | None:
@@ -63,9 +107,12 @@ def menu_category(program: Path) -> str | None:
     return None
 
 
-def drive_client(session: Session, serial: Path, timeout: float) -> None:
-    session.run("/bin/xash3d-client-smoke", wait=0)
+def drive_client(session: Session, serial: Path, timeout: float, renderer: str) -> None:
+    arguments, markers = RENDERERS[renderer]
+    session.run("/bin/xash3d-client-smoke" + arguments, wait=0)
     require_marker(serial, "client connected", timeout)
+    for marker in markers:
+        require_console_line(serial, marker, 1)
     require_marker(serial, "Audio: SavanXP output at", 1)
     require_marker(serial, "Spawn Server: c0a0", 1)
     time.sleep(4)
@@ -91,14 +138,15 @@ def drive_client(session: Session, serial: Path, timeout: float) -> None:
     raise RuntimeError("client did not reconnect after loading the save")
 
 
-def test_client(valve: Path, output: Path) -> None:
+def test_client(valve: Path, output: Path, renderer: str) -> None:
     qemu = find_qemu()
     if not qemu:
         raise RuntimeError("qemu-system-x86_64 was not found")
     run(["./build.sh", "build"])
     cli = output / "tools/sxfs-cli"
     source_disk = output / "disk.img"
-    logs = output / "smoke-logs" / f"xash3d-client.{os.getpid()}"
+    name = "xash3d-client" if renderer == "soft" else f"xash3d-client-{renderer}"
+    logs = output / "smoke-logs" / f"{name}.{os.getpid()}"
     logs.mkdir(parents=True)
     serial = logs / "serial.log"
     wav = logs / "client.wav"
@@ -144,7 +192,8 @@ def test_client(valve: Path, output: Path) -> None:
                 print(f"xash3d-client: console and screenshots in {logs}", flush=True)
                 require_marker(serial, "sessiond: session started", 90)
                 session = Session(Qmp(qmp_socket, abs_pointer=virtio), str(logs), str(serial))
-                drive_client(session, serial, float(os.environ.get("SAVANXP_SMOKE_TIMEOUT", "120")))
+                drive_client(session, serial, float(os.environ.get("SAVANXP_SMOKE_TIMEOUT", "120")), renderer)
+                power_off(session, serial)
             except (Failure, RuntimeError):
                 print(tail(serial, 28), file=sys.stderr)
                 raise
@@ -165,6 +214,9 @@ def test_client(valve: Path, output: Path) -> None:
             raise RuntimeError("xash3d-dedicated is listed in All Programs")
         if (extracted / GAME_PATH / "valve/userconfig.cfg").read_text(encoding="ascii") != bindings:
             raise RuntimeError("installing the game changed the existing user configuration")
+        with zipfile.ZipFile(extracted / "games/xash3d/valve/extras.pk3") as extras:
+            if "gfx/shell/min_n.tga" not in extras.namelist():
+                raise RuntimeError("extras.pk3 lacks the main menu's buttons")
         save = extracted / GAME_PATH / "valve/save" / f"{SAVE_NAME}.sav"
         with save.open("rb") as file:
             if file.read(4) != b"JSAV":
@@ -175,13 +227,16 @@ def test_client(valve: Path, output: Path) -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ref", choices=sorted(RENDERERS), default="soft")
+    renderer = parser.parse_args().ref
     value = os.environ.get("SAVANXP_XASH3D_VALVE")
     if not value:
         print("xash3d-client: skipped (set SAVANXP_XASH3D_VALVE to your Half-Life valve directory)")
         return 77
     output = Path(os.environ.get("SAVANXP_OUTPUT_ROOT", ROOT / "build")).resolve()
     try:
-        test_client(Path(value).resolve(), output)
+        test_client(Path(value).resolve(), output, renderer)
     except (Failure, OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f"XASH3D CLIENT FAIL: {error}", file=sys.stderr)
         return 1

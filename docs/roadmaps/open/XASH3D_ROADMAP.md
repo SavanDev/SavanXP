@@ -1,10 +1,11 @@
 # Xash3D FWGS — the port that pays for `dlopen` and SxGL
 
-> **Status: the dedicated server and graphical client run in step 2.**
-> The server loads the HLSDK and filesystem modules, starts Half-Life's
-> `c0a0` and answers IPv4 UDP queries through POSIX. The client opens MainUI
-> and plays `c0a0` with `ref_soft` in a POSIX window, with sound through
-> `audiod`.
+> **Status: step 2 done; step 3 under way.** The server loads the HLSDK and
+> filesystem modules, starts Half-Life's `c0a0` and answers IPv4 UDP queries
+> through POSIX. The client opens MainUI and plays `c0a0` with `ref_soft` in a
+> POSIX window, with sound through `audiod`. Since 2026-12-02 it also plays it
+> with `ref_gl` on SxGL (`-ref gl`); the comparison with `ref_soft` and the
+> triangle rate are what remain of step 3.
 >
 > Reviewed 2026-11-14 against the rest of the system. Since it was written,
 > SxGL ([SXGL_ROADMAP.md](../done/SXGL_ROADMAP.md), batches 0–4), user-space
@@ -179,6 +180,14 @@ reason a capability exists. What it needs early it pulls forward inside them:
   without it. Points and lines are step 1. Non-power-of-two textures stay out
   of 1.x, and `ref_gl` resamples them. Each item `ref_gl` turns out to need is
   pulled forward in that roadmap with `ref_gl` as its consumer.
+- **The module and the backend: done.** `ports/xash3d/build.sh --client`
+  builds `ref_gl.so`. The client's video backend maps `libsxgl.so.0.4` when a
+  renderer asks for a GL context, creates it over the window surface, answers
+  `GL_GetProcAddress` from `sxgl_get_proc_address` and presents each swap's
+  damage. `ref_gl` enables OpenGL 1.1 and runs without any extension; MainUI
+  and `c0a0` draw under it, and `xash3d-client-gl` checks the run.
+  `ref_soft` stays the default, because upstream puts `gl` ahead of it in
+  the renderer list. [Port notes](../../../ports/xash3d/README.md#opengl-renderer)
 - **Two backends.** SxGL draws on the GPU under virgl and in software elsewhere.
   The comparison against `ref_soft` is made with `SXGL_CONTEXT_SOFTWARE` first,
   so it does not depend on the host GPU; the GPU backend is checked afterwards

@@ -336,8 +336,8 @@ which is why both go into the registry.
   library-suffix and MIT for miniz. The license texts accompany the module.
 - Decision: `Adopt` for the optional Xash3D port.
 - Distributed in: `/bin/xash3d-dedicated`, `/games/xash3d/filesystem_stdio.so` and
-  `/games/xash3d/ref_soft.so` when the standalone port is installed. Game data is
-  supplied separately.
+  `/games/xash3d/ref_soft.so` when the standalone port is installed, and
+  `/games/xash3d/ref_gl.so` with its client. Game data is supplied separately.
 
 ### Xash3D client libraries
 
@@ -355,6 +355,28 @@ which is why both go into the registry.
   for the libcxxrt RTTI sources. The license notices travel with the modules.
 - Distributed in: `/bin/xash3d-client` and the libraries under
   `/games/xash3d/valve/cl_dlls` from `ports/xash3d/build.sh --client`.
+
+### Xash3D extras
+
+- Origin: [xash-extras](https://github.com/FWGS/xash-extras) at
+  `12190635bb007566cd587a75e31e9e7cdf0574cb`, the submodule pinned by the
+  Xash3D FWGS commit above: the engine's own menu images, bitmap fonts,
+  gamepad presets and data files.
+- License reviewed, per part. Wine's Tahoma is LGPL-2.1-or-later, Fira Sans
+  OFL-1.1, `gamecontrollerdb.txt` zlib and `cacert.pem` MPL-2.0. The menu
+  images under `gfx/` (among them the main menu's minimize and close buttons)
+  and the `.fnt` bitmap fonts declare no license. `logos/` is
+  CC-BY-NC-SA-4.0, and `touch_default/` forbids use outside the Android port.
+- Decision: `Adopt`, without `touch_default/`, `gfx/touch/`, `touch_presets/`
+  and `logos/`. The parts with no declared license are adopted because FWGS
+  ships them as the engine's data next to its GPL builds, and SavanXP does the
+  same: the archive is downloaded and packed when the port is built on the
+  user's machine, and it never enters the repository or the ISO. A license
+  declared upstream later replaces this reasoning.
+- Versioned: archive checksum in `ports/xash3d/UPSTREAM`, packing recipe in
+  `ports/xash3d/extras.py`.
+- Distributed in: `/games/xash3d/valve/extras.pk3` from
+  `ports/xash3d/build.sh --client`.
 
 ### Alpine Xlib profile libraries
 

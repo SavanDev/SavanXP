@@ -67,7 +67,12 @@ SavanXP Command Prompt.
 start /bin/xash3d-client
 ```
 
-`--valve` installs data under `/games/xash3d/valve`. The installer packs
+`--valve` installs data under `/games/xash3d/valve`. The client build adds
+`/games/xash3d/valve/extras.pk3`, packed from Xash3D's pinned `xash-extras`
+by `extras.py`: the engine's menu images (the main menu's minimize and close
+buttons among them), fonts and data, without the touch controls and logos,
+which SavanXP may not or need not ship
+([provenance](../../docs/third-party/THIRD_PARTY_PROVENANCE.md#xash3d-extras)). The installer packs
 loose sounds into a PAK to fit the SxFS inode limit and creates
 `/users/user/games/xash3d/valve`. When that profile directory exists and no
 `-basedir` is given, the client uses it as the writable game tree, mounts
@@ -80,7 +85,7 @@ another tree, use `-basedir`. A renderer next to that tree's `valve`
 directory takes precedence over the installed one, and `-ref` accepts an
 absolute path.
 
-The client uses software rendering and captures relative mouse input during
+The client uses software rendering by default and captures relative mouse input during
 gameplay. It plays the engine's mix through `audiod`, or straight to
 `/dev/audio0` when no daemon holds the device, and declares itself to the
 daemon as `xash3d-client`. An output thread sends the mix in 10 ms slices, because
@@ -91,14 +96,46 @@ pending.
 The client smoke runs the same installer on an isolated SxFS copy. It starts
 the client without directory arguments, loads `c0a0`, checks the save and
 restore in the writable profile, and verifies that the installer preserved
-the profile's settings file. It also checks that the client is listed under
-Games in All Programs and the dedicated server is not, and records QEMU's HDA
-output to `client.wav` to check that the game is audible. Serial output,
+the profile's settings file. It also checks that `extras.pk3` holds the
+main menu's buttons, that the client is listed under Games in All Programs
+and the dedicated server is not, and records QEMU's HDA output to
+`client.wav` to check that the game is audible. It powers the guest off
+with the power button before it reads the disk, so the save is on it. Serial output,
 screenshots and the recording are kept in `build/smoke-logs/`.
 
 ```sh
 SAVANXP_XASH3D_VALVE=/path/to/valve ./build.sh smoke xash3d-client
 ```
+
+## OpenGL renderer
+
+The client also installs `/games/xash3d/ref_gl.so`, Xash3D's OpenGL
+renderer. Select it with `-ref gl`, or with `r_refdll gl` in the console
+followed by a restart:
+
+```sh
+start /bin/xash3d-client -ref gl
+```
+
+The renderer resolves every GL call through the engine's `GL_GetProcAddress`.
+The client answers that from `libsxgl.so.0.4`, which it maps with `dlopen`
+only when a renderer asks for a GL context, so `ref_soft` never loads it. The
+SxGL context draws into the window surface, and each `GL_SwapBuffers`
+presents the rectangle SxGL reports as written. The context uses the GPU
+under virgl. `-sxglsoft` creates a software context instead, so a frame can
+be compared with `ref_soft` without depending on the host's driver. SxGL
+reports its GL errors to the console as `SxGL: ...` lines.
+
+`ref_soft` stays the default. Upstream tries `gl` first when it is compiled
+into the renderer list, so the engine is built without it until `ref_gl`
+matches `ref_soft` frame for frame ([roadmap, step 3](../../docs/roadmaps/open/XASH3D_ROADMAP.md#step-3--ref_gl-on-sxgl)).
+```sh
+SAVANXP_XASH3D_VALVE=/path/to/valve ./build.sh smoke xash3d-client-gl
+```
+
+The smoke runs the client smoke's checks under `-ref gl -sxglsoft`. It also
+checks that the renderer loaded, OpenGL 1.1 was enabled, and the first SxGL
+frame reached the window.
 
 ## Dedicated server
 

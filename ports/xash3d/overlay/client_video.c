@@ -4,6 +4,8 @@
 #include "platform/platform.h"
 #include "vid_common.h"
 #include "savanxp/libc.h"
+#include <dlfcn.h>
+#include <sxgfx/sxgl.h>
 
 static struct savanxp_gfx_context window;
 static uint32_t *pixels;
@@ -15,20 +17,116 @@ static qboolean opened;
 static qboolean mouse_grabbed;
 static qboolean fullscreen;
 
-qboolean R_Init_Video(ref_graphic_apis_t type)
+/* ref_gl draws with SxGL, which the client maps from libsxgl only when that
+ * renderer asks for a GL context: ref_soft never loads it. The context draws
+ * into the window surface itself, and GL_SwapBuffers presents what changed. */
+static struct {
+    void *image;
+    struct sxgl_context *(*context_create_ex)(const struct sx_bitmap *, unsigned);
+    int (*context_resize)(struct sxgl_context *, const struct sx_bitmap *);
+    void (*context_destroy)(struct sxgl_context *);
+    int (*context_backend)(const struct sxgl_context *);
+    void (*make_current)(struct sxgl_context *);
+    void (*swap_buffers)(struct sxgl_context *, struct sx_rect *);
+    void (*set_debug_sink)(struct sxgl_context *, sxgl_debug_sink, void *);
+    sxgl_proc (*get_proc_address)(const char *);
+} sxgl;
+static struct sxgl_context *gl;
+static struct sx_bitmap surface;
+/* The window shows its surface only after one whole present, and a resize
+ * leaves nothing on screen to update: both present the whole surface. */
+static qboolean present_whole;
+static qboolean presented;
+
+static qboolean load_sxgl(void)
 {
-    if (type != REF_SOFTWARE)
+    sxgl.image = dlopen("libsxgl.so.0.4", RTLD_NOW);
+    if (!sxgl.image) {
+        Con_Printf(S_ERROR "%s: %s\n", __func__, dlerror());
         return false;
+    }
+    *(void **)&sxgl.context_create_ex = dlsym(sxgl.image, "sxgl_context_create_ex");
+    *(void **)&sxgl.context_resize = dlsym(sxgl.image, "sxgl_context_resize");
+    *(void **)&sxgl.context_destroy = dlsym(sxgl.image, "sxgl_context_destroy");
+    *(void **)&sxgl.context_backend = dlsym(sxgl.image, "sxgl_context_backend");
+    *(void **)&sxgl.make_current = dlsym(sxgl.image, "sxgl_make_current");
+    *(void **)&sxgl.swap_buffers = dlsym(sxgl.image, "sxgl_swap_buffers");
+    *(void **)&sxgl.set_debug_sink = dlsym(sxgl.image, "sxgl_set_debug_sink");
+    *(void **)&sxgl.get_proc_address = dlsym(sxgl.image, "sxgl_get_proc_address");
+    if (sxgl.context_create_ex && sxgl.context_resize && sxgl.context_destroy &&
+        sxgl.context_backend && sxgl.make_current && sxgl.swap_buffers &&
+        sxgl.set_debug_sink && sxgl.get_proc_address)
+        return true;
+    Con_Printf(S_ERROR "%s: libsxgl.so.0.4 lacks the context calls\n", __func__);
+    dlclose(sxgl.image);
+    memset(&sxgl, 0, sizeof(sxgl));
+    return false;
+}
+
+static void gl_debug(const char *message, void *user)
+{
+    (void)user;
+    Con_Reportf("SxGL: %s\n", message);
+}
+
+static void wrap_surface(void)
+{
+    sx_bitmap_wrap(&surface, window.pixels, &window.info, SX_PIXEL_FORMAT_BGRX8888);
+}
+
+/* -sxglsoft keeps the context off the GPU, so a frame can be compared with
+ * ref_soft independently of the host's driver. */
+static qboolean create_gl_context(void)
+{
+    unsigned flags = Sys_CheckParm("-sxglsoft") ? SXGL_CONTEXT_SOFTWARE : 0;
+
+    wrap_surface();
+    gl = sxgl.context_create_ex(&surface, flags);
+    if (!gl) {
+        Con_Printf(S_ERROR "%s: sxgl_context_create_ex failed\n", __func__);
+        return false;
+    }
+    sxgl.make_current(gl);
+    sxgl.set_debug_sink(gl, gl_debug, NULL);
+    glw_state.context = gl;
+    present_whole = true;
+    return true;
+}
+
+static void open_window(void)
+{
     if (gfx_open(&window) < 0)
-        return false;
+        return;
     if (gfx_acquire(&window) < 0) {
         gfx_close(&window);
-        return false;
+        return;
     }
     opened = true;
     gfx_handle_close(1);
     gfx_set_title(&window, "Xash3D");
-    return VID_SetMode();
+}
+
+qboolean R_Init_Video(ref_graphic_apis_t type)
+{
+    if (type == REF_SOFTWARE) {
+        glw_state.software = true;
+        open_window();
+        return opened && VID_SetMode();
+    }
+    if (type != REF_GL)
+        return false;
+
+    glw_state.software = false;
+    refState.desktopBitsPixel = 32;
+    ref.dllFuncs.GL_SetupAttributes(glw_state.safe);
+    if (!load_sxgl())
+        return false;
+    open_window();
+    if (!opened || !VID_SetMode() || !create_gl_context())
+        return false;
+    ref.dllFuncs.GL_InitExtensions();
+    host.renderinfo_changed = false;
+    return true;
 }
 
 void R_Free_Video(void)
@@ -36,6 +134,17 @@ void R_Free_Video(void)
     free(pixels);
     pixels = NULL;
     width = height = 0;
+    if (gl) {
+        sxgl.make_current(NULL);
+        sxgl.context_destroy(gl);
+        gl = NULL;
+        glw_state.context = NULL;
+    }
+    if (sxgl.image) {
+        ref.dllFuncs.GL_ClearExtensions();
+        dlclose(sxgl.image);
+        memset(&sxgl, 0, sizeof(sxgl));
+    }
     if (opened) {
         Platform_SetMouseGrab(false);
         gfx_release(&window);
@@ -51,6 +160,12 @@ static void apply_mode(void)
     int h = window.info.height;
     VID_SetDisplayTransform(&w, &h);
     R_SaveVideoMode(window.info.width, window.info.height, w, h, false);
+    if (gl) {
+        wrap_surface();
+        if (sxgl.context_resize(gl, &surface) != 0)
+            Con_Printf(S_ERROR "%s: sxgl_context_resize failed\n", __func__);
+        present_whole = true;
+    }
 }
 
 qboolean VID_SetMode(void)
@@ -110,11 +225,52 @@ void SW_UnlockBuffer(void)
 
 int R_MaxVideoModes(void) { return 0; }
 vidmode_t *R_GetVideoMode(int mode) { return NULL; }
-void *GL_GetProcAddress(const char *name) { return NULL; }
+void *GL_GetProcAddress(const char *name)
+{
+    return sxgl.get_proc_address ? (void *)sxgl.get_proc_address(name) : NULL;
+}
+
+/* SxGL has one visual, so a request changes nothing. */
 int GL_SetAttribute(int attr, int value) { return 0; }
-int GL_GetAttribute(int attr, int *value) { return 0; }
-void GL_SwapBuffers(void) {}
-void GL_UpdateSwapInterval(void) {}
+
+/* The visual SxGL reports through glGetIntegerv: 8-bit RGB without
+ * destination alpha, 24-bit depth, 8-bit stencil, OpenGL 1.1. */
+int GL_GetAttribute(int attr, int *value)
+{
+    switch (attr) {
+    case REF_GL_RED_SIZE:
+    case REF_GL_GREEN_SIZE:
+    case REF_GL_BLUE_SIZE:
+    case REF_GL_STENCIL_SIZE: *value = 8; return 0;
+    case REF_GL_DEPTH_SIZE: *value = 24; return 0;
+    case REF_GL_DOUBLEBUFFER:
+    case REF_GL_CONTEXT_MAJOR_VERSION:
+    case REF_GL_CONTEXT_MINOR_VERSION: *value = 1; return 0;
+    default: *value = 0; return 0;
+    }
+}
+
+void GL_SwapBuffers(void)
+{
+    struct sx_rect damage;
+
+    if (!gl || !opened)
+        return;
+    sxgl.swap_buffers(gl, &damage);
+    if (present_whole) {
+        if (gfx_present(&window, window.pixels) >= 0) {
+            if (!presented)
+                Con_Printf("Video: presented the first SxGL frame, %u x %u\n",
+                    window.info.width, window.info.height);
+            presented = true;
+            present_whole = false;
+        }
+    } else if (damage.width > 0 && damage.height > 0)
+        gfx_present_region(&window, window.pixels, damage.x, damage.y, damage.width, damage.height);
+}
+
+/* The window system has no vertical sync to ask for. */
+void GL_UpdateSwapInterval(void) { ClearBits(gl_vsync.flags, FCVAR_CHANGED); }
 void Platform_Minimize_f(void) {}
 ref_window_type_t R_GetWindowHandle(void **handle, ref_window_type_t type)
 {
@@ -253,5 +409,10 @@ platform_orientation_t Platform_GetDisplayOrientation(void)
 }
 void VID_Info_f(void)
 {
-    Con_Printf("SavanXP software surface: %d x %d\n", width, height);
+    if (gl)
+        Con_Printf("SavanXP SxGL %s surface: %u x %u\n",
+            sxgl.context_backend(gl) == SXGL_BACKEND_GPU ? "GPU" : "software",
+            window.info.width, window.info.height);
+    else
+        Con_Printf("SavanXP software surface: %d x %d\n", width, height);
 }

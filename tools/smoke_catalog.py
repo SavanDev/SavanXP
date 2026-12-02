@@ -1603,6 +1603,13 @@ SCENARIOS: dict[str, Scenario] = {
         description="Xash3D renders c0a0 and exercises Half-Life saves (SAVANXP_XASH3D_VALVE)",
         port_command="python3 -B ./ports/xash3d/client_smoke.py",
     ),
+    "xash3d-client-gl": Scenario(
+        command="port",
+        success="XASH3D CLIENT PASS",
+        failure="XASH3D CLIENT FAIL",
+        description="The same Half-Life run under ref_gl on a software SxGL context (SAVANXP_XASH3D_VALVE)",
+        port_command="python3 -B ./ports/xash3d/client_smoke.py --ref gl",
+    ),
     "ccleste-selftest": _qemu_scenario(
         "ccleste-selftest",
         "CCLESTE SELFTEST PASS",

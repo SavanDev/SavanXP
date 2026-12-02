@@ -12,6 +12,8 @@ extract_source mainui_cpp "$(pin mainui_commit)" mainui_ "$game_ui"
 extract_source miniutl "$(pin miniutl_commit)" miniutl_ "$game_ui/miniutl"
 extract_source freevgui "$(pin freevgui_commit)" freevgui_ "$freevgui"
 extract_source libcxxrt "$(pin cxxrt_commit)" cxxrt_ "$cxxrt"
+extras="$scratch/xash-extras"
+extract_source xash-extras "$(pin extras_commit)" extras_ "$extras"
 git -C "$engine" apply "$PORT/patches/0005-build-client-engine.patch"
 git -C "$source" apply "$PORT/patches/0006-build-hlsdk-client.patch"
 git -C "$game_ui" init -q
@@ -46,6 +48,32 @@ done
 mapfile -t audio_runtime < <(savanxp_sdk_runtime_objects "$SYSROOT" pie audio)
 "${SAVANXP_LINK_CC:-$CC}" "${link_flags[@]}" \
     -o "$client_bin" "${runtime[@]}" "${setjmp_runtime[@]}" "${audio_runtime[@]}" "${client_objects[@]}"
+
+# The OpenGL renderer resolves every GL call through the engine's
+# GL_GetProcAddress, which client_video.c answers from libsxgl.
+gl_ref_module="$stage/games/xash3d/ref_gl.so"
+gl_ref_flags=(
+    "${fs_common[@]}" -std=gnu11 -Wno-pointer-sign
+    -I "$engine/ref/common" -I "$engine/ref/gl"
+    -I "$engine/pm_shared" -I "$engine/engine/common" -I "$engine/engine/client"
+)
+mkdir -p "$objects/ref-gl"
+echo "xash3d: building the OpenGL renderer"
+gl_ref_objects=()
+for file in "$engine"/ref/{common,gl}/*.c "$engine"/ref/gl/gl2_shim/*.c \
+    "$engine"/public/*.c "$suffix/src/library_suffix.c"; do
+    name=${file##*/}
+    object="$objects/ref-gl/${name%.c}.o"
+    "$CC" -c "$file" -o "$object" "${gl_ref_flags[@]}" -DREF_DLL=1 -fvisibility=hidden
+    gl_ref_objects+=("$object")
+done
+"$LD" -shared -soname "${gl_ref_module##*/}" -z max-page-size=0x1000 --build-id=none \
+    --gc-sections -o "$gl_ref_module" "${gl_ref_objects[@]}"
+
+# The engine's own menu images and fonts. The engine mounts every archive in
+# the game directory, so the read-only /games/xash3d/valve is enough.
+extras_pack="$stage/games/xash3d/valve/extras.pk3"
+"$PYTHON" "$PORT/extras.py" "$extras" "$extras_pack"
 
 client_objects=()
 client_cxx=("${cxx[@]}" -fno-threadsafe-statics)
@@ -100,4 +128,4 @@ done
 
 programs+=("${client_bin##*/}")
 manifest_dirs+=(--manifest-dir "$PORT/overlay/client")
-outputs+=("$client_bin" "$client_module" "$menu_module")
+outputs+=("$client_bin" "$client_module" "$menu_module" "$gl_ref_module" "$extras_pack")
