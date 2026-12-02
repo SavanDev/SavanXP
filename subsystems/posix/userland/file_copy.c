@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <savanxp/file_revision.h>
+#include <savanxp/volume.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -440,6 +441,34 @@ static int file_copy_make_directory(struct file_copy *op, const struct stat *inf
     return -1;
 }
 
+unsigned int file_copy_mode(unsigned int source_mode, int source_records_owners,
+                            const unsigned char *head, size_t head_length)
+{
+    unsigned int mode = source_mode & 0777;
+
+    if (!source_records_owners && head_length >= 4 && memcmp(head, "\177ELF", 4) == 0)
+        mode |= (mode & 0444) >> 2;
+    return mode;
+}
+
+/* The mode to create the copy of the open source with, or -1 when the
+ * source could not be read back to its start. */
+static long file_copy_source_mode(int fd, const struct stat *info)
+{
+    unsigned char head[4];
+    long flags = savanxp_volume_flags(fd);
+    long count;
+
+    /* Unknown is taken as recorded: the source's bits, as before. */
+    if (flags < 0 || (flags & SAVANXP_VOLUME_RECORDS_OWNERS) != 0)
+        return (long)file_copy_mode((unsigned int)info->st_mode, 1, 0, 0);
+    count = read(fd, head, sizeof(head));
+    /* The copy reads from the start: a source left past it would lose bytes. */
+    if (count < 0 || lseek(fd, 0, SEEK_SET) != 0)
+        return -1;
+    return (long)file_copy_mode((unsigned int)info->st_mode, 0, head, (size_t)count);
+}
+
 static int file_copy_open_files(struct file_copy *op, const struct stat *info)
 {
     struct stat input, output;
@@ -455,7 +484,10 @@ static int file_copy_open_files(struct file_copy *op, const struct stat *info)
         return file_copy_fail(op, "read");
 
     op->source_size = input.st_size;
-    op->out_fd = open(op->to, O_WRONLY | O_CREAT | O_EXCL, (mode_t)(info->st_mode & 0777));
+    long mode = file_copy_source_mode(op->in_fd, info);
+    if (mode < 0)
+        return file_copy_fail(op, "read");
+    op->out_fd = open(op->to, O_WRONLY | O_CREAT | O_EXCL, (mode_t)mode);
     int created = op->out_fd >= 0;
     if (!created)
     {

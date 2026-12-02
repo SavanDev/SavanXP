@@ -1,5 +1,6 @@
 #include "savanxp/libc.h"
 #include "savanxp/file_revision.h"
+#include "savanxp/volume.h"
 
 #include <stdarg.h>
 
@@ -478,6 +479,12 @@ long savanxp_file_revision(int fd) {
 
 long savanxp_delete_if_unchanged(const char* path, const char* witness, const uint64_t revisions[2]) {
     return sxn_delete_if_unchanged(path, witness, revisions);
+}
+
+long savanxp_volume_flags(int fd) {
+    struct sxn_volume_info info;
+    const long result = sxn_query_volume(fd, &info);
+    return result < 0 ? result : (long)info.flags;
 }
 
 long savanxp_set_file_size(int fd, long length) {

@@ -72,7 +72,12 @@ Delete edit its text instead of going up or deleting a file.
 is selected, as Explorer's File > Properties does: name, type, location and
 size, and for a folder what it contains. A folder's size and contents count
 only what is directly in it, not its subfolders: a recursive walk could take
-long on a big tree, and the window would hang meanwhile.
+long on a big tree, and the window would hang meanwhile. A file has instead
+an **Executable** box (Attributes): ticked when any execute bit is set; OK
+sets execute wherever the file may be read (for the owner alone when nobody
+may), or clears every execute bit, with `chmod`. It is greyed unless the
+caller owns the file or acts as the system, and on a volume that records no
+permissions (FAT), where there is nothing to set.
 
 ## My Computer
 
@@ -199,6 +204,11 @@ same engine runs `cp`, which calls it to the end with `FILE_COPY_MERGE`
 a failed entry and go on). Endpoint and ancestor checks use vnode identity.
 A directory read error stops Files. During a recursive copy, `cp` can still
 copy siblings of an unreadable subdirectory and reports failure on exit.
+A file is created with its source's permission bits, except from a volume
+that records none (`savanxp_volume_flags` without
+`SAVANXP_VOLUME_RECORDS_OWNERS`: FAT, whose files all report 0644): there an
+ELF image's copy also gets execute where it may be read, so a program copied
+off a stick runs, and anything else keeps 0644.
 A cross-volume move records each pair of
 copied entries and their revisions. It flushes the destinations, then removes
 the recorded sources child first. The kernel checks both revisions at removal.
@@ -375,8 +385,8 @@ programs that draw large icons list `mime_icon_large.c` in their sources.
   `/bin` as Large Icons and presses End, which must scroll the grid.
 - `./tools/shoot.sh --scenario filestoolbar` checks that Back starts
   disabled, types `/bin` in the address bar, then follows Back, Forward and
-  Up by their toolbar buttons, opens the folder's Properties, and picks
-  Details from the Views button.
+  Up by their toolbar buttons, opens a file's Properties (the Attributes
+  row), then the folder's, and picks Details from the Views button.
 - `./tools/shoot.sh --scenario filesmenu` right-clicks an icon's name for its
   context menu, then switches to Details to measure the folder menu against
   the Type column.
@@ -384,7 +394,9 @@ programs that draw large icons list `mime_icon_large.c` in their sources.
   `/tmp`: counting and copying a tree byte for byte, the free names, a
   folder into itself, an existing target, a cancel that leaves no half file,
   a move that is a rename, and a move across volumes (into the in-memory
-  tree) that copies and then removes; and the URIs: encoding, decoding,
+  tree) that copies and then removes; copies from `/boot`'s FAT, where the
+  kernel's comes out 0755 and `limine.conf`'s 0644; the Executable box's bits,
+  set on an own file and greyed on FAT; and the URIs: encoding, decoding,
   `localhost`, refused schemes and hosts, and lists.
 - `./tools/shoot.sh --scenario filesclipboard` copies `/bin` with Ctrl+C,
   pastes it into the profile, asserts the progress dialog, cancels it with

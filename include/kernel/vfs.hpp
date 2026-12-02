@@ -230,6 +230,10 @@ constexpr uint32_t kKeepId = 0xffffffffu;
 bool chown(const cred::Credentials& who, const char* path, uint32_t uid, uint32_t gid);
 // Both, on an open vnode rather than a path (fchmod).
 bool chmod_node(const cred::Credentials& who, Vnode& node, uint16_t permissions);
+// Whether the node's owner and permission bits are its own: true on a volume
+// whose driver stores them (SxFS) and in the in-memory tree, false where they
+// are synthesized (FAT, which refuses chmod).
+bool records_owners(const Vnode& node);
 // Bytes read; 0 at the end of the file AND on an error, which last_error()
 // tells apart: it is 0 after a read that hit no error.
 size_t read(Vnode& node, size_t offset, void* buffer, size_t count);

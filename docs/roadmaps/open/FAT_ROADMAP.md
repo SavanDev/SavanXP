@@ -169,7 +169,10 @@ Points worth knowing before writing it:
   unchecked) and fail. Files and directories created on the volume get the
   same: the owner the VFS hands to `create_file` is dropped. `chmod` and
   `chown` are refused. `mtime` is the FAT date, local time like the RTC's, in
-  2-second steps.
+  2-second steps. `SXN_SYS_QUERY_VOLUME` tells a program the bits are made up
+  (no `SXN_VOLUME_RECORDS_OWNERS`), so the copy engine does not carry FAT's
+  missing execute bit onto SxFS: the copy of an ELF image gets execute where
+  it may be read ([FILES.md](../../desktop/FILES.md#the-copy-engine-and-the-progress-dialog)).
 - **Writes follow SxFS.** A truncating write empties the file and writes from
   0. A write past the end fills the gap with zeros, because FatFs extends a
   file with whatever its new clusters held. A full volume writes what fits and

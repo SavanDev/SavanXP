@@ -199,6 +199,12 @@ static inline long sxn_query_file(long handle, struct sxn_file_info* out) {
     return sxn_trap(SXN_SYS_QUERY_FILE, (unsigned long)handle, (unsigned long)out, sizeof(*out));
 }
 
+/* What the volume holding an open file keeps: SXN_VOLUME_RECORDS_OWNERS when
+ * the file's owner and permission bits are its own rather than made up (FAT). */
+static inline long sxn_query_volume(long handle, struct sxn_volume_info* out) {
+    return sxn_trap(SXN_SYS_QUERY_VOLUME, (unsigned long)handle, (unsigned long)out, sizeof(*out));
+}
+
 /* LockFileEx and UnlockFileEx: a byte range of the open file, shared or
  * SXN_LOCK_EXCLUSIVE, waiting unless SXN_LOCK_FAIL_IMMEDIATELY. Unlock names
  * exactly the range that was locked. */

@@ -121,5 +121,12 @@ int file_copy_running(const struct file_copy *op);
  * names it. Returns 0, or -1 when no free name fits. */
 int file_copy_free_name(const char *directory, const char *name, char *out, size_t capacity);
 
+/* The permission bits a copy of a regular file is created with: the
+ * source's, except that a volume which records no owners (FAT) reports
+ * every file as 0644, a program too. A copy of an ELF image from there may
+ * run wherever it may be read. `head` is the file's first bytes. */
+unsigned int file_copy_mode(unsigned int source_mode, int source_records_owners,
+                            const unsigned char *head, size_t head_length);
+
 /* "<directory>/<name>", for "/" as well. 0, or -1 when it does not fit. */
 int file_copy_join(char *out, size_t capacity, const char *directory, const char *name);

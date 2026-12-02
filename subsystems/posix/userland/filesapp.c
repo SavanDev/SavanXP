@@ -11,6 +11,7 @@
 
 #include "shell/file_assoc.h"
 #include "file_copy.h"
+#include "savanxp/volume.h"
 #include "sxgfx/mime_icon.h"
 #include "shell/shortcut.h"
 #include "shell/start_pins.h"
@@ -1721,7 +1722,8 @@ static void filesapp_ask_new_folder(void)
  * The selected entry's, or the folder's own when nothing is selected, as
  * Explorer's File > Properties does. A folder's size and contents count only
  * what is directly in it: a recursive walk could take long on a big tree,
- * and the window would hang meanwhile.
+ * and the window would hang meanwhile. A file has, in the folder's Contains
+ * row, an Executable box: OK sets or clears its execute bits.
  */
 
 #define FILESAPP_PROPERTIES_WIDTH 360
@@ -1730,8 +1732,17 @@ static void filesapp_ask_new_folder(void)
 #define FILESAPP_PROPERTIES_HEIGHT \
     (SXGUI_DIALOG_MARGIN * 3 + FILESAPP_PROPERTIES_ROWS * FILESAPP_DLG_ROW + SXGUI_BUTTON_HEIGHT)
 
+/* After the caption and value of each row. */
+#define FILESAPP_PROPERTIES_EXECUTABLE (FILESAPP_PROPERTIES_ROWS * 2)
+#define FILESAPP_PROPERTIES_OK (FILESAPP_PROPERTIES_ROWS * 2 + 1)
+#define FILESAPP_PROPERTIES_CANCEL (FILESAPP_PROPERTIES_ROWS * 2 + 2)
+#define FILESAPP_PROPERTIES_WIDGETS (FILESAPP_PROPERTIES_ROWS * 2 + 3)
+
 static struct sxgui_dialog g_properties_dialog;
-static struct sxgui_widget g_properties_widgets[FILESAPP_PROPERTIES_ROWS * 2 + 1];
+static struct sxgui_widget g_properties_widgets[FILESAPP_PROPERTIES_WIDGETS];
+/* The file the Executable box was filled from, and its bits then. */
+static char g_properties_path[FILESAPP_PATH_CAPACITY];
+static unsigned int g_properties_mode;
 static char g_properties_title[300];
 static char g_properties_values[FILESAPP_PROPERTIES_ROWS][FILESAPP_PATH_CAPACITY];
 static const char *const k_properties_captions[FILESAPP_PROPERTIES_ROWS] = {
@@ -1752,6 +1763,44 @@ static void filesapp_set_properties_captions(const char *const *captions)
         g_properties_widgets[index * 2].flags |= SXGUI_FLAG_VISIBLE;
         g_properties_widgets[index * 2 + 1].flags |= SXGUI_FLAG_VISIBLE;
     }
+    g_properties_widgets[FILESAPP_PROPERTIES_EXECUTABLE].flags &= ~(uint32_t)SXGUI_FLAG_VISIBLE;
+    g_properties_path[0] = '\0';
+}
+
+/* Whether the caller may set the bits of the file at `path`: its owner or
+ * the system, on a volume that records them. On FAT there is nothing to set:
+ * every file reports 0644, and chmod is refused. */
+static int filesapp_may_change_mode(const char *path, const struct stat *info)
+{
+    uid_t self = geteuid();
+    int fd;
+    long flags;
+
+    if (self != 0 && self != info->st_uid)
+    {
+        return 0;
+    }
+    fd = open(path, O_RDONLY);
+    if (fd < 0)
+    {
+        return 0;
+    }
+    flags = savanxp_volume_flags(fd);
+    close(fd);
+    return flags >= 0 && (flags & SAVANXP_VOLUME_RECORDS_OWNERS) != 0;
+}
+
+/* The bits with execute set where reading is, or for the owner alone when
+ * nobody may read; or with every execute bit cleared. */
+static unsigned int filesapp_executable_mode(unsigned int mode, int executable)
+{
+    unsigned int execute = (mode & 0444) >> 2;
+
+    if (!executable)
+    {
+        return mode & ~0111u;
+    }
+    return mode | (execute != 0 ? execute : 0100u);
 }
 
 /* The selected volume's name, mount point, capacity and free space, as the
@@ -1824,9 +1873,22 @@ static void filesapp_count_folder(const char *path, int *files, int *folders, un
 
 static void on_properties_ok(struct sxgui_widget *widget, void *user)
 {
+    const struct sxgui_widget *box = &g_properties_widgets[FILESAPP_PROPERTIES_EXECUTABLE];
+    int was = (g_properties_mode & 0111u) != 0;
+
     (void)widget;
     (void)user;
     sxgui_dialog_end(&g_app.ui, 1);
+    if (g_properties_path[0] == '\0' || (box->flags & SXGUI_FLAG_DISABLED) != 0 || (box->value != 0) == was)
+    {
+        return;
+    }
+    if (chmod(g_properties_path, (mode_t)filesapp_executable_mode(g_properties_mode, box->value != 0)) != 0)
+    {
+        filesapp_set_status("Cannot change whether it runs.");
+        return;
+    }
+    filesapp_set_status(box->value != 0 ? "It can run as a program." : "It no longer runs as a program.");
 }
 
 static void filesapp_show_properties(void)
@@ -1910,16 +1972,19 @@ static void filesapp_show_properties(void)
     {
         filesapp_format_bytes((unsigned int)info.st_size, g_properties_values[3], FILESAPP_PATH_CAPACITY);
     }
-    /* A file has nothing to contain: the row goes away. */
-    if (is_folder)
+    /* A file has nothing to contain: its row holds the Executable box,
+     * greyed where the caller may not change it. */
+    if (!is_folder)
     {
-        g_properties_widgets[8].flags |= SXGUI_FLAG_VISIBLE;
-        g_properties_widgets[9].flags |= SXGUI_FLAG_VISIBLE;
-    }
-    else
-    {
-        g_properties_widgets[8].flags &= ~(uint32_t)SXGUI_FLAG_VISIBLE;
+        struct sxgui_widget *box = &g_properties_widgets[FILESAPP_PROPERTIES_EXECUTABLE];
+
+        g_properties_widgets[8].text = "Attributes:";
         g_properties_widgets[9].flags &= ~(uint32_t)SXGUI_FLAG_VISIBLE;
+        snprintf(g_properties_path, sizeof(g_properties_path), "%s", path);
+        g_properties_mode = (unsigned int)info.st_mode & 07777u;
+        box->value = (g_properties_mode & 0111u) != 0;
+        box->flags |= SXGUI_FLAG_VISIBLE;
+        filesapp_enable(box, filesapp_may_change_mode(path, &info));
     }
     sxgui_dialog_begin(&g_app.ui, &g_properties_dialog, FILESAPP_PROPERTIES_WIDTH, FILESAPP_PROPERTIES_HEIGHT);
 }
@@ -1940,16 +2005,26 @@ static void filesapp_build_properties_dialog(void)
             sx_rect_make(value_x, y, FILESAPP_PROPERTIES_WIDTH - value_x - SXGUI_DIALOG_MARGIN, 18),
             g_properties_values[index]);
     }
-    g_properties_widgets[FILESAPP_PROPERTIES_ROWS * 2] = sxgui_button(
-        sx_rect_make(FILESAPP_PROPERTIES_WIDTH - SXGUI_DIALOG_MARGIN - SXGUI_BUTTON_WIDTH,
+    g_properties_widgets[FILESAPP_PROPERTIES_EXECUTABLE] = sxgui_checkbox(
+        sx_rect_make(value_x, SXGUI_DIALOG_MARGIN + (FILESAPP_PROPERTIES_ROWS - 1) * FILESAPP_DLG_ROW,
+                     FILESAPP_PROPERTIES_WIDTH - value_x - SXGUI_DIALOG_MARGIN, 18),
+        "Executable", 0);
+    g_properties_widgets[FILESAPP_PROPERTIES_EXECUTABLE].flags &= ~(uint32_t)SXGUI_FLAG_VISIBLE;
+    g_properties_widgets[FILESAPP_PROPERTIES_OK] = sxgui_button(
+        sx_rect_make(FILESAPP_PROPERTIES_WIDTH - SXGUI_DIALOG_MARGIN * 2 - SXGUI_BUTTON_WIDTH * 2,
                      FILESAPP_PROPERTIES_HEIGHT - SXGUI_DIALOG_MARGIN - SXGUI_BUTTON_HEIGHT,
                      SXGUI_BUTTON_WIDTH, SXGUI_BUTTON_HEIGHT),
         "OK", on_properties_ok, 0);
+    g_properties_widgets[FILESAPP_PROPERTIES_CANCEL] = sxgui_button(
+        sx_rect_make(FILESAPP_PROPERTIES_WIDTH - SXGUI_DIALOG_MARGIN - SXGUI_BUTTON_WIDTH,
+                     FILESAPP_PROPERTIES_HEIGHT - SXGUI_DIALOG_MARGIN - SXGUI_BUTTON_HEIGHT,
+                     SXGUI_BUTTON_WIDTH, SXGUI_BUTTON_HEIGHT),
+        "Cancel", on_dialog_cancel, 0);
     g_properties_dialog.title = g_properties_title;
     g_properties_dialog.widgets = g_properties_widgets;
-    g_properties_dialog.widget_count = FILESAPP_PROPERTIES_ROWS * 2 + 1;
-    g_properties_dialog.initial_focus = FILESAPP_PROPERTIES_ROWS * 2;
-    g_properties_dialog.default_button = FILESAPP_PROPERTIES_ROWS * 2;
+    g_properties_dialog.widget_count = FILESAPP_PROPERTIES_WIDGETS;
+    g_properties_dialog.initial_focus = FILESAPP_PROPERTIES_OK;
+    g_properties_dialog.default_button = FILESAPP_PROPERTIES_OK;
 }
 
 /* ---- cut, copy and paste ------------------------------------------------------
@@ -3307,6 +3382,56 @@ static void filesapp_copy_engine_selftest(void)
     file_copy_cancel(&op);
     filesapp_copy_check(op.state == FILE_COPY_CANCELLED && !filesapp_test_exists(FILESAPP_TEST_ROOT "/dst/half.bin"),
                         "cancel removes the half-written file");
+
+    /* From FAT, which reports every file as 0644, a program's copy can run
+     * and a document's cannot: the boot volume holds both (its own /boot
+     * folder has the kernel). The copy is checked once
+     * its file is created, then cancelled. */
+    {
+        static const char *const sources[2] = {"/boot/boot/kernel.elf", "/boot/limine.conf"};
+        static const unsigned int expected[2] = {0755u, 0644u};
+        static const char *const labels[2] = {"a program copied from FAT can run",
+                                              "a document copied from FAT cannot run"};
+        int index;
+
+        for (index = 0; index < 2; ++index)
+        {
+            struct stat created;
+            int ok = 0;
+
+            result = file_copy_begin(&op, sources[index], FILESAPP_TEST_ROOT "/dst/from-fat", FILE_COPY_NO_COUNT);
+            while (result >= 0 && file_copy_running(&op) && op.out_fd < 0)
+            {
+                result = file_copy_step(&op);
+            }
+            ok = op.out_fd >= 0 && fstat(op.out_fd, &created) == 0 && (created.st_mode & 0777) == expected[index];
+            filesapp_copy_check(ok, labels[index]);
+            if (file_copy_running(&op))
+            {
+                file_copy_cancel(&op);
+            }
+            (void)unlink(FILESAPP_TEST_ROOT "/dst/from-fat");
+        }
+    }
+
+    /* Properties' Executable box: the caller's own file on SxFS may change,
+     * a file on FAT may not; ticking it sets execute where reading is, and
+     * clearing it takes every execute bit. */
+    {
+        struct stat info;
+
+        filesapp_copy_check(filesapp_executable_mode(0644u, 1) == 0755u && filesapp_executable_mode(0600u, 1) == 0700u &&
+                                filesapp_executable_mode(0200u, 1) == 0300u && filesapp_executable_mode(0755u, 0) == 0644u,
+                            "the Executable box's bits");
+        filesapp_copy_check(stat(FILESAPP_TEST_ROOT "/src/a.txt", &info) == 0 &&
+                                filesapp_may_change_mode(FILESAPP_TEST_ROOT "/src/a.txt", &info) &&
+                                chmod(FILESAPP_TEST_ROOT "/src/a.txt",
+                                      (mode_t)filesapp_executable_mode((unsigned int)info.st_mode & 07777u, 1)) == 0 &&
+                                stat(FILESAPP_TEST_ROOT "/src/a.txt", &info) == 0 && (info.st_mode & 0111) == 0111,
+                            "the Executable box sets an own file's execute bits");
+        filesapp_copy_check(stat("/boot/limine.conf", &info) == 0 && !filesapp_may_change_mode("/boot/limine.conf", &info),
+                            "the Executable box is greyed on FAT");
+    }
 
     /* A move on one volume is a rename. */
     result = file_copy_begin(&op, FILESAPP_TEST_ROOT "/dst/src", FILESAPP_TEST_ROOT "/dst/moved", FILE_COPY_MOVE);

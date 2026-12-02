@@ -523,6 +523,15 @@ enum sxn_syscall_number {
      * cannot be reached), -EROFS. SetNamedSecurityInfo with an owner; the
      * POSIX chown underneath. */
     SXN_SYS_SET_OWNER = 0x1057,
+    /* rdi = handle of an open file or directory (query access is enough),
+     * rsi = struct sxn_volume_info (written), rdx = its size. What the
+     * volume holding it keeps: SXN_VOLUME_RECORDS_OWNERS when each file's
+     * owner and permission bits are its own; without it (FAT) they are made
+     * up from the volume's owner, and a copy that keeps them keeps nothing.
+     * Writes at most `size` bytes. 0, -EBADF, -EINVAL for a size below
+     * SXN_VOLUME_INFO_V1_SIZE. Open to every subsystem: the POSIX copy
+     * engine asks it. GetVolumeInformationByHandle's FILE_PERSISTENT_ACLS. */
+    SXN_SYS_QUERY_VOLUME = 0x1058,
 };
 
 /* SXN_SYS_SET_OWNER: leave this id as it is. */
@@ -630,6 +639,20 @@ struct sxn_file_info {
 };
 
 #define SXN_FILE_INFO_V1_SIZE 32u
+
+/* SXN_SYS_QUERY_VOLUME. Grows at the end only. */
+enum sxn_volume_flags {
+    /* Owners and permission bits are stored per file (SxFS, the in-memory
+     * tree); without it they are synthesized and chmod is refused. */
+    SXN_VOLUME_RECORDS_OWNERS = 1u << 0,
+};
+
+struct sxn_volume_info {
+    uint32_t flags;    /* enum sxn_volume_flags */
+    uint32_t reserved; /* 0 */
+};
+
+#define SXN_VOLUME_INFO_V1_SIZE 8u
 
 /* The longest name an entry carries, with its NUL. */
 #define SXN_NAME_MAX 256u

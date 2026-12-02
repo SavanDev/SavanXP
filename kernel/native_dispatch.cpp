@@ -604,6 +604,22 @@ int native_query_file(Process& proc, uint64_t handle, uint64_t user_out, size_t 
     return copy_versioned_out(proc, user_out, size, info);
 }
 
+int native_query_volume(Process& proc, uint64_t handle, uint64_t user_out, size_t size) {
+    const object::IoObject* file = file_handle(proc, handle, object::access_query);
+    if (file == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    if (size < SXN_VOLUME_INFO_V1_SIZE) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    sxn_volume_info info;
+    memset(&info, 0, sizeof(info));
+    if (vfs::records_owners(*file->node)) {
+        info.flags |= SXN_VOLUME_RECORDS_OWNERS;
+    }
+    return copy_versioned_out(proc, user_out, size, info);
+}
+
 // The open file behind a SUN lock call: a regular file, open for reading or
 // writing (docs/kernel/FILE_LOCKS.md).
 object::IoObject* lockable_file(Process& proc, uint64_t handle) {
@@ -1453,6 +1469,7 @@ bool native_call_open_to_all_subsystems(uint64_t number) {
         case SXN_SYS_FILE_REVISION:
         case SXN_SYS_DELETE_IF_UNCHANGED:
         case SXN_SYS_SET_FILE_SIZE:
+        case SXN_SYS_QUERY_VOLUME:
         case SXN_SYS_OPEN_FILE:
         case SXN_SYS_OPEN_DIRECTORY:
         case SXN_SYS_READ_DIRECTORY:
@@ -2035,6 +2052,9 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             return context;
         case SXN_SYS_QUERY_FILE:
             context->rax = static_cast<uint64_t>(native_query_file(*caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx)));
+            return context;
+        case SXN_SYS_QUERY_VOLUME:
+            context->rax = static_cast<uint64_t>(native_query_volume(*caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx)));
             return context;
         case SXN_SYS_OPEN_DEVICE:
             context->rax = static_cast<uint64_t>(native_open_device(*caller, context->rdi, static_cast<uint32_t>(context->rsi)));

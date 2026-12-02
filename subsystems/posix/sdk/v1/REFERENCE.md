@@ -279,6 +279,9 @@ reached through the standard headers. Its practical limits:
   `O_CREAT | O_EXCL` reserves a new name. `ftruncate` resizes an open regular file.
   `savanxp/file_revision.h` exposes revision queries, checked writes and conditional
   removal using the raw negative-error convention.
+- `savanxp/volume.h`: `savanxp_volume_flags(fd)` says whether the volume
+  holding an open file records owners and permission bits
+  (`SAVANXP_VOLUME_RECORDS_OWNERS`); FAT does not, and its bits are made up.
 - `realpath` is lexical: SxFS has no symbolic links and the VFS resolves
   `.` and `..` by the text of the path, so the result is the canonical name.
   The path must exist.

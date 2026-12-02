@@ -342,6 +342,13 @@ of them (`lseek`, `ftruncate`, `fstat`, `rmdir`).
   the next rename or flush makes it durable. `audiod`'s save worker gives the
   person their preferences with it; `nativetest` checks both ids, a kept one,
   a relative path, a missing file, and the user's refusal.
+- `SXN_SYS_QUERY_VOLUME` (`0x1058`): rdi = handle of an open file or
+  directory (query access), rsi = `struct sxn_volume_info`, rdx = its size.
+  `SXN_VOLUME_RECORDS_OWNERS` when `vfs::records_owners` finds the volume's
+  driver stores ownership (`fs::Driver::set_ownership`), as SxFS and the
+  in-memory tree do and FAT does not. Open to every subsystem: the POSIX copy
+  engine asks it. `nativetest` checks SxFS, `/boot`'s FAT, a short size and a
+  bad handle.
 
 `SXN_SYS_FILE_REVISION` (0x1054) returns an opaque revision for an open
 vnode. `SXN_SYS_WRITE_IF_UNCHANGED` (0x1056) takes the write arguments and

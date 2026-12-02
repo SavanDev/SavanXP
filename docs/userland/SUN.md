@@ -222,6 +222,7 @@ the Win32 API belongs to the planned Win32 subsystem, not to this table.
 | `CreateDirectory`, `MoveFileEx` | `sxn_make_directory`, `sxn_rename_path` | done (SxBASIC's IDE: New Project, and Save as a rename over the old file; the file dialog's Create New Folder); durable when they return |
 | `DeleteFile` | `sxn_delete_path` (`SXN_SYS_DELETE_PATH`; files only) | done (Web Viewer deletes a download's `.part`); durable when it returns |
 | `RemoveDirectory` | `sxn_delete_directory` (`SXN_SYS_DELETE_DIRECTORY`; an empty directory) | done (consumer: `winhost`); durable when it returns |
+| `GetVolumeInformationByHandle` (`FILE_PERSISTENT_ACLS`) | `sxn_query_volume` (`SXN_SYS_QUERY_VOLUME`: `SXN_VOLUME_RECORDS_OWNERS`), open to every subsystem; POSIX's `savanxp_volume_flags` | done (consumer: the copy engine Files and `cp` share, through POSIX) |
 | `SetNamedSecurityInfo` (owner) | `sxn_set_owner` (`SXN_SYS_SET_OWNER`; the system only, as POSIX's `chown`) | done (consumer: `audiod`, which gives the person their saved preferences); durable with the volume's next sync, as `chown` |
 | `GetOpenFileName`, `GetSaveFileName` | `sxn_file_dialog_begin` ([FILE_DIALOG.md](../desktop/FILE_DIALOG.md)) | done (Log Viewer's Save Log..., Display Properties' Browse...); one filter, Create New Folder |
 | `OpenProcessToken` + `GetTokenInformation(TokenUser)` | `sxn_query_identity` (`SXN_SYS_QUERY_IDENTITY`: uid, euid, gid, as POSIX's `GET_IDENTITY`) | done (consumer: `sxn_settings_path`) |
@@ -287,6 +288,12 @@ appending writes in one call, and setting a file's time, which POSIX lacks
 too ([VFS-A](../roadmaps/open/VFS_ROADMAP.md#vfs-a--common-io-results-and-the-native-file-surface)).
 Each one waits for a consumer, by rule 1.
 
+Pending for parity: **changing a file's permission bits.** POSIX has
+`chmod` and `fchmod` (Files' Executable box uses `chmod`); SUN has no call
+for it yet. A SUN `chmod` command would also need the shell's current
+directory, which a native child does not receive (`sxn_spawn_ex_in` reaches
+only a POSIX child), so it waits for both.
+
 ## Files and small profile saves
 
 `sxn_open_file(absolute_path, SXN_FILE_READ)` opens a regular file through the
@@ -317,7 +324,11 @@ empty directory: `-ENOTEMPTY`, `-ENOTDIR`, `-EBUSY` while it is held.
 the contract.
 
 `sxn_query_path(path, &info)` says what is at a path (type, size, date, owner,
-permission bits) and needs only to reach it, as `stat`. `sxn_open_directory`
+permission bits) and needs only to reach it, as `stat`. `sxn_query_volume(handle,
+&volume)` says whether those bits are the file's own
+(`SXN_VOLUME_RECORDS_OWNERS`) or made up by a volume that stores none (FAT,
+whose files all report 0644); the call is open to every subsystem, and POSIX's
+`savanxp_volume_flags(fd)` is the copy engine's way to it. `sxn_open_directory`
 and `sxn_read_directory` list a directory one `struct sxn_directory_entry` per
 call, each with the same `info`, until 0; an entry removed while listing does
 not make the listing skip another. `sxn_create_file(path, SXN_CREATE_NEW or

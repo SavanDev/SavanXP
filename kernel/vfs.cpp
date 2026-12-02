@@ -2070,6 +2070,20 @@ bool chmod_node(const cred::Credentials& who, Vnode& node, uint16_t permissions)
     return store_ownership(node, owner);
 }
 
+bool records_owners(const Vnode& node) {
+    // The same driver store_ownership would ask: a file carries its own, a
+    // volume's directory is found by its path.
+    if (node.backend == Backend::volume && node.volume_driver != nullptr) {
+        return node.volume_driver->set_ownership != nullptr;
+    }
+    PathBuffer path;
+    VolumeRef volume = {};
+    if (path == nullptr || !path_of_node(node, path, path.capacity()) || !volume_for_path(path, volume)) {
+        return true;
+    }
+    return volume.driver->set_ownership != nullptr;
+}
+
 bool chmod(const cred::Credentials& who, const char* path, uint16_t permissions) {
     const int index = resolve_reachable(who, path);
     return index >= 0 && chmod_node(who, g_nodes[index].vnode, permissions);

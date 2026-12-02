@@ -2647,6 +2647,18 @@ static void test_file_positions(void) {
         check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == 21);
         check(sxn_trap(SXN_SYS_QUERY_FILE, (unsigned long)handle, (unsigned long)&info,
                        SXN_FILE_INFO_V1_SIZE - 1u) == -SAVANXP_EINVAL);
+        /* QUERY_VOLUME: SxFS keeps each file's owner and bits (FAT, which
+         * does not, is checked on /boot with the storage calls). */
+        {
+            struct sxn_volume_info volume;
+
+            memset(&volume, 0xff, sizeof(volume));
+            check(sxn_query_volume(handle, &volume) == 0 &&
+                  volume.flags == SXN_VOLUME_RECORDS_OWNERS && volume.reserved == 0u);
+            check(sxn_trap(SXN_SYS_QUERY_VOLUME, (unsigned long)handle, (unsigned long)&volume,
+                           SXN_VOLUME_INFO_V1_SIZE - 1u) == -SAVANXP_EINVAL);
+            check(sxn_query_volume(0x7fff, &volume) == -SAVANXP_EBADF);
+        }
         check(sxn_close(handle) == 0);
     }
     check(sxn_query_path("/users/native-seek-test", &info) == 0 && info.size == 4u);
@@ -5450,6 +5462,19 @@ int main(int argc, char** argv) {
                 check(boot >= 0 && streq(devices[boot].fs_name, "fat"));
                 check(boot >= 0 && devices[boot].kind == SXN_STORAGE_PARTITION);
                 check(sxn_storage_unmount("/boot") == -SAVANXP_EINVAL);
+                /* FAT records no owners: its 0755 and 0644 are made up, and
+                 * QUERY_VOLUME says so for a folder on it. */
+                {
+                    struct sxn_volume_info volume;
+                    long folder = sxn_open_directory("/boot");
+
+                    check(folder >= 0);
+                    if (folder >= 0) {
+                        memset(&volume, 0xff, sizeof(volume));
+                        check(sxn_query_volume(folder, &volume) == 0 && volume.flags == 0u);
+                        (void)sxn_close(folder);
+                    }
+                }
             }
             for (index = 0; index < count; ++index) {
                 if (devices[index].kind == SXN_STORAGE_DISK && devices[index].scheme != SXN_STORAGE_SCHEME_NONE &&

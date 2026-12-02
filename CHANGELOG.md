@@ -373,6 +373,9 @@ changes not released yet; each released version has its own file in
 - **A right click on a taskbar button opens its window's menu: Restore, Minimize, Maximize and Close,** enabled by the
   window's state, as Windows XP's. New shell requests `SAVANXP_WM_SHELL_MAXIMIZE`, `_RESTORE`, `_CLOSE` and list flags
   `SAVANXP_WM_WINDOW_FLAG_MAXIMIZED`, `_FIXED_SIZE`; [DESKTOP_ARCHITECTURE.md](docs/desktop/DESKTOP_ARCHITECTURE.md#the-taskbar-buttons-menu).
+- **A file's Properties in Files have an Executable box**, which sets or clears its execute bits with `chmod`; greyed
+  for someone else's file and on FAT. Programs can ask whether a volume records permissions: `sxn_query_volume`
+  (`SXN_SYS_QUERY_VOLUME`) and POSIX's `savanxp_volume_flags` (SDK 2.0). See [FILES.md](docs/desktop/FILES.md).
 
 ### Changed
 
@@ -490,6 +493,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **A program copied from a FAT volume to SxFS can run.** FAT stores no permissions, so every file there reads as
+  0644, and Files and `cp` copied that onto the new file; the copy of an ELF image now gets execute where it may be
+  read. See [FILES.md](docs/desktop/FILES.md#the-copy-engine-and-the-progress-dialog).
 - **The timer no longer takes a disk write from a core that is already draining the queue.** With a slow disk the
   tick forced a step between two of the idle core's commands and ran it with every core stopped (232 ms for one flush).
   See [BLOCK_WRITEBACK.md](docs/kernel/BLOCK_WRITEBACK.md).

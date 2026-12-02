@@ -959,8 +959,9 @@ def scenario_filestoolbar(s):
     Back and Forward start disabled (their captions are etched, so the
     black-on-grey text is not found). Typing /bin in the address bar goes
     there; Back returns to the profile, Forward to /bin again and Up to the
-    root. With nothing selected, Properties describes the folder itself, and
-    the Views button drops down the view menu.
+    root. A file's Properties have the Executable box; with nothing selected,
+    Properties describes the folder itself, and the Views button drops down
+    the view menu.
     """
     s.open_files_profile()
     image = s.shot("toolbar")
@@ -991,6 +992,17 @@ def scenario_filestoolbar(s):
     files_click_text(s, image, "Forward", "Forward is not enabled after Back", toolbar)
     image = s.shot("forward")
     expect_text(image, (0, 0, 1280, 770), "aboutapp", TEXT, FIELD, "Forward goes to /bin again")
+    # A file's Properties put the Executable box where a folder's say what it
+    # contains. /bin's programs are the system's: the box is ticked and greyed,
+    # so its etched caption is not searched for; Esc is Cancel.
+    s.qmp.tap("down", pause=0.6)
+    s.qmp.chord("alt", "ret")
+    time.sleep(1.2)
+    image = s.shot("file-properties")
+    expect_text(image, (0, 0, 1280, 770), "Attributes:", TEXT, FACE,
+                "a file's Properties have the Executable box")
+    s.qmp.tap("esc", pause=1.0)
+    image = s.shot("file-properties-closed")
     files_click_text(s, image, "Up", "Up is not enabled under the root", toolbar)
     image = s.shot("up")
     expect_text(image, (0, 0, 1280, 770), "icons", TEXT, FIELD, "Up goes to the root")

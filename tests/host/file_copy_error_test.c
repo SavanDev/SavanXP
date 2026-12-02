@@ -1,5 +1,7 @@
 #include "file_copy.h"
 
+#include <savanxp/volume.h>
+
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -61,6 +63,53 @@ long savanxp_delete_if_unchanged(const char *path, const char *witness, const ui
     return -EIO;
 }
 
+/* The host's filesystem records modes; a test that copies from FAT says so. */
+static long volume_flags = SAVANXP_VOLUME_RECORDS_OWNERS;
+long savanxp_volume_flags(int fd)
+{
+    (void)fd;
+    return volume_flags;
+}
+
+/* A file of `bytes`, copied whole with the volume flags given; the copy's
+ * permission bits. The source keeps `mode`. */
+static unsigned copied_mode(const char *bytes, size_t length, mode_t mode, long flags)
+{
+    struct stat info;
+    char data[8];
+    int fd = open("source", O_CREAT | O_EXCL | O_WRONLY, mode);
+    assert(fd >= 0 && write(fd, bytes, length) == (ssize_t)length && close(fd) == 0);
+    volume_flags = flags;
+    assert(file_copy_begin(&op, "source", "copy", FILE_COPY_NO_COUNT) == 0);
+    int result;
+    do { result = file_copy_step(&op); } while (result > 0);
+    assert(result == 0);
+    volume_flags = SAVANXP_VOLUME_RECORDS_OWNERS;
+    /* The bytes the head was read from are all in the copy. */
+    fd = open("copy", O_RDONLY);
+    assert(fd >= 0 && read(fd, data, sizeof(data)) == (ssize_t)length && close(fd) == 0);
+    assert(memcmp(data, bytes, length) == 0);
+    assert(stat("copy", &info) == 0 && unlink("copy") == 0 && unlink("source") == 0);
+    return (unsigned)(info.st_mode & 0777);
+}
+
+static void check_modes(void)
+{
+    static const unsigned char elf[] = {0x7f, 'E', 'L', 'F', 2, 1};
+    static const char text[] = "notes";
+
+    assert(file_copy_mode(0100644, 0, elf, sizeof(elf)) == 0755);
+    assert(file_copy_mode(0100444, 0, elf, sizeof(elf)) == 0555);
+    assert(file_copy_mode(0100644, 1, elf, sizeof(elf)) == 0644);
+    assert(file_copy_mode(0100644, 0, (const unsigned char *)text, 5) == 0644);
+    assert(file_copy_mode(0100644, 0, elf, 3) == 0644);
+    /* From FAT a program comes out runnable, a document does not; from a
+     * volume that records modes the source's bits stand. */
+    assert(copied_mode((const char *)elf, sizeof(elf), 0644, 0) == 0755);
+    assert(copied_mode(text, 5, 0644, 0) == 0644);
+    assert(copied_mode((const char *)elf, sizeof(elf), 0644, SAVANXP_VOLUME_RECORDS_OWNERS) == 0644);
+}
+
 static void report(const char *path, const char *what, int error, void *user)
 {
     (void)user;
@@ -81,7 +130,10 @@ static int matches(const char *path, char value)
 int main(void)
 {
     char scratch[] = "/tmp/sx-copy-error-XXXXXX";
-    assert(mkdtemp(scratch) && chdir(scratch) == 0 && mkdir("src", 0700) == 0);
+    umask(0);
+    assert(mkdtemp(scratch) && chdir(scratch) == 0);
+    check_modes();
+    assert(mkdir("src", 0700) == 0);
     const char *paths[] = {"src/a", "src/b"};
     for (int i = 0; i < 2; ++i)
     {
