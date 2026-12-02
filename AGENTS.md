@@ -149,6 +149,20 @@ imports it, so Claude Code loads the rules when it works in the area.
 - When a gap cannot be closed (the platform has no way to do it), say so in
   the subsystem's documentation instead of leaving it to be rediscovered.
 
+## Gaps are closed in the subsystem, not patched in the consumer
+
+- When a port, program or test needs something a subsystem lacks (a standard
+  C function such as `rand`, a POSIX call, a SUN, Win32 or Linux entry
+  point), it is implemented in that subsystem, in its idiom, with the
+  assertion that proves it. The consumer is its first user.
+- It is not worked around in the consumer: no patch to upstream code that
+  avoids the missing call, no stub or replacement in a port's overlay, no
+  `#define` that renames it away. A port's patches carry what is its own:
+  build integration, platform detection, its backend.
+- This holds for every subsystem alike: POSIX, SUN, Win32 and Linux.
+- Only a gap that cannot be closed (the platform has no way to do it) may be
+  worked around, and the subsystem's document says why, as parity requires.
+
 ## Repository rules
 
 - Do not break the persistence of external apps installed in `build/disk.img`.
