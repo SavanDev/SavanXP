@@ -416,6 +416,36 @@ void case_aging_drains_without_idle() {
     check(block::sync(0), "sync");
 }
 
+void case_slow_disk_is_not_starvation() {
+    printf("case: the timer leaves a slow but moving queue to the idle core\n");
+    reset();
+    uint64_t command = 0;
+    uint8_t data[kSectorSize];
+    fill(data, 0x5a);
+    block::writeback_tick(20000);
+    for (uint32_t lba = 0; lba < 16; lba += 2) {
+        block::write_cached(0, lba, 1, data);
+    }
+    // An idle core takes one command every 400 ms: the oldest record grows
+    // old, but the queue moves.
+    for (uint64_t now = 20400; now <= 21600; now += 400) {
+        block::writeback_tick(now);
+        check(block::begin_writeback_step(command) == block::BackgroundStep::in_flight, "an idle core takes a command");
+        block::run_writeback_step();
+        block::finish_writeback_step(command);
+    }
+    const size_t by_idle = g_disk.event_count;
+    for (uint64_t now = 21650; now <= 22500; now += 50) {
+        block::writeback_tick(now);
+    }
+    check(g_disk.event_count == by_idle, "old records, but moving: the timer forces nothing");
+    block::writeback_tick(22600);
+    check(g_disk.event_count == by_idle + 1, "a second with no step: the timer forces one");
+    block::writeback_tick(22700);
+    check(g_disk.event_count == by_idle + 2, "and goes on every 100 ms, its own steps not counting as progress");
+    check(block::sync(0), "sync");
+}
+
 void case_step_outside_the_lock() {
     printf("case: a step whose device wait runs outside the kernel lock\n");
     reset();
@@ -595,6 +625,7 @@ int main() {
     case_failure_stops_the_queue();
     case_memory_and_partitions_write_through();
     case_aging_drains_without_idle();
+    case_slow_disk_is_not_starvation();
     case_read_cache_is_coherent();
     case_step_outside_the_lock();
     case_read_outside_the_lock();

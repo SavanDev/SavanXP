@@ -4724,6 +4724,33 @@ def scenario_audio_ports_offline(s):
     s.shot("offline-ports-closed")
 
 
+def start_two_tones(s, volume):
+    """Starts the ToneA and ToneB sources, in that order.
+
+    The lists show streams in the order their clients reached audiod, and two
+    programs `start`ed back to back race for it. The second starts once audiod
+    logged the first one's connection.
+    """
+    if s.serial is None:
+        raise Failure("the tones' order needs the guest serial log")
+    marker = "audiod: native client pid"
+    def connections():
+        with io.open(s.serial, encoding="utf-8", errors="replace") as log:
+            return log.read().count(marker)
+    s.open_console()
+    before = connections()
+    s.qmp.type_line("volume %d; volume unmute; start nativetest.sxe audio-source ToneA" % volume)
+    s.qmp.tap("ret")
+    for _ in range(60):
+        if connections() > before:
+            break
+        time.sleep(0.5)
+    else:
+        raise Failure("ToneA did not connect to audiod")
+    s.qmp.type_line("start nativetest.sxe audio-source ToneB; exit")
+    s.qmp.tap("ret")
+
+
 def scenario_volume_popup(s):
     """The tray volume popup lists audiod's native streams and adjusts them.
 
@@ -4733,9 +4760,7 @@ def scenario_volume_popup(s):
     Each row shows its process's window icon; the installed Doom provides a
     windowed stream, the two console tones fall back to the generic icon.
     """
-    s.open_console()
-    s.qmp.type_line("volume 80; volume unmute; start nativetest.sxe audio-source ToneA; start nativetest.sxe audio-source ToneB; exit")
-    s.qmp.tap("ret")
+    start_two_tones(s, 80)
     time.sleep(5.0)
     s.open_doom()
     for _ in range(4):
@@ -4807,9 +4832,7 @@ def scenario_sound(s):
     Two sustained SUN sources keep the list and meters observable. Sample-level
     independence is asserted separately by audiod's selftest and nativetest.
     """
-    s.open_console()
-    s.qmp.type_line("volume 100; volume unmute; start nativetest.sxe audio-source ToneA; start nativetest.sxe audio-source ToneB; exit")
-    s.qmp.tap("ret")
+    start_two_tones(s, 100)
     time.sleep(5.0)
     s.qmp.move_to(1208,787)
     s.qmp.click()
