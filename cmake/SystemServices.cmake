@@ -262,5 +262,5 @@ savanxp_system_service(NAME sxbasic LINK_PROFILE PIE DEPENDS libsxbasic ${SAVANX
 # Savan BASIC, the development environment (docs/userland/SXBASIC_IDE.md). It
 # runs and makes projects through sxbasic.sxe in a child process; from
 # libsxbasic it takes the controls' tables, which its form designer follows.
-savanxp_system_service(NAME sxbide LINK_PROFILE PIE DEPENDS libsxbasic ${SAVANXP_SUN_TOOLKIT} SOURCES sxbide.c)
+savanxp_system_service(NAME sxbide LINK_PROFILE PIE DEPENDS libsxbasic ${SAVANXP_SUN_TOOLKIT} SOURCES sxbide.c complete.c)
 target_include_directories(sxbide PRIVATE "${CMAKE_SOURCE_DIR}/system/sxbasic")

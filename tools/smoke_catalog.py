@@ -1030,7 +1030,8 @@ SCENARIOS: dict[str, Scenario] = {
         "sxbide-design",
         "SXBIDE SMOKE PASS",
         "SXBIDE SMOKE FAIL",
-        "Savan BASIC's form designer: controls drawn, moved, resized, deleted, a Click handler written and run",
+        "Savan BASIC's form designer: controls drawn, moved, resized, deleted, a Click handler written and run, "
+        "then completed: a control's members after a dot, Complete Word, Me.",
     ),
     "session-smoke": _qemu_scenario(
         "sessiontest",

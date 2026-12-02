@@ -38,3 +38,36 @@ run-script /system/sxbasic/selftests/ide-design-run.txt
 expect-exit 0
 view object
 expect-selected MainForm
+# Completion (docs/userland/SXBASIC_IDE.md#completion), back in the Click
+# handler: a '.' after a control lists its members, typing narrows them,
+# Enter or Tab writes one; Complete Word lists what fits, or writes the only
+# name that does; Me. lists the form's controls and members.
+view code
+type |Label1.
+expect-completion Enabled Text Top Visible Width
+type T
+expect-completion Text Top
+key Down
+expect-completion Top
+key Enter
+expect-no-completion
+expect-caret-line Label1.Top
+type  = Le
+complete
+expect-completion Left Len
+type n
+expect-completion Len
+key Tab
+expect-caret-line Label1.Top = Len
+type (Labe
+complete
+expect-no-completion
+type .te
+expect-completion Text
+key Enter
+expect-caret-line Label1.Top = Len(Label1.Text
+type |Me.
+expect-completion Button1 Label1 Show ShowModal Hide Text
+key Escape
+expect-no-completion
+expect-caret-line Me.

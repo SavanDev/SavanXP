@@ -384,6 +384,34 @@ int sxgui_context_menu_pointer(struct sxgui_context *ctx, const struct savanxp_g
 /* For the popup host: paints the open menu into the popup window's surface. */
 void sxgui_paint_context_menu_window(struct sxgui_context *ctx, uint32_t *pixels, const struct savanxp_fb_info *info);
 
+/* ---- completion list ------------------------------------------------------
+ *
+ * The words an editor offers at the caret, as an IDE's member list: a list
+ * under the word being typed in an SXGUI_TEXTEDIT, drawn over the window's
+ * other widgets. The caller decides when it opens and what it offers; the
+ * toolkit shows the items that begin with the text between `start` and the
+ * caret (case does not matter) and keeps that set current as the user types.
+ *
+ * While it is open, Up/Down and PgUp/PgDn move the selection, Enter or Tab
+ * puts the selected item in place of the word at the caret (one undo step,
+ * firing SXGUI_ACTION_CHANGE on the editor) and Esc closes it. Every other
+ * key reaches the editor as usual; the list closes once the caret leaves the
+ * word, the word stops being letters, digits and `_`, or no item matches it.
+ * A click on a row chooses it, the wheel scrolls it, and a press anywhere
+ * else closes it and goes on to what is under the pointer.
+ */
+
+/* Opens the list for the editor at `widget_index` of the context, which must
+ * have the focus. `start` is the byte offset where the word being completed
+ * begins, at or before the caret. `items` is the caller's, in the order they
+ * are shown, and must outlive the list. Returns 1 if it opened, 0 if no item
+ * begins with the word (nothing is shown then). */
+int sxgui_completion_open(struct sxgui_context *ctx, int widget_index, int start, const char *const *items, int count);
+void sxgui_completion_close(struct sxgui_context *ctx);
+int sxgui_completion_active(const struct sxgui_context *ctx);
+/* The selected item, as an index into `items`; -1 when the list is closed. */
+int sxgui_completion_selected(const struct sxgui_context *ctx);
+
 /* ---- modal dialogs ---------------------------------------------------------
  *
  * A second caller-owned widget array. While a dialog is active it captures all
@@ -482,6 +510,16 @@ struct sxgui_context {
     uint32_t context_menu_buttons;
     void (*context_menu_command)(int id, void *user);
     void *context_menu_user;
+    /* The open completion list (completion_owner -1 = none), all owned by
+     * the toolkit. `completion_hot` is an index into the items;
+     * `completion_scroll` counts the matching items above the first row. */
+    int completion_owner;
+    int completion_start;
+    const char *const *completion_items;
+    int completion_count;
+    int completion_hot;
+    int completion_scroll;
+    struct sx_rect completion_rect;
 };
 
 /* Bind the toolkit to a window backbuffer and a widget array. */

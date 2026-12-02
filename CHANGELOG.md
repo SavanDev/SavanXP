@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Savan BASIC completes names: a `.` after a form, control or module lists its members, and Complete Word
+  (Ctrl+Space) lists the names in scope or writes the only match.** The list is SXGUI's new `sxgui_completion_open`
+  on an `SXGUI_TEXTEDIT`, for SUN and POSIX programs alike. [Completion](docs/userland/SXBASIC_IDE.md#completion).
 - **The Xash3D client draws with OpenGL: `ref_gl.so` on SxGL, selected with `-ref gl`.** The client maps
   `libsxgl.so.0.4` only for that renderer; `-sxglsoft` keeps it off the GPU. `ref_soft` stays the default. The
   `xash3d-client-gl` smoke plays `c0a0` under it. [Port notes](ports/xash3d/README.md#opengl-renderer).

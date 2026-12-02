@@ -348,6 +348,11 @@ int sxb_method_applies(int method, int kind);
 int sxb_method_arg(int method);
 int sxb_method_result(int method);
 int sxb_event_applies(int event, int kind);
+
+/* The built-in procedures, then the built-in constants, by index from 0, as
+ * the compiler knows them; NULL past the last. The environment offers them
+ * as it completes a name. */
+const char *sxb_builtin_name(int index);
 void sxb_control_defaults(int kind, struct sxb_control_def *control);
 
 struct sxb_string *sxb_string_new(const char *data, size_t length);

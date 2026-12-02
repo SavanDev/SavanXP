@@ -107,6 +107,14 @@ static const struct builtin_constant builtin_constants[] = {
 
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
+const char *sxb_builtin_name(int index)
+{
+    if (index >= 0 && index < COUNT(builtins)) return builtins[index].name;
+    index -= COUNT(builtins);
+    if (index >= 0 && index < COUNT(builtin_constants)) return builtin_constants[index].name;
+    return NULL;
+}
+
 /* ---- compiler state ------------------------------------------------------------ */
 
 struct global_sym {
