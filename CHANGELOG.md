@@ -376,6 +376,9 @@ changes not released yet; each released version has its own file in
 
 ### Changed
 
+- **`audiod` is a SUN program**, `/system/audiod.sxe` from `system/audiod`; `/bin/audiod` is retired. Its protocol and
+  preferences files are unchanged; its log lines are all English. SUN gains `sxn_set_owner` (`SXN_SYS_SET_OWNER`), POSIX's `chown`, which
+  its save worker uses to give the person their preferences ([AUDIO_DAEMON.md](docs/media/AUDIO_DAEMON.md)).
 - **A disk read from a system call waits outside the kernel lock** on an SMP machine (slice 5.2): the reading call
   owns storage meanwhile, and any other call that might reach the VFS, a filesystem or the block layer parks at the
   door and starts again when the read ends. Each subsystem names its storage-free calls

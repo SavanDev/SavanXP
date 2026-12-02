@@ -9,10 +9,8 @@
  * census/control callers; otherwise playback falls back to /dev/audio0.
  * Native connections provide kernel-authenticated application identities for
  * preferences. Anonymous UDP streams have only session controls. */
-#define SAVANXP_AUDIOD_PORT 47830u
-/* The kernel short-circuits its configured IPv4 address; it does not implement
- * 127.0.0.1. Native playback does not depend on this network configuration. */
-#define SAVANXP_AUDIOD_HOST_IPV4 ((10u << 24) | (0u << 16) | (2u << 8) | 15u)
+/* SAVANXP_AUDIOD_PORT and SAVANXP_AUDIOD_HOST_IPV4, the UDP endpoint, are in
+ * audio/audiod_protocol.h with the rest of the wire protocol. */
 
 /* Layout is unchanged for existing binaries. udp_fd also stores a native pipe
  * handle in mode 3; callers must use link_close rather than closing it directly. */

@@ -779,6 +779,20 @@ int native_delete_directory(Thread& self, uint64_t user_path) {
     return removed != 0 ? removed : sync_volume_of(self, path);
 }
 
+static_assert(SXN_KEEP_ID == vfs::kKeepId, "SXN_SYS_SET_OWNER keeps an id as vfs::chown does");
+
+int native_set_owner(Process& proc, uint64_t user_path, uint32_t uid, uint32_t gid) {
+    vfs::PathBuffer path;
+    const sx_status status = native_absolute_path(proc, user_path, path);
+    if (status != sx::kStatusOk) {
+        return sx::negative_error(status);
+    }
+    // Not synced, as POSIX's chown is not: the owner is recorded now and
+    // reaches the disk with the volume's next sync. Its consumer gives a file
+    // away and then renames it into place, which syncs once for both.
+    return process::chown_path(proc, path, uid, gid);
+}
+
 /* Devices live under /dev; a native process names them without the
  * directory, so it cannot reach anything else through this call. */
 int native_open_device(Process& proc, uint64_t user_name, uint32_t access) {
@@ -1998,6 +2012,10 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             return finish_native(*context, native_delete_path(*self, context->rdi));
         case SXN_SYS_DELETE_DIRECTORY:
             return finish_native(*context, native_delete_directory(*self, context->rdi));
+        case SXN_SYS_SET_OWNER:
+            context->rax = static_cast<uint64_t>(native_set_owner(*caller, context->rdi,
+                static_cast<uint32_t>(context->rsi), static_cast<uint32_t>(context->rdx)));
+            return context;
         case SXN_SYS_SEEK_FILE:
             context->rax = static_cast<uint64_t>(native_seek_file(*caller, context->rdi, context->rsi, context->rdx));
             return context;

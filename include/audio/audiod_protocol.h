@@ -11,6 +11,12 @@
 
 #include <stdint.h>
 
+/* The UDP endpoint of the compatibility transport. The kernel short-circuits
+ * its configured IPv4 address; it does not implement 127.0.0.1. Native
+ * playback does not depend on this network configuration. */
+#define SAVANXP_AUDIOD_PORT 47830u
+#define SAVANXP_AUDIOD_HOST_IPV4 ((10u << 24) | (0u << 16) | (2u << 8) | 15u)
+
 /* A datagram: this header, in host order (it never leaves the machine),
  * followed by s16le stereo samples at the declared rate, at most
  * SAVANXP_AUDIOD_MAX_FRAMES of them. The kernel refuses UDP payloads above

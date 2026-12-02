@@ -254,6 +254,13 @@ static inline long sxn_delete_directory(const char* path) {
     return sxn_trap(SXN_SYS_DELETE_DIRECTORY, (unsigned long)path, 0, 0);
 }
 
+/* Gives `path` to `uid`:`gid` (SXN_KEEP_ID keeps one). Durable with the
+ * volume's next sync, as chown is: a rename or a flush after it. Only the
+ * system may: -EPERM otherwise. */
+static inline long sxn_set_owner(const char* path, uint32_t uid, uint32_t gid) {
+    return sxn_trap(SXN_SYS_SET_OWNER, (unsigned long)path, (unsigned long)uid, (unsigned long)gid);
+}
+
 static inline long sxn_open_device(const char* name, unsigned access) {
     return sxn_trap(SXN_SYS_OPEN_DEVICE, (unsigned long)name, (unsigned long)access, 0);
 }

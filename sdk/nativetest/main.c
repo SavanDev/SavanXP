@@ -1590,14 +1590,14 @@ static void test_threads(const struct sxn_native_info* info) {
 
 /* SUN sound (sxn/sxnaudio.h, docs/media/AUDIO_DAEMON.md#sun-clients). The
  * smoke boots without a session, so there is no daemon at first: the stream
- * must go straight to the device. Then the real /bin/audiod is started and a
+ * must go straight to the device. Then the real /system/audiod.sxe is started and a
  * second stream must reach it through the native port, under the name it
  * declared. Without an audio device the whole test is skipped: the machine
  * cannot say anything about sound. */
 static void test_audio(void) {
     static int16_t frames[480 * 2]; /* more than one record's worth */
     struct sxnaudio_stream stream;
-    char* const audiod_argv[] = {(char*)"/bin/audiod", (char*)"--no-preferences", 0};
+    char* const audiod_argv[] = {(char*)"/system/audiod.sxe", (char*)"--no-preferences", 0};
     long result = 0;
     long pid = 0;
     long pause = sxn_event_create(0);
@@ -1657,7 +1657,7 @@ static void test_audio(void) {
     sxnaudio_close(&stream);
     check(stream.mode == SXNAUDIO_MODE_CLOSED);
 
-    pid = sxn_spawn("/bin/audiod", audiod_argv, 2);
+    pid = sxn_spawn("/system/audiod.sxe", audiod_argv, 2);
     check(pid > 0);
     if (pid <= 0) {
         (void)sxn_close(pause);
@@ -1676,7 +1676,7 @@ static void test_audio(void) {
     check(attempt < 100);
     /* The native name enforces singleton startup even without UDP/NIC. */
     {
-        long duplicate = sxn_spawn("/bin/audiod", audiod_argv, 2);
+        long duplicate = sxn_spawn("/system/audiod.sxe", audiod_argv, 2);
         int duplicate_status = -1;
         check(duplicate > 0);
         if (duplicate > 0)
@@ -2049,7 +2049,7 @@ static void test_capture(void) {
     check(sxnaudio_capture_state(control,&state) == 0 && !state.active);
     {
         struct sxnaudio_capture second;
-        char* const argv[] = {(char*)"/bin/audiod",(char*)"--no-preferences",0};
+        char* const argv[] = {(char*)"/system/audiod.sxe",(char*)"--no-preferences",0};
         long daemon = sxn_spawn(argv[0],argv,2);
         long pause = sxn_event_create(0);
         int attempt, status = -1;
@@ -2227,7 +2227,7 @@ static void test_audio_devices(void) {
     sxnaudio_capture_close(&input);
     g_capture_test_output = 0; sxnaudio_close(&output);
     {
-        char* const argv[] = {(char*)"/bin/audiod",(char*)"--no-preferences",0};
+        char* const argv[] = {(char*)"/system/audiod.sxe",(char*)"--no-preferences",0};
         long daemon = sxn_spawn(argv[0],argv,2), pause = sxn_event_create(0);
         struct sxnaudio_control remote = {-1,-1};
         int attempt, status = -1;
@@ -2267,7 +2267,7 @@ static void test_audio_devices(void) {
 }
 
 static long preferences_start_daemon(struct sxnaudio_control* control) {
-    char* const argv[] = {(char*)"/bin/audiod",0};
+    char* const argv[] = {(char*)"/system/audiod.sxe",0};
     long pid = sxn_spawn(argv[0],argv,1), pause = sxn_event_create(0);
     unsigned attempt;
     check(pid > 0);
@@ -2598,6 +2598,16 @@ static void test_file_listing(void) {
     check(sxn_delete_path("/users/native-dir-test") == -SAVANXP_EISDIR);
     check(sxn_query_path("/users/native-dir-test", &info) == 0 && info.type == SXN_FILE_TYPE_DIRECTORY);
     check(sxn_delete_path("gone") == -SAVANXP_EINVAL);
+    /* Giving a file away (SET_OWNER), what audiod does with the person's
+     * saved preferences: both ids, then one kept; a relative path and a
+     * missing file are refused. The user is refused in file-user. */
+    check(sxn_set_owner("/users/native-dir-test/old", 1000u, 1000u) == 0);
+    check(sxn_query_path("/users/native-dir-test/old", &info) == 0 && info.uid == 1000u && info.gid == 1000u);
+    check(sxn_set_owner("/users/native-dir-test/old", 1001u, SXN_KEEP_ID) == 0);
+    check(sxn_query_path("/users/native-dir-test/old", &info) == 0 && info.uid == 1001u && info.gid == 1000u);
+    check(sxn_set_owner("/users/native-dir-test/old", 0u, 0u) == 0);
+    check(sxn_set_owner("old", 0u, 0u) == -SAVANXP_EINVAL);
+    check(sxn_set_owner("/users/native-dir-test/missing", 0u, 0u) == -SAVANXP_ENOENT);
 }
 
 /* Positions, sizes and directories (SEEK_FILE, SET_FILE_SIZE, QUERY_FILE,
@@ -4713,6 +4723,8 @@ int main(int argc, char** argv) {
             /* Refused before anything is emptied: the fixture keeps its size. */
             if (sxn_create_file("/system/native-file-test.txt", SXN_CREATE_ALWAYS) != -SAVANXP_EACCES) sxn_exit(7);
             if (sxn_query_path("/system/native-file-test.txt", &info) != 0 || info.size != 22u) sxn_exit(8);
+            /* Only the system gives a file away. */
+            if (sxn_set_owner("/system/native-file-test.txt", 1001u, SXN_KEEP_ID) != -SAVANXP_EPERM) sxn_exit(9);
         }
         sxn_exit(0);
     }
