@@ -59,16 +59,22 @@ static const char k_vertex_shader[] =
  * blends the texel's colour in by its alpha and keeps the fragment's alpha,
  * BLEND mixes the constant colour in by the texel's, channel by channel, the
  * environment rule says what of that the base format leaves alone,
- * and fog mixes the fog colour in by (1 - factor). */
+ * and fog mixes the fog colour in by (1 - factor). GL_CLAMP is the sampler's
+ * CLAMP_TO_BORDER with the coordinate clamped to [0, 1] first: the hosts'
+ * own GL_CLAMP is GL_CLAMP_TO_EDGE in a core profile. The clamp would flatten
+ * the derivatives that choose the level, so those are taken before it (TXD).
+ * Its top is 1/128 of a texel short of 1 (CONST[1]): a GPU rounds the
+ * coordinate to a fraction of a texel, and at 1 a nearest filter would take
+ * the border colour. */
 #define SXGL_GPU_ENV_NONE 0u
 #define SXGL_GPU_ENV_MODULATE 1u
 #define SXGL_GPU_ENV_REPLACE 2u
 #define SXGL_GPU_ENV_DECAL 3u
 #define SXGL_GPU_ENV_BLEND 4u
-#define SXGL_GPU_FRAGMENT_VARIANTS 256u
+#define SXGL_GPU_FRAGMENT_VARIANTS 2048u /* the last bit: border texels */
 
 struct sxgl_gpu_text {
-    char text[768];
+    char text[6144];
     uint32_t length;
     unsigned line;
 };
@@ -90,8 +96,11 @@ static void sxgl_gpu_text_op(struct sxgl_gpu_text* out, const char* text)
 
     label[used++] = ' ';
     label[used++] = ' ';
+    if (line >= 100u) {
+        label[used++] = (char)('0' + line / 100u);
+    }
     if (line >= 10u) {
-        label[used++] = (char)('0' + line / 10u);
+        label[used++] = (char)('0' + line / 10u % 10u);
     }
     label[used++] = (char)('0' + line % 10u);
     label[used++] = ':';
@@ -102,8 +111,129 @@ static void sxgl_gpu_text_op(struct sxgl_gpu_text* out, const char* text)
     sxgl_gpu_text_add(out, "\n");
 }
 
+/* One level of the atlas into TEMP[dst]: the level in TEMP[7].<level>, the
+ * coordinate in TEMP[2].xy, the filter's choice in TEMP[5].z. */
+static void sxgl_gpu_atlas_level(struct sxgl_gpu_text* out, const char* level, const char* dst)
+{
+    static const char* const body[] = {
+        "MOV TEMP[8], CONST[ADDR[0].x+5]",
+        /* a = (s - floor(s) * repeat) * size */
+        "FLR TEMP[9].xy, TEMP[2]",
+        "MUL TEMP[9].xy, TEMP[9], CONST[4]",
+        "ADD TEMP[9].xy, TEMP[2], -TEMP[9]",
+        "MUL TEMP[9].xy, TEMP[9], TEMP[8].zwzw",
+        /* within [edge / 2, size - max(edge / 2, a little)] */
+        "MUL TEMP[10].xy, CONST[4].zwzw, IMM[1].xxxx",
+        "MAX TEMP[9].xy, TEMP[9], TEMP[10]",
+        "MAX TEMP[10].xy, TEMP[10], IMM[1].wwww",
+        "ADD TEMP[10].xy, TEMP[8].zwzw, -TEMP[10]",
+        "MIN TEMP[9].xy, TEMP[9], TEMP[10]",
+        /* past the ring's first texel, at the level's place in the atlas */
+        "ADD TEMP[9].xy, TEMP[9], TEMP[8].xyxy",
+        "ADD TEMP[9].xy, TEMP[9], IMM[1].zzzz",
+        "MUL TEMP[9].xy, TEMP[9], CONST[1].xyxy",
+        "MOV TEMP[9].zw, IMM[0].xxxx",
+        "TXL TEMP[11], TEMP[9], SAMP[0], 2D",
+        "TXL TEMP[12], TEMP[9], SAMP[1], 2D",
+    };
+    char op[64];
+    size_t index;
+    size_t used = 0;
+    const char* parts[3] = {"ARL ADDR[0].x, TEMP[7].", level, ""};
+
+    for (index = 0; index < 2; ++index) {
+        const char* part = parts[index];
+        while (*part != '\0' && used + 1u < sizeof(op)) {
+            op[used++] = *part++;
+        }
+    }
+    op[used] = '\0';
+    sxgl_gpu_text_op(out, op);
+    for (index = 0; index < sizeof(body) / sizeof(body[0]); ++index) {
+        sxgl_gpu_text_op(out, body[index]);
+    }
+    used = 0;
+    parts[0] = "LRP ";
+    parts[1] = dst;
+    parts[2] = ", TEMP[5].zzzz, TEMP[12], TEMP[11]";
+    for (index = 0; index < 3; ++index) {
+        const char* part = parts[index];
+        while (*part != '\0' && used + 1u < sizeof(op)) {
+            op[used++] = *part++;
+        }
+    }
+    op[used] = '\0';
+    sxgl_gpu_text_op(out, op);
+}
+
+/* A texture with border texels, which no sampler takes: its levels sit in
+ * one atlas, each inside its ring (sxgl_gpu_atlas), and the shader does what
+ * the sampler would, as the software spans do: lambda from the derivatives,
+ * the level or two levels the filter picks, the wrap, then two texels from
+ * the atlas through a nearest and a linear sampler. The constants are
+ * sxgl_gpu_atlas_constants'. */
+static void sxgl_gpu_border_fetch(struct sxgl_gpu_text* out, int explicit_lod, int projective)
+{
+    static const char* const lambda[] = {
+        "DDX TEMP[3], TEMP[2]",
+        "DDY TEMP[4], TEMP[2]",
+        "MUL TEMP[3].xy, TEMP[3], CONST[1].zwzw",
+        "MUL TEMP[4].xy, TEMP[4], CONST[1].zwzw",
+        "DP2 TEMP[3].x, TEMP[3], TEMP[3]",
+        "DP2 TEMP[4].x, TEMP[4], TEMP[4]",
+        "MAX TEMP[3].x, TEMP[3].xxxx, TEMP[4].xxxx",
+        "LG2 TEMP[3].x, TEMP[3].xxxx",
+        "MUL TEMP[5].x, TEMP[3].xxxx, IMM[1].xxxx",
+    };
+    static const char* const choice[] = {
+        "MAX TEMP[5].x, TEMP[5].xxxx, IMM[2].xxxx",
+        /* minification past c, and the filter that goes with it */
+        "SGT TEMP[5].y, TEMP[5].xxxx, CONST[2].xxxx",
+        "LRP TEMP[5].z, TEMP[5].yyyy, CONST[2].wwww, CONST[2].zzzz",
+        /* the nearest level: ceil(lambda + 1/2) - 1 */
+        "ADD TEMP[6].x, TEMP[5].xxxx, IMM[1].xxxx",
+        "CEIL TEMP[6].x, TEMP[6].xxxx",
+        "ADD TEMP[6].x, TEMP[6].xxxx, IMM[1].yyyy",
+        /* or the two around lambda, the second weighed by its fraction
+         * unless lambda is past the last level */
+        "FLR TEMP[6].y, TEMP[5].xxxx",
+        "ADD TEMP[6].z, TEMP[5].xxxx, -TEMP[6].yyyy",
+        "SLT TEMP[6].w, TEMP[5].xxxx, CONST[2].yyyy",
+        "MUL TEMP[6].z, TEMP[6].zzzz, TEMP[6].wwww",
+        "MUL TEMP[7].x, TEMP[6].xxxx, CONST[3].xxxx",
+        "MAD TEMP[7].x, TEMP[6].yyyy, CONST[3].yyyy, TEMP[7].xxxx",
+        "MUL TEMP[7].x, TEMP[7].xxxx, TEMP[5].yyyy",
+        "MAX TEMP[7].x, TEMP[7].xxxx, IMM[0].xxxx",
+        "MIN TEMP[7].x, TEMP[7].xxxx, CONST[2].yyyy",
+        "MUL TEMP[7].z, TEMP[6].zzzz, CONST[3].yyyy",
+        "MUL TEMP[7].z, TEMP[7].zzzz, TEMP[5].yyyy",
+        "ADD TEMP[7].y, TEMP[7].xxxx, IMM[1].zzzz",
+        "MIN TEMP[7].y, TEMP[7].yyyy, CONST[2].yyyy",
+    };
+    size_t index;
+
+    sxgl_gpu_text_op(out, "MOV TEMP[2], IN[1]");
+    if (projective) {
+        sxgl_gpu_text_op(out, "RCP TEMP[3].x, IN[1].wwww");
+        sxgl_gpu_text_op(out, "MUL TEMP[2].xy, IN[1], TEMP[3].xxxx");
+    }
+    if (explicit_lod) {
+        sxgl_gpu_text_op(out, "MOV TEMP[5].x, IN[1].wwww");
+    } else {
+        for (index = 0; index < sizeof(lambda) / sizeof(lambda[0]); ++index) {
+            sxgl_gpu_text_op(out, lambda[index]);
+        }
+    }
+    for (index = 0; index < sizeof(choice) / sizeof(choice[0]); ++index) {
+        sxgl_gpu_text_op(out, choice[index]);
+    }
+    sxgl_gpu_atlas_level(out, "xxxx", "TEMP[1]");
+    sxgl_gpu_atlas_level(out, "yyyy", "TEMP[13]");
+    sxgl_gpu_text_op(out, "LRP TEMP[1], TEMP[7].zzzz, TEMP[13], TEMP[1]");
+}
+
 static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int rule, int fog, int explicit_lod,
-    int projective)
+    int projective, uint32_t clamp, int border)
 {
     memset(out, 0, sizeof(*out));
     sxgl_gpu_text_add(out, "FRAG\nPROPERTY FS_COLOR0_WRITES_ALL_CBUFS 1\nDCL IN[0], COLOR, PERSPECTIVE\n");
@@ -118,15 +248,43 @@ static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int 
     if (env != SXGL_GPU_ENV_NONE) {
         sxgl_gpu_text_add(out, "DCL SAMP[0]\nDCL SVIEW[0], 2D, FLOAT\n");
     }
-    if (env == SXGL_GPU_ENV_BLEND) {
-        sxgl_gpu_text_add(out, "DCL CONST[0]\n");
+    if (border) {
+        sxgl_gpu_text_add(out, "DCL SAMP[1]\nDCL SVIEW[1], 2D, FLOAT\nDCL CONST[0..15]\nDCL ADDR[0]\n");
+    } else if (env != SXGL_GPU_ENV_NONE) {
+        sxgl_gpu_text_add(out, "DCL CONST[0..1]\n");
     }
-    sxgl_gpu_text_add(out, "DCL TEMP[0..1]\n");
+    sxgl_gpu_text_add(out, "DCL TEMP[0..13]\n");
+    sxgl_gpu_text_add(out, "IMM[0] FLT32 { 0.0, 0.0, 0.0, 0.0 }\n");
+    sxgl_gpu_text_add(out, "IMM[1] FLT32 { 0.5, -1.0, 1.0, 0.0078125 }\n");
+    sxgl_gpu_text_add(out, "IMM[2] FLT32 { -64.0, 0.0, 0.0, 0.0 }\n");
     sxgl_gpu_text_op(out, "MOV TEMP[0], IN[0]");
-    if (env != SXGL_GPU_ENV_NONE) {
+    if (env != SXGL_GPU_ENV_NONE && border) {
+        sxgl_gpu_border_fetch(out, explicit_lod, projective);
+    } else if (env != SXGL_GPU_ENV_NONE && clamp != 0u) {
+        static const char* const lower[4] = {"", "MAX TEMP[2].x, TEMP[2], IMM[0].xxxx",
+            "MAX TEMP[2].y, TEMP[2], IMM[0].xxxx", "MAX TEMP[2].xy, TEMP[2], IMM[0].xxxx"};
+        static const char* const upper[4] = {"", "MIN TEMP[2].x, TEMP[2], CONST[1]",
+            "MIN TEMP[2].y, TEMP[2], CONST[1]", "MIN TEMP[2].xy, TEMP[2], CONST[1]"};
+
+        sxgl_gpu_text_op(out, "MOV TEMP[2], IN[1]");
+        if (projective) {
+            sxgl_gpu_text_op(out, "RCP TEMP[3].x, IN[1].wwww");
+            sxgl_gpu_text_op(out, "MUL TEMP[2].xy, IN[1], TEMP[3].xxxx");
+        }
+        if (!explicit_lod) {
+            sxgl_gpu_text_op(out, "DDX TEMP[3], TEMP[2]");
+            sxgl_gpu_text_op(out, "DDY TEMP[4], TEMP[2]");
+        }
+        sxgl_gpu_text_op(out, lower[clamp & 3u]);
+        sxgl_gpu_text_op(out, upper[clamp & 3u]);
+        sxgl_gpu_text_op(out, explicit_lod ? "TXL TEMP[1], TEMP[2], SAMP[0], 2D"
+                                           : "TXD TEMP[1], TEMP[2], TEMP[3], TEMP[4], SAMP[0], 2D");
+    } else if (env != SXGL_GPU_ENV_NONE) {
         sxgl_gpu_text_op(out, explicit_lod ? "TXL TEMP[1], IN[1], SAMP[0], 2D"
                 : projective                       ? "TXP TEMP[1], IN[1], SAMP[0], 2D"
                                                    : "TEX TEMP[1], IN[1], SAMP[0], 2D");
+    }
+    if (env != SXGL_GPU_ENV_NONE) {
         if (env == SXGL_GPU_ENV_MODULATE) {
             sxgl_gpu_text_op(out, "MUL TEMP[0], TEMP[0], TEMP[1]");
         } else if (env == SXGL_GPU_ENV_REPLACE) {
@@ -167,6 +325,12 @@ struct sxgl_gpu_texture {
     int levels;
     uint32_t generation;
     int uploaded;
+    /* An atlas of a texture with border texels: width and height are the
+     * atlas', gl_levels the texture's, and the ring was built for these
+     * wrap modes. */
+    int atlas;
+    int gl_levels;
+    GLenum ring_wrap[2];
 };
 
 struct sxgl_gpu {
@@ -195,8 +359,10 @@ struct sxgl_gpu {
     uint32_t bound_fragment;
     uint32_t vertex_elements;
     uint32_t sampler;
+    uint32_t atlas_samplers[2]; /* nearest and linear, clamped to the edge */
     GLenum sampler_params[4]; /* min, mag, wrap s, wrap t of `sampler` */
     int sampler_levels; /* its max lod is this less one */
+    float sampler_border[4];
     uint32_t bound_view;
     struct sxgl_gpu_texture* textures;
     uint32_t blend;
@@ -344,7 +510,8 @@ static uint32_t sxgl_gpu_create_shader(struct sxgl_gpu* gpu, uint32_t type, cons
     out[1] = handle;
     out[2] = type;
     out[3] = bytes;
-    out[4] = SXGL_GPU_SHADER_TOKENS;
+    /* A token per byte of text is more than any shader here needs. */
+    out[4] = bytes > SXGL_GPU_SHADER_TOKENS ? bytes : SXGL_GPU_SHADER_TOKENS;
     out[5] = 0u; /* no stream output */
     out[6 + dwords - 1u] = 0u;
     memcpy(out + 6, text, bytes);
@@ -617,17 +784,34 @@ static uint32_t sxgl_gpu_level_offset(int width, int height, int levels)
     return bytes;
 }
 
+/* Where level `level` starts in a border texture's atlas: the levels one
+ * under the other, each with its ring. */
+static int sxgl_gpu_atlas_row(int height, int level)
+{
+    int row = 0;
+    int index;
+
+    for (index = 0; index < level; ++index) {
+        row += sxgl_gpu_level_size(height, index) + 2;
+    }
+    return row;
+}
+
 /* The host copy of the texture `state` names, made or remade at its size and
  * number of levels. */
 static struct sxgl_gpu_texture* sxgl_gpu_texture_for(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* state)
 {
     struct sxgl_gpu_texture* texture = *state->texture;
-    uint32_t bytes = sxgl_gpu_level_offset(state->texture_width, state->texture_height, state->texture_levels);
+    int atlas = state->texture_border != 0;
+    int width = atlas ? state->texture_width + 2 : state->texture_width;
+    int height = atlas ? sxgl_gpu_atlas_row(state->texture_height, state->texture_levels) : state->texture_height;
+    int levels = atlas ? 1 : state->texture_levels;
+    uint32_t bytes = sxgl_gpu_level_offset(width, height, levels);
     void* view = 0;
     uint32_t* out;
 
-    if (texture != 0 && texture->width == state->texture_width && texture->height == state->texture_height &&
-        texture->levels == state->texture_levels) {
+    if (texture != 0 && texture->width == width && texture->height == height && texture->levels == levels &&
+        texture->atlas == atlas && texture->gl_levels == state->texture_levels) {
         return texture;
     }
     if (texture != 0) {
@@ -641,9 +825,11 @@ static struct sxgl_gpu_texture* sxgl_gpu_texture_for(struct sxgl_gpu* gpu, const
     memset(texture, 0, sizeof(*texture));
     texture->section = sxgl_gpu_device_section(bytes, &view);
     texture->texels = (uint32_t*)view;
-    texture->width = state->texture_width;
-    texture->height = state->texture_height;
-    texture->levels = state->texture_levels;
+    texture->width = width;
+    texture->height = height;
+    texture->levels = levels;
+    texture->atlas = atlas;
+    texture->gl_levels = state->texture_levels;
     if (texture->section < 0) {
         free(texture);
         gpu->failed = 1;
@@ -672,7 +858,9 @@ static struct sxgl_gpu_texture* sxgl_gpu_texture_for(struct sxgl_gpu* gpu, const
 
 static uint32_t sxgl_gpu_wrap(GLenum wrap)
 {
-    return wrap == GL_REPEAT ? PIPE_TEX_WRAP_REPEAT : PIPE_TEX_WRAP_CLAMP_TO_EDGE;
+    return wrap == GL_REPEAT ? PIPE_TEX_WRAP_REPEAT
+        : wrap == GL_CLAMP       ? PIPE_TEX_WRAP_CLAMP_TO_BORDER
+                                 : PIPE_TEX_WRAP_CLAMP_TO_EDGE;
 }
 
 /* The filter within a level: a mipmapping filter names it first. */
@@ -698,6 +886,150 @@ static uint32_t sxgl_gpu_mip_filter(GLenum filter)
     }
 }
 
+/* Where a ring texel comes from: with GL_REPEAT the texel the image wraps
+ * to, and otherwise the border's own. */
+static int sxgl_gpu_ring_source(int index, int size, GLenum wrap)
+{
+    if (wrap == GL_REPEAT) {
+        return index < 0 ? size - 1 : index == size ? 0 : index;
+    }
+    return index;
+}
+
+static void sxgl_gpu_bind_views(struct sxgl_gpu* gpu, uint32_t view, uint32_t count)
+{
+    uint32_t* out = sxgl_gpu_reserve(gpu, 1u + VIRGL_SET_SAMPLER_VIEWS_SIZE(count));
+    uint32_t index;
+
+    if (out != 0) {
+        out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_SET_SAMPLER_VIEWS, 0, VIRGL_SET_SAMPLER_VIEWS_SIZE(count));
+        out[1] = PIPE_SHADER_FRAGMENT;
+        out[2] = 0u;
+        for (index = 0; index < count; ++index) {
+            out[3 + index] = view;
+        }
+    }
+}
+
+/* A border texture: the atlas built and sent when the texels or the wrap
+ * modes changed, bound in slots 0 and 1, and the constants its shader reads. */
+static void sxgl_gpu_apply_atlas(
+    struct sxgl_gpu* gpu, const struct sxgl_gpu_state* state, struct sxgl_gpu_texture* texture)
+{
+    float constants[16][4];
+    uint32_t* out;
+    int level;
+    int filter;
+
+    if (!texture->uploaded || texture->generation != state->texture_generation ||
+        texture->ring_wrap[0] != state->wrap_s || texture->ring_wrap[1] != state->wrap_t) {
+        struct savanxp_gpu_3d_transfer transfer;
+
+        if (sxgl_gpu_flush(gpu) != 0) {
+            return;
+        }
+        memset(texture->texels, 0, (size_t)texture->width * (size_t)texture->height * 4u);
+        for (level = 0; level < texture->gl_levels; ++level) {
+            int width = sxgl_gpu_level_size(state->texture_width, level);
+            int height = sxgl_gpu_level_size(state->texture_height, level);
+            int top = sxgl_gpu_atlas_row(state->texture_height, level);
+            int x, y;
+
+            for (y = -1; y <= height; ++y) {
+                const uint32_t* row = state->texels[level] +
+                    (ptrdiff_t)sxgl_gpu_ring_source(y, height, state->wrap_t) * state->texel_pitch[level];
+                uint32_t* atlas_row = texture->texels + (size_t)(top + y + 1) * (size_t)texture->width + 1u;
+                for (x = -1; x <= width; ++x) {
+                    atlas_row[x] = row[sxgl_gpu_ring_source(x, width, state->wrap_s)];
+                }
+            }
+        }
+        memset(&transfer, 0, sizeof(transfer));
+        transfer.context_id = gpu->context;
+        transfer.resource_id = texture->resource;
+        transfer.direction = SAVANXP_GPU_3D_TRANSFER_TO_HOST;
+        transfer.width = (uint32_t)texture->width;
+        transfer.height = (uint32_t)texture->height;
+        transfer.depth = 1u;
+        transfer.stride = (uint32_t)texture->width * 4u;
+        if (sxgl_gpu_control(gpu, GPU_IOC_3D_TRANSFER, &transfer) != 0) {
+            return;
+        }
+        texture->generation = state->texture_generation;
+        texture->ring_wrap[0] = state->wrap_s;
+        texture->ring_wrap[1] = state->wrap_t;
+        texture->uploaded = 1;
+    }
+    for (filter = 0; filter < 2; ++filter) {
+        if (gpu->atlas_samplers[filter] == 0u) {
+            uint32_t pipe_filter = filter == 0 ? PIPE_TEX_FILTER_NEAREST : PIPE_TEX_FILTER_LINEAR;
+            gpu->atlas_samplers[filter] = sxgl_gpu_handle(gpu);
+            out = sxgl_gpu_reserve(gpu, 1u + VIRGL_OBJ_SAMPLER_STATE_SIZE);
+            if (out == 0) {
+                return;
+            }
+            memset(out, 0, (1u + VIRGL_OBJ_SAMPLER_STATE_SIZE) * 4u);
+            out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_CREATE_OBJECT, VIRGL_OBJECT_SAMPLER_STATE,
+                VIRGL_OBJ_SAMPLER_STATE_SIZE);
+            out[1] = gpu->atlas_samplers[filter];
+            out[2] = VIRGL_OBJ_SAMPLER_STATE_S0_WRAP_S(PIPE_TEX_WRAP_CLAMP_TO_EDGE) |
+                VIRGL_OBJ_SAMPLER_STATE_S0_WRAP_T(PIPE_TEX_WRAP_CLAMP_TO_EDGE) |
+                VIRGL_OBJ_SAMPLER_STATE_S0_WRAP_R(PIPE_TEX_WRAP_CLAMP_TO_EDGE) |
+                VIRGL_OBJ_SAMPLER_STATE_S0_MIN_IMG_FILTER(pipe_filter) |
+                VIRGL_OBJ_SAMPLER_STATE_S0_MIN_MIP_FILTER(PIPE_TEX_MIPFILTER_NONE) |
+                VIRGL_OBJ_SAMPLER_STATE_S0_MAG_IMG_FILTER(pipe_filter);
+        }
+    }
+    sxgl_gpu_bind_views(gpu, texture->view, 2u);
+    out = sxgl_gpu_reserve(gpu, 1u + VIRGL_BIND_SAMPLER_STATES_SIZE(2u));
+    if (out != 0) {
+        out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_BIND_SAMPLER_STATES, 0, VIRGL_BIND_SAMPLER_STATES_SIZE(2u));
+        out[1] = PIPE_SHADER_FRAGMENT;
+        out[2] = 0u;
+        out[3] = gpu->atlas_samplers[0];
+        out[4] = gpu->atlas_samplers[1];
+    }
+    /* The ordinary path binds its own again. */
+    gpu->bound_view = 0u;
+    gpu->sampler_levels = -1;
+
+    memset(constants, 0, sizeof(constants));
+    memcpy(constants[0], state->texture_env_colour, sizeof(constants[0]));
+    constants[1][0] = 1.0f / (float)texture->width;
+    constants[1][1] = 1.0f / (float)texture->height;
+    constants[1][2] = (float)state->texture_width;
+    constants[1][3] = (float)state->texture_height;
+    constants[2][0] = state->mag_filter == GL_LINEAR && (state->min_filter == GL_NEAREST_MIPMAP_NEAREST ||
+                          state->min_filter == GL_NEAREST_MIPMAP_LINEAR)
+        ? 0.5f
+        : 0.0f;
+    constants[2][1] = (float)(state->texture_levels - 1);
+    constants[2][2] = state->mag_filter == GL_LINEAR ? 1.0f : 0.0f;
+    constants[2][3] = sxgl_gpu_filter(state->min_filter) == PIPE_TEX_FILTER_LINEAR ? 1.0f : 0.0f;
+    constants[3][0] = state->min_filter == GL_NEAREST_MIPMAP_NEAREST || state->min_filter == GL_LINEAR_MIPMAP_NEAREST
+        ? 1.0f
+        : 0.0f;
+    constants[3][1] = state->min_filter == GL_NEAREST_MIPMAP_LINEAR || state->min_filter == GL_LINEAR_MIPMAP_LINEAR
+        ? 1.0f
+        : 0.0f;
+    constants[4][0] = state->wrap_s == GL_REPEAT ? 1.0f : 0.0f;
+    constants[4][1] = state->wrap_t == GL_REPEAT ? 1.0f : 0.0f;
+    constants[4][2] = state->wrap_s == GL_CLAMP_TO_EDGE ? 1.0f : 0.0f;
+    constants[4][3] = state->wrap_t == GL_CLAMP_TO_EDGE ? 1.0f : 0.0f;
+    for (level = 0; level < state->texture_levels && level < 11; ++level) {
+        constants[5 + level][1] = (float)sxgl_gpu_atlas_row(state->texture_height, level);
+        constants[5 + level][2] = (float)sxgl_gpu_level_size(state->texture_width, level);
+        constants[5 + level][3] = (float)sxgl_gpu_level_size(state->texture_height, level);
+    }
+    out = sxgl_gpu_reserve(gpu, 1u + VIRGL_SET_CONSTANT_BUFFER_SIZE(64u));
+    if (out != 0) {
+        out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_SET_CONSTANT_BUFFER, 0, VIRGL_SET_CONSTANT_BUFFER_SIZE(64u));
+        out[1] = PIPE_SHADER_FRAGMENT;
+        out[2] = 0u;
+        memcpy(&out[3], constants, sizeof(constants));
+    }
+}
+
 /* Uploads the texels when they changed, binds the view, and replaces the
  * sampler when the filters or wrap modes changed. */
 static void sxgl_gpu_apply_texture(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* state)
@@ -706,6 +1038,10 @@ static void sxgl_gpu_apply_texture(struct sxgl_gpu* gpu, const struct sxgl_gpu_s
     uint32_t* out;
 
     if (texture == 0 || gpu->failed) {
+        return;
+    }
+    if (texture->atlas) {
+        sxgl_gpu_apply_atlas(gpu, state, texture);
         return;
     }
     if (!texture->uploaded || texture->generation != state->texture_generation) {
@@ -721,8 +1057,12 @@ static void sxgl_gpu_apply_texture(struct sxgl_gpu* gpu, const struct sxgl_gpu_s
             int height = sxgl_gpu_level_size(texture->height, level);
             uint32_t offset = sxgl_gpu_level_offset(texture->width, texture->height, level);
 
-            memcpy((unsigned char*)texture->texels + offset, state->texels[level],
-                (size_t)width * (size_t)height * 4u);
+            int row;
+
+            for (row = 0; row < height; ++row) {
+                memcpy((unsigned char*)texture->texels + offset + (size_t)row * (size_t)width * 4u,
+                    state->texels[level] + (size_t)row * (size_t)state->texel_pitch[level], (size_t)width * 4u);
+            }
             memset(&transfer, 0, sizeof(transfer));
             transfer.context_id = gpu->context;
             transfer.resource_id = texture->resource;
@@ -741,18 +1081,13 @@ static void sxgl_gpu_apply_texture(struct sxgl_gpu* gpu, const struct sxgl_gpu_s
         texture->uploaded = 1;
     }
     if (gpu->bound_view != texture->view) {
-        out = sxgl_gpu_reserve(gpu, 1u + VIRGL_SET_SAMPLER_VIEWS_SIZE(1u));
-        if (out != 0) {
-            out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_SET_SAMPLER_VIEWS, 0, VIRGL_SET_SAMPLER_VIEWS_SIZE(1u));
-            out[1] = PIPE_SHADER_FRAGMENT;
-            out[2] = 0u;
-            out[3] = texture->view;
-        }
+        sxgl_gpu_bind_views(gpu, texture->view, 1u);
         gpu->bound_view = texture->view;
     }
     if (gpu->sampler == 0u || gpu->sampler_params[0] != state->min_filter ||
         gpu->sampler_params[1] != state->mag_filter || gpu->sampler_params[2] != state->wrap_s ||
-        gpu->sampler_params[3] != state->wrap_t || gpu->sampler_levels != texture->levels) {
+        gpu->sampler_params[3] != state->wrap_t || gpu->sampler_levels != texture->levels ||
+        memcmp(gpu->sampler_border, state->border_colour, sizeof(gpu->sampler_border)) != 0) {
         float max_lod = (float)(texture->levels - 1);
         uint32_t handle = sxgl_gpu_handle(gpu);
         out = sxgl_gpu_reserve(gpu, 1u + VIRGL_OBJ_SAMPLER_STATE_SIZE);
@@ -770,6 +1105,7 @@ static void sxgl_gpu_apply_texture(struct sxgl_gpu* gpu, const struct sxgl_gpu_s
             VIRGL_OBJ_SAMPLER_STATE_S0_MAG_IMG_FILTER(sxgl_gpu_filter(state->mag_filter));
         /* lod bias and min lod stay 0; the max lod is the last level. */
         memcpy(&out[5], &max_lod, sizeof(max_lod));
+        memcpy(&out[6], state->border_colour, sizeof(state->border_colour));
         out = sxgl_gpu_reserve(gpu, 1u + VIRGL_BIND_SAMPLER_STATES_SIZE(1u));
         if (out != 0) {
             out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_BIND_SAMPLER_STATES, 0, VIRGL_BIND_SAMPLER_STATES_SIZE(1u));
@@ -784,6 +1120,7 @@ static void sxgl_gpu_apply_texture(struct sxgl_gpu* gpu, const struct sxgl_gpu_s
         gpu->sampler_params[2] = state->wrap_s;
         gpu->sampler_params[3] = state->wrap_t;
         gpu->sampler_levels = texture->levels;
+        memcpy(gpu->sampler_border, state->border_colour, sizeof(gpu->sampler_border));
     }
 }
 
@@ -894,25 +1231,34 @@ static void sxgl_gpu_apply(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* st
         int explicit_lod = env != SXGL_GPU_ENV_NONE && state->explicit_lod;
         int projective = env != SXGL_GPU_ENV_NONE && !explicit_lod && state->projective;
         int rule = env == SXGL_GPU_ENV_REPLACE || env == SXGL_GPU_ENV_BLEND ? state->texture_env_rule : SXGL_ENV_WHOLE;
+        int border = env != SXGL_GPU_ENV_NONE && state->texture_border != 0;
+        uint32_t clamp = env == SXGL_GPU_ENV_NONE || border ? 0u
+                                                            : (state->wrap_s == GL_CLAMP ? 1u : 0u) |
+                (state->wrap_t == GL_CLAMP ? 2u : 0u);
         uint32_t variant = env + (state->fog ? 8u : 0u) + (explicit_lod ? 16u : 0u) + (projective ? 32u : 0u) +
-            (uint32_t)rule * 64u;
+            (uint32_t)rule * 64u + clamp * 256u + (border ? 1024u : 0u);
         if (gpu->fragment[variant] == 0u) {
             struct sxgl_gpu_text text;
-            sxgl_gpu_fragment_text(&text, env, rule, state->fog, explicit_lod, projective);
+            sxgl_gpu_fragment_text(&text, env, rule, state->fog, explicit_lod, projective, clamp, border);
             gpu->fragment[variant] = sxgl_gpu_create_shader(gpu, PIPE_SHADER_FRAGMENT, text.text, text.length);
         }
         if (gpu->bound_fragment != gpu->fragment[variant]) {
             sxgl_gpu_bind_shader(gpu, gpu->fragment[variant], PIPE_SHADER_FRAGMENT);
             gpu->bound_fragment = gpu->fragment[variant];
         }
-        if (env == SXGL_GPU_ENV_BLEND && (old == 0 || sxgl_gpu_env(old) != SXGL_GPU_ENV_BLEND ||
-                memcmp(old->texture_env_colour, state->texture_env_colour, sizeof(state->texture_env_colour)) != 0)) {
-            uint32_t* out = sxgl_gpu_reserve(gpu, 1u + VIRGL_SET_CONSTANT_BUFFER_SIZE(4u));
+        /* The environment colour, and where GL_CLAMP stops; a border
+         * texture's constants went with it. The state changed, or this would
+         * not run. */
+        if (env != SXGL_GPU_ENV_NONE && !border) {
+            uint32_t* out = sxgl_gpu_reserve(gpu, 1u + VIRGL_SET_CONSTANT_BUFFER_SIZE(8u));
             if (out != 0) {
-                out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_SET_CONSTANT_BUFFER, 0, VIRGL_SET_CONSTANT_BUFFER_SIZE(4u));
+                float top[4] = {1.0f - 1.0f / (128.0f * (float)state->texture_width),
+                    1.0f - 1.0f / (128.0f * (float)state->texture_height), 1.0f, 1.0f};
+                out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_SET_CONSTANT_BUFFER, 0, VIRGL_SET_CONSTANT_BUFFER_SIZE(8u));
                 out[1] = PIPE_SHADER_FRAGMENT;
                 out[2] = 0u;
                 memcpy(&out[3], state->texture_env_colour, sizeof(state->texture_env_colour));
+                memcpy(&out[7], top, sizeof(top));
             }
         }
     }

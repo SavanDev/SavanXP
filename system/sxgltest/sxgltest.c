@@ -13,7 +13,8 @@
  * the scenes they record, a scene drawn after glPopAttrib undid another, the
  * other vertex calls and array types, user clip planes, colour and fog
  * in perspective, and every texture environment over every base format with
- * texture 0 and copies from the framebuffer. The two rasterizers do
+ * texture 0 and copies from the framebuffer, and 1D textures, GL_CLAMP and
+ * border texels. The two rasterizers do
  * not agree on every edge pixel, so the check is a tolerance per channel and a
  * budget of pixels allowed past it.
  *
@@ -24,6 +25,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "sxgfx/gfx2d.h"
 #include "sxgfx/sxgl.h"
@@ -1538,6 +1540,130 @@ static uint32_t pixel_at(const struct sx_bitmap* bitmap, int x, int y)
     return bitmap->pixels[(size_t)y * (bitmap->info.pitch / 4u) + (size_t)x] & 0x00ffffffu;
 }
 
+/* A textured rectangle in window coordinates, s from s0 to s1 and t from t0
+ * to t1. */
+static void st_rectangle(float x, float y, float width, float height, float s0, float s1, float t0, float t1)
+{
+    glBegin(GL_QUADS);
+    glTexCoord2f(s0, t0);
+    glVertex2f(x, y);
+    glTexCoord2f(s1, t0);
+    glVertex2f(x + width, y);
+    glTexCoord2f(s1, t1);
+    glVertex2f(x + width, y + height);
+    glTexCoord2f(s0, t1);
+    glVertex2f(x, y + height);
+    glEnd();
+}
+
+/* An 8x8 image of four colours in quadrants, with a ring of blue and green
+ * around it when `border`; the levels below are solid colours. */
+static void upload_bordered(GLenum target, int border, int levels)
+{
+    static const unsigned char quadrants[4][4] = {
+        {230, 40, 40, 255}, {40, 200, 60, 255}, {250, 220, 30, 255}, {255, 255, 255, 160}};
+    static const unsigned char solid[6][4] = {
+        {200, 0, 200, 255}, {0, 200, 200, 255}, {120, 60, 0, 255}, {0, 0, 0, 255}, {90, 90, 90, 255},
+        {255, 128, 0, 255}};
+    unsigned char texels[10 * 10 * 4];
+    int level;
+
+    for (level = 0; level < levels; ++level) {
+        int size = (8 >> level) + 2 * border;
+        int rows = target == GL_TEXTURE_1D ? 1 : size;
+        int x, y;
+        for (y = 0; y < rows; ++y) {
+            for (x = 0; x < size; ++x) {
+                unsigned char* texel = texels + (y * size + x) * 4;
+                int inner_x = x - border, inner_y = target == GL_TEXTURE_1D ? 0 : y - border;
+                int inner = (8 >> level);
+                if (inner_x < 0 || inner_x >= inner || inner_y < 0 || inner_y >= inner) {
+                    texel[0] = 0;
+                    texel[1] = inner_x < 0 || inner_y < 0 ? 60 : 230;
+                    texel[2] = inner_x < 0 || inner_y < 0 ? 240 : 40;
+                    texel[3] = 255;
+                } else if (level == 0) {
+                    memcpy(texel, quadrants[(inner_x * 2 / inner) + (inner_y * 2 / inner) * 2], 4);
+                } else {
+                    memcpy(texel, solid[level - 1], 4);
+                }
+            }
+        }
+        if (target == GL_TEXTURE_1D) {
+            glTexImage1D(GL_TEXTURE_1D, level, GL_RGBA, size, border, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+        } else {
+            glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, size, size, border, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+        }
+    }
+}
+
+/* 1D textures, GL_CLAMP against the border colour, and border texels under
+ * each wrap mode and filter, mipmapped and not. */
+static void draw_borders(void)
+{
+    static const float orange[4] = {1.0f, 0.5f, 0.0f, 1.0f};
+    static const GLenum wraps[3] = {GL_CLAMP, GL_REPEAT, GL_CLAMP_TO_EDGE};
+    GLuint names[3];
+    int border;
+    int index;
+
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0.0, WIDTH, 0.0, HEIGHT, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    glGenTextures(3, names);
+
+    /* Rows 0 and 1: a 2D texture without and with a border, the three wrap
+     * modes, linear and then nearest, magnified past both edges. */
+    glEnable(GL_TEXTURE_2D);
+    for (border = 0; border < 2; ++border) {
+        glBindTexture(GL_TEXTURE_2D, names[border]);
+        upload_bordered(GL_TEXTURE_2D, border, 1);
+        glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, orange);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        for (index = 0; index < 6; ++index) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, index < 3 ? GL_LINEAR : GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (GLint)wraps[index % 3]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (GLint)wraps[(index + 1) % 3]);
+            st_rectangle(2.0f + (float)index * 26.0f, 2.0f + (float)border * 26.0f, 24.0f, 24.0f, -0.35f, 1.3f,
+                -0.2f, 1.45f);
+        }
+    }
+    /* Row 2: the bordered one mipmapped, minified, under both mipmap
+     * filters, and in perspective. */
+    upload_bordered(GL_TEXTURE_2D, 1, 4);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
+    st_rectangle(2.0f, 54.0f, 8.0f, 8.0f, -0.25f, 2.25f, 0.0f, 2.5f);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    st_rectangle(14.0f, 54.0f, 12.0f, 6.0f, -0.25f, 2.25f, 0.0f, 1.25f);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    st_rectangle(30.0f, 54.0f, 8.0f, 8.0f, -0.25f, 2.25f, 0.0f, 2.5f);
+    glDisable(GL_TEXTURE_2D);
+
+    /* Row 3: 1D textures, without and with a border, while t runs. */
+    glEnable(GL_TEXTURE_1D);
+    for (border = 0; border < 2; ++border) {
+        glBindTexture(GL_TEXTURE_1D, names[2]);
+        upload_bordered(GL_TEXTURE_1D, border, 1);
+        glTexParameterfv(GL_TEXTURE_1D, GL_TEXTURE_BORDER_COLOR, orange);
+        glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        for (index = 0; index < 3; ++index) {
+            glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_WRAP_S, (GLint)wraps[index]);
+            st_rectangle(2.0f + (float)(border * 3 + index) * 26.0f, 66.0f, 24.0f, 16.0f, -0.35f, 1.3f, -4.0f, 9.0f);
+        }
+    }
+    glDisable(GL_TEXTURE_1D);
+    glDeleteTextures(3, names);
+}
+
 /* Draws `scene` with both contexts and compares the two images. */
 static void compare_scene(const char* name, void (*scene)(void), struct sxgl_context* software_context,
     struct sx_bitmap* software, struct sxgl_context* gpu_context, struct sx_bitmap* gpu, int budget)
@@ -1803,6 +1929,12 @@ int main(void)
             pixel_at(&gpu, 42 + 4, HEIGHT - 1 - (84 + 4)) == pixel_at(&gpu, 84, HEIGHT - 1 - 64) &&
             pixel_at(&gpu, 42 + 26, HEIGHT - 1 - (84 + 26)) == pixel_at(&gpu, 26, HEIGHT - 1 - 26),
         "texture 0 holds what was copied, and then the part copied over it");
+    compare_scene("borders", draw_borders, software_context, &software, gpu_context, &gpu, MISMATCH_BUDGET);
+    /* Half the yellow quadrant (green 220) and half the orange colour (128). */
+    check(channel_distance(pixel_at(&gpu, 2, HEIGHT - 1 - 14), 0x00ae00u, 8) < 25,
+        "GL_CLAMP takes in the border colour at the edge");
+    check(channel_distance(pixel_at(&gpu, 2, HEIGHT - 1 - 40), 0u, 0) > 100,
+        "and a border texel where there is one");
     /* A recorded scene is the direct one, pixel for pixel, on each backend. */
     check_listed("display list: scene", draw_scene, draw_listed_scene, software_context, &software, gpu_context, &gpu);
     check_listed("display list: points and lines", draw_points_and_lines, draw_listed_points_and_lines,

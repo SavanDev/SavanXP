@@ -115,6 +115,17 @@ and the order of work are in
   texels). A mipmapped texture is one host resource holding its whole chain,
   each level sent by its own transfer, and sampled through a mipmapping
   sampler whose last level is the chain's.
+- **`GL_CLAMP` and borders take the shader.** The hosts' own `GL_CLAMP` is
+  `GL_CLAMP_TO_EDGE` in a core profile, so VirGL gets the sampler's
+  `CLAMP_TO_BORDER` with the coordinate clamped in the shader, and the
+  derivatives taken before the clamp. Its top is 1/128 of a texel short of 1:
+  a GPU rounds the coordinate to a fraction of a texel, and at exactly 1 a
+  nearest filter would take the border colour. No sampler reads border
+  texels: a texture that has them goes up as an atlas, each level inside its
+  ring, and its shader does the sampler's work as the software spans do
+  (lambda, the levels, the wrap) before two fetches through a nearest and a
+  linear sampler. That costs some fifty instructions per fragment, for the
+  rare program that uses borders.
 - **The level of detail is each backend's own.** The specification fixes
   lambda only within bounds. SxGL's software spans compute the exact rho per
   pixel; a GPU approximates it per 2x2 pixels its own way, so under
@@ -285,9 +296,9 @@ saturate. `glStencilMask` limits writes from fragments and clears.
 and `GL_STENCIL_BITS`.
 
 **Textures.** `glGenTextures`, `glDeleteTextures`, `glBindTexture`,
-`glTexImage2D` and `glTexSubImage2D` accept the colour formats and types
-of `glDrawPixels`, with power-of-two dimensions up to 1024, and the null
-texture of size 0. `GL_BGRA` (`GL_EXT_bgra`, in `<GL/glext.h>`) matches the
+`glTexImage1D`, `glTexImage2D`, `glTexSubImage1D` and `glTexSubImage2D` accept
+the colour formats and types of `glDrawPixels`, with power-of-two dimensions
+up to 1024 plus a border of 0 or 1, and the null texture of size 0. `GL_BGRA` (`GL_EXT_bgra`, in `<GL/glext.h>`) matches the
 byte order of an `sx_bitmap`. `glTexParameter` with `GL_NEAREST`/`GL_LINEAR`
 filters and `GL_REPEAT`/`GL_CLAMP`/`GL_CLAMP_TO_EDGE`.
 
@@ -298,16 +309,25 @@ filters and `GL_REPEAT`/`GL_CLAMP`/`GL_CLAMP_TO_EDGE`.
   two formats for the completeness of a chain.
 - Texture 0 is a texture like the others, without a name: it cannot be
   deleted, and unbinding by deletion goes back to it.
-- `glCopyTexImage2D` and `glCopyTexSubImage2D` read the framebuffer through
+- `GL_TEXTURE_1D` is drawn with when `GL_TEXTURE_2D` is off, as a texture one
+  texel high sampled at the centre of its row whatever t is. A texture object
+  takes its dimensions from its first bind; binding it to the other target is
+  `GL_INVALID_OPERATION`.
+- Each level is stored inside a ring one texel wide: its border texels, or
+  the `GL_TEXTURE_BORDER_COLOR` (converted as the base format keeps it) where
+  it has none. `GL_CLAMP` clamps the coordinate to [0, 1], so a linear filter
+  blends half of that ring in past an edge; `GL_CLAMP_TO_EDGE` never reaches
+  it and `GL_REPEAT` wraps within the image. `glTexSubImage`, the copies and
+  `glGetTexImage` address the border as part of the image.
+- The copies, `glCopyTexImage1D`, `glCopyTexImage2D`, `glCopyTexSubImage1D`
+  and `glCopyTexSubImage2D`, read the framebuffer through
   the pixel transfer, on both backends by reading it back and uploading. Texels
   from outside the framebuffer, undefined in GL, are 0 in a new image and keep
   their value in an existing one.
-- `glGetTexImage`, `glGetTexLevelParameter`, and `GL_PROXY_TEXTURE_2D`, whose
+- `glGetTexImage`, `glGetTexLevelParameter`, and the two proxies, whose
   state is zero for a size that cannot be had, without an error.
 - `glPrioritizeTextures`, `GL_TEXTURE_PRIORITY` and `glAreTexturesResident`:
   priorities are kept and change nothing, and every texture is resident.
-- Missing: 1D textures, borders and `GL_TEXTURE_BORDER_COLOR`. Until borders,
-  `GL_CLAMP` samples as `GL_CLAMP_TO_EDGE`.
 
 **Mipmaps.** `glTexImage2D` and `glTexSubImage2D` take levels 0 to 10, and
 the minification filter takes the four mipmapping ones

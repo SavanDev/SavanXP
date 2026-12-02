@@ -4841,6 +4841,323 @@ SXGL_CASE("textures", priorities_and_residency)
     check(is_resident == 1 && glGetError() == GL_INVALID_ENUM, "residency is read, not set");
 }
 
+// ---- 1D textures and borders (sections 3.8.1 to 3.8.4) ----
+
+// The 16x16 window covered, s from s0 to s1 across x and t from t0 to t1 up y.
+void st_square(float s0, float s1, float t0, float t1)
+{
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_QUADS);
+    glTexCoord2f(s0, t0);
+    glVertex2f(-1.0f, -1.0f);
+    glTexCoord2f(s1, t0);
+    glVertex2f(1.0f, -1.0f);
+    glTexCoord2f(s1, t1);
+    glVertex2f(1.0f, 1.0f);
+    glTexCoord2f(s0, t1);
+    glVertex2f(-1.0f, 1.0f);
+    glEnd();
+    glFinish();
+}
+
+// RGBA bytes of `count` texels of the colours given as 0xRRGGBB.
+std::vector<unsigned char> texel_bytes(std::initializer_list<uint32_t> colours)
+{
+    std::vector<unsigned char> bytes;
+    for (uint32_t colour : colours) {
+        bytes.push_back((unsigned char)(colour >> 16));
+        bytes.push_back((unsigned char)(colour >> 8));
+        bytes.push_back((unsigned char)colour);
+        bytes.push_back(255);
+    }
+    return bytes;
+}
+
+bool near_rgb(uint32_t got, uint32_t want, int tolerance = 2)
+{
+    for (int shift = 0; shift <= 16; shift += 8) {
+        if (std::abs(channel(got, shift) - channel(want, shift)) > tolerance) {
+            return false;
+        }
+    }
+    return true;
+}
+
+SXGL_CASE("textures: 1D and borders", one_dimensional_textures)
+{
+    Context context(16, 16);
+    const auto texels = texel_bytes({0xff0000u, 0x00ff00u, 0x0000ffu, 0xffffffu});
+    glTexImage1D(GL_TEXTURE_1D, 0, GL_RGB, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels.data());
+    glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glEnable(GL_TEXTURE_1D);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    st_square(0.0f, 1.0f, -5.0f, 7.0f);
+    check(pixel(context, 1, 3) == 0xff0000u && pixel(context, 5, 12) == 0x00ff00u && pixel(context, 9, 0) == 0x0000ffu &&
+            pixel(context, 14, 15) == 0xffffffu, "s picks the texel, whatever t is");
+    check(glIsEnabled(GL_TEXTURE_1D) && integer(GL_TEXTURE_BINDING_1D) == 0, "texture 0 of GL_TEXTURE_1D");
+    check(level_parameter(GL_TEXTURE_1D, 0, GL_TEXTURE_WIDTH) == 4 &&
+            level_parameter(GL_TEXTURE_1D, 0, GL_TEXTURE_HEIGHT) == 1 &&
+            level_parameter(GL_TEXTURE_1D, 0, GL_TEXTURE_INTERNAL_FORMAT) == GL_RGB, "its level parameters");
+
+    one_texel(GL_RGBA, 255, 255, 0, 255);
+    glEnable(GL_TEXTURE_2D);
+    st_square(0.0f, 1.0f, 0.0f, 1.0f);
+    check(pixel(context, 1, 3) == 0xffff00u, "GL_TEXTURE_2D wins");
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    st_square(0.0f, 1.0f, 0.0f, 1.0f);
+    check(pixel(context, 1, 3) == 0xffffffu, "even incomplete: then nothing textures");
+    glDisable(GL_TEXTURE_2D);
+
+    // A mipmapped one: lambda follows s alone.
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_1D, name);
+    for (int level = 0; level < 7; ++level) {
+        std::vector<unsigned char> row;
+        for (int index = 0; index < (64 >> level); ++index) {
+            const auto one = texel_bytes({kLevelColours[level]});
+            row.insert(row.end(), one.begin(), one.end());
+        }
+        glTexImage1D(GL_TEXTURE_1D, level, GL_RGBA, 64 >> level, 0, GL_RGBA, GL_UNSIGNED_BYTE, row.data());
+    }
+    glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    st_square(0.0f, repeat_for_lambda(2.0), 0.0f, 300.0f);
+    check(pixel(context, 8, 8) == kLevelColours[2], "lambda 2: level 2, " + rgb(pixel(context, 8, 8)));
+    st_square(0.0f, repeat_for_lambda(-1.0), 0.0f, 300.0f);
+    check(pixel(context, 8, 8) == kLevelColours[0], "magnified: level 0");
+    // A filter that does not mipmap chooses per triangle by s alone.
+    const auto stripes = texel_bytes({0xff0000u, 0x0000ffu});
+    glTexImage1D(GL_TEXTURE_1D, 0, GL_RGBA, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, stripes.data());
+    glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    st_square(0.0f, 0.5f, 0.0f, 50.0f);
+    check(pixel(context, 7, 8) == 0xff0000u, "magnified, nearest, though t runs fast");
+    st_square(0.0f, 32.0f, 0.0f, 0.0f);
+    check(near_rgb(pixel(context, 8, 8), 0x800080u, 3), "minified, linear: " + rgb(pixel(context, 8, 8)));
+
+    // Dimensions are the first bind's.
+    glBindTexture(GL_TEXTURE_2D, name);
+    check(glGetError() == GL_INVALID_OPERATION && integer(GL_TEXTURE_BINDING_2D) == 0, "a 1D texture is not 2D");
+    GLuint other = 0;
+    glGenTextures(1, &other);
+    glBindTexture(GL_TEXTURE_2D, other);
+    glBindTexture(GL_TEXTURE_1D, other);
+    check(glGetError() == GL_INVALID_OPERATION && integer(GL_TEXTURE_BINDING_1D) == (GLint)name, "nor the reverse");
+    glDeleteTextures(1, &name);
+    check(integer(GL_TEXTURE_BINDING_1D) == 0, "deleting unbinds it");
+
+    // The other calls.
+    const auto four = texel_bytes({0x101010u, 0x202020u, 0x303030u, 0x404040u});
+    glTexImage1D(GL_TEXTURE_1D, 0, GL_RGBA, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, four.data());
+    const auto two = texel_bytes({0xff0000u, 0x00ff00u});
+    glTexSubImage1D(GL_TEXTURE_1D, 0, 1, 2, GL_RGBA, GL_UNSIGNED_BYTE, two.data());
+    unsigned char got[16];
+    glGetTexImage(GL_TEXTURE_1D, 0, GL_RGBA, GL_UNSIGNED_BYTE, got);
+    check(got[0] == 0x10 && got[4] == 0xff && got[9] == 0xff && got[12] == 0x40, "glTexSubImage1D and glGetTexImage");
+    glTexSubImage1D(GL_TEXTURE_1D, 0, 3, 2, GL_RGBA, GL_UNSIGNED_BYTE, two.data());
+    check(glGetError() == GL_INVALID_VALUE, "not past the end");
+    glTexSubImage1D(GL_TEXTURE_2D, 0, 0, 1, GL_RGBA, GL_UNSIGNED_BYTE, two.data());
+    check(glGetError() == GL_INVALID_ENUM, "nor on GL_TEXTURE_2D");
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glCopyTexSubImage1D(GL_TEXTURE_1D, 0, 2, 3, 4, 1);
+    glGetTexImage(GL_TEXTURE_1D, 0, GL_RGBA, GL_UNSIGNED_BYTE, got);
+    check(got[8] == 0 && got[10] == 255 && got[4] == 0xff, "glCopyTexSubImage1D");
+    glCopyTexImage1D(GL_TEXTURE_1D, 0, GL_LUMINANCE8, 0, 0, 8, 0);
+    check(level_parameter(GL_TEXTURE_1D, 0, GL_TEXTURE_WIDTH) == 8 &&
+            level_parameter(GL_TEXTURE_1D, 0, GL_TEXTURE_LUMINANCE_SIZE) == 8, "glCopyTexImage1D");
+    glCopyTexImage1D(GL_TEXTURE_1D, 0, GL_RGB, 0, 0, 6, 0);
+    check(glGetError() == GL_INVALID_VALUE, "six texels wide");
+    glTexImage1D(GL_PROXY_TEXTURE_1D, 0, GL_RGB, 2048, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    check(glGetError() == GL_NO_ERROR && level_parameter(GL_PROXY_TEXTURE_1D, 0, GL_TEXTURE_WIDTH) == 0, "a proxy");
+    glTexImage1D(GL_PROXY_TEXTURE_1D, 0, GL_RGB, 258, 1, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    check(level_parameter(GL_PROXY_TEXTURE_1D, 0, GL_TEXTURE_WIDTH) == 258 &&
+            level_parameter(GL_PROXY_TEXTURE_1D, 0, GL_TEXTURE_BORDER) == 1, "with a border");
+    glTexImage1D(GL_TEXTURE_2D, 0, GL_RGB, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    check(glGetError() == GL_INVALID_ENUM, "glTexImage1D takes no 2D target");
+
+    // Lists and the attribute stack.
+    glNewList(1, GL_COMPILE);
+    glTexImage1D(GL_TEXTURE_1D, 0, GL_RGBA, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, stripes.data());
+    glTexSubImage1D(GL_TEXTURE_1D, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, four.data());
+    glCopyTexImage1D(GL_TEXTURE_1D, 1, GL_RGB, 0, 0, 1, 0);
+    glCopyTexSubImage1D(GL_TEXTURE_1D, 1, 0, 0, 0, 1);
+    glEndList();
+    check(level_parameter(GL_TEXTURE_1D, 1, GL_TEXTURE_WIDTH) == 0, "a list holds them");
+    glCallList(1);
+    glGetTexImage(GL_TEXTURE_1D, 0, GL_RGBA, GL_UNSIGNED_BYTE, got);
+    check(got[0] == 255 && got[4] == 0x10 && level_parameter(GL_TEXTURE_1D, 1, GL_TEXTURE_WIDTH) == 1 &&
+            glGetError() == GL_NO_ERROR, "and runs them");
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_1D, name);
+    glPushAttrib(GL_TEXTURE_BIT);
+    glDisable(GL_TEXTURE_1D);
+    glBindTexture(GL_TEXTURE_1D, 0);
+    glPopAttrib();
+    check(glIsEnabled(GL_TEXTURE_1D) && integer(GL_TEXTURE_BINDING_1D) == (GLint)name, "GL_TEXTURE_BIT keeps 1D");
+    glPushAttrib(GL_ENABLE_BIT);
+    glDisable(GL_TEXTURE_1D);
+    glPopAttrib();
+    check(glIsEnabled(GL_TEXTURE_1D), "and GL_ENABLE_BIT its enable");
+    glDisable(GL_TEXTURE_1D);
+}
+
+SXGL_CASE("textures: 1D and borders", clamp_reaches_the_border_colour)
+{
+    Context context(16, 16);
+    const auto texels = texel_bytes({0xff0000u, 0xff0000u, 0xff0000u, 0xff0000u});
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    const GLfloat blue[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, blue);
+    glEnable(GL_TEXTURE_2D);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    st_square(-1.0f, 2.0f, 0.25f, 0.75f);
+    // s = -1 + 3 (x + 0.5) / 16: below 0 up to x 4, past 1 from x 11.
+    check(near_rgb(pixel(context, 1, 8), 0x800080u) && near_rgb(pixel(context, 14, 8), 0x800080u),
+        "past the edge, half the edge texel and half the border colour: " + rgb(pixel(context, 1, 8)));
+    check(pixel(context, 8, 8) == 0xff0000u, "inside, the image");
+    check(near_rgb(pixel(context, 5, 8), 0x8f006fu), "at s = 0.03, a little of it: " + rgb(pixel(context, 5, 8)));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    st_square(-1.0f, 2.0f, 0.25f, 0.75f);
+    check(pixel(context, 1, 8) == 0xff0000u, "GL_CLAMP_TO_EDGE never does");
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    st_square(-1.0f, 2.0f, 0.25f, 0.75f);
+    check(pixel(context, 1, 8) == 0xff0000u && pixel(context, 14, 8) == 0xff0000u, "nor GL_NEAREST");
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+    // The colour as the base format keeps it, and the queries.
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels.data());
+    glColor3f(0.0f, 1.0f, 0.0f);
+    st_square(-1.0f, 2.0f, 0.25f, 0.75f);
+    check(pixel(context, 1, 8) == 0x00ff00u, "an alpha texture's border colour has no colour");
+    GLint as_integers[4];
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, as_integers);
+    GLfloat as_floats[4];
+    glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, as_floats);
+    check(as_integers[2] == 0x7fffffff && as_integers[0] <= 0 && as_integers[0] >= -1 && equal4(as_floats, 0.0f, 0.0f, 1.0f, 1.0f),
+        "it is returned");
+    const GLint half[4] = {0x3fffffff, 0, 0, -5};
+    glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, half);
+    glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, as_floats);
+    check(std::fabs(as_floats[0] - 0.5f) < 1e-3f && as_floats[3] == 0.0f, "integers map linearly and clamp");
+    glPushAttrib(GL_TEXTURE_BIT);
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, blue);
+    glPopAttrib();
+    glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, as_floats);
+    check(std::fabs(as_floats[0] - 0.5f) < 1e-3f, "GL_TEXTURE_BIT restores it");
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels.data());
+    glColor3f(1.0f, 1.0f, 1.0f);
+    st_square(-1.0f, 2.0f, 0.25f, 0.75f);
+    check(near_rgb(pixel(context, 1, 8), 0xbf0000u), "and draws with it, half red: " + rgb(pixel(context, 1, 8)));
+    glNewList(1, GL_COMPILE);
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, blue);
+    glEndList();
+    glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, as_floats);
+    check(std::fabs(as_floats[0] - 0.5f) < 1e-3f, "a list holds it");
+    glCallList(1);
+    st_square(-1.0f, 2.0f, 0.25f, 0.75f);
+    check(near_rgb(pixel(context, 1, 8), 0x800080u), "and sets it");
+}
+
+SXGL_CASE("textures: 1D and borders", border_texels)
+{
+    Context context(16, 16);
+    // A 2x2 red image inside a ring of blue, 4x4 with the border.
+    std::vector<unsigned char> image;
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            const bool ring = x == 0 || y == 0 || x == 3 || y == 3;
+            const auto one = texel_bytes({ring ? (x == 3 ? 0x00ff00u : 0x0000ffu) : 0xff0000u});
+            image.insert(image.end(), one.begin(), one.end());
+        }
+    }
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 1, GL_RGBA, GL_UNSIGNED_BYTE, image.data());
+    check(glGetError() == GL_NO_ERROR && level_parameter(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH) == 4 &&
+            level_parameter(GL_TEXTURE_2D, 0, GL_TEXTURE_BORDER) == 1, "an image with a border");
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    const GLfloat white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, white);
+    glEnable(GL_TEXTURE_2D);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    st_square(-1.0f, 2.0f, 0.25f, 0.75f);
+    check(near_rgb(pixel(context, 1, 8), 0x800080u) && near_rgb(pixel(context, 14, 8), 0x808000u),
+        "GL_CLAMP blends in the border texels, not the colour: " + rgb(pixel(context, 1, 8)) + " " +
+            rgb(pixel(context, 14, 8)));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    st_square(-1.0f, 2.0f, 0.25f, 0.75f);
+    check(pixel(context, 1, 8) == 0xff0000u && pixel(context, 14, 8) == 0xff0000u, "GL_REPEAT ignores them");
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+    unsigned char got[64];
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, got);
+    check(std::memcmp(got, image.data(), 64) == 0, "glGetTexImage returns the border");
+    const auto yellow = texel_bytes({0xffff00u});
+    glTexSubImage2D(GL_TEXTURE_2D, 0, -1, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, yellow.data());
+    glTexSubImage2D(GL_TEXTURE_2D, 0, -1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, yellow.data());
+    st_square(-1.0f, 2.0f, 0.25f, 0.75f);
+    check(near_rgb(pixel(context, 1, 8), 0xff8000u), "a sub-image may write the border: " + rgb(pixel(context, 1, 8)));
+    glTexSubImage2D(GL_TEXTURE_2D, 0, -2, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, yellow.data());
+    check(glGetError() == GL_INVALID_VALUE, "not past it");
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 2, 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, yellow.data());
+    check(glGetError() == GL_NO_ERROR, "the far border too");
+
+    // Sizes.
+    struct Size {
+        GLsizei size;
+        GLint border;
+        bool valid;
+    };
+    for (const Size& entry : {Size{3, 1, true}, Size{2, 1, false}, Size{5, 1, false}, Size{1026, 1, true},
+             Size{1027, 1, false}, Size{4, 2, false}, Size{4, -1, false}, Size{0, 1, true}}) {
+        glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA, entry.size, entry.size, entry.border, GL_RGBA, GL_UNSIGNED_BYTE,
+            nullptr);
+        check((glGetError() == GL_NO_ERROR) == entry.valid,
+            std::to_string(entry.size) + " with border " + std::to_string(entry.border));
+    }
+    // A chain whose levels do not share a border is incomplete.
+    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, yellow.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    st_square(0.0f, 1.0f, 0.0f, 1.0f);
+    check(pixel(context, 8, 8) == 0xffffffu, "levels of two borders are incomplete");
+    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA, 3, 3, 1, GL_RGBA, GL_UNSIGNED_BYTE, image.data());
+    st_square(0.0f, 1.0f, 0.0f, 1.0f);
+    check(pixel(context, 8, 8) == 0xff0000u, "of one, complete");
+
+    // A 1D texture's border, and a copy into a border.
+    glDisable(GL_TEXTURE_2D);
+    const auto row = texel_bytes({0x0000ffu, 0xff0000u, 0xff0000u, 0x00ff00u});
+    glTexImage1D(GL_TEXTURE_1D, 0, GL_RGBA, 4, 1, GL_RGBA, GL_UNSIGNED_BYTE, row.data());
+    glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+    glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+    glEnable(GL_TEXTURE_1D);
+    st_square(-1.0f, 2.0f, -3.0f, 4.0f);
+    check(near_rgb(pixel(context, 1, 8), 0x800080u) && near_rgb(pixel(context, 14, 2), 0x808000u) &&
+            pixel(context, 8, 15) == 0xff0000u, "1D: " + rgb(pixel(context, 1, 8)) + " " + rgb(pixel(context, 14, 2)));
+    glClearColor(1.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glCopyTexSubImage1D(GL_TEXTURE_1D, 0, -1, 0, 0, 1);
+    glGetTexImage(GL_TEXTURE_1D, 0, GL_RGBA, GL_UNSIGNED_BYTE, got);
+    check(got[0] == 255 && got[1] == 255 && got[2] == 0 && got[4] == 255 && got[5] == 0, "copied into the border");
+    glCopyTexImage1D(GL_TEXTURE_1D, 0, GL_RGB, 0, 0, 4, 1);
+    check(level_parameter(GL_TEXTURE_1D, 0, GL_TEXTURE_WIDTH) == 4 &&
+            level_parameter(GL_TEXTURE_1D, 0, GL_TEXTURE_BORDER) == 1, "and a copy with a border");
+    glDisable(GL_TEXTURE_1D);
+}
+
 } // namespace
 
 int main()

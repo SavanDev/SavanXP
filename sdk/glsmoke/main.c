@@ -288,7 +288,11 @@ int main(void) {
            lives_in((const void*)shared.get_proc_address("glGetTexImage"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glGetTexLevelParameteriv"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glPrioritizeTextures"), "libsxgl") &&
-           lives_in((const void*)shared.get_proc_address("glAreTexturesResident"), "libsxgl"));
+           lives_in((const void*)shared.get_proc_address("glAreTexturesResident"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glTexImage1D"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glTexSubImage1D"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glCopyTexImage1D"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glCopyTexSubImage1D"), "libsxgl"));
     report("glPolygonMode is absent", shared.get_proc_address("glPolygonMode") == 0);
     report("glNotACall is absent", shared.get_proc_address("glNotACall") == 0);
 

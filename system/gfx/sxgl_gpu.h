@@ -98,6 +98,7 @@ struct sxgl_gpu_state {
     /* Level i is level 0 halved i times in each dimension, never below 1;
      * `texture_levels` is 1 unless the minification filter mipmaps. */
     const uint32_t* texels[SXGL_GPU_MAX_LEVELS]; /* 0xAARRGGBB, row 0 is t = 0 */
+    int texel_pitch[SXGL_GPU_MAX_LEVELS]; /* texels from one row to the next */
     int texture_levels;
     int texture_width; /* of level 0 */
     int texture_height;
@@ -111,6 +112,8 @@ struct sxgl_gpu_state {
     GLenum mag_filter;
     GLenum wrap_s;
     GLenum wrap_t;
+    int texture_border; /* the texels hold one: 1, or 0 */
+    float border_colour[4]; /* with GL_CLAMP, as the base format keeps it; zero otherwise */
 };
 
 /* NULL when there is no 3D device (or it refused): SxGL then rasterizes in

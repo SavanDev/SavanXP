@@ -237,6 +237,17 @@ static void sxgl_list_run_command(struct sxgl_list_state* lists, const union sxg
         glCopyTexImage2D((GLenum)v[0].word, (GLint)v[1].word, (GLenum)v[2].word, (GLint)v[3].word, (GLint)v[4].word,
             (GLsizei)v[5].word, (GLsizei)v[6].word, (GLint)v[7].word);
         break;
+    case SXGL_OP_glCopyTexImage1D:
+        glCopyTexImage1D((GLenum)v[0].word, (GLint)v[1].word, (GLenum)v[2].word, (GLint)v[3].word, (GLint)v[4].word,
+            (GLsizei)v[5].word, (GLint)v[6].word);
+        break;
+    case SXGL_OP_glCopyTexSubImage1D:
+        glCopyTexSubImage1D((GLenum)v[0].word, (GLint)v[1].word, (GLint)v[2].word, (GLint)v[3].word,
+            (GLint)v[4].word, (GLsizei)v[5].word);
+        break;
+    case SXGL_OP_glTexParameterfv:
+        glTexParameterfv((GLenum)v[0].word, (GLenum)v[1].word, (const GLfloat*)BLOB(2));
+        break;
     case SXGL_OP_glCopyTexSubImage2D:
         glCopyTexSubImage2D((GLenum)v[0].word, (GLint)v[1].word, (GLint)v[2].word, (GLint)v[3].word,
             (GLint)v[4].word, (GLint)v[5].word, (GLsizei)v[6].word, (GLsizei)v[7].word);
@@ -318,6 +329,18 @@ static void sxgl_list_run_command(struct sxgl_list_state* lists, const union sxg
         break;
     case SXGL_OP_glListBase:
         glListBase((GLuint)v[0].word);
+        break;
+    case SXGL_OP_glTexImage1D:
+        sxgl_list_tight_unpack(saved, 1);
+        glTexImage1D((GLenum)v[0].word, (GLint)v[1].word, (GLint)v[2].word, (GLsizei)v[3].word, (GLint)v[4].word,
+            (GLenum)v[5].word, (GLenum)v[6].word, BLOB(7));
+        sxgl_list_tight_unpack(saved, 0);
+        break;
+    case SXGL_OP_glTexSubImage1D:
+        sxgl_list_tight_unpack(saved, 1);
+        glTexSubImage1D((GLenum)v[0].word, (GLint)v[1].word, (GLint)v[2].word, (GLsizei)v[3].word,
+            (GLenum)v[4].word, (GLenum)v[5].word, BLOB(6));
+        sxgl_list_tight_unpack(saved, 0);
         break;
     case SXGL_OP_glTexImage2D:
         sxgl_list_tight_unpack(saved, 1);

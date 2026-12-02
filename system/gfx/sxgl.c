@@ -93,11 +93,16 @@ struct sxgl_material {
     float colour_indexes[3];
 };
 
-/* One mipmap level; texels NULL while the level is not defined. */
+/* One mipmap level; texels NULL while the level is not defined. The image
+ * sits inside a ring one texel wide, which holds its border texels, or the
+ * border colour where it has none: what GL_CLAMP samples past an edge. */
 struct sxgl_texture_level {
-    uint32_t* texels; /* 0xAARRGGBB, row 0 is t = 0 */
-    int width;
+    uint32_t* texels; /* the allocation, ring included; 0xAARRGGBB */
+    uint32_t* origin; /* texel (0, 0) of the image; row 0 is t = 0 */
+    int pitch; /* texels from one row to the next */
+    int width; /* without the border; a 1D image is one texel high */
     int height;
+    int border;
     GLint internal_format; /* as given; 0 while the level has never been defined */
     GLenum base_format;
 };
@@ -108,6 +113,8 @@ struct sxgl_texture {
     GLenum mag_filter;
     GLenum wrap_s;
     GLenum wrap_t;
+    float border_colour[4];
+    int dimensions; /* 1 or 2 once bound, 0 before */
     /* Moves whenever the texels change, so the GPU backend uploads again. */
     uint32_t generation;
     float priority;
@@ -326,6 +333,7 @@ struct sxgl_context {
     int alpha_test;
     int blend;
     int scissor_test;
+    int texture_1d;
     int texture_2d;
     int line_stipple;
     GLfloat point_size;
@@ -368,9 +376,12 @@ struct sxgl_context {
     struct sxgl_texture** textures; /* index = name - 1 */
     GLuint texture_capacity;
     GLuint bound_texture;
+    GLuint bound_texture_1d;
     struct sxgl_texture default_texture; /* texture 0 */
-    /* What proxy images would be: a level's size and format, with no texels. */
-    struct sxgl_texture_level proxy_2d[SXGL_MAX_TEXTURE_LEVELS];
+    struct sxgl_texture default_texture_1d;
+    /* What proxy images would be: a level's size and format, with no texels.
+     * [0] is GL_PROXY_TEXTURE_1D, [1] GL_PROXY_TEXTURE_2D. */
+    struct sxgl_texture_level proxies[2][SXGL_MAX_TEXTURE_LEVELS];
     GLenum texture_env;
     float texture_env_colour[4];
     struct sxgl_tex_gen tex_gen[4]; /* s, t, r, q */
@@ -728,10 +739,31 @@ static struct sxgl_texture* sxgl_texture_object(struct sxgl_context* context, GL
     return context->textures[name - 1];
 }
 
-static struct sxgl_texture* sxgl_bound_texture(struct sxgl_context* context)
+/* The texture bound to GL_TEXTURE_1D (dimensions 1) or GL_TEXTURE_2D (2):
+ * NULL only when it was deleted under a saved attribute group. */
+static struct sxgl_texture* sxgl_target_texture(struct sxgl_context* context, int dimensions)
 {
+    if (dimensions == 1) {
+        return context->bound_texture_1d == 0 ? &context->default_texture_1d
+                                              : sxgl_texture_object(context, context->bound_texture_1d);
+    }
     return context->bound_texture == 0 ? &context->default_texture
                                        : sxgl_texture_object(context, context->bound_texture);
+}
+
+/* The texture drawing uses: GL_TEXTURE_2D wins over GL_TEXTURE_1D. */
+static struct sxgl_texture* sxgl_active_texture(struct sxgl_context* context)
+{
+    return context->texture_2d ? sxgl_target_texture(context, 2)
+        : context->texture_1d  ? sxgl_target_texture(context, 1)
+                               : 0;
+}
+
+/* A 1D texture is sampled at t = 0.5, the centre of its one row, whatever
+ * the program's t: q times that, as a coordinate over w is. */
+static inline float sxgl_t_over_w(const struct sxgl_context* context, float t, float q)
+{
+    return !context->texture_2d && context->texture_1d ? 0.5f * q : t;
 }
 
 /* Internal formats 1..4 are the base formats by another name. */
@@ -825,6 +857,7 @@ static int sxgl_texture_levels(const struct sxgl_texture* texture)
         width = width > 1 ? width / 2 : 1;
         height = height > 1 ? height / 2 : 1;
         if (next->texels == 0 || next->width != width || next->height != height ||
+            next->border != base->border ||
             sxgl_internal_name(next->internal_format) != sxgl_internal_name(base->internal_format)) {
             return 0;
         }
@@ -952,6 +985,9 @@ struct sxgl_context* sxgl_context_create_ex(const struct sx_bitmap* colour, unsi
 
     context->texture_env = GL_MODULATE;
     sxgl_texture_init(&context->default_texture);
+    context->default_texture.dimensions = 2;
+    sxgl_texture_init(&context->default_texture_1d);
+    context->default_texture_1d.dimensions = 1;
     sxgl_set4(context->current_colour, 1.0f, 1.0f, 1.0f, 1.0f);
     context->current_normal[2] = 1.0f;
     context->current_tex[3] = 1.0f;
@@ -1015,6 +1051,7 @@ void sxgl_context_destroy(struct sxgl_context* context)
     sxgl_gpu_destroy(context->gpu);
     context->gpu = 0;
     sxgl_texture_free_levels(&context->default_texture);
+    sxgl_texture_free_levels(&context->default_texture_1d);
     for (index = 0; index < context->texture_capacity; ++index) {
         if (context->textures[index] != 0) {
             sxgl_texture_free_levels(context->textures[index]);
@@ -1275,6 +1312,7 @@ static int sxgl_get_pixel_integer(const struct sxgl_context* context, GLenum nam
     case GL_MAX_TEXTURE_SIZE: *out = SXGL_MAX_TEXTURE_SIZE; return 1;
     case GL_MATRIX_MODE: *out = (GLint)context->matrix_mode; return 1;
     case GL_TEXTURE_BINDING_2D: *out = (GLint)context->bound_texture; return 1;
+    case GL_TEXTURE_BINDING_1D: *out = (GLint)context->bound_texture_1d; return 1;
     case GL_CULL_FACE_MODE: *out = (GLint)context->cull_mode; return 1;
     case GL_FRONT_FACE: *out = (GLint)context->front_face; return 1;
     case GL_DEPTH_WRITEMASK: *out = context->depth_mask; return 1;
@@ -1663,6 +1701,8 @@ static int* sxgl_capability(struct sxgl_context* context, GLenum capability)
         return &context->scissor_test;
     case GL_LINE_STIPPLE:
         return &context->line_stipple;
+    case GL_TEXTURE_1D:
+        return &context->texture_1d;
     case GL_TEXTURE_2D:
         return &context->texture_2d;
     case GL_TEXTURE_GEN_S:
@@ -3212,6 +3252,9 @@ void glDeleteTextures(GLsizei count, const GLuint* names)
         if (context->bound_texture == names[index]) {
             context->bound_texture = 0;
         }
+        if (context->bound_texture_1d == names[index]) {
+            context->bound_texture_1d = 0;
+        }
     }
     context->pipeline_dirty = 1;
 }
@@ -3220,17 +3263,20 @@ void glBindTexture(GLenum target, GLuint name)
 {
     SXGL_SAVE(glBindTexture, "uu", (unsigned)target, (unsigned)name);
     struct sxgl_context* context = sxgl_enter("glBindTexture");
+    struct sxgl_texture* texture;
+    int dimensions;
 
     if (context == 0) {
         return;
     }
-    if (target != GL_TEXTURE_2D) {
-        sxgl_raise(context, GL_INVALID_ENUM, "glBindTexture", "only GL_TEXTURE_2D");
+    if (target != GL_TEXTURE_1D && target != GL_TEXTURE_2D) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glBindTexture", "GL_TEXTURE_1D or GL_TEXTURE_2D");
         return;
     }
-    if (name != 0 && sxgl_texture_object(context, name) == 0) {
+    dimensions = target == GL_TEXTURE_1D ? 1 : 2;
+    texture = sxgl_texture_object(context, name);
+    if (name != 0 && texture == 0) {
         /* Binding an unused name creates the object, as in GL. */
-        struct sxgl_texture* texture;
         if (sxgl_texture_reserve(context, name) != 0) {
             sxgl_raise(context, GL_OUT_OF_MEMORY, "glBindTexture", 0);
             return;
@@ -3243,10 +3289,20 @@ void glBindTexture(GLenum target, GLuint name)
         sxgl_texture_init(texture);
         context->textures[name - 1] = texture;
     }
-    if (name != 0) {
-        sxgl_texture_object(context, name)->bound = 1;
+    if (texture != 0) {
+        /* The first bind gives a texture its dimensions for good. */
+        if (texture->dimensions != 0 && texture->dimensions != dimensions) {
+            sxgl_raise(context, GL_INVALID_OPERATION, "glBindTexture", "the texture has the other dimensions");
+            return;
+        }
+        texture->dimensions = dimensions;
+        texture->bound = 1;
     }
-    context->bound_texture = name;
+    if (dimensions == 1) {
+        context->bound_texture_1d = name;
+    } else {
+        context->bound_texture = name;
+    }
     context->pipeline_dirty = 1;
 }
 
@@ -3942,13 +3998,44 @@ static uint32_t sxgl_make_texel(GLenum base_format, double rgba[4])
         ((uint32_t)sxgl_to_byte((float)rgba[1]) << 8) | (uint32_t)sxgl_to_byte((float)rgba[2]);
 }
 
+/* Fills what of the ring the image does not define: all of it without a
+ * border, and above and below a 1D image, which has no border there (and is
+ * never sampled there, sxgl_t_over_w). */
+static void sxgl_fill_ring(const struct sxgl_texture* texture, struct sxgl_texture_level* level)
+{
+    double rgba[4];
+    uint32_t texel;
+    int x, y;
+
+    if (level->texels == 0) {
+        return;
+    }
+    for (x = 0; x < 4; ++x) {
+        rgba[x] = texture->border_colour[x];
+    }
+    texel = sxgl_make_texel(level->base_format, rgba);
+    for (y = -1; y <= level->height; ++y) {
+        int ring_row = y < 0 || y == level->height;
+        if (level->border != 0 && !(texture->dimensions == 1 && ring_row)) {
+            continue;
+        }
+        for (x = -1; x <= level->width; ++x) {
+            if (ring_row || x < 0 || x == level->width) {
+                level->origin[(ptrdiff_t)y * level->pitch + x] = texel;
+            }
+        }
+    }
+}
+
+/* Writes width by height pixels at (x, y) of the image, which may start in
+ * the ring (the border). */
 static void sxgl_copy_texels(const struct sxgl_context* context, struct sxgl_texture_level* level, int x, int y,
     int width, int height, const struct sxgl_pixel_layout* layout, const void* pixels)
 {
     int row, column;
 
     for (row = 0; row < height; ++row) {
-        uint32_t* out = level->texels + (size_t)(y + row) * (size_t)level->width + (size_t)x;
+        uint32_t* out = level->origin + (ptrdiff_t)(y + row) * level->pitch + x;
         for (column = 0; column < width; ++column) {
             double rgba[4];
             sxgl_unpack_pixel(layout, pixels, column, row, rgba);
@@ -3962,7 +4049,18 @@ static void sxgl_copy_texels(const struct sxgl_context* context, struct sxgl_tex
     }
 }
 
-/* The checks glTexImage2D and glCopyTexImage2D share. */
+/* The dimensions a target names, and whether it is a proxy: 0 when it is
+ * neither 1D nor 2D. */
+static int sxgl_target_dimensions(GLenum target, int* proxy)
+{
+    *proxy = target == GL_PROXY_TEXTURE_1D || target == GL_PROXY_TEXTURE_2D;
+    if (target == GL_TEXTURE_1D || target == GL_PROXY_TEXTURE_1D) {
+        return 1;
+    }
+    return target == GL_TEXTURE_2D || target == GL_PROXY_TEXTURE_2D ? 2 : 0;
+}
+
+/* The checks the image calls share. */
 static int sxgl_tex_image_valid(struct sxgl_context* context, GLint level, GLsizei width, GLsizei height, GLint border,
     const char* call)
 {
@@ -3970,8 +4068,8 @@ static int sxgl_tex_image_valid(struct sxgl_context* context, GLint level, GLsiz
         sxgl_raise(context, GL_INVALID_VALUE, call, "level outside [0, log2(GL_MAX_TEXTURE_SIZE)]");
         return 0;
     }
-    if (border != 0) {
-        sxgl_raise(context, GL_INVALID_VALUE, call, "no texture borders");
+    if (border != 0 && border != 1) {
+        sxgl_raise(context, GL_INVALID_VALUE, call, "border 0 or 1");
         return 0;
     }
     if (width < 0 || height < 0) {
@@ -3981,47 +4079,119 @@ static int sxgl_tex_image_valid(struct sxgl_context* context, GLint level, GLsiz
     return 1;
 }
 
-/* Zero is a size too: the null texture. */
-static int sxgl_tex_size_valid(GLsizei width, GLsizei height)
+/* A size, border included: a power of two up to 1024 plus the border on
+ * each side, or 0, the null texture. */
+static int sxgl_tex_size_valid(GLsizei size, GLint border)
 {
-    return width >= 0 && height >= 0 && (width & (width - 1)) == 0 && (height & (height - 1)) == 0 &&
-        width <= SXGL_MAX_TEXTURE_SIZE && height <= SXGL_MAX_TEXTURE_SIZE;
+    GLsizei inner = size - 2 * border;
+    return size == 0 || (inner > 0 && (inner & (inner - 1)) == 0 && inner <= SXGL_MAX_TEXTURE_SIZE);
 }
 
-/* An image of that size, cleared; 0 after raising the error. Built aside and swapped in by sxgl_tex_replace: the sampler never
- * sees a half-made image (the immutable resource of D3D, behind GL's mutable
- * call). */
-static int sxgl_tex_prepare(struct sxgl_context* context, struct sxgl_texture_level* image, GLint internal_format,
-    GLsizei width, GLsizei height, const char* call)
+/* An image of that size (border included; a 1D one is given height 1),
+ * cleared; 0 after raising the error. Built aside and swapped in by
+ * sxgl_tex_replace: the sampler never sees a half-made image (the immutable
+ * resource of D3D, behind GL's mutable call). */
+static int sxgl_tex_prepare(struct sxgl_context* context, struct sxgl_texture_level* image, int dimensions,
+    GLint internal_format, GLsizei width, GLsizei height, GLint border, const char* call)
 {
+    size_t count;
+
     memset(image, 0, sizeof(*image));
-    if (!sxgl_tex_size_valid(width, height)) {
-        sxgl_raise(context, GL_INVALID_VALUE, call, "size is not a power of two up to 1024");
+    if (!sxgl_tex_size_valid(width, border) || (dimensions == 2 && !sxgl_tex_size_valid(height, border))) {
+        sxgl_raise(context, GL_INVALID_VALUE, call, "size is not a power of two up to 1024 plus the border");
         return 0;
     }
     image->internal_format = internal_format;
     image->base_format = sxgl_base_format(internal_format);
-    image->width = width;
-    image->height = height;
-    if (width != 0 && height != 0) {
-        image->texels = (uint32_t*)malloc((size_t)width * (size_t)height * sizeof(uint32_t));
-        if (image->texels == 0) {
-            sxgl_raise(context, GL_OUT_OF_MEMORY, call, 0);
-            return 0;
-        }
-        memset(image->texels, 0, (size_t)width * (size_t)height * sizeof(uint32_t));
+    if (width == 0 || height == 0) {
+        return 1;
     }
+    image->border = border;
+    image->width = width - 2 * border;
+    image->height = dimensions == 2 ? height - 2 * border : 1;
+    image->pitch = image->width + 2;
+    count = (size_t)image->pitch * (size_t)(image->height + 2);
+    image->texels = (uint32_t*)malloc(count * sizeof(uint32_t));
+    if (image->texels == 0) {
+        sxgl_raise(context, GL_OUT_OF_MEMORY, call, 0);
+        return 0;
+    }
+    memset(image->texels, 0, count * sizeof(uint32_t));
+    image->origin = image->texels + image->pitch + 1;
     return 1;
 }
 
-static void sxgl_tex_replace(struct sxgl_context* context, GLint level, const struct sxgl_texture_level* image)
+static void sxgl_tex_replace(struct sxgl_context* context, struct sxgl_texture* texture, GLint level,
+    struct sxgl_texture_level* image)
 {
-    struct sxgl_texture* texture = sxgl_bound_texture(context);
-
+    sxgl_fill_ring(texture, image);
     free(texture->levels[level].texels);
     texture->levels[level] = *image;
     texture->generation += 1u;
     context->pipeline_dirty = 1;
+}
+
+static void sxgl_tex_image(GLenum target, int expected, GLint level, GLint internal_format, GLsizei width,
+    GLsizei height, GLint border, GLenum format, GLenum type, const GLvoid* pixels, const char* call)
+{
+    struct sxgl_context* context = sxgl_enter(call);
+    struct sxgl_texture_level image;
+    struct sxgl_pixel_layout layout;
+    int proxy;
+    int dimensions = sxgl_target_dimensions(target, &proxy);
+
+    if (context == 0) {
+        return;
+    }
+    if (dimensions != expected || format == GL_DEPTH_COMPONENT || format == GL_STENCIL_INDEX) {
+        sxgl_raise(context, GL_INVALID_ENUM, call, "invalid target or pixel format");
+        return;
+    }
+    if (sxgl_base_format(internal_format) == 0) {
+        sxgl_raise(context, GL_INVALID_VALUE, call, "unsupported internal format");
+        return;
+    }
+    if (!sxgl_tex_image_valid(context, level, width, height, border, call)) {
+        return;
+    }
+    if (proxy) {
+        struct sxgl_texture_level* answer = &context->proxies[dimensions - 1][level];
+        if (!sxgl_pixel_layout(context, &layout, context->unpack, format, type, 0, 0, call)) {
+            return;
+        }
+        memset(answer, 0, sizeof(*answer));
+        if (width != 0 && height != 0 && sxgl_tex_size_valid(width, border) &&
+            (dimensions == 1 || sxgl_tex_size_valid(height, border))) {
+            answer->internal_format = internal_format;
+            answer->base_format = sxgl_base_format(internal_format);
+            answer->border = border;
+            answer->width = width - 2 * border;
+            answer->height = dimensions == 2 ? height - 2 * border : 1;
+        }
+        return;
+    }
+    if (!sxgl_pixel_layout(context, &layout, context->unpack, format, type, pixels != 0 ? width : 0,
+            pixels != 0 ? height : 0, call) ||
+        !sxgl_tex_prepare(context, &image, dimensions, internal_format, width, height, border, call)) {
+        return;
+    }
+    if (pixels != 0 && image.texels != 0) {
+        sxgl_copy_texels(context, &image, -border, dimensions == 2 ? -border : 0, width, height, &layout, pixels);
+    }
+    sxgl_tex_replace(context, sxgl_target_texture(context, dimensions), level, &image);
+}
+
+void glTexImage1D(GLenum target, GLint level, GLint internal_format, GLsizei width, GLint border, GLenum format,
+    GLenum type, const GLvoid* pixels)
+{
+    /* A proxy is answered at once, never recorded (section 5.4). */
+    if (target != GL_PROXY_TEXTURE_1D) {
+        /* A size that will be refused is not read: the program may not have it. */
+        SXGL_SAVE_IMAGE(glTexImage1D, format, type, width, 1, width <= SXGL_MAX_TEXTURE_SIZE + 2 ? pixels : 0,
+            "uuuuuuub", (unsigned)target, (unsigned)level, (unsigned)internal_format, (unsigned)width,
+            (unsigned)border, (unsigned)format, (unsigned)type);
+    }
+    sxgl_tex_image(target, 1, level, internal_format, width, 1, border, format, type, pixels, "glTexImage1D");
 }
 
 void glTexImage2D(GLenum target, GLint level, GLint internal_format, GLsizei width, GLsizei height, GLint border,
@@ -4031,93 +4201,66 @@ void glTexImage2D(GLenum target, GLint level, GLint internal_format, GLsizei wid
     if (target != GL_PROXY_TEXTURE_2D) {
         /* A size that will be refused is not read: the program may not have it. */
         SXGL_SAVE_IMAGE(glTexImage2D, format, type, width, height,
-            width <= SXGL_MAX_TEXTURE_SIZE && height <= SXGL_MAX_TEXTURE_SIZE ? pixels : 0, "uuuuuuuub",
+            width <= SXGL_MAX_TEXTURE_SIZE + 2 && height <= SXGL_MAX_TEXTURE_SIZE + 2 ? pixels : 0, "uuuuuuuub",
             (unsigned)target, (unsigned)level, (unsigned)internal_format, (unsigned)width, (unsigned)height,
             (unsigned)border, (unsigned)format, (unsigned)type);
     }
-    struct sxgl_context* context = sxgl_enter("glTexImage2D");
-    struct sxgl_texture_level image;
-    struct sxgl_pixel_layout layout;
-
-    if (context == 0) {
-        return;
-    }
-    if ((target != GL_TEXTURE_2D && target != GL_PROXY_TEXTURE_2D) || format == GL_DEPTH_COMPONENT ||
-        format == GL_STENCIL_INDEX) {
-        sxgl_raise(context, GL_INVALID_ENUM, "glTexImage2D", "invalid target or pixel format");
-        return;
-    }
-    if (sxgl_base_format(internal_format) == 0) {
-        sxgl_raise(context, GL_INVALID_VALUE, "glTexImage2D", "unsupported internal format");
-        return;
-    }
-    if (!sxgl_tex_image_valid(context, level, width, height, border, "glTexImage2D")) {
-        return;
-    }
-    if (target == GL_PROXY_TEXTURE_2D) {
-        struct sxgl_texture_level* proxy = &context->proxy_2d[level];
-        if (!sxgl_pixel_layout(context, &layout, context->unpack, format, type, 0, 0, "glTexImage2D")) {
-            return;
-        }
-        memset(proxy, 0, sizeof(*proxy));
-        if (sxgl_tex_size_valid(width, height)) {
-            proxy->internal_format = internal_format;
-            proxy->base_format = sxgl_base_format(internal_format);
-            proxy->width = width;
-            proxy->height = height;
-        }
-        return;
-    }
-    if (!sxgl_tex_size_valid(width, height)) {
-        sxgl_raise(context, GL_INVALID_VALUE, "glTexImage2D", "size is not a power of two up to 1024");
-        return;
-    }
-    if (!sxgl_pixel_layout(context, &layout, context->unpack, format, type,
-            pixels != 0 ? width : 0, pixels != 0 ? height : 0, "glTexImage2D") ||
-        !sxgl_tex_prepare(context, &image, internal_format, width, height, "glTexImage2D")) {
-        return;
-    }
-    if (pixels != 0) {
-        sxgl_copy_texels(context, &image, 0, 0, width, height, &layout, pixels);
-    }
-    sxgl_tex_replace(context, level, &image);
+    sxgl_tex_image(target, 2, level, internal_format, width, height, border, format, type, pixels, "glTexImage2D");
 }
 
-void glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format,
-    GLenum type, const GLvoid* pixels)
+/* The level a sub-image call writes, after its checks: x and y may reach
+ * into the border. NULL after raising the error. */
+static struct sxgl_texture_level* sxgl_sub_image_level(struct sxgl_context* context, GLenum target, int expected,
+    GLint level, GLint x, GLint y, GLsizei width, GLsizei height, struct sxgl_texture** texture, const char* call)
 {
-    SXGL_SAVE_IMAGE(glTexSubImage2D, format, type, width, height,
-        width <= SXGL_MAX_TEXTURE_SIZE && height <= SXGL_MAX_TEXTURE_SIZE ? pixels : 0, "uuuuuuuub", (unsigned)target,
-        (unsigned)level, (unsigned)x, (unsigned)y, (unsigned)width, (unsigned)height, (unsigned)format,
-        (unsigned)type);
-    struct sxgl_context* context = sxgl_enter("glTexSubImage2D");
+    struct sxgl_texture_level* image;
+    int proxy;
+    int b;
+
+    if (sxgl_target_dimensions(target, &proxy) != expected || proxy) {
+        sxgl_raise(context, GL_INVALID_ENUM, call, expected == 1 ? "only GL_TEXTURE_1D" : "only GL_TEXTURE_2D");
+        return 0;
+    }
+    if (level < 0 || level >= SXGL_MAX_TEXTURE_LEVELS) {
+        sxgl_raise(context, GL_INVALID_VALUE, call, "level outside [0, log2(GL_MAX_TEXTURE_SIZE)]");
+        return 0;
+    }
+    *texture = sxgl_target_texture(context, expected);
+    image = &(*texture)->levels[level];
+    if (image->texels == 0) {
+        sxgl_raise(context, GL_INVALID_OPERATION, call, "no image defined at that level");
+        return 0;
+    }
+    b = image->border;
+    if (width < 0 || height < 0 || x < -b || (int64_t)x + width > (int64_t)image->width + b ||
+        (expected == 2 && (y < -b || (int64_t)y + height > (int64_t)image->height + b))) {
+        sxgl_raise(context, GL_INVALID_VALUE, call, "outside the image");
+        return 0;
+    }
+    return image;
+}
+
+static void sxgl_tex_sub_image(GLenum target, int expected, GLint level, GLint x, GLint y, GLsizei width,
+    GLsizei height, GLenum format, GLenum type, const GLvoid* pixels, const char* call)
+{
+    struct sxgl_context* context = sxgl_enter(call);
     struct sxgl_texture* texture;
     struct sxgl_texture_level* image;
     struct sxgl_pixel_layout layout;
+    int proxy;
 
     if (context == 0) {
         return;
     }
-    if (target != GL_TEXTURE_2D || format == GL_DEPTH_COMPONENT || format == GL_STENCIL_INDEX) {
-        sxgl_raise(context, GL_INVALID_ENUM, "glTexSubImage2D", "invalid target or pixel format");
+    if (sxgl_target_dimensions(target, &proxy) == expected && !proxy &&
+        (format == GL_DEPTH_COMPONENT || format == GL_STENCIL_INDEX)) {
+        sxgl_raise(context, GL_INVALID_ENUM, call, "invalid pixel format");
         return;
     }
-    if (level < 0 || level >= SXGL_MAX_TEXTURE_LEVELS) {
-        sxgl_raise(context, GL_INVALID_VALUE, "glTexSubImage2D", "level outside [0, log2(GL_MAX_TEXTURE_SIZE)]");
-        return;
-    }
-    texture = sxgl_bound_texture(context);
-    image = &texture->levels[level];
-    if (image->texels == 0) {
-        sxgl_raise(context, GL_INVALID_OPERATION, "glTexSubImage2D", "no image defined at that level");
-        return;
-    }
-    if (x < 0 || y < 0 || width < 0 || height < 0 || x > image->width - width || y > image->height - height) {
-        sxgl_raise(context, GL_INVALID_VALUE, "glTexSubImage2D", "outside the image");
-        return;
-    }
-    if (!sxgl_pixel_layout(context, &layout, context->unpack, format, type,
-            pixels != 0 ? width : 0, pixels != 0 ? height : 0, "glTexSubImage2D") ||
+    image = sxgl_sub_image_level(context, target, expected, level, x, y, width, height, &texture, call);
+    if (image == 0 ||
+        !sxgl_pixel_layout(context, &layout, context->unpack, format, type, pixels != 0 ? width : 0,
+            pixels != 0 ? height : 0, call) ||
         pixels == 0 || width == 0 || height == 0) {
         return;
     }
@@ -4125,7 +4268,26 @@ void glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei width
     texture->generation += 1u;
 }
 
-/* The framebuffer as texels of `image`, from (x, y). What lies outside the
+void glTexSubImage1D(GLenum target, GLint level, GLint x, GLsizei width, GLenum format, GLenum type,
+    const GLvoid* pixels)
+{
+    SXGL_SAVE_IMAGE(glTexSubImage1D, format, type, width, 1, width <= SXGL_MAX_TEXTURE_SIZE + 2 ? pixels : 0,
+        "uuuuuub", (unsigned)target, (unsigned)level, (unsigned)x, (unsigned)width, (unsigned)format, (unsigned)type);
+    sxgl_tex_sub_image(target, 1, level, x, 0, width, 1, format, type, pixels, "glTexSubImage1D");
+}
+
+void glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format,
+    GLenum type, const GLvoid* pixels)
+{
+    SXGL_SAVE_IMAGE(glTexSubImage2D, format, type, width, height,
+        width <= SXGL_MAX_TEXTURE_SIZE + 2 && height <= SXGL_MAX_TEXTURE_SIZE + 2 ? pixels : 0, "uuuuuuuub",
+        (unsigned)target, (unsigned)level, (unsigned)x, (unsigned)y, (unsigned)width, (unsigned)height,
+        (unsigned)format, (unsigned)type);
+    sxgl_tex_sub_image(target, 2, level, x, y, width, height, format, type, pixels, "glTexSubImage2D");
+}
+
+/* The framebuffer as texels of `image`, from (x, y) to the image's
+ * (x_offset, y_offset), which may be in the border. What lies outside the
  * framebuffer is undefined in GL: it keeps what the image had. 0 when the
  * transfer failed. */
 static int sxgl_copy_frame(struct sxgl_context* context, struct sxgl_texture_level* image, GLint x_offset,
@@ -4138,7 +4300,7 @@ static int sxgl_copy_frame(struct sxgl_context* context, struct sxgl_texture_lev
         return region.x0 >= region.x1 || region.y0 >= region.y1;
     }
     for (row = region.y0; row < region.y1; ++row) {
-        uint32_t* out = image->texels + (size_t)(y_offset + (int)((int64_t)row - y)) * (size_t)image->width;
+        uint32_t* out = image->origin + (ptrdiff_t)(y_offset + (int)((int64_t)row - y)) * image->pitch;
         for (column = region.x0; column < region.x1; ++column) {
             double rgba[4];
             sxgl_frame_values(sxgl_read_frame_pixel(context, &region, GL_RGBA, column, row), GL_RGBA, rgba);
@@ -4149,31 +4311,71 @@ static int sxgl_copy_frame(struct sxgl_context* context, struct sxgl_texture_lev
     return 1;
 }
 
+static void sxgl_copy_tex_image(GLenum target, int expected, GLint level, GLenum internal_format, GLint x, GLint y,
+    GLsizei width, GLsizei height, GLint border, const char* call)
+{
+    struct sxgl_context* context = sxgl_enter(call);
+    struct sxgl_texture_level image;
+    int proxy;
+
+    if (context == 0) {
+        return;
+    }
+    /* Unlike glTexImage, 1 to 4 are not internal formats here. */
+    if (sxgl_target_dimensions(target, &proxy) != expected || proxy || internal_format <= 4 ||
+        sxgl_base_format((GLint)internal_format) == 0) {
+        sxgl_raise(context, GL_INVALID_ENUM, call, "invalid target or internal format");
+        return;
+    }
+    if (!sxgl_tex_image_valid(context, level, width, height, border, call) ||
+        !sxgl_tex_prepare(context, &image, expected, (GLint)internal_format, width, height, border, call)) {
+        return;
+    }
+    if (image.texels != 0 &&
+        !sxgl_copy_frame(context, &image, -border, expected == 2 ? -border : 0, x, y, width, height, call)) {
+        free(image.texels);
+        return;
+    }
+    sxgl_tex_replace(context, sxgl_target_texture(context, expected), level, &image);
+}
+
+void glCopyTexImage1D(GLenum target, GLint level, GLenum internal_format, GLint x, GLint y, GLsizei width,
+    GLint border)
+{
+    SXGL_SAVE(glCopyTexImage1D, "uuuuuuu", (unsigned)target, (unsigned)level, (unsigned)internal_format, (unsigned)x,
+        (unsigned)y, (unsigned)width, (unsigned)border);
+    sxgl_copy_tex_image(target, 1, level, internal_format, x, y, width, 1, border, "glCopyTexImage1D");
+}
+
 void glCopyTexImage2D(GLenum target, GLint level, GLenum internal_format, GLint x, GLint y, GLsizei width,
     GLsizei height, GLint border)
 {
     SXGL_SAVE(glCopyTexImage2D, "uuuuuuuu", (unsigned)target, (unsigned)level, (unsigned)internal_format, (unsigned)x,
         (unsigned)y, (unsigned)width, (unsigned)height, (unsigned)border);
-    struct sxgl_context* context = sxgl_enter("glCopyTexImage2D");
-    struct sxgl_texture_level image;
+    sxgl_copy_tex_image(target, 2, level, internal_format, x, y, width, height, border, "glCopyTexImage2D");
+}
+
+static void sxgl_copy_tex_sub_image(GLenum target, int expected, GLint level, GLint x_offset, GLint y_offset, GLint x,
+    GLint y, GLsizei width, GLsizei height, const char* call)
+{
+    struct sxgl_context* context = sxgl_enter(call);
+    struct sxgl_texture* texture;
+    struct sxgl_texture_level* image;
 
     if (context == 0) {
         return;
     }
-    /* Unlike glTexImage2D, 1 to 4 are not internal formats here. */
-    if (target != GL_TEXTURE_2D || internal_format <= 4 || sxgl_base_format((GLint)internal_format) == 0) {
-        sxgl_raise(context, GL_INVALID_ENUM, "glCopyTexImage2D", "invalid target or internal format");
-        return;
+    image = sxgl_sub_image_level(context, target, expected, level, x_offset, y_offset, width, height, &texture, call);
+    if (image != 0 && sxgl_copy_frame(context, image, x_offset, y_offset, x, y, width, height, call)) {
+        texture->generation += 1u;
     }
-    if (!sxgl_tex_image_valid(context, level, width, height, border, "glCopyTexImage2D") ||
-        !sxgl_tex_prepare(context, &image, (GLint)internal_format, width, height, "glCopyTexImage2D")) {
-        return;
-    }
-    if (!sxgl_copy_frame(context, &image, 0, 0, x, y, width, height, "glCopyTexImage2D")) {
-        free(image.texels);
-        return;
-    }
-    sxgl_tex_replace(context, level, &image);
+}
+
+void glCopyTexSubImage1D(GLenum target, GLint level, GLint x_offset, GLint x, GLint y, GLsizei width)
+{
+    SXGL_SAVE(glCopyTexSubImage1D, "uuuuuu", (unsigned)target, (unsigned)level, (unsigned)x_offset, (unsigned)x,
+        (unsigned)y, (unsigned)width);
+    sxgl_copy_tex_sub_image(target, 1, level, x_offset, 0, x, y, width, 1, "glCopyTexSubImage1D");
 }
 
 void glCopyTexSubImage2D(GLenum target, GLint level, GLint x_offset, GLint y_offset, GLint x, GLint y, GLsizei width,
@@ -4181,35 +4383,7 @@ void glCopyTexSubImage2D(GLenum target, GLint level, GLint x_offset, GLint y_off
 {
     SXGL_SAVE(glCopyTexSubImage2D, "uuuuuuuu", (unsigned)target, (unsigned)level, (unsigned)x_offset,
         (unsigned)y_offset, (unsigned)x, (unsigned)y, (unsigned)width, (unsigned)height);
-    struct sxgl_context* context = sxgl_enter("glCopyTexSubImage2D");
-    struct sxgl_texture* texture;
-    struct sxgl_texture_level* image;
-
-    if (context == 0) {
-        return;
-    }
-    if (target != GL_TEXTURE_2D) {
-        sxgl_raise(context, GL_INVALID_ENUM, "glCopyTexSubImage2D", "only GL_TEXTURE_2D");
-        return;
-    }
-    if (level < 0 || level >= SXGL_MAX_TEXTURE_LEVELS) {
-        sxgl_raise(context, GL_INVALID_VALUE, "glCopyTexSubImage2D", "level outside [0, log2(GL_MAX_TEXTURE_SIZE)]");
-        return;
-    }
-    texture = sxgl_bound_texture(context);
-    image = &texture->levels[level];
-    if (image->texels == 0) {
-        sxgl_raise(context, GL_INVALID_OPERATION, "glCopyTexSubImage2D", "no image defined at that level");
-        return;
-    }
-    if (x_offset < 0 || y_offset < 0 || width < 0 || height < 0 || x_offset > image->width - width ||
-        y_offset > image->height - height) {
-        sxgl_raise(context, GL_INVALID_VALUE, "glCopyTexSubImage2D", "outside the image");
-        return;
-    }
-    if (sxgl_copy_frame(context, image, x_offset, y_offset, x, y, width, height, "glCopyTexSubImage2D")) {
-        texture->generation += 1u;
-    }
+    sxgl_copy_tex_sub_image(target, 2, level, x_offset, y_offset, x, y, width, height, "glCopyTexSubImage2D");
 }
 
 void glGetTexImage(GLenum target, GLint level, GLenum format, GLenum type, GLvoid* pixels)
@@ -4217,12 +4391,13 @@ void glGetTexImage(GLenum target, GLint level, GLenum format, GLenum type, GLvoi
     struct sxgl_context* context = sxgl_enter("glGetTexImage");
     const struct sxgl_texture_level* image;
     struct sxgl_pixel_layout layout;
-    int row, column;
+    int row, column, proxy, dimensions, b, rows;
 
     if (context == 0) {
         return;
     }
-    if (target != GL_TEXTURE_2D || format == GL_COLOR_INDEX || format == GL_STENCIL_INDEX ||
+    dimensions = sxgl_target_dimensions(target, &proxy);
+    if (dimensions == 0 || proxy || format == GL_COLOR_INDEX || format == GL_STENCIL_INDEX ||
         format == GL_DEPTH_COMPONENT) {
         sxgl_raise(context, GL_INVALID_ENUM, "glGetTexImage", "invalid target or pixel format");
         return;
@@ -4231,14 +4406,18 @@ void glGetTexImage(GLenum target, GLint level, GLenum format, GLenum type, GLvoi
         sxgl_raise(context, GL_INVALID_VALUE, "glGetTexImage", "level outside [0, log2(GL_MAX_TEXTURE_SIZE)]");
         return;
     }
-    image = &sxgl_bound_texture(context)->levels[level];
-    if (!sxgl_pixel_layout(context, &layout, context->pack, format, type, image->width, image->height,
+    image = &sxgl_target_texture(context, dimensions)->levels[level];
+    b = image->border;
+    rows = dimensions == 2 ? image->height + 2 * b : 1;
+    if (!sxgl_pixel_layout(context, &layout, context->pack, format, type, image->width + 2 * b, rows,
             "glGetTexImage") || image->texels == 0 || pixels == 0) {
         return;
     }
-    for (row = 0; row < image->height; ++row) {
-        for (column = 0; column < image->width; ++column) {
-            uint32_t texel = image->texels[(size_t)row * (size_t)image->width + (size_t)column];
+    /* The border comes back with the image. */
+    for (row = 0; row < rows; ++row) {
+        const uint32_t* in = image->origin + (ptrdiff_t)(row - (dimensions == 2 ? b : 0)) * image->pitch - b;
+        for (column = 0; column < image->width + 2 * b; ++column) {
+            uint32_t texel = in[column];
             double rgba[4] = {((texel >> 16) & 0xffu) / 255.0, ((texel >> 8) & 0xffu) / 255.0, (texel & 0xffu) / 255.0,
                 (texel >> 24) / 255.0};
 
@@ -4269,28 +4448,31 @@ static int sxgl_get_tex_level(GLenum target, GLint level, GLenum name, GLint* ou
     struct sxgl_context* context = sxgl_enter(call);
     const struct sxgl_texture_level* image;
     GLenum base;
-    int has;
+    int has, proxy, dimensions;
 
     if (context == 0) {
         return 0;
     }
-    if (target != GL_TEXTURE_2D && target != GL_PROXY_TEXTURE_2D) {
-        sxgl_raise(context, GL_INVALID_ENUM, call, "GL_TEXTURE_2D or its proxy");
+    dimensions = sxgl_target_dimensions(target, &proxy);
+    if (dimensions == 0) {
+        sxgl_raise(context, GL_INVALID_ENUM, call, "a texture target or its proxy");
         return 0;
     }
     if (level < 0 || level >= SXGL_MAX_TEXTURE_LEVELS) {
         sxgl_raise(context, GL_INVALID_VALUE, call, "level outside [0, log2(GL_MAX_TEXTURE_SIZE)]");
         return 0;
     }
-    image = target == GL_TEXTURE_2D ? &sxgl_bound_texture(context)->levels[level] : &context->proxy_2d[level];
+    image = proxy ? &context->proxies[dimensions - 1][level] : &sxgl_target_texture(context, dimensions)->levels[level];
     base = image->base_format;
     switch (name) {
-    case GL_TEXTURE_WIDTH: *out = image->width; return 1;
-    case GL_TEXTURE_HEIGHT: *out = image->height; return 1;
-    case GL_TEXTURE_BORDER: *out = 0; return 1;
+    case GL_TEXTURE_WIDTH: *out = image->width != 0 ? image->width + 2 * image->border : 0; return 1;
+    case GL_TEXTURE_HEIGHT:
+        *out = image->height == 0 ? 0 : dimensions == 2 ? image->height + 2 * image->border : 1;
+        return 1;
+    case GL_TEXTURE_BORDER: *out = image->border; return 1;
     case GL_TEXTURE_INTERNAL_FORMAT:
         /* 1 is the initial value; a refused proxy's is 0, as all its state. */
-        *out = image->internal_format != 0 || target == GL_PROXY_TEXTURE_2D ? image->internal_format : 1;
+        *out = image->internal_format != 0 || proxy ? image->internal_format : 1;
         return 1;
     case GL_TEXTURE_RED_SIZE:
     case GL_TEXTURE_GREEN_SIZE:
@@ -4392,15 +4574,18 @@ void glTexParameteri(GLenum target, GLenum name, GLint value)
     SXGL_SAVE(glTexParameteri, "uuu", (unsigned)target, (unsigned)name, (unsigned)value);
     struct sxgl_context* context = sxgl_enter("glTexParameteri");
     struct sxgl_texture* texture;
+    int proxy;
+    int dimensions;
 
     if (context == 0) {
         return;
     }
-    if (target != GL_TEXTURE_2D) {
-        sxgl_raise(context, GL_INVALID_ENUM, "glTexParameteri", "only GL_TEXTURE_2D");
+    dimensions = sxgl_target_dimensions(target, &proxy);
+    if (dimensions == 0 || proxy) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glTexParameteri", "GL_TEXTURE_1D or GL_TEXTURE_2D");
         return;
     }
-    texture = sxgl_bound_texture(context);
+    texture = sxgl_target_texture(context, dimensions);
     switch (name) {
     case GL_TEXTURE_MIN_FILTER:
     case GL_TEXTURE_MAG_FILTER:
@@ -4422,8 +4607,6 @@ void glTexParameteri(GLenum target, GLenum name, GLint value)
             sxgl_raise(context, GL_INVALID_ENUM, "glTexParameteri", "wrap mode");
             return;
         }
-        /* With no border texels, GL_CLAMP and GL_CLAMP_TO_EDGE sample the
-         * same: both end at the edge texel. */
         if (name == GL_TEXTURE_WRAP_S) {
             texture->wrap_s = (GLenum)value;
         } else {
@@ -4465,53 +4648,110 @@ void glTexParameterf(GLenum target, GLenum name, GLfloat value)
     }
     SXGL_SAVE(glTexParameterf, "uud", (unsigned)target, (unsigned)name, (double)value);
     struct sxgl_context* context = sxgl_enter("glTexParameterf");
+    int proxy;
+    int dimensions;
 
     if (context == 0) {
         return;
     }
-    if (target != GL_TEXTURE_2D) {
-        sxgl_raise(context, GL_INVALID_ENUM, "glTexParameterf", "only GL_TEXTURE_2D");
+    dimensions = sxgl_target_dimensions(target, &proxy);
+    if (dimensions == 0 || proxy) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glTexParameterf", "GL_TEXTURE_1D or GL_TEXTURE_2D");
         return;
     }
-    sxgl_bound_texture(context)->priority = sxgl_clamp01(value);
+    sxgl_target_texture(context, dimensions)->priority = sxgl_clamp01(value);
+}
+
+/* GL_TEXTURE_BORDER_COLOR, the one vector parameter. */
+static void sxgl_tex_border_colour(GLenum target, const GLfloat* values)
+{
+    SXGL_SAVE(glTexParameterfv, "uub", (unsigned)target, (unsigned)GL_TEXTURE_BORDER_COLOR, (const void*)values,
+        4 * sizeof(*values));
+    struct sxgl_context* context = sxgl_enter("glTexParameterfv");
+    struct sxgl_texture* texture;
+    int proxy;
+    int dimensions;
+    int index;
+
+    if (context == 0) {
+        return;
+    }
+    dimensions = sxgl_target_dimensions(target, &proxy);
+    if (dimensions == 0 || proxy) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glTexParameterfv", "GL_TEXTURE_1D or GL_TEXTURE_2D");
+        return;
+    }
+    texture = sxgl_target_texture(context, dimensions);
+    for (index = 0; index < 4; ++index) {
+        texture->border_colour[index] = sxgl_clamp01(values[index]);
+    }
+    for (index = 0; index < SXGL_MAX_TEXTURE_LEVELS; ++index) {
+        sxgl_fill_ring(texture, &texture->levels[index]);
+    }
+    texture->generation += 1u;
+    context->pipeline_dirty = 1;
 }
 
 void glTexParameterfv(GLenum target, GLenum name, const GLfloat* values)
 {
-    if (values != 0) {
-        glTexParameterf(target, name, values[0]);
+    if (values == 0) {
+        return;
     }
+    if (name == GL_TEXTURE_BORDER_COLOR) {
+        sxgl_tex_border_colour(target, values);
+        return;
+    }
+    glTexParameterf(target, name, values[0]);
 }
 
 void glTexParameteriv(GLenum target, GLenum name, const GLint* values)
 {
-    if (values != 0) {
-        glTexParameteri(target, name, values[0]);
+    GLfloat colour[4];
+    int index;
+
+    if (values == 0) {
+        return;
     }
+    if (name == GL_TEXTURE_BORDER_COLOR) {
+        for (index = 0; index < 4; ++index) {
+            colour[index] = sxgl_int_to_colour(values[index]);
+        }
+        sxgl_tex_border_colour(target, colour);
+        return;
+    }
+    glTexParameteri(target, name, values[0]);
 }
 
-/* A texture parameter: 0 on error, and 2 for one that integer queries map
- * linearly, as they do colours. */
-static int sxgl_get_tex_parameter(GLenum target, GLenum name, float* out, const char* call)
+/* A texture parameter, as how many values it has: 0 on error. `*colour`
+ * says integer queries map them linearly, as they do colours. */
+static int sxgl_get_tex_parameter(GLenum target, GLenum name, float out[4], int* colour, const char* call)
 {
     struct sxgl_context* context = sxgl_enter(call);
     const struct sxgl_texture* texture;
+    int proxy;
+    int dimensions;
 
+    *colour = 0;
     if (context == 0) {
         return 0;
     }
-    if (target != GL_TEXTURE_2D) {
-        sxgl_raise(context, GL_INVALID_ENUM, call, "only GL_TEXTURE_2D");
+    dimensions = sxgl_target_dimensions(target, &proxy);
+    if (dimensions == 0 || proxy) {
+        sxgl_raise(context, GL_INVALID_ENUM, call, "GL_TEXTURE_1D or GL_TEXTURE_2D");
         return 0;
     }
-    texture = sxgl_bound_texture(context);
+    texture = sxgl_target_texture(context, dimensions);
     switch (name) {
-    case GL_TEXTURE_MIN_FILTER: *out = (float)texture->min_filter; return 1;
-    case GL_TEXTURE_MAG_FILTER: *out = (float)texture->mag_filter; return 1;
-    case GL_TEXTURE_WRAP_S: *out = (float)texture->wrap_s; return 1;
-    case GL_TEXTURE_WRAP_T: *out = (float)texture->wrap_t; return 1;
-    case GL_TEXTURE_PRIORITY: *out = texture->priority; return 2;
-    case GL_TEXTURE_RESIDENT: *out = 1.0f; return 1;
+    case GL_TEXTURE_MIN_FILTER: out[0] = (float)texture->min_filter; return 1;
+    case GL_TEXTURE_MAG_FILTER: out[0] = (float)texture->mag_filter; return 1;
+    case GL_TEXTURE_WRAP_S: out[0] = (float)texture->wrap_s; return 1;
+    case GL_TEXTURE_WRAP_T: out[0] = (float)texture->wrap_t; return 1;
+    case GL_TEXTURE_PRIORITY: out[0] = texture->priority; *colour = 1; return 1;
+    case GL_TEXTURE_RESIDENT: out[0] = 1.0f; return 1;
+    case GL_TEXTURE_BORDER_COLOR:
+        memcpy(out, texture->border_colour, sizeof(texture->border_colour));
+        *colour = 1;
+        return 4;
     default:
         sxgl_raise(context, GL_INVALID_ENUM, call, "parameter not in the subset");
         return 0;
@@ -4520,18 +4760,24 @@ static int sxgl_get_tex_parameter(GLenum target, GLenum name, float* out, const 
 
 void glGetTexParameteriv(GLenum target, GLenum name, GLint* values)
 {
-    float value;
-    int kind = values != 0 ? sxgl_get_tex_parameter(target, name, &value, "glGetTexParameteriv") : 0;
+    float found[4];
+    int colour;
+    int count = values != 0 ? sxgl_get_tex_parameter(target, name, found, &colour, "glGetTexParameteriv") : 0;
+    int index;
 
-    if (kind != 0) {
-        values[0] = kind == 2 ? sxgl_colour_to_int(value) : (GLint)value;
+    for (index = 0; index < count; ++index) {
+        values[index] = colour ? sxgl_colour_to_int(found[index]) : (GLint)found[index];
     }
 }
 
 void glGetTexParameterfv(GLenum target, GLenum name, GLfloat* values)
 {
-    if (values != 0) {
-        (void)sxgl_get_tex_parameter(target, name, values, "glGetTexParameterfv");
+    float found[4];
+    int colour;
+    int count = values != 0 ? sxgl_get_tex_parameter(target, name, found, &colour, "glGetTexParameterfv") : 0;
+
+    if (count != 0) {
+        memcpy(values, found, (size_t)count * sizeof(*values));
     }
 }
 
@@ -4929,6 +5175,8 @@ static inline int sxgl_compare(GLenum function, float left, float right)
     }
 }
 
+/* A texel's index along one axis, for GL_NEAREST: GL_CLAMP clamps the
+ * coordinate to [0, 1], so it ends at the edge texel as GL_CLAMP_TO_EDGE does. */
 static inline int sxgl_wrap(int64_t coordinate, int size, GLenum wrap)
 {
     if (wrap == GL_REPEAT) {
@@ -4943,13 +5191,32 @@ static inline int sxgl_wrap(int64_t coordinate, int size, GLenum wrap)
     return (int)coordinate;
 }
 
+/* The two texels GL_LINEAR blends along one axis, and the weight of the
+ * second, 0..255. u is in texels, 16.16. GL_CLAMP clamps u to [0, size] and
+ * may reach one texel past the image, into the ring: the border. */
+static inline void sxgl_linear_axis(int64_t u, int size, GLenum wrap, int* first, int* second, uint32_t* weight)
+{
+    int64_t uu;
+
+    if (wrap == GL_CLAMP) {
+        uu = (u < 0 ? 0 : u > ((int64_t)size << 16) ? (int64_t)size << 16 : u) - 0x8000;
+        *first = (int)(uu >> 16);
+        *second = *first + 1;
+    } else {
+        uu = u - 0x8000;
+        *first = sxgl_wrap(uu >> 16, size, wrap);
+        *second = sxgl_wrap((uu >> 16) + 1, size, wrap);
+    }
+    *weight = (uint32_t)((uu >> 8) & 0xff);
+}
+
 /* u, v in texels of `level`, 16.16; the wrap modes are the texture's. */
 static inline uint32_t sxgl_sample_nearest(
     const struct sxgl_texture* texture, const struct sxgl_texture_level* level, int64_t u, int64_t v)
 {
     int x = sxgl_wrap(u >> 16, level->width, texture->wrap_s);
     int y = sxgl_wrap(v >> 16, level->height, texture->wrap_t);
-    return level->texels[(size_t)y * (size_t)level->width + (size_t)x];
+    return level->origin[(ptrdiff_t)y * level->pitch + x];
 }
 
 static inline uint32_t sxgl_lerp_texel(uint32_t left, uint32_t right, uint32_t weight)
@@ -4964,19 +5231,16 @@ static inline uint32_t sxgl_lerp_texel(uint32_t left, uint32_t right, uint32_t w
 static inline uint32_t sxgl_sample_linear(
     const struct sxgl_texture* texture, const struct sxgl_texture_level* level, int64_t u, int64_t v)
 {
-    int64_t uu = u - 0x8000;
-    int64_t vv = v - 0x8000;
-    int x0 = sxgl_wrap(uu >> 16, level->width, texture->wrap_s);
-    int x1 = sxgl_wrap((uu >> 16) + 1, level->width, texture->wrap_s);
-    int y0 = sxgl_wrap(vv >> 16, level->height, texture->wrap_t);
-    int y1 = sxgl_wrap((vv >> 16) + 1, level->height, texture->wrap_t);
-    uint32_t fx = (uint32_t)((uu >> 8) & 0xff);
-    uint32_t fy = (uint32_t)((vv >> 8) & 0xff);
-    const uint32_t* row0 = level->texels + (size_t)y0 * (size_t)level->width;
-    const uint32_t* row1 = level->texels + (size_t)y1 * (size_t)level->width;
-    uint32_t top = sxgl_lerp_texel(row0[x0], row0[x1], fx);
-    uint32_t bottom = sxgl_lerp_texel(row1[x0], row1[x1], fx);
-    return sxgl_lerp_texel(top, bottom, fy);
+    int x0, x1, y0, y1;
+    uint32_t fx, fy;
+    const uint32_t* row0;
+    const uint32_t* row1;
+
+    sxgl_linear_axis(u, level->width, texture->wrap_s, &x0, &x1, &fx);
+    sxgl_linear_axis(v, level->height, texture->wrap_t, &y0, &y1, &fy);
+    row0 = level->origin + (ptrdiff_t)y0 * level->pitch;
+    row1 = level->origin + (ptrdiff_t)y1 * level->pitch;
+    return sxgl_lerp_texel(sxgl_lerp_texel(row0[x0], row0[x1], fx), sxgl_lerp_texel(row1[x0], row1[x1], fx), fy);
 }
 
 /* Where a pixel samples a mipmapped texture: the filter and the level or
@@ -5499,7 +5763,7 @@ static sxgl_span_fn sxgl_find_routine(uint32_t features)
 static void sxgl_validate(struct sxgl_context* context)
 {
     struct sxgl_pipeline* pipeline = &context->pipeline;
-    const struct sxgl_texture* texture = sxgl_bound_texture(context);
+    const struct sxgl_texture* texture = sxgl_active_texture(context);
     uint32_t features = 0;
     int generic = 0;
     int vary;
@@ -5532,7 +5796,7 @@ static void sxgl_validate(struct sxgl_context* context)
             generic = 1;
         }
     }
-    if (context->texture_2d && texture != 0 && sxgl_texture_levels(texture) > 0) {
+    if (texture != 0 && sxgl_texture_levels(texture) > 0) {
         features |= SXGL_F_TEX;
         pipeline->texture = texture;
         pipeline->texture_levels = sxgl_texture_levels(texture);
@@ -5741,7 +6005,15 @@ static int sxgl_use_linear(const struct sxgl_texture* texture, const struct sxgl
         s[index] = v[index]->sq * inverse * (float)texture->levels[0].width;
         t[index] = v[index]->tq * inverse * (float)texture->levels[0].height;
     }
-    texel_area = fabsf((s[1] - s[0]) * (t[2] - t[0]) - (s[2] - s[0]) * (t[1] - t[0]));
+    if (texture->dimensions == 1) {
+        /* rho is the length of the gradient of s: texels per pixel, squared,
+         * against one. */
+        float dx = (s[1] - s[0]) * (v[2]->y - v[0]->y) - (s[2] - s[0]) * (v[1]->y - v[0]->y);
+        float dy = (s[2] - s[0]) * (v[1]->x - v[0]->x) - (s[1] - s[0]) * (v[2]->x - v[0]->x);
+        texel_area = (dx * dx + dy * dy) / (4.0f * pixel_area);
+    } else {
+        texel_area = fabsf((s[1] - s[0]) * (t[2] - t[0]) - (s[2] - s[0]) * (t[1] - t[0]));
+    }
     if (texel_area > pixel_area) {
         return texture->min_filter == GL_LINEAR;
     }
@@ -6095,7 +6367,7 @@ static void sxgl_to_window(const struct sxgl_context* context, const struct sxgl
     out->inverse_w = inverse_w;
     out->q = in->tex[3] * inverse_w;
     out->sq = in->tex[0] * inverse_w;
-    out->tq = in->tex[1] * inverse_w;
+    out->tq = sxgl_t_over_w(context, in->tex[1] * inverse_w, out->q);
     for (index = 0; index < 4; ++index) {
         out->colour[index] = sxgl_clamp01(in->colour[index]) * 255.0f;
     }
@@ -6140,13 +6412,14 @@ static void sxgl_gpu_state(struct sxgl_context* context, struct sxgl_gpu_state* 
     if (context->fog) {
         memcpy(state->fog_colour, context->fog_colour, sizeof(state->fog_colour));
     }
-    if (context->texture_2d) {
-        struct sxgl_texture* texture = sxgl_bound_texture(context);
+    {
+        struct sxgl_texture* texture = sxgl_active_texture(context);
         int levels = sxgl_texture_levels(texture);
         if (levels > 0) {
             state->texture = &texture->gpu;
             for (index = 0; index < levels; ++index) {
-                state->texels[index] = texture->levels[index].texels;
+                state->texels[index] = texture->levels[index].origin;
+                state->texel_pitch[index] = texture->levels[index].pitch;
             }
             state->texture_levels = levels;
             state->texture_width = texture->levels[0].width;
@@ -6161,6 +6434,15 @@ static void sxgl_gpu_state(struct sxgl_context* context, struct sxgl_gpu_state* 
             state->mag_filter = texture->mag_filter;
             state->wrap_s = texture->wrap_s;
             state->wrap_t = texture->wrap_t;
+            state->texture_border = texture->levels[0].border;
+            if (texture->wrap_s == GL_CLAMP || texture->wrap_t == GL_CLAMP) {
+                /* The ring holds the border colour as this format keeps it. */
+                uint32_t texel = texture->levels[0].origin[-texture->levels[0].pitch - 1];
+                state->border_colour[0] = (float)((texel >> 16) & 0xffu) / 255.0f;
+                state->border_colour[1] = (float)((texel >> 8) & 0xffu) / 255.0f;
+                state->border_colour[2] = (float)(texel & 0xffu) / 255.0f;
+                state->border_colour[3] = (float)(texel >> 24) / 255.0f;
+            }
         }
     }
 
@@ -6188,7 +6470,7 @@ static int sxgl_gpu_draw(struct sxgl_context* context, const struct sxgl_vertex*
         memcpy(vertices[index].clip, source[index]->clip, sizeof(vertices[index].clip));
         memcpy(vertices[index].colour, source[index]->colour, sizeof(vertices[index].colour));
         vertices[index].tex[0] = source[index]->tex[0];
-        vertices[index].tex[1] = source[index]->tex[1];
+        vertices[index].tex[1] = sxgl_t_over_w(context, source[index]->tex[1], source[index]->tex[3]);
         vertices[index].q = source[index]->tex[3];
         if (state.texture != 0 && vertices[index].q != 1.0f) {
             state.projective = 1;
@@ -7192,7 +7474,7 @@ static struct sxgl_window_vertex sxgl_raster_fragment(const struct sxgl_context*
     fragment.z = context->raster.position[2];
     fragment.q = 1.0f;
     fragment.sq = context->raster.tex[0] * sxgl_inverse_q(context->raster.tex[3]);
-    fragment.tq = context->raster.tex[1] * sxgl_inverse_q(context->raster.tex[3]);
+    fragment.tq = sxgl_t_over_w(context, context->raster.tex[1] * sxgl_inverse_q(context->raster.tex[3]), fragment.q);
     fragment.fog = context->fog ? sxgl_fog_factor(context, context->raster.distance) : 1.0f;
     for (channel = 0; channel < 4; ++channel) {
         fragment.colour[channel] = context->raster.colour[channel] * 255.0f;
@@ -8439,13 +8721,19 @@ GLboolean glIsList(GLuint list)
 
 /* What glPushAttrib saved: `state` holds the fields of the groups in `mask`,
  * and nothing else in it is defined. */
-struct sxgl_attrib {
-    GLbitfield mask;
-    GLenum min_filter; /* the bound texture's, with GL_TEXTURE_BIT */
+struct sxgl_texture_parameters {
+    GLenum min_filter;
     GLenum mag_filter;
     GLenum wrap_s;
     GLenum wrap_t;
     float priority;
+    float border_colour[4];
+};
+
+struct sxgl_attrib {
+    GLbitfield mask;
+    /* The bound textures' with GL_TEXTURE_BIT: [0] the 1D one, [1] the 2D. */
+    struct sxgl_texture_parameters textures[2];
     struct sxgl_context state;
 };
 
@@ -8554,6 +8842,7 @@ static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context
         COPY(blend);
         COPY(scissor_test);
         COPY(line_stipple);
+        COPY(texture_1d);
         COPY(texture_2d);
         for (index = 0; index < 4; ++index) {
             COPY(tex_gen[index].enabled);
@@ -8580,7 +8869,9 @@ static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context
         COPY(lists.base);
     }
     if (mask & GL_TEXTURE_BIT) {
+        COPY(texture_1d);
         COPY(texture_2d);
+        COPY(bound_texture_1d);
         COPY(bound_texture);
         COPY(texture_env);
         COPY(texture_env_colour);
@@ -8600,8 +8891,8 @@ void glPushAttrib(GLbitfield mask)
 {
     SXGL_SAVE(glPushAttrib, "u", (unsigned)mask);
     struct sxgl_context* context = sxgl_enter("glPushAttrib");
-    const struct sxgl_texture* texture;
     struct sxgl_attrib* entry;
+    int index;
 
     if (context == 0) {
         return;
@@ -8621,13 +8912,15 @@ void glPushAttrib(GLbitfield mask)
     }
     entry->mask = mask;
     sxgl_copy_attribs(&entry->state, context, mask);
-    texture = sxgl_bound_texture(context);
-    if ((mask & GL_TEXTURE_BIT) != 0 && texture != 0) {
-        entry->min_filter = texture->min_filter;
-        entry->mag_filter = texture->mag_filter;
-        entry->wrap_s = texture->wrap_s;
-        entry->wrap_t = texture->wrap_t;
-        entry->priority = texture->priority;
+    for (index = 0; index < 2 && (mask & GL_TEXTURE_BIT) != 0; ++index) {
+        const struct sxgl_texture* texture = sxgl_target_texture(context, index + 1);
+        struct sxgl_texture_parameters* saved = &entry->textures[index];
+        saved->min_filter = texture->min_filter;
+        saved->mag_filter = texture->mag_filter;
+        saved->wrap_s = texture->wrap_s;
+        saved->wrap_t = texture->wrap_t;
+        saved->priority = texture->priority;
+        memcpy(saved->border_colour, texture->border_colour, sizeof(saved->border_colour));
     }
     context->attrib_top += 1;
 }
@@ -8637,6 +8930,7 @@ void glPopAttrib(void)
     SXGL_SAVE(glPopAttrib, "");
     struct sxgl_context* context = sxgl_enter("glPopAttrib");
     const struct sxgl_attrib* entry;
+    int index;
 
     if (context == 0) {
         return;
@@ -8648,17 +8942,26 @@ void glPopAttrib(void)
     context->attrib_top -= 1;
     entry = context->attribs[context->attrib_top];
     sxgl_copy_attribs(context, &entry->state, entry->mask);
-    if ((entry->mask & GL_TEXTURE_BIT) != 0) {
-        struct sxgl_texture* texture = sxgl_bound_texture(context);
-        if (texture != 0) {
-            texture->min_filter = entry->min_filter;
-            texture->mag_filter = entry->mag_filter;
-            texture->wrap_s = entry->wrap_s;
-            texture->wrap_t = entry->wrap_t;
-            texture->priority = entry->priority;
-        } else {
+    for (index = 0; index < 2 && (entry->mask & GL_TEXTURE_BIT) != 0; ++index) {
+        struct sxgl_texture* texture = sxgl_target_texture(context, index + 1);
+        const struct sxgl_texture_parameters* saved = &entry->textures[index];
+        if (texture == 0) {
             /* Deleted since: deletion unbinds, here as anywhere. */
-            context->bound_texture = 0;
+            *(index == 0 ? &context->bound_texture_1d : &context->bound_texture) = 0;
+            continue;
+        }
+        texture->min_filter = saved->min_filter;
+        texture->mag_filter = saved->mag_filter;
+        texture->wrap_s = saved->wrap_s;
+        texture->wrap_t = saved->wrap_t;
+        texture->priority = saved->priority;
+        if (memcmp(texture->border_colour, saved->border_colour, sizeof(saved->border_colour)) != 0) {
+            int level;
+            memcpy(texture->border_colour, saved->border_colour, sizeof(saved->border_colour));
+            for (level = 0; level < SXGL_MAX_TEXTURE_LEVELS; ++level) {
+                sxgl_fill_ring(texture, &texture->levels[level]);
+            }
+            texture->generation += 1u;
         }
     }
     context->pipeline_dirty = 1;

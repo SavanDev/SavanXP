@@ -456,6 +456,10 @@ typedef double GLclampd;
 #define GL_TEXTURE_PRIORITY 0x8066
 #define GL_TEXTURE_RESIDENT 0x8067
 #define GL_PROXY_TEXTURE_2D 0x8064
+#define GL_TEXTURE_1D 0x0DE0
+#define GL_PROXY_TEXTURE_1D 0x8063
+#define GL_TEXTURE_BINDING_1D 0x8068
+#define GL_TEXTURE_BORDER_COLOR 0x1004
 
 /* Texture coordinate generation */
 #define GL_S 0x2000
@@ -600,6 +604,13 @@ GLAPI void APIENTRY glTexImage2D(GLenum target, GLint level, GLint internal_form
     GLenum format, GLenum type, const GLvoid* pixels);
 GLAPI void APIENTRY glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height,
     GLenum format, GLenum type, const GLvoid* pixels);
+GLAPI void APIENTRY glTexImage1D(GLenum target, GLint level, GLint internal_format, GLsizei width, GLint border,
+    GLenum format, GLenum type, const GLvoid* pixels);
+GLAPI void APIENTRY glTexSubImage1D(GLenum target, GLint level, GLint x, GLsizei width, GLenum format, GLenum type,
+    const GLvoid* pixels);
+GLAPI void APIENTRY glCopyTexImage1D(GLenum target, GLint level, GLenum internal_format, GLint x, GLint y,
+    GLsizei width, GLint border);
+GLAPI void APIENTRY glCopyTexSubImage1D(GLenum target, GLint level, GLint x_offset, GLint x, GLint y, GLsizei width);
 GLAPI void APIENTRY glCopyTexImage2D(GLenum target, GLint level, GLenum internal_format, GLint x, GLint y,
     GLsizei width, GLsizei height, GLint border);
 GLAPI void APIENTRY glCopyTexSubImage2D(GLenum target, GLint level, GLint x_offset, GLint y_offset, GLint x, GLint y,
