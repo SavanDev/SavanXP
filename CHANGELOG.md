@@ -8,6 +8,7 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **POSIX has ISO C's `rand`, `srand` and `RAND_MAX` (SDK 2.0).**
 - **A section view's access can change after the map: `SXN_SYS_PROTECT_VIEW`, `sxn_protect_view` and POSIX's
   `protect_view` (SDK 2.0)**, within the view's grant and never writable and executable, so the section's handle can be
   closed once the view is mapped ([SECTIONS.md](docs/kernel/SECTIONS.md#protect_view-a-views-access-after-the-map)).

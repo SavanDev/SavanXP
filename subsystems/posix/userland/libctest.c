@@ -568,6 +568,35 @@ static void test_random(void) {
     check(getrandom(big, 0, 0) == 0, "getrandom de cero bytes");
 }
 
+/* ISO C's rand: within [0, RAND_MAX], repeatable from a seed, and before any
+ * srand the same as after srand(1). It runs first, so no call precedes it. */
+static void test_rand(void) {
+    int first[4];
+    int again[4];
+    int distinct = 0;
+
+    for (int i = 0; i < 4; ++i) {
+        first[i] = rand();
+        check(first[i] >= 0 && first[i] <= RAND_MAX, "rand within [0, RAND_MAX]");
+    }
+    srand(1);
+    for (int i = 0; i < 4; ++i) {
+        again[i] = rand();
+    }
+    check(memcmp(first, again, sizeof(first)) == 0, "rand before srand is srand(1)");
+    srand(42);
+    for (int i = 0; i < 4; ++i) {
+        first[i] = rand();
+        distinct += i > 0 && first[i] != first[i - 1];
+    }
+    srand(42);
+    for (int i = 0; i < 4; ++i) {
+        again[i] = rand();
+    }
+    check(memcmp(first, again, sizeof(first)) == 0, "srand repeats its sequence");
+    check(distinct == 3, "rand varies");
+}
+
 int main(void) {
     const struct file_ops ops = {
         .close = close,
@@ -576,6 +605,7 @@ int main(void) {
         .remove = "campo llamado remove",
     };
 
+    test_rand();
     test_string_and_memory();
     test_string_extra();
     test_format();

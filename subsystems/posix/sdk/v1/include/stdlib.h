@@ -4,6 +4,7 @@
 
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
+#define RAND_MAX 0x7fffffff
 
 #define alloca __builtin_alloca
 
@@ -26,6 +27,11 @@ unsigned long strtoul(const char* text, char** endptr, int base);
 void* bsearch(const void* key, const void* base, size_t count, size_t size,
     int (*compar)(const void*, const void*));
 void qsort(void* base, size_t count, size_t size, int (*compar)(const void*, const void*));
+/* ISO C's pseudo-random sequence: the same seed gives the same sequence, and
+ * rand before any srand behaves as after srand(1). Not for secrets: use
+ * getrandom. One sequence per process, shared by its threads. */
+int rand(void);
+void srand(unsigned int seed);
 
 typedef struct { int quot; int rem; } div_t;
 typedef struct { long quot; long rem; } ldiv_t;

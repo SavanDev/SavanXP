@@ -5423,6 +5423,19 @@ void* sx_bsearch(const void* key, const void* base, size_t count, size_t size,
     return 0;
 }
 
+/* A 64-bit linear congruential generator (Knuth's MMIX constants). rand
+ * returns its top 31 bits, which are the well-distributed ones. */
+static uint64_t sx_rand_state = 1;
+
+void sx_srand(unsigned int seed) {
+    sx_rand_state = seed;
+}
+
+int sx_rand(void) {
+    sx_rand_state = sx_rand_state * 6364136223846793005ULL + 1442695040888963407ULL;
+    return (int)(sx_rand_state >> 33);
+}
+
 void sx_qsort(void* base, size_t count, size_t size, int (*compar)(const void*, const void*)) {
     unsigned char* bytes = (unsigned char*)base;
     unsigned char* tmp = 0;
@@ -5682,6 +5695,8 @@ __attribute__((weak, alias("sx_strtol"))) long strtol(const char* text, char** e
 __attribute__((weak, alias("sx_strtoul"))) unsigned long strtoul(const char* text, char** endptr, int base);
 __attribute__((weak, alias("sx_bsearch"))) void* bsearch(const void* key, const void* base, size_t count, size_t size, int (*compar)(const void*, const void*));
 __attribute__((weak, alias("sx_qsort"))) void qsort(void* base, size_t count, size_t size, int (*compar)(const void*, const void*));
+__attribute__((weak, alias("sx_rand"))) int rand(void);
+__attribute__((weak, alias("sx_srand"))) void srand(unsigned int seed);
 __attribute__((weak, alias("sx_memcmp"))) int memcmp(const void* left, const void* right, size_t count);
 __attribute__((weak, alias("sx_memmove"))) void* memmove(void* destination, const void* source, size_t count);
 __attribute__((weak, alias("sx_strncpy"))) char* strncpy(char* destination, const char* source, size_t count);
