@@ -1,6 +1,6 @@
 # SxGL versions — from a subset to OpenGL, one version at a time
 
-> **Status: step 0 done (2026-11-26); step 1 in progress: lighting, mipmaps, points and lines, polygon offset for filled polygons, colour masking, stencil, the pixel calls, the texture matrix and texgen, display lists, the attribute stacks, the vertex families and arrays, user clip planes, textures, and polygon modes, edge flags and the stipple done; smoothing next.** It replaces the rule
+> **Status: step 0 done (2026-11-26); step 1 in progress: lighting, mipmaps, points and lines, polygon offset for filled polygons, colour masking, stencil, the pixel calls, the texture matrix and texgen, display lists, the attribute stacks, the vertex families and arrays, user clip planes, textures, and polygons (modes, edge flags, the stipple and smoothing) done; the framebuffer next.** It replaces the rule
 > SxGL grew under — "the subset grows only when a consumer asks" — with a
 > target: the versions of OpenGL itself, 1.1 first. `<GL/gl.h>`,
 > `libsxgl.so.0.4` and `sxgl_get_proc_address` exist;
@@ -153,7 +153,7 @@ header and `SXGL.md`:
 
 | Area | Missing today |
 |---|---|
-| Primitives | **Done:** `GL_POINTS`, `GL_LINES`, `GL_LINE_STRIP`, `GL_LINE_LOOP`, `glPointSize`, `glLineWidth`, `glLineStipple`, `glPolygonOffset`; `glPolygonMode`, with line and point offset; `glPolygonStipple`; edge flags. **Missing:** point, line and polygon smoothing |
+| Primitives | **Done:** `GL_POINTS`, `GL_LINES`, `GL_LINE_STRIP`, `GL_LINE_LOOP`, `glPointSize`, `glLineWidth`, `glLineStipple`, `glPolygonOffset`; `glPolygonMode`, with line and point offset; `glPolygonStipple`; edge flags; point, line and polygon smoothing |
 | Vertex specification | **Done:** the `glVertex`, `glColor`, `glNormal`, `glTexCoord`, `glIndex` and `glRect` families; `glArrayElement`, `glInterleavedArrays`, `glIndexPointer`, every array type and size; `glEdgeFlagPointer` |
 | Transform | **Done:** the texture matrix, projective q, `glTexGen` (object linear, eye linear, sphere map) and `glGetTexGen`; the `d` variants of the matrix calls; six user clip planes |
 | Lighting | **Done:** specular and `GL_SHININESS`, 8 lights, two-sided lighting, the local viewer, `GL_NORMALIZE` honoured, every `glLight`/`glLightModel`/`glMaterial` variant and their `glGet` |
@@ -188,7 +188,7 @@ left, in order (decided 2026-12-01):
    `GL_BLEND` environment, texture 0 as an object, the remaining formats.
    **Done.**
 4. Polygons: `glPolygonMode`, stipple, edge flags, and smoothing of points,
-   lines and polygons. **Done** but for smoothing.
+   lines and polygons. **Done.**
 5. Framebuffer: `glLogicOp`, `glDrawBuffer`, `glReadBuffer`, and the calls of
    the buffers and colour index mode SxGL has none of.
 6. Evaluators.

@@ -28,7 +28,7 @@
 /* Room left for the draw that closes the open run, which a flush appends. */
 #define SXGL_GPU_COMMAND_RESERVE (VIRGL_DRAW_VBO_SIZE + 1u)
 #define SXGL_GPU_VERTEX_BUFFER_BYTES (1024u * 1024u)
-/* position, colour, (s, t, 0, lod or q), (fog colour rgb, fog factor) */
+/* position, colour, (s, t, coverage, lod or q), (fog colour rgb, fog factor) */
 #define SXGL_GPU_VERTEX_FLOATS 16u
 #define SXGL_GPU_VERTEX_STRIDE (SXGL_GPU_VERTEX_FLOATS * 4u)
 #define SXGL_GPU_VERTEX_CAPACITY (SXGL_GPU_VERTEX_BUFFER_BYTES / SXGL_GPU_VERTEX_STRIDE)
@@ -71,7 +71,7 @@ static const char k_vertex_shader[] =
 #define SXGL_GPU_ENV_REPLACE 2u
 #define SXGL_GPU_ENV_DECAL 3u
 #define SXGL_GPU_ENV_BLEND 4u
-#define SXGL_GPU_FRAGMENT_VARIANTS 4096u /* the last bits: border texels, the stipple */
+#define SXGL_GPU_FRAGMENT_VARIANTS 8192u /* the last bits: border texels, the stipple, coverage */
 /* The fragment constants: CONST[0..15] for textures, [16..47] the stipple's
  * rows as two 16-bit halves, [48] how GPU rows map to GL's. */
 #define SXGL_GPU_CONSTANTS 49u
@@ -236,7 +236,7 @@ static void sxgl_gpu_border_fetch(struct sxgl_gpu_text* out, int explicit_lod, i
 }
 
 static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int rule, int fog, int explicit_lod,
-    int projective, uint32_t clamp, int border, int stipple)
+    int projective, uint32_t clamp, int border, int stipple, int coverage)
 {
     static const char* const stipple_test[] = {
         /* the GL window pixel, modulo 32 */
@@ -261,19 +261,20 @@ static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int 
         "ADD TEMP[15].x, TEMP[15].xxxx, -IMM[1].xxxx",
         "KILL_IF TEMP[15].xxxx",
     };
-    /* The position follows the colour, texture and fog inputs. */
+    /* GENERIC[0] holds the texture coordinates and, in z, the coverage. The
+     * position follows the colour, GENERIC[0] and fog inputs. */
+    int generic = env != SXGL_GPU_ENV_NONE || coverage;
     char position[8] = "IN[1]";
     size_t index;
 
-    position[3] = (char)('1' + (env != SXGL_GPU_ENV_NONE ? 1 : 0) + (fog ? 1 : 0));
+    position[3] = (char)('1' + (generic ? 1 : 0) + (fog ? 1 : 0));
     memset(out, 0, sizeof(*out));
     sxgl_gpu_text_add(out, "FRAG\nPROPERTY FS_COLOR0_WRITES_ALL_CBUFS 1\nDCL IN[0], COLOR, PERSPECTIVE\n");
-    if (env != SXGL_GPU_ENV_NONE) {
+    if (generic) {
         sxgl_gpu_text_add(out, "DCL IN[1], GENERIC[0], PERSPECTIVE\n");
     }
     if (fog) {
-        sxgl_gpu_text_add(out, env != SXGL_GPU_ENV_NONE ? "DCL IN[2], GENERIC[1], PERSPECTIVE\n"
-                                                        : "DCL IN[1], GENERIC[1], PERSPECTIVE\n");
+        sxgl_gpu_text_add(out, generic ? "DCL IN[2], GENERIC[1], PERSPECTIVE\n" : "DCL IN[1], GENERIC[1], PERSPECTIVE\n");
     }
     if (stipple) {
         sxgl_gpu_text_add(out, "DCL ");
@@ -363,9 +364,12 @@ static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int 
             sxgl_gpu_text_op(out, "LRP TEMP[0].xyz, TEMP[1].wwww, TEMP[1], TEMP[0]");
         }
     }
+    if (coverage) {
+        sxgl_gpu_text_op(out, "MUL TEMP[0].w, TEMP[0].wwww, IN[1].zzzz");
+    }
     if (fog) {
-        sxgl_gpu_text_op(out, env != SXGL_GPU_ENV_NONE ? "LRP TEMP[0].xyz, IN[2].wwww, TEMP[0], IN[2]"
-                                                       : "LRP TEMP[0].xyz, IN[1].wwww, TEMP[0], IN[1]");
+        sxgl_gpu_text_op(out, generic ? "LRP TEMP[0].xyz, IN[2].wwww, TEMP[0], IN[2]"
+                                      : "LRP TEMP[0].xyz, IN[1].wwww, TEMP[0], IN[1]");
     }
     sxgl_gpu_text_op(out, "MOV OUT[0], TEMP[0]");
     sxgl_gpu_text_op(out, "END");
@@ -1290,12 +1294,15 @@ static void sxgl_gpu_apply(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* st
                                                             : (state->wrap_s == GL_CLAMP ? 1u : 0u) |
                 (state->wrap_t == GL_CLAMP ? 2u : 0u);
         int stipple = state->stipple != 0;
+        int coverage = state->coverage != 0;
         uint32_t constants = stipple ? SXGL_GPU_CONSTANTS : border ? 16u : env != SXGL_GPU_ENV_NONE ? 2u : 0u;
         uint32_t variant = env + (state->fog ? 8u : 0u) + (explicit_lod ? 16u : 0u) + (projective ? 32u : 0u) +
-            (uint32_t)rule * 64u + clamp * 256u + (border ? 1024u : 0u) + (stipple ? 2048u : 0u);
+            (uint32_t)rule * 64u + clamp * 256u + (border ? 1024u : 0u) + (stipple ? 2048u : 0u) +
+            (coverage ? 4096u : 0u);
         if (gpu->fragment[variant] == 0u) {
             struct sxgl_gpu_text text;
-            sxgl_gpu_fragment_text(&text, env, rule, state->fog, explicit_lod, projective, clamp, border, stipple);
+            sxgl_gpu_fragment_text(
+                &text, env, rule, state->fog, explicit_lod, projective, clamp, border, stipple, coverage);
             gpu->fragment[variant] = sxgl_gpu_create_shader(gpu, PIPE_SHADER_FRAGMENT, text.text, text.length);
         }
         if (gpu->bound_fragment != gpu->fragment[variant]) {
@@ -1622,7 +1629,7 @@ static void sxgl_gpu_put(float* out, const struct sxgl_gpu_vertex* vertex, const
     memcpy(out + 4, vertex->colour, 4u * sizeof(float));
     out[8] = vertex->tex[0];
     out[9] = vertex->tex[1];
-    out[10] = 0.0f;
+    out[10] = state->coverage ? vertex->coverage : 0.0f;
     /* TXL takes the level from w, and TXP the divisor. */
     out[11] = state->projective ? vertex->q : vertex->lod;
     memcpy(out + 12, state->fog_colour, 3u * sizeof(float));

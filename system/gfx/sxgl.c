@@ -189,6 +189,9 @@ struct sxgl_window_vertex {
 #define SXGL_F_PERSPECTIVE 0x20000u
 /* The polygon stipple: generic only, and never for points, lines or pixels. */
 #define SXGL_F_STIPPLE 0x40000u
+/* Antialiasing: each fragment's coverage, in sixteenths, multiplies its alpha.
+ * Generic only. */
+#define SXGL_F_COVERAGE 0x80000u
 
 struct sxgl_span {
     uint32_t* colour;
@@ -214,6 +217,7 @@ struct sxgl_span {
     float lod; /* fixed for a point or one band of a line */
     uint32_t stipple; /* with SXGL_F_STIPPLE: the row's pattern, bit 0 at window x 0 */
     int stipple_x; /* the window x of the span's first pixel */
+    const uint8_t* coverage; /* with SXGL_F_COVERAGE: 0..16 per pixel; 0 makes no fragment */
 };
 
 struct sxgl_pipeline;
@@ -342,6 +346,9 @@ struct sxgl_context {
     int texture_1d;
     int texture_2d;
     int line_stipple;
+    int point_smooth;
+    int line_smooth;
+    int polygon_smooth;
     GLfloat point_size;
     GLfloat line_width;
     GLint line_stipple_repeat;
@@ -432,6 +439,7 @@ struct sxgl_context {
 
     GLenum perspective_hint;
     GLenum fog_hint;
+    GLenum smooth_hint[3]; /* points, lines, polygons */
 
     /* An entry is allocated the first time the stack reaches it. */
     struct sxgl_attrib* attribs[SXGL_ATTRIB_DEPTH];
@@ -995,6 +1003,7 @@ struct sxgl_context* sxgl_context_create_ex(const struct sx_bitmap* colour, unsi
 
     context->perspective_hint = GL_DONT_CARE;
     context->fog_hint = GL_DONT_CARE;
+    context->smooth_hint[0] = context->smooth_hint[1] = context->smooth_hint[2] = GL_DONT_CARE;
     context->vertex_array.size = context->colour_array.size = context->tex_array.size = 4;
     context->vertex_array.type = context->colour_array.type = GL_FLOAT;
     context->normal_array.type = context->tex_array.type = GL_FLOAT;
@@ -1369,6 +1378,9 @@ static int sxgl_get_pixel_integer(const struct sxgl_context* context, GLenum nam
     case GL_INDEX_ARRAY_STRIDE: *out = context->index_array.stride; return 1;
     case GL_EDGE_FLAG_ARRAY_STRIDE: *out = context->edge_flag_array.stride; return 1;
     case GL_FOG_HINT: *out = (GLint)context->fog_hint; return 1;
+    case GL_POINT_SMOOTH_HINT:
+    case GL_LINE_SMOOTH_HINT:
+    case GL_POLYGON_SMOOTH_HINT: *out = (GLint)context->smooth_hint[name - GL_POINT_SMOOTH_HINT]; return 1;
     case GL_VERTEX_ARRAY_SIZE: *out = context->vertex_array.size; return 1;
     case GL_VERTEX_ARRAY_TYPE: *out = (GLint)context->vertex_array.type; return 1;
     case GL_VERTEX_ARRAY_STRIDE: *out = context->vertex_array.stride; return 1;
@@ -1483,6 +1495,16 @@ static int sxgl_get_state(struct sxgl_context* context, GLenum name, float out[4
         return 1;
     case GL_LINE_WIDTH:
         out[0] = context->line_width;
+        return 1;
+    /* Smooth sizes are not rounded; aliased ones are, within the same range. */
+    case GL_POINT_SIZE_RANGE:
+    case GL_LINE_WIDTH_RANGE:
+        out[0] = 1.0f;
+        out[1] = (float)SXGL_MAX_POINT_LINE_WIDTH;
+        return 2;
+    case GL_POINT_SIZE_GRANULARITY:
+    case GL_LINE_WIDTH_GRANULARITY:
+        out[0] = 0.125f;
         return 1;
     case GL_LINE_STIPPLE_PATTERN:
         out[0] = (float)context->line_stipple_pattern;
@@ -1694,15 +1716,18 @@ void glHint(GLenum target, GLenum mode)
     if (context == 0) {
         return;
     }
-    if ((target != GL_PERSPECTIVE_CORRECTION_HINT && target != GL_FOG_HINT) ||
+    if ((target != GL_PERSPECTIVE_CORRECTION_HINT && target != GL_FOG_HINT &&
+            (target < GL_POINT_SMOOTH_HINT || target > GL_POLYGON_SMOOTH_HINT)) ||
         (mode != GL_DONT_CARE && mode != GL_FASTEST && mode != GL_NICEST)) {
         sxgl_raise(context, GL_INVALID_ENUM, "glHint", 0);
         return;
     }
     if (target == GL_FOG_HINT) {
         context->fog_hint = mode;
-    } else {
+    } else if (target == GL_PERSPECTIVE_CORRECTION_HINT) {
         context->perspective_hint = mode;
+    } else {
+        context->smooth_hint[target - GL_POINT_SMOOTH_HINT] = mode;
     }
 }
 
@@ -1739,6 +1764,12 @@ static int* sxgl_capability(struct sxgl_context* context, GLenum capability)
         return &context->line_stipple;
     case GL_POLYGON_STIPPLE:
         return &context->polygon_stipple;
+    case GL_POINT_SMOOTH:
+        return &context->point_smooth;
+    case GL_LINE_SMOOTH:
+        return &context->line_smooth;
+    case GL_POLYGON_SMOOTH:
+        return &context->polygon_smooth;
     case GL_TEXTURE_1D:
         return &context->texture_1d;
     case GL_TEXTURE_2D:
@@ -5518,6 +5549,9 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
             if ((features & SXGL_F_STIPPLE) && ((span->stipple >> ((span->stipple_x + x) & 31)) & 1u) == 0u) {
                 goto next;
             }
+            if ((features & SXGL_F_COVERAGE) && span->coverage[x] == 0u) {
+                goto next;
+            }
 
             if (features & SXGL_F_DEPTH_TEST) {
                 if (features & SXGL_F_GENERIC) {
@@ -5606,6 +5640,12 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
                     cb = (cb * (tb + 1)) >> 8;
                     ca = (ca * (ta + 1)) >> 8;
                 }
+            }
+
+            /* After texturing and before the alpha test; fog, the only
+             * stage between, leaves alpha alone (section 3.11). */
+            if (features & SXGL_F_COVERAGE) {
+                ca = (ca * (int)span->coverage[x] + 8) >> 4;
             }
 
             if (features & SXGL_F_ALPHA_TEST) {
@@ -6106,6 +6146,137 @@ static int sxgl_needs_perspective(const struct sxgl_window_vertex* v[3], int var
     return difference * (most - least) > 4.0f * least;
 }
 
+/* A triangle set up for the span routines: its attributes as planes over the
+ * window, in pixels from its snapped first vertex. */
+struct sxgl_setup {
+    float x0, y0;
+    struct sxgl_gradient z, q, sq, tq, r, g, b, a, fog, w;
+    struct sxgl_gradient over_w[5]; /* colour and fog over w, 16.16, with perspective */
+    int32_t flat[4]; /* 16.16: the colour, when it does not vary */
+    int vary, linear, perspective;
+};
+
+/* `v` is wound with a positive area in buffer coordinates, and X, Y are its
+ * snapped vertices. `need_w` sets up 1/w even without perspective. */
+static inline __attribute__((always_inline)) void sxgl_setup_triangle(const struct sxgl_context* context,
+    const struct sxgl_window_vertex* v[3], const int64_t X[3], const int64_t Y[3], int need_w, struct sxgl_setup* setup)
+{
+    const struct sxgl_pipeline* pipeline = &context->pipeline;
+    float dx1 = (float)(X[1] - X[0]) / (float)SXGL_SUBPIXEL_ONE;
+    float dy1 = (float)(Y[1] - Y[0]) / (float)SXGL_SUBPIXEL_ONE;
+    float dx2 = (float)(X[2] - X[0]) / (float)SXGL_SUBPIXEL_ONE;
+    float dy2 = (float)(Y[2] - Y[0]) / (float)SXGL_SUBPIXEL_ONE;
+    float determinant = dx1 * dy2 - dx2 * dy1;
+    float inverse_determinant = 1.0f / determinant;
+    int index;
+
+    setup->x0 = (float)X[0] / (float)SXGL_SUBPIXEL_ONE;
+    setup->y0 = (float)Y[0] / (float)SXGL_SUBPIXEL_ONE;
+#define SXGL_PLANE(field) sxgl_plane(v[0]->field, v[1]->field, v[2]->field, dx1, dy1, dx2, dy2, inverse_determinant)
+    setup->z = SXGL_PLANE(z);
+    setup->q = SXGL_PLANE(q);
+    setup->sq = SXGL_PLANE(sq);
+    setup->tq = SXGL_PLANE(tq);
+    setup->r = SXGL_PLANE(colour[0]);
+    setup->g = SXGL_PLANE(colour[1]);
+    setup->b = SXGL_PLANE(colour[2]);
+    setup->a = SXGL_PLANE(colour[3]);
+    setup->fog = SXGL_PLANE(fog);
+#undef SXGL_PLANE
+
+    setup->vary = sxgl_colours_differ(v[0], v[1], v[2]);
+    setup->perspective = (setup->vary || (pipeline->features & SXGL_F_FOG) != 0) &&
+        sxgl_needs_perspective(v, setup->vary, (pipeline->features & SXGL_F_FOG) != 0);
+    if (__builtin_expect(setup->perspective || need_w, 0)) {
+        setup->w = sxgl_plane(v[0]->inverse_w, v[1]->inverse_w, v[2]->inverse_w, dx1, dy1, dx2, dy2,
+            inverse_determinant);
+    }
+    if (__builtin_expect(setup->perspective, 0)) {
+        for (index = 0; index < 5; ++index) {
+            float at[3];
+            int corner;
+            for (corner = 0; corner < 3; ++corner) {
+                at[corner] = (index < 4 ? v[corner]->colour[index] : v[corner]->fog) * 65536.0f * v[corner]->inverse_w;
+            }
+            setup->over_w[index] = sxgl_plane(at[0], at[1], at[2], dx1, dy1, dx2, dy2, inverse_determinant);
+        }
+    }
+    setup->linear = (pipeline->features & SXGL_F_TEX) != 0 && (pipeline->features & SXGL_F_TEX_MIPMAP) == 0 &&
+        sxgl_use_linear(pipeline->texture, v, determinant > 0.0f ? determinant * 0.5f : -determinant * 0.5f);
+    if (!setup->vary) {
+        /* A constant colour is the vertex colour itself, rounded once. */
+        struct sxgl_gradient* channels[4] = {&setup->r, &setup->g, &setup->b, &setup->a};
+        for (index = 0; index < 4; ++index) {
+            channels[index]->dx = channels[index]->dy = 0.0f;
+            setup->flat[index] = sxgl_clamp_byte((int32_t)(v[0]->colour[index] + 0.5f)) << 16;
+        }
+    }
+}
+
+/* The span routine's features for a triangle so set up. */
+static inline uint32_t sxgl_setup_features(const struct sxgl_context* context, const struct sxgl_setup* setup)
+{
+    uint32_t features = context->pipeline.features | (setup->vary ? SXGL_F_VARY : 0u) |
+        (setup->linear ? SXGL_F_TEX_LINEAR : 0u) | (setup->perspective ? SXGL_F_PERSPECTIVE : 0u);
+    if (context->polygon_offset_fill && context->depth_test) {
+        features |= SXGL_F_DEPTH_OFFSET;
+    }
+    return features;
+}
+
+/* A span of the triangle from column `first` of buffer row `row`: all but its
+ * count. */
+static inline __attribute__((always_inline)) void sxgl_setup_span(const struct sxgl_context* context,
+    const struct sxgl_setup* setup, int row, int first, float depth_offset, struct sxgl_span* span)
+{
+    float px = (float)first + 0.5f - setup->x0;
+    float py = (float)row + 0.5f - setup->y0;
+    int index;
+
+    span->colour = context->colour.pixels + (size_t)row * (context->colour.info.pitch / 4u) + (size_t)first;
+    span->depth = context->depth + (size_t)row * (size_t)context->width + (size_t)first;
+    span->stencil = context->stencil + (size_t)row * (size_t)context->width + (size_t)first;
+    span->z = sxgl_at(&setup->z, px, py);
+    span->dz = setup->z.dx;
+    span->depth_offset = depth_offset;
+    span->q = sxgl_at(&setup->q, px, py);
+    span->dq = setup->q.dx;
+    span->sq = sxgl_at(&setup->sq, px, py);
+    span->dsq = setup->sq.dx;
+    span->tq = sxgl_at(&setup->tq, px, py);
+    span->dtq = setup->tq.dx;
+    span->dq_dy = setup->q.dy;
+    span->dsq_dy = setup->sq.dy;
+    span->dtq_dy = setup->tq.dy;
+    span->stipple = context->pipeline.stipple[(context->height - 1 - row) & 31];
+    span->stipple_x = first;
+    if (setup->vary) {
+        span->r = sxgl_fixed(sxgl_at(&setup->r, px, py));
+        span->g = sxgl_fixed(sxgl_at(&setup->g, px, py));
+        span->b = sxgl_fixed(sxgl_at(&setup->b, px, py));
+        span->a = sxgl_fixed(sxgl_at(&setup->a, px, py));
+    } else {
+        span->r = setup->flat[0];
+        span->g = setup->flat[1];
+        span->b = setup->flat[2];
+        span->a = setup->flat[3];
+    }
+    span->dr = sxgl_fixed(setup->r.dx);
+    span->dg = sxgl_fixed(setup->g.dx);
+    span->db = sxgl_fixed(setup->b.dx);
+    span->da = sxgl_fixed(setup->a.dx);
+    span->fog = sxgl_fixed(sxgl_at(&setup->fog, px, py));
+    span->dfog = sxgl_fixed(setup->fog.dx);
+    if (setup->perspective) {
+        span->w = sxgl_at(&setup->w, px, py);
+        span->dw = setup->w.dx;
+        for (index = 0; index < 5; ++index) {
+            span->over_w[index] = sxgl_at(&setup->over_w[index], px, py);
+            span->dover_w[index] = setup->over_w[index].dx;
+        }
+    }
+}
+
 static void sxgl_raster_triangle(struct sxgl_context* context, const struct sxgl_window_vertex* v0,
     const struct sxgl_window_vertex* v1, const struct sxgl_window_vertex* v2, float depth_offset)
 {
@@ -6118,17 +6289,10 @@ static void sxgl_raster_triangle(struct sxgl_context* context, const struct sxgl
     int row_first;
     int row_last;
     int row;
-    float dx1, dy1, dx2, dy2, determinant, inverse_determinant;
-    struct sxgl_gradient z, q, sq, tq, r, g, b, a, fog;
-    struct sxgl_gradient w = {0};
-    struct sxgl_gradient over_w[5];
-    int perspective;
+    struct sxgl_setup setup;
     const struct sxgl_pipeline* pipeline = &context->pipeline;
-    int vary;
-    int linear;
     sxgl_span_fn routine;
     uint32_t routine_features;
-    uint32_t stride = context->colour.info.pitch / 4u;
     int index;
     int touched_x0 = context->width;
     int touched_x1 = 0;
@@ -6177,53 +6341,13 @@ static void sxgl_raster_triangle(struct sxgl_context* context, const struct sxgl
         return;
     }
 
-    /* Plane equations in pixel units, relative to the snapped first vertex. */
-    dx1 = (float)(X[1] - X[0]) / (float)SXGL_SUBPIXEL_ONE;
-    dy1 = (float)(Y[1] - Y[0]) / (float)SXGL_SUBPIXEL_ONE;
-    dx2 = (float)(X[2] - X[0]) / (float)SXGL_SUBPIXEL_ONE;
-    dy2 = (float)(Y[2] - Y[0]) / (float)SXGL_SUBPIXEL_ONE;
-    determinant = dx1 * dy2 - dx2 * dy1;
-    inverse_determinant = 1.0f / determinant;
-#define SXGL_PLANE(field) sxgl_plane(v[0]->field, v[1]->field, v[2]->field, dx1, dy1, dx2, dy2, inverse_determinant)
-    z = SXGL_PLANE(z);
-    q = SXGL_PLANE(q);
-    sq = SXGL_PLANE(sq);
-    tq = SXGL_PLANE(tq);
-    r = SXGL_PLANE(colour[0]);
-    g = SXGL_PLANE(colour[1]);
-    b = SXGL_PLANE(colour[2]);
-    a = SXGL_PLANE(colour[3]);
-    fog = SXGL_PLANE(fog);
-#undef SXGL_PLANE
-
-    vary = sxgl_colours_differ(v[0], v[1], v[2]);
-    perspective = (vary || (pipeline->features & SXGL_F_FOG) != 0) &&
-        sxgl_needs_perspective(v, vary, (pipeline->features & SXGL_F_FOG) != 0);
-    if (__builtin_expect(perspective, 0)) {
-        w = sxgl_plane(v[0]->inverse_w, v[1]->inverse_w, v[2]->inverse_w, dx1, dy1, dx2, dy2, inverse_determinant);
-        for (index = 0; index < 5; ++index) {
-            float at[3];
-            int corner;
-            for (corner = 0; corner < 3; ++corner) {
-                at[corner] = (index < 4 ? v[corner]->colour[index] : v[corner]->fog) * 65536.0f * v[corner]->inverse_w;
-            }
-            over_w[index] = sxgl_plane(at[0], at[1], at[2], dx1, dy1, dx2, dy2, inverse_determinant);
-        }
-    }
-    linear = (pipeline->features & SXGL_F_TEX) != 0 && (pipeline->features & SXGL_F_TEX_MIPMAP) == 0 &&
-        sxgl_use_linear(pipeline->texture, v, determinant > 0.0f ? determinant * 0.5f : -determinant * 0.5f);
-    routine = pipeline->routine[vary][linear][perspective];
-    routine_features = pipeline->features | (vary ? SXGL_F_VARY : 0u) | (linear ? SXGL_F_TEX_LINEAR : 0u) |
-        (perspective ? SXGL_F_PERSPECTIVE : 0u);
+    sxgl_setup_triangle(context, v, X, Y, 0, &setup);
+    routine = pipeline->routine[setup.vary][setup.linear][setup.perspective];
+    routine_features = sxgl_setup_features(context, &setup);
     if (context->polygon_offset_fill && context->depth_test) {
         routine = sxgl_span_generic;
-        routine_features |= SXGL_F_DEPTH_OFFSET;
     }
     g_sxgl_generic_features = routine_features & ~SXGL_F_GENERIC;
-    if (!vary) {
-        /* A constant colour is the vertex colour itself, rounded once. */
-        r.dx = r.dy = g.dx = g.dy = b.dx = b.dy = a.dx = a.dy = 0.0f;
-    }
 
     context->stats.triangles_rasterized += 1;
 
@@ -6231,8 +6355,6 @@ static void sxgl_raster_triangle(struct sxgl_context* context, const struct sxgl
         int64_t centre_y = (int64_t)row * SXGL_SUBPIXEL_ONE + SXGL_SUBPIXEL_ONE / 2;
         int first = region_x0;
         int last = region_x1 - 1;
-        float px;
-        float py;
         struct sxgl_span span;
 
         sxgl_edge_span(&edges[0], centre_y, &first, &last);
@@ -6242,51 +6364,8 @@ static void sxgl_raster_triangle(struct sxgl_context* context, const struct sxgl
             continue;
         }
 
-        px = (float)first + 0.5f - (float)X[0] / (float)SXGL_SUBPIXEL_ONE;
-        py = (float)row + 0.5f - (float)Y[0] / (float)SXGL_SUBPIXEL_ONE;
-        span.colour = context->colour.pixels + (size_t)row * stride + (size_t)first;
-        span.depth = context->depth + (size_t)row * (size_t)context->width + (size_t)first;
-        span.stencil = context->stencil + (size_t)row * (size_t)context->width + (size_t)first;
+        sxgl_setup_span(context, &setup, row, first, depth_offset, &span);
         span.count = last - first + 1;
-        span.z = sxgl_at(&z, px, py);
-        span.dz = z.dx;
-        span.depth_offset = depth_offset;
-        span.q = sxgl_at(&q, px, py);
-        span.dq = q.dx;
-        span.sq = sxgl_at(&sq, px, py);
-        span.dsq = sq.dx;
-        span.tq = sxgl_at(&tq, px, py);
-        span.dtq = tq.dx;
-        span.dq_dy = q.dy;
-        span.dsq_dy = sq.dy;
-        span.dtq_dy = tq.dy;
-        span.stipple = pipeline->stipple[(context->height - 1 - row) & 31];
-        span.stipple_x = first;
-        if (vary) {
-            span.r = sxgl_fixed(sxgl_at(&r, px, py));
-            span.g = sxgl_fixed(sxgl_at(&g, px, py));
-            span.b = sxgl_fixed(sxgl_at(&b, px, py));
-            span.a = sxgl_fixed(sxgl_at(&a, px, py));
-        } else {
-            span.r = sxgl_clamp_byte((int32_t)(v[0]->colour[0] + 0.5f)) << 16;
-            span.g = sxgl_clamp_byte((int32_t)(v[0]->colour[1] + 0.5f)) << 16;
-            span.b = sxgl_clamp_byte((int32_t)(v[0]->colour[2] + 0.5f)) << 16;
-            span.a = sxgl_clamp_byte((int32_t)(v[0]->colour[3] + 0.5f)) << 16;
-        }
-        span.dr = sxgl_fixed(r.dx);
-        span.dg = sxgl_fixed(g.dx);
-        span.db = sxgl_fixed(b.dx);
-        span.da = sxgl_fixed(a.dx);
-        span.fog = sxgl_fixed(sxgl_at(&fog, px, py));
-        span.dfog = sxgl_fixed(fog.dx);
-        if (perspective) {
-            span.w = sxgl_at(&w, px, py);
-            span.dw = w.dx;
-            for (index = 0; index < 5; ++index) {
-                span.over_w[index] = sxgl_at(&over_w[index], px, py);
-                span.dover_w[index] = over_w[index].dx;
-            }
-        }
 
         context->stats.fragments_written += routine(pipeline, &span);
 
@@ -6774,8 +6853,49 @@ static void sxgl_primitive_target(struct sxgl_context* context, struct sxgl_prim
     sxgl_validate(context);
 }
 
+/* One pixel-aligned quad of a point or line for VirGL, GL window columns
+ * x0..x1 and rows y0..y1, with one set of attributes. */
+static int sxgl_primitive_quad(struct sxgl_context* context, const struct sxgl_primitive_target* target,
+    const struct sxgl_window_vertex* v, float lod, float z, int x0, int y0, int x1, int y1, float coverage)
+{
+    const struct sxgl_texture* texture = context->pipeline.texture;
+    struct sxgl_gpu_vertex corners[4];
+    int corner, channel;
+
+    memset(corners, 0, sizeof(corners));
+    for (corner = 0; corner < 4; ++corner) {
+        corners[corner].clip[0] = 2.0f * (float)((corner & 1) ? x1 : x0) / (float)context->width - 1.0f;
+        corners[corner].clip[1] = 2.0f * (float)((corner & 2) ? y1 : y0) / (float)context->height - 1.0f;
+        corners[corner].clip[2] = z * 2.0f - 1.0f;
+        corners[corner].clip[3] = 1.0f;
+        for (channel = 0; channel < 4; ++channel) {
+            corners[corner].colour[channel] = v->colour[channel] / 255.0f;
+        }
+        corners[corner].tex[0] = v->sq * sxgl_inverse_q(v->q);
+        corners[corner].tex[1] = v->tq * sxgl_inverse_q(v->q);
+        corners[corner].fog = v->fog;
+        /* VirGL's sampler switches filters at lambda = 0. For the GL
+         * filters that switch at 0.5, send magnification explicitly. */
+        corners[corner].lod = lod <= 0.0f ||
+                (texture != 0 && texture->mag_filter == GL_LINEAR && lod <= 0.5f &&
+                    (texture->min_filter == GL_NEAREST_MIPMAP_NEAREST ||
+                     texture->min_filter == GL_NEAREST_MIPMAP_LINEAR))
+            ? -1.0f : lod;
+        corners[corner].coverage = coverage;
+    }
+    if (sxgl_gpu_triangle(context->gpu, &target->gpu_state, &corners[0], &corners[1], &corners[3]) != 0 ||
+        sxgl_gpu_triangle(context->gpu, &target->gpu_state, &corners[0], &corners[3], &corners[2]) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+/* Fragments with one set of attributes over a rectangle of GL window pixels,
+ * clipped to the write region. `coverage`, when not NULL, holds each pixel's
+ * coverage in sixteenths, `width` to a row and the bottom row first, and the
+ * target's GPU state has coverage on. */
 static void sxgl_primitive_rect(struct sxgl_context* context, const struct sxgl_primitive_target* target,
-    const struct sxgl_window_vertex* v, float lod, int x, int y, int width, int height)
+    const struct sxgl_window_vertex* v, float lod, int x, int y, int width, int height, const uint8_t* coverage)
 {
     int x0 = x < target->x0 ? target->x0 : x;
     int x1 = x + width > target->x1 ? target->x1 : x + width;
@@ -6794,31 +6914,27 @@ static void sxgl_primitive_rect(struct sxgl_context* context, const struct sxgl_
         return;
     }
     if (context->gpu != 0) {
-        struct sxgl_gpu_vertex corners[4];
-        int corner, channel;
-
-        memset(corners, 0, sizeof(corners));
-        for (corner = 0; corner < 4; ++corner) {
-            corners[corner].clip[0] = 2.0f * (float)((corner & 1) ? x1 : x0) / (float)context->width - 1.0f;
-            corners[corner].clip[1] = 2.0f * (float)((corner & 2) ? y1 : y0) / (float)context->height - 1.0f;
-            corners[corner].clip[2] = z * 2.0f - 1.0f;
-            corners[corner].clip[3] = 1.0f;
-            for (channel = 0; channel < 4; ++channel) {
-                corners[corner].colour[channel] = v->colour[channel] / 255.0f;
-            }
-            corners[corner].tex[0] = v->sq * sxgl_inverse_q(v->q);
-            corners[corner].tex[1] = v->tq * sxgl_inverse_q(v->q);
-            corners[corner].fog = v->fog;
-            /* VirGL's sampler switches filters at lambda = 0. For the GL
-             * filters that switch at 0.5, send magnification explicitly. */
-            corners[corner].lod = lod <= 0.0f ||
-                    (texture != 0 && texture->mag_filter == GL_LINEAR && lod <= 0.5f &&
-                        (texture->min_filter == GL_NEAREST_MIPMAP_NEAREST ||
-                         texture->min_filter == GL_NEAREST_MIPMAP_LINEAR))
-                ? -1.0f : lod;
+        int failed = 0;
+        if (coverage == 0) {
+            failed = sxgl_primitive_quad(context, target, v, lod, z, x0, y0, x1, y1, 1.0f);
         }
-        if (sxgl_gpu_triangle(context->gpu, &target->gpu_state, &corners[0], &corners[1], &corners[3]) == 0 &&
-            sxgl_gpu_triangle(context->gpu, &target->gpu_state, &corners[0], &corners[3], &corners[2]) == 0) {
+        /* A quad for each run of pixels with the same coverage. */
+        for (row = y0; coverage != 0 && row < y1 && !failed; ++row) {
+            const uint8_t* line = coverage + (size_t)(row - y) * (size_t)width + (size_t)(x0 - x);
+            int first = 0;
+            while (first < x1 - x0 && !failed) {
+                int end = first + 1;
+                while (end < x1 - x0 && line[end] == line[first]) {
+                    ++end;
+                }
+                if (line[first] != 0u) {
+                    failed = sxgl_primitive_quad(context, target, v, lod, z, x0 + first, row, x0 + end, row + 1,
+                        (float)line[first] / 16.0f);
+                }
+                first = end;
+            }
+        }
+        if (!failed) {
             if (target->gpu_state.colour_mask != 0u) {
                 sxgl_damage(context, x0, top, x1, bottom);
             }
@@ -6845,10 +6961,17 @@ static void sxgl_primitive_rect(struct sxgl_context* context, const struct sxgl_
     span.a = (int32_t)(v->colour[3] + 0.5f) << 16;
     span.fog = sxgl_fixed(v->fog);
     span.lod = lod;
+    if (coverage != 0) {
+        features |= SXGL_F_COVERAGE;
+    }
     for (row = top; row < bottom; ++row) {
         span.colour = context->colour.pixels + (size_t)row * (context->colour.info.pitch / 4u) + (size_t)x0;
         span.depth = context->depth + (size_t)row * (size_t)context->width + (size_t)x0;
         span.stencil = context->stencil + (size_t)row * (size_t)context->width + (size_t)x0;
+        if (coverage != 0) {
+            /* Buffer row `row` is GL row height - 1 - row. */
+            span.coverage = coverage + (size_t)(context->height - 1 - row - y) * (size_t)width + (size_t)(x0 - x);
+        }
         context->stats.fragments_written += sxgl_span_core(&context->pipeline, &span, features | SXGL_F_GENERIC);
     }
     if (context->pipeline.rgb_write_mask != 0u) {
@@ -6874,6 +6997,117 @@ static int sxgl_primitive_width(float width)
     return width < 0.5f ? 1 : (int)floorf(width + 0.5f);
 }
 
+/* Antialiasing (sections 3.3.2, 3.4.2 and 3.5.6): a fragment's coverage is
+ * how many of 16 samples, on a 4x4 grid in its pixel, the primitive's region
+ * holds. The CPU works it out for both backends, so they agree on every
+ * pixel; it multiplies the fragment's alpha. */
+static const float k_sxgl_sample_offsets[4] = {0.125f, 0.375f, 0.625f, 0.875f};
+
+/* The samples of the pixel whose corner is (x, y) that are inside every
+ * half-plane a x + b y + c >= 0 of a convex region. */
+static int sxgl_convex_coverage(const float (*planes)[3], int count, float x, float y)
+{
+    int partial = 0;
+    int inside = 0;
+    int index, i, j;
+
+    /* Samples lie within 3/8 of the centre on each axis. */
+    for (index = 0; index < count; ++index) {
+        const float* p = planes[index];
+        float centre = p[0] * (x + 0.5f) + p[1] * (y + 0.5f) + p[2];
+        float reach = 0.375f * (fabsf(p[0]) + fabsf(p[1]));
+        if (centre < -reach) {
+            return 0;
+        }
+        if (centre < reach) {
+            partial = 1;
+        }
+    }
+    if (!partial) {
+        return 16;
+    }
+    for (j = 0; j < 4; ++j) {
+        for (i = 0; i < 4; ++i) {
+            float sx = x + k_sxgl_sample_offsets[i];
+            float sy = y + k_sxgl_sample_offsets[j];
+            for (index = 0; index < count; ++index) {
+                const float* p = planes[index];
+                if (p[0] * sx + p[1] * sy + p[2] < 0.0f) {
+                    break;
+                }
+            }
+            inside += index == count;
+        }
+    }
+    return inside;
+}
+
+/* The columns a convex polygon reaches in the band of rows y..y+1: 0 when it
+ * misses the band. */
+static int sxgl_convex_band(const float (*points)[2], int count, float y, float* left, float* right)
+{
+    float lo = 0.0f, hi = 0.0f;
+    int found = 0;
+    int index, side;
+
+    for (index = 0; index < count; ++index) {
+        const float* a = points[index];
+        const float* b = points[(index + 1) % count];
+        if (a[1] >= y && a[1] <= y + 1.0f) {
+            lo = found && lo < a[0] ? lo : a[0];
+            hi = found && hi > a[0] ? hi : a[0];
+            found = 1;
+        }
+        for (side = 0; side < 2; ++side) {
+            float line = y + (float)side;
+            if ((a[1] < line && b[1] > line) || (a[1] > line && b[1] < line)) {
+                float x = a[0] + (line - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                lo = found && lo < x ? lo : x;
+                hi = found && hi > x ? hi : x;
+                found = 1;
+            }
+        }
+    }
+    *left = lo;
+    *right = hi;
+    return found;
+}
+
+static float sxgl_smooth_width(float width)
+{
+    return width < 1.0f ? 1.0f : (width > (float)SXGL_MAX_POINT_LINE_WIDTH ? (float)SXGL_MAX_POINT_LINE_WIDTH : width);
+}
+
+/* A smooth point is a disc of the point size, unrounded, about the vertex. */
+static void sxgl_draw_smooth_point(struct sxgl_context* context, const struct sxgl_window_vertex* window)
+{
+    uint8_t coverage[(SXGL_MAX_POINT_LINE_WIDTH + 2) * (SXGL_MAX_POINT_LINE_WIDTH + 2)];
+    struct sxgl_primitive_target target;
+    float radius = sxgl_smooth_width(context->point_size) * 0.5f;
+    int x0 = (int)floorf(window->x - radius);
+    int y0 = (int)floorf(window->y - radius);
+    int width = (int)ceilf(window->x + radius) - x0;
+    int height = (int)ceilf(window->y + radius) - y0;
+    int row, column, i, j;
+
+    for (row = 0; row < height; ++row) {
+        for (column = 0; column < width; ++column) {
+            int inside = 0;
+            for (j = 0; j < 4; ++j) {
+                for (i = 0; i < 4; ++i) {
+                    float dx = (float)(x0 + column) + k_sxgl_sample_offsets[i] - window->x;
+                    float dy = (float)(y0 + row) + k_sxgl_sample_offsets[j] - window->y;
+                    inside += dx * dx + dy * dy <= radius * radius;
+                }
+            }
+            coverage[row * width + column] = (uint8_t)inside;
+        }
+    }
+    sxgl_primitive_target(context, &target);
+    target.gpu_state.coverage = 1;
+    sxgl_primitive_rect(context, &target, window, 0.0f, x0, y0, width, height, coverage);
+}
+
 static void sxgl_draw_point(struct sxgl_context* context, const struct sxgl_vertex* vertex)
 {
     struct sxgl_window_vertex window;
@@ -6891,9 +7125,13 @@ static void sxgl_draw_point(struct sxgl_context* context, const struct sxgl_vert
     if (!sxgl_primitive_window(context, vertex, &window)) {
         return;
     }
+    if (context->point_smooth) {
+        sxgl_draw_smooth_point(context, &window);
+        return;
+    }
     sxgl_primitive_target(context, &target);
     sxgl_primitive_rect(context, &target, &window, 0.0f, (int)floorf(window.x + round_offset) - width / 2,
-        (int)floorf(window.y + round_offset) - width / 2, width, width);
+        (int)floorf(window.y + round_offset) - width / 2, width, width, 0);
 }
 
 /* A pixel's open diamond is a square in (major + minor, major - minor).
@@ -6930,6 +7168,112 @@ static int sxgl_exits_diamond(double major, double minor, double dm, double dn)
         }
     }
     return enter < exit && exit <= 1.0;
+}
+
+/* A line's fragment attributes at t along p..q, and its level of detail. */
+static void sxgl_line_sample(const struct sxgl_window_vertex* p, const struct sxgl_window_vertex* q, float t,
+    const struct sxgl_texture* texture, float length_squared, struct sxgl_window_vertex* sample, float* lod)
+{
+    int channel;
+
+    sample->z = p->z + (q->z - p->z) * t;
+    sample->q = p->q + (q->q - p->q) * t;
+    sample->sq = p->sq + (q->sq - p->sq) * t;
+    sample->tq = p->tq + (q->tq - p->tq) * t;
+    /* Colour and fog with perspective, like a triangle's. */
+    {
+        float w = p->inverse_w + (q->inverse_w - p->inverse_w) * t;
+        t = w > 0.0f ? sxgl_clamp01(t * q->inverse_w / w) : t;
+    }
+    sample->fog = p->fog + (q->fog - p->fog) * t;
+    for (channel = 0; channel < 4; ++channel) {
+        sample->colour[channel] = p->colour[channel] + (q->colour[channel] - p->colour[channel]) * t;
+    }
+    *lod = 0.0f;
+    if (texture != 0) {
+        float inverse_squared = 1.0f / (sample->q * sample->q);
+        float du = (q->sq * p->q - p->sq * q->q) * inverse_squared * texture->levels[0].width;
+        float dv = (q->tq * p->q - p->tq * q->q) * inverse_squared * texture->levels[0].height;
+        float rho_squared = (du * du + dv * dv) / length_squared;
+        *lod = sxgl_lambda_of(rho_squared);
+    }
+}
+
+/* A smooth line is the rectangle of the line width, unrounded, along the
+ * segment, with no caps. Its fragments take the attributes where their centre
+ * projects on the segment. The stipple counts unit lengths along it. */
+static void sxgl_draw_smooth_line(struct sxgl_context* context, const struct sxgl_window_vertex* p,
+    const struct sxgl_window_vertex* q)
+{
+    struct sxgl_primitive_target target;
+    const struct sxgl_texture* texture;
+    float dx = q->x - p->x;
+    float dy = q->y - p->y;
+    float length_squared = dx * dx + dy * dy;
+    float length = sqrtf(length_squared);
+    float ux = dx / length;
+    float uy = dy / length;
+    float half = sxgl_smooth_width(context->line_width) * 0.5f;
+    float across = -uy * p->x + ux * p->y;
+    float planes[4][3] = {
+        {ux, uy, -(ux * p->x + uy * p->y)},
+        {-ux, -uy, ux * q->x + uy * q->y},
+        {-uy, ux, half - across},
+        {uy, -ux, half + across},
+    };
+    float corners[4][2] = {
+        {p->x - uy * half, p->y + ux * half},
+        {q->x - uy * half, q->y + ux * half},
+        {q->x + uy * half, q->y - ux * half},
+        {p->x + uy * half, p->y - ux * half},
+    };
+    unsigned phase = context->line_stipple_phase;
+    unsigned repeat = (unsigned)context->line_stipple_repeat;
+    float low = corners[0][1], high = corners[0][1];
+    int row, last_row, index;
+
+    for (index = 1; index < 4; ++index) {
+        low = corners[index][1] < low ? corners[index][1] : low;
+        high = corners[index][1] > high ? corners[index][1] : high;
+    }
+    sxgl_primitive_target(context, &target);
+    target.gpu_state.coverage = 1;
+    texture = context->pipeline.texture;
+    row = (int)floorf(low);
+    last_row = (int)ceilf(high) - 1;
+    row = row < target.y0 ? target.y0 : row;
+    last_row = last_row > target.y1 - 1 ? target.y1 - 1 : last_row;
+    for (; row <= last_row; ++row) {
+        float left, right;
+        int x, last;
+        if (!sxgl_convex_band((const float (*)[2])corners, 4, (float)row, &left, &right)) {
+            continue;
+        }
+        x = (int)floorf(left);
+        last = (int)ceilf(right) - 1;
+        x = x < target.x0 ? target.x0 : x;
+        last = last > target.x1 - 1 ? target.x1 - 1 : last;
+        for (; x <= last; ++x) {
+            struct sxgl_window_vertex sample;
+            float along, lod;
+            uint8_t covered = (uint8_t)sxgl_convex_coverage((const float (*)[3])planes, 4, (float)x, (float)row);
+            if (covered == 0u) {
+                continue;
+            }
+            along = ((float)x + 0.5f - p->x) * ux + ((float)row + 0.5f - p->y) * uy;
+            if (context->line_stipple) {
+                unsigned count = phase + (unsigned)(along > 0.0f ? along : 0.0f);
+                if ((context->line_stipple_pattern & (1u << ((count / repeat) & 15u))) == 0) {
+                    continue;
+                }
+            }
+            sxgl_line_sample(p, q, sxgl_clamp01(along / length), texture, length_squared, &sample, &lod);
+            sxgl_primitive_rect(context, &target, &sample, lod, x, row, 1, 1, &covered);
+        }
+    }
+    if (context->line_stipple) {
+        context->line_stipple_phase = (phase + (unsigned)ceilf(length)) % (16u * repeat);
+    }
 }
 
 static void sxgl_draw_line(struct sxgl_context* context, const struct sxgl_vertex* a, const struct sxgl_vertex* b)
@@ -6975,6 +7319,10 @@ static void sxgl_draw_line(struct sxgl_context* context, const struct sxgl_verte
     if (length_squared == 0.0f) {
         return;
     }
+    if (context->line_smooth) {
+        sxgl_draw_smooth_line(context, &p, &q);
+        return;
+    }
     x_major = fabsf(dx) >= fabsf(dy);
     dm = x_major ? dx : dy;
     dn = x_major ? dy : dx;
@@ -6996,7 +7344,7 @@ static void sxgl_draw_line(struct sxgl_context* context, const struct sxgl_verte
         for (candidate = row - 1; candidate <= row + 1; ++candidate) {
             struct sxgl_window_vertex sample;
             float t, lod = 0.0f;
-            int x, y, channel;
+            int x, y;
 
             if (!sxgl_exits_diamond(-offset, minor - (candidate + 0.5), dm, dn)) {
                 continue;
@@ -7017,35 +7365,251 @@ static void sxgl_draw_line(struct sxgl_context* context, const struct sxgl_verte
              * width. Project that band's center onto the original segment. */
             t = sxgl_clamp01(((x + (x_major ? 0.5f : width * 0.5f) - p.x) * dx +
                 (y + (x_major ? width * 0.5f : 0.5f) - p.y) * dy) / length_squared);
-            sample.z = p.z + (q.z - p.z) * t;
-            sample.q = p.q + (q.q - p.q) * t;
-            sample.sq = p.sq + (q.sq - p.sq) * t;
-            sample.tq = p.tq + (q.tq - p.tq) * t;
-            /* Colour and fog with perspective, like a triangle's. */
-            {
-                float w = p.inverse_w + (q.inverse_w - p.inverse_w) * t;
-                t = w > 0.0f ? sxgl_clamp01(t * q.inverse_w / w) : t;
-            }
-            sample.fog = p.fog + (q.fog - p.fog) * t;
-            for (channel = 0; channel < 4; ++channel) {
-                sample.colour[channel] = p.colour[channel] + (q.colour[channel] - p.colour[channel]) * t;
-            }
-            if (texture != 0) {
-                float inverse_squared = 1.0f / (sample.q * sample.q);
-                float du = (q.sq * p.q - p.sq * q.q) * inverse_squared * texture->levels[0].width;
-                float dv = (q.tq * p.q - p.tq * q.q) * inverse_squared * texture->levels[0].height;
-                float rho_squared = (du * du + dv * dv) / length_squared;
-                lod = sxgl_lambda_of(rho_squared);
-            }
-            sxgl_primitive_rect(context, &target, &sample, lod, x, y, x_major ? 1 : width, x_major ? width : 1);
+            sxgl_line_sample(&p, &q, t, texture, length_squared, &sample, &lod);
+            sxgl_primitive_rect(context, &target, &sample, lod, x, y, x_major ? 1 : width, x_major ? width : 1, 0);
             break;
         }
     }
 }
 
-/* A polygon whose faces are not both filled (section 3.5.4): clipped whole,
- * then filled, or its boundary drawn as lines or its boundary vertices as
- * points. The edge flags say which edges are boundary; clipping keeps them
+/* A corner of a smooth polygon's quad for VirGL, at buffer position (x, y),
+ * in the projective plane of the triangle it belongs to, so the GPU
+ * interpolates what the triangle would have. */
+static void sxgl_setup_corner(const struct sxgl_context* context, const struct sxgl_setup* setup, float x, float y,
+    float depth_offset, float coverage, struct sxgl_gpu_vertex* out)
+{
+    float px = x - setup->x0;
+    float py = y - setup->y0;
+    float inverse_w = sxgl_at(&setup->w, px, py);
+    const struct sxgl_gradient* colour[4] = {&setup->r, &setup->g, &setup->b, &setup->a};
+    float w, z;
+    int channel;
+
+    /* Past the polygon by under a pixel, 1/w stays positive but for a
+     * frustum's worth of perspective. */
+    if (!(inverse_w > 1e-20f)) {
+        inverse_w = 1e-20f;
+    }
+    w = 1.0f / inverse_w;
+    z = sxgl_clamp01(sxgl_at(&setup->z, px, py) + depth_offset);
+    memset(out, 0, sizeof(*out));
+    out->clip[0] = (2.0f * x / (float)context->width - 1.0f) * w;
+    out->clip[1] = (1.0f - 2.0f * y / (float)context->height) * w;
+    out->clip[2] = (2.0f * z - 1.0f) * w;
+    out->clip[3] = w;
+    for (channel = 0; channel < 4; ++channel) {
+        float value = setup->perspective ? sxgl_at(&setup->over_w[channel], px, py) / 65536.0f * w
+            : setup->vary             ? sxgl_at(colour[channel], px, py)
+                                      : (float)setup->flat[channel] / 65536.0f;
+        out->colour[channel] = sxgl_clamp01(value / 255.0f);
+    }
+    out->fog = setup->perspective ? sxgl_at(&setup->over_w[4], px, py) / 65536.0f * w : sxgl_at(&setup->fog, px, py);
+    out->tex[0] = sxgl_at(&setup->sq, px, py) * w;
+    out->tex[1] = sxgl_at(&setup->tq, px, py) * w;
+    out->q = sxgl_at(&setup->q, px, py) * w;
+    out->coverage = coverage;
+}
+
+/* GL_POLYGON_SMOOTH (section 3.5.6): each pixel the polygon touches gets its
+ * coverage of the pixel. A pixel belongs to one triangle of the fan, the one
+ * whose wedge about the first vertex holds its centre, and takes that
+ * triangle's attributes, extrapolated where the centre is outside; so a
+ * pixel is drawn once and an inner edge of the fan shows no seam. Software
+ * writes spans with a coverage mask, VirGL a quad for each run of one
+ * coverage. `window` is the clipped polygon in buffer coordinates. */
+static void sxgl_raster_smooth_polygon(struct sxgl_context* context, const struct sxgl_window_vertex* window,
+    int count, float depth_offset)
+{
+    struct sxgl_primitive_target target;
+    const struct sxgl_window_vertex** order;
+    float (*planes)[3];
+    float (*points)[2];
+    struct sxgl_setup* setups;
+    int* valid;
+    uint8_t* coverage;
+    int* owner;
+    unsigned char* memory;
+    size_t bytes;
+    double area = 0.0;
+    float low, high;
+    int top, bottom, row, last_row, index, triangles = 0;
+    int touched_x0 = context->width, touched_x1 = 0, touched_y0 = context->height, touched_y1 = 0;
+    const struct sxgl_pipeline* pipeline = &context->pipeline;
+
+    for (index = 0; index < count; ++index) {
+        const struct sxgl_window_vertex* p = &window[index];
+        const struct sxgl_window_vertex* n = &window[(index + 1) % count];
+        if (!(fabsf(p->x) < SXGL_MAX_WINDOW_COORD) || !(fabsf(p->y) < SXGL_MAX_WINDOW_COORD)) {
+            return;
+        }
+        area += (double)p->x * n->y - (double)n->x * p->y;
+    }
+    if (area == 0.0) {
+        return;
+    }
+    bytes = (size_t)count * (sizeof(*order) + sizeof(*planes) + sizeof(*points) + sizeof(*setups) + sizeof(*valid)) +
+        (size_t)context->width * (sizeof(*coverage) + sizeof(*owner));
+    memory = (unsigned char*)malloc(bytes);
+    if (memory == 0) {
+        sxgl_raise(context, GL_OUT_OF_MEMORY, "glEnd", "the smooth polygon's coverage");
+        return;
+    }
+    /* The pointers first, for their alignment. */
+    order = (const struct sxgl_window_vertex**)memory;
+    setups = (struct sxgl_setup*)(order + count);
+    planes = (float (*)[3])(setups + count);
+    points = (float (*)[2])(planes + count);
+    valid = (int*)(points + count);
+    owner = valid + count;
+    coverage = (uint8_t*)(owner + context->width);
+
+    /* Wound with a positive area in buffer coordinates, as the spans need. */
+    for (index = 0; index < count; ++index) {
+        order[index] = &window[area > 0.0 ? index : (count - index) % count];
+        points[index][0] = order[index]->x;
+        points[index][1] = order[index]->y;
+    }
+    for (index = 0; index < count; ++index) {
+        const float* a = points[index];
+        const float* b = points[(index + 1) % count];
+        float dx = b[0] - a[0];
+        float dy = b[1] - a[1];
+        planes[index][0] = -dy;
+        planes[index][1] = dx;
+        planes[index][2] = dy * a[0] - dx * a[1];
+    }
+    sxgl_primitive_target(context, &target);
+    target.gpu_state.explicit_lod = 0;
+    target.gpu_state.coverage = 1;
+    if (context->polygon_stipple) {
+        target.gpu_state.stipple = 1;
+        memcpy(target.gpu_state.stipple_pattern, context->polygon_stipple_pattern,
+            sizeof(target.gpu_state.stipple_pattern));
+    }
+    for (index = 0; index < count && target.gpu_state.texture != 0; ++index) {
+        if (window[index].q != window[index].inverse_w) {
+            target.gpu_state.projective = 1;
+        }
+    }
+    /* Triangle i of the fan is (0, i, i + 1). */
+    for (index = 1; index + 1 < count; ++index) {
+        const struct sxgl_window_vertex* v[3] = {order[0], order[index], order[index + 1]};
+        int64_t X[3], Y[3];
+        int corner;
+        for (corner = 0; corner < 3; ++corner) {
+            X[corner] = (int64_t)lrintf(v[corner]->x * (float)SXGL_SUBPIXEL_ONE);
+            Y[corner] = (int64_t)lrintf(v[corner]->y * (float)SXGL_SUBPIXEL_ONE);
+        }
+        valid[index] = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0]) > 0;
+        if (valid[index]) {
+            sxgl_setup_triangle(context, v, X, Y, 1, &setups[index]);
+            triangles += 1;
+        }
+    }
+    context->stats.triangles_rasterized += (uint64_t)triangles;
+
+    top = context->height - target.y1;
+    bottom = context->height - target.y0;
+    low = high = points[0][1];
+    for (index = 1; index < count; ++index) {
+        low = points[index][1] < low ? points[index][1] : low;
+        high = points[index][1] > high ? points[index][1] : high;
+    }
+    row = (int)floorf(low);
+    last_row = (int)ceilf(high) - 1;
+    row = row < top ? top : row;
+    last_row = last_row > bottom - 1 ? bottom - 1 : last_row;
+    for (; triangles > 0 && row <= last_row; ++row) {
+        float left, right;
+        int first, last, x, run;
+        if (!sxgl_convex_band((const float (*)[2])points, count, (float)row, &left, &right)) {
+            continue;
+        }
+        first = (int)floorf(left);
+        last = (int)ceilf(right) - 1;
+        first = first < target.x0 ? target.x0 : first;
+        last = last > target.x1 - 1 ? target.x1 - 1 : last;
+        if (first > last) {
+            continue;
+        }
+        for (x = first; x <= last; ++x) {
+            float cx = (float)x + 0.5f - points[0][0];
+            float cy = (float)row + 0.5f - points[0][1];
+            int chosen = -1;
+            int i;
+            coverage[x - first] = (uint8_t)sxgl_convex_coverage((const float (*)[3])planes, count, (float)x, (float)row);
+            /* The first triangle whose far inner edge has the centre on its
+             * side or on it; the last takes the rest. */
+            for (i = 1; i + 1 < count; ++i) {
+                if (valid[i]) {
+                    chosen = i;
+                }
+                if (chosen >= 0 && (i + 2 == count ||
+                                       (points[i + 1][0] - points[0][0]) * cy - (points[i + 1][1] - points[0][1]) * cx <=
+                                           0.0f)) {
+                    break;
+                }
+            }
+            owner[x - first] = chosen;
+        }
+        for (run = 0; run <= last - first;) {
+            const struct sxgl_setup* setup = &setups[owner[run]];
+            int end = run + 1;
+            while (end <= last - first && owner[end] == owner[run]) {
+                ++end;
+            }
+            if (context->gpu != 0) {
+                int start = run;
+                int failed = 0;
+                while (start < end && !failed) {
+                    int stop = start + 1;
+                    struct sxgl_gpu_vertex corners[4];
+                    int corner;
+                    while (stop < end && coverage[stop] == coverage[start]) {
+                        ++stop;
+                    }
+                    if (coverage[start] != 0u) {
+                        for (corner = 0; corner < 4; ++corner) {
+                            sxgl_setup_corner(context, setup, (float)(first + ((corner & 1) ? stop : start)),
+                                (float)(row + ((corner & 2) ? 1 : 0)), depth_offset, (float)coverage[start] / 16.0f,
+                                &corners[corner]);
+                        }
+                        failed = sxgl_gpu_triangle(context->gpu, &target.gpu_state, &corners[0], &corners[1],
+                                     &corners[3]) != 0 ||
+                            sxgl_gpu_triangle(context->gpu, &target.gpu_state, &corners[0], &corners[3],
+                                &corners[2]) != 0;
+                    }
+                    start = stop;
+                }
+                if (failed) {
+                    sxgl_gpu_lost(context);
+                }
+            }
+            if (context->gpu == 0) {
+                struct sxgl_span span;
+                sxgl_setup_span(context, setup, row, first + run, depth_offset, &span);
+                span.count = end - run;
+                span.coverage = coverage + run;
+                g_sxgl_generic_features = (sxgl_setup_features(context, setup) | SXGL_F_COVERAGE) & ~SXGL_F_GENERIC;
+                context->stats.fragments_written += sxgl_span_generic(pipeline, &span);
+            }
+            run = end;
+        }
+        touched_x0 = first < touched_x0 ? first : touched_x0;
+        touched_x1 = last + 1 > touched_x1 ? last + 1 : touched_x1;
+        touched_y0 = row < touched_y0 ? row : touched_y0;
+        touched_y1 = row + 1;
+    }
+    if (touched_x0 < touched_x1 && (context->gpu != 0 ? target.gpu_state.colour_mask != 0u
+                                                       : pipeline->rgb_write_mask != 0u)) {
+        sxgl_damage(context, touched_x0, touched_y0, touched_x1, touched_y1);
+    }
+    free(memory);
+}
+
+/* A polygon whose faces are not both filled (section 3.5.4), or a smooth one:
+ * clipped whole, then filled, or its boundary drawn as lines or its boundary
+ * vertices as points. The edge flags say which edges are boundary; clipping keeps them
  * (sxgl_clip_plane). The facing and the colours are the polygon's, as
  * sxgl_draw_triangle takes them for a triangle. */
 static void sxgl_draw_polygon(struct sxgl_context* context, const struct sxgl_vertex* in, int count,
@@ -7118,6 +7682,13 @@ static void sxgl_draw_polygon(struct sxgl_context* context, const struct sxgl_ve
         return;
     }
     mode = context->polygon_mode[front ? 0 : 1];
+    if (mode == GL_FILL && context->polygon_smooth) {
+        sxgl_raster_smooth_polygon(context, window, count,
+            context->polygon_offset_fill && context->depth_test ? sxgl_polygon_depth_offset(context, window, count)
+                                                                : 0.0f);
+        free(allocation);
+        return;
+    }
     if (mode == GL_FILL) {
         float depth_offset = 0.0f;
         if (context->gpu != 0) {
@@ -7756,7 +8327,7 @@ static void sxgl_draw_pixel_source(struct sxgl_context* context, const struct sx
                     fragment.colour[channel] = (float)(values[channel] * 255.0);
                 }
             }
-            sxgl_primitive_rect(context, &target, &fragment, 0.0f, x, y, next_x - x, next_y - y);
+            sxgl_primitive_rect(context, &target, &fragment, 0.0f, x, y, next_x - x, next_y - y, 0);
         }
     }
 }
@@ -7884,7 +8455,7 @@ void glBitmap(GLsizei width, GLsizei height, GLfloat xorig, GLfloat yorig, GLflo
                 ++x;
             }
             if (x > start) {
-                sxgl_primitive_rect(context, &target, &fragment, 0.0f, start, y, x - start, 1);
+                sxgl_primitive_rect(context, &target, &fragment, 0.0f, start, y, x - start, 1, 0);
             } else {
                 ++bit;
                 ++x;
@@ -7940,8 +8511,9 @@ static void sxgl_assemble(struct sxgl_context* context, const struct sxgl_vertex
     struct sxgl_vertex* held = context->primitive_vertices;
     int count = context->primitive_count;
 
-    /* Points or lines for either face: whole polygons, with their edges. */
-    if (context->polygon_mode[0] != GL_FILL || context->polygon_mode[1] != GL_FILL) {
+    /* Points or lines for either face, or smooth polygons: whole polygons,
+     * with their edges. */
+    if (context->polygon_mode[0] != GL_FILL || context->polygon_mode[1] != GL_FILL || context->polygon_smooth) {
         switch (context->primitive) {
         case GL_TRIANGLES:
             held[count] = *vertex;
@@ -9178,8 +9750,10 @@ static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context
     }
     if (mask & GL_POINT_BIT) {
         COPY(point_size);
+        COPY(point_smooth);
     }
     if (mask & GL_LINE_BIT) {
+        COPY(line_smooth);
         COPY(line_stipple);
         COPY(line_width);
         COPY(line_stipple_repeat);
@@ -9190,6 +9764,7 @@ static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context
     }
     if (mask & GL_POLYGON_BIT) {
         COPY(polygon_mode);
+        COPY(polygon_smooth);
         COPY(polygon_stipple);
         COPY(cull_face);
         COPY(cull_mode);
@@ -9272,6 +9847,9 @@ static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context
         COPY(scissor_test);
         COPY(line_stipple);
         COPY(polygon_stipple);
+        COPY(point_smooth);
+        COPY(line_smooth);
+        COPY(polygon_smooth);
         COPY(texture_1d);
         COPY(texture_2d);
         for (index = 0; index < 4; ++index) {
@@ -9294,6 +9872,7 @@ static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context
     if (mask & GL_HINT_BIT) {
         COPY(perspective_hint);
         COPY(fog_hint);
+        COPY(smooth_hint);
     }
     if (mask & GL_LIST_BIT) {
         COPY(lists.base);

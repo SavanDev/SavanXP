@@ -5474,6 +5474,198 @@ SXGL_CASE("polygons", stipple)
     check(lit_count(context, 0, 0, 15, 15) == 256, "off, every fragment");
 }
 
+// --- Antialiasing (OpenGL 1.1 §§3.3.2, 3.4.2 and 3.5.6) ----------------------
+
+SXGL_CASE("antialiasing", state_ranges_and_hints)
+{
+    Context context(4, 4);
+    const GLenum caps[3] = {GL_POINT_SMOOTH, GL_LINE_SMOOTH, GL_POLYGON_SMOOTH};
+    const GLenum hints[3] = {GL_POINT_SMOOTH_HINT, GL_LINE_SMOOTH_HINT, GL_POLYGON_SMOOTH_HINT};
+    bool off = true;
+    for (int index = 0; index < 3; ++index) {
+        GLint hint = 0;
+        glGetIntegerv(hints[index], &hint);
+        off = off && !glIsEnabled(caps[index]) && hint == GL_DONT_CARE;
+    }
+    check(off, "smoothing starts off, its hints GL_DONT_CARE");
+    GLfloat range[2] = {0, 0};
+    GLfloat granularity = 0;
+    glGetFloatv(GL_POINT_SIZE_RANGE, range);
+    glGetFloatv(GL_POINT_SIZE_GRANULARITY, &granularity);
+    check(range[0] == 1.0f && range[1] == 64.0f && granularity == 0.125f, "the point size range and granularity");
+    glGetFloatv(GL_LINE_WIDTH_RANGE, range);
+    glGetFloatv(GL_LINE_WIDTH_GRANULARITY, &granularity);
+    check(range[0] == 1.0f && range[1] == 64.0f && granularity == 0.125f, "the line width range and granularity");
+    glHint(GL_POLYGON_SMOOTH_HINT, GL_NICEST);
+    GLint hint = 0;
+    glGetIntegerv(GL_POLYGON_SMOOTH_HINT, &hint);
+    check(hint == GL_NICEST && glGetError() == GL_NO_ERROR, "a smooth hint is kept");
+    glHint(GL_LINE_SMOOTH_HINT, GL_LINE);
+    check(glGetError() == GL_INVALID_ENUM, "a bad hint mode is GL_INVALID_ENUM");
+    glPushAttrib(GL_POINT_BIT | GL_LINE_BIT | GL_POLYGON_BIT | GL_HINT_BIT);
+    for (GLenum cap : caps) {
+        glEnable(cap);
+    }
+    glHint(GL_POLYGON_SMOOTH_HINT, GL_FASTEST);
+    glPopAttrib();
+    glGetIntegerv(GL_POLYGON_SMOOTH_HINT, &hint);
+    check(!glIsEnabled(GL_POINT_SMOOTH) && !glIsEnabled(GL_LINE_SMOOTH) && !glIsEnabled(GL_POLYGON_SMOOTH) &&
+            hint == GL_NICEST, "the point, line, polygon and hint groups hold them");
+    glPushAttrib(GL_ENABLE_BIT);
+    glEnable(GL_LINE_SMOOTH);
+    glPopAttrib();
+    check(!glIsEnabled(GL_LINE_SMOOTH), "and the enable group");
+}
+
+// White over black with GL_SRC_ALPHA, GL_ONE: a pixel's red channel is its
+// coverage, and a pixel drawn twice shows it.
+void coverage_view(GLfloat grey)
+{
+    primitive_view();
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    glColor4f(grey, grey, grey, 1.0f);
+}
+
+double coverage_sum(const Context& context)
+{
+    double sum = 0.0;
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            sum += channel(window_pixel(context, x, y), 16) / 255.0;
+        }
+    }
+    return sum;
+}
+
+SXGL_CASE("antialiasing", smooth_points)
+{
+    Context context(16, 16);
+    coverage_view(1.0f);
+    glEnable(GL_POINT_SMOOTH);
+    glPointSize(4.0f);
+    glBegin(GL_POINTS);
+    glVertex2f(8.0f, 8.0f);
+    glEnd();
+    glFinish();
+    const int corner = channel(window_pixel(context, 6, 6), 16);
+    check(channel(window_pixel(context, 7, 7), 16) == 255 && channel(window_pixel(context, 8, 8), 16) == 255,
+        "a pixel inside the disc is covered whole");
+    check(corner > 0 && corner < 255 && channel(window_pixel(context, 9, 9), 16) == corner &&
+            channel(window_pixel(context, 6, 9), 16) == corner && channel(window_pixel(context, 9, 6), 16) == corner,
+        "the rim is partial, and symmetric");
+    check(window_pixel(context, 5, 7) == 0 && window_pixel(context, 10, 8) == 0, "nothing past the radius");
+    const double area = coverage_sum(context);
+    check(area > 12.0 && area < 13.2, "the coverage adds up to the disc's area");
+    glPointSize(4.5f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_POINTS);
+    glVertex2f(8.0f, 8.0f);
+    glEnd();
+    glFinish();
+    check(coverage_sum(context) > area + 2.0, "the size is not rounded");
+    glDisable(GL_BLEND);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_POINTS);
+    glVertex2f(8.0f, 8.0f);
+    glEnd();
+    glFinish();
+    check(window_pixel(context, 6, 6) == 0xffffff, "coverage changes alpha only");
+}
+
+SXGL_CASE("antialiasing", smooth_lines)
+{
+    Context context(16, 16);
+    coverage_view(1.0f);
+    glEnable(GL_LINE_SMOOTH);
+    glBegin(GL_LINES);
+    glVertex2f(2.0f, 8.0f);
+    glVertex2f(14.0f, 8.0f);
+    glEnd();
+    glFinish();
+    bool half = true;
+    for (int x = 2; x < 14; ++x) {
+        half = half && near(channel(window_pixel(context, x, 7), 16), 0.5) &&
+            near(channel(window_pixel(context, x, 8), 16), 0.5);
+    }
+    check(half, "a width-1 line between rows covers half of each");
+    check(window_pixel(context, 1, 8) == 0 && window_pixel(context, 14, 8) == 0 && window_pixel(context, 8, 6) == 0,
+        "the rectangle has no caps");
+    glClear(GL_COLOR_BUFFER_BIT);
+    glLineWidth(2.0f);
+    glBegin(GL_LINES);
+    glVertex2f(2.0f, 3.0f);
+    glVertex2f(14.0f, 13.0f);
+    glEnd();
+    glFinish();
+    const double area = coverage_sum(context);
+    const double expected = 2.0 * std::sqrt(12.0 * 12.0 + 10.0 * 10.0);
+    check(area > expected - 1.0 && area < expected + 1.0, "a slanted wide line covers its rectangle's area");
+    glClear(GL_COLOR_BUFFER_BIT);
+    glLineWidth(1.0f);
+    glEnable(GL_LINE_STIPPLE);
+    glLineStipple(1, 0x00ff);
+    glBegin(GL_LINES);
+    glVertex2f(2.0f, 8.0f);
+    glVertex2f(14.0f, 8.0f);
+    glEnd();
+    glFinish();
+    check(window_pixel(context, 9, 8) != 0 && window_pixel(context, 10, 8) == 0,
+        "the stipple counts unit lengths along the line");
+    glDisable(GL_LINE_STIPPLE);
+}
+
+SXGL_CASE("antialiasing", smooth_polygons)
+{
+    Context context(16, 16);
+    coverage_view(0.25f);
+    glEnable(GL_POLYGON_SMOOTH);
+    glRectf(2.5f, 2.5f, 12.5f, 10.5f);
+    glFinish();
+    bool interior = true;
+    for (int y = 3; y < 10; ++y) {
+        for (int x = 3; x < 12; ++x) {
+            interior = interior && window_pixel(context, x, y) == window_pixel(context, 5, 5);
+        }
+    }
+    check(near(channel(window_pixel(context, 5, 5), 16), 0.25) && interior,
+        "inside, each pixel once: no seam along the fan's diagonal");
+    check(near(channel(window_pixel(context, 2, 6), 16), 0.125) && near(channel(window_pixel(context, 12, 6), 16), 0.125) &&
+            near(channel(window_pixel(context, 7, 10), 16), 0.125) &&
+            near(channel(window_pixel(context, 2, 2), 16), 0.0625),
+        "edges half covered, corners a quarter");
+    check(window_pixel(context, 1, 6) == 0 && window_pixel(context, 13, 6) == 0, "nothing beyond");
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    glBegin(GL_TRIANGLES);
+    glColor4f(0.25f, 0.25f, 0.25f, 1.0f);
+    glVertex2f(1.3f, 1.7f);
+    glVertex2f(14.6f, 3.2f);
+    glVertex2f(6.1f, 14.4f);
+    glEnd();
+    glFinish();
+    const double area = coverage_sum(context) * 4.0;
+    const double expected = 0.5 * std::fabs((14.6 - 1.3) * (14.4 - 1.7) - (6.1 - 1.3) * (3.2 - 1.7));
+    check(area > expected - 1.5 && area < expected + 1.5, "a triangle's coverage adds up to its area");
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_BLEND);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_GREATER, 0.6f);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glRectf(2.5f, 2.5f, 12.5f, 10.5f);
+    glFinish();
+    check(window_pixel(context, 2, 6) == 0 && window_pixel(context, 5, 5) == 0xffffff,
+        "the alpha test sees the coverage");
+    glDisable(GL_ALPHA_TEST);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    glRectf(2.5f, 2.5f, 12.5f, 10.5f);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glFinish();
+    check(window_pixel(context, 2, 6) == 0xffffff, "an outline is a line, which GL_POLYGON_SMOOTH leaves alone");
+    check(glGetError() == GL_NO_ERROR, "no error");
+}
+
 } // namespace
 
 int main()

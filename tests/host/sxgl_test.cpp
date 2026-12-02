@@ -466,7 +466,7 @@ void test_errors()
     check(g_last_debug.find("glTexImage2D") == 0 && g_last_debug.find("power of two") != std::string::npos,
         "the debug sink names the call and the reason");
     check(glGetError() == GL_NO_ERROR, "glGetError clears the error");
-    glEnable(0x0B10); /* GL_POINT_SMOOTH: not in the subset */
+    glEnable(0x0D80); /* GL_AUTO_NORMAL: evaluators are not in yet */
     check(glGetError() == GL_INVALID_ENUM, "a capability outside the subset is refused, not ignored");
     glBegin(GL_TRIANGLES);
     glClear(GL_COLOR_BUFFER_BIT);

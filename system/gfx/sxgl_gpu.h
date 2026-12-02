@@ -55,7 +55,8 @@ struct sxgl_gpu;
 struct sxgl_gpu_texture;
 
 /* A vertex as SxGL hands it over: clip-space position, colour 0..1, texture
- * coordinates and the fog factor (1 = no fog). */
+ * coordinates, the fog factor (1 = no fog) and, for antialiasing, the
+ * coverage 0..1 that multiplies alpha. */
 struct sxgl_gpu_vertex {
     float clip[4];
     float colour[4];
@@ -63,6 +64,7 @@ struct sxgl_gpu_vertex {
     float q; /* divides tex, when the state is projective */
     float fog;
     float lod;
+    float coverage; /* read only when the state's coverage is on */
 };
 
 /* Everything a draw depends on, in GL's terms. The backend turns a change
@@ -117,6 +119,7 @@ struct sxgl_gpu_state {
      * coordinates modulo 32. */
     int stipple;
     uint32_t stipple_pattern[32];
+    int coverage; /* antialiasing: each vertex's coverage multiplies alpha */
     float border_colour[4]; /* with GL_CLAMP, as the base format keeps it; zero otherwise */
 };
 

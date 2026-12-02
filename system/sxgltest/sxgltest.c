@@ -14,7 +14,8 @@
  * other vertex calls and array types, user clip planes, colour and fog
  * in perspective, and every texture environment over every base format with
  * texture 0 and copies from the framebuffer, 1D textures, GL_CLAMP and
- * border texels, and polygon modes, edge flags and the polygon stipple. The two rasterizers do
+ * border texels, polygon modes, edge flags and the polygon stipple, and
+ * point, line and polygon smoothing. The two rasterizers do
  * not agree on every edge pixel, so the check is a tolerance per channel and a
  * budget of pixels allowed past it.
  *
@@ -1806,6 +1807,148 @@ static void draw_polygons(void)
     glPointSize(1.0f);
 }
 
+/* Smooth points, lines and polygons, blended: discs of whole and fractional
+ * sizes, wide, slanted, stippled and shaded lines, and polygons plain, shaded,
+ * textured, stippled and in perspective with fog. */
+static void draw_smoothing(void)
+{
+    static const unsigned char texels[4 * 4 * 4] = {
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+        0, 255, 255, 255, 255, 0, 255, 255, 255, 255, 255, 255, 80, 80, 80, 255,
+        255, 128, 0, 255, 0, 128, 255, 255, 128, 255, 0, 255, 60, 0, 120, 255,
+        200, 200, 200, 255, 20, 90, 40, 255, 90, 20, 40, 255, 40, 40, 140, 255};
+    GLubyte stipple[128];
+    GLuint name;
+    int index;
+
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(0.05f, 0.05f, 0.1f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0.0, WIDTH, 0.0, HEIGHT, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    /* Row 0: points of sizes 1 to 9.5, at whole and fractional centres. */
+    glEnable(GL_POINT_SMOOTH);
+    for (index = 0; index < 8; ++index) {
+        glPointSize(1.0f + (float)index * 1.2f);
+        glBegin(GL_POINTS);
+        glColor3f(1.0f, 0.3f + 0.08f * (float)index, 0.2f);
+        glVertex2f(8.0f + (float)index * 18.0f, 10.0f);
+        glColor3f(0.2f, 0.9f, 1.0f);
+        glVertex2f(8.3f + (float)index * 18.0f, 26.6f);
+        glEnd();
+    }
+    glDisable(GL_POINT_SMOOTH);
+    glPointSize(1.0f);
+
+    /* Row 1: lines, a shaded strip, a wide slanted one and a stippled one. */
+    glEnable(GL_LINE_SMOOTH);
+    glBegin(GL_LINE_STRIP);
+    glColor3f(1.0f, 0.0f, 0.0f);
+    glVertex2f(4.0f, 38.0f);
+    glColor3f(0.0f, 1.0f, 0.0f);
+    glVertex2f(40.0f, 58.3f);
+    glColor3f(0.0f, 0.0f, 1.0f);
+    glVertex2f(70.2f, 40.7f);
+    glEnd();
+    glLineWidth(3.5f);
+    glColor3f(1.0f, 1.0f, 0.4f);
+    glBegin(GL_LINES);
+    glVertex2f(78.0f, 38.0f);
+    glVertex2f(110.5f, 60.0f);
+    glEnd();
+    glLineWidth(1.5f);
+    glEnable(GL_LINE_STIPPLE);
+    glLineStipple(2, 0x0f0f);
+    glColor3f(0.8f, 0.6f, 1.0f);
+    glBegin(GL_LINES);
+    glVertex2f(116.0f, 58.0f);
+    glVertex2f(156.0f, 39.0f);
+    glEnd();
+    glDisable(GL_LINE_STIPPLE);
+    glLineWidth(1.0f);
+    glDisable(GL_LINE_SMOOTH);
+
+    /* Row 2: polygons. */
+    glEnable(GL_POLYGON_SMOOTH);
+    glBegin(GL_TRIANGLES);
+    glColor3f(1.0f, 0.0f, 0.0f);
+    glVertex2f(3.3f, 66.2f);
+    glColor3f(0.0f, 1.0f, 0.0f);
+    glVertex2f(36.6f, 70.1f);
+    glColor3f(0.0f, 0.0f, 1.0f);
+    glVertex2f(14.7f, 92.9f);
+    glEnd();
+    glColor3f(0.9f, 0.9f, 0.3f);
+    glBegin(GL_POLYGON);
+    glVertex2f(44.5f, 66.5f);
+    glVertex2f(70.2f, 68.0f);
+    glVertex2f(78.8f, 80.3f);
+    glVertex2f(62.1f, 94.6f);
+    glVertex2f(46.0f, 88.0f);
+    glEnd();
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glEnable(GL_TEXTURE_2D);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0.0f, 0.0f);
+    glVertex2f(84.6f, 66.3f);
+    glTexCoord2f(1.0f, 0.0f);
+    glVertex2f(118.2f, 69.1f);
+    glTexCoord2f(1.0f, 1.0f);
+    glVertex2f(114.9f, 95.2f);
+    glTexCoord2f(0.0f, 1.0f);
+    glVertex2f(86.1f, 92.7f);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+    glDeleteTextures(1, &name);
+    for (index = 0; index < 128; ++index) {
+        stipple[index] = (index / 4) % 4 < 2 ? 0xcc : 0x33;
+    }
+    glPolygonStipple(stipple);
+    glEnable(GL_POLYGON_STIPPLE);
+    glColor3f(0.3f, 1.0f, 0.6f);
+    glBegin(GL_TRIANGLES);
+    glVertex2f(124.4f, 66.6f);
+    glVertex2f(156.3f, 70.2f);
+    glVertex2f(138.8f, 94.1f);
+    glEnd();
+    glDisable(GL_POLYGON_STIPPLE);
+
+    /* Row 3: a quad in perspective with fog. */
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glFrustum(-1.0, 1.0, -0.75, 0.75, 1.0, 10.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glEnable(GL_FOG);
+    glFogi(GL_FOG_MODE, GL_LINEAR);
+    glFogf(GL_FOG_START, 1.0f);
+    glFogf(GL_FOG_END, 6.0f);
+    glBegin(GL_QUADS);
+    glColor3f(1.0f, 0.4f, 0.1f);
+    glVertex3f(-0.9f, -0.72f, -1.2f);
+    glColor3f(0.1f, 0.4f, 1.0f);
+    glVertex3f(0.95f, -0.71f, -1.3f);
+    glColor3f(0.1f, 1.0f, 0.4f);
+    glVertex3f(1.4f, -0.3f, -4.5f);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glVertex3f(-1.3f, -0.32f, -4.0f);
+    glEnd();
+    glDisable(GL_FOG);
+    glDisable(GL_POLYGON_SMOOTH);
+    glDisable(GL_BLEND);
+}
+
 /* Draws `scene` with both contexts and compares the two images. */
 static void compare_scene(const char* name, void (*scene)(void), struct sxgl_context* software_context,
     struct sx_bitmap* software, struct sxgl_context* gpu_context, struct sx_bitmap* gpu, int budget)
@@ -2086,6 +2229,7 @@ int main(void)
             pixel_at(&gpu, 62, HEIGHT - 1 - 100) != background && pixel_at(&gpu, 64, HEIGHT - 1 - 100) == background &&
             pixel_at(&gpu, 70, HEIGHT - 1 - 116) == background && pixel_at(&gpu, 73, HEIGHT - 1 - 116) != background,
         "the stipple is laid in GL's window coordinates");
+    compare_scene("smoothing", draw_smoothing, software_context, &software, gpu_context, &gpu, MISMATCH_BUDGET);
     /* A recorded scene is the direct one, pixel for pixel, on each backend. */
     check_listed("display list: scene", draw_scene, draw_listed_scene, software_context, &software, gpu_context, &gpu);
     check_listed("display list: points and lines", draw_points_and_lines, draw_listed_points_and_lines,

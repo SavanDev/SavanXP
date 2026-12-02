@@ -177,7 +177,8 @@ uses the pattern and repeat from `glLineStipple`, restarting for each
 independent segment and continuing across strips and the closing edge of
 loops. Points and segments are clipped before coverage is generated. VirGL
 rasterizes pixel-aligned quads for that coverage and uses the same fragment
-state as for triangles. Point and line antialiasing are pending.
+state as for triangles. Smooth points and lines are under "Antialiasing"
+below.
 
 **Transform.** `glMatrixMode` (`GL_MODELVIEW`, 32 deep; `GL_PROJECTION`, 4
 deep), `glLoadIdentity`, `glLoadMatrixf`, `glMultMatrixf`, `glPushMatrix`,
@@ -242,6 +243,32 @@ image is, laid on window coordinates. It removes fragments of filled polygons
 before any test, and never those of points, lines, outlines or pixel
 rectangles. VirGL discards them in the shader from the fragment's position,
 each row of the pattern as two 16-bit halves in constants.
+
+**Antialiasing.** `GL_POINT_SMOOTH`, `GL_LINE_SMOOTH`, `GL_POLYGON_SMOOTH`,
+their hints (kept, not acted on), `GL_POINT_SIZE_RANGE` and
+`GL_LINE_WIDTH_RANGE` (1 to 64) and their granularities (1/8).
+
+- A fragment's coverage is how many of 16 samples, a 4x4 grid in its pixel,
+  the primitive's region holds. It multiplies the fragment's alpha after
+  texturing, so the alpha test sees it; a pixel with none makes no fragment.
+  Smoothing is meant to be drawn with blending, as GL intends.
+- The regions: a smooth point is a disc of the point size, unrounded, about
+  the vertex; a smooth line the rectangle of the line width along the
+  segment, with no caps, its fragments taking the attributes where their
+  centre projects on it, and the line stipple counting unit lengths along it;
+  a smooth polygon the polygon itself.
+- A smooth polygon is held and clipped whole, as one drawn as lines is. Each
+  pixel it touches belongs to one triangle of its fan, the one whose wedge
+  about the first vertex holds the pixel's centre, and takes that
+  triangle's attributes, extrapolated where the centre lies outside. A pixel
+  is drawn once, so the fan's inner edges show no seam; separate polygons
+  sharing an edge both cover it, as in GL.
+- The CPU works out the coverage for both backends, so they agree on every
+  pixel. Software passes it to the generic span as a mask. VirGL draws a
+  quad for each run of pixels with one coverage, which a fragment shader
+  variant multiplies into alpha from the vertex; a polygon's quads lie in
+  the projective plane of the triangle they belong to, so the GPU
+  interpolates what the triangle would have.
 
 **Lighting.** OpenGL 1.1's, complete: `GL_LIGHTING` with eight lights
 (`GL_LIGHT0`..`GL_LIGHT7`), directional or positional, ambient, diffuse and

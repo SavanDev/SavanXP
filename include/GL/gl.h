@@ -69,8 +69,14 @@ typedef double GLclampd;
 #define GL_POLYGON 0x0009
 
 /* Point and line rasterization */
+#define GL_POINT_SMOOTH 0x0B10
 #define GL_POINT_SIZE 0x0B11
+#define GL_POINT_SIZE_RANGE 0x0B12
+#define GL_POINT_SIZE_GRANULARITY 0x0B13
+#define GL_LINE_SMOOTH 0x0B20
 #define GL_LINE_WIDTH 0x0B21
+#define GL_LINE_WIDTH_RANGE 0x0B22
+#define GL_LINE_WIDTH_GRANULARITY 0x0B23
 #define GL_LINE_STIPPLE 0x0B24
 #define GL_LINE_STIPPLE_PATTERN 0x0B25
 #define GL_LINE_STIPPLE_REPEAT 0x0B26
@@ -81,6 +87,7 @@ typedef double GLclampd;
 #define GL_LINE 0x1B01
 #define GL_FILL 0x1B02
 #define GL_POLYGON_MODE 0x0B40
+#define GL_POLYGON_SMOOTH 0x0B41
 #define GL_POLYGON_STIPPLE 0x0B42
 #define GL_EDGE_FLAG 0x0B43
 #define GL_EDGE_FLAG_ARRAY 0x8079
@@ -523,6 +530,9 @@ typedef double GLclampd;
 
 /* Hints are kept for queries and, as the specification allows, not acted on. */
 #define GL_PERSPECTIVE_CORRECTION_HINT 0x0C50
+#define GL_POINT_SMOOTH_HINT 0x0C51
+#define GL_LINE_SMOOTH_HINT 0x0C52
+#define GL_POLYGON_SMOOTH_HINT 0x0C53
 #define GL_FOG_HINT 0x0C54
 #define GL_DONT_CARE 0x1100
 #define GL_FASTEST 0x1101
