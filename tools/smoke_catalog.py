@@ -1610,6 +1610,13 @@ SCENARIOS: dict[str, Scenario] = {
         description="The same Half-Life run under ref_gl on a software SxGL context (SAVANXP_XASH3D_VALVE)",
         port_command="python3 -B ./ports/xash3d/client_smoke.py --ref gl",
     ),
+    "xash3d-refcompare": Scenario(
+        command="port",
+        success="XASH3D REFCOMPARE PASS",
+        failure="XASH3D REFCOMPARE FAIL",
+        description="ref_gl on software SxGL renders c1a0 as the same scene as ref_soft (SAVANXP_XASH3D_VALVE)",
+        port_command="python3 -B ./ports/xash3d/refcompare_smoke.py",
+    ),
     "ccleste-selftest": _qemu_scenario(
         "ccleste-selftest",
         "CCLESTE SELFTEST PASS",

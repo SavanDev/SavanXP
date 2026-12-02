@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import os
 from pathlib import Path
@@ -138,18 +139,42 @@ def drive_client(session: Session, serial: Path, timeout: float, renderer: str) 
     raise RuntimeError("client did not reconnect after loading the save")
 
 
-def test_client(valve: Path, output: Path, renderer: str) -> None:
+class Guest:
+    """A booted SavanXP with the client installed, as client_guest leaves it."""
+
+    def __init__(self, session: Session, serial: Path, logs: Path, work: Path,
+                 disk: Path, cli: Path, process: subprocess.Popen, monitor: Path):
+        self.session = session
+        self.serial = serial
+        self.logs = logs
+        self.work = work
+        self._disk = disk
+        self._cli = cli
+        self._process = process
+        self._monitor = monitor
+
+    def extract(self) -> Path:
+        """Power the guest off cleanly and extract its disk."""
+        power_off(self.session, self.serial)
+        stop_process(self._process, self._monitor)
+        extracted = self.work / "extracted"
+        run([self._cli, "extract", self._disk, extracted])
+        return extracted
+
+
+@contextlib.contextmanager
+def client_guest(valve: Path, output: Path, name: str, userconfig: str, wav: Path | None = None):
+    """Boot an isolated image with the client, the user's game data and
+    `userconfig` as the profile's userconfig.cfg, and yield a Guest."""
     qemu = find_qemu()
     if not qemu:
         raise RuntimeError("qemu-system-x86_64 was not found")
     run(["./build.sh", "build"])
     cli = output / "tools/sxfs-cli"
     source_disk = output / "disk.img"
-    name = "xash3d-client" if renderer == "soft" else f"xash3d-client-{renderer}"
     logs = output / "smoke-logs" / f"{name}.{os.getpid()}"
     logs.mkdir(parents=True)
     serial = logs / "serial.log"
-    wav = logs / "client.wav"
 
     with tempfile.TemporaryDirectory(prefix="sxclient-", dir="/tmp") as directory:
         work = Path(directory)
@@ -158,10 +183,9 @@ def test_client(valve: Path, output: Path, renderer: str) -> None:
             fcntl.flock(lock, fcntl.LOCK_EX)
             make_smoke_copy(source_disk, disk, cli)
         stage = work / "stage"
-        userconfig = stage / GAME_PATH / "valve/userconfig.cfg"
-        bindings = f'bind "F6" "save {SAVE_NAME}"\nbind "F7" "load {SAVE_NAME}"\n'
-        userconfig.parent.mkdir(parents=True)
-        userconfig.write_text(bindings, encoding="ascii")
+        config = stage / GAME_PATH / "valve/userconfig.cfg"
+        config.parent.mkdir(parents=True)
+        config.write_text(userconfig, encoding="ascii")
         launcher = stage / "bin/xash3d-client-smoke"
         launcher.parent.mkdir()
         run(["./tools/build-user.sh", "--source", "ports/xash3d/overlay/client_smoke_launcher.c",
@@ -178,27 +202,36 @@ def test_client(valve: Path, output: Path, renderer: str) -> None:
         code, variables = prepare_image(image_root=image, disk_image=disk, ovmf_code=None,
                                         ovmf_vars=None, vars_copy=work / "vars.fd", debug_log=debug)
         virtio = os.environ.get("SAVANXP_VIRTIO") == "ON"
+        audio = {"audio_device": "hda", "wav_path": wav} if wav else {}
         args = build_qemu_args(
             image_root=image, disk_image=disk, code=code, vars_copy=variables, debug_log=debug,
             headless=True, debug=False, accel=os.environ.get("SAVANXP_ACCEL", "tcg"),
             smp=int(os.environ.get("SAVANXP_SMP", "2")), virtio=virtio,
-            monitor_path=monitor, qmp_path=qmp_socket, serial_path=serial,
-            audio_device="hda", wav_path=wav,
+            monitor_path=monitor, qmp_path=qmp_socket, serial_path=serial, **audio,
         )
         args[0] = qemu
         with (logs / "qemu.log").open("w") as qemu_log:
             process = subprocess.Popen(args, stdout=qemu_log, stderr=qemu_log, start_new_session=True)
             try:
-                print(f"xash3d-client: console and screenshots in {logs}", flush=True)
+                print(f"{name}: console and screenshots in {logs}", flush=True)
                 require_marker(serial, "sessiond: session started", 90)
                 session = Session(Qmp(qmp_socket, abs_pointer=virtio), str(logs), str(serial))
-                drive_client(session, serial, float(os.environ.get("SAVANXP_SMOKE_TIMEOUT", "120")), renderer)
-                power_off(session, serial)
+                yield Guest(session, serial, logs, work, disk, cli, process, monitor)
             except (Failure, RuntimeError):
                 print(tail(serial, 28), file=sys.stderr)
                 raise
             finally:
                 stop_process(process, monitor)
+
+
+def test_client(valve: Path, output: Path, renderer: str) -> None:
+    name = "xash3d-client" if renderer == "soft" else f"xash3d-client-{renderer}"
+    bindings = f'bind "F6" "save {SAVE_NAME}"\nbind "F7" "load {SAVE_NAME}"\n'
+    wav = output / "smoke-logs" / f"{name}.{os.getpid()}" / "client.wav"
+    with client_guest(valve, output, name, bindings, wav=wav) as guest:
+        drive_client(guest.session, guest.serial,
+                     float(os.environ.get("SAVANXP_SMOKE_TIMEOUT", "120")), renderer)
+        extracted = guest.extract()
 
         # The whole recording: c0a0 plays ambience and the tram announcer.
         level = _wav_signal(wav, seconds=3600.0)
@@ -206,8 +239,6 @@ def test_client(valve: Path, output: Path, renderer: str) -> None:
             raise RuntimeError(f"the client played no audible PCM: RMS {level}")
         print(f"xash3d-client: captured RMS {level:.4f}", flush=True)
 
-        extracted = work / "extracted"
-        run([cli, "extract", disk, extracted])
         if menu_category(extracted / "bin/xash3d-client") != "Games":
             raise RuntimeError("xash3d-client is not listed under Games in All Programs")
         if menu_category(extracted / "bin/xash3d-dedicated") is not None:

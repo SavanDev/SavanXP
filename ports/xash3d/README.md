@@ -137,6 +137,22 @@ The smoke runs the client smoke's checks under `-ref gl -sxglsoft`. It also
 checks that the renderer loaded, OpenGL 1.1 was enabled, and the first SxGL
 frame reached the window.
 
+`xash3d-refcompare` checks that `ref_gl` draws the same scene as
+`ref_soft`. In one boot it starts `c1a0` with each renderer, takes the
+engine's `screenshot` of the starting view after the same pause, and
+compares the two frames. The renderers light the world differently by
+design: `ref_gl` scales lightmaps by `2^(1/lightgamma)` and, with
+`gl_overbright` (on by default), blends them at twice the texture's
+colour, so its frame measures 1.64 times as bright. The comparison is
+therefore the correlation of each colour channel at a quarter of the
+resolution, which a gain leaves alone. Each channel must reach 0.90, and the
+same frame shifted 16 pixels or with red and blue swapped must not. The
+frames and their difference are kept in `build/smoke-logs/`.
+
+```sh
+SAVANXP_XASH3D_VALVE=/path/to/valve ./build.sh smoke xash3d-refcompare
+```
+
 ## Dedicated server
 
 With a writable game tree under `/games/xash3d/valve`, run the following in

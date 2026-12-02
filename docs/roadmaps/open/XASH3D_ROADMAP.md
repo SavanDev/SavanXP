@@ -4,8 +4,8 @@
 > filesystem modules, starts Half-Life's `c0a0` and answers IPv4 UDP queries
 > through POSIX. The client opens MainUI and plays `c0a0` with `ref_soft` in a
 > POSIX window, with sound through `audiod`. Since 2026-12-02 it also plays it
-> with `ref_gl` on SxGL (`-ref gl`); the comparison with `ref_soft` and the
-> triangle rate are what remain of step 3.
+> with `ref_gl` on SxGL (`-ref gl`), as the same scene as `ref_soft` on the
+> software backend; the triangle rate and the GPU backend remain of step 3.
 >
 > Reviewed 2026-11-14 against the rest of the system. Since it was written,
 > SxGL ([SXGL_ROADMAP.md](../done/SXGL_ROADMAP.md), batches 0–4), user-space
@@ -188,6 +188,18 @@ reason a capability exists. What it needs early it pulls forward inside them:
   and `c0a0` draw under it, and `xash3d-client-gl` checks the run.
   `ref_soft` stays the default, because upstream puts `gl` ahead of it in
   the renderer list. [Port notes](../../../ports/xash3d/README.md#opengl-renderer)
+- **The comparison with `ref_soft`, software backend: done.** `xash3d-refcompare`
+  takes the engine's screenshot of `c1a0`'s starting view with each renderer
+  and requires a correlation of at least 0.90 in every colour channel at a
+  quarter of the resolution. It measures 0.963 to 0.965 under KVM and TCG; the
+  same frame shifted 16 pixels measures 0.54 and with red and blue swapped
+  0.76, and the test requires both controls to fail. The comparison is of
+  structure, not of pixels, because the two renderers light the world
+  differently by design: `ref_gl` scales lightmaps by `2^(1/lightgamma)` and,
+  with `gl_overbright` on (its default), blends them at twice the texture's
+  colour, so its frame is 1.64 times as bright. That is `ref_gl`'s own
+  lighting, the same on any OpenGL; whether SxGL computes it as a GPU would is
+  what the GPU backend's comparison below settles.
 - **Two backends.** SxGL draws on the GPU under virgl and in software elsewhere.
   The comparison against `ref_soft` is made with `SXGL_CONTEXT_SOFTWARE` first,
   so it does not depend on the host GPU; the GPU backend is checked afterwards
