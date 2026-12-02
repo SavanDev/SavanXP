@@ -1,6 +1,6 @@
 # SxGL versions — from a subset to OpenGL, one version at a time
 
-> **Status: step 0 done (2026-11-26); step 1 in progress: lighting, mipmaps, points and lines, polygon offset for filled polygons, colour masking, stencil, the pixel calls, the texture matrix and texgen, display lists, the attribute stacks, the vertex families and arrays, and user clip planes done; the rest of textures next.** It replaces the rule
+> **Status: step 0 done (2026-11-26); step 1 in progress: lighting, mipmaps, points and lines, polygon offset for filled polygons, colour masking, stencil, the pixel calls, the texture matrix and texgen, display lists, the attribute stacks, the vertex families and arrays, user clip planes, and 2D textures without borders done; 1D textures and borders next.** It replaces the rule
 > SxGL grew under — "the subset grows only when a consumer asks" — with a
 > target: the versions of OpenGL itself, 1.1 first. `<GL/gl.h>`,
 > `libsxgl.so.0.4` and `sxgl_get_proc_address` exist;
@@ -157,7 +157,7 @@ header and `SXGL.md`:
 | Vertex specification | **Done:** the `glVertex`, `glColor`, `glNormal`, `glTexCoord`, `glIndex` and `glRect` families; `glArrayElement`, `glInterleavedArrays`, `glIndexPointer`, every array type and size. **Missing:** `glEdgeFlagPointer`, with the edge flags |
 | Transform | **Done:** the texture matrix, projective q, `glTexGen` (object linear, eye linear, sphere map) and `glGetTexGen`; the `d` variants of the matrix calls; six user clip planes |
 | Lighting | **Done:** specular and `GL_SHININESS`, 8 lights, two-sided lighting, the local viewer, `GL_NORMALIZE` honoured, every `glLight`/`glLightModel`/`glMaterial` variant and their `glGet` |
-| Textures | **Done:** mipmaps, levels in `glTexImage2D` and the four mipmap minification filters; every variant of `glTexParameter` and `glTexEnv` and their `glGet`; `glIsTexture`. **Missing:** 1D textures; borders; proxy textures; `glCopyTexImage`/`glCopyTexSubImage`; `glGetTexImage`; `GL_BLEND` environment; priorities and residency; the remaining internal formats; `glGetTexLevelParameter` |
+| Textures | **Done:** mipmaps, levels in `glTexImage2D` and the four mipmap minification filters; every variant of `glTexParameter` and `glTexEnv` and their `glGet`; `glIsTexture`; texture 0; every internal format; the `GL_BLEND` environment, and each environment over each base format; `glCopyTexImage2D`/`glCopyTexSubImage2D`; `glGetTexImage`; `glGetTexLevelParameter`; the 2D proxy; priorities and residency. **Missing:** 1D textures (with their proxy and copies); borders and `GL_TEXTURE_BORDER_COLOR` |
 | Pixels | **Done:** `glRasterPos`, `glBitmap`, `glPixelStore`, `glDrawPixels`, `glReadPixels`, `glCopyPixels`, `glPixelTransfer`, `glPixelMap` and its queries, `glPixelZoom` |
 | Fragment and framebuffer | **Done:** `glColorMask`; 8-bit stencil test, operations, masks and clears. **Missing:** `glLogicOp`; dithering (accepted); `glDrawBuffer`/`glReadBuffer` |
 | Display lists | **Done:** `glNewList`, `glEndList`, `glCallList(s)`, `glGenLists`, `glDeleteLists`, `glIsList`, `glListBase` |
@@ -184,8 +184,8 @@ left, in order (decided 2026-12-01):
 
 1. The rest of the vertex families and the loose variants and queries. **Done.**
 2. User clip planes. **Done.**
-3. Textures: 1D, borders, proxies, `glCopyTex*`, `glGetTexImage`, the
-   `GL_BLEND` environment, texture 0 as an object, the remaining formats.
+3. Textures. **Done:** proxies, `glCopyTex*`, `glGetTexImage`, the `GL_BLEND`
+   environment, texture 0 as an object, the remaining formats. Left: 1D, borders.
 4. Polygons: `glPolygonMode`, stipple, edge flags, and smoothing of points,
    lines and polygons.
 5. Framebuffer: `glLogicOp`, `glDrawBuffer`, `glReadBuffer`, and the calls of
@@ -195,9 +195,9 @@ left, in order (decided 2026-12-01):
 
 A consumer may pull an item forward.
 
-OpenGL 1.1 has 336 entry points, and `<GL/gl.h>` declares 281 of them
+OpenGL 1.1 has 336 entry points, and `<GL/gl.h>` declares 288 of them
 (2026-12-01; 150 before the attribute stacks, 155 before block 1). The count
-does not measure work: borders, texture 0,
+does not measure work: borders,
 smoothing and the `glGet` tokens add no entry point.
 
 **Done when:** every entry point and token of OpenGL 1.1 that the pixel

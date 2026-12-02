@@ -14,6 +14,9 @@ changes not released yet; each released version has its own file in
 - **SUN programs open shared libraries at run time: `sxn_library_open`, `sxn_library_symbol`, `sxn_library_close`,
   `sxn_library_address` (SDK 2.0)**, `<dlfcn.h>`'s counterpart over the same loader. A program that uses them exports
   its runtime: `DLOPEN`, `build-user.sh --export-dynamic`. [Run-time loading in SUN](docs/kernel/SHARED_LIBRARIES.md#run-time-loading-in-sun).
+- **SxGL has the rest of OpenGL 1.1's 2D textures except borders, on software and VirGL (SDK 2.0).** Texture 0, the
+  `GL_BLEND` environment, every internal format, `glCopyTexImage2D`, `glCopyTexSubImage2D`, `glGetTexImage`,
+  `glGetTexLevelParameter`, `GL_PROXY_TEXTURE_2D`, `glPrioritizeTextures` and `glAreTexturesResident`.
 - **SxGL has six user clip planes, on software and VirGL (SDK 2.0).** `glClipPlane`, `glGetClipPlane` and
   `GL_CLIP_PLANE0` to `5` cut polygons, points, lines and the raster position.
 - **SxGL has every vertex call and array type of OpenGL 1.1, on software and VirGL (SDK 2.0).** The `glVertex`, `glColor`,
@@ -494,6 +497,8 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **SxGL's `GL_REPLACE` keeps the fragment's channels that a texture without them leaves alone:** its alpha with
+  `GL_RGB` and `GL_LUMINANCE`, its colour with `GL_ALPHA`.
 - **SxGL interpolates colour and fog with perspective, on software and VirGL.** A smooth or fogged polygon in perspective
   no longer changes colour with what the edge of the window cuts off it, nor between the two backends.
 - **`build.sh` no longer rebuilds nearly everything when the tree is reached through a symlink.** It resolves its

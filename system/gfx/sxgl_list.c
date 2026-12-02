@@ -224,6 +224,23 @@ static void sxgl_list_run_command(struct sxgl_list_state* lists, const union sxg
     case SXGL_OP_glTexParameteri:
         glTexParameteri((GLenum)v[0].word, (GLenum)v[1].word, (GLint)v[2].word);
         break;
+    case SXGL_OP_glTexParameterf:
+        glTexParameterf((GLenum)v[0].word, (GLenum)v[1].word, (GLfloat)v[2].real);
+        break;
+    case SXGL_OP_glPrioritizeTextures: {
+        GLuint name = (GLuint)v[1].word;
+        GLclampf priority = (GLclampf)v[2].real;
+        glPrioritizeTextures((GLsizei)v[0].word, &name, &priority);
+        break;
+    }
+    case SXGL_OP_glCopyTexImage2D:
+        glCopyTexImage2D((GLenum)v[0].word, (GLint)v[1].word, (GLenum)v[2].word, (GLint)v[3].word, (GLint)v[4].word,
+            (GLsizei)v[5].word, (GLsizei)v[6].word, (GLint)v[7].word);
+        break;
+    case SXGL_OP_glCopyTexSubImage2D:
+        glCopyTexSubImage2D((GLenum)v[0].word, (GLint)v[1].word, (GLint)v[2].word, (GLint)v[3].word,
+            (GLint)v[4].word, (GLint)v[5].word, (GLsizei)v[6].word, (GLsizei)v[7].word);
+        break;
     case SXGL_OP_glTexEnvi:
         glTexEnvi((GLenum)v[0].word, (GLenum)v[1].word, (GLint)v[2].word);
         break;

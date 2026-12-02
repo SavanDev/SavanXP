@@ -408,6 +408,55 @@ typedef double GLclampd;
 #define GL_MODULATE 0x2100
 #define GL_DECAL 0x2101
 
+/* Texture internal formats, level parameters and proxies */
+#define GL_R3_G3_B2 0x2A10
+#define GL_ALPHA4 0x803B
+#define GL_ALPHA8 0x803C
+#define GL_ALPHA12 0x803D
+#define GL_ALPHA16 0x803E
+#define GL_LUMINANCE4 0x803F
+#define GL_LUMINANCE8 0x8040
+#define GL_LUMINANCE12 0x8041
+#define GL_LUMINANCE16 0x8042
+#define GL_LUMINANCE4_ALPHA4 0x8043
+#define GL_LUMINANCE6_ALPHA2 0x8044
+#define GL_LUMINANCE8_ALPHA8 0x8045
+#define GL_LUMINANCE12_ALPHA4 0x8046
+#define GL_LUMINANCE12_ALPHA12 0x8047
+#define GL_LUMINANCE16_ALPHA16 0x8048
+#define GL_INTENSITY 0x8049
+#define GL_INTENSITY4 0x804A
+#define GL_INTENSITY8 0x804B
+#define GL_INTENSITY12 0x804C
+#define GL_INTENSITY16 0x804D
+#define GL_RGB4 0x804E
+#define GL_RGB5 0x804F
+#define GL_RGB8 0x8050
+#define GL_RGB10 0x8051
+#define GL_RGB12 0x8052
+#define GL_RGB16 0x8053
+#define GL_RGBA2 0x8054
+#define GL_RGBA4 0x8055
+#define GL_RGB5_A1 0x8056
+#define GL_RGBA8 0x8057
+#define GL_RGB10_A2 0x8058
+#define GL_RGBA12 0x8059
+#define GL_RGBA16 0x805A
+#define GL_TEXTURE_WIDTH 0x1000
+#define GL_TEXTURE_HEIGHT 0x1001
+#define GL_TEXTURE_INTERNAL_FORMAT 0x1003
+#define GL_TEXTURE_COMPONENTS 0x1003
+#define GL_TEXTURE_BORDER 0x1005
+#define GL_TEXTURE_RED_SIZE 0x805C
+#define GL_TEXTURE_GREEN_SIZE 0x805D
+#define GL_TEXTURE_BLUE_SIZE 0x805E
+#define GL_TEXTURE_ALPHA_SIZE 0x805F
+#define GL_TEXTURE_LUMINANCE_SIZE 0x8060
+#define GL_TEXTURE_INTENSITY_SIZE 0x8061
+#define GL_TEXTURE_PRIORITY 0x8066
+#define GL_TEXTURE_RESIDENT 0x8067
+#define GL_PROXY_TEXTURE_2D 0x8064
+
 /* Texture coordinate generation */
 #define GL_S 0x2000
 #define GL_T 0x2001
@@ -551,6 +600,15 @@ GLAPI void APIENTRY glTexImage2D(GLenum target, GLint level, GLint internal_form
     GLenum format, GLenum type, const GLvoid* pixels);
 GLAPI void APIENTRY glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height,
     GLenum format, GLenum type, const GLvoid* pixels);
+GLAPI void APIENTRY glCopyTexImage2D(GLenum target, GLint level, GLenum internal_format, GLint x, GLint y,
+    GLsizei width, GLsizei height, GLint border);
+GLAPI void APIENTRY glCopyTexSubImage2D(GLenum target, GLint level, GLint x_offset, GLint y_offset, GLint x, GLint y,
+    GLsizei width, GLsizei height);
+GLAPI void APIENTRY glGetTexImage(GLenum target, GLint level, GLenum format, GLenum type, GLvoid* pixels);
+GLAPI void APIENTRY glGetTexLevelParameteriv(GLenum target, GLint level, GLenum name, GLint* values);
+GLAPI void APIENTRY glGetTexLevelParameterfv(GLenum target, GLint level, GLenum name, GLfloat* values);
+GLAPI void APIENTRY glPrioritizeTextures(GLsizei count, const GLuint* names, const GLclampf* priorities);
+GLAPI GLboolean APIENTRY glAreTexturesResident(GLsizei count, const GLuint* names, GLboolean* residences);
 GLAPI void APIENTRY glTexParameteri(GLenum target, GLenum name, GLint value);
 GLAPI void APIENTRY glTexParameterf(GLenum target, GLenum name, GLfloat value);
 GLAPI void APIENTRY glTexParameterfv(GLenum target, GLenum name, const GLfloat* values);

@@ -2483,11 +2483,12 @@ SXGL_CASE("display lists", every_command_is_recorded_or_immediate_as_specified)
         "glVertexPointer", "glColorPointer", "glNormalPointer", "glTexCoordPointer", "glNewList", "glEndList",
         "glDeleteLists", "glGetError", "glGetString", "glIsEnabled", "glIsList", "glGenLists",
         "glGetClipPlane", "glIsTexture", "glIndexPointer", "glInterleavedArrays", "glGetPointerv", "glGetTexParameterfv",
-        "glGetTexParameteriv", "glGetTexEnvfv", "glGetTexEnviv"};
+        "glGetTexParameteriv", "glGetTexEnvfv", "glGetTexEnviv", "glGetTexImage", "glGetTexLevelParameteriv",
+        "glGetTexLevelParameterfv", "glAreTexturesResident"};
     // These convert and call one that records. Their own cases record each.
     const std::set<std::string> converting = {"glLoadMatrixd", "glMultMatrixd", "glTranslated", "glScaled",
         "glRotated", "glFogiv", "glTexParameterf", "glTexParameterfv", "glTexParameteriv", "glTexEnvf", "glTexEnviv",
-        "glArrayElement"};
+        "glArrayElement", "glPrioritizeTextures"};
     std::stringstream text;
     text << std::ifstream(SXGL_SOURCE).rdbuf();
     const std::string source = text.str();
@@ -4418,6 +4419,426 @@ SXGL_CASE("perspective", an_orthographic_ramp_is_linear)
         worst = std::max(worst, (int)std::fabs((double)(pixel(context, x, 20) & 255u) - (x + 0.5) / 64.0 * 255.0));
     }
     check(worst <= 1, "across the window (worst " + std::to_string(worst) + ")");
+}
+
+// ---- Textures (sections 3.8 and 6.1.4) ----
+
+// Level 0 of the bound texture as one texel, and filters that need no more.
+void one_texel(GLint internal_format, int r, int g, int b, int a)
+{
+    const unsigned char texel[4] = {(unsigned char)r, (unsigned char)g, (unsigned char)b, (unsigned char)a};
+    glTexImage2D(GL_TEXTURE_2D, 0, internal_format, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texel);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+}
+
+GLint level_parameter(GLenum target, GLint level, GLenum name)
+{
+    GLint value = -77;
+    glGetTexLevelParameteriv(target, level, name, &value);
+    return value;
+}
+
+SXGL_CASE("textures", environments_follow_the_base_format)
+{
+    Context context(16, 16);
+    const double f[4] = {200 / 255.0, 100 / 255.0, 40 / 255.0, 160 / 255.0};
+    const double t[4] = {80 / 255.0, 180 / 255.0, 220 / 255.0, 120 / 255.0};
+    const GLfloat constant[4] = {0.1f, 0.9f, 0.5f, 0.25f};
+    const GLenum bases[] = {GL_ALPHA, GL_LUMINANCE, GL_LUMINANCE_ALPHA, GL_INTENSITY, GL_RGB, GL_RGBA};
+    const char* names[] = {"alpha", "luminance", "luminance alpha", "intensity", "RGB", "RGBA"};
+    const GLenum modes[] = {GL_REPLACE, GL_MODULATE, GL_BLEND, GL_DECAL};
+    const char* mode_names[] = {"replace", "modulate", "blend", "decal"};
+    glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, constant);
+    for (int base = 0; base < 6; ++base) {
+        for (int mode = 0; mode < 4; ++mode) {
+            if (modes[mode] == GL_DECAL && base < 4) {
+                continue; // undefined
+            }
+            const bool has_rgb = base != 0;
+            const bool has_alpha = base == 0 || base == 2 || base == 3 || base == 5;
+            const bool grey = base >= 1 && base <= 3;
+            double want[4];
+            for (int c = 0; c < 4; ++c) {
+                const double texel = c < 3 ? (grey ? t[0] : t[c]) : (base == 3 ? t[0] : t[3]);
+                const bool has = c < 3 ? has_rgb : has_alpha;
+                want[c] = f[c];
+                if (!has) {
+                    continue;
+                }
+                switch (modes[mode]) {
+                case GL_REPLACE: want[c] = texel; break;
+                case GL_MODULATE: want[c] = f[c] * texel; break;
+                case GL_BLEND:
+                    want[c] = c < 3 || base == 3 ? f[c] * (1 - texel) + constant[c] * texel : f[c] * texel;
+                    break;
+                default: want[c] = c == 3 ? f[3] : base == 4 ? texel : f[c] * (1 - t[3]) + texel * t[3]; break;
+                }
+            }
+            one_texel((GLint)bases[base], 80, 180, 220, 120);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (GLint)modes[mode]);
+            glColor4f((float)f[0], (float)f[1], (float)f[2], (float)f[3]);
+            textured_square(1.0f);
+            const uint32_t colour = pixel(context, 8, 8);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ZERO);
+            textured_square(1.0f);
+            glDisable(GL_BLEND);
+            const uint32_t scaled = pixel(context, 8, 8);
+            bool ok = true;
+            for (int c = 0; c < 3; ++c) {
+                ok = ok && near(channel(colour, 16 - 8 * c), want[c]) &&
+                    near(channel(scaled, 16 - 8 * c), want[c] * want[3]);
+            }
+            check(ok, std::string(names[base]) + ", " + mode_names[mode] + ": " + rgb(colour) + " " + rgb(scaled));
+        }
+    }
+    check(glGetError() == GL_NO_ERROR, "and no error");
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_BLEND);
+    GLint mode = 0;
+    glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &mode);
+    check(mode == GL_BLEND, "GL_BLEND is returned");
+}
+
+SXGL_CASE("textures", texture_zero_is_a_texture)
+{
+    Context context(16, 16);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    textured_square(1.0f);
+    check(pixel(context, 8, 8) == 0xffffffu, "with no image, as if texturing were off");
+    one_texel(GL_RGBA, 255, 0, 0, 255);
+    textured_square(1.0f);
+    check(pixel(context, 8, 8) == 0xff0000u && integer(GL_TEXTURE_BINDING_2D) == 0, "it takes an image");
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    one_texel(GL_RGBA, 0, 255, 0, 255);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+    textured_square(1.0f);
+    check(pixel(context, 8, 8) == 0x00ff00u, "another is another");
+    glDeleteTextures(1, &name);
+    textured_square(1.0f);
+    GLint wrap = 0;
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &wrap);
+    check(pixel(context, 8, 8) == 0xff0000u && wrap == GL_REPEAT, "deleting the bound one goes back to texture 0");
+    const GLuint zero = 0;
+    glDeleteTextures(1, &zero);
+    textured_square(1.0f);
+    check(pixel(context, 8, 8) == 0xff0000u && glIsTexture(0) == GL_FALSE, "which is not deleted, nor a name");
+    glPushAttrib(GL_TEXTURE_BIT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+    glPopAttrib();
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &wrap);
+    check(wrap == GL_REPEAT, "the attribute stack keeps its parameters");
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    textured_square(1.0f);
+    check(pixel(context, 8, 8) == 0xffffffu && level_parameter(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH) == 0,
+        "a null image takes the texture away");
+    // A deleted texture's parameters do not land on texture 0.
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+    glPushAttrib(GL_TEXTURE_BIT);
+    glDeleteTextures(1, &name);
+    glPopAttrib();
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &wrap);
+    check(integer(GL_TEXTURE_BINDING_2D) == 0 && wrap == GL_REPEAT, "nor does a deleted texture's state land on it");
+    check(glGetError() == GL_NO_ERROR, "without errors");
+}
+
+SXGL_CASE("textures", every_internal_format_and_its_level_parameters)
+{
+    Context context(16, 16);
+    struct Format {
+        GLint first, last;
+        GLenum base;
+    };
+    const Format formats[] = {{1, 1, GL_LUMINANCE}, {2, 2, GL_LUMINANCE_ALPHA}, {3, 3, GL_RGB}, {4, 4, GL_RGBA},
+        {GL_ALPHA, GL_ALPHA, GL_ALPHA}, {GL_LUMINANCE, GL_LUMINANCE, GL_LUMINANCE},
+        {GL_LUMINANCE_ALPHA, GL_LUMINANCE_ALPHA, GL_LUMINANCE_ALPHA}, {GL_INTENSITY, GL_INTENSITY16, GL_INTENSITY},
+        {GL_RGB, GL_RGB, GL_RGB}, {GL_RGBA, GL_RGBA, GL_RGBA}, {GL_BGRA, GL_BGRA, GL_RGBA},
+        {GL_R3_G3_B2, GL_R3_G3_B2, GL_RGB}, {GL_ALPHA4, GL_ALPHA16, GL_ALPHA},
+        {GL_LUMINANCE4, GL_LUMINANCE16, GL_LUMINANCE},
+        {GL_LUMINANCE4_ALPHA4, GL_LUMINANCE16_ALPHA16, GL_LUMINANCE_ALPHA}, {GL_RGB4, GL_RGB16, GL_RGB},
+        {GL_RGBA2, GL_RGBA16, GL_RGBA}};
+    check(level_parameter(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT) == 1 &&
+            level_parameter(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH) == 0, "a level never defined has the initial state");
+    int count = 0;
+    bool ok = true;
+    for (const Format& entry : formats) {
+        for (GLint format = entry.first; format <= entry.last; ++format) {
+            ++count;
+            one_texel(format, 1, 2, 3, 4);
+            const auto size = [](GLenum name) { return level_parameter(GL_TEXTURE_2D, 0, name) >= 8; };
+            const bool colour = entry.base == GL_RGB || entry.base == GL_RGBA;
+            const bool alpha = entry.base == GL_RGBA || entry.base == GL_LUMINANCE_ALPHA || entry.base == GL_ALPHA;
+            const bool luminance = entry.base == GL_LUMINANCE || entry.base == GL_LUMINANCE_ALPHA;
+            if (glGetError() != GL_NO_ERROR || level_parameter(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT) != format ||
+                size(GL_TEXTURE_RED_SIZE) != colour || size(GL_TEXTURE_GREEN_SIZE) != colour ||
+                size(GL_TEXTURE_BLUE_SIZE) != colour || size(GL_TEXTURE_ALPHA_SIZE) != alpha ||
+                size(GL_TEXTURE_LUMINANCE_SIZE) != luminance ||
+                size(GL_TEXTURE_INTENSITY_SIZE) != (entry.base == GL_INTENSITY)) {
+                ok = false;
+                check(false, "internal format " + std::to_string(format));
+            }
+        }
+    }
+    check(ok && count == 43, "all " + std::to_string(count) + " of them");
+    for (GLint format : {0, 5, (GLint)GL_RED, (GLint)GL_RGBA16 + 1, (GLint)GL_ALPHA4 - 1, -1}) {
+        one_texel(format, 1, 2, 3, 4);
+        check(glGetError() == GL_INVALID_VALUE, "and " + std::to_string(format) + " is not one");
+    }
+    glTexImage2D(GL_TEXTURE_2D, 2, GL_RGB8, 4, 8, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+    GLfloat height = 0.0f;
+    glGetTexLevelParameterfv(GL_TEXTURE_2D, 2, GL_TEXTURE_HEIGHT, &height);
+    check(level_parameter(GL_TEXTURE_2D, 2, GL_TEXTURE_WIDTH) == 4 && height == 8.0f &&
+            level_parameter(GL_TEXTURE_2D, 2, GL_TEXTURE_BORDER) == 0, "a level's size and border");
+    level_parameter(GL_TEXTURE_2D, 11, GL_TEXTURE_WIDTH);
+    check(glGetError() == GL_INVALID_VALUE, "a level there cannot be");
+    level_parameter(GL_TEXTURE_2D, -1, GL_TEXTURE_WIDTH);
+    check(glGetError() == GL_INVALID_VALUE, "nor a negative one");
+    level_parameter(GL_TEXTURE_2D, 0, GL_TEXTURE_WRAP_S);
+    check(glGetError() == GL_INVALID_ENUM, "not a level parameter");
+    level_parameter(GL_TEXTURE, 0, GL_TEXTURE_WIDTH);
+    check(glGetError() == GL_INVALID_ENUM, "not a target");
+}
+
+SXGL_CASE("textures", sized_formats_of_one_base_do_not_make_a_chain)
+{
+    Context context(16, 16);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    const GLint formats[3] = {GL_RGBA8, GL_RGBA4, GL_RGBA8};
+    for (int round = 0; round < 2; ++round) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexImage2D(GL_TEXTURE_2D, 1, formats[1 + round], 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        textured_square(1.0f);
+        check(pixel(context, 8, 8) == (round == 0 ? 0xffffffu : 0u),
+            round == 0 ? "levels of two formats are incomplete" : "of one, complete");
+    }
+}
+
+SXGL_CASE("textures", proxies_answer_without_an_image)
+{
+    Context context(16, 16);
+    const auto proxy = [](GLsizei width, GLsizei height, GLint level = 0) {
+        glTexImage2D(GL_PROXY_TEXTURE_2D, level, GL_RGB8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    };
+    proxy(256, 64, 1);
+    check(level_parameter(GL_PROXY_TEXTURE_2D, 1, GL_TEXTURE_WIDTH) == 256 &&
+            level_parameter(GL_PROXY_TEXTURE_2D, 1, GL_TEXTURE_HEIGHT) == 64 &&
+            level_parameter(GL_PROXY_TEXTURE_2D, 1, GL_TEXTURE_INTERNAL_FORMAT) == GL_RGB8 &&
+            level_parameter(GL_PROXY_TEXTURE_2D, 1, GL_TEXTURE_RED_SIZE) == 8, "one that fits");
+    check(level_parameter(GL_TEXTURE_2D, 1, GL_TEXTURE_WIDTH) == 0, "the texture is not touched");
+    proxy(1 << 20, 64, 1);
+    check(glGetError() == GL_NO_ERROR && level_parameter(GL_PROXY_TEXTURE_2D, 1, GL_TEXTURE_WIDTH) == 0 &&
+            level_parameter(GL_PROXY_TEXTURE_2D, 1, GL_TEXTURE_INTERNAL_FORMAT) == 0 &&
+            level_parameter(GL_PROXY_TEXTURE_2D, 1, GL_TEXTURE_RED_SIZE) == 0, "one too large: zeros, and no error");
+    proxy(-1, 4);
+    check(glGetError() == GL_INVALID_VALUE, "a negative size is an error");
+    proxy(4, 4, 30);
+    check(glGetError() == GL_INVALID_VALUE, "so is the level");
+    glTexImage2D(GL_PROXY_TEXTURE_2D, 0, GL_RGB, 4, 4, 0, GL_RGBA, 0x7777, nullptr);
+    check(glGetError() == GL_INVALID_ENUM, "and the type");
+    glNewList(1, GL_COMPILE);
+    proxy(8, 8);
+    glEndList();
+    check(level_parameter(GL_PROXY_TEXTURE_2D, 0, GL_TEXTURE_WIDTH) == 8, "a list does not hold it: it runs at once");
+    proxy(16, 16);
+    glCallList(1);
+    check(level_parameter(GL_PROXY_TEXTURE_2D, 0, GL_TEXTURE_WIDTH) == 16, "and not again");
+    glBindTexture(GL_PROXY_TEXTURE_2D, 1);
+    check(glGetError() == GL_INVALID_ENUM, "a proxy is not bound");
+}
+
+SXGL_CASE("textures", get_tex_image)
+{
+    Context context(16, 16);
+    struct Result {
+        GLint format;
+        unsigned char want[4];
+    };
+    const Result results[] = {{GL_RGBA, {10, 20, 30, 40}}, {GL_RGB, {10, 20, 30, 255}}, {GL_ALPHA, {0, 0, 0, 40}},
+        {GL_LUMINANCE, {10, 0, 0, 255}}, {GL_LUMINANCE_ALPHA, {10, 0, 0, 40}}, {GL_INTENSITY, {10, 0, 0, 255}}};
+    for (const Result& entry : results) {
+        unsigned char got[4] = {9, 9, 9, 9};
+        one_texel(entry.format, 10, 20, 30, 40);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, got);
+        check(std::memcmp(got, entry.want, 4) == 0, "format " + std::to_string(entry.format));
+    }
+    unsigned char texels[4 * 2 * 4];
+    for (int index = 0; index < 32; ++index) {
+        texels[index] = (unsigned char)(index * 7);
+    }
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    unsigned char back[32] = {};
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, back);
+    check(std::memcmp(texels, back, 32) == 0, "what went in comes out");
+    std::vector<unsigned char> packed(64, 0xcc);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 6);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 1);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_GREEN, GL_UNSIGNED_BYTE, packed.data());
+    bool ok = packed[0] == 0xcc && packed[5] == 0xcc && packed[11] == 0xcc;
+    for (int index = 0; index < 8; ++index) {
+        ok = ok && packed[(size_t)(index / 4 * 6 + 1 + index % 4)] == texels[index * 4 + 1];
+    }
+    check(ok, "under the pack storage, and nothing else is written");
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    glPixelTransferf(GL_RED_SCALE, 0.5f);
+    GLfloat red[8];
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RED, GL_FLOAT, red);
+    check(std::fabs(red[7] - texels[28] / 510.0f) < 1e-3f, "through the pixel transfer");
+    glPixelTransferf(GL_RED_SCALE, 1.0f);
+    unsigned char untouched = 0x5a;
+    glGetTexImage(GL_TEXTURE_2D, 3, GL_RED, GL_UNSIGNED_BYTE, &untouched);
+    check(glGetError() == GL_NO_ERROR && untouched == 0x5a, "a level with no image writes nothing");
+    glGetTexImage(GL_PROXY_TEXTURE_2D, 0, GL_RED, GL_UNSIGNED_BYTE, &untouched);
+    check(glGetError() == GL_INVALID_ENUM, "a proxy has no image");
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_BYTE, &untouched);
+    check(glGetError() == GL_INVALID_ENUM, "nor a texture depth");
+    glGetTexImage(GL_TEXTURE_2D, 11, GL_RED, GL_UNSIGNED_BYTE, &untouched);
+    check(glGetError() == GL_INVALID_VALUE, "nor that level");
+    glBegin(GL_POINTS);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RED, GL_UNSIGNED_BYTE, &untouched);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION && untouched == 0x5a, "nor inside glBegin");
+}
+
+SXGL_CASE("textures", copies_from_the_framebuffer)
+{
+    Context context(16, 16);
+    // Four columns of colour over the whole height, x 4 to 7, and row 5 blue.
+    glEnable(GL_SCISSOR_TEST);
+    const uint32_t colours[4] = {0xff0000u, 0x00ff00u, 0xffffffu, 0x404040u};
+    for (int index = 0; index < 4; ++index) {
+        glScissor(4 + index, 0, 1, 16);
+        glClearColor(channel(colours[index], 16) / 255.0f, channel(colours[index], 8) / 255.0f,
+            channel(colours[index], 0) / 255.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    glScissor(0, 5, 16, 1);
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, 4, 4, 4, 2, 0);
+    unsigned char got[32];
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, got);
+    bool ok = glGetError() == GL_NO_ERROR;
+    for (int index = 0; index < 4; ++index) {
+        ok = ok && got[index * 4] == channel(colours[index], 16) && got[index * 4 + 1] == channel(colours[index], 8) &&
+            got[index * 4 + 2] == channel(colours[index], 0) && got[index * 4 + 3] == 255 &&
+            got[16 + index * 4] == 0 && got[16 + index * 4 + 2] == 255;
+    }
+    check(ok && level_parameter(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT) == GL_RGB8,
+        "the lower left corner is the first texel");
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 2, 1, 4, 4, 2, 1);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, got);
+    check(got[16 + 4 + 2] == 255 && got[16 + 8] == 255 && got[16 + 10] == 0 && got[16 + 12 + 1] == 255,
+        "a part of it, at its offset");
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, -2, -1, 4, 2);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 2147483647, 2147483647, 4, 2);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, -2147483647 - 1, 0, 4, 2);
+    check(glGetError() == GL_NO_ERROR, "past the edges of the framebuffer there is no error");
+    glPixelTransferf(GL_BLUE_BIAS, 1.0f);
+    glPixelTransferf(GL_BLUE_SCALE, 0.0f);
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, 6, 0, 1, 1, 0);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, got);
+    check(got[0] == 255 && got[3] == 255, "luminance takes red");
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 4, 0, 1, 1, 0);
+    glPixelTransferf(GL_BLUE_BIAS, 0.0f);
+    glPixelTransferf(GL_BLUE_SCALE, 1.0f);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, got);
+    check(got[0] == 255 && got[1] == 0 && got[2] == 255, "through the pixel transfer");
+    struct Wrong {
+        void (*call)();
+        GLenum error;
+        const char* what;
+    };
+    const Wrong wrong[] = {
+        {[] { glCopyTexImage2D(GL_TEXTURE_2D, 0, 3, 0, 0, 4, 4, 0); }, GL_INVALID_ENUM, "3 is not a format here"},
+        {[] { glCopyTexImage2D(GL_PROXY_TEXTURE_2D, 0, GL_RGB, 0, 0, 4, 4, 0); }, GL_INVALID_ENUM, "a proxy"},
+        {[] { glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, 3, 4, 0); }, GL_INVALID_VALUE, "three texels wide"},
+        {[] { glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, -4, 4, 0); }, GL_INVALID_VALUE, "a negative width"},
+        {[] { glCopyTexImage2D(GL_TEXTURE_2D, 11, GL_RGB, 0, 0, 1, 1, 0); }, GL_INVALID_VALUE, "that level"},
+        {[] { glCopyTexSubImage2D(GL_TEXTURE, 0, 0, 0, 0, 0, 1, 1); }, GL_INVALID_ENUM, "a part, of no target"},
+        {[] { glCopyTexSubImage2D(GL_TEXTURE_2D, 5, 0, 0, 0, 0, 1, 1); }, GL_INVALID_OPERATION, "of no image"},
+        {[] { glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 1, 0, 0, 0, 1, 1); }, GL_INVALID_VALUE, "outside the image"},
+        {[] { glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 1, -1); }, GL_INVALID_VALUE, "of a negative size"},
+    };
+    for (const Wrong& entry : wrong) {
+        entry.call();
+        check(glGetError() == entry.error, entry.what);
+    }
+    glNewList(1, GL_COMPILE);
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 5, 0, 2, 1, 0);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 1, 0, 4, 5, 1, 1);
+    glEndList();
+    check(level_parameter(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH) == 1, "a list holds both");
+    glCallList(1);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, got);
+    check(got[1] == 255 && got[0] == 0 && got[4] == 0 && got[6] == 255, "and copies when called");
+}
+
+SXGL_CASE("textures", priorities_and_residency)
+{
+    Context context(16, 16);
+    GLuint names[3] = {};
+    glGenTextures(3, names);
+    GLboolean resident[2] = {7, 7};
+    check(glAreTexturesResident(2, names, resident) == GL_FALSE && glGetError() == GL_INVALID_VALUE,
+        "a name never bound is not a texture");
+    glBindTexture(GL_TEXTURE_2D, names[0]);
+    glBindTexture(GL_TEXTURE_2D, names[1]);
+    check(glAreTexturesResident(2, names, resident) == GL_TRUE && resident[0] == 7 && glGetError() == GL_NO_ERROR,
+        "all are resident, and then nothing is written");
+    const GLuint zero = 0;
+    check(glAreTexturesResident(1, &zero, resident) == GL_FALSE && glGetError() == GL_INVALID_VALUE, "nor is 0 one");
+    glAreTexturesResident(-1, names, resident);
+    check(glGetError() == GL_INVALID_VALUE, "a negative count");
+    const auto priority = [] {
+        GLfloat value = -1.0f;
+        glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_PRIORITY, &value);
+        return value;
+    };
+    check(priority() == 1.0f, "the initial priority is 1");
+    const GLuint mixed[4] = {0, names[0], 999, names[1]};
+    const GLclampf values[4] = {0.125f, 0.25f, 0.5f, 7.0f};
+    glPrioritizeTextures(4, mixed, values);
+    check(priority() == 1.0f && glGetError() == GL_NO_ERROR, "clamped, past 0 and what is not a texture");
+    glBindTexture(GL_TEXTURE_2D, names[0]);
+    check(priority() == 0.25f, "each its own");
+    glNewList(1, GL_COMPILE);
+    const GLclampf other[2] = {0.5f, 0.75f};
+    glPrioritizeTextures(2, names, other);
+    glPrioritizeTextures(-1, names, other);
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+    glEndList();
+    check(priority() == 0.25f && glGetError() == GL_NO_ERROR, "a list holds it");
+    glCallList(1);
+    check(priority() == 0.5f && glGetError() == GL_INVALID_VALUE, "and runs it, error included");
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_PRIORITY, 0.75f);
+    check(priority() == 0.75f, "as a parameter");
+    const GLfloat vector = 0.125f;
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_PRIORITY, &vector);
+    check(priority() == 0.125f, "by pointer");
+    glPushAttrib(GL_TEXTURE_BIT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_PRIORITY, 0x7fffffff);
+    GLint integer_priority = 0;
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_PRIORITY, &integer_priority);
+    check(priority() == 1.0f && integer_priority > 0x7fffff00, "integers map linearly");
+    glNewList(2, GL_COMPILE);
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_PRIORITY, 0.5f);
+    glEndList();
+    check(priority() == 1.0f, "recorded");
+    glCallList(2);
+    check(priority() == 0.5f, "and run");
+    glPopAttrib();
+    check(priority() == 0.125f, "GL_TEXTURE_BIT restores it");
+    GLint is_resident = 0;
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_RESIDENT, &is_resident);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_RESIDENT, 1);
+    check(is_resident == 1 && glGetError() == GL_INVALID_ENUM, "residency is read, not set");
 }
 
 } // namespace

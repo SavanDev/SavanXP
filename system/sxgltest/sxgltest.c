@@ -11,8 +11,9 @@
  * depth offset, colour masks, stencil, bitmaps, pixel rectangles and texture
  * coordinates (texture matrix, glTexGen, projective q), display lists against
  * the scenes they record, a scene drawn after glPopAttrib undid another, the
- * other vertex calls and array types, user clip planes, and colour and fog
- * in perspective. The two rasterizers do
+ * other vertex calls and array types, user clip planes, colour and fog
+ * in perspective, and every texture environment over every base format with
+ * texture 0 and copies from the framebuffer. The two rasterizers do
  * not agree on every edge pixel, so the check is a tolerance per channel and a
  * budget of pixels allowed past it.
  *
@@ -1423,6 +1424,108 @@ static void draw_perspective_colour(void)
     glPopAttrib();
 }
 
+/* A textured rectangle in window coordinates, its corner at (x, y). */
+static void window_rectangle(float x, float y, int width, int height)
+{
+    glBegin(GL_QUADS);
+    glTexCoord2f(0.0f, 0.0f);
+    glVertex2f(x, y);
+    glTexCoord2f(1.0f, 0.0f);
+    glVertex2f(x + (float)width, y);
+    glTexCoord2f(1.0f, 1.0f);
+    glVertex2f(x + (float)width, y + (float)height);
+    glTexCoord2f(0.0f, 1.0f);
+    glVertex2f(x, y + (float)height);
+    glEnd();
+}
+
+/* Every environment over every base format, with blending so that alpha
+ * shows, on texture 0 (filled from a framebuffer copy) and on a named one. The
+ * environment colour changes between draws, and goes back to one used before
+ * a draw that did not need it. */
+static void draw_texture_environments(void)
+{
+    static const GLint formats[6] = {GL_ALPHA8, GL_LUMINANCE8, GL_LUMINANCE8_ALPHA8, GL_INTENSITY8, GL_RGB8, GL_RGBA8};
+    static const GLint modes[4] = {GL_REPLACE, GL_MODULATE, GL_BLEND, GL_DECAL};
+    static const float orange[4] = {1.0f, 0.5f, 0.1f, 0.25f};
+    static const float black[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    unsigned char texels[4 * 4 * 4];
+    GLuint name;
+    int row;
+    int column;
+
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(0.2f, 0.1f, 0.4f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0.0, WIDTH, 0.0, HEIGHT, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    for (row = 0; row < 16; ++row) {
+        texels[row * 4] = (unsigned char)(row * 16);
+        texels[row * 4 + 1] = (unsigned char)(255 - row * 12);
+        texels[row * 4 + 2] = (unsigned char)(row * 5 + 60);
+        texels[row * 4 + 3] = (unsigned char)(40 + row * 13);
+    }
+    glGenTextures(1, &name);
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glEnable(GL_TEXTURE_2D);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, orange);
+    glColor4f(0.9f, 0.4f, 0.6f, 0.7f);
+    for (column = 0; column < 6; ++column) {
+        glTexImage2D(GL_TEXTURE_2D, 0, formats[column], 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+        for (row = 0; row < 4; ++row) {
+            if (modes[row] == GL_DECAL && column < 4) {
+                continue; /* undefined */
+            }
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, modes[row]);
+            window_rectangle(2.0f + (float)column * 20.0f, 2.0f + (float)row * 20.0f, 16, 16);
+        }
+    }
+    /* GL_BLEND black after a draw that needed no constant, and orange again. */
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_BLEND);
+    glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, black);
+    window_rectangle(122.0f, 2.0f, 16, 16);
+    glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, orange);
+    window_rectangle(122.0f, 22.0f, 16, 16);
+    glDisable(GL_BLEND);
+
+    /* Texture 0, from what has just been drawn; then a piece of it again,
+     * after a draw that still sees the first copy. */
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, 32, 32, 0);
+    window_rectangle(2.0f, 84.0f, 32, 32);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 80, 60, 16, 16);
+    window_rectangle(42.0f, 84.0f, 32, 32);
+    /* Points and lines take the environment too. */
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_BLEND);
+    glTexCoord2f(0.6f, 0.6f);
+    glPointSize(9.0f);
+    glBegin(GL_POINTS);
+    glVertex2f(100.5f, 100.5f);
+    glEnd();
+    glPointSize(1.0f);
+    glBegin(GL_LINES);
+    glVertex2f(110.5f, 90.5f);
+    glVertex2f(150.5f, 90.5f);
+    glEnd();
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, 0, GL_RGB, GL_UNSIGNED_BYTE, 0);
+    glDisable(GL_TEXTURE_2D);
+    glDeleteTextures(1, &name);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+}
+
 static int channel_distance(uint32_t a, uint32_t b, int shift)
 {
     int left = (int)((a >> shift) & 0xffu);
@@ -1694,6 +1797,12 @@ int main(void)
         "a floor through the eye plane");
     compare_scene("perspective colour", draw_perspective_colour, software_context, &software, gpu_context, &gpu,
         MISMATCH_BUDGET);
+    compare_scene("texture environments", draw_texture_environments, software_context, &software, gpu_context, &gpu, 0);
+    check(pixel_at(&gpu, 2, HEIGHT - 1 - 84) == pixel_at(&gpu, 0, HEIGHT - 1), "the copy starts at the window's corner");
+    check(pixel_at(&gpu, 2 + 10, HEIGHT - 1 - (84 + 10)) == pixel_at(&gpu, 10, HEIGHT - 1 - 10) &&
+            pixel_at(&gpu, 42 + 4, HEIGHT - 1 - (84 + 4)) == pixel_at(&gpu, 84, HEIGHT - 1 - 64) &&
+            pixel_at(&gpu, 42 + 26, HEIGHT - 1 - (84 + 26)) == pixel_at(&gpu, 26, HEIGHT - 1 - 26),
+        "texture 0 holds what was copied, and then the part copied over it");
     /* A recorded scene is the direct one, pixel for pixel, on each backend. */
     check_listed("display list: scene", draw_scene, draw_listed_scene, software_context, &software, gpu_context, &gpu);
     check_listed("display list: points and lines", draw_points_and_lines, draw_listed_points_and_lines,

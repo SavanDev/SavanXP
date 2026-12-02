@@ -110,8 +110,8 @@ and the order of work are in
   rasterizes in software.** A failure mid-frame loses what that frame drew on
   the GPU.
 - **Textures are uploaded when they change.** Each texture object gets a host
-  copy the first time a draw uses it, sent again after `glTexImage2D` or
-  `glTexSubImage2D` (after the draws queued before it, which still see the old
+  copy the first time a draw uses it, sent again after its texels
+  change (after the draws queued before it, which still see the old
   texels). A mipmapped texture is one host resource holding its whole chain,
   each level sent by its own transfer, and sampled through a mipmapping
   sampler whose last level is the chain's.
@@ -286,11 +286,28 @@ and `GL_STENCIL_BITS`.
 
 **Textures.** `glGenTextures`, `glDeleteTextures`, `glBindTexture`,
 `glTexImage2D` and `glTexSubImage2D` accept the colour formats and types
-of `glDrawPixels`, with power-of-two dimensions up to 1024. The base
-internal formats are `GL_RGBA`, `GL_RGB`, `GL_BGRA`, `GL_LUMINANCE`,
-`GL_LUMINANCE_ALPHA` and `GL_ALPHA`. `GL_BGRA` (`GL_EXT_bgra`, in
-`<GL/glext.h>`) matches the byte order of an `sx_bitmap`. `glTexParameteri` with
-`GL_NEAREST`/`GL_LINEAR` filters and `GL_REPEAT`/`GL_CLAMP`/`GL_CLAMP_TO_EDGE`.
+of `glDrawPixels`, with power-of-two dimensions up to 1024, and the null
+texture of size 0. `GL_BGRA` (`GL_EXT_bgra`, in `<GL/glext.h>`) matches the
+byte order of an `sx_bitmap`. `glTexParameter` with `GL_NEAREST`/`GL_LINEAR`
+filters and `GL_REPEAT`/`GL_CLAMP`/`GL_CLAMP_TO_EDGE`.
+
+- Every internal format of OpenGL 1.1, sized or not, plus `GL_BGRA`. All are
+  stored as 32 bits with the absent channels at 1, so the `GL_TEXTURE_*_SIZE`
+  queries answer 8 for each channel the base format has; the requested
+  resolution is a hint, as GL allows. Two sized formats of one base are still
+  two formats for the completeness of a chain.
+- Texture 0 is a texture like the others, without a name: it cannot be
+  deleted, and unbinding by deletion goes back to it.
+- `glCopyTexImage2D` and `glCopyTexSubImage2D` read the framebuffer through
+  the pixel transfer, on both backends by reading it back and uploading. Texels
+  from outside the framebuffer, undefined in GL, are 0 in a new image and keep
+  their value in an existing one.
+- `glGetTexImage`, `glGetTexLevelParameter`, and `GL_PROXY_TEXTURE_2D`, whose
+  state is zero for a size that cannot be had, without an error.
+- `glPrioritizeTextures`, `GL_TEXTURE_PRIORITY` and `glAreTexturesResident`:
+  priorities are kept and change nothing, and every texture is resident.
+- Missing: 1D textures, borders and `GL_TEXTURE_BORDER_COLOR`. Until borders,
+  `GL_CLAMP` samples as `GL_CLAMP_TO_EDGE`.
 
 **Mipmaps.** `glTexImage2D` and `glTexSubImage2D` take levels 0 to 10, and
 the minification filter takes the four mipmapping ones
@@ -305,10 +322,15 @@ per pixel from the exact rho, the switch to minification is at c = 0.5 when
 the magnification filter is `GL_LINEAR` and the minification one
 `GL_NEAREST_MIPMAP_*`, and 0 otherwise (OpenGL 1.1, section 3.8). Building
 the levels is the program's: their automatic generation is OpenGL 1.4's.
-`glTexEnv` with `GL_MODULATE`, `GL_REPLACE` and `GL_DECAL`, in every variant, as
-`glTexParameter`; `GL_TEXTURE_ENV_COLOR` is kept for the `GL_BLEND` environment,
-which is missing. The colour index and the fog index are kept the same way: no
-drawing in RGBA mode reads them. One texture unit.
+
+**Texture environment.** `glTexEnv` with `GL_MODULATE`, `GL_REPLACE`,
+`GL_DECAL` and `GL_BLEND` with `GL_TEXTURE_ENV_COLOR`, in every variant, each
+over every base format as tables 3.11 and 3.12 say: `sxgl_env_rule` names what
+an environment spares (an RGB texture leaves the fragment's alpha alone under
+`GL_REPLACE`), and both backends follow it. One texture unit.
+
+The colour index and the fog index are kept and returned: no drawing in RGBA
+mode reads them.
 
 **Colour write masks.** `glColorMask` controls which destination channels may
 be written by drawing or by `glClear`. The mask applies after blending.
@@ -368,7 +390,8 @@ subset"`), and `glGetBooleanv`, `glGetIntegerv`, `glGetFloatv` and
 `glGetDoublev`, which convert what one function, `sxgl_query`, answers: every
 capability and client array, the state of every attribute group, and the pixel
 format. Not yet: `GL_DOUBLEBUFFER` and the point and line size ranges.
-`glGetTexParameter`, `glGetTexEnv`, `glGetPointerv`, `glIsTexture`,
+`glGetTexParameter`, `glGetTexLevelParameter`, `glGetTexImage`,
+`glGetTexEnv`, `glGetPointerv`, `glIsTexture`, `glAreTexturesResident`,
 `glIsEnabled`. `glFlush` and `glFinish` return at once, because
 every call has completed when it returns. `glHint` is kept for
 queries and not acted on, as the specification allows.

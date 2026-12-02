@@ -42,6 +42,12 @@ struct sxgl_stencil_state {
     GLuint write_mask;
 };
 
+/* What a texture environment spares, by the texture's base format. */
+#define SXGL_ENV_WHOLE 0
+#define SXGL_ENV_KEEP_RGB 1
+#define SXGL_ENV_KEEP_ALPHA 2
+#define SXGL_ENV_BLEND_ALPHA 3 /* GL_BLEND mixes alpha too, instead of multiplying it */
+
 struct sxgl_gpu;
 /* A texture's copy on the host, owned by the backend; SxGL keeps a pointer to
  * it in each texture object and the backend clears that pointer when it lets
@@ -99,6 +105,8 @@ struct sxgl_gpu_state {
     int explicit_lod;
     int projective; /* some vertex has q other than 1; never with explicit_lod */
     GLenum texture_env;
+    int texture_env_rule; /* SXGL_ENV_* */
+    float texture_env_colour[4]; /* with GL_BLEND, zero otherwise */
     GLenum min_filter;
     GLenum mag_filter;
     GLenum wrap_s;

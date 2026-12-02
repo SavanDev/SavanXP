@@ -27,6 +27,7 @@
 #define VIRGL_CCMD_DRAW_VBO 8u
 #define VIRGL_CCMD_RESOURCE_INLINE_WRITE 9u
 #define VIRGL_CCMD_SET_SAMPLER_VIEWS 10u
+#define VIRGL_CCMD_SET_CONSTANT_BUFFER 12u
 #define VIRGL_CCMD_SET_STENCIL_REF 13u
 #define VIRGL_CCMD_SET_SCISSOR_STATE 15u
 #define VIRGL_CCMD_BIND_SAMPLER_STATES 18u
@@ -160,6 +161,9 @@
  * one handle per slot */
 #define VIRGL_SET_SAMPLER_VIEWS_SIZE(n) ((n) + 2u)
 #define VIRGL_BIND_SAMPLER_STATES_SIZE(n) ((n) + 2u)
+
+/* SET_CONSTANT_BUFFER: shader type, buffer index, then the constants. */
+#define VIRGL_SET_CONSTANT_BUFFER_SIZE(n) ((n) + 2u)
 
 #define PIPE_TEX_WRAP_REPEAT 0u
 #define PIPE_TEX_WRAP_CLAMP_TO_EDGE 2u

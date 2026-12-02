@@ -57,12 +57,15 @@ static const char k_vertex_shader[] =
  * off a polygon does not change what is left. The arithmetic follows
  * the software spans: MODULATE multiplies, REPLACE takes the texel, DECAL
  * blends the texel's colour in by its alpha and keeps the fragment's alpha,
+ * BLEND mixes the constant colour in by the texel's, channel by channel, the
+ * environment rule says what of that the base format leaves alone,
  * and fog mixes the fog colour in by (1 - factor). */
 #define SXGL_GPU_ENV_NONE 0u
 #define SXGL_GPU_ENV_MODULATE 1u
 #define SXGL_GPU_ENV_REPLACE 2u
 #define SXGL_GPU_ENV_DECAL 3u
-#define SXGL_GPU_FRAGMENT_VARIANTS 32u
+#define SXGL_GPU_ENV_BLEND 4u
+#define SXGL_GPU_FRAGMENT_VARIANTS 256u
 
 struct sxgl_gpu_text {
     char text[768];
@@ -99,7 +102,7 @@ static void sxgl_gpu_text_op(struct sxgl_gpu_text* out, const char* text)
     sxgl_gpu_text_add(out, "\n");
 }
 
-static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int fog, int explicit_lod,
+static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int rule, int fog, int explicit_lod,
     int projective)
 {
     memset(out, 0, sizeof(*out));
@@ -115,6 +118,9 @@ static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int 
     if (env != SXGL_GPU_ENV_NONE) {
         sxgl_gpu_text_add(out, "DCL SAMP[0]\nDCL SVIEW[0], 2D, FLOAT\n");
     }
+    if (env == SXGL_GPU_ENV_BLEND) {
+        sxgl_gpu_text_add(out, "DCL CONST[0]\n");
+    }
     sxgl_gpu_text_add(out, "DCL TEMP[0..1]\n");
     sxgl_gpu_text_op(out, "MOV TEMP[0], IN[0]");
     if (env != SXGL_GPU_ENV_NONE) {
@@ -124,7 +130,18 @@ static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int 
         if (env == SXGL_GPU_ENV_MODULATE) {
             sxgl_gpu_text_op(out, "MUL TEMP[0], TEMP[0], TEMP[1]");
         } else if (env == SXGL_GPU_ENV_REPLACE) {
-            sxgl_gpu_text_op(out, "MOV TEMP[0], TEMP[1]");
+            sxgl_gpu_text_op(out, rule == SXGL_ENV_KEEP_RGB ? "MOV TEMP[0].w, TEMP[1]"
+                    : rule == SXGL_ENV_KEEP_ALPHA              ? "MOV TEMP[0].xyz, TEMP[1]"
+                                                               : "MOV TEMP[0], TEMP[1]");
+        } else if (env == SXGL_GPU_ENV_BLEND) {
+            if (rule == SXGL_ENV_BLEND_ALPHA) {
+                sxgl_gpu_text_op(out, "LRP TEMP[0], TEMP[1], CONST[0], TEMP[0]");
+            } else {
+                if (rule != SXGL_ENV_KEEP_RGB) {
+                    sxgl_gpu_text_op(out, "LRP TEMP[0].xyz, TEMP[1], CONST[0], TEMP[0]");
+                }
+                sxgl_gpu_text_op(out, "MUL TEMP[0].w, TEMP[0], TEMP[1]");
+            }
         } else {
             sxgl_gpu_text_op(out, "LRP TEMP[0].xyz, TEMP[1].wwww, TEMP[1], TEMP[0]");
         }
@@ -571,6 +588,9 @@ static uint32_t sxgl_gpu_env(const struct sxgl_gpu_state* state)
     if (state->texture_env == GL_DECAL) {
         return SXGL_GPU_ENV_DECAL;
     }
+    if (state->texture_env == GL_BLEND) {
+        return SXGL_GPU_ENV_BLEND;
+    }
     return SXGL_GPU_ENV_MODULATE;
 }
 
@@ -873,16 +893,27 @@ static void sxgl_gpu_apply(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* st
         uint32_t env = sxgl_gpu_env(state);
         int explicit_lod = env != SXGL_GPU_ENV_NONE && state->explicit_lod;
         int projective = env != SXGL_GPU_ENV_NONE && !explicit_lod && state->projective;
-        uint32_t variant = env * 2u + (state->fog ? 1u : 0u) + (explicit_lod ? 8u : 0u) +
-            (projective ? 16u : 0u);
+        int rule = env == SXGL_GPU_ENV_REPLACE || env == SXGL_GPU_ENV_BLEND ? state->texture_env_rule : SXGL_ENV_WHOLE;
+        uint32_t variant = env + (state->fog ? 8u : 0u) + (explicit_lod ? 16u : 0u) + (projective ? 32u : 0u) +
+            (uint32_t)rule * 64u;
         if (gpu->fragment[variant] == 0u) {
             struct sxgl_gpu_text text;
-            sxgl_gpu_fragment_text(&text, env, state->fog, explicit_lod, projective);
+            sxgl_gpu_fragment_text(&text, env, rule, state->fog, explicit_lod, projective);
             gpu->fragment[variant] = sxgl_gpu_create_shader(gpu, PIPE_SHADER_FRAGMENT, text.text, text.length);
         }
         if (gpu->bound_fragment != gpu->fragment[variant]) {
             sxgl_gpu_bind_shader(gpu, gpu->fragment[variant], PIPE_SHADER_FRAGMENT);
             gpu->bound_fragment = gpu->fragment[variant];
+        }
+        if (env == SXGL_GPU_ENV_BLEND && (old == 0 || sxgl_gpu_env(old) != SXGL_GPU_ENV_BLEND ||
+                memcmp(old->texture_env_colour, state->texture_env_colour, sizeof(state->texture_env_colour)) != 0)) {
+            uint32_t* out = sxgl_gpu_reserve(gpu, 1u + VIRGL_SET_CONSTANT_BUFFER_SIZE(4u));
+            if (out != 0) {
+                out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_SET_CONSTANT_BUFFER, 0, VIRGL_SET_CONSTANT_BUFFER_SIZE(4u));
+                out[1] = PIPE_SHADER_FRAGMENT;
+                out[2] = 0u;
+                memcpy(&out[3], state->texture_env_colour, sizeof(state->texture_env_colour));
+            }
         }
     }
     gpu->state = *state;
