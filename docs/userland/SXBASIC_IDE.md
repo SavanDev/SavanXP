@@ -19,7 +19,8 @@ sxbide --selftest <script>
 One window, the panes inside it, as Visual Basic's docked layout:
 
 - **Menu bar and toolbar.** File (New Project, Open Project, Save, Save All,
-  Save Project As, Exit), Edit (Undo, Redo, Cut, Copy, Paste, Select All),
+  Save Project As, Exit), Edit (Undo, Redo, Cut, Copy, Paste, Select All,
+  Complete Word),
   View (Code, F7; Object, Shift+F7), Run (Start or Continue, Break, End,
   the steps, Toggle Breakpoint, Add and Delete Watch, Make SXE). The
   toolbar repeats Open, Save All, Start, Break, End and Make SXE. F5 starts
@@ -33,7 +34,7 @@ One window, the panes inside it, as Visual Basic's docked layout:
 - **The code editor.** One `SXGUI_TEXTEDIT` per file, each with its own
   undo history, line numbers, BASIC's colours (keywords navy, comments
   green) and the indent kept on Enter. The line of the last error carries
-  the current-line mark.
+  the current-line mark. It [completes names](#completion).
 - **Output.** What the last Start or Make SXE printed, and the
   environment's own lines (opened, saved, ended with exit code n).
   Double-clicking or pressing Enter on a line that names a file and a line
@@ -42,6 +43,40 @@ One window, the panes inside it, as Visual Basic's docked layout:
   variables of the procedure it stopped in, and the watched names with
   their values.
 - **Status bar.** The caret's line and column, and the last message.
+
+## Completion
+
+The editor offers the names that fit at the caret, as Visual Basic's member
+list did:
+
+- **After a `.`** it lists the members of the name before it:
+  - for a control, the properties code reads or writes and its methods,
+    from the same tables the compiler checks against;
+  - for a form, by its name or as `Me`, its controls, menus and menu items,
+    its own members (`Text`, `Width`, `Height`, `Show`, `ShowModal`,
+    `Hide`) and its `Public` names;
+  - for a module, its `Public` names;
+  - for `Form.Control.`, the control's members.
+
+  After a name it does not know (a variable, a number), nothing opens.
+- **Complete Word** (Edit menu, Ctrl+Space) lists every name the caret's
+  place can see. That is the reserved words, the built-in procedures and
+  constants, the forms and modules, and what the file declares at its top.
+  Inside a procedure it adds that procedure's parameters, locals and `For`
+  variables, and from the other modules their `Public` names. When only
+  one name begins with the word typed, it writes that name at once.
+- **In the list,** typing narrows it to the names that begin with what was
+  typed, case not mattering. Up, Down, PgUp and PgDn move the selection.
+  Enter or Tab writes the selected name in its declared case, in place of
+  the whole word at the caret, as one step of undo. Esc closes the list, and
+  so does a character that cannot be in a name, which is typed as usual.
+  A click on a row chooses it.
+
+Nothing is offered inside a string, a comment or a number, nor in a form's
+`Begin` block. The names come from reading the project's text, not from
+compiling it (`system/sxbide/complete.c`), so a file that does not compile
+yet still offers what it declares. The list itself is SXGUI's
+(`sxgui_completion_open`), drawn over the window's other panes.
 
 ## The form designer
 
@@ -243,7 +278,10 @@ the same code the menus call. Start and Make SXE wait for the child.
 | `run`, `make` | Start or Make SXE, to the child's end |
 | `run-script <script>` | Start with the runner's own `--selftest <script>`, for a Windows program |
 | `new <path>` | New Project |
-| `view code\|object`, `tool <kind>`, `key Delete\|Escape` | the views, the toolbox, the designer's keys |
+| `view code\|object`, `tool <kind>`, `key Delete\|Escape\|Enter\|Tab\|Up\|Down` | the views, the toolbox, a key as the window dispatches it |
+| `type <text>` (`\|` is Enter), `complete` | keys typed one by one into the editor, Complete Word |
+| `expect-completion <selected> [names...]`, `expect-no-completion` | the completion list open with that name selected and offering the rest, or closed |
+| `expect-caret-line <text>` | the caret's line, without its indent |
 | `drag <x0> <y0> <x1> <y1>`, `click <x> <y>`, `dblclick <x> <y>` | pointer events in the designer, at points of the form's client area |
 | `expect-view code\|object`, `expect-selected <name>` | the view shown and the designer's selection |
 | `expect-control <name> <x> <y> <w> <h>`, `expect-no-control <name>` | a control's rectangle as the text has it, or its absence |
@@ -269,7 +307,9 @@ button drawn, the button's `Text` set in the grid, the button moved and
 resized, a check box drawn and deleted, and a double-click writing the
 button's `Click` handler. It then runs the form with
 `ide-design-run.txt`, which clicks the button and checks what the handler
-wrote. `system/sxbasic/selftests/ide-debug.txt`, run by
+wrote. Back in the handler it types `Label1.` and `Me.` and uses Complete
+Word, checking what each list offers and what Enter, Tab and Esc leave in
+the line. `system/sxbasic/selftests/ide-debug.txt`, run by
 `sxbide-debug-smoke`, is the debugger's. It stops the console sample at a
 breakpoint and reads two variables and a watch. It steps over two
 statements, into `FizzBuzz` (where the watch is out of scope) and out of it,
@@ -278,7 +318,9 @@ with a division by zero nothing catches, which stops the program there
 before it ends. A failed check also goes to the system log, which reaches
 the serial log the scenario reads. `tools/shoot.sh --scenario sxbide`
 shows the window on the greeter sample and starts it; `--scenario
-sxbide-debug` steps into the console sample and checks the Locals pane.
+sxbide-debug` steps into the console sample and checks the Locals pane;
+`--scenario sxbide-complete` types `NameBox.` below the greeter's code and
+checks the member list on screen, narrowed and chosen.
 
 ## Limits of this version
 
@@ -316,4 +358,12 @@ sxbide-debug` steps into the console sample and checks the Locals pane.
     changed while stopped runs at the next Start.
 - **Names keep the case they were typed in.** The editor does not yet
   rewrite a name to the case of its declaration, as the
-  [reference](SXBASIC.md#lexical-rules) says the environment does.
+  [reference](SXBASIC.md#lexical-rules) says the environment does; only a
+  name chosen from the completion list is written in that case.
+- **Completion.**
+  - It reads declarations a line at a time: a `Dim` continued with ` _`
+    offers only the names on its first line.
+  - It shows no parameter list while a call's arguments are typed.
+  - The list is drawn inside the window
+    ([known gaps](../desktop/PLATFORM_GRAPHICS.md#known-gaps-in-sxgui-c)):
+    near the bottom it opens above the line.

@@ -1331,6 +1331,35 @@ def scenario_sxbide(s):
     s.shot("sxbide-run")
 
 
+def scenario_sxbide_complete(s):
+    """Savan BASIC's completion (docs/userland/SXBASIC_IDE.md#completion) on
+    the greeter sample: below its last line, `NameBox.` opens the text box's
+    members under the word with the first one selected; typing `Te` narrows
+    them to Text, which Enter writes."""
+    s.run("/system/sxbide.sxe /system/sxbasic/samples/greeter/greeter.sbp")
+    s.qmp.tap("f7", pause=2.0)
+    for _ in range(4):
+        s.qmp.tap("pgdn", pause=0.3)
+    s.qmp.tap("end", pause=0.3)
+    s.qmp.tap("ret", pause=0.3)
+    s.qmp.type_line("NameBox.")
+    time.sleep(1.5)
+    image = s.shot("sxbide-complete")
+    if find_text(image, (0, 0, 1280, 770), "Enabled", SELECT_TEXT, SELECT)[0] is None:
+        raise Failure("Savan BASIC does not list a text box's members after NameBox.")
+    if find_text(image, (0, 0, 1280, 770), "SetFocus", TEXT, FIELD)[0] is None:
+        raise Failure("Savan BASIC's member list does not offer SetFocus")
+    s.qmp.type_line("Te")
+    time.sleep(1.0)
+    image = s.shot("sxbide-complete-narrowed")
+    if find_text(image, (0, 0, 1280, 770), "Text", SELECT_TEXT, SELECT)[0] is None:
+        raise Failure("Savan BASIC's member list does not narrow to Text")
+    s.qmp.tap("ret", pause=1.5)
+    image = s.shot("sxbide-complete-chosen")
+    if find_text(image, (0, 0, 1280, 770), "NameBox.Text", TEXT, FIELD)[0] is None:
+        raise Failure("Enter did not write the chosen member")
+
+
 def scenario_sxbide_debug(s):
     """Savan BASIC's debugger on the console sample: Step Into (F8) starts it
     stopped at its first statement, two more steps go on, and the Locals pane
@@ -5282,6 +5311,7 @@ SCENARIOS = {
     "console": scenario_console,
     "sxbasic": scenario_sxbasic,
     "sxbide": scenario_sxbide,
+    "sxbide-complete": scenario_sxbide_complete,
     "sxbide-debug": scenario_sxbide_debug,
     "appwiz": scenario_appwiz,
     "system": scenario_system,

@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include "core/sxbasic.h"
+#include "complete.h"
 #include "core/sxb_internal.h"
 #include "sxgfx/pixels.h"
 #include "sxn/sxn.h"
@@ -107,6 +108,7 @@ enum {
     CMD_COPY,
     CMD_PASTE,
     CMD_SELECT_ALL,
+    CMD_COMPLETE_WORD,
     CMD_START,
     CMD_END,
     CMD_MAKE,
@@ -491,6 +493,71 @@ static unsigned marks(int line_number, void *user)
     int file = (int)(intptr_t)user;
     return (file == g_mark_file && line_number + 1 == g_mark_line ? SXGUI_TEXTEDIT_MARK_CURRENT : 0u) |
            (break_index(file, line_number + 1) >= 0 ? SXGUI_TEXTEDIT_MARK_BREAKPOINT : 0u);
+}
+
+/* ---- completion ----------------------------------------------------------------------- */
+
+static int designer_active(void);
+static struct ide_completion g_completion;
+
+/* Whether `name` begins with the `length` bytes of `prefix`, case not mattering. */
+static int begins_nocase(const char *name, const char *prefix, int length)
+{
+    for (int i = 0; i < length; i++) {
+        char x = name[i], y = prefix[i];
+        if (x == '\0') return 0;
+        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if (x != y) return 0;
+    }
+    return 1;
+}
+
+/* Offers the names that fit at the caret (docs/userland/SXBASIC_IDE.md#completion).
+ * After a '.' it is the members of the name before it, and only when that
+ * name is known; Complete Word offers every name the place can see and, when
+ * just one begins with the word typed, writes it at once. 1 if it did
+ * something. */
+static int complete_at_caret(int after_dot)
+{
+    struct ide_source sources[IDE_MAX_FILES];
+    int count = 0, current = -1;
+    if (g_ui == NULL || g_current < 0 || g_current >= g_file_count || designer_active() ||
+        g_files[g_current].kind == IDE_PROJECT || g_ui->focus_index != W_EDIT + g_current) {
+        return 0;
+    }
+    struct sxgui_widget *edit = editor(g_current);
+    if (edit->edit_buffer == NULL || sxgui_textedit_has_selection(edit)) return 0;
+    /* The open list shows g_completion's items, which are about to be rewritten. */
+    sxgui_completion_close(g_ui);
+    for (int i = 0; i < g_file_count; i++) {
+        if (g_files[i].kind == IDE_PROJECT) continue;
+        if (i == g_current) current = count;
+        sources[count++] = (struct ide_source){g_files[i].name, document(i), g_files[i].kind == IDE_FORM};
+    }
+    if (ide_complete(sources, count, current, edit->caret, &g_completion) == 0) return 0;
+    if (after_dot && !g_completion.member) return 0;
+    if (!after_dot) {
+        const char *text = edit->edit_buffer;
+        int typed = edit->caret - g_completion.start, matches = 0, only = -1;
+        for (int i = 0; i < g_completion.count; i++) {
+            if (begins_nocase(g_completion.items[i], text + g_completion.start, typed)) {
+                matches++;
+                only = i;
+            }
+        }
+        if (matches == 0) {
+            set_message("No name begins with %.*s", typed, text + g_completion.start);
+            return 1;
+        }
+        if (matches == 1 && typed > 0) {
+            int end = edit->caret;
+            while (is_word_char(text[end])) end++;
+            (void)sxgui_textedit_replace(edit, g_completion.start, end, g_completion.items[only]);
+            return 1;
+        }
+    }
+    return sxgui_completion_open(g_ui, W_EDIT + g_current, g_completion.start, g_completion.items, g_completion.count);
 }
 
 /* ---- the property grid ---------------------------------------------------------------- */
@@ -1771,6 +1838,7 @@ static void update_view(void)
         g_widgets[W_TOOLBOX].flags &= ~SXGUI_FLAG_VISIBLE;
     }
     g_drag = DRAG_NONE;
+    if (g_ui) sxgui_completion_close(g_ui);
     if (g_ui && g_current >= 0) sxgui_focus(g_ui, design ? -1 : W_EDIT + g_current);
     repaint();
 }
@@ -2168,6 +2236,8 @@ static struct sxgui_menu_item g_edit_items[] = {
     {"Paste\tCtrl+V", CMD_PASTE, 0},
     {0, 0, 0},
     {"Select All\tCtrl+A", CMD_SELECT_ALL, 0},
+    {0, 0, 0},
+    {"Complete Word\tCtrl+Space", CMD_COMPLETE_WORD, 0},
 };
 static struct sxgui_menu_item g_view_items[] = {
     {"Code\tF7", CMD_VIEW_CODE, 0},
@@ -2325,6 +2395,9 @@ static void command(int id)
         break;
     case CMD_SELECT_ALL:
         if (edit) sxgui_textedit_select_all(edit);
+        break;
+    case CMD_COMPLETE_WORD:
+        (void)complete_at_caret(0);
         break;
     case CMD_START:
         debug_command("go");
@@ -2515,6 +2588,17 @@ static int on_key(struct sxngui_app *app, const struct savanxp_input_event *even
     }
     if (ctrl && (event->ascii == 's' || event->ascii == 'S' || event->ascii == 19)) {
         command(CMD_SAVE);
+        return 1;
+    }
+    if (ctrl && (event->key == ' ' || event->ascii == ' ')) {
+        command(CMD_COMPLETE_WORD);
+        return 1;
+    }
+    /* A '.' after a name goes into the editor first, then lists its members. */
+    if (!ctrl && event->ascii == '.' && g_current >= 0 && g_ui->focus_index == W_EDIT + g_current &&
+        !designer_active() && !(g_ui->menubar != NULL && g_ui->menubar->open_menu >= 0)) {
+        (void)sxgui_handle_key(g_ui, event);
+        (void)complete_at_caret(1);
         return 1;
     }
     if (ctrl && (event->ascii == 'o' || event->ascii == 'O' || event->ascii == 15)) {
@@ -2747,6 +2831,13 @@ static void line_text(int file, int line, char *out, size_t size)
     snprintf(out, size, "%.*s", end - start, text + start);
 }
 
+/* A key as the window dispatches it: the environment's own keys, then the
+ * toolkit's. */
+static int selftest_key(const struct savanxp_input_event *event)
+{
+    return on_key(NULL, event) || sxgui_handle_key(g_ui, event);
+}
+
 static void run_command(int line, char *command_text)
 {
     char *argument = strchr(command_text, ' ');
@@ -2843,9 +2934,60 @@ static void run_command(int line, char *command_text)
             }
         }
     } else if (strcmp(name, "key") == 0) {
+        static const struct {
+            const char *name;
+            unsigned key;
+            int ascii;
+        } keys[] = {
+            {"Delete", SAVANXP_KEY_DELETE, 0}, {"Escape", SAVANXP_KEY_ESC, 27}, {"Enter", SAVANXP_KEY_ENTER, '\n'},
+            {"Tab", SAVANXP_KEY_TAB, '\t'},     {"Up", SAVANXP_KEY_UP, 0},       {"Down", SAVANXP_KEY_DOWN, 0},
+        };
         struct savanxp_input_event event = {SAVANXP_INPUT_EVENT_KEY_DOWN, 0, 0, 0};
-        event.key = strcmp(argument, "Delete") == 0 ? SAVANXP_KEY_DELETE : strcmp(argument, "Escape") == 0 ? SAVANXP_KEY_ESC : 0;
-        if (event.key == 0 || !on_key(NULL, &event)) check_failed(line, "the key was not taken", argument);
+        for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
+            if (strcmp(argument, keys[k].name) == 0) {
+                event.key = keys[k].key;
+                event.ascii = keys[k].ascii;
+            }
+        }
+        if (event.key == 0 || !selftest_key(&event)) check_failed(line, "the key was not taken", argument);
+    } else if (strcmp(name, "type") == 0) {
+        /* Each character as a key of its own, as the window gets them; | is Enter. */
+        for (const char *p = argument; *p; p++) {
+            struct savanxp_input_event event = {SAVANXP_INPUT_EVENT_KEY_DOWN, (unsigned char)*p, *p, 0};
+            if (*p == '|') {
+                event.key = SAVANXP_KEY_ENTER;
+                event.ascii = '\n';
+            }
+            (void)selftest_key(&event);
+        }
+    } else if (strcmp(name, "complete") == 0) {
+        command(CMD_COMPLETE_WORD);
+    } else if (strcmp(name, "expect-no-completion") == 0) {
+        if (sxgui_completion_active(g_ui)) check_failed(line, "a completion list is open", NULL);
+    } else if (strcmp(name, "expect-completion") == 0) {
+        /* The list is open with the first name selected, and offers the rest. */
+        int selected = sxgui_completion_selected(g_ui);
+        char *word = strtok(argument, " ");
+        if (!sxgui_completion_active(g_ui) || selected < 0) {
+            check_failed(line, "no completion list", NULL);
+        } else if (word == NULL || strcmp(g_completion.items[selected], word) != 0) {
+            check_failed(line, "selected", g_completion.items[selected]);
+        } else {
+            while ((word = strtok(NULL, " ")) != NULL) {
+                int found = 0;
+                for (int i = 0; i < g_completion.count; i++) found |= strcmp(g_completion.items[i], word) == 0;
+                if (!found) check_failed(line, "not offered", word);
+            }
+        }
+    } else if (strcmp(name, "expect-caret-line") == 0) {
+        /* The caret's line, its indent left out. */
+        const char *text = g_current >= 0 ? document(g_current) : "";
+        int caret = g_current >= 0 ? editor(g_current)->caret : 0, start = caret, end = caret;
+        while (start > 0 && text[start - 1] != '\n') start--;
+        while (text[end] != '\0' && text[end] != '\n') end++;
+        while (start < end && text[start] == ' ') start++;
+        snprintf(detail, sizeof(detail), "%.*s", end - start, text + start);
+        if (strcmp(detail, argument) != 0) check_failed(line, "caret line", detail);
     } else if (strcmp(name, "run-script") == 0) {
         g_child_script = argument;
         if (start_child(CHILD_RUN) != 0) check_failed(line, "cannot start", g_message);

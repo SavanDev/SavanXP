@@ -858,6 +858,17 @@ target_compile_options(savanxp-sxgui-textedit-test PRIVATE -Wall -Wextra -ffunct
 target_link_options(savanxp-sxgui-textedit-test PRIVATE -Wl,--gc-sections)
 add_test(NAME sxgui-textedit-test COMMAND savanxp-sxgui-textedit-test)
 
+# The editor's completion list: filtering, keys, clicks and closing.
+add_executable(savanxp-sxgui-completion-test
+    system/gfx/sxgui.c system/gfx/gfx2d.c system/gfx/pixels.c system/gfx/sxchrome.c
+    tests/host/sxgui_completion_test.c)
+target_include_directories(savanxp-sxgui-completion-test PRIVATE
+    "${CMAKE_SOURCE_DIR}/include"
+    "${CMAKE_SOURCE_DIR}/subsystems/posix/sdk/v1/include")
+target_compile_options(savanxp-sxgui-completion-test PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
+target_link_options(savanxp-sxgui-completion-test PRIVATE -Wl,--gc-sections)
+add_test(NAME sxgui-completion-test COMMAND savanxp-sxgui-completion-test)
+
 # The property grid: keys, clicks, CHANGE and the colour swatch.
 add_executable(savanxp-sxgui-propgrid-test
     system/gfx/sxgui.c system/gfx/gfx2d.c system/gfx/pixels.c system/gfx/sxchrome.c
@@ -1126,6 +1137,27 @@ if(SAVANXP_HOST_LIBM)
     target_link_libraries(savanxp-sxbasic-test PRIVATE ${SAVANXP_HOST_LIBM})
 endif()
 add_test(NAME sxbasic-test COMMAND savanxp-sxbasic-test "${CMAKE_SOURCE_DIR}/system/sxbasic/samples")
+
+# What Savan BASIC's editor offers at the caret, read from a project's text.
+add_executable(savanxp-sxbide-complete-test
+    system/sxbasic/core/sxb_forms_def.c
+    system/sxbasic/core/sxb_lex.c
+    system/sxbasic/core/sxb_parse.c
+    system/sxbasic/core/sxb_compile.c
+    system/sxbasic/core/sxb_value.c
+    system/sxbasic/core/sxb_vm.c
+    system/sxbasic/core/sxb_builtins.c
+    system/sxbasic/core/sxb_image.c
+    system/sxbasic/core/sxb_exe.c
+    system/sxbide/complete.c
+    tests/host/sxbide_complete_test.c)
+target_include_directories(savanxp-sxbide-complete-test PRIVATE "${CMAKE_SOURCE_DIR}/system/sxbasic"
+    "${CMAKE_SOURCE_DIR}/system/sxbasic/core" "${CMAKE_SOURCE_DIR}/system/sxbide" "${CMAKE_SOURCE_DIR}/include")
+target_compile_options(savanxp-sxbide-complete-test PRIVATE -O1 -Wall -Wextra)
+if(SAVANXP_HOST_LIBM)
+    target_link_libraries(savanxp-sxbide-complete-test PRIVATE ${SAVANXP_HOST_LIBM})
+endif()
+add_test(NAME sxbide-complete-test COMMAND savanxp-sxbide-complete-test)
 
 # Stage checks include the private decoder; checked-in fixtures are generated
 # from our own samples. Neither the build nor the runtime needs libjpeg.
@@ -1473,7 +1505,7 @@ target_link_options(savanxp-compositor-effects-test PRIVATE -Wl,--gc-sections)
 add_test(NAME compositor-effects-test COMMAND savanxp-compositor-effects-test)
 
 add_custom_target(savanxp_tests
-    DEPENDS savanxp-file-copy-error-test savanxp-sxgui-menu-test savanxp-sxgui-textedit-test savanxp-sxgui-propgrid-test savanxp-sxgui-iconview-test savanxp-sxgui-design-test savanxp-imgview-test savanxp-webview-favorites-test savanxp-sxndns-message-test savanxp-sxnhttp-message-test savanxp-webengine-test savanxp-webengine-layout-test savanxp-sxbasic-test savanxp-sxjpeg-test savanxp-compositor-effects-test savanxp-cursor-cur-test savanxp-audio-preference-io-test savanxp-kernel-memory-compare-test savanxp-random-crypto-test savanxp-pointer-motion-test savanxp-region-list-test savanxp-framebuffer-layout-test savanxp-device-inventory-test savanxp-lifecycle-test savanxp-audio-preferences-test savanxp-audio-peak-meter-test savanxp-audio-devices-test savanxp-azalia-capture-test savanxp-jack-policy-test savanxp-sxmidi-fm-test savanxp-azalia-test savanxp-gfx2d-test savanxp-sxgl-test savanxp-sxgl-conformance-test savanxp-audio-test savanxp-partition-test savanxp-acpi-tables-test savanxp-iommu-tables-test savanxp-amd-vi-tables-test savanxp-sxdisk-test savanxp-block-writeback-test savanxp-sxfs-volume-test savanxp-sxfs-namespace-test savanxp-sxfs-vfs-test savanxp-sxfs-recovery-test savanxp-fs-registry-test savanxp-fat-volume-test savanxp-fat-vfs-test savanxp-kernel-audio-gain-test savanxp-ccleste-wav-test savanxp-sxmidi-test savanxp-doom-mus-test savanxp-sximg-test savanxp-sxfont-test savanxp-pixels-text-test savanxp-ui-face-files-test savanxp-sxfont-ui-test
+    DEPENDS savanxp-file-copy-error-test savanxp-sxgui-menu-test savanxp-sxgui-textedit-test savanxp-sxgui-completion-test savanxp-sxgui-propgrid-test savanxp-sxgui-iconview-test savanxp-sxgui-design-test savanxp-imgview-test savanxp-webview-favorites-test savanxp-sxndns-message-test savanxp-sxnhttp-message-test savanxp-webengine-test savanxp-webengine-layout-test savanxp-sxbasic-test savanxp-sxbide-complete-test savanxp-sxjpeg-test savanxp-compositor-effects-test savanxp-cursor-cur-test savanxp-audio-preference-io-test savanxp-kernel-memory-compare-test savanxp-random-crypto-test savanxp-pointer-motion-test savanxp-region-list-test savanxp-framebuffer-layout-test savanxp-device-inventory-test savanxp-lifecycle-test savanxp-audio-preferences-test savanxp-audio-peak-meter-test savanxp-audio-devices-test savanxp-azalia-capture-test savanxp-jack-policy-test savanxp-sxmidi-fm-test savanxp-azalia-test savanxp-gfx2d-test savanxp-sxgl-test savanxp-sxgl-conformance-test savanxp-audio-test savanxp-partition-test savanxp-acpi-tables-test savanxp-iommu-tables-test savanxp-amd-vi-tables-test savanxp-sxdisk-test savanxp-block-writeback-test savanxp-sxfs-volume-test savanxp-sxfs-namespace-test savanxp-sxfs-vfs-test savanxp-sxfs-recovery-test savanxp-fs-registry-test savanxp-fat-volume-test savanxp-fat-vfs-test savanxp-kernel-audio-gain-test savanxp-ccleste-wav-test savanxp-sxmidi-test savanxp-doom-mus-test savanxp-sximg-test savanxp-sxfont-test savanxp-pixels-text-test savanxp-ui-face-files-test savanxp-sxfont-ui-test
     COMMENT "Building SavanXP host tests")
 add_test(NAME gfx2d-test COMMAND savanxp-gfx2d-test)
 add_test(NAME sxgl-test COMMAND savanxp-sxgl-test)

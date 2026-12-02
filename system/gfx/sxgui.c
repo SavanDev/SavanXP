@@ -2528,6 +2528,7 @@ void sxgui_context_menu_open(
     }
     sxgui_context_menu_close(ctx);
     sxgui_popup_close(ctx);
+    sxgui_completion_close(ctx);
     if (ctx->menubar != 0)
     {
         ctx->menubar->open_menu = -1;
@@ -3567,6 +3568,452 @@ static int sxgui_textedit_caret_from_point(const struct sxgui_widget *widget, in
         }
     }
     return start + length;
+}
+
+/* ---- completion list ------------------------------------------------------
+ *
+ * The list lives in the context, as the combobox's dropdown does, and is
+ * painted in the overlay pass. Its items are the caller's; what is shown is
+ * the subset that begins with the word between completion_start and the
+ * caret, recomputed after every key, so nothing is copied or allocated.
+ */
+
+#define SXGUI_COMPLETION_MAX_ROWS 8
+#define SXGUI_COMPLETION_MIN_WIDTH 120
+
+static int sxgui_completion_word_char(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+static char sxgui_lower_ascii(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+}
+
+/* The editor the list belongs to; 0 when it is closed or that widget is no
+ * longer an editor with a document. */
+static struct sxgui_widget *sxgui_completion_editor(const struct sxgui_context *ctx)
+{
+    struct sxgui_widget *widget;
+
+    if (ctx->completion_owner < 0 || ctx->widgets == 0 || ctx->completion_owner >= ctx->widget_count ||
+        ctx->modal_route)
+    {
+        return 0;
+    }
+    widget = &ctx->widgets[ctx->completion_owner];
+    if (widget->kind != SXGUI_TEXTEDIT || widget->edit_buffer == 0)
+    {
+        return 0;
+    }
+    return widget;
+}
+
+/* Whether item `index` begins with the word typed so far. */
+static int sxgui_completion_matches(const struct sxgui_context *ctx, const struct sxgui_widget *widget, int index)
+{
+    const char *item = ctx->completion_items[index];
+    int length = widget->caret - ctx->completion_start;
+    int at;
+
+    if (item == 0)
+    {
+        return 0;
+    }
+    for (at = 0; at < length; ++at)
+    {
+        if (item[at] == '\0' ||
+            sxgui_lower_ascii(item[at]) != sxgui_lower_ascii(widget->edit_buffer[ctx->completion_start + at]))
+        {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* How many items match before `index` (its row among the shown ones), or all
+ * of them for index == completion_count. */
+static int sxgui_completion_rank(const struct sxgui_context *ctx, const struct sxgui_widget *widget, int index)
+{
+    int rank = 0;
+    int at;
+
+    for (at = 0; at < index && at < ctx->completion_count; ++at)
+    {
+        rank += sxgui_completion_matches(ctx, widget, at);
+    }
+    return rank;
+}
+
+/* The item shown at row `rank`, or -1. */
+static int sxgui_completion_nth(const struct sxgui_context *ctx, const struct sxgui_widget *widget, int rank)
+{
+    int at;
+
+    for (at = 0; at < ctx->completion_count && rank >= 0; ++at)
+    {
+        if (sxgui_completion_matches(ctx, widget, at) && rank-- == 0)
+        {
+            return at;
+        }
+    }
+    return -1;
+}
+
+/* The word is still being typed: the editor has the focus and no selection,
+ * and the caret is at or after the word's start with only word characters
+ * between them. */
+static int sxgui_completion_valid(const struct sxgui_context *ctx, const struct sxgui_widget *widget)
+{
+    int length = (int)strlen(widget->edit_buffer);
+    int at;
+
+    if (ctx->focus_index != ctx->completion_owner || ctx->modal != 0 || ctx->context_menu != 0)
+    {
+        return 0;
+    }
+    if (widget->sel_anchor >= 0 && widget->sel_anchor != widget->caret)
+    {
+        return 0;
+    }
+    if (ctx->completion_start < 0 || ctx->completion_start > widget->caret || widget->caret > length)
+    {
+        return 0;
+    }
+    for (at = ctx->completion_start; at < widget->caret; ++at)
+    {
+        if (!sxgui_completion_word_char(widget->edit_buffer[at]))
+        {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Keeps the selection on a matching item: the one the word spells in full if
+ * there is one, else the one already selected if it still matches, else the
+ * first. 0 if nothing matches. */
+static int sxgui_completion_pick(struct sxgui_context *ctx, const struct sxgui_widget *widget)
+{
+    int length = widget->caret - ctx->completion_start;
+    int first = -1;
+    int at;
+
+    for (at = 0; at < ctx->completion_count; ++at)
+    {
+        if (!sxgui_completion_matches(ctx, widget, at))
+        {
+            continue;
+        }
+        if (first < 0)
+        {
+            first = at;
+        }
+        if (length > 0 && ctx->completion_items[at][length] == '\0')
+        {
+            ctx->completion_hot = at;
+            return 1;
+        }
+    }
+    if (first < 0)
+    {
+        return 0;
+    }
+    if (ctx->completion_hot < 0 || ctx->completion_hot >= ctx->completion_count ||
+        !sxgui_completion_matches(ctx, widget, ctx->completion_hot))
+    {
+        ctx->completion_hot = first;
+    }
+    return 1;
+}
+
+static int sxgui_completion_rows(const struct sxgui_context *ctx)
+{
+    int rows = (ctx->completion_rect.height - 2) / sxgui_row_height();
+    return rows > 0 ? rows : 1;
+}
+
+/* Places the list under the word's first character, or above its line when
+ * it does not fit below; 0 if the word's line is scrolled out of view. Its
+ * width follows every item, not only those shown, so it does not change
+ * while the user types. */
+static int sxgui_completion_layout(struct sxgui_context *ctx, struct sxgui_widget *widget, int matches)
+{
+    struct sx_rect area = sxgui_textedit_text_area(widget);
+    int row_height = sxgui_row_height();
+    int line = sxgui_textedit_caret_line(widget->edit_buffer, ctx->completion_start);
+    int line_start = sxgui_textedit_line_start(widget->edit_buffer, line);
+    int rows = matches < SXGUI_COMPLETION_MAX_ROWS ? matches : SXGUI_COMPLETION_MAX_ROWS;
+    int surface_width = (int)ctx->target.info.width;
+    int surface_height = (int)ctx->target.info.height;
+    int width = SXGUI_COMPLETION_MIN_WIDTH;
+    int height = rows * row_height + 2;
+    int row_y;
+    int x;
+    int y;
+    int at;
+
+    if (matches <= 0 || line < widget->value || line >= widget->value + sxgui_textedit_visible_rows(widget))
+    {
+        return 0;
+    }
+    for (at = 0; at < ctx->completion_count; ++at)
+    {
+        if (ctx->completion_items[at] != 0)
+        {
+            int item_width = gfx_text_width(ctx->completion_items[at]) + 2 * SXGUI_TEXT_PAD + 2;
+            if (item_width > width)
+            {
+                width = item_width;
+            }
+        }
+    }
+    if (matches > rows)
+    {
+        width += SXGUI_SCROLLBAR_THICKNESS;
+    }
+    if (width > surface_width)
+    {
+        width = surface_width;
+    }
+
+    x = area.x - widget->scroll +
+        sxgui_text_prefix_width(widget->edit_buffer + line_start, ctx->completion_start - line_start) - 1;
+    row_y = area.y + (line - widget->value) * row_height;
+    y = row_y + row_height;
+    if (y + height > surface_height)
+    {
+        y = row_y - height;
+    }
+    x = sxgui_clamp_int(x, 0, surface_width - width > 0 ? surface_width - width : 0);
+    y = sxgui_clamp_int(y, 0, surface_height - height > 0 ? surface_height - height : 0);
+    ctx->completion_rect = sx_rect_make(x, y, width, height);
+    return 1;
+}
+
+/* Scrolls the list so the selected item is shown. */
+static void sxgui_completion_reveal(struct sxgui_context *ctx, const struct sxgui_widget *widget, int matches)
+{
+    int rows = sxgui_completion_rows(ctx);
+    int rank = sxgui_completion_rank(ctx, widget, ctx->completion_hot);
+    int max_scroll = matches - rows;
+
+    if (rank < ctx->completion_scroll)
+    {
+        ctx->completion_scroll = rank;
+    }
+    if (rank >= ctx->completion_scroll + rows)
+    {
+        ctx->completion_scroll = rank - rows + 1;
+    }
+    ctx->completion_scroll = sxgui_clamp_int(ctx->completion_scroll, 0, max_scroll > 0 ? max_scroll : 0);
+}
+
+/* Brings the list up to date with the editor after anything that may have
+ * changed it, closing it when the word is gone. 1 if it is still open. */
+static int sxgui_completion_update(struct sxgui_context *ctx)
+{
+    struct sxgui_widget *widget = sxgui_completion_editor(ctx);
+    int matches;
+
+    if (widget == 0 || !sxgui_completion_valid(ctx, widget) || !sxgui_completion_pick(ctx, widget))
+    {
+        sxgui_completion_close(ctx);
+        return 0;
+    }
+    matches = sxgui_completion_rank(ctx, widget, ctx->completion_count);
+    if (!sxgui_completion_layout(ctx, widget, matches))
+    {
+        sxgui_completion_close(ctx);
+        return 0;
+    }
+    sxgui_completion_reveal(ctx, widget, matches);
+    return 1;
+}
+
+/* Puts the selected item in place of the whole word at the caret, the part
+ * after the caret too, and closes the list. */
+static void sxgui_completion_accept(struct sxgui_context *ctx, struct sxgui_widget *widget)
+{
+    const char *item = ctx->completion_items[ctx->completion_hot];
+    int start = ctx->completion_start;
+    int end = widget->caret;
+
+    sxgui_completion_close(ctx);
+    if (item == 0)
+    {
+        return;
+    }
+    while (widget->edit_buffer[end] != '\0' && sxgui_completion_word_char(widget->edit_buffer[end]))
+    {
+        ++end;
+    }
+    if ((int)strlen(item) == end - start && strncmp(item, widget->edit_buffer + start, (size_t)(end - start)) == 0)
+    {
+        sxgui_textedit_set_caret(widget, end);
+        return;
+    }
+    (void)sxgui_textedit_replace(widget, start, end, item);
+    sxgui_fire(widget, SXGUI_ACTION_CHANGE);
+}
+
+/* The keys the list takes while it is open; 0 lets the key reach the
+ * editor, after which sxgui_handle_key brings the list up to date. */
+static int sxgui_completion_key(struct sxgui_context *ctx, const struct savanxp_input_event *event)
+{
+    struct sxgui_widget *widget;
+    int matches;
+    int rank;
+
+    if (!sxgui_completion_update(ctx))
+    {
+        return 0;
+    }
+    if ((event->modifiers & (SAVANXP_KEY_MOD_CTRL | SAVANXP_KEY_MOD_ALT | SAVANXP_KEY_MOD_ALT_GR)) != 0)
+    {
+        return 0;
+    }
+    widget = sxgui_completion_editor(ctx);
+    matches = sxgui_completion_rank(ctx, widget, ctx->completion_count);
+    rank = sxgui_completion_rank(ctx, widget, ctx->completion_hot);
+    switch (event->key)
+    {
+    case SAVANXP_KEY_ESC:
+        sxgui_completion_close(ctx);
+        return 1;
+    case SAVANXP_KEY_ENTER:
+    case SAVANXP_KEY_TAB:
+        sxgui_completion_accept(ctx, widget);
+        return 1;
+    case SAVANXP_KEY_UP:
+        rank -= 1;
+        break;
+    case SAVANXP_KEY_DOWN:
+        rank += 1;
+        break;
+    case SAVANXP_KEY_PAGE_UP:
+        rank -= sxgui_completion_rows(ctx) - 1;
+        break;
+    case SAVANXP_KEY_PAGE_DOWN:
+        rank += sxgui_completion_rows(ctx) - 1;
+        break;
+    default:
+        return 0;
+    }
+    ctx->completion_hot = sxgui_completion_nth(ctx, widget, sxgui_clamp_int(rank, 0, matches - 1));
+    sxgui_completion_reveal(ctx, widget, matches);
+    return 1;
+}
+
+static struct sx_rect sxgui_completion_scrollbar_rect(const struct sxgui_context *ctx)
+{
+    struct sx_rect inner = sxgui_inset(ctx->completion_rect, 1);
+    return sx_rect_make(inner.x + inner.width - SXGUI_SCROLLBAR_THICKNESS, inner.y, SXGUI_SCROLLBAR_THICKNESS,
+        inner.height);
+}
+
+static void sxgui_completion_metrics(
+    const struct sxgui_context *ctx, int matches, struct sxgui_scroll_metrics *metrics)
+{
+    int rows = sxgui_completion_rows(ctx);
+    sxgui_scroll_metrics_init(metrics, sxgui_completion_scrollbar_rect(ctx), 0, 0,
+        matches - rows > 0 ? matches - rows : 0, rows, ctx->completion_scroll);
+}
+
+static void sxgui_paint_completion(struct sxgui_context *ctx)
+{
+    struct sxgui_widget *widget;
+    struct sx_painter *painter = &ctx->painter;
+    struct sx_rect inner;
+    int row_height = sxgui_row_height();
+    int matches;
+    int rows;
+    int rank;
+    int at;
+
+    if (!sxgui_completion_update(ctx))
+    {
+        return;
+    }
+    widget = sxgui_completion_editor(ctx);
+    matches = sxgui_completion_rank(ctx, widget, ctx->completion_count);
+    rows = sxgui_completion_rows(ctx);
+    inner = sxgui_inset(ctx->completion_rect, 1);
+    sx_painter_fill_rect(painter, ctx->completion_rect, SXGUI_COLOR_FIELD);
+    sx_painter_draw_frame(painter, ctx->completion_rect, SXGUI_COLOR_DARK);
+    if (matches > rows)
+    {
+        struct sxgui_scroll_metrics metrics;
+        sxgui_completion_metrics(ctx, matches, &metrics);
+        sxgui_paint_scroll_metrics(painter, &metrics, 1);
+        inner.width -= SXGUI_SCROLLBAR_THICKNESS;
+    }
+    if (!sx_painter_push_clip(painter, inner))
+    {
+        return;
+    }
+    rank = 0;
+    for (at = 0; at < ctx->completion_count && rank < ctx->completion_scroll + rows; ++at)
+    {
+        int row_y;
+        uint32_t text_colour = SXGUI_COLOR_TEXT;
+
+        if (!sxgui_completion_matches(ctx, widget, at))
+        {
+            continue;
+        }
+        if (rank++ < ctx->completion_scroll)
+        {
+            continue;
+        }
+        row_y = inner.y + (rank - 1 - ctx->completion_scroll) * row_height;
+        if (at == ctx->completion_hot)
+        {
+            sx_painter_fill_rect(painter, sx_rect_make(inner.x, row_y, inner.width, row_height), SXGUI_COLOR_SELECT);
+            text_colour = SXGUI_COLOR_SELECT_TEXT;
+        }
+        sx_painter_draw_text(painter, inner.x + SXGUI_TEXT_PAD, row_y + 2, ctx->completion_items[at], text_colour);
+    }
+    sx_painter_pop_clip(painter);
+}
+
+int sxgui_completion_open(struct sxgui_context *ctx, int widget_index, int start, const char *const *items, int count)
+{
+    if (ctx == 0 || items == 0 || count <= 0 || ctx->widgets == 0 || widget_index < 0 ||
+        widget_index >= ctx->widget_count)
+    {
+        return 0;
+    }
+    ctx->completion_owner = widget_index;
+    ctx->completion_start = start;
+    ctx->completion_items = items;
+    ctx->completion_count = count;
+    ctx->completion_hot = -1;
+    ctx->completion_scroll = 0;
+    return sxgui_completion_update(ctx);
+}
+
+void sxgui_completion_close(struct sxgui_context *ctx)
+{
+    if (ctx == 0)
+    {
+        return;
+    }
+    ctx->completion_owner = -1;
+    ctx->completion_items = 0;
+    ctx->completion_count = 0;
+    ctx->completion_hot = -1;
+}
+
+int sxgui_completion_active(const struct sxgui_context *ctx)
+{
+    return ctx != 0 && ctx->completion_owner >= 0;
+}
+
+int sxgui_completion_selected(const struct sxgui_context *ctx)
+{
+    return sxgui_completion_active(ctx) ? ctx->completion_hot : -1;
 }
 
 #define SXGUI_TEXTEDIT_MAX_SPANS 64
@@ -4708,6 +5155,10 @@ void sxgui_paint_overlay(struct sxgui_context *ctx)
     {
         sxgui_paint_combobox_popup(ctx);
     }
+    if (ctx->completion_owner >= 0)
+    {
+        sxgui_paint_completion(ctx);
+    }
     if (ctx->menubar != 0 && ctx->menubar->open_menu >= 0 &&
         ctx->menubar->open_menu < ctx->menubar->menu_count)
     {
@@ -4814,6 +5265,7 @@ void sxgui_dialog_begin(struct sxgui_context *ctx, struct sxgui_dialog *dialog, 
     }
     ctx->capture_index = -1;
     sxgui_popup_close(ctx);
+    sxgui_completion_close(ctx);
     if (ctx->menubar != 0)
     {
         ctx->menubar->open_menu = -1;
@@ -5182,6 +5634,73 @@ static int sxgui_handle_wheel(struct sxgui_context *ctx, const struct savanxp_gu
     return target != 0 ? sxgui_wheel_scroll_widget(target, rows) : 0;
 }
 
+/* An open completion list takes the pointer over it: the wheel and its
+ * scrollbar scroll it, a press on a row chooses that item. A press anywhere
+ * else closes it and is not consumed, so it still moves the caret or presses
+ * what is there. 1 if the event was the list's. */
+static int sxgui_completion_pointer(
+    struct sxgui_context *ctx, const struct savanxp_gui_pointer_event *event, int pressed, int *changed)
+{
+    struct sxgui_widget *widget;
+    struct sx_rect inner;
+    int matches;
+    int rows;
+    int max_scroll;
+
+    if (!sxgui_completion_update(ctx))
+    {
+        *changed = 1;
+        return 0;
+    }
+    if (!sx_rect_contains_point(ctx->completion_rect, event->x, event->y))
+    {
+        if (pressed)
+        {
+            sxgui_completion_close(ctx);
+            *changed = 1;
+        }
+        return 0;
+    }
+    widget = sxgui_completion_editor(ctx);
+    matches = sxgui_completion_rank(ctx, widget, ctx->completion_count);
+    rows = sxgui_completion_rows(ctx);
+    max_scroll = matches - rows > 0 ? matches - rows : 0;
+    inner = sxgui_inset(ctx->completion_rect, 1);
+    if (event->wheel != 0)
+    {
+        ctx->completion_scroll = sxgui_clamp_int(
+            ctx->completion_scroll - event->wheel * SXGUI_WHEEL_ROWS_PER_TICK, 0, max_scroll);
+        *changed = 1;
+        return 1;
+    }
+    if (!pressed)
+    {
+        return 1;
+    }
+    if (matches > rows && sx_rect_contains_point(sxgui_completion_scrollbar_rect(ctx), event->x, event->y))
+    {
+        struct sxgui_scroll_metrics metrics;
+        int part;
+
+        sxgui_completion_metrics(ctx, matches, &metrics);
+        part = sxgui_scroll_hit_part(&metrics, event->x, event->y, 0);
+        ctx->completion_scroll = sxgui_scroll_step_value(&metrics, part);
+        *changed = 1;
+        return 1;
+    }
+    if (event->y >= inner.y)
+    {
+        int item = sxgui_completion_nth(ctx, widget, ctx->completion_scroll + (event->y - inner.y) / sxgui_row_height());
+        if (item >= 0)
+        {
+            ctx->completion_hot = item;
+            sxgui_completion_accept(ctx, widget);
+            *changed = 1;
+        }
+    }
+    return 1;
+}
+
 int sxgui_handle_pointer(struct sxgui_context *ctx, const struct savanxp_gui_pointer_event *event)
 {
     int changed = 0;
@@ -5237,6 +5756,13 @@ int sxgui_handle_pointer(struct sxgui_context *ctx, const struct savanxp_gui_poi
             ctx->capture_index = -1;
             changed = 1;
         }
+        return changed;
+    }
+
+    if (ctx->completion_owner >= 0 && !ctx->modal_route &&
+        sxgui_completion_pointer(ctx, event, left_now && !left_before, &changed))
+    {
+        ctx->last_buttons = event->buttons;
         return changed;
     }
 
@@ -5856,7 +6382,29 @@ static int sxgui_textfield_key(struct sxgui_widget *widget, const struct savanxp
     return 0;
 }
 
+static int sxgui_handle_key_widgets(struct sxgui_context *ctx, const struct savanxp_input_event *event);
+
+/* An open completion list sees the key first and takes the ones that move
+ * through it; any other goes on as usual, and the list then follows what it
+ * did to the editor. */
 int sxgui_handle_key(struct sxgui_context *ctx, const struct savanxp_input_event *event)
+{
+    int changed;
+
+    if (ctx != 0 && event != 0 && ctx->completion_owner >= 0 && !ctx->modal_route &&
+        event->type == SAVANXP_INPUT_EVENT_KEY_DOWN && sxgui_completion_key(ctx, event))
+    {
+        return 1;
+    }
+    changed = sxgui_handle_key_widgets(ctx, event);
+    if (ctx != 0 && ctx->completion_owner >= 0 && !ctx->modal_route && !sxgui_completion_update(ctx))
+    {
+        changed = 1;
+    }
+    return changed;
+}
+
+static int sxgui_handle_key_widgets(struct sxgui_context *ctx, const struct savanxp_input_event *event)
 {
     struct sxgui_widget *widget;
     int length;
@@ -6673,6 +7221,8 @@ void sxgui_context_init(
     ctx->last_click_index = -1;
     ctx->popup_owner = -1;
     ctx->context_menu_hot = -1;
+    ctx->completion_owner = -1;
+    ctx->completion_hot = -1;
 }
 
 void sxgui_context_retarget(struct sxgui_context *ctx, uint32_t *pixels, const struct savanxp_fb_info *info)
