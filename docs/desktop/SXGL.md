@@ -219,8 +219,29 @@ absolute window-depth gradient and a depth increment of 2⁻²³ per unit. VirGL
 host depth format's resolution. The biased depth is clamped and used for
 both testing and writing. All three offset enables and both parameters can
 be queried. `GL_POLYGON_OFFSET_POINT` and `GL_POLYGON_OFFSET_LINE` apply to
-polygon rasterization modes pending with `glPolygonMode`. Standalone points
-and lines retain their original depths.
+the boundary of a polygon drawn as points or lines, with the polygon's slope.
+Standalone points and lines retain their original depths.
+
+**Polygon modes and edge flags.** `glPolygonMode` for each face (`GL_POINT`,
+`GL_LINE`, `GL_FILL`), `glEdgeFlag{,v}`, `glEdgeFlagPointer` and
+`GL_EDGE_FLAG_ARRAY`.
+
+- While both faces fill, polygons go to the rasterizer as the fan of
+  triangles they always did. Otherwise each polygon is kept whole until its
+  last vertex (a `GL_POLYGON` until `glEnd`), clipped whole, and then filled,
+  or its boundary drawn as one line loop, or its boundary vertices as points,
+  by the face it shows after culling.
+- Each vertex carries the current edge flag for the edge it starts.
+  Independent triangles, quads and polygons honour it; strips and fans draw
+  every edge, the inner ones too, as GL says. An edge that clipping adds
+  along a plane is not a boundary, so a cut polygon shows no seam.
+
+**Polygon stipple.** `glPolygonStipple`, `glGetPolygonStipple` and
+`GL_POLYGON_STIPPLE`: a 32x32 bitmap, unpacked and packed as `glBitmap`'s
+image is, laid on window coordinates. It removes fragments of filled polygons
+before any test, and never those of points, lines, outlines or pixel
+rectangles. VirGL discards them in the shader from the fragment's position,
+each row of the pattern as two 16-bit halves in constants.
 
 **Lighting.** OpenGL 1.1's, complete: `GL_LIGHTING` with eight lights
 (`GL_LIGHT0`..`GL_LIGHT7`), directional or positional, ambient, diffuse and

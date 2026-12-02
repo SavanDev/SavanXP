@@ -166,8 +166,7 @@ SXGL_CASE("binding", a_name_resolves_to_the_function_itself)
 SXGL_CASE("binding", an_absent_name_resolves_to_null)
 {
     // GL 1.1 calls SxGL does not implement yet: absent, not stubbed.
-    for (const char* name : {"glPolygonMode", "glLogicOp", "glMap1f",
-             "glPolygonStipple", "glEdgeFlag", "glEvalMesh2"}) {
+    for (const char* name : {"glLogicOp", "glMap1f", "glDrawBuffer", "glAccum", "glRenderMode", "glEvalMesh2"}) {
         check(sxgl_get_proc_address(name) == nullptr, std::string(name) + " is absent");
     }
     check(sxgl_get_proc_address("glclear") == nullptr, "names are case-sensitive");
@@ -2483,12 +2482,12 @@ SXGL_CASE("display lists", every_command_is_recorded_or_immediate_as_specified)
         "glVertexPointer", "glColorPointer", "glNormalPointer", "glTexCoordPointer", "glNewList", "glEndList",
         "glDeleteLists", "glGetError", "glGetString", "glIsEnabled", "glIsList", "glGenLists",
         "glGetClipPlane", "glIsTexture", "glIndexPointer", "glInterleavedArrays", "glGetPointerv", "glGetTexParameterfv",
-        "glGetTexParameteriv", "glGetTexEnvfv", "glGetTexEnviv", "glGetTexImage", "glGetTexLevelParameteriv",
+        "glGetTexParameteriv", "glGetTexEnvfv", "glGetTexEnviv", "glGetTexImage", "glGetTexLevelParameteriv", "glGetPolygonStipple", "glEdgeFlagPointer",
         "glGetTexLevelParameterfv", "glAreTexturesResident"};
     // These convert and call one that records. Their own cases record each.
     const std::set<std::string> converting = {"glLoadMatrixd", "glMultMatrixd", "glTranslated", "glScaled",
         "glRotated", "glFogiv", "glTexParameterf", "glTexParameterfv", "glTexParameteriv", "glTexEnvf", "glTexEnviv",
-        "glArrayElement", "glPrioritizeTextures"};
+        "glArrayElement", "glPrioritizeTextures", "glEdgeFlagv"};
     std::stringstream text;
     text << std::ifstream(SXGL_SOURCE).rdbuf();
     const std::string source = text.str();
@@ -2911,7 +2910,8 @@ const std::vector<GroupedState>& grouped_state()
         {GL_POLYGON_OFFSET_FACTOR, GL_POLYGON_BIT}, {GL_POLYGON_OFFSET_UNITS, GL_POLYGON_BIT},
         {GL_POLYGON_OFFSET_POINT, GL_POLYGON_BIT | GL_ENABLE_BIT},
         {GL_POLYGON_OFFSET_LINE, GL_POLYGON_BIT | GL_ENABLE_BIT},
-        {GL_POLYGON_OFFSET_FILL, GL_POLYGON_BIT | GL_ENABLE_BIT},
+        {GL_POLYGON_OFFSET_FILL, GL_POLYGON_BIT | GL_ENABLE_BIT}, {GL_POLYGON_MODE, GL_POLYGON_BIT},
+        {GL_POLYGON_STIPPLE, GL_POLYGON_BIT | GL_ENABLE_BIT}, {GL_EDGE_FLAG, GL_CURRENT_BIT},
         {GL_MAP_COLOR, GL_PIXEL_MODE_BIT}, {GL_MAP_STENCIL, GL_PIXEL_MODE_BIT}, {GL_INDEX_SHIFT, GL_PIXEL_MODE_BIT},
         {GL_INDEX_OFFSET, GL_PIXEL_MODE_BIT}, {GL_ZOOM_X, GL_PIXEL_MODE_BIT}, {GL_ZOOM_Y, GL_PIXEL_MODE_BIT},
         {GL_RED_SCALE, GL_PIXEL_MODE_BIT}, {GL_DEPTH_BIAS, GL_PIXEL_MODE_BIT},
@@ -2974,6 +2974,8 @@ void move_all_state()
     glCullFace(GL_FRONT);
     glFrontFace(GL_CW);
     glPolygonOffset(2.0f, 3.0f);
+    glPolygonMode(GL_FRONT, GL_LINE);
+    glEdgeFlag(GL_FALSE);
     glPixelTransferi(GL_MAP_COLOR, 1);
     glPixelTransferi(GL_MAP_STENCIL, 1);
     glPixelTransferi(GL_INDEX_SHIFT, 2);
@@ -3208,12 +3210,13 @@ SXGL_CASE("attribute groups", client_groups_are_separate)
         GL_UNPACK_LSB_FIRST};
     const GLenum arrays[] = {GL_VERTEX_ARRAY, GL_COLOR_ARRAY, GL_NORMAL_ARRAY, GL_TEXTURE_COORD_ARRAY,
         GL_VERTEX_ARRAY_SIZE, GL_VERTEX_ARRAY_STRIDE, GL_COLOR_ARRAY_SIZE, GL_COLOR_ARRAY_TYPE,
-        GL_COLOR_ARRAY_STRIDE, GL_NORMAL_ARRAY_STRIDE, GL_TEXTURE_COORD_ARRAY_SIZE, GL_TEXTURE_COORD_ARRAY_STRIDE};
+        GL_COLOR_ARRAY_STRIDE, GL_NORMAL_ARRAY_STRIDE, GL_TEXTURE_COORD_ARRAY_SIZE, GL_TEXTURE_COORD_ARRAY_STRIDE,
+        GL_EDGE_FLAG_ARRAY_STRIDE};
     for (GLbitfield mask : {0u, 1u, 2u, 0xffffffffu}) {
         Context context(16, 16);
         std::vector<GLint> before;
         std::vector<GLenum> names(store, store + 5);
-        names.insert(names.end(), arrays, arrays + 12);
+        names.insert(names.end(), arrays, arrays + 13);
         for (GLenum name : names) {
             before.push_back(integer(name));
         }
@@ -3230,6 +3233,7 @@ SXGL_CASE("attribute groups", client_groups_are_separate)
         glColorPointer(3, GL_UNSIGNED_BYTE, 32, data);
         glNormalPointer(GL_FLOAT, 32, data);
         glTexCoordPointer(2, GL_FLOAT, 32, data);
+        glEdgeFlagPointer(8, data);
         glPopClientAttrib();
         bool right = true;
         for (size_t index = 0; index < names.size(); ++index) {
@@ -5156,6 +5160,318 @@ SXGL_CASE("textures: 1D and borders", border_texels)
     check(level_parameter(GL_TEXTURE_1D, 0, GL_TEXTURE_WIDTH) == 4 &&
             level_parameter(GL_TEXTURE_1D, 0, GL_TEXTURE_BORDER) == 1, "and a copy with a border");
     glDisable(GL_TEXTURE_1D);
+}
+
+// ---- Polygons (section 3.5) ----
+
+// A square from (3.5, 3.5) to (12.5, 12.5) in primitive_view, counter-
+// clockwise, with the edge flag of each vertex from `flags` (bit i: vertex i).
+void outline_square(unsigned flags = 0xfu, bool clockwise = false)
+{
+    const float corners[4][2] = {{3.5f, 3.5f}, {12.5f, 3.5f}, {12.5f, 12.5f}, {3.5f, 12.5f}};
+    glBegin(GL_QUADS);
+    for (int index = 0; index < 4; ++index) {
+        const int corner = clockwise ? 3 - index : index;
+        glEdgeFlag((flags >> index) & 1u ? GL_TRUE : GL_FALSE);
+        glVertex2f(corners[corner][0], corners[corner][1]);
+    }
+    glEnd();
+    glEdgeFlag(GL_TRUE);
+    glFinish();
+}
+
+int lit_count(const Context& context, int x0, int y0, int x1, int y1)
+{
+    int lit = 0;
+    for (int y = y0; y <= y1; ++y) {
+        for (int x = x0; x <= x1; ++x) {
+            lit += window_pixel(context, x, y) != 0;
+        }
+    }
+    return lit;
+}
+
+SXGL_CASE("polygons", modes_draw_the_boundary)
+{
+    Context context(16, 16);
+    GLint modes[2] = {};
+    glGetIntegerv(GL_POLYGON_MODE, modes);
+    check(modes[0] == GL_FILL && modes[1] == GL_FILL && glIsEnabled(GL_EDGE_FLAG) == GL_FALSE, "the initial state");
+    GLboolean edge = GL_FALSE;
+    glGetBooleanv(GL_EDGE_FLAG, &edge);
+    check(edge == GL_TRUE, "the edge flag starts true");
+    primitive_view();
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glPolygonMode(GL_FRONT, GL_LINE);
+    outline_square();
+    check(window_pixel(context, 3, 3) != 0 && window_pixel(context, 5, 3) != 0 && window_pixel(context, 12, 6) != 0 &&
+            window_pixel(context, 5, 12) != 0 && window_pixel(context, 3, 7) != 0, "GL_LINE draws the four edges");
+    check(lit_count(context, 4, 4, 11, 11) == 0 && lit_count(context, 0, 0, 15, 15) == 36, "and nothing else");
+    primitive_view();
+    outline_square(0xfu & ~2u);
+    check(window_pixel(context, 12, 6) == 0 && window_pixel(context, 5, 3) != 0 && window_pixel(context, 5, 12) != 0,
+        "an edge flag false leaves its edge out");
+    primitive_view();
+    outline_square(0xfu, true);
+    check(lit_count(context, 4, 4, 11, 11) == 64, "a back face is filled still");
+    glPolygonMode(GL_BACK, GL_POINT);
+    primitive_view();
+    outline_square(0xfu & ~2u, true);
+    check(lit_count(context, 0, 0, 15, 15) == 3 && window_pixel(context, 3, 3) != 0, "GL_POINT: the flagged vertices");
+    glEnable(GL_CULL_FACE);
+    primitive_view();
+    outline_square(0xfu, true);
+    check(lit_count(context, 0, 0, 15, 15) == 0, "culling goes first");
+    glDisable(GL_CULL_FACE);
+    glGetIntegerv(GL_POLYGON_MODE, modes);
+    check(modes[0] == GL_LINE && modes[1] == GL_POINT, "GL_POLYGON_MODE is front, back");
+
+    // Strips and fans: every edge, the inner ones too, whatever the flags.
+    glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    primitive_view();
+    glEdgeFlag(GL_FALSE);
+    glBegin(GL_TRIANGLE_STRIP);
+    glVertex2f(3.5f, 3.5f);
+    glVertex2f(12.5f, 3.5f);
+    glVertex2f(3.5f, 12.5f);
+    glVertex2f(12.5f, 12.5f);
+    glEnd();
+    glEdgeFlag(GL_TRUE);
+    glFinish();
+    check(lit_count(context, 4, 4, 11, 11) >= 7 && window_pixel(context, 5, 3) != 0, "a strip shows its diagonal");
+    primitive_view();
+    outline_square();
+    check(lit_count(context, 4, 4, 11, 11) == 0, "a quad does not");
+
+    // A polygon: its flat colour is its first vertex's.
+    glShadeModel(GL_FLAT);
+    primitive_view();
+    glBegin(GL_POLYGON);
+    const float hexagon[6][2] = {{5.5f, 2.5f}, {10.5f, 2.5f}, {13.5f, 7.5f}, {10.5f, 12.5f}, {5.5f, 12.5f}, {2.5f, 7.5f}};
+    for (int index = 0; index < 6; ++index) {
+        glColor3f(index == 0 ? 1.0f : 0.0f, index == 0 ? 0.0f : 1.0f, 0.0f);
+        glVertex2f(hexagon[index][0], hexagon[index][1]);
+    }
+    glEnd();
+    glFinish();
+    check(window_pixel(context, 7, 2) == 0xff0000u && window_pixel(context, 7, 12) == 0xff0000u &&
+            lit_count(context, 5, 5, 10, 10) == 0, "a polygon of six, in the first vertex's colour");
+    glShadeModel(GL_SMOOTH);
+    glColor3f(1.0f, 1.0f, 1.0f);
+
+    // A clip plane cuts it, and the cut is no edge.
+    const GLdouble keep_left[4] = {-1.0, 0.0, 0.0, 8.0};
+    glClipPlane(GL_CLIP_PLANE0, keep_left);
+    glEnable(GL_CLIP_PLANE0);
+    primitive_view();
+    outline_square();
+    glDisable(GL_CLIP_PLANE0);
+    check(window_pixel(context, 3, 7) != 0 && window_pixel(context, 5, 3) != 0 && window_pixel(context, 5, 12) != 0 &&
+            lit_count(context, 8, 4, 15, 11) == 0, "a clipped polygon draws no edge along the plane");
+
+    // Polygon offset for lines and points, against a filled polygon in the
+    // same plane.
+    glEnable(GL_DEPTH_TEST);
+    glPolygonOffset(0.0f, -4.0f);
+    for (GLenum mode : {GL_LINE, GL_POINT}) {
+        const GLenum capability = mode == GL_LINE ? GL_POLYGON_OFFSET_LINE : GL_POLYGON_OFFSET_POINT;
+        for (int offset = 0; offset < 2; ++offset) {
+            primitive_view();
+            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+            glColor3f(0.0f, 0.0f, 1.0f);
+            glRectf(1.0f, 1.0f, 15.0f, 15.0f);
+            glPolygonMode(GL_FRONT_AND_BACK, mode);
+            glColor3f(1.0f, 1.0f, 0.0f);
+            if (offset) {
+                glEnable(capability);
+            }
+            outline_square();
+            glDisable(capability);
+            check(window_pixel(context, 3, 3) == (offset ? 0xffff00u : 0x0000ffu),
+                std::string(mode == GL_LINE ? "lines" : "points") +
+                    (offset ? ": the offset brings them forward" : ": coplanar, they fail GL_LESS"));
+        }
+    }
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    primitive_view();
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glColor3f(0.0f, 0.0f, 1.0f);
+    glRectf(1.0f, 1.0f, 15.0f, 15.0f);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    glColor3f(1.0f, 1.0f, 0.0f);
+    outline_square();
+    check(window_pixel(context, 3, 3) == 0x0000ffu, "and GL_POLYGON_OFFSET_FILL does not");
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDisable(GL_POLYGON_OFFSET_POINT);
+    glDisable(GL_POLYGON_OFFSET_LINE);
+    glDisable(GL_DEPTH_TEST);
+
+    // Errors, lists and the attribute stack.
+    glPolygonMode(GL_FRONT, 0x7777);
+    check(glGetError() == GL_INVALID_ENUM, "an unknown mode");
+    glPolygonMode(0x7777, GL_LINE);
+    check(glGetError() == GL_INVALID_ENUM, "an unknown face");
+    glBegin(GL_POINTS);
+    glPolygonMode(GL_FRONT, GL_LINE);
+    glEdgeFlag(GL_FALSE);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION && glIsEnabled(GL_EDGE_FLAG) == GL_FALSE, "not inside glBegin");
+    glGetBooleanv(GL_EDGE_FLAG, &edge);
+    check(edge == GL_FALSE, "though the edge flag is set there");
+    glEdgeFlag(GL_TRUE);
+    glNewList(1, GL_COMPILE);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glEdgeFlag(GL_FALSE);
+    glEndList();
+    glGetIntegerv(GL_POLYGON_MODE, modes);
+    glGetBooleanv(GL_EDGE_FLAG, &edge);
+    check(modes[0] == GL_LINE && edge == GL_TRUE, "a list holds both");
+    glCallList(1);
+    glGetIntegerv(GL_POLYGON_MODE, modes);
+    glGetBooleanv(GL_EDGE_FLAG, &edge);
+    check(modes[0] == GL_FILL && modes[1] == GL_FILL && edge == GL_FALSE, "and sets them");
+    glPushAttrib(GL_POLYGON_BIT | GL_CURRENT_BIT);
+    glPolygonMode(GL_BACK, GL_LINE);
+    glEdgeFlag(GL_TRUE);
+    glPopAttrib();
+    glGetIntegerv(GL_POLYGON_MODE, modes);
+    glGetBooleanv(GL_EDGE_FLAG, &edge);
+    check(modes[1] == GL_FILL && edge == GL_FALSE, "GL_POLYGON_BIT and GL_CURRENT_BIT keep them");
+}
+
+SXGL_CASE("polygons", edge_flag_arrays)
+{
+    Context context(16, 16);
+    static const GLfloat corners[8] = {3.5f, 3.5f, 12.5f, 3.5f, 12.5f, 12.5f, 3.5f, 12.5f};
+    static const GLboolean flags[4] = {GL_TRUE, GL_FALSE, GL_TRUE, GL_TRUE};
+    primitive_view();
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(2, GL_FLOAT, 0, corners);
+    glEdgeFlagPointer(0, flags);
+    glEnableClientState(GL_EDGE_FLAG_ARRAY);
+    check(glIsEnabled(GL_EDGE_FLAG_ARRAY) == GL_TRUE && integer(GL_EDGE_FLAG_ARRAY_STRIDE) == 0, "it is enabled");
+    GLvoid* pointer = nullptr;
+    glGetPointerv(GL_EDGE_FLAG_ARRAY_POINTER, &pointer);
+    check(pointer == flags, "and points at the flags");
+    glDrawArrays(GL_QUADS, 0, 4);
+    glFinish();
+    check(window_pixel(context, 12, 6) == 0 && window_pixel(context, 5, 3) != 0, "glDrawArrays takes the flags");
+    glNewList(1, GL_COMPILE);
+    glDrawArrays(GL_QUADS, 0, 4);
+    glEndList();
+    glDisableClientState(GL_EDGE_FLAG_ARRAY);
+    primitive_view();
+    glCallList(1);
+    glFinish();
+    check(window_pixel(context, 12, 6) == 0 && window_pixel(context, 5, 3) != 0, "and a list keeps them");
+    primitive_view();
+    glDrawArrays(GL_QUADS, 0, 4);
+    glFinish();
+    check(window_pixel(context, 12, 6) != 0, "the current flag when the array is off");
+    glEnableClientState(GL_EDGE_FLAG_ARRAY);
+    primitive_view();
+    glBegin(GL_QUADS);
+    for (int index = 0; index < 4; ++index) {
+        glArrayElement(index);
+    }
+    glEnd();
+    glFinish();
+    GLboolean edge = GL_TRUE;
+    glGetBooleanv(GL_EDGE_FLAG, &edge);
+    check(window_pixel(context, 12, 6) == 0 && edge == GL_TRUE, "glArrayElement sets the current flag");
+    glEdgeFlagPointer(-1, flags);
+    check(glGetError() == GL_INVALID_VALUE, "a negative stride");
+    glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
+    glEdgeFlagPointer(4, corners);
+    glDisableClientState(GL_EDGE_FLAG_ARRAY);
+    glPopClientAttrib();
+    glGetPointerv(GL_EDGE_FLAG_ARRAY_POINTER, &pointer);
+    check(pointer == flags && glIsEnabled(GL_EDGE_FLAG_ARRAY) == GL_TRUE, "the client stack keeps the array");
+    glInterleavedArrays(GL_V2F, 0, corners);
+    check(glIsEnabled(GL_EDGE_FLAG_ARRAY) == GL_FALSE, "glInterleavedArrays turns it off");
+    glDisableClientState(GL_VERTEX_ARRAY);
+}
+
+SXGL_CASE("polygons", stipple)
+{
+    Context context(16, 16);
+    // A checkerboard: window pixel (x, y) is drawn when x + y is even.
+    GLubyte checker[128];
+    for (int row = 0; row < 32; ++row) {
+        for (int byte = 0; byte < 4; ++byte) {
+            checker[row * 4 + byte] = (row & 1) ? 0x55 : 0xaa;
+        }
+    }
+    GLubyte back[128];
+    glGetPolygonStipple(back);
+    check(std::all_of(back, back + 128, [](GLubyte value) { return value == 0xff; }), "the initial stipple is solid");
+    glPolygonStipple(checker);
+    glEnable(GL_POLYGON_STIPPLE);
+    primitive_view();
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glRectf(0.0f, 0.0f, 16.0f, 16.0f);
+    glFinish();
+    bool ok = true;
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            ok = ok && (window_pixel(context, x, y) != 0) == ((x + y) % 2 == 0);
+        }
+    }
+    check(ok, "fragments follow the pattern in window coordinates");
+    glViewport(3, 0, 13, 16);
+    primitive_view();
+    glRectf(0.0f, 0.0f, 16.0f, 16.0f);
+    glFinish();
+    check(window_pixel(context, 3, 0) == 0 && window_pixel(context, 4, 0) != 0, "not the viewport's");
+    glViewport(0, 0, 16, 16);
+    primitive_view();
+    glBegin(GL_LINES);
+    glVertex2f(0.0f, 4.5f);
+    glVertex2f(16.0f, 4.5f);
+    glEnd();
+    glBegin(GL_POINTS);
+    glVertex2f(1.5f, 1.5f);
+    glEnd();
+    glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    glRectf(6.5f, 8.5f, 12.5f, 12.5f);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glFinish();
+    // The line ends in pixel 15's diamond, which it does not leave.
+    check(lit_count(context, 0, 4, 14, 4) == 15 && window_pixel(context, 1, 1) != 0 &&
+            lit_count(context, 6, 8, 11, 8) == 6, "points, lines and outlines are not stippled");
+    glGetPolygonStipple(back);
+    check(std::memcmp(back, checker, 128) == 0, "it is returned");
+    glPixelStorei(GL_PACK_LSB_FIRST, 1);
+    glGetPolygonStipple(back);
+    check(back[0] == 0x55 && back[4] == 0xaa, "under the pack storage");
+    glPixelStorei(GL_PACK_LSB_FIRST, 0);
+    glPixelStorei(GL_UNPACK_LSB_FIRST, 1);
+    glPolygonStipple(checker);
+    glPixelStorei(GL_UNPACK_LSB_FIRST, 0);
+    primitive_view();
+    glRectf(0.0f, 0.0f, 16.0f, 16.0f);
+    glFinish();
+    check(window_pixel(context, 0, 0) == 0 && window_pixel(context, 1, 0) != 0, "and the unpack storage");
+    glPushAttrib(GL_POLYGON_STIPPLE_BIT);
+    glPolygonStipple(checker);
+    glPopAttrib();
+    glGetPolygonStipple(back);
+    check(back[0] == 0x55, "GL_POLYGON_STIPPLE_BIT restores it");
+    glNewList(1, GL_COMPILE);
+    glPolygonStipple(checker);
+    glEndList();
+    glGetPolygonStipple(back);
+    check(back[0] == 0x55, "a list holds it");
+    glCallList(1);
+    glGetPolygonStipple(back);
+    check(back[0] == 0xaa, "and sets it");
+    glDisable(GL_POLYGON_STIPPLE);
+    primitive_view();
+    glRectf(0.0f, 0.0f, 16.0f, 16.0f);
+    glFinish();
+    check(lit_count(context, 0, 0, 15, 15) == 256, "off, every fragment");
 }
 
 } // namespace

@@ -40,6 +40,9 @@ enum sxgl_list_op {
     SXGL_OP_glCullFace,
     SXGL_OP_glFrontFace,
     SXGL_OP_glPolygonOffset,
+    SXGL_OP_glPolygonMode,
+    SXGL_OP_glPolygonStipple,
+    SXGL_OP_glEdgeFlag,
     SXGL_OP_glShadeModel,
     SXGL_OP_glAlphaFunc,
     SXGL_OP_glBlendFunc,
@@ -155,9 +158,11 @@ struct sxgl_saved_vertex {
     float colour[4];
     float normal[3];
     float tex[4];
+    int edge;
 };
 #define SXGL_SAVED_COLOUR 0x1u
 #define SXGL_SAVED_NORMAL 0x2u
 #define SXGL_SAVED_TEX 0x4u
+#define SXGL_SAVED_EDGE 0x8u
 void sxgl_list_tight_unpack(GLint saved[6], int enter);
 void sxgl_draw_saved(GLenum mode, GLsizei count, unsigned flags, const struct sxgl_saved_vertex* vertices);

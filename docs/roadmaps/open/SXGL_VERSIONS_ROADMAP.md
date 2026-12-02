@@ -1,6 +1,6 @@
 # SxGL versions — from a subset to OpenGL, one version at a time
 
-> **Status: step 0 done (2026-11-26); step 1 in progress: lighting, mipmaps, points and lines, polygon offset for filled polygons, colour masking, stencil, the pixel calls, the texture matrix and texgen, display lists, the attribute stacks, the vertex families and arrays, user clip planes, and textures done; polygons next.** It replaces the rule
+> **Status: step 0 done (2026-11-26); step 1 in progress: lighting, mipmaps, points and lines, polygon offset for filled polygons, colour masking, stencil, the pixel calls, the texture matrix and texgen, display lists, the attribute stacks, the vertex families and arrays, user clip planes, textures, and polygon modes, edge flags and the stipple done; smoothing next.** It replaces the rule
 > SxGL grew under — "the subset grows only when a consumer asks" — with a
 > target: the versions of OpenGL itself, 1.1 first. `<GL/gl.h>`,
 > `libsxgl.so.0.4` and `sxgl_get_proc_address` exist;
@@ -153,8 +153,8 @@ header and `SXGL.md`:
 
 | Area | Missing today |
 |---|---|
-| Primitives | **Done:** `GL_POINTS`, `GL_LINES`, `GL_LINE_STRIP`, `GL_LINE_LOOP`, `glPointSize`, `glLineWidth`, `glLineStipple`, `glPolygonOffset` for filled polygons. **Missing:** point, line and polygon smoothing; `glPolygonMode` (including line and point offset), `glPolygonStipple`; edge flags |
-| Vertex specification | **Done:** the `glVertex`, `glColor`, `glNormal`, `glTexCoord`, `glIndex` and `glRect` families; `glArrayElement`, `glInterleavedArrays`, `glIndexPointer`, every array type and size. **Missing:** `glEdgeFlagPointer`, with the edge flags |
+| Primitives | **Done:** `GL_POINTS`, `GL_LINES`, `GL_LINE_STRIP`, `GL_LINE_LOOP`, `glPointSize`, `glLineWidth`, `glLineStipple`, `glPolygonOffset`; `glPolygonMode`, with line and point offset; `glPolygonStipple`; edge flags. **Missing:** point, line and polygon smoothing |
+| Vertex specification | **Done:** the `glVertex`, `glColor`, `glNormal`, `glTexCoord`, `glIndex` and `glRect` families; `glArrayElement`, `glInterleavedArrays`, `glIndexPointer`, every array type and size; `glEdgeFlagPointer` |
 | Transform | **Done:** the texture matrix, projective q, `glTexGen` (object linear, eye linear, sphere map) and `glGetTexGen`; the `d` variants of the matrix calls; six user clip planes |
 | Lighting | **Done:** specular and `GL_SHININESS`, 8 lights, two-sided lighting, the local viewer, `GL_NORMALIZE` honoured, every `glLight`/`glLightModel`/`glMaterial` variant and their `glGet` |
 | Textures | **Done:** mipmaps, levels in `glTexImage2D` and the four mipmap minification filters; every variant of `glTexParameter` and `glTexEnv` and their `glGet`; `glIsTexture`; texture 0; every internal format; the `GL_BLEND` environment, and each environment over each base format; `glCopyTexImage2D`/`glCopyTexSubImage2D`; `glGetTexImage`; `glGetTexLevelParameter`; the proxies; priorities and residency; 1D textures; borders and `GL_TEXTURE_BORDER_COLOR`, with `GL_CLAMP` reaching them |
@@ -188,7 +188,7 @@ left, in order (decided 2026-12-01):
    `GL_BLEND` environment, texture 0 as an object, the remaining formats.
    **Done.**
 4. Polygons: `glPolygonMode`, stipple, edge flags, and smoothing of points,
-   lines and polygons.
+   lines and polygons. **Done** but for smoothing.
 5. Framebuffer: `glLogicOp`, `glDrawBuffer`, `glReadBuffer`, and the calls of
    the buffers and colour index mode SxGL has none of.
 6. Evaluators.
@@ -196,7 +196,7 @@ left, in order (decided 2026-12-01):
 
 A consumer may pull an item forward.
 
-OpenGL 1.1 has 336 entry points, and `<GL/gl.h>` declares 292 of them
+OpenGL 1.1 has 336 entry points, and `<GL/gl.h>` declares 298 of them
 (2026-12-01; 150 before the attribute stacks, 155 before block 1). The count
 does not measure work: borders,
 smoothing and the `glGet` tokens add no entry point.

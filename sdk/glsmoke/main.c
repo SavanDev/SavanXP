@@ -292,8 +292,13 @@ int main(void) {
            lives_in((const void*)shared.get_proc_address("glTexImage1D"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glTexSubImage1D"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glCopyTexImage1D"), "libsxgl") &&
-           lives_in((const void*)shared.get_proc_address("glCopyTexSubImage1D"), "libsxgl"));
-    report("glPolygonMode is absent", shared.get_proc_address("glPolygonMode") == 0);
+           lives_in((const void*)shared.get_proc_address("glCopyTexSubImage1D"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPolygonMode"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPolygonStipple"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glGetPolygonStipple"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glEdgeFlag"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glEdgeFlagPointer"), "libsxgl"));
+    report("glLogicOp is absent", shared.get_proc_address("glLogicOp") == 0);
     report("glNotACall is absent", shared.get_proc_address("glNotACall") == 0);
 
     linked.context_create_ex = sxgl_context_create_ex;

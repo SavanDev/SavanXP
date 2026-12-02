@@ -134,6 +134,17 @@ static void sxgl_list_run_command(struct sxgl_list_state* lists, const union sxg
     case SXGL_OP_glPolygonOffset:
         glPolygonOffset((GLfloat)v[0].real, (GLfloat)v[1].real);
         break;
+    case SXGL_OP_glPolygonMode:
+        glPolygonMode((GLenum)v[0].word, (GLenum)v[1].word);
+        break;
+    case SXGL_OP_glPolygonStipple:
+        sxgl_list_tight_unpack(saved, 1);
+        glPolygonStipple((const GLubyte*)BLOB(0));
+        sxgl_list_tight_unpack(saved, 0);
+        break;
+    case SXGL_OP_glEdgeFlag:
+        glEdgeFlag((GLboolean)v[0].word);
+        break;
     case SXGL_OP_glShadeModel:
         glShadeModel((GLenum)v[0].word);
         break;

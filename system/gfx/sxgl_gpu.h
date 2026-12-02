@@ -113,6 +113,10 @@ struct sxgl_gpu_state {
     GLenum wrap_s;
     GLenum wrap_t;
     int texture_border; /* the texels hold one: 1, or 0 */
+    /* The polygon stipple, for polygons only: row y, bit x, in GL window
+     * coordinates modulo 32. */
+    int stipple;
+    uint32_t stipple_pattern[32];
     float border_colour[4]; /* with GL_CLAMP, as the base format keeps it; zero otherwise */
 };
 

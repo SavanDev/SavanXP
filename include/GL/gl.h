@@ -77,6 +77,15 @@ typedef double GLclampd;
 
 /* Polygon offset */
 #define GL_POLYGON_OFFSET_POINT 0x2A01
+#define GL_POINT 0x1B00
+#define GL_LINE 0x1B01
+#define GL_FILL 0x1B02
+#define GL_POLYGON_MODE 0x0B40
+#define GL_POLYGON_STIPPLE 0x0B42
+#define GL_EDGE_FLAG 0x0B43
+#define GL_EDGE_FLAG_ARRAY 0x8079
+#define GL_EDGE_FLAG_ARRAY_STRIDE 0x808C
+#define GL_EDGE_FLAG_ARRAY_POINTER 0x8093
 #define GL_POLYGON_OFFSET_LINE 0x2A02
 #define GL_POLYGON_OFFSET_FILL 0x8037
 #define GL_POLYGON_OFFSET_FACTOR 0x8038
@@ -684,6 +693,11 @@ GLAPI void APIENTRY glDrawPixels(GLsizei width, GLsizei height, GLenum format, G
 GLAPI void APIENTRY glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, GLvoid* pixels);
 GLAPI void APIENTRY glCopyPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum type);
 
+GLAPI void APIENTRY glPolygonMode(GLenum face, GLenum mode);
+GLAPI void APIENTRY glPolygonStipple(const GLubyte* mask);
+GLAPI void APIENTRY glGetPolygonStipple(GLubyte* mask);
+GLAPI void APIENTRY glEdgeFlag(GLboolean flag);
+GLAPI void APIENTRY glEdgeFlagv(const GLboolean* flag);
 GLAPI void APIENTRY glPointSize(GLfloat size);
 GLAPI void APIENTRY glLineWidth(GLfloat width);
 GLAPI void APIENTRY glLineStipple(GLint factor, GLushort pattern);
@@ -812,6 +826,7 @@ GLAPI void APIENTRY glVertexPointer(GLint size, GLenum type, GLsizei stride, con
 GLAPI void APIENTRY glColorPointer(GLint size, GLenum type, GLsizei stride, const GLvoid* pointer);
 GLAPI void APIENTRY glNormalPointer(GLenum type, GLsizei stride, const GLvoid* pointer);
 GLAPI void APIENTRY glTexCoordPointer(GLint size, GLenum type, GLsizei stride, const GLvoid* pointer);
+GLAPI void APIENTRY glEdgeFlagPointer(GLsizei stride, const GLvoid* pointer);
 GLAPI void APIENTRY glIndexPointer(GLenum type, GLsizei stride, const GLvoid* pointer);
 GLAPI void APIENTRY glInterleavedArrays(GLenum format, GLsizei stride, const GLvoid* pointer);
 GLAPI void APIENTRY glGetPointerv(GLenum name, GLvoid** out);

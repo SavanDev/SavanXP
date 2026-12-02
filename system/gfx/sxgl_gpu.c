@@ -71,7 +71,10 @@ static const char k_vertex_shader[] =
 #define SXGL_GPU_ENV_REPLACE 2u
 #define SXGL_GPU_ENV_DECAL 3u
 #define SXGL_GPU_ENV_BLEND 4u
-#define SXGL_GPU_FRAGMENT_VARIANTS 2048u /* the last bit: border texels */
+#define SXGL_GPU_FRAGMENT_VARIANTS 4096u /* the last bits: border texels, the stipple */
+/* The fragment constants: CONST[0..15] for textures, [16..47] the stipple's
+ * rows as two 16-bit halves, [48] how GPU rows map to GL's. */
+#define SXGL_GPU_CONSTANTS 49u
 
 struct sxgl_gpu_text {
     char text[6144];
@@ -233,8 +236,36 @@ static void sxgl_gpu_border_fetch(struct sxgl_gpu_text* out, int explicit_lod, i
 }
 
 static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int rule, int fog, int explicit_lod,
-    int projective, uint32_t clamp, int border)
+    int projective, uint32_t clamp, int border, int stipple)
 {
+    static const char* const stipple_test[] = {
+        /* the GL window pixel, modulo 32 */
+        "FLR TEMP[14].xy, IN[POS]",
+        "MAD TEMP[14].y, TEMP[14].yyyy, CONST[48].xxxx, CONST[48].yyyy",
+        "MUL TEMP[15].xy, TEMP[14], IMM[3].xxxx",
+        "FLR TEMP[15].xy, TEMP[15]",
+        "MAD TEMP[14].xy, TEMP[15], -IMM[3].yyyy, TEMP[14]",
+        /* the row's half that holds x, and x's bit in it */
+        "ARL ADDR[0].x, TEMP[14].yyyy",
+        "MOV TEMP[15], CONST[ADDR[0].x+16]",
+        "SGE TEMP[14].z, TEMP[14].xxxx, IMM[3].zzzz",
+        "LRP TEMP[15].x, TEMP[14].zzzz, TEMP[15].yyyy, TEMP[15].xxxx",
+        "MAD TEMP[14].x, TEMP[14].zzzz, -IMM[3].zzzz, TEMP[14].xxxx",
+        "EX2 TEMP[14].w, -TEMP[14].xxxx",
+        "MUL TEMP[15].x, TEMP[15].xxxx, TEMP[14].wwww",
+        "FLR TEMP[15].x, TEMP[15].xxxx",
+        "MUL TEMP[15].y, TEMP[15].xxxx, IMM[1].xxxx",
+        "FLR TEMP[15].y, TEMP[15].yyyy",
+        "MAD TEMP[15].x, TEMP[15].yyyy, IMM[3].wwww, TEMP[15].xxxx",
+        /* a clear bit discards the fragment */
+        "ADD TEMP[15].x, TEMP[15].xxxx, -IMM[1].xxxx",
+        "KILL_IF TEMP[15].xxxx",
+    };
+    /* The position follows the colour, texture and fog inputs. */
+    char position[8] = "IN[1]";
+    size_t index;
+
+    position[3] = (char)('1' + (env != SXGL_GPU_ENV_NONE ? 1 : 0) + (fog ? 1 : 0));
     memset(out, 0, sizeof(*out));
     sxgl_gpu_text_add(out, "FRAG\nPROPERTY FS_COLOR0_WRITES_ALL_CBUFS 1\nDCL IN[0], COLOR, PERSPECTIVE\n");
     if (env != SXGL_GPU_ENV_NONE) {
@@ -244,19 +275,47 @@ static void sxgl_gpu_fragment_text(struct sxgl_gpu_text* out, uint32_t env, int 
         sxgl_gpu_text_add(out, env != SXGL_GPU_ENV_NONE ? "DCL IN[2], GENERIC[1], PERSPECTIVE\n"
                                                         : "DCL IN[1], GENERIC[1], PERSPECTIVE\n");
     }
+    if (stipple) {
+        sxgl_gpu_text_add(out, "DCL ");
+        sxgl_gpu_text_add(out, position);
+        sxgl_gpu_text_add(out, ", POSITION\n");
+    }
     sxgl_gpu_text_add(out, "DCL OUT[0], COLOR\n");
     if (env != SXGL_GPU_ENV_NONE) {
         sxgl_gpu_text_add(out, "DCL SAMP[0]\nDCL SVIEW[0], 2D, FLOAT\n");
     }
     if (border) {
-        sxgl_gpu_text_add(out, "DCL SAMP[1]\nDCL SVIEW[1], 2D, FLOAT\nDCL CONST[0..15]\nDCL ADDR[0]\n");
+        sxgl_gpu_text_add(out, "DCL SAMP[1]\nDCL SVIEW[1], 2D, FLOAT\n");
+    }
+    if (stipple) {
+        sxgl_gpu_text_add(out, "DCL CONST[0..48]\n");
+    } else if (border) {
+        sxgl_gpu_text_add(out, "DCL CONST[0..15]\n");
     } else if (env != SXGL_GPU_ENV_NONE) {
         sxgl_gpu_text_add(out, "DCL CONST[0..1]\n");
     }
-    sxgl_gpu_text_add(out, "DCL TEMP[0..13]\n");
+    if (border || stipple) {
+        sxgl_gpu_text_add(out, "DCL ADDR[0]\n");
+    }
+    sxgl_gpu_text_add(out, "DCL TEMP[0..15]\n");
     sxgl_gpu_text_add(out, "IMM[0] FLT32 { 0.0, 0.0, 0.0, 0.0 }\n");
     sxgl_gpu_text_add(out, "IMM[1] FLT32 { 0.5, -1.0, 1.0, 0.0078125 }\n");
     sxgl_gpu_text_add(out, "IMM[2] FLT32 { -64.0, 0.0, 0.0, 0.0 }\n");
+    sxgl_gpu_text_add(out, "IMM[3] FLT32 { 0.03125, 32.0, 16.0, -2.0 }\n");
+    for (index = 0; stipple && index < sizeof(stipple_test) / sizeof(stipple_test[0]); ++index) {
+        if (index == 0) {
+            char op[32] = "FLR TEMP[14].xy, ";
+            size_t used = 17;
+            const char* part = position;
+            while (*part != '\0') {
+                op[used++] = *part++;
+            }
+            op[used] = '\0';
+            sxgl_gpu_text_op(out, op);
+        } else {
+            sxgl_gpu_text_op(out, stipple_test[index]);
+        }
+    }
     sxgl_gpu_text_op(out, "MOV TEMP[0], IN[0]");
     if (env != SXGL_GPU_ENV_NONE && border) {
         sxgl_gpu_border_fetch(out, explicit_lod, projective);
@@ -360,6 +419,7 @@ struct sxgl_gpu {
     uint32_t vertex_elements;
     uint32_t sampler;
     uint32_t atlas_samplers[2]; /* nearest and linear, clamped to the edge */
+    float constants[SXGL_GPU_CONSTANTS][4]; /* built by sxgl_gpu_apply, sent once */
     GLenum sampler_params[4]; /* min, mag, wrap s, wrap t of `sampler` */
     int sampler_levels; /* its max lod is this less one */
     float sampler_border[4];
@@ -912,11 +972,12 @@ static void sxgl_gpu_bind_views(struct sxgl_gpu* gpu, uint32_t view, uint32_t co
 }
 
 /* A border texture: the atlas built and sent when the texels or the wrap
- * modes changed, bound in slots 0 and 1, and the constants its shader reads. */
+ * modes changed, bound in slots 0 and 1, and the constants its shader reads,
+ * which sxgl_gpu_apply sends. */
 static void sxgl_gpu_apply_atlas(
     struct sxgl_gpu* gpu, const struct sxgl_gpu_state* state, struct sxgl_gpu_texture* texture)
 {
-    float constants[16][4];
+    float (*constants)[4] = gpu->constants;
     uint32_t* out;
     int level;
     int filter;
@@ -993,7 +1054,6 @@ static void sxgl_gpu_apply_atlas(
     gpu->bound_view = 0u;
     gpu->sampler_levels = -1;
 
-    memset(constants, 0, sizeof(constants));
     memcpy(constants[0], state->texture_env_colour, sizeof(constants[0]));
     constants[1][0] = 1.0f / (float)texture->width;
     constants[1][1] = 1.0f / (float)texture->height;
@@ -1020,13 +1080,6 @@ static void sxgl_gpu_apply_atlas(
         constants[5 + level][1] = (float)sxgl_gpu_atlas_row(state->texture_height, level);
         constants[5 + level][2] = (float)sxgl_gpu_level_size(state->texture_width, level);
         constants[5 + level][3] = (float)sxgl_gpu_level_size(state->texture_height, level);
-    }
-    out = sxgl_gpu_reserve(gpu, 1u + VIRGL_SET_CONSTANT_BUFFER_SIZE(64u));
-    if (out != 0) {
-        out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_SET_CONSTANT_BUFFER, 0, VIRGL_SET_CONSTANT_BUFFER_SIZE(64u));
-        out[1] = PIPE_SHADER_FRAGMENT;
-        out[2] = 0u;
-        memcpy(&out[3], constants, sizeof(constants));
     }
 }
 
@@ -1223,6 +1276,7 @@ static void sxgl_gpu_apply(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* st
         old->blend_destination != state->blend_destination || old->colour_mask != state->colour_mask) {
         sxgl_gpu_emit_blend(gpu, state->blend, state->blend_source, state->blend_destination, state->colour_mask);
     }
+    memset(gpu->constants, 0, sizeof(gpu->constants));
     if (state->texture != 0) {
         sxgl_gpu_apply_texture(gpu, state);
     }
@@ -1235,30 +1289,44 @@ static void sxgl_gpu_apply(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* st
         uint32_t clamp = env == SXGL_GPU_ENV_NONE || border ? 0u
                                                             : (state->wrap_s == GL_CLAMP ? 1u : 0u) |
                 (state->wrap_t == GL_CLAMP ? 2u : 0u);
+        int stipple = state->stipple != 0;
+        uint32_t constants = stipple ? SXGL_GPU_CONSTANTS : border ? 16u : env != SXGL_GPU_ENV_NONE ? 2u : 0u;
         uint32_t variant = env + (state->fog ? 8u : 0u) + (explicit_lod ? 16u : 0u) + (projective ? 32u : 0u) +
-            (uint32_t)rule * 64u + clamp * 256u + (border ? 1024u : 0u);
+            (uint32_t)rule * 64u + clamp * 256u + (border ? 1024u : 0u) + (stipple ? 2048u : 0u);
         if (gpu->fragment[variant] == 0u) {
             struct sxgl_gpu_text text;
-            sxgl_gpu_fragment_text(&text, env, rule, state->fog, explicit_lod, projective, clamp, border);
+            sxgl_gpu_fragment_text(&text, env, rule, state->fog, explicit_lod, projective, clamp, border, stipple);
             gpu->fragment[variant] = sxgl_gpu_create_shader(gpu, PIPE_SHADER_FRAGMENT, text.text, text.length);
         }
         if (gpu->bound_fragment != gpu->fragment[variant]) {
             sxgl_gpu_bind_shader(gpu, gpu->fragment[variant], PIPE_SHADER_FRAGMENT);
             gpu->bound_fragment = gpu->fragment[variant];
         }
-        /* The environment colour, and where GL_CLAMP stops; a border
-         * texture's constants went with it. The state changed, or this would
-         * not run. */
+        /* The environment colour and where GL_CLAMP stops (a border
+         * texture's are in place already), and the stipple. The state
+         * changed, or this would not run. */
         if (env != SXGL_GPU_ENV_NONE && !border) {
-            uint32_t* out = sxgl_gpu_reserve(gpu, 1u + VIRGL_SET_CONSTANT_BUFFER_SIZE(8u));
+            memcpy(gpu->constants[0], state->texture_env_colour, sizeof(state->texture_env_colour));
+            gpu->constants[1][0] = 1.0f - 1.0f / (128.0f * (float)state->texture_width);
+            gpu->constants[1][1] = 1.0f - 1.0f / (128.0f * (float)state->texture_height);
+        }
+        if (stipple) {
+            int row;
+            for (row = 0; row < 32; ++row) {
+                gpu->constants[16 + row][0] = (float)(state->stipple_pattern[row] & 0xffffu);
+                gpu->constants[16 + row][1] = (float)(state->stipple_pattern[row] >> 16);
+            }
+            /* The render target's rows run down from the top, GL's up. */
+            gpu->constants[48][0] = -1.0f;
+            gpu->constants[48][1] = (float)(gpu->height - 1);
+        }
+        if (constants != 0u) {
+            uint32_t* out = sxgl_gpu_reserve(gpu, 1u + VIRGL_SET_CONSTANT_BUFFER_SIZE(constants * 4u));
             if (out != 0) {
-                float top[4] = {1.0f - 1.0f / (128.0f * (float)state->texture_width),
-                    1.0f - 1.0f / (128.0f * (float)state->texture_height), 1.0f, 1.0f};
-                out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_SET_CONSTANT_BUFFER, 0, VIRGL_SET_CONSTANT_BUFFER_SIZE(8u));
+                out[0] = VIRGL_CMD_HEADER(VIRGL_CCMD_SET_CONSTANT_BUFFER, 0, VIRGL_SET_CONSTANT_BUFFER_SIZE(constants * 4u));
                 out[1] = PIPE_SHADER_FRAGMENT;
                 out[2] = 0u;
-                memcpy(&out[3], state->texture_env_colour, sizeof(state->texture_env_colour));
-                memcpy(&out[7], top, sizeof(top));
+                memcpy(&out[3], gpu->constants, (size_t)constants * 4u * sizeof(float));
             }
         }
     }

@@ -147,6 +147,7 @@ struct sxgl_vertex {
     float back_colour[4]; /* the back face's, when lit two-sided */
     float tex[4]; /* s, t, r, q */
     float fog; /* 1 = no fog, 0 = all fog colour */
+    int edge; /* the edge from this vertex to the next is a boundary */
 };
 
 /* A vertex after projection and the viewport, ready for setup. */
@@ -186,6 +187,8 @@ struct sxgl_window_vertex {
 /* Colour and fog divide by w. Per triangle, like VARY and TEX_LINEAR: each
  * specialized routine has a twin with it. */
 #define SXGL_F_PERSPECTIVE 0x20000u
+/* The polygon stipple: generic only, and never for points, lines or pixels. */
+#define SXGL_F_STIPPLE 0x40000u
 
 struct sxgl_span {
     uint32_t* colour;
@@ -209,6 +212,8 @@ struct sxgl_span {
     /* The same along y, for the level of detail of a mipmapped texture. */
     float dq_dy, dsq_dy, dtq_dy;
     float lod; /* fixed for a point or one band of a line */
+    uint32_t stipple; /* with SXGL_F_STIPPLE: the row's pattern, bit 0 at window x 0 */
+    int stipple_x; /* the window x of the span's first pixel */
 };
 
 struct sxgl_pipeline;
@@ -226,6 +231,7 @@ struct sxgl_pipeline {
     GLenum texture_env;
     int texture_env_rule; /* SXGL_ENV_* */
     int texture_env_colour[4]; /* 0..255 */
+    uint32_t stipple[32]; /* by window row */
     const struct sxgl_texture* texture;
     int texture_levels; /* that sampling uses: 1, or the whole chain when it mipmaps */
     /* How many times level i halves level 0's width and height: shifting
@@ -276,7 +282,7 @@ struct sxgl_client_attrib {
     GLbitfield mask;
     GLint pack[SXGL_STORE_COUNT];
     GLint unpack[SXGL_STORE_COUNT];
-    struct sxgl_array arrays[5]; /* vertex, colour, normal, texture coordinates, index */
+    struct sxgl_array arrays[6]; /* vertex, colour, normal, texture coordinates, index, edge flag */
 };
 
 struct sxgl_context {
@@ -347,6 +353,19 @@ struct sxgl_context {
     uint32_t colour_mask;
     GLenum cull_mode;
     int polygon_offset_point;
+    GLenum polygon_mode[2]; /* front, back */
+    int polygon_stipple;
+    uint32_t polygon_stipple_pattern[32]; /* row y, bit x, in window coordinates modulo 32 */
+    int current_edge_flag;
+    struct sxgl_array edge_flag_array;
+    /* A polygon drawn as points or lines waits here until glEnd. */
+    struct sxgl_vertex* polygon_vertices;
+    int polygon_count;
+    int polygon_capacity;
+    int polygon_out_of_memory;
+    /* Polygon offset for a polygon drawn as points or lines: what the
+     * points and lines of its boundary add to their depth. */
+    float edge_depth_offset;
     int polygon_offset_line;
     int polygon_offset_fill;
     GLfloat polygon_offset_factor;
@@ -984,6 +1003,12 @@ struct sxgl_context* sxgl_context_create_ex(const struct sx_bitmap* colour, unsi
     context->index_array.size = 1;
 
     context->texture_env = GL_MODULATE;
+    context->polygon_mode[0] = GL_FILL;
+    context->polygon_mode[1] = GL_FILL;
+    memset(context->polygon_stipple_pattern, 0xff, sizeof(context->polygon_stipple_pattern));
+    context->current_edge_flag = 1;
+    context->edge_flag_array.size = 1;
+    context->edge_flag_array.type = GL_UNSIGNED_BYTE;
     sxgl_texture_init(&context->default_texture);
     context->default_texture.dimensions = 2;
     sxgl_texture_init(&context->default_texture_1d);
@@ -1063,6 +1088,7 @@ void sxgl_context_destroy(struct sxgl_context* context)
         free(context->attribs[index]);
     }
     free(context->textures);
+    free(context->polygon_vertices);
     free(context->depth);
     free(context->stencil);
     free(context);
@@ -1341,6 +1367,7 @@ static int sxgl_get_pixel_integer(const struct sxgl_context* context, GLenum nam
     case GL_STEREO: *out = 0; return 1;
     case GL_INDEX_ARRAY_TYPE: *out = (GLint)context->index_array.type; return 1;
     case GL_INDEX_ARRAY_STRIDE: *out = context->index_array.stride; return 1;
+    case GL_EDGE_FLAG_ARRAY_STRIDE: *out = context->edge_flag_array.stride; return 1;
     case GL_FOG_HINT: *out = (GLint)context->fog_hint; return 1;
     case GL_VERTEX_ARRAY_SIZE: *out = context->vertex_array.size; return 1;
     case GL_VERTEX_ARRAY_TYPE: *out = (GLint)context->vertex_array.type; return 1;
@@ -1526,6 +1553,15 @@ static int sxgl_query(struct sxgl_context* context, GLenum name, double out[16],
         out[3] = context->viewport_height;
         return 4;
     }
+    if (name == GL_POLYGON_MODE) {
+        out[0] = context->polygon_mode[0];
+        out[1] = context->polygon_mode[1];
+        return 2;
+    }
+    if (name == GL_EDGE_FLAG) {
+        out[0] = context->current_edge_flag;
+        return 1;
+    }
     if (name == GL_SCISSOR_BOX) {
         out[0] = context->scissor_x;
         out[1] = context->scissor_y;
@@ -1701,6 +1737,8 @@ static int* sxgl_capability(struct sxgl_context* context, GLenum capability)
         return &context->scissor_test;
     case GL_LINE_STIPPLE:
         return &context->line_stipple;
+    case GL_POLYGON_STIPPLE:
+        return &context->polygon_stipple;
     case GL_TEXTURE_1D:
         return &context->texture_1d;
     case GL_TEXTURE_2D:
@@ -5476,6 +5514,11 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
             int depth_pass = 1;
             float fragment_depth = (features & SXGL_F_DEPTH_OFFSET) ? sxgl_clamp01(z + span->depth_offset) : z;
 
+            /* A stippled-out fragment is never produced (section 3.5.2). */
+            if ((features & SXGL_F_STIPPLE) && ((span->stipple >> ((span->stipple_x + x) & 31)) & 1u) == 0u) {
+                goto next;
+            }
+
             if (features & SXGL_F_DEPTH_TEST) {
                 if (features & SXGL_F_GENERIC) {
                     depth_pass = sxgl_compare(pipeline->depth_func, fragment_depth, depth[x]);
@@ -5857,6 +5900,10 @@ static void sxgl_validate(struct sxgl_context* context)
         pipeline->fog_green = sxgl_to_byte(context->fog_colour[1]);
         pipeline->fog_blue = sxgl_to_byte(context->fog_colour[2]);
     }
+    if (context->polygon_stipple) {
+        features |= SXGL_F_STIPPLE;
+        memcpy(pipeline->stipple, context->polygon_stipple_pattern, sizeof(pipeline->stipple));
+    }
     if (generic) {
         features |= SXGL_F_GENERIC;
     }
@@ -6213,6 +6260,8 @@ static void sxgl_raster_triangle(struct sxgl_context* context, const struct sxgl
         span.dq_dy = q.dy;
         span.dsq_dy = sq.dy;
         span.dtq_dy = tq.dy;
+        span.stipple = pipeline->stipple[(context->height - 1 - row) & 31];
+        span.stipple_x = first;
         if (vary) {
             span.r = sxgl_fixed(sxgl_at(&r, px, py));
             span.g = sxgl_fixed(sxgl_at(&g, px, py));
@@ -6339,10 +6388,15 @@ static int sxgl_clip_plane(const struct sxgl_context* context, const struct sxgl
             out[produced++] = *current;
         }
         if ((current_distance >= 0.0f) != (next_distance >= 0.0f)) {
+            /* Leaving, the new vertex starts an edge along the plane, which
+             * is no boundary of the polygon; entering, it starts what is
+             * left of the edge it cuts. */
             if (current_distance >= 0.0f) {
                 sxgl_lerp_vertex(&out[produced], current, next, current_distance / (current_distance - next_distance));
+                out[produced].edge = 0;
             } else {
                 sxgl_lerp_vertex(&out[produced], next, current, next_distance / (next_distance - current_distance));
+                out[produced].edge = current->edge;
             }
             produced += 1;
         }
@@ -6461,6 +6515,10 @@ static int sxgl_gpu_draw(struct sxgl_context* context, const struct sxgl_vertex*
     sxgl_gpu_state(context, &state);
     /* Only application polygons get fill offset. Point and line quads and
      * scissored clears build their own rasterizer state with offset off. */
+    if (context->polygon_stipple) {
+        state.stipple = 1;
+        memcpy(state.stipple_pattern, context->polygon_stipple_pattern, sizeof(state.stipple_pattern));
+    }
     if (context->polygon_offset_fill) {
         state.polygon_offset_fill = 1;
         state.polygon_offset_factor = context->polygon_offset_factor;
@@ -6505,14 +6563,20 @@ static int sxgl_gpu_draw(struct sxgl_context* context, const struct sxgl_vertex*
  * the ones wound as glFrontFace says once in the window, which with a
  * viewport of positive size is the orientation of the clip-space
  * determinant. A degenerate triangle counts as front. */
-static int sxgl_shows_back(const struct sxgl_context* context, const struct sxgl_vertex* a,
-    const struct sxgl_vertex* b, const struct sxgl_vertex* c)
+static float sxgl_clip_determinant(const struct sxgl_vertex* a, const struct sxgl_vertex* b,
+    const struct sxgl_vertex* c)
 {
     const float* p = a->clip;
     const float* q = b->clip;
     const float* r = c->clip;
-    float determinant = p[0] * (q[1] * r[3] - r[1] * q[3]) - q[0] * (p[1] * r[3] - r[1] * p[3]) +
+    return p[0] * (q[1] * r[3] - r[1] * q[3]) - q[0] * (p[1] * r[3] - r[1] * p[3]) +
         r[0] * (p[1] * q[3] - q[1] * p[3]);
+}
+
+static int sxgl_shows_back(const struct sxgl_context* context, const struct sxgl_vertex* a,
+    const struct sxgl_vertex* b, const struct sxgl_vertex* c)
+{
+    float determinant = sxgl_clip_determinant(a, b, c);
     int counter_clockwise = determinant > 0.0f;
 
     if (determinant == 0.0f) {
@@ -6720,8 +6784,10 @@ static void sxgl_primitive_rect(struct sxgl_context* context, const struct sxgl_
     int top = context->height - y1;
     int bottom = context->height - y0;
     struct sxgl_span span = {0};
-    uint32_t features = context->pipeline.features;
+    /* Points, lines and pixels are not stippled as polygons are. */
+    uint32_t features = context->pipeline.features & ~SXGL_F_STIPPLE;
     const struct sxgl_texture* texture = context->pipeline.texture;
+    float z = sxgl_clamp01(v->z + context->edge_depth_offset);
     int row;
 
     if (x0 >= x1 || y0 >= y1) {
@@ -6735,7 +6801,7 @@ static void sxgl_primitive_rect(struct sxgl_context* context, const struct sxgl_
         for (corner = 0; corner < 4; ++corner) {
             corners[corner].clip[0] = 2.0f * (float)((corner & 1) ? x1 : x0) / (float)context->width - 1.0f;
             corners[corner].clip[1] = 2.0f * (float)((corner & 2) ? y1 : y0) / (float)context->height - 1.0f;
-            corners[corner].clip[2] = v->z * 2.0f - 1.0f;
+            corners[corner].clip[2] = z * 2.0f - 1.0f;
             corners[corner].clip[3] = 1.0f;
             for (channel = 0; channel < 4; ++channel) {
                 corners[corner].colour[channel] = v->colour[channel] / 255.0f;
@@ -6769,7 +6835,7 @@ static void sxgl_primitive_rect(struct sxgl_context* context, const struct sxgl_
         }
     }
     span.count = x1 - x0;
-    span.z = v->z;
+    span.z = z;
     span.q = v->q;
     span.sq = v->sq;
     span.tq = v->tq;
@@ -6975,6 +7041,171 @@ static void sxgl_draw_line(struct sxgl_context* context, const struct sxgl_verte
             break;
         }
     }
+}
+
+/* A polygon whose faces are not both filled (section 3.5.4): clipped whole,
+ * then filled, or its boundary drawn as lines or its boundary vertices as
+ * points. The edge flags say which edges are boundary; clipping keeps them
+ * (sxgl_clip_plane). The facing and the colours are the polygon's, as
+ * sxgl_draw_triangle takes them for a triangle. */
+static void sxgl_draw_polygon(struct sxgl_context* context, const struct sxgl_vertex* in, int count,
+    const struct sxgl_vertex* provoking)
+{
+    struct sxgl_vertex stack_vertices[2][SXGL_CLIP_MAX_VERTICES];
+    struct sxgl_window_vertex stack_window[SXGL_CLIP_MAX_VERTICES];
+    struct sxgl_vertex* buffers[2] = {stack_vertices[0], stack_vertices[1]};
+    struct sxgl_window_vertex* window = stack_window;
+    struct sxgl_vertex* allocation = 0;
+    unsigned active = sxgl_active_planes(context);
+    int capacity = count + SXGL_PLANES;
+    int current = 0;
+    int plane, index, front;
+    float determinant = 0.0f;
+    float area = 0.0f;
+    GLenum mode;
+
+    if (count < 3) {
+        return;
+    }
+    if (capacity > SXGL_CLIP_MAX_VERTICES) {
+        size_t bytes = (size_t)capacity * (2u * sizeof(struct sxgl_vertex) + sizeof(struct sxgl_window_vertex));
+        allocation = (struct sxgl_vertex*)malloc(bytes);
+        if (allocation == 0) {
+            sxgl_raise(context, GL_OUT_OF_MEMORY, "glEnd", "the polygon's vertices");
+            return;
+        }
+        buffers[0] = allocation;
+        buffers[1] = allocation + capacity;
+        window = (struct sxgl_window_vertex*)(allocation + 2 * capacity);
+    }
+    context->stats.triangles_submitted += (uint64_t)(count - 2);
+    memcpy(buffers[0], in, (size_t)count * sizeof(*in));
+    for (index = 1; index + 1 < count; ++index) {
+        determinant += sxgl_clip_determinant(&in[0], &in[index], &in[index + 1]);
+    }
+    if (context->lighting && context->light_model_two_side && determinant != 0.0f &&
+        (determinant > 0.0f) != (context->front_face == GL_CCW)) {
+        for (index = 0; index < count; ++index) {
+            memcpy(buffers[0][index].colour,
+                context->shade_model == GL_FLAT ? provoking->back_colour : buffers[0][index].back_colour,
+                sizeof(provoking->colour));
+        }
+    } else if (context->shade_model == GL_FLAT) {
+        for (index = 0; index < count; ++index) {
+            memcpy(buffers[0][index].colour, provoking->colour, sizeof(provoking->colour));
+        }
+    }
+    for (plane = 0; active >> plane != 0 && count >= 3; ++plane) {
+        if ((active & (1u << plane)) != 0) {
+            count = sxgl_clip_plane(context, buffers[current], count, buffers[current ^ 1], plane);
+            current ^= 1;
+        }
+    }
+    for (index = 0; index < count; ++index) {
+        sxgl_to_window(context, &buffers[current][index], &window[index], 1);
+    }
+    for (index = 0; index < count; ++index) {
+        const struct sxgl_window_vertex* p = &window[index];
+        const struct sxgl_window_vertex* n = &window[(index + 1) % count];
+        area += p->x * (-n->y) - n->x * (-p->y);
+    }
+    front = (area > 0.0f) == (context->front_face == GL_CCW);
+    if (count < 3 || area == 0.0f ||
+        (context->cull_face && (context->cull_mode == GL_FRONT_AND_BACK ||
+                                   (context->cull_mode == GL_BACK && !front) ||
+                                   (context->cull_mode == GL_FRONT && front)))) {
+        free(allocation);
+        return;
+    }
+    mode = context->polygon_mode[front ? 0 : 1];
+    if (mode == GL_FILL) {
+        float depth_offset = 0.0f;
+        if (context->gpu != 0) {
+            for (index = 1; index + 1 < count; ++index) {
+                if (sxgl_gpu_draw(context, &buffers[current][0], &buffers[current][index],
+                        &buffers[current][index + 1]) != 0) {
+                    break;
+                }
+            }
+            if (index + 1 >= count) {
+                free(allocation);
+                return;
+            }
+            sxgl_gpu_lost(context);
+        }
+        if (context->polygon_offset_fill && context->depth_test) {
+            depth_offset = sxgl_polygon_depth_offset(context, window, count);
+        }
+        sxgl_validate(context);
+        for (index = 1; index + 1 < count; ++index) {
+            sxgl_raster_triangle(context, &window[0], &window[index], &window[index + 1], depth_offset);
+        }
+        free(allocation);
+        return;
+    }
+    if ((mode == GL_LINE ? context->polygon_offset_line : context->polygon_offset_point) && context->depth_test) {
+        context->edge_depth_offset = sxgl_polygon_depth_offset(context, window, count);
+    }
+    /* The boundary is one line loop: the stipple runs on round it. */
+    context->line_stipple_phase = 0;
+    for (index = 0; index < count; ++index) {
+        const struct sxgl_vertex* vertex = &buffers[current][index];
+        if (!vertex->edge) {
+            continue;
+        }
+        if (mode == GL_LINE) {
+            sxgl_draw_line(context, vertex, &buffers[current][(index + 1) % count]);
+        } else {
+            sxgl_draw_point(context, vertex);
+        }
+    }
+    context->edge_depth_offset = 0.0f;
+    free(allocation);
+}
+
+/* A triangle of a strip or fan, or a quad of a strip, as a polygon: all its
+ * edges are boundary (section 2.6.2: edge flags are for independent
+ * triangles, quads and polygons). */
+static void sxgl_draw_bounded(struct sxgl_context* context, const struct sxgl_vertex* a, const struct sxgl_vertex* b,
+    const struct sxgl_vertex* c, const struct sxgl_vertex* d, const struct sxgl_vertex* provoking)
+{
+    struct sxgl_vertex polygon[4];
+    int count = d != 0 ? 4 : 3;
+    int index;
+
+    polygon[0] = *a;
+    polygon[1] = *b;
+    polygon[2] = *c;
+    if (d != 0) {
+        polygon[3] = *d;
+    }
+    for (index = 0; index < count; ++index) {
+        polygon[index].edge = 1;
+    }
+    sxgl_draw_polygon(context, polygon, count, provoking);
+}
+
+/* Keeps a vertex of a GL_POLYGON drawn as points or lines; 0 when out of
+ * memory, which glEnd reports. */
+static int sxgl_hold_polygon_vertex(struct sxgl_context* context, const struct sxgl_vertex* vertex)
+{
+    if (context->polygon_count == context->polygon_capacity) {
+        int capacity = context->polygon_capacity == 0 ? 16 : context->polygon_capacity * 2;
+        struct sxgl_vertex* grown = capacity <= INT_MAX / 2 && (size_t)capacity <= PTRDIFF_MAX / sizeof(*grown)
+            ? (struct sxgl_vertex*)malloc((size_t)capacity * sizeof(*grown))
+            : 0;
+        if (grown == 0) {
+            return 0;
+        }
+        if (context->polygon_vertices != 0) {
+            memcpy(grown, context->polygon_vertices, (size_t)context->polygon_count * sizeof(*grown));
+            free(context->polygon_vertices);
+        }
+        context->polygon_vertices = grown;
+        context->polygon_capacity = capacity;
+    }
+    context->polygon_vertices[context->polygon_count++] = *vertex;
+    return 1;
 }
 
 /* ------------------------------------------------------------------------
@@ -7687,6 +7918,7 @@ static void sxgl_vertex4(struct sxgl_context* context, float x, float y, float z
         }
     }
     memcpy(vertex.eye, eye, sizeof(eye));
+    vertex.edge = context->current_edge_flag;
     sxgl_texture_coordinates(context, object, eye, vertex.tex);
     /* GL lets the fog distance be the eye-space depth; it is what keeps fog
      * from swimming as the view turns. */
@@ -7707,6 +7939,72 @@ static void sxgl_assemble(struct sxgl_context* context, const struct sxgl_vertex
 {
     struct sxgl_vertex* held = context->primitive_vertices;
     int count = context->primitive_count;
+
+    /* Points or lines for either face: whole polygons, with their edges. */
+    if (context->polygon_mode[0] != GL_FILL || context->polygon_mode[1] != GL_FILL) {
+        switch (context->primitive) {
+        case GL_TRIANGLES:
+            held[count] = *vertex;
+            if (count == 2) {
+                sxgl_draw_polygon(context, held, 3, &held[2]);
+                context->primitive_count = 0;
+                return;
+            }
+            context->primitive_count = count + 1;
+            return;
+        case GL_TRIANGLE_STRIP:
+            if (count >= 2) {
+                if ((count & 1) == 0) {
+                    sxgl_draw_bounded(context, &held[0], &held[1], vertex, 0, vertex);
+                } else {
+                    sxgl_draw_bounded(context, &held[1], &held[0], vertex, 0, vertex);
+                }
+                held[0] = held[1];
+                held[1] = *vertex;
+            } else {
+                held[count] = *vertex;
+            }
+            context->primitive_count = count + 1;
+            return;
+        case GL_TRIANGLE_FAN:
+            if (count >= 2) {
+                sxgl_draw_bounded(context, &held[0], &held[1], vertex, 0, vertex);
+                held[1] = *vertex;
+            } else {
+                held[count] = *vertex;
+            }
+            context->primitive_count = count + 1;
+            return;
+        case GL_QUADS:
+            held[count] = *vertex;
+            if (count == 3) {
+                sxgl_draw_polygon(context, held, 4, &held[3]);
+                context->primitive_count = 0;
+                return;
+            }
+            context->primitive_count = count + 1;
+            return;
+        case GL_QUAD_STRIP:
+            if (count >= 2 && (count & 1) == 0) {
+                held[2] = *vertex;
+            } else if (count >= 2) {
+                sxgl_draw_bounded(context, &held[0], &held[1], vertex, &held[2], vertex);
+                held[0] = held[2];
+                held[1] = *vertex;
+            } else {
+                held[count] = *vertex;
+            }
+            context->primitive_count = count + 1;
+            return;
+        case GL_POLYGON:
+            if (!sxgl_hold_polygon_vertex(context, vertex)) {
+                context->polygon_out_of_memory = 1;
+            }
+            return;
+        default:
+            break;
+        }
+    }
 
     switch (context->primitive) {
     case GL_POINTS:
@@ -7833,12 +8131,101 @@ void glLineStipple(GLint factor, GLushort pattern)
     }
 }
 
+void glPolygonMode(GLenum face, GLenum mode)
+{
+    SXGL_SAVE(glPolygonMode, "uu", (unsigned)face, (unsigned)mode);
+    struct sxgl_context* context = sxgl_enter("glPolygonMode");
+
+    if (context == 0) {
+        return;
+    }
+    if ((face != GL_FRONT && face != GL_BACK && face != GL_FRONT_AND_BACK) ||
+        (mode != GL_POINT && mode != GL_LINE && mode != GL_FILL)) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glPolygonMode", 0);
+        return;
+    }
+    if (face != GL_BACK) {
+        context->polygon_mode[0] = mode;
+    }
+    if (face != GL_FRONT) {
+        context->polygon_mode[1] = mode;
+    }
+}
+
+/* The stipple is a 32x32 bitmap, unpacked as glBitmap's are. */
+void glPolygonStipple(const GLubyte* mask)
+{
+    SXGL_SAVE_IMAGE(glPolygonStipple, GL_COLOR_INDEX, GL_BITMAP, 32, 32, mask, "b");
+    struct sxgl_context* context = sxgl_enter("glPolygonStipple");
+    struct sxgl_pixel_layout layout;
+    int row, column;
+
+    if (context == 0 || mask == 0 ||
+        !sxgl_pixel_layout(context, &layout, context->unpack, GL_COLOR_INDEX, GL_BITMAP, 32, 32,
+            "glPolygonStipple")) {
+        return;
+    }
+    for (row = 0; row < 32; ++row) {
+        uint32_t bits = 0;
+        for (column = 0; column < 32; ++column) {
+            double value[4];
+            sxgl_unpack_pixel(&layout, mask, column, row, value);
+            bits |= value[0] != 0.0 ? 1u << column : 0u;
+        }
+        context->polygon_stipple_pattern[row] = bits;
+    }
+    context->pipeline_dirty = 1;
+}
+
+void glGetPolygonStipple(GLubyte* mask)
+{
+    struct sxgl_context* context = sxgl_enter("glGetPolygonStipple");
+    struct sxgl_pixel_layout layout;
+    int row, column;
+
+    if (context == 0 || mask == 0 ||
+        !sxgl_pixel_layout(context, &layout, context->pack, GL_COLOR_INDEX, GL_BITMAP, 32, 32,
+            "glGetPolygonStipple")) {
+        return;
+    }
+    for (row = 0; row < 32; ++row) {
+        for (column = 0; column < 32; ++column) {
+            const double none[4] = {0.0, 0.0, 0.0, 0.0};
+            sxgl_pack_pixel(&layout, mask, column, row, none, (context->polygon_stipple_pattern[row] >> column) & 1u);
+        }
+    }
+}
+
+/* Legal between glBegin and glEnd, as the other vertex attributes are. */
+void glEdgeFlag(GLboolean flag)
+{
+    SXGL_SAVE(glEdgeFlag, "u", (unsigned)flag);
+    if (g_sxgl_current != 0) {
+        g_sxgl_current->current_edge_flag = flag != GL_FALSE;
+    }
+}
+
+void glEdgeFlagv(const GLboolean* flag)
+{
+    if (flag != 0) {
+        glEdgeFlag(*flag);
+    }
+}
+
 static void sxgl_finish_primitive(struct sxgl_context* context)
 {
     if (context->primitive == GL_LINE_LOOP && context->primitive_count >= 2) {
         sxgl_draw_line(context, &context->primitive_vertices[1], &context->primitive_vertices[0]);
     }
+    if (context->polygon_out_of_memory) {
+        sxgl_raise(context, GL_OUT_OF_MEMORY, "glEnd", "the polygon's vertices");
+    } else if (context->primitive == GL_POLYGON && context->polygon_count >= 3) {
+        /* A polygon's flat colour is its first vertex's. */
+        sxgl_draw_polygon(context, context->polygon_vertices, context->polygon_count, &context->polygon_vertices[0]);
+    }
     context->primitive_count = 0;
+    context->polygon_count = 0;
+    context->polygon_out_of_memory = 0;
 }
 
 void glBegin(GLenum mode)
@@ -7856,6 +8243,8 @@ void glBegin(GLenum mode)
     context->inside_begin = 1;
     context->primitive = mode;
     context->primitive_count = 0;
+    context->polygon_count = 0;
+    context->polygon_out_of_memory = 0;
     context->line_stipple_phase = 0;
 }
 
@@ -8131,6 +8520,8 @@ static struct sxgl_array* sxgl_array_for(struct sxgl_context* context, GLenum ar
         return &context->tex_array;
     case GL_INDEX_ARRAY:
         return &context->index_array;
+    case GL_EDGE_FLAG_ARRAY:
+        return &context->edge_flag_array;
     default:
         return 0;
     }
@@ -8242,6 +8633,22 @@ void glIndexPointer(GLenum type, GLsizei stride, const GLvoid* pointer)
     sxgl_pointer(GL_INDEX_ARRAY, 1, 1, SXGL_INDEX_TYPES, 1, type, stride, pointer, "glIndexPointer");
 }
 
+/* An array of GLboolean, which glEdgeFlagPointer takes with no size or type. */
+void glEdgeFlagPointer(GLsizei stride, const GLvoid* pointer)
+{
+    struct sxgl_context* context = sxgl_enter("glEdgeFlagPointer");
+
+    if (context == 0) {
+        return;
+    }
+    if (stride < 0) {
+        sxgl_raise(context, GL_INVALID_VALUE, "glEdgeFlagPointer", "negative stride");
+        return;
+    }
+    context->edge_flag_array.stride = stride;
+    context->edge_flag_array.pointer = (const unsigned char*)pointer;
+}
+
 void glGetPointerv(GLenum name, GLvoid** out)
 {
     struct sxgl_context* context = sxgl_enter("glGetPointerv");
@@ -8265,6 +8672,9 @@ void glGetPointerv(GLenum name, GLvoid** out)
         break;
     case GL_TEXTURE_COORD_ARRAY_POINTER:
         array = &context->tex_array;
+        break;
+    case GL_EDGE_FLAG_ARRAY_POINTER:
+        array = &context->edge_flag_array;
         break;
     default:
         sxgl_raise(context, GL_INVALID_ENUM, "glGetPointerv", 0);
@@ -8315,6 +8725,7 @@ void glInterleavedArrays(GLenum format, GLsizei stride, const GLvoid* pointer)
     layout = &g_sxgl_interleaved[format - GL_V2F];
     stride = stride != 0 ? stride : layout->stride;
     context->index_array.enabled = 0;
+    context->edge_flag_array.enabled = 0;
     context->tex_array.enabled = layout->tex != 0;
     if (layout->tex != 0) {
         glTexCoordPointer(layout->tex, GL_FLOAT, stride, base);
@@ -8408,6 +8819,10 @@ static unsigned sxgl_fetch_element(const struct sxgl_context* context, GLint ind
         sxgl_set4(out->tex, 0.0f, 0.0f, 0.0f, 1.0f);
         sxgl_fetch(&context->tex_array, index, 0, out->tex);
     }
+    if (sxgl_array_on(&context->edge_flag_array)) {
+        flags |= SXGL_SAVED_EDGE;
+        out->edge = *sxgl_element(&context->edge_flag_array, index) != 0;
+    }
     if (sxgl_array_on(&context->vertex_array)) {
         sxgl_set4(out->position, 0.0f, 0.0f, 0.0f, 1.0f);
         sxgl_fetch(&context->vertex_array, index, 0, out->position);
@@ -8441,6 +8856,9 @@ void glArrayElement(GLint index)
     if (flags & SXGL_SAVED_TEX) {
         glTexCoord4fv(vertex.tex);
     }
+    if (flags & SXGL_SAVED_EDGE) {
+        glEdgeFlag((GLboolean)vertex.edge);
+    }
     if (sxgl_array_on(&context->vertex_array)) {
         glVertex4fv(vertex.position);
     }
@@ -8458,6 +8876,9 @@ static void sxgl_emit_element(struct sxgl_context* context, const struct sxgl_sa
     }
     if (flags & SXGL_SAVED_TEX) {
         memcpy(context->current_tex, vertex->tex, sizeof(context->current_tex));
+    }
+    if (flags & SXGL_SAVED_EDGE) {
+        context->current_edge_flag = vertex->edge;
     }
     sxgl_vertex4(context, vertex->position[0], vertex->position[1], vertex->position[2], vertex->position[3]);
 }
@@ -8488,6 +8909,8 @@ static struct sxgl_context* sxgl_enter_primitive(GLenum mode, GLsizei count, con
     }
     context->primitive = mode;
     context->primitive_count = 0;
+    context->polygon_count = 0;
+    context->polygon_out_of_memory = 0;
     context->line_stipple_phase = 0;
     return context;
 }
@@ -8746,6 +9169,7 @@ static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context
 
 #define COPY(field) memcpy(&to->field, &from->field, sizeof(to->field))
     if (mask & GL_CURRENT_BIT) {
+        COPY(current_edge_flag);
         COPY(current_colour);
         COPY(current_normal);
         COPY(current_tex);
@@ -8761,7 +9185,12 @@ static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context
         COPY(line_stipple_repeat);
         COPY(line_stipple_pattern);
     }
+    if (mask & GL_POLYGON_STIPPLE_BIT) {
+        COPY(polygon_stipple_pattern);
+    }
     if (mask & GL_POLYGON_BIT) {
+        COPY(polygon_mode);
+        COPY(polygon_stipple);
         COPY(cull_face);
         COPY(cull_mode);
         COPY(front_face);
@@ -8842,6 +9271,7 @@ static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context
         COPY(blend);
         COPY(scissor_test);
         COPY(line_stipple);
+        COPY(polygon_stipple);
         COPY(texture_1d);
         COPY(texture_2d);
         for (index = 0; index < 4; ++index) {
@@ -8992,6 +9422,7 @@ void glPushClientAttrib(GLbitfield mask)
     entry->arrays[2] = context->normal_array;
     entry->arrays[3] = context->tex_array;
     entry->arrays[4] = context->index_array;
+    entry->arrays[5] = context->edge_flag_array;
 }
 
 void glPopClientAttrib(void)
@@ -9017,5 +9448,6 @@ void glPopClientAttrib(void)
         context->normal_array = entry->arrays[2];
         context->tex_array = entry->arrays[3];
         context->index_array = entry->arrays[4];
+        context->edge_flag_array = entry->arrays[5];
     }
 }

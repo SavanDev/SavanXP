@@ -13,8 +13,8 @@
  * the scenes they record, a scene drawn after glPopAttrib undid another, the
  * other vertex calls and array types, user clip planes, colour and fog
  * in perspective, and every texture environment over every base format with
- * texture 0 and copies from the framebuffer, and 1D textures, GL_CLAMP and
- * border texels. The two rasterizers do
+ * texture 0 and copies from the framebuffer, 1D textures, GL_CLAMP and
+ * border texels, and polygon modes, edge flags and the polygon stipple. The two rasterizers do
  * not agree on every edge pixel, so the check is a tolerance per channel and a
  * budget of pixels allowed past it.
  *
@@ -1664,6 +1664,148 @@ static void draw_borders(void)
     glDeleteTextures(3, names);
 }
 
+/* Polygon modes, edge flags and the stipple: outlines and vertices of
+ * quads, strips and a clipped polygon, an outline brought forward by polygon
+ * offset, and stippled polygons, plain, smooth, textured and with a border
+ * texture. The stipple is not symmetric, so that a flipped row shows. */
+static void draw_polygons(void)
+{
+    static const GLdouble cut[4] = {-1.0, 0.2, 0.0, 70.0};
+    static const unsigned char texels[4 * 4 * 4] = {
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+        0, 255, 255, 255, 255, 0, 255, 255, 255, 255, 255, 255, 80, 80, 80, 255,
+        255, 128, 0, 255, 0, 128, 255, 255, 128, 255, 0, 255, 60, 0, 120, 255,
+        200, 200, 200, 255, 20, 90, 40, 255, 90, 20, 40, 255, 40, 40, 140, 255};
+    static unsigned char bordered[6 * 6 * 4];
+    GLubyte stipple[128];
+    GLuint names[2];
+    int row, index;
+
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(0.05f, 0.05f, 0.1f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0.0, WIDTH, 0.0, HEIGHT, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+
+    /* Row 0: outlines with an edge left out, points, and a strip as lines. */
+    glPolygonMode(GL_FRONT, GL_LINE);
+    glPolygonMode(GL_BACK, GL_POINT);
+    glPointSize(3.0f);
+    glLineWidth(2.0f);
+    glBegin(GL_QUADS);
+    glColor3f(1.0f, 0.8f, 0.2f);
+    glVertex2f(4.0f, 4.0f);
+    glEdgeFlag(GL_FALSE);
+    glVertex2f(34.0f, 6.0f);
+    glEdgeFlag(GL_TRUE);
+    glColor3f(0.2f, 0.8f, 1.0f);
+    glVertex2f(30.0f, 34.0f);
+    glVertex2f(6.0f, 30.0f);
+    /* clockwise: its back, as points */
+    glVertex2f(44.0f, 4.0f);
+    glVertex2f(46.0f, 32.0f);
+    glVertex2f(74.0f, 30.0f);
+    glVertex2f(70.0f, 6.0f);
+    glEnd();
+    glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    glLineWidth(1.0f);
+    glBegin(GL_TRIANGLE_STRIP);
+    glColor3f(1.0f, 0.3f, 0.3f);
+    glVertex2f(84.0f, 4.0f);
+    glVertex2f(84.0f, 34.0f);
+    glColor3f(0.3f, 1.0f, 0.3f);
+    glVertex2f(114.0f, 4.0f);
+    glVertex2f(114.0f, 34.0f);
+    glVertex2f(144.0f, 8.0f);
+    glEnd();
+
+    /* Row 1: a polygon cut by a plane, outlined, and a filled polygon with
+     * its outline offset in front. */
+    glClipPlane(GL_CLIP_PLANE0, cut);
+    glEnable(GL_CLIP_PLANE0);
+    glBegin(GL_POLYGON);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glVertex2f(10.0f, 40.0f);
+    glVertex2f(60.0f, 42.0f);
+    glVertex2f(90.0f, 58.0f);
+    glVertex2f(60.0f, 76.0f);
+    glVertex2f(12.0f, 72.0f);
+    glEnd();
+    glDisable(GL_CLIP_PLANE0);
+    glEnable(GL_DEPTH_TEST);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glColor3f(0.2f, 0.2f, 0.7f);
+    glRectf(100.0f, 40.0f, 150.0f, 76.0f);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    glEnable(GL_POLYGON_OFFSET_LINE);
+    glPolygonOffset(0.0f, -4.0f);
+    glColor3f(1.0f, 1.0f, 0.0f);
+    glRectf(100.0f, 40.0f, 150.0f, 76.0f);
+    glDisable(GL_POLYGON_OFFSET_LINE);
+    glDisable(GL_DEPTH_TEST);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+
+    /* Row 2: the stipple, an L-shaped mark in each 32x32 cell. */
+    for (row = 0; row < 32; ++row) {
+        unsigned bits = row < 4 ? 0xffffffffu : (row < 20 ? 0x0000000fu : 0x00f000f0u);
+        stipple[row * 4 + 0] = (GLubyte)(bits >> 24);
+        stipple[row * 4 + 1] = (GLubyte)(bits >> 16);
+        stipple[row * 4 + 2] = (GLubyte)(bits >> 8);
+        stipple[row * 4 + 3] = (GLubyte)bits;
+    }
+    glPolygonStipple(stipple);
+    glEnable(GL_POLYGON_STIPPLE);
+    glBegin(GL_TRIANGLES);
+    glColor3f(1.0f, 0.0f, 0.0f);
+    glVertex2f(2.0f, 80.0f);
+    glColor3f(0.0f, 1.0f, 0.0f);
+    glVertex2f(40.0f, 80.0f);
+    glColor3f(0.0f, 0.0f, 1.0f);
+    glVertex2f(20.0f, 118.0f);
+    glEnd();
+    glGenTextures(2, names);
+    glBindTexture(GL_TEXTURE_2D, names[0]);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glEnable(GL_TEXTURE_2D);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0.0f, 0.0f);
+    glVertex2f(46.3f, 80.3f);
+    glTexCoord2f(1.0f, 0.0f);
+    glVertex2f(96.9f, 80.3f);
+    glTexCoord2f(1.0f, 1.0f);
+    glVertex2f(96.9f, 118.9f);
+    glTexCoord2f(0.0f, 1.0f);
+    glVertex2f(46.3f, 118.9f);
+    glEnd();
+    for (index = 0; index < 36; ++index) {
+        memcpy(bordered + index * 4, texels + (index % 16) * 4, 4);
+    }
+    glBindTexture(GL_TEXTURE_2D, names[1]);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 6, 6, 1, GL_RGBA, GL_UNSIGNED_BYTE, bordered);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+    glBegin(GL_QUADS);
+    glTexCoord2f(-0.2f, 0.0f);
+    glVertex2f(102.0f, 80.0f);
+    glTexCoord2f(1.2f, 0.0f);
+    glVertex2f(156.0f, 80.0f);
+    glTexCoord2f(1.2f, 1.0f);
+    glVertex2f(156.0f, 118.0f);
+    glTexCoord2f(-0.2f, 1.0f);
+    glVertex2f(102.0f, 118.0f);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_POLYGON_STIPPLE);
+    glDeleteTextures(2, names);
+    glPointSize(1.0f);
+}
+
 /* Draws `scene` with both contexts and compares the two images. */
 static void compare_scene(const char* name, void (*scene)(void), struct sxgl_context* software_context,
     struct sx_bitmap* software, struct sxgl_context* gpu_context, struct sx_bitmap* gpu, int budget)
@@ -1764,6 +1906,7 @@ int main(void)
     struct sxgl_context* software_context;
     struct sxgl_context* gpu_context;
     int gpu_backend;
+    uint32_t background;
 
     if (!sx_bitmap_create(&software, WIDTH, HEIGHT, SX_PIXEL_FORMAT_BGRX8888) ||
         !sx_bitmap_create(&gpu, WIDTH, HEIGHT, SX_PIXEL_FORMAT_BGRX8888)) {
@@ -1935,6 +2078,14 @@ int main(void)
         "GL_CLAMP takes in the border colour at the edge");
     check(channel_distance(pixel_at(&gpu, 2, HEIGHT - 1 - 40), 0u, 0) > 100,
         "and a border texel where there is one");
+    compare_scene("polygons", draw_polygons, software_context, &software, gpu_context, &gpu, MISMATCH_BUDGET);
+    /* The stipple's mark: rows 0 to 3 of a cell whole, then columns 28 to 31,
+     * then 8 to 11 and 24 to 27. */
+    background = pixel_at(&gpu, WIDTH - 1, HEIGHT - 1 - 78);
+    check(pixel_at(&gpu, 70, HEIGHT - 1 - 97) != background && pixel_at(&gpu, 70, HEIGHT - 1 - 100) == background &&
+            pixel_at(&gpu, 62, HEIGHT - 1 - 100) != background && pixel_at(&gpu, 64, HEIGHT - 1 - 100) == background &&
+            pixel_at(&gpu, 70, HEIGHT - 1 - 116) == background && pixel_at(&gpu, 73, HEIGHT - 1 - 116) != background,
+        "the stipple is laid in GL's window coordinates");
     /* A recorded scene is the direct one, pixel for pixel, on each backend. */
     check_listed("display list: scene", draw_scene, draw_listed_scene, software_context, &software, gpu_context, &gpu);
     check_listed("display list: points and lines", draw_points_and_lines, draw_listed_points_and_lines,
