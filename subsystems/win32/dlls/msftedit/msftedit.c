@@ -9,8 +9,11 @@
  * and redo, the EN_ notifications EM_SETEVENTMASK asks for, and copy and
  * paste of text through user32's clipboard. Every answer, and the order of
  * the notifications, is what Windows XP's msftedit.dll gave
- * fixtures/richedit (docs/userland/WIN32.md, "RichEdit"). Formats are WP7b,
- * streams and RTF WP7c.
+ * fixtures/richedit (docs/userland/WIN32.md, "RichEdit"). WP7b adds the
+ * formats (format.c): characters drawn in their own fonts and colours, and
+ * paragraphs with their alignment, indents, tab stops, bullets and spacing,
+ * as Windows XP's control answered fixtures/richformat. Streams and RTF
+ * are WP7c.
  */
 #include "msftedit_private.h"
 
@@ -143,7 +146,7 @@ static void invalidate_range(rich *r, int a, int b) {
     const int first = rich_line_of(r, a);
     const int last = rich_line_of(r, b);
     RECT area = {client.left, f.top + r->lines[first].y - r->scroll_y, client.right,
-                 f.top + r->lines[last].y + r->line_height - r->scroll_y};
+                 f.top + r->lines[last].y + r->lines[last].height - r->scroll_y};
     InvalidateRect(r->hwnd, &area, FALSE);
 }
 
@@ -162,7 +165,7 @@ static void place_caret(rich *r) {
     }
     POINT p;
     rich_pos_of(r, r->caret, &p);
-    SetCaretPos(p.x, p.y);
+    SetCaretPos(p.x, p.y + r->lines[rich_line_of(r, r->caret)].text_top);
     if (!r->caret_shown) {
         ShowCaret(r->hwnd);
         r->caret_shown = 1;
@@ -258,8 +261,7 @@ static int scroll_to(rich *r, int y, int notify) {
 }
 
 static int first_visible(const rich *r) {
-    int index = r->scroll_y / r->line_height;
-    return index >= r->line_count ? r->line_count - 1 : index;
+    return rich_line_at_y(r, r->scroll_y);
 }
 
 /* Brings the caret's line into view. Returns whether it scrolled. */
@@ -271,8 +273,8 @@ static int scroll_caret(rich *r) {
     if (l->y < r->scroll_y) {
         return scroll_to(r, l->y, 1);
     }
-    if (l->y + r->line_height > r->scroll_y + view_height(r)) {
-        return scroll_to(r, l->y + r->line_height - view_height(r), 1);
+    if (l->y + l->height > r->scroll_y + view_height(r)) {
+        return scroll_to(r, l->y + l->height - view_height(r), 1);
     }
     return 0;
 }
@@ -299,24 +301,38 @@ static void normalize(const rich *r, LONG *min, LONG *max) {
     }
 }
 
-/* Selects as a program or the user does: the old selection's highlight and
- * the new one's are each painted at once, the view follows the caret, and
- * the parent hears EN_SELCHANGE. */
+/* Paints [a, b), in either order, at once; nothing when it is empty. */
+static void paint_span(rich *r, int a, int b) {
+    if (a != b) {
+        invalidate_range(r, a, b);
+        UpdateWindow(r->hwnd);
+    }
+}
+
+/* Selects as a program or the user does, painting the highlight as Windows
+ * XP's control does: a selection that comes or goes whole is painted at
+ * once, and one that changes is painted where its anchor moved and then
+ * where its caret moved, each at once. The view follows the caret, and the
+ * parent hears EN_SELCHANGE. */
 static void select(rich *r, int anchor, int caret) {
     if (anchor == r->anchor && caret == r->caret) {
         return;
     }
     r->typing_open = 0;
-    if (r->anchor != r->caret) {
-        invalidate_range(r, r->anchor, r->caret);
-        UpdateWindow(r->hwnd);
-    }
+    r->insert_cf = -1;
+    const int old_anchor = r->anchor;
+    const int old_caret = r->caret;
     r->anchor = anchor;
     r->caret = caret;
+    if (old_anchor != old_caret && anchor != caret) {
+        paint_span(r, old_anchor, anchor);
+        paint_span(r, old_caret, caret);
+    } else {
+        paint_span(r, old_anchor, old_caret);
+    }
     scroll_caret(r);
-    if (anchor != caret) {
-        invalidate_range(r, anchor, caret);
-        UpdateWindow(r->hwnd);
+    if (old_anchor == old_caret) {
+        paint_span(r, anchor, caret);
     }
     place_caret(r);
     selchange(r);
@@ -329,6 +345,7 @@ static void user_select_view(rich *r, int anchor, int caret, int follow) {
         return;
     }
     r->typing_open = 0;
+    r->insert_cf = -1;
     const int painted = r->anchor != r->caret || anchor != caret;
     if (r->anchor != r->caret) {
         invalidate_range(r, r->anchor, r->caret);
@@ -359,18 +376,20 @@ static void user_select(rich *r, int anchor, int caret) {
 static void replace_selection(rich *r, const WCHAR *text, int n, int kind, int force_selchange) {
     const int min = sel_min(r);
     const int max = sel_text_max(r);
+    const int cf = rich_insert_cf(r);
     if (kind >= 0) {
         if (kind == UNDO_TYPING && n == 1) {
-            rich_undo_typing(r, min, r->text + min, max - min, text[0]);
+            rich_undo_typing(r, min, r->text + min, max - min, text[0], cf);
         } else {
-            rich_undo_push(r, kind, min, r->text + min, max - min, text, n);
+            rich_undo_push_formats(r, kind, min, max - min, text, n, 0, cf, 0);
         }
     } else {
         r->typing_open = 0;
         rich_undo_clear(&r->undo);
         rich_undo_clear(&r->redo);
     }
-    rich_splice(r, min, max - min, text, n);
+    rich_splice_formats(r, min, max - min, text, n, 0, cf, 0);
+    r->insert_cf = -1;
     r->modified = 1;
     const int old_anchor = r->anchor;
     const int old_caret = r->caret;
@@ -407,8 +426,14 @@ static void set_text(rich *r, const WCHAR *in) {
     rich_undo_clear(&r->undo);
     rich_undo_clear(&r->redo);
     r->typing_open = 0;
-    rich_splice(r, 0, r->length, text, n);
+    rich_splice_formats(r, 0, r->length, text, n, 0, 0, 0);
     rich_free(text);
+    /* New text is in the default formats, its paragraphs too. */
+    for (int i = 0; i <= r->length; ++i) {
+        r->cfi[i] = 0;
+        r->pfi[i] = 0;
+    }
+    r->insert_cf = -1;
     r->modified = 0;
     r->scroll_y = 0;
     const int moved = r->anchor != 0 || r->caret != 0;
@@ -420,6 +445,26 @@ static void set_text(rich *r, const WCHAR *in) {
         selchange(r);
     }
     command(r, EN_CHANGE);
+}
+
+/* What a change of formats (format.c) asks of the window. */
+void rich_formats_changed(rich *r, int what) {
+    switch (what) {
+    case FORMATS_SELCHANGE:
+        selchange(r);
+        break;
+    case FORMATS_EN_CHANGE:
+        command(r, EN_CHANGE);
+        break;
+    default:
+        invalidate_all(r);
+        relayout(r, 0);
+        invalidate_all(r);
+        if (what == FORMATS_CHANGED) {
+            command(r, EN_CHANGE);
+        }
+        break;
+    }
 }
 
 /* ---- The clipboard ----------------------------------------------------------------------- */
@@ -623,30 +668,76 @@ static int line_length(const rich *r, int cp) {
 
 /* ---- Painting ---------------------------------------------------------------------------- */
 
-/* Draws [a, b) of line l from x, with tabs moved to their stops. Returns
- * where it ends. */
-static int draw_run(rich *r, HDC dc, const line_info *l, int a, int b, int left, int top) {
+/* Draws characters [a, b) of line l, all in one format and on one side of
+ * the selection, with the text's left at `left` and the line's box at
+ * `top`: the background first when the selection or a back colour asks for
+ * one, then the text without its tabs, on the line's baseline. */
+static void draw_piece(rich *r, HDC dc, const line_info *l, int a, int b, int left, int top, int selected) {
+    const char_format *f = rich_cf(r, l->start + a);
+    const int x0 = left + rich_text_x(r, l, a);
+    const int x1 = left + rich_text_x(r, l, b);
+    const int text_top = top + l->text_top;
+    int bottom = text_top + l->ascent;
+    for (int i = l->start; i <= l->start + l->length && i <= r->length; ++i) {
+        const int d = rich_cf(r, i)->descent;
+        if (text_top + l->ascent + d > bottom) {
+            bottom = text_top + l->ascent + d;
+        }
+    }
+    if (selected || (f->cf.dwEffects & CFE_AUTOBACKCOLOR) == 0) {
+        RECT box = {x0, text_top, x1, bottom};
+        HBRUSH brush = selected ? GetSysColorBrush(COLOR_HIGHLIGHT) : CreateSolidBrush(f->cf.crBackColor);
+        FillRect(dc, &box, brush);
+        if (!selected) {
+            DeleteObject(brush);
+        }
+    }
+    COLORREF color = (f->cf.dwEffects & CFE_AUTOCOLOR) != 0 ? GetSysColor(COLOR_WINDOWTEXT) : f->cf.crTextColor;
+    if (selected) {
+        color = GetSysColor(COLOR_HIGHLIGHTTEXT);
+    }
+    SetTextColor(dc, color);
+    SelectObject(dc, f->font != NULL ? (HGDIOBJ)f->font : GetStockObject(SYSTEM_FONT));
+    const int baseline = text_top + l->ascent - rich_twips_to_pixels((int)f->cf.yOffset);
     int i = a;
     while (i < b) {
         int j = i;
         while (j < b && r->text[l->start + j] != '\t') {
             ++j;
         }
-        const int x = left + rich_text_x(r, l, i);
         if (j > i) {
-            ExtTextOutW(dc, x, top, 0, NULL, r->text + l->start + i, (UINT)(j - i), NULL);
+            ExtTextOutW(dc, left + rich_text_x(r, l, i), baseline - f->ascent, 0, NULL, r->text + l->start + i,
+                        (UINT)(j - i), NULL);
         }
-        if (j < b) {
-            /* A tab: its space is filled with the background. */
-            const int x0 = left + rich_text_x(r, l, j);
-            const int x1 = left + rich_text_x(r, l, j + 1);
-            RECT gap = {x0, top, x1, top + r->line_height};
-            ExtTextOutW(dc, x0, top, ETO_OPAQUE, &gap, NULL, 0, NULL);
+        i = j < b ? j + 1 : j;
+    }
+}
+
+/* Draws line l: its bullet, then its characters in pieces of one format
+ * and one side of the selection. */
+static void draw_line(rich *r, HDC dc, const line_info *l, int left, int top, int s0, int s1) {
+    if (l->bullet) {
+        const PARAFORMAT2 *pf = &r->pfs[r->pfi[rich_para_end(r, l->start)]];
+        const bullet_font *b = rich_bullet(r, l->start);
+        const char_format *f = rich_cf(r, l->start);
+        HFONT font = b->font != NULL ? b->font : f->font;
+        SelectObject(dc, font != NULL ? (HGDIOBJ)font : GetStockObject(SYSTEM_FONT));
+        SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
+        ExtTextOutW(dc, left + rich_twips_to_pixels((int)pf->dxStartIndent), top + l->text_top + l->ascent - b->ascent,
+                    0, NULL, &b->glyph, 1, NULL);
+    }
+    int i = 0;
+    while (i < l->length) {
+        const int cp = l->start + i;
+        const int selected = cp >= s0 && cp < s1;
+        int j = i + 1;
+        while (j < l->length && r->cfi[l->start + j] == r->cfi[cp] &&
+               (l->start + j >= s0 && l->start + j < s1) == selected) {
             ++j;
         }
+        draw_piece(r, dc, l, i, j, left, top, selected);
         i = j;
     }
-    return left + rich_text_x(r, l, b);
 }
 
 static void paint(rich *r) {
@@ -658,52 +749,27 @@ static void paint(rich *r) {
     FillRect(dc, &client, GetSysColorBrush(COLOR_WINDOW));
     RECT f;
     rich_format_rect(r, &f);
-    HGDIOBJ old = SelectObject(dc, r->font != NULL ? (HGDIOBJ)r->font : GetStockObject(SYSTEM_FONT));
-    SetBkMode(dc, OPAQUE);
+    HGDIOBJ old = SelectObject(dc, GetStockObject(SYSTEM_FONT));
+    SetBkMode(dc, TRANSPARENT);
     const int show_selection =
         !r->hidden_selection && (r->focused || (r->options & ECO_NOHIDESEL) != 0) && sel_min(r) != sel_max(r);
-    const int s0 = sel_min(r);
-    const int s1 = sel_max(r);
+    const int s0 = show_selection ? sel_min(r) : 0;
+    const int s1 = show_selection ? sel_max(r) : 0;
     const int left = rich_left(r);
     for (int i = 0; i < r->line_count; ++i) {
         const line_info *l = &r->lines[i];
         const int top = f.top + l->y - r->scroll_y;
-        if (top + r->line_height <= ps.rcPaint.top || top >= ps.rcPaint.bottom) {
+        if (top + l->height <= ps.rcPaint.top || top >= ps.rcPaint.bottom) {
             continue;
         }
-        int a = 0;
-        int b = l->length;
-        if (show_selection) {
-            a = s0 - l->start;
-            b = s1 - l->start;
-            a = a < 0 ? 0 : a > l->length ? l->length : a;
-            b = b < 0 ? 0 : b > l->length ? l->length : b;
-        }
-        SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
-        SetBkColor(dc, GetSysColor(COLOR_WINDOW));
-        if (!show_selection || a >= b) {
-            draw_run(r, dc, l, 0, l->length, left, top);
-            continue;
-        }
-        draw_run(r, dc, l, 0, a, left, top);
-        SetTextColor(dc, GetSysColor(COLOR_HIGHLIGHTTEXT));
-        SetBkColor(dc, GetSysColor(COLOR_HIGHLIGHT));
-        draw_run(r, dc, l, a, b, left, top);
-        SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
-        SetBkColor(dc, GetSysColor(COLOR_WINDOW));
-        draw_run(r, dc, l, b, l->length, left, top);
-    }
-    /* A selected paragraph mark shows as a highlighted space after its line. */
-    if (show_selection) {
-        for (int i = 0; i < r->line_count; ++i) {
-            const line_info *l = &r->lines[i];
-            const int mark = l->start + l->length;
-            if (!l->paragraph_end || mark < s0 || mark >= s1) {
-                continue;
-            }
+        draw_line(r, dc, l, left, top, s0, s1);
+        /* A selected paragraph mark shows as a highlighted space after its
+         * line. */
+        const int mark = l->start + l->length;
+        if (show_selection && l->paragraph_end && mark >= s0 && mark < s1) {
+            const char_format *cf = rich_cf(r, mark);
             const int x = left + rich_text_x(r, l, l->length);
-            const int top = f.top + l->y - r->scroll_y;
-            RECT box = {x, top, x + r->widths[' '], top + r->line_height};
+            RECT box = {x, top + l->text_top, x + cf->widths[' '], top + l->text_top + l->ascent + cf->descent};
             FillRect(dc, &box, GetSysColorBrush(COLOR_HIGHLIGHT));
         }
     }
@@ -959,29 +1025,38 @@ static void move_selection(rich *r, int to) {
     }
     const int n = b - a;
     WCHAR *moved = rich_alloc((u32)(n + 1) * sizeof(WCHAR));
-    if (moved == 0) {
+    WORD *moved_cf = rich_alloc((u32)(n + 1) * sizeof(WORD));
+    WORD *moved_pf = rich_alloc((u32)(n + 1) * sizeof(WORD));
+    if (moved == 0 || moved_cf == 0 || moved_pf == 0) {
+        rich_free(moved);
+        rich_free(moved_cf);
+        rich_free(moved_pf);
         return;
     }
     for (int i = 0; i < n; ++i) {
         moved[i] = r->text[a + i];
+        moved_cf[i] = r->cfi[a + i];
+        moved_pf[i] = r->pfi[a + i];
     }
     r->undo_group = ++r->undo_groups;
     int start;
     if (to > b) {
-        rich_undo_push(r, UNDO_DRAGDROP, to, 0, 0, moved, n);
-        rich_splice(r, to, 0, moved, n);
-        rich_undo_push(r, UNDO_DRAGDROP, a, moved, n, 0, 0);
-        rich_splice(r, a, n, 0, 0);
+        rich_undo_push_formats(r, UNDO_DRAGDROP, to, 0, moved, n, moved_cf, 0, moved_pf);
+        rich_splice_formats(r, to, 0, moved, n, moved_cf, 0, moved_pf);
+        rich_undo_push_formats(r, UNDO_DRAGDROP, a, n, 0, 0, 0, 0, 0);
+        rich_splice_formats(r, a, n, 0, 0, 0, 0, 0);
         start = to - n;
     } else {
-        rich_undo_push(r, UNDO_DRAGDROP, a, moved, n, 0, 0);
-        rich_splice(r, a, n, 0, 0);
-        rich_undo_push(r, UNDO_DRAGDROP, to, 0, 0, moved, n);
-        rich_splice(r, to, 0, moved, n);
+        rich_undo_push_formats(r, UNDO_DRAGDROP, a, n, 0, 0, 0, 0, 0);
+        rich_splice_formats(r, a, n, 0, 0, 0, 0, 0);
+        rich_undo_push_formats(r, UNDO_DRAGDROP, to, 0, moved, n, moved_cf, 0, moved_pf);
+        rich_splice_formats(r, to, 0, moved, n, moved_cf, 0, moved_pf);
         start = to;
     }
     r->undo_group = 0;
     rich_free(moved);
+    rich_free(moved_cf);
+    rich_free(moved_pf);
     r->modified = 1;
     invalidate_all(r);
     relayout(r, 1);
@@ -1043,7 +1118,11 @@ static rich *create(HWND h, const CREATESTRUCTW *cs) {
     r->insets.left = DEFAULT_INSET;
     r->insets.right = DEFAULT_INSET;
     r->no_wrap = !r->multiline;
-    rich_reserve(r, 0);
+    if (!rich_formats_init(r) || !rich_reserve(r, 0)) {
+        rich_formats_free(r);
+        rich_free(r);
+        return 0;
+    }
     /* The scroll bars come when the text needs them. */
     r->style &= ~(DWORD)(WS_VSCROLL | WS_HSCROLL);
     SetWindowLongW(h, GWL_STYLE, (LONG)r->style);
@@ -1060,22 +1139,15 @@ static void destroy(rich *r) {
     rich_free(r->redo.records);
     rich_free(r->lines);
     rich_free(r->text);
-    if (r->font != NULL) {
-        DeleteObject(r->font);
-    }
+    rich_free(r->cfi);
+    rich_free(r->pfi);
+    rich_formats_free(r);
     rich_free(r);
 }
 
 static void set_font(rich *r, HFONT font, int redraw) {
-    LOGFONTW lf;
-    HFONT copy = NULL;
-    if (font != NULL && GetObjectW(font, sizeof lf, &lf) != 0) {
-        copy = CreateFontIndirectW(&lf);
-    }
-    if (r->font != NULL) {
-        DeleteObject(r->font);
-    }
-    r->font = copy;
+    r->font = font;
+    rich_set_font_format(r, font);
     rich_measure_font(r);
     invalidate_all(r);
     relayout(r, 0);
@@ -1138,8 +1210,8 @@ static LRESULT scroll_lines(rich *r, int code) {
     const int page = view_height(r) - r->line_height;
     int y = r->scroll_y;
     switch (code) {
-    case SB_LINEUP: y = (before - 1) * r->line_height; break;
-    case SB_LINEDOWN: y = (before + 1) * r->line_height; break;
+    case SB_LINEUP: y = before > 0 ? r->lines[before - 1].y : 0; break;
+    case SB_LINEDOWN: y = before + 1 < r->line_count ? r->lines[before + 1].y : r->content_height; break;
     case SB_PAGEUP: y -= page > r->line_height ? page : r->line_height; break;
     case SB_PAGEDOWN: y += page > r->line_height ? page : r->line_height; break;
     default: return 0;
@@ -1413,12 +1485,23 @@ LRESULT WINAPI RichEditWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         set_rect(r, (const RECT *)l, msg == EM_SETRECT);
         return 0;
     case EM_SETTARGETDEVICE:
+        /* A width of 1 without a device stops wrapping; a width on a device
+         * wraps there, in twips; 0 wraps at the window. */
         if (r->multiline) {
-            r->no_wrap = l == 1;
+            r->no_wrap = w == 0 && l == 1;
+            r->target_width = w != 0 && l > 0 ? MulDiv((int)l, GetDeviceCaps((HDC)w, LOGPIXELSX), 1440) : 0;
             relayout(r, 0);
             invalidate_all(r);
         }
         return 1;
+    case EM_GETCHARFORMAT:
+        return rich_get_char_format(r, w, (CHARFORMAT2W *)l);
+    case EM_SETCHARFORMAT:
+        return rich_set_char_format(r, w, (const CHARFORMAT2W *)l);
+    case EM_GETPARAFORMAT:
+        return rich_get_para_format(r, (PARAFORMAT2 *)l);
+    case EM_SETPARAFORMAT:
+        return rich_set_para_format(r, (const PARAFORMAT2 *)l);
 
     case EM_LINESCROLL: {
         if (!r->multiline) {
@@ -1481,6 +1564,9 @@ LRESULT WINAPI RichEditWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         if (!rich_undo(r, msg == EM_REDO)) {
             return 0;
         }
+        if (r->redo.count > 0) {
+            r->redo_name = UNDO_NAME(r->redo.records[r->redo.count - 1].kind);
+        }
         r->modified = 1;
         invalidate_all(r);
         relayout(r, 1);
@@ -1495,7 +1581,9 @@ LRESULT WINAPI RichEditWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     case EM_GETUNDONAME:
         return r->undo.count > 0 ? UNDO_NAME(r->undo.records[r->undo.count - 1].kind) : 0;
     case EM_GETREDONAME:
-        return r->redo.count > 0 ? UNDO_NAME(r->redo.records[r->redo.count - 1].kind) : 0;
+        /* Windows XP keeps naming the last action undone after there is
+         * nothing left to redo. */
+        return r->redo.count > 0 ? UNDO_NAME(r->redo.records[r->redo.count - 1].kind) : r->redo_name;
     case EM_EMPTYUNDOBUFFER:
         rich_undo_clear(&r->undo);
         rich_undo_clear(&r->redo);

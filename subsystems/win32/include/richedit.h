@@ -220,4 +220,180 @@ typedef struct _POINTL {
     LONG y;
 } POINTL;
 
+/* ---- Formats (WP7b) ---------------------------------------------------- */
+
+#define SCF_SELECTION 0x0001
+#define SCF_WORD 0x0002
+#define SCF_DEFAULT 0x0000
+#define SCF_ALL 0x0004
+#define SCF_USEUIRULES 0x0008
+#define SCF_ASSOCIATEFONT 0x0010
+#define SCF_NOKBUPDATE 0x0020
+
+#define CFM_BOLD 0x00000001
+#define CFM_ITALIC 0x00000002
+#define CFM_UNDERLINE 0x00000004
+#define CFM_STRIKEOUT 0x00000008
+#define CFM_PROTECTED 0x00000010
+#define CFM_LINK 0x00000020
+#define CFM_SMALLCAPS 0x00000040
+#define CFM_ALLCAPS 0x00000080
+#define CFM_HIDDEN 0x00000100
+#define CFM_OUTLINE 0x00000200
+#define CFM_SHADOW 0x00000400
+#define CFM_EMBOSS 0x00000800
+#define CFM_IMPRINT 0x00001000
+#define CFM_DISABLED 0x00002000
+#define CFM_REVISED 0x00004000
+#define CFM_BACKCOLOR 0x04000000
+#define CFM_LCID 0x02000000
+#define CFM_UNDERLINETYPE 0x00800000
+#define CFM_WEIGHT 0x00400000
+#define CFM_SPACING 0x00200000
+#define CFM_KERNING 0x00100000
+#define CFM_STYLE 0x00080000
+#define CFM_ANIMATION 0x00040000
+#define CFM_REVAUTHOR 0x00008000
+#define CFM_SUBSCRIPT 0x00030000
+#define CFM_SUPERSCRIPT CFM_SUBSCRIPT
+#define CFM_OFFSET 0x10000000
+#define CFM_CHARSET 0x08000000
+#define CFM_FACE 0x20000000
+#define CFM_COLOR 0x40000000
+#define CFM_SIZE 0x80000000
+
+#define CFE_BOLD 0x00000001
+#define CFE_ITALIC 0x00000002
+#define CFE_UNDERLINE 0x00000004
+#define CFE_STRIKEOUT 0x00000008
+#define CFE_PROTECTED 0x00000010
+#define CFE_LINK 0x00000020
+#define CFE_SUBSCRIPT 0x00010000
+#define CFE_SUPERSCRIPT 0x00020000
+#define CFE_AUTOBACKCOLOR CFM_BACKCOLOR
+#define CFE_AUTOCOLOR 0x40000000
+
+#define CFU_UNDERLINE 1
+#define CFU_UNDERLINEWORD 2
+#define CFU_UNDERLINEDOUBLE 3
+#define CFU_UNDERLINEDOTTED 4
+
+#define PFM_STARTINDENT 0x00000001
+#define PFM_RIGHTINDENT 0x00000002
+#define PFM_OFFSET 0x00000004
+#define PFM_ALIGNMENT 0x00000008
+#define PFM_TABSTOPS 0x00000010
+#define PFM_NUMBERING 0x00000020
+#define PFM_OFFSETINDENT 0x80000000
+#define PFM_SPACEBEFORE 0x00000040
+#define PFM_SPACEAFTER 0x00000080
+#define PFM_LINESPACING 0x00000100
+#define PFM_STYLE 0x00000400
+#define PFM_BORDER 0x00000800
+#define PFM_SHADING 0x00001000
+#define PFM_NUMBERINGSTYLE 0x00002000
+#define PFM_NUMBERINGTAB 0x00004000
+#define PFM_NUMBERINGSTART 0x00008000
+#define PFM_RTLPARA 0x00010000
+#define PFM_KEEP 0x00020000
+#define PFM_KEEPNEXT 0x00040000
+#define PFM_PAGEBREAKBEFORE 0x00080000
+#define PFM_NOLINENUMBER 0x00100000
+#define PFM_NOWIDOWCONTROL 0x00200000
+#define PFM_DONOTHYPHEN 0x00400000
+#define PFM_SIDEBYSIDE 0x00800000
+#define PFM_TABLE 0x40000000
+
+#define PFN_BULLET 1
+#define PFA_LEFT 1
+#define PFA_RIGHT 2
+#define PFA_CENTER 3
+#define PFA_JUSTIFY 4
+#define MAX_TAB_STOPS 32
+
+#define WBF_WORDWRAP 0x10
+#define WBF_WORDBREAK 0x20
+
+typedef struct _charformatw {
+    UINT cbSize;
+    DWORD dwMask;
+    DWORD dwEffects;
+    LONG yHeight;
+    LONG yOffset;
+    COLORREF crTextColor;
+    BYTE bCharSet;
+    BYTE bPitchAndFamily;
+    WCHAR szFaceName[32];
+} CHARFORMATW;
+
+typedef struct _charformat2w {
+    UINT cbSize;
+    DWORD dwMask;
+    DWORD dwEffects;
+    LONG yHeight;
+    LONG yOffset;
+    COLORREF crTextColor;
+    BYTE bCharSet;
+    BYTE bPitchAndFamily;
+    WCHAR szFaceName[32];
+    WORD wPad1; /* CHARFORMATW is 92 bytes: the weight starts after its padding */
+    WORD wWeight;
+    SHORT sSpacing;
+    COLORREF crBackColor;
+    LCID lcid;
+    DWORD dwReserved;
+    SHORT sStyle;
+    WORD wKerning;
+    BYTE bUnderlineType;
+    BYTE bAnimation;
+    BYTE bRevAuthor;
+    BYTE bReserved1;
+} CHARFORMAT2W;
+
+typedef struct _paraformat {
+    UINT cbSize;
+    DWORD dwMask;
+    WORD wNumbering;
+    WORD wEffects;
+    LONG dxStartIndent;
+    LONG dxRightIndent;
+    LONG dxOffset;
+    WORD wAlignment;
+    SHORT cTabCount;
+    LONG rgxTabs[MAX_TAB_STOPS];
+} PARAFORMAT;
+
+typedef struct _paraformat2 {
+    UINT cbSize;
+    DWORD dwMask;
+    WORD wNumbering;
+    WORD wEffects;
+    LONG dxStartIndent;
+    LONG dxRightIndent;
+    LONG dxOffset;
+    WORD wAlignment;
+    SHORT cTabCount;
+    LONG rgxTabs[MAX_TAB_STOPS];
+    LONG dySpaceBefore;
+    LONG dySpaceAfter;
+    LONG dyLineSpacing;
+    SHORT sStyle;
+    BYTE bLineSpacingRule;
+    BYTE bOutlineLevel;
+    WORD wShadingWeight;
+    WORD wShadingStyle;
+    WORD wNumberingStart;
+    WORD wNumberingStyle;
+    WORD wNumberingTab;
+    WORD wBorderSpace;
+    WORD wBorderWidth;
+    WORD wBorders;
+} PARAFORMAT2;
+
+
+_Static_assert(sizeof(CHARFORMATW) == 92, "CHARFORMATW is the SDK's size");
+_Static_assert(sizeof(CHARFORMAT2W) == 116, "CHARFORMAT2W is the SDK's size");
+_Static_assert(sizeof(PARAFORMAT) == 156, "PARAFORMAT is the SDK's size");
+_Static_assert(sizeof(PARAFORMAT2) == 188, "PARAFORMAT2 is the SDK's size");
+
 #endif

@@ -7,7 +7,8 @@ the subsystem's name. Its source tree keeps the API's name
 `winhost`.
 
 > **Status: W6 complete (2026-11-13). WordPad's WP6 complete (2026-11-26);
-> WP7a, [RichEdit](#richedit)'s text, written (2026-11-27).**
+> WP7a, [RichEdit](#richedit)'s text, written (2026-11-27), and WP7b, its
+> formats (2026-12-02).**
 > The user's Windows XP [WordPad](#wordpad) and its MFC load and start up
 > to their first window. SSW handles [software exceptions](#software-exceptions),
 > runs [threads](#threads), and has [files](#files), heaps, atoms and
@@ -957,11 +958,13 @@ are not there yet.
 `dlls/msftedit/` is SSW's `msftedit.dll`, at Windows XP's base
 (`0x4B460000`), with the `RICHEDIT50W` class WordPad's document is made of
 ([the plan's decision](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md#richedit-is-written-here-2026-11-21)).
-WP7a, the text, is written: `text.c` keeps it and converts it in and out,
-`layout.c` breaks it into lines, `undo.c` keeps undo and redo, and
-`msftedit.c` is the window. Every rule below is what Microsoft's
-`msftedit.dll` answered `richedit.exe` on Windows XP RTM, and the fixture's
-two outputs are byte for byte that control's.
+WP7a, the text, and WP7b, its formats, are written: `text.c` keeps the text
+and converts it in and out, `format.c` keeps the formats, `layout.c` breaks
+the text into lines, `undo.c` keeps undo and redo, and `msftedit.c` is the
+window. Every rule below is what Microsoft's `msftedit.dll` answered
+`richedit.exe` and `richformat.exe` on Windows XP RTM, and the fixtures'
+outputs are byte for byte that control's, but for one difference of fonts
+(bullets, below).
 
 - **The class.** Registered when the DLL attaches: `CS_GLOBALCLASS |
   CS_PARENTDC | CS_DBLCLKS`, four bytes of window extra, no cursor (the
@@ -978,7 +981,9 @@ two outputs are byte for byte that control's.
   (`GT_USECRLF`). `EM_GETTEXTLENGTHEX` is exact with `GTL_NUMCHARS`,
   `GTL_PRECISE` or no flag, twice the length otherwise, and
   `E_INVALIDARG` for characters and bytes together.
-- **Lines** are as wide as the formatting rectangle, which is the client
+- **Lines** are as wide as the formatting rectangle (or as
+  `EM_SETTARGETDEVICE` says: a width in twips on a device wraps there, a
+  width of 1 without one stops wrapping, 0 wraps at the window), which is the client
   area less a pixel left and right (`EM_SETRECT` moves it and keeps it as
   insets from the client area's edges, so it follows a scroll bar that
   comes; `EM_SETRECTNP` only stores it for the next layout), less the
@@ -986,13 +991,61 @@ two outputs are byte for byte that control's.
   run of spaces, which stays at its end however wide, or after a hyphen; a
   word wider than the line breaks where it stops fitting. `EM_SETTARGETDEVICE`
   with a line width of 1 stops wrapping. Widths are `gdi32`'s
-  (`GetCharWidthW`), tabs stop every 48 pixels, every line is the font's
-  height, and `EM_CHARFROMPOS` gives the boundary nearest the point.
+  (`GetCharWidthW`) in each character's own font, tabs stop at the
+  paragraph's stops and then every 48 pixels, a line is as high as its
+  highest ascent and deepest descent on one baseline, and `EM_CHARFROMPOS`
+  gives the boundary nearest the point.
+- **Character formats** (`EM_SETCHARFORMAT`, `EM_GETCHARFORMAT`, with
+  `CHARFORMAT2W` or the first version) are kept per character, the final
+  paragraph mark included, as indices into a table of the formats in use.
+  Entry 0 is the default: text never formatted points at it, `SCF_DEFAULT`
+  changes it in place, and `WM_SETFONT` and `WM_SETTEXT` bring all the text
+  back to it. Every `CFM_` bit that names an effect copies its `CFE_` bit
+  (`CFM_COLOR` the `CFE_AUTOCOLOR`, `CFM_BACKCOLOR` the `CFE_AUTOBACKCOLOR`);
+  `CFM_BOLD` sets the weight to 700 or 400 and `CFM_WEIGHT` alone makes 550
+  and up bold. A range read back has its last character's values and a mask
+  without what its characters disagree on, effect by effect. Text typed or
+  put in takes the format of the selection's first character, or, at a
+  collapsed selection, the one set on it with `SCF_SELECTION`, which any
+  move forgets, or else the character's before it (after it at the start
+  of a paragraph). `SCF_WORD` takes the run of one word class after the
+  caret, without its spaces. A change through the selection sends
+  `EN_SELCHANGE` though the selection stays, then `EN_CHANGE` unless it
+  touched only paragraph marks; `SCF_ALL` sends `EN_CHANGE` alone and
+  `SCF_DEFAULT` nothing. A `cbSize` of 0 is refused; any size but
+  `CHARFORMAT2W`'s is the first version (`CHARFORMAT` has no
+  `CFE_AUTOBACKCOLOR`).
+- **Paragraph formats** (`EM_SETPARAFORMAT`, `EM_GETPARAFORMAT`) live on
+  each paragraph's mark: a paragraph split in two keeps its format in both,
+  and paragraphs joined by deleting the marks between them keep the first
+  one's. A range read back has its first paragraph's values. The default
+  is left-aligned with no indents, style -1 and outline level 1.
+  `PFM_OFFSETINDENT` adds to the start indent and stops at 0; more than 32
+  tab stops are 32 and a negative count is refused; an alignment outside 1
+  to 4 is refused after `EN_CHANGE`. On screen the first line starts at the
+  start indent and the others at the offset from it, the right indent
+  narrows every line, centred and right-aligned lines leave out their
+  trailing spaces (and keep the window's width when nothing wraps),
+  justified ones are drawn flush left as Windows XP's control draws them,
+  the space before and after a paragraph goes into its first and last
+  lines' boxes (`EM_POSFROMCHAR` gives the box's top), and the line spacing
+  rules stretch each line, the extra above its text.
+- **Bullets** (`PFN_BULLET`) are Symbol's 0xB7 at the first character's
+  pixel size, at the start indent; the text starts at the offset, or after
+  the bullet and a quarter of its size, whichever is further, and the
+  bulleted line holds Symbol's ascent and descent. SavanXP has no Symbol
+  and no font with its metrics: without it the bullet is U+2022 in the
+  text's own font, so the line does not depend on which face would stand in
+  for Symbol, and a bulleted line is as high as its text, 2 pixels short of
+  Windows XP's at 12 points. That is the one difference between
+  `richformat.exe`'s output here and Windows XP's (`richformat-savanxp.out`
+  and `richformat.out`, held together by `win32_richformat_compare.py`).
 - **Selections** a program sets (`EM_EXSETSEL`, `EM_SETSEL`) return the
   new end: a negative start puts the caret at the end, a negative end runs
   past the last paragraph mark, which a collapsed selection cannot sit
   after; a range given backwards keeps its anchor at the higher end. The
-  old highlight and the new one are each painted at once, and the view
+  highlight is painted at once where the anchor moved and then where the
+  caret moved (a selection that comes or goes, whole), and the view
   follows the caret. A selection the user makes is painted once. Shift+End
   takes the paragraph mark; a drag past the end of a paragraph's line takes
   it too. A double click selects the word and the spaces after it, and a
@@ -1006,7 +1059,11 @@ two outputs are byte for byte that control's.
   `EN_SELCHANGE` even when the caret stays, and so do Delete and
   Backspace. A control destroyed while the clipboard holds its copy sends
   `EN_SAVECLIPBOARD`.
-- **Undo** keeps 100 actions (`EM_SETUNDOLIMIT`). Typing grows one action
+- **Undo** keeps 100 actions (`EM_SETUNDOLIMIT`), each with the formats of
+  what it took out and put in; a change of formats is an action of its own,
+  unnamed, and undoing or redoing it selects what it was made on.
+  `EM_GETREDONAME` keeps naming the last action undone after there is
+  nothing left to redo. Typing grows one action
   until something else happens or `EM_STOPGROUPTYPING`; `WM_SETTEXT` and an
   `EM_REPLACESEL` that is not undoable empty both lists. Undoing selects
   what comes back, except after Backspace, where the caret goes after it;
@@ -1034,7 +1091,7 @@ two outputs are byte for byte that control's.
   copy back as RTF, which keeps that mark; until WP7c's RTF, the control
   recognizes its own copy by the clipboard's sequence number.
 
-Not there yet: formats (WP7b), streams and RTF (WP7c), finding text and the
+Not there yet: streams and RTF (WP7c), finding text and the
 OLE interfaces (WP7d), horizontal scrolling, and the I-beam pointer, which
 waits for `SetCursor` (only declared). Inside WordPad's process the DLL does
 not load yet: see [WordPad](#wordpad).
@@ -1118,6 +1175,7 @@ Each fixture is built here and runs unchanged on Windows XP.
 | `text.exe` | WP6: with `liberation`, the three Liberation families added with `AddFontResourceW`; without it, Arial, Times New Roman and Courier New. Per face, style and size (-8 to -72, 0, 12, 20): `GetTextMetricsW`, `GetCharWidthW` over ASCII, an extent, `GetOutlineTextMetricsW`, `GetTextCharsetInfo`; the faces substituted for missing families, weights, ANSI and wide widths, three enumerations; then pictures read back with `GetPixel`: the ink's box and count for opaque, clipped, aligned, positioned, underlined and transparent text, the grey levels of a smoothed line, and CRCs of `StretchDIBits` (4, 8 and 24 bits), `R2_XORPEN` lines, `Rectangle`, `CreateBitmap` blits and `PATCOPY`. It prints the screen's depth and `SPI_GETFONTSMOOTHING` first | `expected/text-liberation.out`, Windows XP RTM's, compared through `tests/host/win32_text_compare.py` (ink counts within 3%, grey levels within one, family lines in any order, the faces substituted for missing families skipped: XP has Arial there); `text-savanxp.out`, the harness's own, byte for byte, which `win32test` holds `winhost` to outside the substituted faces. Plain `text.exe` against XP's output is `win32-text-xp-test`, with the user's own XP fonts (`SAVANXP_WIN32_TEXT`), a pixel per glyph of slack |
 
 | `richedit.exe` | WP7a: `RICHEDIT50W` from `msftedit.dll` next to it, at Liberation Sans -13 (given to Windows XP from the files beside it). Without arguments: the class, the control's defaults, then text set and read back with every length and text message, selections, replacements, undo and redo, `WM_CHAR`, the limit, lines and positions both ways, the formatting rectangle, wrapping, the options, scrolling, every `EM_FINDWORDBREAK` code at every position, the clipboard, read-only and a single-line control, with every `WM_COMMAND` and `WM_NOTIFY` its parent gets. With `input`, driven by its input script: typing, the caret and selections by keyboard, deleting, undo, the clipboard, clicks, a double click, drags that select and one that moves text, scrolling by typing and by page; F2 writes the state, and a dump holds the control with a selection, where no caret blinks | Microsoft's own `msftedit.dll` on Windows XP RTM: `expected/richedit.out` and, run as `richedit.exe input`, `richedit-input.out`; status 0 |
+| `richformat.exe` | WP7b: `RICHEDIT50W` as for `richedit.exe`, every structure it fills first filled with `0x5a`. The default formats before and after `WM_SETFONT`; sizes of `CHARFORMAT2W`, `CHARFORMATW` and `PARAFORMAT2` that are refused or taken; character formats set by range and read back character by character as runs, ranges that disagree, the format at each caret position, `SCF_DEFAULT`, `SCF_ALL` and `SCF_WORD`; undo and redo of format changes and of formatted text; the format typed, replaced and set at a collapsed selection; paragraph formats set and read per paragraph, split and joined; then where each line lands with sizes, alignment, indents, tab stops, a bullet, spacing and the three wrap modes, with every `WM_COMMAND` and `WM_NOTIFY` its parent gets | Microsoft's own `msftedit.dll` on Windows XP RTM: `expected/richformat.out`, status 0. The harness and `winhost` print `richformat-savanxp.out`, the same but for the bulleted lines (Symbol, see [RichEdit](#richedit)), which `win32_richformat_compare.py` holds to it |
 
 The bytes Windows XP wrote are kept in `subsystems/win32/fixtures/expected/`
 (`-text` in `.gitattributes`: CRLF and Windows-1252 as they came). Both hosts'
@@ -1173,6 +1231,7 @@ these files built with Clang and lld 23.1.4:
 | `controls.exe` | `d3479f319704dcfdfa1e2b8fe8e7f509705eebe46f21dbb02284423cfd2212ca` (2026-11-25) |
 | `clip.exe` | `a38ab7dcfa1c567eaedadd5fbf4698fc7f45c31b30cd48c8ee466d4b28506e9a` (2026-11-25) |
 | `richedit.exe` | `e35e5b1f41a250dc17208cf33c666fb495461589f5d8de8a940e267cce327569` (2026-11-27, on the English Windows XP, with the user's `msftedit.dll` beside it) |
+| `richformat.exe` | `32dd28b9ace67e8585a349795f08c655bb99992b9cf9a14f3e24f444c544e6d4` (2026-12-02, on the English Windows XP, with the user's `msftedit.dll` beside it) |
 
 A different compiler version may change the bytes, not the behaviour; when
 a fixture changes, it is run on Windows XP again and this table follows. The
@@ -1632,6 +1691,8 @@ release every mapping and file. `window.exe`, `dialog.exe` and
 golden images (`expected/window.ppm.gz`, `dialog-menu.ppm.gz`,
 `dialog-settings.ppm.gz`, `controls-dropdown.ppm.gz`, `controls-menu.ppm.gz`),
 as must `richedit.exe input`'s (`richedit-selection.ppm.gz`);
+`richformat.exe` is compared with `richformat-savanxp.out`, which in turn
+is held to Windows XP's `richformat.out` outside the bulleted lines;
 `clip.exe put` and `clip.exe get` share one `--clipboard` file;
 a different one is kept in the build directory as `win32-NAME-actual.ppm`.
 
@@ -1652,7 +1713,8 @@ the golden image, while the guest compares the messages and the status
 with Windows XP's. Run it under `--accel kvm` as well.
 
 After the console fixtures `win32test.sxe` starts `windowd` and runs the
-windowed ones, `hooks.exe`, `clip.exe` and `richedit.exe`, then the clipboard across
+windowed ones, `hooks.exe`, `clip.exe`, `richedit.exe` and `richformat.exe`
+(against `richformat-savanxp.out`), then the clipboard across
 subsystems: `clip.exe put` leaves its formats, `win32test` checks the set on
 `/dev/clipboard` with SUN's calls and writes the same set itself, and
 `clip.exe get` must print what Windows XP printed after `put`.

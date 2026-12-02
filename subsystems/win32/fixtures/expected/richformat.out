@@ -1,0 +1,814 @@
+richformat.exe: msftedit.dll loaded made
+defaults before setfont: 
+  default cf2 : returns 0xfeffffff cb 116 mask 0xfeffffff effects 0x44000001 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000022 face [System] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  selection cf2 : returns 0xfeffffff cb 116 mask 0xfeffffff effects 0x44000001 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000022 face [System] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  default cf : returns 0xf800003f cb 92 mask 0xf800003f effects 0x40000001 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000022 face [System]
+  default cb 0 : returns 0x00000000 cb 0 mask 0x5a5a5a5a
+  default cb 60 : returns 0xf800003f cb 60 mask 0xf800003f
+  pf2 : returns 0xd0fffdff cb 188 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  pf : returns 0x8001003f cb 156 mask 0x8001003f numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000
+  pf cb 0 : returns 0x00000000 cb 0 mask 0x5a5a5a5a
+setfont: 
+  default cf2 : returns 0xfeffffff cb 116 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  selection cf2 : returns 0xfeffffff cb 116 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  selection cf : returns 0xf800003f cb 92 mask 0xf800003f effects 0x40000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans]
+  pf2 : returns 0xd0fffdff cb 188 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  modify : 0 canundo 0 undoname 0 canredo 0 redoname 0
+  command : EN_UPDATE
+bad calls: 
+settext : [abc]
+  command : EN_CHANGE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-2 type 0x00000005
+  setcf cb 0 : 
+  returns : 0x00000000
+  setcf cb 60 : 
+  notify : EN_SELCHANGE 0-2 type 0x00000005
+  command : EN_CHANGE
+  returns : 0x00000001
+  setcf cf italic : 
+  notify : EN_SELCHANGE 0-2 type 0x00000005
+  command : EN_CHANGE
+  returns : 0x00000001
+  setcf mask 0 : 
+  notify : EN_SELCHANGE 0-2 type 0x00000005
+  command : EN_CHANGE
+  returns : 0x00000001
+  setpf align 9: 
+  command : EN_CHANGE returns 0x00000000
+  setpf align 0: 
+  command : EN_CHANGE returns 0x00000000
+  setpf cb 0:  returns 0x00000000
+  setpf 40 tabs: 
+  command : EN_CHANGE returns 0x00000001
+  pf2 : returns 0xd0fffdff cb 188 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 32 {0x00000064,0x000000c8,0x0000012c,0x00000190,0x000001f4,0x00000258,0x000002bc,0x00000320,0x00000384,0x000003e8,0x0000044c,0x000004b0,0x00000514,0x00000578,0x000005dc,0x00000640,0x000006a4,0x00000708,0x0000076c,0x000007d0,0x00000834,0x00000898,0x000008fc,0x00000960,0x000009c4,0x00000a28,0x00000a8c,0x00000af0,0x00000b54,0x00000bb8,0x00000c1c,0x00000c80} before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  setpf -1 tabs:  returns 0x00000000
+  pf2 : returns 0xd0fffdff cb 188 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 32 {0x00000064,0x000000c8,0x0000012c,0x00000190,0x000001f4,0x00000258,0x000002bc,0x00000320,0x00000384,0x000003e8,0x0000044c,0x000004b0,0x00000514,0x00000578,0x000005dc,0x00000640,0x000006a4,0x00000708,0x0000076c,0x000007d0,0x00000834,0x00000898,0x000008fc,0x00000960,0x000009c4,0x00000a28,0x00000a8c,0x00000af0,0x00000b54,0x00000bb8,0x00000c1c,0x00000c80} before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  run : 0-2 mask 0xfeffffff effects 0x44000003 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 2-4 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  modify : -1 canundo 1 undoname 0 canredo 0 redoname 0
+char formats: 
+settext : [The quick brown fox\rjumps over the lazy dog\rlast]
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  command : EN_CHANGE
+  modify : 0 canundo 0 undoname 0 canredo 0 redoname 0
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 4-9 type 0x00000005
+bold:  4-9
+  notify : EN_SELCHANGE 4-9 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+  sel : 4-9
+  modify : -1 canundo 1 undoname 0 canredo 0 redoname 0
+  run : 0-4 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 4-9 mask 0xfeffffff effects 0x44000001 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 9-51 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 2-6 type 0x00000005
+  mixed 2-6 : returns 0xfebffffe cb 116 mask 0xfebffffe effects 0x44000001 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 4-9 type 0x00000005
+  bold 4-9 : returns 0xfeffffff cb 116 mask 0xfeffffff effects 0x44000001 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-49 type 0x00000005
+  all : returns 0xfebffffe cb 116 mask 0xfebffffe effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  default : returns 0xfeffffff cb 116 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 3-3 type 0x00000000
+  caret : 3 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  notify : EN_SELCHANGE 4-4 type 0x00000000
+  caret : 4 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  notify : EN_SELCHANGE 5-5 type 0x00000000
+  caret : 5 mask 0xfeffffff effects 0x44000001 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  notify : EN_SELCHANGE 6-6 type 0x00000000
+  caret : 6 mask 0xfeffffff effects 0x44000001 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  notify : EN_SELCHANGE 7-7 type 0x00000000
+  caret : 7 mask 0xfeffffff effects 0x44000001 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  notify : EN_SELCHANGE 8-8 type 0x00000000
+  caret : 8 mask 0xfeffffff effects 0x44000001 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  notify : EN_SELCHANGE 9-9 type 0x00000000
+  caret : 9 mask 0xfeffffff effects 0x44000001 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  notify : EN_SELCHANGE 10-10 type 0x00000000
+  caret : 10 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 6-15 type 0x00000005
+italic, not bold:  6-15
+  notify : EN_SELCHANGE 6-15 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 10-15 type 0x00000005
+double underline:  10-15
+  notify : EN_SELCHANGE 10-15 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 16-19 type 0x00000005
+strikeout:  16-19
+  notify : EN_SELCHANGE 16-19 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 20-25 type 0x00000005
+red:  20-25
+  notify : EN_SELCHANGE 20-25 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 22-23 type 0x00000001
+autocolor:  22-23
+  notify : EN_SELCHANGE 22-23 type 0x00000001
+  command : EN_CHANGE returns 0x00000001
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-3 type 0x00000005
+size 360:  0-3
+  notify : EN_SELCHANGE 0-3 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 26-30 type 0x00000005
+face:  26-30
+  notify : EN_SELCHANGE 26-30 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 31-35 type 0x00000005
+weight 600:  31-35
+  notify : EN_SELCHANGE 31-35 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 36-40 type 0x00000005
+weight 500:  36-40
+  notify : EN_SELCHANGE 36-40 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 44-46 type 0x00000005
+superscript:  44-46
+  notify : EN_SELCHANGE 44-46 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 46-48 type 0x00000005
+back:  46-48
+  notify : EN_SELCHANGE 46-48 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 41-43 type 0x00000005
+spacing:  41-43
+  notify : EN_SELCHANGE 41-43 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+  run : 0-3 mask 0xfeffffff effects 0x44000000 height 360 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 3-4 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 4-6 mask 0xfeffffff effects 0x44000001 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 6-10 mask 0xfeffffff effects 0x44000002 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 10-15 mask 0xfeffffff effects 0x44000006 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 3 anim 0 rev 0 res1 0
+  run : 15-16 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 16-19 mask 0xfeffffff effects 0x44000008 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 19-20 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 20-22 mask 0xfeffffff effects 0x04000000 height 195 offset 0 color 0x000000ff charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 22-23 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00ff0000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 23-25 mask 0xfeffffff effects 0x04000000 height 195 offset 0 color 0x000000ff charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 25-26 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 26-30 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000031 face [Courier New] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 30-31 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 31-35 mask 0xfeffffff effects 0x44000001 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 600 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 35-36 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 36-40 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 500 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 40-41 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 41-43 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 20 back 0x00000000 lcid 0x00000c0a reserved 0x00000000 style 0 kerning 24 utype 1 anim 0 rev 0 res1 0
+  run : 43-44 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 44-46 mask 0xfeffffff effects 0x44020000 height 195 offset 60 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 46-48 mask 0xfeffffff effects 0x40000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x0000ffff lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 48-49 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 49-51 mask 0xfeffffff effects 0x40000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x0000ffff lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  modify : -1 canundo 1 undoname 0 canredo 0 redoname 0
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-49 type 0x00000005
+  all : returns 0x080dfff0 cb 116 mask 0x080dfff0 effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  all cf : returns 0x08000030 cb 92 mask 0x08000030 effects 0x40000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans]
+default size 240: 
+  returns : 0x00000001
+  default : returns 0xfeffffff cb 116 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 0-3 mask 0xfeffffff effects 0x44000000 height 360 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 3-4 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 4-6 mask 0xfeffffff effects 0x44000001 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 6-10 mask 0xfeffffff effects 0x44000002 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 10-15 mask 0xfeffffff effects 0x44000006 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 3 anim 0 rev 0 res1 0
+  run : 15-16 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 16-19 mask 0xfeffffff effects 0x44000008 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 19-20 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 20-22 mask 0xfeffffff effects 0x04000000 height 195 offset 0 color 0x000000ff charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 22-23 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00ff0000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 23-25 mask 0xfeffffff effects 0x04000000 height 195 offset 0 color 0x000000ff charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 25-26 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 26-30 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000031 face [Courier New] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 30-31 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 31-35 mask 0xfeffffff effects 0x44000001 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 600 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 35-36 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 36-40 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 500 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 40-41 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 41-43 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 20 back 0x00000000 lcid 0x00000c0a reserved 0x00000000 style 0 kerning 24 utype 1 anim 0 rev 0 res1 0
+  run : 43-44 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 44-46 mask 0xfeffffff effects 0x44020000 height 195 offset 60 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 46-48 mask 0xfeffffff effects 0x40000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x0000ffff lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 48-49 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 49-51 mask 0xfeffffff effects 0x40000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x0000ffff lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+all not bold, not italic: 
+  command : EN_CHANGE
+  returns : 0x00000001
+  run : 0-3 mask 0xfeffffff effects 0x44000000 height 360 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 3-4 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 4-10 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 10-15 mask 0xfeffffff effects 0x44000004 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 3 anim 0 rev 0 res1 0
+  run : 15-16 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 16-19 mask 0xfeffffff effects 0x44000008 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 19-20 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 20-22 mask 0xfeffffff effects 0x04000000 height 195 offset 0 color 0x000000ff charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 22-23 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00ff0000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 23-25 mask 0xfeffffff effects 0x04000000 height 195 offset 0 color 0x000000ff charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 25-26 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 26-30 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000031 face [Courier New] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 30-31 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 31-35 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 35-36 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 36-40 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 40-41 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 41-43 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 20 back 0x00000000 lcid 0x00000c0a reserved 0x00000000 style 0 kerning 24 utype 1 anim 0 rev 0 res1 0
+  run : 43-44 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 44-46 mask 0xfeffffff effects 0x44020000 height 195 offset 60 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 46-48 mask 0xfeffffff effects 0x40000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x0000ffff lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 48-49 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 49-51 mask 0xfeffffff effects 0x40000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x0000ffff lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  modify : -1 canundo 1 undoname 0 canredo 0 redoname 0
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 21-21 type 0x00000000
+word bold at 21: 
+  notify : EN_SELCHANGE 21-21 type 0x00000000
+  command : EN_CHANGE
+  returns : 0x00000001
+  sel : 21-21
+  run : 0-3 mask 0xfeffffff effects 0x44000000 height 360 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 3-4 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 4-10 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 10-15 mask 0xfeffffff effects 0x44000004 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 3 anim 0 rev 0 res1 0
+  run : 15-16 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 16-19 mask 0xfeffffff effects 0x44000008 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 19-20 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 20-22 mask 0xfeffffff effects 0x04000001 height 195 offset 0 color 0x000000ff charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 22-23 mask 0xfeffffff effects 0x44000001 height 195 offset 0 color 0x00ff0000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 23-25 mask 0xfeffffff effects 0x04000001 height 195 offset 0 color 0x000000ff charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 25-26 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 26-30 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000031 face [Courier New] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 30-31 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 31-35 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 35-36 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 36-40 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 40-41 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 41-43 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 20 back 0x00000000 lcid 0x00000c0a reserved 0x00000000 style 0 kerning 24 utype 1 anim 0 rev 0 res1 0
+  run : 43-44 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 44-46 mask 0xfeffffff effects 0x44020000 height 195 offset 60 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 46-48 mask 0xfeffffff effects 0x40000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x0000ffff lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 48-49 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 49-51 mask 0xfeffffff effects 0x40000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x0000ffff lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  notify : EN_SELCHANGE 19-19 type 0x00000000
+word bold at 19: 
+  notify : EN_SELCHANGE 19-19 type 0x00000000
+  returns : 0x00000001
+  run : 0-3 mask 0xfeffffff effects 0x44000000 height 360 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 3-4 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 4-10 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 10-15 mask 0xfeffffff effects 0x44000004 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 3 anim 0 rev 0 res1 0
+  run : 15-16 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 16-19 mask 0xfeffffff effects 0x44000008 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 19-20 mask 0xfeffffff effects 0x44000001 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 20-22 mask 0xfeffffff effects 0x04000001 height 195 offset 0 color 0x000000ff charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 22-23 mask 0xfeffffff effects 0x44000001 height 195 offset 0 color 0x00ff0000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 23-25 mask 0xfeffffff effects 0x04000001 height 195 offset 0 color 0x000000ff charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 25-26 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 26-30 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000031 face [Courier New] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 30-31 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 31-35 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 35-36 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 36-40 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 40-41 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 41-43 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 20 back 0x00000000 lcid 0x00000c0a reserved 0x00000000 style 0 kerning 24 utype 1 anim 0 rev 0 res1 0
+  run : 43-44 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 44-46 mask 0xfeffffff effects 0x44020000 height 195 offset 60 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 46-48 mask 0xfeffffff effects 0x40000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x0000ffff lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 48-49 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 49-51 mask 0xfeffffff effects 0x40000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x0000ffff lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  modify : -1 canundo 1 undoname 0 canredo 0 redoname 0
+undoing formats: 
+settext : [one two three]
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  command : EN_CHANGE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 4-7 type 0x00000005
+bold:  4-7
+  notify : EN_SELCHANGE 4-7 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+  modify : -1 canundo 1 undoname 0 canredo 0 redoname 0
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-13 type 0x00000005
+italic:  0-13
+  notify : EN_SELCHANGE 0-13 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+  modify : -1 canundo 1 undoname 0 canredo 0 redoname 0
+right: 
+  command : EN_CHANGE returns 0x00000001
+  modify : -1 canundo 1 undoname 0 canredo 0 redoname 0
+  run : 0-4 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 4-7 mask 0xfeffffff effects 0x44000003 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 7-13 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 13-14 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+undo:  returns 
+  command : EN_CHANGE1
+  sel : 0-13
+  modify : -1 canundo 1 undoname 0 canredo 1 redoname 0
+  run : 0-4 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 4-7 mask 0xfeffffff effects 0x44000003 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 7-13 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 13-14 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+undo:  returns 
+  command : EN_CHANGE1
+  sel : 0-13
+  modify : -1 canundo 1 undoname 0 canredo 1 redoname 0
+  run : 0-4 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 4-7 mask 0xfeffffff effects 0x44000001 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 7-14 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+undo:  returns 
+  notify : EN_SELCHANGE 4-7 type 0x00000005
+  command : EN_CHANGE1
+  sel : 4-7
+  modify : -1 canundo 0 undoname 0 canredo 1 redoname 0
+  run : 0-14 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+undo:  returns 0
+  sel : 4-7
+  modify : -1 canundo 0 undoname 0 canredo 1 redoname 0
+  run : 0-14 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+redo:  returns 
+  command : EN_CHANGE1
+  sel : 4-7
+  modify : -1 canundo 1 undoname 0 canredo 1 redoname 0
+redo:  returns 
+  notify : EN_SELCHANGE 0-13 type 0x00000005
+  command : EN_CHANGE1
+  sel : 0-13
+  modify : -1 canundo 1 undoname 0 canredo 1 redoname 0
+redo:  returns 
+  command : EN_CHANGE1
+  sel : 0-13
+  modify : -1 canundo 1 undoname 0 canredo 0 redoname 0
+redo:  returns 0
+  sel : 0-13
+  modify : -1 canundo 1 undoname 0 canredo 0 redoname 0
+  run : 0-4 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 4-7 mask 0xfeffffff effects 0x44000003 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 7-13 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 13-14 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 2 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+delete formatted text and undo: 
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 2-9 type 0x00000005
+replacesel : []
+  notify : EN_SELCHANGE 2-2 type 0x00000000
+  command : EN_CHANGE
+  run : 0-6 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 6-7 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+undo:  returns 
+  notify : EN_SELCHANGE 2-9 type 0x00000005
+  command : EN_CHANGE1
+  text : 13 [one two three]
+  run : 0-4 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 4-7 mask 0xfeffffff effects 0x44000003 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 7-13 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 13-14 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+redo:  returns 
+  notify : EN_SELCHANGE 2-2 type 0x00000000
+  command : EN_CHANGE1
+  run : 0-6 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 6-7 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+undo:  returns 
+  notify : EN_SELCHANGE 2-9 type 0x00000005
+  command : EN_CHANGE1
+typing then format: 
+caret : 13
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 13-13 type 0x00000000
+type : [x]
+  notify : EN_SELCHANGE 14-14 type 0x00000000
+  command : EN_CHANGE[y]
+  notify : EN_SELCHANGE 15-15 type 0x00000000
+  command : EN_CHANGE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-3 type 0x00000005
+underline:  0-3
+  notify : EN_SELCHANGE 0-3 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+type : [z]
+  notify : EN_SELCHANGE 1-1 type 0x00000000
+  command : EN_CHANGE
+  modify : -1 canundo 1 undoname 1 canredo 0 redoname 0
+  text : 13 [z two threexy]
+undo:  returns 
+  notify : EN_SELCHANGE 0-3 type 0x00000005
+  command : EN_CHANGE1
+  text : 15 [one two threexy]
+  modify : -1 canundo 1 undoname 0 canredo 1 redoname 1
+  run : 0-3 mask 0xfeffffff effects 0x44000006 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 3-4 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 4-7 mask 0xfeffffff effects 0x44000003 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 7-15 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 15-16 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+insertion: 
+settext : [abc def ghi]
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  command : EN_CHANGE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 4-7 type 0x00000005
+bold:  4-7
+  notify : EN_SELCHANGE 4-7 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-1 type 0x00000001
+italic:  0-1
+  notify : EN_SELCHANGE 0-1 type 0x00000001
+  command : EN_CHANGE returns 0x00000001
+caret : 7
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 7-7 type 0x00000000
+type : [X]
+  notify : EN_SELCHANGE 8-8 type 0x00000000
+  command : EN_CHANGE
+caret : 4
+  notify : EN_SELCHANGE 4-4 type 0x00000000
+type : [Y]
+  notify : EN_SELCHANGE 5-5 type 0x00000000
+  command : EN_CHANGE
+caret : 0
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+type : [Z]
+  notify : EN_SELCHANGE 1-1 type 0x00000000
+  command : EN_CHANGE
+  text : 14 [Zabc YdefX ghi]
+  run : 0-2 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 2-6 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 6-10 mask 0xfeffffff effects 0x44000001 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 10-15 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 5-9 type 0x00000005
+replacesel : [Q]
+  notify : EN_SELCHANGE 6-6 type 0x00000000
+  command : EN_CHANGE
+  run : 0-2 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 2-6 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 6-7 mask 0xfeffffff effects 0x44000001 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 7-12 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 4-6 type 0x00000005
+replacesel : [RS]
+  notify : EN_SELCHANGE 6-6 type 0x00000000
+  command : EN_CHANGE
+  run : 0-2 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 2-6 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 6-7 mask 0xfeffffff effects 0x44000001 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 7-12 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  notify : EN_SELCHANGE 3-3 type 0x00000000
+caret 3, underline: 
+  notify : EN_SELCHANGE 3-3 type 0x00000000
+  returns : 0x00000001
+  sel : returns 0xfeffffff cb 116 mask 0xfeffffff effects 0x44000004 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 0-2 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 2-6 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 6-7 mask 0xfeffffff effects 0x44000001 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 7-12 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+type : [U]
+  notify : EN_SELCHANGE 4-4 type 0x00000000
+  command : EN_CHANGE
+  run : 0-2 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 2-7 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 7-8 mask 0xfeffffff effects 0x44000001 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 8-13 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  modify : -1 canundo 1 undoname 1 canredo 0 redoname 1
+  notify : EN_SELCHANGE 2-2 type 0x00000000
+caret 2, strikeout: 
+  notify : EN_SELCHANGE 2-2 type 0x00000000
+  returns : 0x00000001
+caret : 8
+  notify : EN_SELCHANGE 8-8 type 0x00000000
+caret : 2
+  notify : EN_SELCHANGE 2-2 type 0x00000000
+  sel : returns 0xfeffffff cb 116 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+type : [V]
+  notify : EN_SELCHANGE 3-3 type 0x00000000
+  command : EN_CHANGE
+  run : 0-3 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 3-8 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 8-9 mask 0xfeffffff effects 0x44000001 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 9-14 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+caret : 9
+  notify : EN_SELCHANGE 9-9 type 0x00000000
+type : [\r]
+  text : 13 [ZaVbUcRSX ghi]
+  run : 0-3 mask 0xfeffffff effects 0x44000002 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 3-8 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 8-9 mask 0xfeffffff effects 0x44000001 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  run : 9-14 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+select all, delete: 
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-14 type 0x00000005
+replacesel : []
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  command : EN_CHANGE
+  sel : returns 0xfeffffff cb 116 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+type : [w]
+  notify : EN_SELCHANGE 1-1 type 0x00000000
+  command : EN_CHANGE
+  run : 0-2 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+settext : [new text]
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  command : EN_CHANGE
+  run : 0-9 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-9 type 0x00000005
+bold all:  0--1
+  notify : EN_SELCHANGE 0-9 type 0x00000005
+  command : EN_CHANGE returns 0x00000001
+settext : [again]
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  command : EN_CHANGE
+  run : 0-6 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+settext : []
+  command : EN_CHANGE
+  sel : returns 0xfeffffff cb 116 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+type : [e]
+  notify : EN_SELCHANGE 1-1 type 0x00000000
+  command : EN_CHANGE
+  run : 0-2 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 spacing 0 back 0x00000000 lcid 0x00000409 reserved 0x00000000 style 0 kerning 0 utype 1 anim 0 rev 0 res1 0
+para formats: 
+settext : [one\rtwo two two two two two two two two two two two two two two two\rthree\rfour]
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  command : EN_CHANGE
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 4 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 68 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 74 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+caret : 6
+  notify : EN_SELCHANGE 6-6 type 0x00000000
+center: 
+  command : EN_CHANGE returns 0x00000001
+  modify : -1 canundo 1 undoname 0 canredo 0 redoname 1
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 4 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 3 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 68 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 74 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-79 type 0x00000005
+  all : returns 0xd0fffdf7 cb 188 mask 0xd0fffdf7 numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  all pf : returns 0x80010037 cb 156 mask 0x80010037 numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 2-6 type 0x00000005
+  1-2 : returns 0xd0fffdf7 cb 188 mask 0xd0fffdf7 numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 4-10 type 0x00000005
+  2 : returns 0xd0fffdff cb 188 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 3 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 2-6 type 0x00000005
+indents on 1-2: 
+  command : EN_CHANGE returns 0x00000001
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 720 right 360 offset 360 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 4 mask 0xd0fffdff numbering 0 effects 0x00000000 start 720 right 360 offset 360 align 3 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 68 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 74 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+offset indent +360: 
+  command : EN_CHANGE returns 0x00000001
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 1080 right 360 offset 360 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 4 mask 0xd0fffdff numbering 0 effects 0x00000000 start 1080 right 360 offset 360 align 3 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 68 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 74 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+offset indent -2000: 
+  command : EN_CHANGE returns 0x00000001
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 360 offset 360 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 4 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 360 offset 360 align 3 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 68 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 74 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+offset -500: 
+  command : EN_CHANGE returns 0x00000001
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 360 offset -500 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 4 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 360 offset -500 align 3 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 68 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 74 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+caret : 80
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 78-78 type 0x00000000
+tabs: 
+  command : EN_CHANGE returns 0x00000001
+bullet, spacing: 
+  command : EN_CHANGE returns 0x00000001
+caret : 70
+  notify : EN_SELCHANGE 70-70 type 0x00000000
+justify: 
+  command : EN_CHANGE returns 0x00000001
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 360 offset -500 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 4 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 360 offset -500 align 3 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 68 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 4 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 74 mask 0xd0fffdff numbering 1 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 3 {0x000002d0,0x010005a0,0x00000870} next 0x00000000 before 120 after 240 spacing 360 style -1 rule 4 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-79 type 0x00000005
+  all : returns 0xd0fffc01 cb 188 mask 0xd0fffc01 numbering 0 effects 0x00000000 start 0 right 360 offset -500 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+split and join: 
+caret : 10
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 10-10 type 0x00000000
+type : [\r]
+  text : 81 [one\r\ntwo two two two two two two two two two two two two two two two\r\nthree\r\nfour]
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 360 offset -500 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 4 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 360 offset -500 align 3 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 68 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 4 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 74 mask 0xd0fffdff numbering 1 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 3 {0x000002d0,0x010005a0,0x00000870} next 0x00000000 before 120 after 240 spacing 360 style -1 rule 4 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 3-4 type 0x00000001
+replacesel : []
+  notify : EN_SELCHANGE 3-3 type 0x00000000
+  command : EN_CHANGE
+  text : 79 [onetwo two two two two two two two two two two two two two two two\r\nthree\r\nfour]
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 360 offset -500 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 67 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 4 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 73 mask 0xd0fffdff numbering 1 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 3 {0x000002d0,0x010005a0,0x00000870} next 0x00000000 before 120 after 240 spacing 360 style -1 rule 4 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+caret : -1
+  notify : EN_SELCHANGE 77-77 type 0x00000000
+type : [\r]
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 360 offset -500 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 67 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 4 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  para : 73 mask 0xd0fffdff numbering 1 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 3 {0x000002d0,0x010005a0,0x00000870} next 0x00000000 before 120 after 240 spacing 360 style -1 rule 4 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+settext : [reset]
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  command : EN_CHANGE
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 next 0x00000000 before 0 after 0 spacing 0 style -1 rule 0 outline 1 shading 0,0 numstart 0 numstyle 0 numtab 0 border 0,0,0
+  command : EN_UPDATE
+layout: 
+settext : [Plain line one\rA BIG word here\rcentered\rright side\rindented paragraph that runs long enough to wrap onto a second line\ra\tb\tc\td\rbullet item\rbold words in bold\rlast]
+plain: 
+  lines : 10
+   line : 0 index 0 length 14 from 1,0 to 94,0
+   line : 1 index 15 length 15 from 1,17 to 115,17
+   line : 2 index 31 length 8 from 1,34 to 62,34
+   line : 3 index 40 length 10 from 1,51 to 65,51
+   line : 4 index 51 length 49 from 1,68 to 1,85
+   line : 5 index 100 length 18 from 1,85 to 127,85
+   line : 6 index 119 length 7 from 1,102 to 154,102
+   line : 7 index 127 length 11 from 1,119 to 71,119
+   line : 8 index 139 length 18 from 1,136 to 127,136
+   line : 9 index 158 length 4 from 1,153 to 25,153
+  x:  0:1,0 15:1,17 31:1,34 40:1,51 51:1,68 119:1,102 127:1,119 139:1,136 157:127,136
+size 360:  17-20 returns 0x00000001
+size 480:  21-25 returns 0x00000001
+sizes: 
+  lines : 10
+   line : 0 index 0 length 14 from 1,0 to 94,0
+   line : 1 index 15 length 15 from 1,17 to 164,17
+   line : 2 index 31 length 8 from 1,53 to 62,53
+   line : 3 index 40 length 10 from 1,70 to 65,70
+   line : 4 index 51 length 49 from 1,87 to 1,104
+   line : 5 index 100 length 18 from 1,104 to 127,104
+   line : 6 index 119 length 7 from 1,121 to 154,121
+   line : 7 index 127 length 11 from 1,138 to 71,138
+   line : 8 index 139 length 18 from 1,155 to 127,155
+   line : 9 index 158 length 4 from 1,172 to 25,172
+  x:  15:1,17 16:12,17 17:16,17 20:57,17 21:61,17 25:129,17 26:133,17 30:164,17
+caret : 33
+center:  returns 0x00000001
+caret : 42
+right:  returns 0x00000001
+caret : 60
+indents:  returns 0x00000001
+caret : 121
+tabs:  returns 0x00000001
+caret : 130
+bullet:  returns 0x00000001
+bold:  139-157 returns 0x00000001
+formatted: 
+  lines : 11
+   line : 0 index 0 length 14 from 1,0 to 94,0
+   line : 1 index 15 length 15 from 1,17 to 164,17
+   line : 2 index 31 length 8 from 149,53 to 210,53
+   line : 3 index 40 length 10 from 295,70 to 359,70
+   line : 4 index 51 length 29 from 49,87 to 25,104
+   line : 5 index 80 length 27 from 25,104 to 25,121
+   line : 6 index 107 length 11 from 25,121 to 104,121
+   line : 7 index 119 length 7 from 1,138 to 154,138
+   line : 8 index 127 length 11 from 25,155 to 95,155
+   line : 9 index 139 length 18 from 1,174 to 143,174
+   line : 10 index 158 length 4 from 1,191 to 25,191
+  x:  31:149,53 39:210,53 40:295,70 50:359,70 51:49,87 60:113,87 119:1,138 120:10,138 121:21,138 122:30,138 123:101,138 124:109,138 125:145,138 127:25,155 139:1,174 144:39,174 157:143,174
+caret : 33
+space before and after:  returns 0x00000001
+caret : 60
+double spacing:  returns 0x00000001
+spaced: 
+  lines : 11
+   line : 0 index 0 length 14 from 1,0 to 94,0
+   line : 1 index 15 length 15 from 1,17 to 164,17
+   line : 2 index 31 length 8 from 141,53 to 202,53
+   line : 3 index 40 length 10 from 279,100 to 343,100
+   line : 4 index 51 length 29 from 49,117 to 25,151
+   line : 5 index 80 length 27 from 25,151 to 25,185
+   line : 6 index 107 length 11 from 25,185 to 104,185
+   line : 7 index 119 length 7 from 1,219 to 154,219
+   line : 8 index 127 length 11 from 25,236 to 95,236
+   line : 9 index 139 length 18 from 1,255 to 143,255
+   line : 10 index 158 length 4 from 1,272 to 25,272
+caret : 60
+justify:  returns 0x00000001
+justified: 
+  lines : 11
+   line : 0 index 0 length 14 from 1,0 to 94,0
+   line : 1 index 15 length 15 from 1,17 to 164,17
+   line : 2 index 31 length 8 from 141,53 to 202,53
+   line : 3 index 40 length 10 from 279,100 to 343,100
+   line : 4 index 51 length 29 from 49,117 to 25,151
+   line : 5 index 80 length 27 from 25,151 to 25,185
+   line : 6 index 107 length 11 from 25,185 to 104,185
+   line : 7 index 119 length 7 from 1,219 to 154,219
+   line : 8 index 127 length 11 from 25,236 to 95,236
+   line : 9 index 139 length 18 from 1,255 to 143,255
+   line : 10 index 158 length 4 from 1,272 to 25,272
+  x:  51:49,117 61:122,117 70:189,117 75:218,117 80:25,151 90:101,151 100:168,151 110:50,185 118:104,185
+wrap modes: 
+  settargetdevice null 1 returns : 1
+no wrap: 
+  lines : 9
+   line : 0 index 0 length 14 from 1,0 to 94,0
+   line : 1 index 15 length 15 from 1,17 to 164,17
+   line : 2 index 31 length 8 from 149,53 to 210,53
+   line : 3 index 40 length 10 from 295,100 to 359,100
+   line : 4 index 51 length 67 from 49,117 to 520,117
+   line : 5 index 119 length 7 from 1,151 to 154,151
+   line : 6 index 127 length 11 from 25,168 to 95,168
+   line : 7 index 139 length 18 from 1,187 to 143,187
+   line : 8 index 158 length 4 from 1,204 to 25,204
+  settargetdevice null 0 returns : 1
+wrap to window: 
+  lines : 11
+   line : 0 index 0 length 14 from 1,0 to 94,0
+   line : 1 index 15 length 15 from 1,17 to 164,17
+   line : 2 index 31 length 8 from 141,53 to 202,53
+   line : 3 index 40 length 10 from 279,100 to 343,100
+   line : 4 index 51 length 29 from 49,117 to 25,151
+   line : 5 index 80 length 27 from 25,151 to 25,185
+   line : 6 index 107 length 11 from 25,185 to 104,185
+   line : 7 index 119 length 7 from 1,219 to 154,219
+   line : 8 index 127 length 11 from 25,236 to 95,236
+   line : 9 index 139 length 18 from 1,255 to 143,255
+   line : 10 index 158 length 4 from 1,272 to 25,272
+  settargetdevice screen 2880 returns : 1
+wrap to 2880 twips: 
+  lines : 17
+   line : 0 index 0 length 14 from 1,0 to 94,0
+   line : 1 index 15 length 15 from 1,17 to 164,17
+   line : 2 index 31 length 8 from 66,53 to 127,53
+   line : 3 index 40 length 10 from 129,100 to 193,100
+   line : 4 index 51 length 6 from 49,117 to 25,151
+   line : 5 index 57 length 3 from 25,151 to 25,185
+   line : 6 index 60 length 10 from 25,185 to 25,219
+   line : 7 index 70 length 10 from 25,219 to 25,253
+   line : 8 index 80 length 5 from 25,253 to 25,287
+   line : 9 index 85 length 10 from 25,287 to 25,321
+   line : 10 index 95 length 10 from 25,321 to 25,355
+   line : 11 index 105 length 9 from 25,355 to 25,389
+   line : 12 index 114 length 4 from 25,389 to 49,389
+   line : 13 index 119 length 7 from 1,423 to 154,423
+   line : 14 index 127 length 11 from 25,440 to 95,440
+   line : 15 index 139 length 18 from 1,459 to 143,459
+   line : 16 index 158 length 4 from 1,476 to 25,476
+  settargetdevice screen 0 returns : 1
+wrap to 0 twips: 
+  lines : 11
+   line : 0 index 0 length 14 from 1,0 to 94,0
+   line : 1 index 15 length 15 from 1,17 to 164,17
+   line : 2 index 31 length 8 from 141,53 to 202,53
+   line : 3 index 40 length 10 from 279,100 to 343,100
+   line : 4 index 51 length 29 from 49,117 to 25,151
+   line : 5 index 80 length 27 from 25,151 to 25,185
+   line : 6 index 107 length 11 from 25,185 to 104,185
+   line : 7 index 119 length 7 from 1,219 to 154,219
+   line : 8 index 127 length 11 from 25,236 to 95,236
+   line : 9 index 139 length 18 from 1,255 to 143,255
+   line : 10 index 158 length 4 from 1,272 to 25,272
+destroy: 

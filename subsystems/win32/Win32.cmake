@@ -260,7 +260,7 @@ sxw_image(NAME shlwapi.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x77f60000
 # "RichEdit is written here"), at Windows XP's base for msftedit.dll.
 sxw_image(NAME msftedit.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x4b460000 ENTRY DllMain
     SOURCES "${SXW_DLLS}/msftedit/msftedit.c" "${SXW_DLLS}/msftedit/text.c" "${SXW_DLLS}/msftedit/layout.c"
-            "${SXW_DLLS}/msftedit/undo.c" ${SXW_msftedit_DECLARED}
+            "${SXW_DLLS}/msftedit/undo.c" "${SXW_DLLS}/msftedit/format.c" ${SXW_msftedit_DECLARED}
     DEF "${SXW_msftedit_DEF}" LIBS user32 gdi32 kernel32 ntdll)
 
 # Fixtures: hello.exe; initorder.exe with alpha.dll and beta.dll, which
@@ -339,6 +339,8 @@ sxw_image(NAME text.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY s
 # WP7: the RichEdit control.
 sxw_image(NAME richedit.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
     SOURCES "${SXW_FX}/richedit/richedit.c" LIBS user32 gdi32 kernel32)
+sxw_image(NAME richformat.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
+    SOURCES "${SXW_FX}/richformat/richformat.c" LIBS user32 gdi32 kernel32)
 sxw_image(NAME nosuch.dll KIND dll DIR "${SXW_STUBS}"
     SOURCES "${SXW_FX}/missing/stub.c" DEF "${SXW_FX}/missing/nosuch.def")
 sxw_image(NAME kernel32.dll KIND dll DIR "${SXW_STUBS}"
@@ -386,6 +388,7 @@ if(SAVANXP_INCLUDE_TEST_APPS)
                 "${SXW_FIXTURES}/threads.exe" "${SXW_FIXTURES}/tlog.dll" "${SXW_FIXTURES}/tquiet.dll"
                 "${SXW_FIXTURES}/hooks.exe" "${SXW_FIXTURES}/controls.exe" "${SXW_FIXTURES}/clip.exe"
                 "${SXW_FIXTURES}/text.exe" "${SXW_FIXTURES}/richedit.exe"
+                "${SXW_FIXTURES}/richformat.exe"
                 "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/tests/"
         COMMAND "${CMAKE_COMMAND}" -E copy_directory
                 "${SXW_FX}/expected" "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/tests/expected")

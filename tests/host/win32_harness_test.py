@@ -21,7 +21,12 @@ clip-drop.out is the harness's, checked by hand against what Windows
 documents for WM_DROPFILES, not recorded there. richedit.exe drives SSW's
 RichEdit control by messages, and "richedit.exe input" by
 fixtures/richedit/input.txt, dumping the control with a selection; both
-outputs are Windows XP's, from Microsoft's msftedit.dll.
+outputs are Windows XP's, from Microsoft's msftedit.dll. richformat.exe asks
+the control about character and paragraph formats: byte for byte against
+richformat-savanxp.out, the harness's own, which win32test holds winhost to;
+that file is held against richformat.out, Windows XP's, through
+win32_richformat_compare: equal but for the height of a bulleted line, which
+XP takes from Symbol (docs/userland/WIN32.md, "RichEdit").
 
 With --cards FOLDER it runs only cards.exe, with the user's own cards.dll
 from FOLDER copied next to it in a temporary folder; without the file it
@@ -63,6 +68,7 @@ import tempfile
 
 import hashlib
 
+import win32_richformat_compare
 import win32_text_compare
 
 STARTUP_ARGUMENTS = ["alpha", "two words", "3"]
@@ -109,6 +115,7 @@ CASES = [
     ("text.exe", ["liberation"], "text-savanxp.out", 0x0, None, False, None),
     ("richedit.exe", [], "richedit.out", 0x0, None, False, None),
     ("richedit.exe", ["input"], "richedit-input.out", 0x0, None, False, "richedit/input.txt"),
+    ("richformat.exe", [], "richformat-savanxp.out", 0x0, None, False, None),
 ]
 
 # The fixtures that leave the clipboard to the next run: they share one
@@ -316,6 +323,13 @@ def main():
                 print(f"ok   {label}")
     failures += run_text(args, ["liberation"], [], expected_dir / "text-liberation.out", 0, True,
                          "text.exe liberation -> text-liberation.out")
+    problems = win32_richformat_compare.compare((expected_dir / "richformat.out").read_text(encoding="latin-1"),
+                                                (expected_dir / "richformat-savanxp.out").read_text(encoding="latin-1"))
+    if problems:
+        failures += 1
+        print("FAIL richformat-savanxp.out against richformat.out: " + "; ".join(problems[:5]))
+    else:
+        print("ok   richformat-savanxp.out against richformat.out")
     return 1 if failures else 0
 
 

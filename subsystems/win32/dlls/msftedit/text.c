@@ -15,7 +15,8 @@ void rich_free(void *p) {
     }
 }
 
-/* Room for `length` characters and a terminator. */
+/* Room for `length` characters and a terminator, and for as many formats
+ * and the final paragraph mark's. */
 int rich_reserve(rich *r, int length) {
     if (length + 1 <= r->capacity) {
         return 1;
@@ -25,15 +26,30 @@ int rich_reserve(rich *r, int length) {
         capacity *= 2;
     }
     WCHAR *grown = rich_alloc((u32)capacity * sizeof(WCHAR));
-    if (grown == 0) {
+    WORD *cfi = rich_alloc((u32)capacity * sizeof(WORD));
+    WORD *pfi = rich_alloc((u32)capacity * sizeof(WORD));
+    if (grown == 0 || cfi == 0 || pfi == 0) {
+        rich_free(grown);
+        rich_free(cfi);
+        rich_free(pfi);
         return 0;
     }
     for (int i = 0; i < r->length; ++i) {
         grown[i] = r->text[i];
     }
     grown[r->length] = 0;
+    if (r->cfi != 0) {
+        for (int i = 0; i <= r->length; ++i) {
+            cfi[i] = r->cfi[i];
+            pfi[i] = r->pfi[i];
+        }
+    }
     rich_free(r->text);
+    rich_free(r->cfi);
+    rich_free(r->pfi);
     r->text = grown;
+    r->cfi = cfi;
+    r->pfi = pfi;
     r->capacity = capacity;
     return 1;
 }
@@ -286,25 +302,58 @@ int rich_find_word_break(const rich *r, int code, int cp) {
 
 /* Replaces [cp, cp + remove) with insert. The caller has checked the
  * range; on a failed allocation nothing changes. */
-void rich_splice(rich *r, int cp, int remove, const WCHAR *insert, int insert_length) {
+/* The paragraph mark that ends the paragraph holding cp: a CR, or the
+ * final mark at length. */
+int rich_para_end(const rich *r, int cp) {
+    if (cp < 0) {
+        cp = 0;
+    }
+    while (cp < r->length && r->text[cp] != '\r') {
+        ++cp;
+    }
+    return cp > r->length ? r->length : cp;
+}
+
+/* Replaces [cp, cp + remove) with `insert`. Each inserted character takes
+ * its format from `cf`, or `cf_one` when cf is NULL; each inserted
+ * paragraph mark its paragraph format from `pf`, or the paragraph's at cp.
+ * When paragraph marks go and none come, the paragraphs they ended join,
+ * and the joined one keeps the first one's format, as on Windows XP. */
+void rich_splice_formats(rich *r, int cp, int remove, const WCHAR *insert, int insert_length, const WORD *cf,
+                         int cf_one, const WORD *pf) {
     const int length = r->length - remove + insert_length;
     if (!rich_reserve(r, length)) {
         return;
     }
+    const WORD para = r->pfi[rich_para_end(r, cp)];
+    const int joins = rich_count_crs(r->text + cp, remove) > 0 && rich_count_crs(insert, insert_length) == 0;
     if (insert_length != remove) {
         if (insert_length > remove) {
-            for (int i = r->length - 1; i >= cp + remove; --i) {
-                r->text[i + insert_length - remove] = r->text[i];
+            for (int i = r->length; i >= cp + remove; --i) {
+                r->cfi[i + insert_length - remove] = r->cfi[i];
+                r->pfi[i + insert_length - remove] = r->pfi[i];
+                if (i < r->length) {
+                    r->text[i + insert_length - remove] = r->text[i];
+                }
             }
         } else {
-            for (int i = cp + remove; i < r->length; ++i) {
-                r->text[i + insert_length - remove] = r->text[i];
+            for (int i = cp + remove; i <= r->length; ++i) {
+                r->cfi[i + insert_length - remove] = r->cfi[i];
+                r->pfi[i + insert_length - remove] = r->pfi[i];
+                if (i < r->length) {
+                    r->text[i + insert_length - remove] = r->text[i];
+                }
             }
         }
     }
     for (int i = 0; i < insert_length; ++i) {
         r->text[cp + i] = insert[i];
+        r->cfi[cp + i] = (WORD)(cf != 0 ? cf[i] : cf_one);
+        r->pfi[cp + i] = pf != 0 ? pf[i] : para;
     }
     r->length = length;
     r->text[length] = 0;
+    if (joins) {
+        r->pfi[rich_para_end(r, cp)] = para;
+    }
 }

@@ -37,15 +37,30 @@ enum undo_kind { UNDO_UNKNOWN = 0, UNDO_TYPING = 1, UNDO_DELETE = 2, UNDO_DRAGDR
 #define UNDO_BACKSPACE (0x100 | UNDO_DELETE)
 #define UNDO_NAME(kind) ((kind) & 0xff)
 
-/* One replacement: at cp, `removed` was taken out and `inserted` put in. */
+/* A change of formats only: undone, it selects what it changed. */
+#define UNDO_FORMAT (0x200 | UNDO_UNKNOWN)
+
+/* One replacement: at cp, `removed` was taken out and `inserted` put in,
+ * each with its characters' formats and paragraph formats. A change of
+ * formats (UNDO_FORMAT) has the same text on both sides, and undoing it puts
+ * the old indices back in place. `end_pf` is the paragraph
+ * format of the paragraph mark after `removed` before the change, which a
+ * deletion of paragraph marks overwrites (see rich_splice_formats). */
 typedef struct undo_record {
     int kind;
     int group; /* records of one action (a drag that moves text) share it */
     int cp;
     WCHAR *removed;
+    WORD *removed_cf;
+    WORD *removed_pf;
     int removed_length;
     WCHAR *inserted;
+    WORD *inserted_cf;
+    WORD *inserted_pf;
     int inserted_length;
+    int end_pf;
+    int sel_anchor; /* UNDO_FORMAT: the selection it was made on */
+    int sel_caret;
 } undo_record;
 
 typedef struct undo_stack {
@@ -56,14 +71,47 @@ typedef struct undo_stack {
 
 /* A line on screen: `length` characters from `start`, trailing spaces
  * included and a paragraph's CR not; `paragraph_end` when a CR or the
- * document's end follows. */
+ * document's end follows. `y` is the top of its box and `height` the box,
+ * the paragraph's spacing included; the text sits `text_top` below `y`
+ * with its baseline `ascent` below that. `x` is where its text starts,
+ * from the formatting rectangle's left, after indents and alignment. */
 typedef struct line_info {
     int start;
     int length;
     int paragraph_end;
     int y;
+    int height;
+    int text_top;
+    int ascent;
+    int x;
     int width;
+    int bullet; /* the first line of a bulleted paragraph */
 } line_info;
+
+/* A bullet: Symbol's 0xB7 at the pixel size of its paragraph's first
+ * character, as Windows XP's control draws it; where there is no Symbol,
+ * U+2022 in that character's own font, so that the line does not depend on
+ * which face would stand in for it. */
+typedef struct bullet_font {
+    int pixels;
+    int cf;        /* the format whose font draws it, without Symbol */
+    HFONT font;    /* Symbol, or NULL without it */
+    WCHAR glyph;
+    int ascent;
+    int descent;
+    int width;
+} bullet_font;
+
+/* A character format and, made the first time it is measured or drawn, its
+ * font and widths. */
+typedef struct char_format {
+    CHARFORMAT2W cf; /* cbSize and dwMask are not used */
+    HFONT font;
+    int measured;
+    int ascent;
+    int descent;
+    int widths[256];
+} char_format;
 
 typedef struct rich {
     HWND hwnd;
@@ -72,8 +120,20 @@ typedef struct rich {
     int wants_vscroll; /* WS_VSCROLL was asked for; it is shown only when needed */
 
     WCHAR *text;
+    WORD *cfi; /* each character's format, the final paragraph mark's last */
+    WORD *pfi; /* on each paragraph mark, its paragraph's format */
     int length;
     int capacity;
+
+    char_format *cfs; /* [0] is the default format (SCF_DEFAULT) */
+    int cf_count;
+    int cf_capacity;
+    PARAFORMAT2 *pfs; /* [0] is the default paragraph format */
+    int pf_count;
+    int pf_capacity;
+    int insert_cf; /* the collapsed selection's own format, -1 for none */
+    int target_width; /* EM_SETTARGETDEVICE's line width in pixels, 0 for the window's */
+    bullet_font bullets[4]; /* the sizes bullets were last drawn at */
     int limit;
     int modified;
 
@@ -87,10 +147,8 @@ typedef struct rich {
     DWORD lang_options;
     void *ole_callback;
 
-    HFONT font;
-    int line_height;
-    int ascent;
-    int widths[256];
+    HFONT font;      /* WM_SETFONT's, as WM_GETFONT would answer */
+    int line_height; /* the default format's line, for scrolling by lines */
 
     /* The formatting rectangle: insets from the client area's edges, so it
      * follows the client area as a scroll bar comes and goes. */
@@ -112,6 +170,7 @@ typedef struct rich {
     int typing_open; /* the last undo record is typing that can grow */
     int undo_group;  /* the group new records join, 0 for none */
     int undo_groups;
+    int redo_name; /* EM_GETREDONAME with nothing to redo: the last undone */
 
     int focused;
     int dragging;
@@ -133,11 +192,38 @@ WCHAR *rich_import(const WCHAR *in, int n, int multiline, int *out_length);
 int rich_crlf_copy(const WCHAR *text, int length, WCHAR *out, int capacity);
 int rich_word_class(const rich *r, int cp);
 int rich_find_word_break(const rich *r, int code, int cp);
-void rich_splice(rich *r, int cp, int remove, const WCHAR *insert, int insert_length);
+void rich_splice_formats(rich *r, int cp, int remove, const WCHAR *insert, int insert_length, const WORD *cf,
+                         int cf_one, const WORD *pf);
+int rich_para_end(const rich *r, int cp);
+
+/* msftedit.c: what a change of formats asks of the window. */
+enum {
+    FORMATS_LAYOUT,    /* lay out and paint again */
+    FORMATS_CHANGED,   /* that, and EN_CHANGE */
+    FORMATS_SELCHANGE, /* EN_SELCHANGE, though the selection stays */
+    FORMATS_EN_CHANGE  /* EN_CHANGE alone */
+};
+void rich_formats_changed(rich *r, int what);
+
+/* format.c */
+int rich_formats_init(rich *r);
+void rich_formats_free(rich *r);
+char_format *rich_cf(const rich *r, int cp);
+void rich_cf_measure(const rich *r, int index);
+int rich_insert_cf(const rich *r);
+void rich_set_font_format(rich *r, HFONT font);
+LRESULT rich_get_char_format(rich *r, WPARAM which, CHARFORMAT2W *out);
+LRESULT rich_set_char_format(rich *r, WPARAM which, const CHARFORMAT2W *in);
+LRESULT rich_get_para_format(rich *r, PARAFORMAT2 *out);
+LRESULT rich_set_para_format(rich *r, const PARAFORMAT2 *in);
+int rich_twips_to_pixels(int twips);
 
 /* layout.c */
 void rich_measure_font(rich *r);
 void rich_layout(rich *r);
+int rich_char_width(const rich *r, int cp, int x, const PARAFORMAT2 *pf);
+int rich_line_at_y(const rich *r, int y);
+const bullet_font *rich_bullet(const rich *r, int cp);
 void rich_format_rect(const rich *r, RECT *out);
 int rich_line_of(const rich *r, int cp);
 void rich_pos_of(const rich *r, int cp, POINT *out);
@@ -147,9 +233,9 @@ int rich_left(const rich *r);
 
 /* undo.c */
 void rich_undo_clear(undo_stack *s);
-void rich_undo_push(rich *r, int kind, int cp, const WCHAR *removed, int removed_length, const WCHAR *inserted,
-                    int inserted_length);
-void rich_undo_typing(rich *r, int cp, const WCHAR *removed, int removed_length, WCHAR c);
+void rich_undo_push_formats(rich *r, int kind, int cp, int removed_length, const WCHAR *inserted, int inserted_length,
+                            const WORD *inserted_cf, int inserted_cf_one, const WORD *inserted_pf);
+void rich_undo_typing(rich *r, int cp, const WCHAR *removed, int removed_length, WCHAR c, int cf);
 int rich_undo(rich *r, int redo);
 
 #endif

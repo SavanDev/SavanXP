@@ -1,10 +1,11 @@
 # Windows XP WordPad on SSW — the second Win32 profile
 
-> **Status: WP1 to WP6 complete (2026-11-26); WP7a done (2026-11-27). WordPad
-> starts up to its first window; SSW handles x86 software exceptions, runs a
-> second thread, has WordPad's files, heaps, atoms and locale, the hooks,
-> positions, standard controls and clipboard MFC needs, TrueType text and
-> the pictures its frame draws, and its own RichEdit control's text.** This is the plan of
+> **Status: WP1 to WP6 complete (2026-11-26); WP7a done (2026-11-27), WP7b
+> done (2026-12-02). WordPad starts up to its first window; SSW handles x86
+> software exceptions, runs a second thread, has WordPad's files, heaps,
+> atoms and locale, the hooks, positions, standard controls and clipboard
+> MFC needs, TrueType text and the pictures its frame draws, and its own
+> RichEdit control's text and formats.** This is the plan of
 > [W7](WIN32_SUBSYSTEM_ROADMAP.md#w7--later-profiles)'s first named profile.
 > Its inventory, the W0 record taken before any code, is
 > [WIN32_WORDPAD_PROFILE.md](../../userland/WIN32_WORDPAD_PROFILE.md); every
@@ -497,6 +498,16 @@ Size XL, in parts, each its own commits.
   colour, charset) and `PARAFORMAT2` (alignment, indents, tab stops,
   bullets), set and read by range; the word-wrap modes WordPad's Options
   set.
+
+  **Done (2026-12-02).** `richformat.exe` reads back by range what it sets,
+  follows the format text is typed and replaced in, undoes and redoes
+  format changes, and asks where lines land with sizes, alignment, indents,
+  tab stops, a bullet, spacing and the wrap modes; SSW's control answers as
+  Microsoft's did on Windows XP RTM, byte for byte but for the height of a
+  bulleted line, which XP takes from Symbol, a font SavanXP does not have
+  (`win32-harness-test`, `win32-hello`; [WIN32.md](../../userland/WIN32.md#richedit),
+  "Bullets"). The formats reach the screen: fonts, colours, back colours,
+  underline and strikeout, and the paragraphs as laid out.
 - **7c, streams.** `EM_STREAMIN` and `EM_STREAMOUT` in text, Unicode text
   and RTF. The RTF reader takes what WordPad and Microsoft's RichEdit write
   and skips groups it does not know; the writer writes what it reads back.
