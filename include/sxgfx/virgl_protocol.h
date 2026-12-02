@@ -46,6 +46,8 @@
 
 /* CREATE_OBJECT(BLEND): handle, S0, S1, S2 for each of 8 colour buffers */
 #define VIRGL_OBJ_BLEND_SIZE 11u
+#define VIRGL_OBJ_BLEND_S0_LOGICOP_ENABLE(x) (((uint32_t)(x) & 0x1u) << 1)
+#define VIRGL_OBJ_BLEND_S1_LOGICOP_FUNC(x) (((uint32_t)(x) & 0xfu) << 0)
 #define VIRGL_OBJ_BLEND_S2_BLEND_ENABLE(x) (((uint32_t)(x) & 0x1u) << 0)
 #define VIRGL_OBJ_BLEND_S2_RGB_FUNC(x) (((uint32_t)(x) & 0x7u) << 1)
 #define VIRGL_OBJ_BLEND_S2_RGB_SRC_FACTOR(x) (((uint32_t)(x) & 0x1fu) << 4)

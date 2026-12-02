@@ -165,8 +165,10 @@ SXGL_CASE("binding", a_name_resolves_to_the_function_itself)
 
 SXGL_CASE("binding", an_absent_name_resolves_to_null)
 {
-    // GL 1.1 calls SxGL does not implement yet: absent, not stubbed.
-    for (const char* name : {"glLogicOp", "glMap1f", "glDrawBuffer", "glAccum", "glRenderMode", "glEvalMesh2"}) {
+    // Calls of later versions and of extensions SxGL does not advertise:
+    // absent, not stubbed.
+    for (const char* name : {"glDrawRangeElements", "glTexImage3D", "glBlendColor", "glActiveTexture",
+             "glMultiTexCoord2f", "glLockArraysEXT"}) {
         check(sxgl_get_proc_address(name) == nullptr, std::string(name) + " is absent");
     }
     check(sxgl_get_proc_address("glclear") == nullptr, "names are case-sensitive");
@@ -192,14 +194,14 @@ SXGL_CASE("state queries: glGetString", version_string_has_the_specified_form)
         // vendor-specific text.
         check(std::regex_match(version, std::regex(R"(\d+\.\d+(\.\d+)?( .*)?)")),
             std::string("GL_VERSION begins with major.minor: \"") + version + "\"");
-        check(std::strcmp(version, "1.1 SxGL subset") == 0,
-            "GL_VERSION still says subset: 1.1 is not complete (roadmap step 1)");
+        check(std::strcmp(version, "1.1 SxGL") == 0, "GL_VERSION is 1.1, complete (roadmap step 1)");
     }
 #ifdef GL_VERSION_1_1
-    check(false, "GL_VERSION_1_1 is defined before 1.1 is complete");
+    check(true, "GL_VERSION_1_1 is defined");
 #else
-    check(true, "GL_VERSION_1_1 is not defined before 1.1 is complete");
+    check(false, "GL_VERSION_1_1 is defined");
 #endif
+    check(declared_entry_points().size() == 336, "<GL/gl.h> declares the 336 entry points of OpenGL 1.1");
 }
 
 SXGL_CASE("state queries: glGetString", extensions_are_the_ones_glext_h_declares)
@@ -2483,11 +2485,13 @@ SXGL_CASE("display lists", every_command_is_recorded_or_immediate_as_specified)
         "glDeleteLists", "glGetError", "glGetString", "glIsEnabled", "glIsList", "glGenLists",
         "glGetClipPlane", "glIsTexture", "glIndexPointer", "glInterleavedArrays", "glGetPointerv", "glGetTexParameterfv",
         "glGetTexParameteriv", "glGetTexEnvfv", "glGetTexEnviv", "glGetTexImage", "glGetTexLevelParameteriv", "glGetPolygonStipple", "glEdgeFlagPointer",
-        "glGetTexLevelParameterfv", "glAreTexturesResident"};
+        "glGetTexLevelParameterfv", "glAreTexturesResident", "glGetMapfv", "glGetMapdv", "glGetMapiv",
+        "glRenderMode", "glSelectBuffer", "glFeedbackBuffer"};
     // These convert and call one that records. Their own cases record each.
     const std::set<std::string> converting = {"glLoadMatrixd", "glMultMatrixd", "glTranslated", "glScaled",
         "glRotated", "glFogiv", "glTexParameterf", "glTexParameterfv", "glTexParameteriv", "glTexEnvf", "glTexEnviv",
-        "glArrayElement", "glPrioritizeTextures", "glEdgeFlagv"};
+        "glArrayElement", "glPrioritizeTextures", "glEdgeFlagv", "glEvalCoord1f", "glEvalCoord1fv", "glEvalCoord1dv",
+        "glEvalCoord2f", "glEvalCoord2fv", "glEvalCoord2dv", "glMapGrid1f", "glMapGrid2f"};
     std::stringstream text;
     text << std::ifstream(SXGL_SOURCE).rdbuf();
     const std::string source = text.str();
@@ -2510,7 +2514,7 @@ SXGL_CASE("display lists", every_command_is_recorded_or_immediate_as_specified)
         }
         const std::string body = match[1].str();
         const bool records = body.find("SXGL_SAVE") != std::string::npos ||
-            body.find("sxgl_save_arrays") != std::string::npos;
+            body.find("sxgl_save_arrays") != std::string::npos || body.find("sxgl_save_map") != std::string::npos;
         if (records == (immediate.count(name) != 0)) {
             check(false, name + (records ? " records and must not" : " does not record"));
             all = false;
@@ -5664,6 +5668,491 @@ SXGL_CASE("antialiasing", smooth_polygons)
     glFinish();
     check(window_pixel(context, 2, 6) == 0xffffff, "an outline is a line, which GL_POLYGON_SMOOTH leaves alone");
     check(glGetError() == GL_NO_ERROR, "no error");
+}
+
+// --- The framebuffer (OpenGL 1.1 §§4.1.7, 4.2 and 4.3) ----------------------
+
+SXGL_CASE("4.2: framebuffer", buffers_accumulation_and_index_state)
+{
+    Context context(16, 16);
+    GLint value = 0;
+    glGetIntegerv(GL_DRAW_BUFFER, &value);
+    check(value == GL_BACK, "the draw buffer starts as the back");
+    glGetIntegerv(GL_READ_BUFFER, &value);
+    check(value == GL_BACK, "and the read buffer");
+    GLboolean flag = GL_FALSE;
+    glGetBooleanv(GL_DOUBLEBUFFER, &flag);
+    check(flag == GL_TRUE, "the pixel format is double-buffered");
+    check(glIsEnabled(GL_DITHER) && !glIsEnabled(GL_COLOR_LOGIC_OP) && !glIsEnabled(GL_INDEX_LOGIC_OP),
+        "dithering starts on, the logic ops off");
+
+    primitive_view();
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glDrawBuffer(GL_NONE);
+    glRectf(0.0f, 0.0f, 8.0f, 8.0f);
+    glClearColor(0.0f, 0.0f, 1.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glFinish();
+    check(window_pixel(context, 2, 2) == 0 && window_pixel(context, 12, 12) == 0, "GL_NONE writes no colour");
+    for (GLenum mode : {GL_FRONT, GL_BACK, GL_LEFT, GL_FRONT_LEFT, GL_BACK_LEFT, GL_FRONT_AND_BACK}) {
+        glDrawBuffer(mode);
+    }
+    glRectf(0.0f, 0.0f, 8.0f, 8.0f);
+    glFinish();
+    check(window_pixel(context, 2, 2) == 0xffffff && glGetError() == GL_NO_ERROR, "the front and back name the image");
+    glDrawBuffer(GL_RIGHT);
+    check(glGetError() == GL_INVALID_OPERATION, "there is no right buffer");
+    glDrawBuffer(GL_AUX0);
+    check(glGetError() == GL_INVALID_OPERATION, "nor an auxiliary one");
+    glDrawBuffer(GL_TEXTURE_2D);
+    check(glGetError() == GL_INVALID_ENUM, "a draw buffer that is no buffer is GL_INVALID_ENUM");
+    glReadBuffer(GL_FRONT);
+    glGetIntegerv(GL_READ_BUFFER, &value);
+    check(value == GL_FRONT && glGetError() == GL_NO_ERROR, "the read buffer is kept");
+    glReadBuffer(GL_NONE);
+    check(glGetError() == GL_INVALID_ENUM, "GL_NONE cannot be read");
+    glReadBuffer(GL_BACK_RIGHT);
+    check(glGetError() == GL_INVALID_OPERATION, "nor a right buffer");
+    GLubyte read[4] = {0, 0, 0, 0};
+    glReadPixels(2, 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, read);
+    check(read[0] == 255 && read[2] == 255, "pixels are read from the image");
+
+    glAccum(GL_ACCUM, 0.5f);
+    check(glGetError() == GL_INVALID_OPERATION, "glAccum with no accumulation buffer is GL_INVALID_OPERATION");
+    glAccum(GL_TEXTURE_2D, 0.5f);
+    check(glGetError() == GL_INVALID_ENUM, "a bad accumulation operation is GL_INVALID_ENUM");
+    glClearAccum(2.0f, -2.0f, 0.5f, 0.0f);
+    GLfloat accum[4] = {0, 0, 0, 0};
+    glGetFloatv(GL_ACCUM_CLEAR_VALUE, accum);
+    check(accum[0] == 1.0f && accum[1] == -1.0f && accum[2] == 0.5f && accum[3] == 0.0f,
+        "the accumulation clear value is clamped to [-1, 1]");
+    glClear(GL_ACCUM_BUFFER_BIT);
+    check(glGetError() == GL_NO_ERROR, "clearing the absent accumulation buffer does nothing");
+    glIndexMask(5u);
+    glClearIndex(3.5f);
+    GLfloat index = 0.0f;
+    glGetIntegerv(GL_INDEX_WRITEMASK, &value);
+    glGetFloatv(GL_INDEX_CLEAR_VALUE, &index);
+    check(value == 5 && index == 3.5f, "the colour index state is kept");
+
+    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_PIXEL_MODE_BIT | GL_ACCUM_BUFFER_BIT);
+    glDrawBuffer(GL_NONE);
+    glReadBuffer(GL_BACK);
+    glEnable(GL_COLOR_LOGIC_OP);
+    glLogicOp(GL_XOR);
+    glIndexMask(0u);
+    glClearAccum(0.0f, 0.0f, 0.0f, 0.0f);
+    glPopAttrib();
+    GLint draw = 0, read_buffer = 0, op = 0;
+    glGetIntegerv(GL_DRAW_BUFFER, &draw);
+    glGetIntegerv(GL_READ_BUFFER, &read_buffer);
+    glGetIntegerv(GL_LOGIC_OP_MODE, &op);
+    glGetIntegerv(GL_INDEX_WRITEMASK, &value);
+    glGetFloatv(GL_ACCUM_CLEAR_VALUE, accum);
+    check(draw == GL_FRONT_AND_BACK && read_buffer == GL_FRONT && op == GL_COPY && value == 5 && accum[0] == 1.0f &&
+            !glIsEnabled(GL_COLOR_LOGIC_OP),
+        "the colour buffer, pixel mode and accumulation groups hold them");
+    check(glGetError() == GL_NO_ERROR, "no error");
+}
+
+SXGL_CASE("4.1.7: logic operations", every_operation_on_rgb)
+{
+    Context context(16, 16);
+    const uint32_t s = 0xf03caa;
+    const uint32_t d = 0x3355cc;
+    const GLenum ops[16] = {GL_CLEAR, GL_AND, GL_AND_REVERSE, GL_COPY, GL_AND_INVERTED, GL_NOOP, GL_XOR, GL_OR,
+        GL_NOR, GL_EQUIV, GL_INVERT, GL_OR_REVERSE, GL_COPY_INVERTED, GL_OR_INVERTED, GL_NAND, GL_SET};
+    const uint32_t expected[16] = {0u, s & d, s & ~d, s, ~s & d, d, s ^ d, s | d, ~(s | d), ~(s ^ d), ~d, s | ~d, ~s,
+        ~s | d, ~(s & d), ~0u};
+    primitive_view();
+    glEnable(GL_COLOR_LOGIC_OP);
+    // Blending is replaced, not combined.
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    bool every = true;
+    for (int index = 0; index < 16; ++index) {
+        glLogicOp(GL_COPY);
+        glColor3ub(0x33, 0x55, 0xcc);
+        glRectf((float)index, 0.0f, (float)index + 1.0f, 1.0f);
+        glLogicOp(ops[index]);
+        glColor3ub(0xf0, 0x3c, 0xaa);
+        glRectf((float)index, 0.0f, (float)index + 1.0f, 1.0f);
+    }
+    glFinish();
+    for (int index = 0; index < 16; ++index) {
+        every = every && window_pixel(context, index, 0) == (expected[index] & 0xffffffu);
+    }
+    check(every, "each of the 16 operations combines the colour with the buffer");
+    glDisable(GL_COLOR_LOGIC_OP);
+    glColor3ub(0x10, 0x10, 0x10);
+    glRectf(0.0f, 0.0f, 1.0f, 1.0f);
+    glFinish();
+    check(window_pixel(context, 0, 0) == 0x101010, "off, blending is back");
+    // min(As, 1 - Ad) with destination alpha 1: the source adds nothing.
+    glBlendFunc(GL_SRC_ALPHA_SATURATE, GL_ONE);
+    glColor3ub(0xff, 0xff, 0xff);
+    glRectf(0.0f, 0.0f, 1.0f, 1.0f);
+    glFinish();
+    check(window_pixel(context, 0, 0) == 0x101010 && glGetError() == GL_NO_ERROR,
+        "GL_SRC_ALPHA_SATURATE is a source factor, zero without destination alpha");
+    glBlendFunc(GL_ONE, GL_SRC_ALPHA_SATURATE);
+    check(glGetError() == GL_INVALID_ENUM, "and not a destination one");
+    glLogicOp(GL_INVERT + 0x10);
+    check(glGetError() == GL_INVALID_ENUM, "an unknown operation is GL_INVALID_ENUM");
+    glNewList(1, GL_COMPILE);
+    glLogicOp(GL_NAND);
+    glEndList();
+    GLint op = 0;
+    glGetIntegerv(GL_LOGIC_OP_MODE, &op);
+    check(op == GL_SET, "a list holds it");
+    glCallList(1);
+    glGetIntegerv(GL_LOGIC_OP_MODE, &op);
+    check(op == GL_NAND && glGetError() == GL_NO_ERROR, "and sets it");
+}
+
+// --- Evaluators (OpenGL 1.1 §5.1) --------------------------------------------
+
+SXGL_CASE("5.1: evaluators", curves_state_and_errors)
+{
+    Context context(16, 16);
+    GLint value = 0;
+    glGetIntegerv(GL_MAX_EVAL_ORDER, &value);
+    check(value >= 8, "GL_MAX_EVAL_ORDER is at least 8");
+    GLfloat values[16] = {};
+    glGetMapfv(GL_MAP1_VERTEX_4, GL_COEFF, values);
+    check(values[0] == 0.0f && values[3] == 1.0f, "an undefined map is its initial point");
+    glGetMapfv(GL_MAP2_COLOR_4, GL_DOMAIN, values);
+    check(values[0] == 0.0f && values[1] == 1.0f && values[2] == 0.0f && values[3] == 1.0f, "and the unit domain");
+    glGetIntegerv(GL_MAP1_GRID_SEGMENTS, &value);
+    check(value == 1 && !glIsEnabled(GL_MAP1_VERTEX_3) && !glIsEnabled(GL_AUTO_NORMAL), "the grid has one segment");
+
+    const GLfloat curve[9] = {2, 2, 0, 8, 14, 0, 14, 2, 0};
+    glMap1f(GL_MAP2_VERTEX_3, 0, 1, 3, 3, curve);
+    check(glGetError() == GL_INVALID_ENUM, "a 2D target for glMap1 is GL_INVALID_ENUM");
+    glMap1f(GL_MAP1_VERTEX_3, 1, 1, 3, 3, curve);
+    check(glGetError() == GL_INVALID_VALUE, "an empty domain is GL_INVALID_VALUE");
+    glMap1f(GL_MAP1_VERTEX_3, 0, 1, 2, 3, curve);
+    check(glGetError() == GL_INVALID_VALUE, "a stride shorter than a point is GL_INVALID_VALUE");
+    glMap1f(GL_MAP1_VERTEX_3, 0, 1, 3, 0, curve);
+    check(glGetError() == GL_INVALID_VALUE, "order 0 is GL_INVALID_VALUE");
+    glMap1f(GL_MAP1_VERTEX_3, 0, 1, 3, 3, curve);
+    GLint order = 0;
+    glGetMapiv(GL_MAP1_VERTEX_3, GL_ORDER, &order);
+    glGetMapfv(GL_MAP1_VERTEX_3, GL_COEFF, values);
+    check(order == 3 && values[3] == 8.0f && values[4] == 14.0f && glGetError() == GL_NO_ERROR,
+        "the map is kept and returned");
+
+    primitive_view();
+    glEnable(GL_MAP1_VERTEX_3);
+    const GLfloat red_to_blue[8] = {1, 0, 0, 1, 0, 0, 1, 1};
+    glMap1f(GL_MAP1_COLOR_4, 0, 1, 4, 2, red_to_blue);
+    glEnable(GL_MAP1_COLOR_4);
+    glColor3f(0.0f, 1.0f, 0.0f);
+    glBegin(GL_POINTS);
+    glEvalCoord1f(0.5f);
+    glEnd();
+    glFinish();
+    const uint32_t middle = window_pixel(context, 8, 8);
+    check(near(channel(middle, 16), 0.5) && channel(middle, 8) == 0 && near(channel(middle, 0), 0.5),
+        "the curve's point, coloured by the colour map");
+    GLfloat current[4] = {};
+    glGetFloatv(GL_CURRENT_COLOR, current);
+    check(current[0] == 0.0f && current[1] == 1.0f, "evaluation leaves the current colour alone");
+    glDisable(GL_MAP1_COLOR_4);
+
+    glClear(GL_COLOR_BUFFER_BIT);
+    glMapGrid1f(4, 0.0f, 1.0f);
+    glEvalMesh1(GL_POINT, 0, 4);
+    glFinish();
+    check(lit_count(context, 0, 0, 15, 15) == 5 && window_pixel(context, 2, 2) != 0 &&
+            window_pixel(context, 14, 2) != 0 && window_pixel(context, 8, 8) != 0,
+        "glEvalMesh1 evaluates the grid's points, ends included");
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_POINTS);
+    glEvalPoint1(2);
+    glEnd();
+    glFinish();
+    check(lit_count(context, 0, 0, 15, 15) == 1 && window_pixel(context, 8, 8) != 0, "glEvalPoint1 is one grid point");
+    glEvalMesh1(GL_FILL, 0, 4);
+    check(glGetError() == GL_INVALID_ENUM, "glEvalMesh1 takes points or lines");
+    glBegin(GL_POINTS);
+    glEvalMesh1(GL_POINT, 0, 4);
+    glEnd();
+    check(glGetError() == GL_INVALID_OPERATION, "glEvalMesh1 inside glBegin is GL_INVALID_OPERATION");
+    glMapGrid1f(0, 0.0f, 1.0f);
+    check(glGetError() == GL_INVALID_VALUE, "a grid of no segments is GL_INVALID_VALUE");
+
+    // A list holds the map and the mesh.
+    const GLfloat line[6] = {1, 12.5f, 0, 15, 12.5f, 0};
+    glNewList(1, GL_COMPILE);
+    glMap1f(GL_MAP1_VERTEX_3, 0, 1, 3, 2, line);
+    glEvalMesh1(GL_LINE, 0, 4);
+    glEndList();
+    glGetMapiv(GL_MAP1_VERTEX_3, GL_ORDER, &order);
+    check(order == 3, "compiling does not define the map");
+    glClear(GL_COLOR_BUFFER_BIT);
+    glCallList(1);
+    glFinish();
+    glGetMapiv(GL_MAP1_VERTEX_3, GL_ORDER, &order);
+    check(order == 2 && lit_count(context, 0, 12, 15, 12) >= 13 && glGetError() == GL_NO_ERROR,
+        "calling it defines the map and draws the mesh");
+}
+
+SXGL_CASE("5.1: evaluators", surfaces_and_automatic_normals)
+{
+    Context context(16, 16);
+    primitive_view();
+    // A bilinear patch: u along x, v along y.
+    const GLfloat patch[12] = {2, 2, 0, 2, 14, 0, 14, 2, 0, 14, 14, 0};
+    glMap2f(GL_MAP2_VERTEX_3, 0, 1, 6, 2, 0, 1, 3, 2, patch);
+    glEnable(GL_MAP2_VERTEX_3);
+    glMapGrid2f(6, 0.0f, 1.0f, 6, 0.0f, 1.0f);
+    GLfloat domain[4] = {};
+    GLint segments[2] = {};
+    glGetFloatv(GL_MAP2_GRID_DOMAIN, domain);
+    glGetIntegerv(GL_MAP2_GRID_SEGMENTS, segments);
+    check(domain[1] == 1.0f && domain[3] == 1.0f && segments[0] == 6 && segments[1] == 6, "the 2D grid is kept");
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glEvalMesh2(GL_FILL, 0, 6, 0, 6);
+    glFinish();
+    check(lit_count(context, 2, 2, 13, 13) == 144 && lit_count(context, 0, 0, 15, 15) == 144,
+        "glEvalMesh2 fills the patch, exactly");
+    // Lines through pixel centres, every two pixels from 2.5.
+    const GLfloat centred[12] = {2.5f, 2.5f, 0, 2.5f, 14.5f, 0, 14.5f, 2.5f, 0, 14.5f, 14.5f, 0};
+    glMap2f(GL_MAP2_VERTEX_3, 0, 1, 6, 2, 0, 1, 3, 2, centred);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEvalMesh2(GL_LINE, 0, 6, 0, 6);
+    glFinish();
+    check(window_pixel(context, 4, 9) != 0 && window_pixel(context, 9, 6) != 0 && window_pixel(context, 5, 5) == 0,
+        "and draws its grid lines");
+    glMap2f(GL_MAP2_VERTEX_3, 0, 1, 6, 2, 0, 1, 3, 2, patch);
+
+    // Lit from +z: the automatic normal faces it one way round and not the
+    // other, and replaces the current normal only while evaluating.
+    glEnable(GL_LIGHTING);
+    glEnable(GL_LIGHT0);
+    const GLfloat from_front[4] = {0, 0, 1, 0};
+    glLightfv(GL_LIGHT0, GL_POSITION, from_front);
+    glNormal3f(0.0f, 0.0f, -1.0f);
+    glEnable(GL_AUTO_NORMAL);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEvalMesh2(GL_FILL, 0, 6, 0, 6);
+    glFinish();
+    const int facing = channel(window_pixel(context, 8, 8), 16);
+    const GLfloat flipped[12] = {2, 2, 0, 14, 2, 0, 2, 14, 0, 14, 14, 0};
+    glMap2f(GL_MAP2_VERTEX_3, 0, 1, 6, 2, 0, 1, 3, 2, flipped);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEvalMesh2(GL_FILL, 0, 6, 0, 6);
+    glFinish();
+    const int away = channel(window_pixel(context, 8, 8), 16);
+    GLfloat normal[3] = {};
+    glGetFloatv(GL_CURRENT_NORMAL, normal);
+    check(facing > 150 && away < 80, "GL_AUTO_NORMAL takes the cross product of the partial derivatives");
+    check(normal[2] == -1.0f, "and leaves the current normal alone");
+    glDisable(GL_AUTO_NORMAL);
+    const GLfloat towards[12] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
+    glMap2f(GL_MAP2_NORMAL, 0, 1, 6, 2, 0, 1, 3, 2, towards);
+    glEnable(GL_MAP2_NORMAL);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEvalMesh2(GL_FILL, 0, 6, 0, 6);
+    glFinish();
+    check(channel(window_pixel(context, 8, 8), 16) > 150, "without it, the normal map is evaluated");
+    glDisable(GL_LIGHTING);
+
+    glPushAttrib(GL_EVAL_BIT);
+    glDisable(GL_MAP2_VERTEX_3);
+    glEnable(GL_AUTO_NORMAL);
+    glMapGrid2f(2, 0.0f, 1.0f, 3, 0.0f, 1.0f);
+    glPopAttrib();
+    glGetIntegerv(GL_MAP2_GRID_SEGMENTS, segments);
+    check(glIsEnabled(GL_MAP2_VERTEX_3) && !glIsEnabled(GL_AUTO_NORMAL) && segments[0] == 6,
+        "GL_EVAL_BIT holds the enables and the grid");
+    glPushAttrib(GL_ENABLE_BIT);
+    glDisable(GL_MAP2_NORMAL);
+    glPopAttrib();
+    check(glIsEnabled(GL_MAP2_NORMAL), "and GL_ENABLE_BIT the enables");
+    glEvalMesh2(GL_LINE_STRIP, 0, 1, 0, 1);
+    check(glGetError() == GL_INVALID_ENUM, "glEvalMesh2 takes points, lines or fill");
+    glMap2f(GL_MAP2_VERTEX_3, 0, 1, 2, 2, 0, 1, 3, 2, patch);
+    check(glGetError() == GL_INVALID_VALUE, "a short u stride is GL_INVALID_VALUE");
+    double points[12];
+    for (int index = 0; index < 12; ++index) {
+        points[index] = patch[index];
+    }
+    glMap2d(GL_MAP2_VERTEX_3, 0, 1, 6, 2, 0, 1, 3, 2, points);
+    GLdouble coefficients[12] = {};
+    glGetMapdv(GL_MAP2_VERTEX_3, GL_COEFF, coefficients);
+    check(coefficients[3] == 2.0 && coefficients[4] == 14.0 && glGetError() == GL_NO_ERROR,
+        "glMap2d and glGetMapdv");
+}
+
+// --- Selection and feedback (OpenGL 1.1 §§5.2 and 5.3) ----------------------
+
+bool depth_near(GLuint got, double z)
+{
+    const double want = z * 4294967295.0;
+    return (double)got > want - 512.0 && (double)got < want + 512.0;
+}
+
+SXGL_CASE("5.2: selection", hit_records_name_stack_and_errors)
+{
+    Context context(16, 16);
+    primitive_view();
+    glClearColor(0.0f, 0.0f, 1.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    GLuint buffer[64] = {};
+    glRenderMode(GL_SELECT);
+    check(glGetError() == GL_INVALID_OPERATION, "selection needs a buffer");
+    glSelectBuffer(64, buffer);
+    GLint value = 0;
+    check(glRenderMode(GL_SELECT) == 0, "leaving GL_RENDER returns 0");
+    glGetIntegerv(GL_RENDER_MODE, &value);
+    check(value == GL_SELECT, "the mode is kept");
+    glSelectBuffer(64, buffer);
+    check(glGetError() == GL_INVALID_OPERATION, "the buffer cannot change in selection mode");
+    glInitNames();
+    glLoadName(1);
+    check(glGetError() == GL_INVALID_OPERATION, "glLoadName on an empty stack is GL_INVALID_OPERATION");
+    glPopName();
+    check(glGetError() == GL_STACK_UNDERFLOW, "glPopName on an empty stack underflows");
+    glPushName(0);
+    glLoadName(1);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glRectf(2.0f, 2.0f, 6.0f, 6.0f);
+    glLoadName(2);
+    glBegin(GL_POINTS);
+    glVertex3f(20.0f, 20.0f, 0.0f);
+    glEnd();
+    glLoadName(3);
+    glBegin(GL_LINES);
+    glVertex3f(1.0f, 8.0f, 0.5f);
+    glVertex3f(15.0f, 8.0f, -0.5f);
+    glEnd();
+    glPushName(7);
+    glRasterPos2f(4.0f, 4.0f);
+    glGetIntegerv(GL_NAME_STACK_DEPTH, &value);
+    check(value == 2, "the name stack's depth");
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_FRONT_AND_BACK);
+    glLoadName(9);
+    glRectf(2.0f, 2.0f, 6.0f, 6.0f);
+    glDisable(GL_CULL_FACE);
+    const GLint hits = glRenderMode(GL_RENDER);
+    check(hits == 3, "a record for each name set that something hit");
+    check(buffer[0] == 1 && depth_near(buffer[1], 0.5) && depth_near(buffer[2], 0.5) && buffer[3] == 1,
+        "the rectangle's record: one name, its depths");
+    check(buffer[4] == 1 && depth_near(buffer[5], 0.25) && depth_near(buffer[6], 0.75) && buffer[7] == 3,
+        "the line's: the nearest and farthest depth it reaches; the clipped point has none");
+    check(buffer[8] == 2 && depth_near(buffer[9], 0.5) && buffer[11] == 3 && buffer[12] == 7,
+        "a valid raster position hits, under the whole stack; a culled polygon does not");
+    glFinish();
+    check(window_pixel(context, 3, 3) == 0x0000ff && window_pixel(context, 8, 8) == 0x0000ff,
+        "selection draws nothing");
+
+    glPushName(5);
+    glGetIntegerv(GL_NAME_STACK_DEPTH, &value);
+    check(value == 0 && glGetError() == GL_NO_ERROR, "outside selection the name stack is left alone");
+    glSelectBuffer(3, buffer);
+    glRenderMode(GL_SELECT);
+    glPushName(4);
+    glRectf(2.0f, 2.0f, 6.0f, 6.0f);
+    check(glRenderMode(GL_RENDER) == -1, "a record that does not fit makes glRenderMode return -1");
+    glSelectBuffer(64, buffer);
+    glRenderMode(GL_SELECT);
+    for (int index = 0; index < 64; ++index) {
+        glPushName((GLuint)index);
+    }
+    check(glGetError() == GL_NO_ERROR, "the stack holds 64 names");
+    glPushName(64);
+    check(glGetError() == GL_STACK_OVERFLOW, "and no more");
+    glRenderMode(GL_RENDER);
+    glGetIntegerv(GL_MAX_NAME_STACK_DEPTH, &value);
+    check(value == 64, "GL_MAX_NAME_STACK_DEPTH");
+    glRenderMode(GL_LINE);
+    check(glGetError() == GL_INVALID_ENUM, "an unknown mode is GL_INVALID_ENUM");
+    GLvoid* pointer = nullptr;
+    glGetPointerv(GL_SELECTION_BUFFER_POINTER, &pointer);
+    glGetIntegerv(GL_SELECTION_BUFFER_SIZE, &value);
+    check(pointer == buffer && value == 64, "the buffer is queried");
+    glNewList(1, GL_COMPILE);
+    glPushName(3);
+    glEndList();
+    glRenderMode(GL_SELECT);
+    glCallList(1);
+    glGetIntegerv(GL_NAME_STACK_DEPTH, &value);
+    glRenderMode(GL_RENDER);
+    check(value == 1, "a list holds the name stack commands");
+}
+
+SXGL_CASE("5.3: feedback", tokens_and_vertices)
+{
+    Context context(16, 16);
+    primitive_view();
+    GLfloat buffer[128] = {};
+    glFeedbackBuffer(128, GL_LINE, buffer);
+    check(glGetError() == GL_INVALID_ENUM, "an unknown feedback type is GL_INVALID_ENUM");
+    glFeedbackBuffer(128, GL_3D_COLOR, buffer);
+    glRenderMode(GL_FEEDBACK);
+    glClearColor(0.0f, 0.0f, 1.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glColor3f(1.0f, 0.0f, 0.0f);
+    glBegin(GL_POINTS);
+    glVertex3f(4.0f, 5.0f, 0.0f);
+    glEnd();
+    glPassThrough(42.0f);
+    glColor3f(0.0f, 1.0f, 0.0f);
+    glBegin(GL_LINE_STRIP);
+    glVertex2f(1.0f, 1.0f);
+    glVertex2f(3.0f, 1.0f);
+    glVertex2f(3.0f, 3.0f);
+    glEnd();
+    glBegin(GL_TRIANGLES);
+    glVertex2f(-2.0f, 2.0f);
+    glVertex2f(6.0f, 2.0f);
+    glVertex2f(6.0f, 10.0f);
+    glEnd();
+    glRasterPos2f(3.0f, 3.0f);
+    glBitmap(0, 0, 0.0f, 0.0f, 1.0f, 0.0f, nullptr);
+    const GLint count = glRenderMode(GL_RENDER);
+    // A 3D_COLOR vertex is x, y, z and RGBA.
+    const GLfloat point[8] = {(GLfloat)GL_POINT_TOKEN, 4, 5, 0.5f, 1, 0, 0, 1};
+    check(std::memcmp(buffer, point, sizeof(point)) == 0, "a point: its token, window position, depth and colour");
+    check(buffer[8] == (GLfloat)GL_PASS_THROUGH_TOKEN && buffer[9] == 42.0f, "glPassThrough's marker");
+    check(buffer[10] == (GLfloat)GL_LINE_RESET_TOKEN && buffer[11] == 1.0f && buffer[18] == 3.0f &&
+            buffer[25] == (GLfloat)GL_LINE_TOKEN && buffer[26] == 3.0f && buffer[34] == 3.0f,
+        "a strip: the first segment resets the stipple, the next does not");
+    // The triangle loses its corner left of x = 0: four vertices.
+    check(buffer[40] == (GLfloat)GL_POLYGON_TOKEN && buffer[41] == 4.0f, "a clipped polygon, whole");
+    check(buffer[42 + 4 * 7] == (GLfloat)GL_BITMAP_TOKEN && buffer[42 + 4 * 7 + 1] == 3.0f,
+        "a bitmap: its token and the raster position");
+    check(count == 42 + 4 * 7 + 8, "glRenderMode returns how many values it wrote");
+    GLfloat raster[4] = {};
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, raster);
+    check(raster[0] == 4.0f, "the bitmap still moves the raster position");
+    glFinish();
+    check(window_pixel(context, 0, 0) == 0 && lit_count(context, 0, 0, 15, 15) == 0,
+        "feedback draws nothing, and glClear clears nothing");
+
+    glFeedbackBuffer(128, GL_4D_COLOR_TEXTURE, buffer);
+    glRenderMode(GL_FEEDBACK);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    glTexCoord4f(0.25f, 0.5f, 0.0f, 2.0f);
+    glRectf(2.0f, 2.0f, 6.0f, 6.0f);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    const GLint outline = glRenderMode(GL_RENDER);
+    // 4D_COLOR_TEXTURE: x, y, z, w, RGBA, STRQ: 12 values a vertex.
+    check(outline == 4 * (1 + 2 * 12) && buffer[0] == (GLfloat)GL_LINE_RESET_TOKEN &&
+            buffer[25] == (GLfloat)GL_LINE_TOKEN && buffer[4] == 1.0f && buffer[9] == 0.25f && buffer[12] == 2.0f,
+        "a polygon drawn as lines feeds back its edges, with w and texture coordinates");
+    glFeedbackBuffer(4, GL_2D, buffer);
+    glRenderMode(GL_FEEDBACK);
+    glRectf(2.0f, 2.0f, 6.0f, 6.0f);
+    check(glRenderMode(GL_RENDER) == -1, "values that do not fit make glRenderMode return -1");
+    GLvoid* pointer = nullptr;
+    GLint value = 0;
+    glGetPointerv(GL_FEEDBACK_BUFFER_POINTER, &pointer);
+    glGetIntegerv(GL_FEEDBACK_BUFFER_TYPE, &value);
+    check(pointer == buffer && value == GL_2D && glGetError() == GL_NO_ERROR, "the buffer is queried");
 }
 
 } // namespace

@@ -90,6 +90,7 @@ struct sxgl_gpu_state {
     int blend;
     GLenum blend_source;
     GLenum blend_destination;
+    GLenum logic_op; /* 0, or the opcode while GL_COLOR_LOGIC_OP is on: it replaces blending */
     uint32_t colour_mask; /* RGB write enables */
     int fog;
     float fog_colour[4];

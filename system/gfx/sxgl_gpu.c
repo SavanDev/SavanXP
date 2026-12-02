@@ -669,6 +669,7 @@ static uint32_t sxgl_gpu_blend_factor(GLenum factor)
         /* The backing resource's alpha byte is not a GL destination channel. */
         return PIPE_BLENDFACTOR_ONE;
     case GL_ONE_MINUS_DST_ALPHA:
+    case GL_SRC_ALPHA_SATURATE: /* min(As, 1 - Ad), with Ad = 1 */
         return PIPE_BLENDFACTOR_ZERO;
     case GL_DST_COLOR:
         return PIPE_BLENDFACTOR_DST_COLOR;
@@ -679,13 +680,22 @@ static uint32_t sxgl_gpu_blend_factor(GLenum factor)
     }
 }
 
-static void sxgl_gpu_emit_blend(struct sxgl_gpu* gpu, int enabled, GLenum source, GLenum destination, uint32_t mask)
+static void sxgl_gpu_emit_blend(
+    struct sxgl_gpu* gpu, int enabled, GLenum source, GLenum destination, uint32_t mask, GLenum logic_op)
 {
     uint32_t payload[VIRGL_OBJ_BLEND_SIZE - 1u];
     uint32_t src = sxgl_gpu_blend_factor(source);
     uint32_t dst = sxgl_gpu_blend_factor(destination);
 
     memset(payload, 0, sizeof(payload));
+    if (logic_op != 0u) {
+        /* Gallium's function is GL's truth table with its bits reversed. */
+        uint32_t table = (uint32_t)(logic_op - GL_CLEAR);
+        uint32_t function = ((table & 1u) << 3) | ((table & 2u) << 1) | ((table & 4u) >> 1) | ((table & 8u) >> 3);
+        payload[0] = VIRGL_OBJ_BLEND_S0_LOGICOP_ENABLE(1);
+        payload[1] = VIRGL_OBJ_BLEND_S1_LOGICOP_FUNC(function);
+        enabled = 0;
+    }
     payload[2] = VIRGL_OBJ_BLEND_S2_BLEND_ENABLE(enabled) | VIRGL_OBJ_BLEND_S2_RGB_FUNC(PIPE_BLEND_ADD) |
         VIRGL_OBJ_BLEND_S2_RGB_SRC_FACTOR(src) | VIRGL_OBJ_BLEND_S2_RGB_DST_FACTOR(dst) |
         VIRGL_OBJ_BLEND_S2_ALPHA_FUNC(PIPE_BLEND_ADD) | VIRGL_OBJ_BLEND_S2_ALPHA_SRC_FACTOR(src) |
@@ -1277,8 +1287,10 @@ static void sxgl_gpu_apply(struct sxgl_gpu* gpu, const struct sxgl_gpu_state* st
         sxgl_gpu_emit_stencil_ref(gpu, (uint32_t)state->stencil.reference);
     }
     if (old == 0 || old->blend != state->blend || old->blend_source != state->blend_source ||
-        old->blend_destination != state->blend_destination || old->colour_mask != state->colour_mask) {
-        sxgl_gpu_emit_blend(gpu, state->blend, state->blend_source, state->blend_destination, state->colour_mask);
+        old->blend_destination != state->blend_destination || old->colour_mask != state->colour_mask ||
+        old->logic_op != state->logic_op) {
+        sxgl_gpu_emit_blend(gpu, state->blend, state->blend_source, state->blend_destination, state->colour_mask,
+            state->logic_op);
     }
     memset(gpu->constants, 0, sizeof(gpu->constants));
     if (state->texture != 0) {

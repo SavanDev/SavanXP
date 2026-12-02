@@ -4,11 +4,11 @@ SxGL is the platform's 3D rasterizer: an implementation of OpenGL
 fixed-function, in software and on the GPU. Why it exists, why it sits beside
 SxGFX and not on top of it, and how it was built are in
 [SXGL_ROADMAP.md](../roadmaps/done/SXGL_ROADMAP.md). It was built as a subset
-of OpenGL 1.1 shaped by its consumers; its target now is OpenGL's own
-versions, 1.1 complete first, and the order of that work is
+of OpenGL 1.1 shaped by its consumers, and is now OpenGL 1.1 complete, every
+entry point and token, on both backends; the versions after it are
 [SXGL_VERSIONS_ROADMAP.md](../roadmaps/open/SXGL_VERSIONS_ROADMAP.md). This
-document is the reference: what is in today, what is not, and where SxGL still
-differs from the specification.
+document is the reference: what is in, the pixel format, and where SxGL
+differs from the specification where it is free to.
 
 | | |
 |---|---|
@@ -45,7 +45,7 @@ entry points implemented, and resolves them by name with
 `sxgl_get_proc_address`, as `ref_gl` and most renderers do. One table,
 `system/gfx/sxgl_procs.c`, answers that lookup and builds `GL_EXTENSIONS`, so
 an extension cannot be advertised without its entry points. `GL_VERSION_1_1`
-is not defined until 1.1 is complete. `sdk/glsmoke` (`./build.sh smoke
+is defined: every 1.1 call is there. `sdk/glsmoke` (`./build.sh smoke
 gl-smoke`) maps the library with `dlopen` and draws the same frame as SxGL
 linked into the program; `sunlibtest` maps it from SUN.
 
@@ -409,6 +409,69 @@ SxGL exposes an RGB visual with destination alpha equal to one and uses the
 bitmap's top byte for presentation. Source alpha still participates in
 fragment tests and blending.
 
+**Logic operations.** `glLogicOp` with its 16 operations,
+`GL_COLOR_LOGIC_OP` and `GL_LOGIC_OP_MODE`. While on, the operation replaces
+blending: the fragment's colour is combined with the buffer's bit by bit,
+then the colour mask applies. It applies to every fragment, pixel
+rectangles and bitmaps too, and not to clears. Software runs it in the
+generic span; VirGL sets Gallium's logic operation in the blend state, whose
+function is GL's truth table with its bits reversed.
+
+**Buffers.** The pixel format is double-buffered (`GL_DOUBLEBUFFER` is
+true) with one colour image, which the program presents after
+`sxgl_swap_buffers` (see "Where it differs"). `glDrawBuffer` and
+`glReadBuffer` take `GL_FRONT`, `GL_BACK`, `GL_LEFT`, `GL_FRONT_LEFT` and
+`GL_BACK_LEFT`, and `glDrawBuffer` also `GL_FRONT_AND_BACK` and `GL_NONE`,
+which writes no colour, drawn or cleared. Right and auxiliary buffers do not
+exist: naming one is `GL_INVALID_OPERATION`. There is no accumulation buffer
+(zero accumulation bits): `glClearAccum` keeps its value for
+`GL_ACCUM_CLEAR_VALUE`, `glClear` with `GL_ACCUM_BUFFER_BIT` does nothing,
+and `glAccum` is `GL_INVALID_OPERATION`, as the specification says for a
+format without one. Colour index mode is not provided: `glIndexMask`,
+`glClearIndex` and `GL_INDEX_LOGIC_OP` keep their state for the queries and
+the attribute groups, and touch no pixel. `GL_DITHER` starts enabled and
+changes nothing: with eight bits a channel, SxGL does not dither.
+
+**Evaluators.** `glMap1` and `glMap2` (`f`, `d`) for the nine targets of
+each, `glGetMap` (`f`, `d`, `i`; `GL_COEFF`, `GL_ORDER`, `GL_DOMAIN`), the
+eight `glEvalCoord`, `glMapGrid1` and `glMapGrid2`, `glEvalPoint1` and
+`glEvalPoint2`, `glEvalMesh1` and `glEvalMesh2`, the `GL_MAP1_*` and
+`GL_MAP2_*` enables and `GL_AUTO_NORMAL`; orders up to 30
+(`GL_MAX_EVAL_ORDER`).
+
+- They are a front end: `glEvalCoord` evaluates the enabled maps (Bezier,
+  by de Casteljau) on the CPU and issues the vertex as `glVertex` would, so
+  both backends draw what comes out as any other geometry. The evaluated
+  colour, normal, texture coordinates and index stand in for the current ones
+  for that vertex and leave them as they were (section 5.1). The vertex and
+  texture maps of the highest dimension enabled win.
+- `GL_AUTO_NORMAL` makes a 2D vertex map's normal the normalized cross
+  product of its partial derivatives in u and v, those of the projected
+  point for `GL_MAP2_VERTEX_4`.
+- `glEvalMesh` issues the primitives of section 5.1: a quad strip a row for
+  `GL_FILL`, line strips both ways for `GL_LINE`, points; the last grid
+  point of a row is the domain's end exactly. A list keeps a map's control
+  points packed, as floats.
+
+**Selection and feedback.** `glRenderMode` (`GL_RENDER`, `GL_SELECT`,
+`GL_FEEDBACK`), `glSelectBuffer`, the name stack (`glInitNames`,
+`glLoadName`, `glPushName`, `glPopName`, 64 deep), `glFeedbackBuffer` with
+its five types, and `glPassThrough`.
+
+- Primitives go through transform, lighting, clipping and culling as when
+  rendering, and stop where rasterization would begin. Nothing reaches the
+  colour, depth or stencil buffers, on either backend: `glClear` too does
+  nothing outside `GL_RENDER`.
+- Selection: a point, line or polygon left after clipping and culling, or
+  a valid raster position, is a hit; a record (the names, the least and
+  greatest window depth, scaled to 2^32 - 1) is written when the name stack
+  changes or the mode is left. Feedback: each point, line, polygon (whole,
+  after clipping) and `glBitmap`, `glDrawPixels`, `glCopyPixels` writes its
+  token and vertices; the first segment of a strip, of each independent line
+  and of a polygon's outline is `GL_LINE_RESET_TOKEN`.
+- `glRenderMode` returns the hit records or values written, or -1 when they
+  did not fit.
+
 **Display lists.** `glNewList` (`GL_COMPILE`, `GL_COMPILE_AND_EXECUTE`),
 `glEndList`, `glCallList`, `glCallLists` (the ten name types), `glListBase`,
 `glGenLists`, `glDeleteLists`, `glIsList`, and the `GL_LIST_BASE`,
@@ -453,11 +516,10 @@ fragment tests and blending.
 - While `GL_COLOR_MATERIAL` is on after the pop, the material takes the
   current colour, as it does whenever either changes.
 
-**Queries.** `glGetError`, `glGetString` (`GL_VERSION` is `"1.1 SxGL
-subset"`), and `glGetBooleanv`, `glGetIntegerv`, `glGetFloatv` and
+**Queries.** `glGetError`, `glGetString` (`GL_VERSION` is `"1.1 SxGL"`), and `glGetBooleanv`, `glGetIntegerv`, `glGetFloatv` and
 `glGetDoublev`, which convert what one function, `sxgl_query`, answers: every
 capability and client array, the state of every attribute group, and the pixel
-format. Not yet: `GL_DOUBLEBUFFER` and the point and line size ranges.
+format.
 `glGetTexParameter`, `glGetTexLevelParameter`, `glGetTexImage`,
 `glGetTexEnv`, `glGetPointerv`, `glIsTexture`, `glAreTexturesResident`,
 `glIsEnabled`. `glFlush` and `glFinish` return at once, because
@@ -472,9 +534,15 @@ missing capability, as no mipmaps, normals always normalized and one material
 for both faces already did in step 1. "What is absent is absent" stays for
 good.
 
-- **What is absent is absent.** A capability, parameter or mode outside the
-  subset raises `GL_INVALID_ENUM` (and says so in the debug sink). Nothing is
-  accepted and silently ignored except hints.
+- **What is absent is absent.** A capability, parameter or mode OpenGL 1.1
+  does not have raises `GL_INVALID_ENUM` (and says so in the debug sink). Nothing is
+  accepted and silently ignored except what the specification allows to be:
+  hints, dithering, and the colour index state of an RGBA format.
+- **The front and the back buffer are one image.** SxGL draws into the
+  caller's bitmap, which the program presents; it has no way to reach what is
+  on screen. Drawing to `GL_FRONT` therefore draws where `GL_BACK` does and
+  shows when the program next presents, and after a swap the back buffer
+  holds the frame just presented rather than undefined contents.
 - **Minification versus magnification without mipmaps is per triangle.** For
   a minification filter that does not mipmap, the specialized spans keep one
   filter for a whole triangle, chosen from the texel area it covers against

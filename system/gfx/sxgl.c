@@ -1,7 +1,7 @@
 /* SxGL: the software rasterizer behind sxgfx/sxgl.h.
  *
- * The design is in docs/roadmaps/done/SXGL_ROADMAP.md and the subset in
- * docs/desktop/SXGL.md. Four stages, in the order a vertex goes through them:
+ * The design is in docs/roadmaps/done/SXGL_ROADMAP.md and what it implements
+ * in docs/desktop/SXGL.md. Four stages, in the order a vertex goes through them:
  *
  *   1. Vertex: modelview, lighting, fog factor, projection -- per vertex, in
  *      float, at the moment glVertex (or an array element) arrives.
@@ -43,6 +43,10 @@
 /* Levels 0 (1024) to 10 (1x1); the GPU backend takes as many. */
 #define SXGL_MAX_TEXTURE_LEVELS SXGL_GPU_MAX_LEVELS
 #define SXGL_MAX_CLIP_PLANES 6
+/* Evaluators: nine maps of each dimension, of up to this order. */
+#define SXGL_MAPS 9
+#define SXGL_MAX_EVAL_ORDER 30
+#define SXGL_MAX_NAME_STACK 64
 /* The frustum's six planes, then the program's. */
 #define SXGL_FRUSTUM_PLANES 6
 #define SXGL_PLANES (SXGL_FRUSTUM_PLANES + SXGL_MAX_CLIP_PLANES)
@@ -192,6 +196,9 @@ struct sxgl_window_vertex {
 /* Antialiasing: each fragment's coverage, in sixteenths, multiplies its alpha.
  * Generic only. */
 #define SXGL_F_COVERAGE 0x80000u
+/* GL_COLOR_LOGIC_OP: the colour is combined with the buffer's bit by bit,
+ * instead of blended. Generic only. */
+#define SXGL_F_LOGIC_OP 0x100000u
 
 struct sxgl_span {
     uint32_t* colour;
@@ -232,6 +239,7 @@ struct sxgl_pipeline {
     int alpha_threshold; /* alpha >= threshold passes, for GREATER/GEQUAL */
     GLenum blend_source;
     GLenum blend_destination;
+    GLenum logic_op;
     GLenum texture_env;
     int texture_env_rule; /* SXGL_ENV_* */
     int texture_env_colour[4]; /* 0..255 */
@@ -457,6 +465,45 @@ struct sxgl_context {
     int damage_y1;
 
     struct sxgl_stats stats;
+    /* Cold: the framebuffer's rarely changed state, evaluators, selection and
+     * feedback, after the state every draw reads. The framebuffer: one colour
+     * image, which the front and the back both name (sxgl_drawn_mask). */
+    GLenum draw_buffer;
+    GLenum read_buffer;
+    int dither;
+    int colour_logic_op;
+    int index_logic_op; /* colour index mode only: kept, no effect */
+    GLenum logic_op_mode;
+    float accum_clear[4]; /* no accumulation buffer to clear */
+    GLuint index_mask; /* colour index mode only */
+    float clear_index;
+    /* Evaluators: [0] the 1D maps, [1] the 2D ones (sxgl_map_slot). */
+    struct sxgl_map {
+        int order[2]; /* u, and v for a 2D map */
+        float domain[4]; /* u1, u2, v1, v2 */
+        float* points; /* u-major, packed; NULL until defined: k_sxgl_map_initial */
+    } maps[2][SXGL_MAPS];
+    int map_enabled[2][SXGL_MAPS];
+    int auto_normal;
+    /* Selection and feedback: what GL_SELECT and GL_FEEDBACK write. The
+     * counts run past the sizes, which is how an overflow shows. */
+    GLenum render_mode;
+    GLuint* select_buffer;
+    size_t select_size;
+    size_t select_count;
+    GLuint select_hits;
+    int select_hit; /* a primitive hit since the name stack last changed */
+    float select_min, select_max;
+    GLuint name_stack[SXGL_MAX_NAME_STACK];
+    int name_depth;
+    GLfloat* feedback_buffer;
+    size_t feedback_size;
+    size_t feedback_count;
+    GLenum feedback_type;
+    int feedback_reset; /* the next segment starts a strip: GL_LINE_RESET_TOKEN */
+    int grid_segments[3]; /* 1D n; 2D n and m */
+    float grid1_domain[2];
+    float grid2_domain[4];
 };
 
 static struct sxgl_context* g_sxgl_current;
@@ -954,6 +1001,11 @@ struct sxgl_context* sxgl_context_create_ex(const struct sx_bitmap* colour, unsi
     context->stencil_state.value_mask = SXGL_STENCIL_MASK;
     context->stencil_state.write_mask = SXGL_STENCIL_MASK;
     context->colour_mask = SXGL_COLOR_MASK_RGB | SXGL_COLOR_MASK_A;
+    context->draw_buffer = GL_BACK;
+    context->read_buffer = GL_BACK;
+    context->dither = 1;
+    context->logic_op_mode = GL_COPY;
+    context->index_mask = ~(GLuint)0;
     context->cull_mode = GL_BACK;
     context->front_face = GL_CCW;
     context->shade_model = GL_SMOOTH;
@@ -1026,6 +1078,22 @@ struct sxgl_context* sxgl_context_create_ex(const struct sx_bitmap* colour, unsi
     context->current_normal[2] = 1.0f;
     context->current_tex[3] = 1.0f;
     context->current_index = 1.0f;
+    for (index = 0; index < SXGL_MAPS; ++index) {
+        int dimension;
+        for (dimension = 0; dimension < 2; ++dimension) {
+            context->maps[dimension][index].order[0] = 1;
+            context->maps[dimension][index].order[1] = 1;
+            context->maps[dimension][index].domain[1] = 1.0f;
+            context->maps[dimension][index].domain[3] = 1.0f;
+        }
+    }
+    context->grid_segments[0] = context->grid_segments[1] = context->grid_segments[2] = 1;
+    context->render_mode = GL_RENDER;
+    context->feedback_type = GL_2D;
+    context->select_min = 1.0f;
+    context->grid1_domain[1] = 1.0f;
+    context->grid2_domain[1] = 1.0f;
+    context->grid2_domain[3] = 1.0f;
     context->raster.index = 1.0f;
 
     context->damage_x0 = context->width;
@@ -1071,6 +1139,13 @@ int sxgl_context_resize(struct sxgl_context* context, const struct sx_bitmap* co
     return 0;
 }
 
+static void sxgl_maps_free(struct sxgl_context* context);
+static void sxgl_feedback_point(struct sxgl_context* context, const struct sxgl_vertex* vertex);
+static void sxgl_feedback_line(struct sxgl_context* context, const struct sxgl_vertex* a, const struct sxgl_vertex* b);
+static void sxgl_feedback_polygon(struct sxgl_context* context, const struct sxgl_vertex* vertices, int count);
+static void sxgl_feedback_pixels(struct sxgl_context* context, GLenum token);
+static void sxgl_select_hit(struct sxgl_context* context, float z);
+
 void sxgl_context_destroy(struct sxgl_context* context)
 {
     GLuint index;
@@ -1098,6 +1173,7 @@ void sxgl_context_destroy(struct sxgl_context* context)
     }
     free(context->textures);
     free(context->polygon_vertices);
+    sxgl_maps_free(context);
     free(context->depth);
     free(context->stencil);
     free(context);
@@ -1225,10 +1301,9 @@ const GLubyte* glGetString(GLenum name)
     case GL_RENDERER:
         return (const GLubyte*)(context->gpu != 0 ? "SxGL on virgl" : "SxGL software rasterizer");
     case GL_VERSION:
-        /* Not "1.1": the subset is documented, and a version string that
-         * claims the whole of 1.1 would send a port looking for calls that
-         * are not here. */
-        return (const GLubyte*)"1.1 SxGL subset";
+        /* All of OpenGL 1.1 (docs/roadmaps/open/SXGL_VERSIONS_ROADMAP.md,
+         * step 1): every call, on both backends. */
+        return (const GLubyte*)"1.1 SxGL";
     case GL_EXTENSIONS:
         return (const GLubyte*)sxgl_extension_string();
     default:
@@ -1378,6 +1453,19 @@ static int sxgl_get_pixel_integer(const struct sxgl_context* context, GLenum nam
     case GL_INDEX_ARRAY_STRIDE: *out = context->index_array.stride; return 1;
     case GL_EDGE_FLAG_ARRAY_STRIDE: *out = context->edge_flag_array.stride; return 1;
     case GL_FOG_HINT: *out = (GLint)context->fog_hint; return 1;
+    case GL_DRAW_BUFFER: *out = (GLint)context->draw_buffer; return 1;
+    case GL_READ_BUFFER: *out = (GLint)context->read_buffer; return 1;
+    case GL_LOGIC_OP_MODE: *out = (GLint)context->logic_op_mode; return 1;
+    case GL_INDEX_WRITEMASK: *out = (GLint)context->index_mask; return 1;
+    case GL_DOUBLEBUFFER: *out = 1; return 1;
+    case GL_MAX_EVAL_ORDER: *out = SXGL_MAX_EVAL_ORDER; return 1;
+    case GL_RENDER_MODE: *out = (GLint)context->render_mode; return 1;
+    case GL_NAME_STACK_DEPTH: *out = context->name_depth; return 1;
+    case GL_MAX_NAME_STACK_DEPTH: *out = SXGL_MAX_NAME_STACK; return 1;
+    case GL_SELECTION_BUFFER_SIZE: *out = (GLint)context->select_size; return 1;
+    case GL_FEEDBACK_BUFFER_SIZE: *out = (GLint)context->feedback_size; return 1;
+    case GL_FEEDBACK_BUFFER_TYPE: *out = (GLint)context->feedback_type; return 1;
+    case GL_MAP1_GRID_SEGMENTS: *out = context->grid_segments[0]; return 1;
     case GL_POINT_SMOOTH_HINT:
     case GL_LINE_SMOOTH_HINT:
     case GL_POLYGON_SMOOTH_HINT: *out = (GLint)context->smooth_hint[name - GL_POINT_SMOOTH_HINT]; return 1;
@@ -1432,6 +1520,23 @@ static int sxgl_get_state(struct sxgl_context* context, GLenum name, float out[4
         out[1] = context->depth_far;
         *colour = 1;
         return 2;
+    case GL_ACCUM_CLEAR_VALUE:
+        memcpy(out, context->accum_clear, sizeof(context->accum_clear));
+        *colour = 1;
+        return 4;
+    case GL_INDEX_CLEAR_VALUE:
+        out[0] = context->clear_index;
+        return 1;
+    case GL_MAP2_GRID_SEGMENTS:
+        out[0] = (float)context->grid_segments[1];
+        out[1] = (float)context->grid_segments[2];
+        return 2;
+    case GL_MAP1_GRID_DOMAIN:
+        memcpy(out, context->grid1_domain, sizeof(context->grid1_domain));
+        return 2;
+    case GL_MAP2_GRID_DOMAIN:
+        memcpy(out, context->grid2_domain, sizeof(context->grid2_domain));
+        return 4;
     case GL_ALPHA_TEST_REF:
         out[0] = context->alpha_reference;
         *colour = 1;
@@ -1764,6 +1869,14 @@ static int* sxgl_capability(struct sxgl_context* context, GLenum capability)
         return &context->line_stipple;
     case GL_POLYGON_STIPPLE:
         return &context->polygon_stipple;
+    case GL_DITHER:
+        return &context->dither;
+    case GL_AUTO_NORMAL:
+        return &context->auto_normal;
+    case GL_COLOR_LOGIC_OP:
+        return &context->colour_logic_op;
+    case GL_INDEX_LOGIC_OP:
+        return &context->index_logic_op;
     case GL_POINT_SMOOTH:
         return &context->point_smooth;
     case GL_LINE_SMOOTH:
@@ -1786,6 +1899,12 @@ static int* sxgl_capability(struct sxgl_context* context, GLenum capability)
         if (capability >= GL_LIGHT0 && capability < GL_LIGHT0 + SXGL_MAX_LIGHTS) {
             return &context->lights[capability - GL_LIGHT0].enabled;
         }
+        if (capability >= GL_MAP1_COLOR_4 && capability <= GL_MAP1_VERTEX_4) {
+            return &context->map_enabled[0][capability - GL_MAP1_COLOR_4];
+        }
+        if (capability >= GL_MAP2_COLOR_4 && capability <= GL_MAP2_VERTEX_4) {
+            return &context->map_enabled[1][capability - GL_MAP2_COLOR_4];
+        }
         return 0;
     }
 }
@@ -1802,7 +1921,7 @@ static void sxgl_set_capability(GLenum capability, int value, const char* call)
     }
     flag = sxgl_capability(context, capability);
     if (flag == 0) {
-        sxgl_raise(context, GL_INVALID_ENUM, call, "capability not in the subset");
+        sxgl_raise(context, GL_INVALID_ENUM, call, "not a capability of OpenGL 1.1");
         return;
     }
     *flag = value;
@@ -1976,6 +2095,8 @@ static uint32_t sxgl_rgb_write_mask(uint32_t mask)
         ((mask & SXGL_COLOR_MASK_B) ? 0x000000ffu : 0u);
 }
 
+static uint32_t sxgl_drawn_mask(const struct sxgl_context* context);
+
 void glClear(GLbitfield mask)
 {
     SXGL_SAVE(glClear, "u", (unsigned)mask);
@@ -1990,15 +2111,21 @@ void glClear(GLbitfield mask)
     if (context == 0) {
         return;
     }
-    if ((mask & ~(GLbitfield)(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)) != 0) {
-        sxgl_raise(context, GL_INVALID_VALUE, "glClear", "only colour, depth and stencil buffers exist");
+    /* Clearing the accumulation buffer, which does not exist, does nothing. */
+    if ((mask & ~(GLbitfield)(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT |
+                     GL_ACCUM_BUFFER_BIT)) != 0) {
+        sxgl_raise(context, GL_INVALID_VALUE, "glClear", "not a buffer bit");
+        return;
+    }
+    /* Selection and feedback write no pixels, cleared ones neither. */
+    if (context->render_mode != GL_RENDER) {
         return;
     }
     sxgl_write_region(context, &x0, &y0, &x1, &y1);
     if (x0 >= x1 || y0 >= y1) {
         return;
     }
-    colour_mask = (mask & GL_COLOR_BUFFER_BIT) ? context->colour_mask & SXGL_COLOR_MASK_RGB : 0u;
+    colour_mask = (mask & GL_COLOR_BUFFER_BIT) ? sxgl_drawn_mask(context) & SXGL_COLOR_MASK_RGB : 0u;
     clear_depth = (mask & GL_DEPTH_BUFFER_BIT) != 0 && context->depth_mask;
     stencil_mask = (mask & GL_STENCIL_BUFFER_BIT) ? (uint8_t)context->stencil_state.write_mask : 0u;
     if (context->gpu != 0) {
@@ -2443,6 +2570,145 @@ void glColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha
     }
 }
 
+/* The colour channels a fragment writes: none when the draw buffer is none. */
+static uint32_t sxgl_drawn_mask(const struct sxgl_context* context)
+{
+    return context->draw_buffer == GL_NONE ? 0u : context->colour_mask;
+}
+
+void glLogicOp(GLenum opcode)
+{
+    SXGL_SAVE(glLogicOp, "u", (unsigned)opcode);
+    struct sxgl_context* context = sxgl_enter("glLogicOp");
+
+    if (context == 0) {
+        return;
+    }
+    if (opcode < GL_CLEAR || opcode > GL_SET) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glLogicOp", 0);
+        return;
+    }
+    context->logic_op_mode = opcode;
+    context->pipeline_dirty = 1;
+}
+
+/* What a buffer name in glDrawBuffer or glReadBuffer means here: 1 when it
+ * names the colour image, 0 when it names only buffers that do not exist
+ * (the right ones, the auxiliary ones), -1 when it is no buffer name. */
+static int sxgl_buffer_name(GLenum mode)
+{
+    switch (mode) {
+    case GL_FRONT:
+    case GL_BACK:
+    case GL_LEFT:
+    case GL_FRONT_LEFT:
+    case GL_BACK_LEFT:
+    case GL_FRONT_AND_BACK:
+        return 1;
+    case GL_RIGHT:
+    case GL_FRONT_RIGHT:
+    case GL_BACK_RIGHT:
+    case GL_AUX0:
+    case GL_AUX1:
+    case GL_AUX2:
+    case GL_AUX3:
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+void glDrawBuffer(GLenum mode)
+{
+    SXGL_SAVE(glDrawBuffer, "u", (unsigned)mode);
+    struct sxgl_context* context = sxgl_enter("glDrawBuffer");
+    int name = mode == GL_NONE ? 1 : sxgl_buffer_name(mode);
+
+    if (context == 0) {
+        return;
+    }
+    if (name < 0) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glDrawBuffer", 0);
+        return;
+    }
+    if (name == 0) {
+        sxgl_raise(context, GL_INVALID_OPERATION, "glDrawBuffer", "no right or auxiliary buffers");
+        return;
+    }
+    context->draw_buffer = mode;
+    context->pipeline_dirty = 1;
+}
+
+void glReadBuffer(GLenum mode)
+{
+    SXGL_SAVE(glReadBuffer, "u", (unsigned)mode);
+    struct sxgl_context* context = sxgl_enter("glReadBuffer");
+    int name = mode == GL_FRONT_AND_BACK ? -1 : sxgl_buffer_name(mode);
+
+    if (context == 0) {
+        return;
+    }
+    if (name < 0) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glReadBuffer", 0);
+        return;
+    }
+    if (name == 0) {
+        sxgl_raise(context, GL_INVALID_OPERATION, "glReadBuffer", "no right or auxiliary buffers");
+        return;
+    }
+    context->read_buffer = mode;
+}
+
+void glAccum(GLenum op, GLfloat value)
+{
+    SXGL_SAVE(glAccum, "ud", (unsigned)op, (double)value);
+    struct sxgl_context* context = sxgl_enter("glAccum");
+
+    (void)value;
+    if (context == 0) {
+        return;
+    }
+    if (op != GL_ACCUM && op != GL_LOAD && op != GL_RETURN && op != GL_MULT && op != GL_ADD) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glAccum", 0);
+        return;
+    }
+    sxgl_raise(context, GL_INVALID_OPERATION, "glAccum", "the pixel format has no accumulation buffer");
+}
+
+void glClearAccum(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
+{
+    SXGL_SAVE(glClearAccum, "dddd", (double)red, (double)green, (double)blue, (double)alpha);
+    struct sxgl_context* context = sxgl_enter("glClearAccum");
+
+    if (context == 0) {
+        return;
+    }
+    /* Clamped to [-1, 1], as the accumulation buffer's values are. */
+    sxgl_set4(context->accum_clear, red < -1.0f ? -1.0f : (red > 1.0f ? 1.0f : red),
+        green < -1.0f ? -1.0f : (green > 1.0f ? 1.0f : green), blue < -1.0f ? -1.0f : (blue > 1.0f ? 1.0f : blue),
+        alpha < -1.0f ? -1.0f : (alpha > 1.0f ? 1.0f : alpha));
+}
+
+void glIndexMask(GLuint mask)
+{
+    SXGL_SAVE(glIndexMask, "u", (unsigned)mask);
+    struct sxgl_context* context = sxgl_enter("glIndexMask");
+
+    if (context != 0) {
+        context->index_mask = mask;
+    }
+}
+
+void glClearIndex(GLfloat c)
+{
+    SXGL_SAVE(glClearIndex, "d", (double)c);
+    struct sxgl_context* context = sxgl_enter("glClearIndex");
+
+    if (context != 0) {
+        context->clear_index = c;
+    }
+}
+
 void glCullFace(GLenum mode)
 {
     SXGL_SAVE(glCullFace, "u", (unsigned)mode);
@@ -2529,7 +2795,9 @@ void glBlendFunc(GLenum source_factor, GLenum destination_factor)
     if (context == 0) {
         return;
     }
-    if (!sxgl_valid_blend_factor(source_factor) || !sxgl_valid_blend_factor(destination_factor)) {
+    /* GL_SRC_ALPHA_SATURATE is a source factor only. */
+    if ((!sxgl_valid_blend_factor(source_factor) && source_factor != GL_SRC_ALPHA_SATURATE) ||
+        !sxgl_valid_blend_factor(destination_factor)) {
         sxgl_raise(context, GL_INVALID_ENUM, "glBlendFunc", 0);
         return;
     }
@@ -3162,7 +3430,7 @@ static void sxgl_fog_scalar(struct sxgl_context* context, GLenum name, float val
         context->fog_index = value;
         return;
     default:
-        sxgl_raise(context, GL_INVALID_ENUM, call, "parameter not in the subset");
+        sxgl_raise(context, GL_INVALID_ENUM, call, "not a parameter of this call");
         return;
     }
 }
@@ -4683,7 +4951,7 @@ void glTexParameteri(GLenum target, GLenum name, GLint value)
         }
         break;
     default:
-        sxgl_raise(context, GL_INVALID_ENUM, "glTexParameteri", "parameter not in the subset");
+        sxgl_raise(context, GL_INVALID_ENUM, "glTexParameteri", "not a parameter of this call");
         return;
     }
     context->pipeline_dirty = 1;
@@ -4822,7 +5090,7 @@ static int sxgl_get_tex_parameter(GLenum target, GLenum name, float out[4], int*
         *colour = 1;
         return 4;
     default:
-        sxgl_raise(context, GL_INVALID_ENUM, call, "parameter not in the subset");
+        sxgl_raise(context, GL_INVALID_ENUM, call, "not a parameter of this call");
         return 0;
     }
 }
@@ -5425,6 +5693,9 @@ static inline int sxgl_blend_factor(GLenum factor, int s, int d, int alpha)
         return d + (d >> 7);
     case GL_ONE_MINUS_DST_COLOR:
         return 256 - (d + (d >> 7));
+    case GL_SRC_ALPHA_SATURATE:
+        /* min(As, 1 - Ad), and destination alpha is 1. */
+        return 0;
     default:
         return 0;
     }
@@ -5475,6 +5746,29 @@ static __attribute__((noinline)) void sxgl_perspective_segment(const struct sxgl
 /* The one inner loop. Every specialized routine is this function with
  * `features` a compile-time constant, so each `if (features & ...)` folds away;
  * the generic routine is the same code with the features read at run time. */
+/* A logic operation on packed pixels, source s and destination d. */
+static uint32_t sxgl_logic(GLenum op, uint32_t s, uint32_t d)
+{
+    switch (op) {
+    case GL_CLEAR: return 0u;
+    case GL_AND: return s & d;
+    case GL_AND_REVERSE: return s & ~d;
+    case GL_AND_INVERTED: return ~s & d;
+    case GL_NOOP: return d;
+    case GL_XOR: return s ^ d;
+    case GL_OR: return s | d;
+    case GL_NOR: return ~(s | d);
+    case GL_EQUIV: return ~(s ^ d);
+    case GL_INVERT: return ~d;
+    case GL_OR_REVERSE: return s | ~d;
+    case GL_COPY_INVERTED: return ~s;
+    case GL_OR_INVERTED: return ~s | d;
+    case GL_NAND: return ~(s & d);
+    case GL_SET: return ~0u;
+    default: return s;
+    }
+}
+
 static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
     const struct sxgl_pipeline* pipeline, const struct sxgl_span* span, const uint32_t features)
 {
@@ -5688,7 +5982,13 @@ static inline __attribute__((always_inline)) uint64_t sxgl_span_core(
                 cb = (cb * f + pipeline->fog_blue * (256 - f)) >> 8;
             }
 
-            if (features & SXGL_F_BLEND) {
+            if (features & SXGL_F_LOGIC_OP) {
+                uint32_t source = ((uint32_t)cr << 16) | ((uint32_t)cg << 8) | (uint32_t)cb;
+                uint32_t rgb = sxgl_logic(pipeline->logic_op, source, colour[x]);
+                cr = (int)((rgb >> 16) & 0xffu);
+                cg = (int)((rgb >> 8) & 0xffu);
+                cb = (int)(rgb & 0xffu);
+            } else if (features & SXGL_F_BLEND) {
                 uint32_t destination = colour[x];
                 int old_r = (int)((destination >> 16) & 0xffu);
                 int old_g = (int)((destination >> 8) & 0xffu);
@@ -5858,7 +6158,7 @@ static void sxgl_validate(struct sxgl_context* context)
     }
     memset(pipeline, 0, sizeof(*pipeline));
     pipeline->alpha_bits = context->alpha_bits;
-    pipeline->rgb_write_mask = sxgl_rgb_write_mask(context->colour_mask);
+    pipeline->rgb_write_mask = sxgl_rgb_write_mask(sxgl_drawn_mask(context));
     if (pipeline->rgb_write_mask != 0x00ffffffu) {
         features |= SXGL_F_COLOUR_MASK;
     }
@@ -5924,7 +6224,14 @@ static void sxgl_validate(struct sxgl_context* context)
             generic = 1;
         }
     }
-    if (context->blend && !(context->blend_source == GL_ONE && context->blend_destination == GL_ZERO)) {
+    if (context->colour_logic_op) {
+        /* It replaces blending (section 4.1.7). */
+        if (context->logic_op_mode != GL_COPY) {
+            features |= SXGL_F_LOGIC_OP;
+            pipeline->logic_op = context->logic_op_mode;
+            generic = 1;
+        }
+    } else if (context->blend && !(context->blend_source == GL_ONE && context->blend_destination == GL_ZERO)) {
         features |= SXGL_F_BLEND;
         pipeline->blend_source = context->blend_source;
         pipeline->blend_destination = context->blend_destination;
@@ -6540,7 +6847,10 @@ static void sxgl_gpu_state(struct sxgl_context* context, struct sxgl_gpu_state* 
     state->blend = context->blend;
     state->blend_source = context->blend_source;
     state->blend_destination = context->blend_destination;
-    state->colour_mask = context->colour_mask & SXGL_COLOR_MASK_RGB;
+    state->colour_mask = sxgl_drawn_mask(context) & SXGL_COLOR_MASK_RGB;
+    if (context->colour_logic_op) {
+        state->logic_op = context->logic_op_mode;
+    }
     state->fog = context->fog;
     if (context->fog) {
         memcpy(state->fog_colour, context->fog_colour, sizeof(state->fog_colour));
@@ -7125,6 +7435,10 @@ static void sxgl_draw_point(struct sxgl_context* context, const struct sxgl_vert
     if (!sxgl_primitive_window(context, vertex, &window)) {
         return;
     }
+    if (context->render_mode != GL_RENDER) {
+        sxgl_feedback_point(context, vertex);
+        return;
+    }
     if (context->point_smooth) {
         sxgl_draw_smooth_point(context, &window);
         return;
@@ -7311,6 +7625,10 @@ static void sxgl_draw_line(struct sxgl_context* context, const struct sxgl_verte
         }
     }
     if (!sxgl_primitive_window(context, &clipped[0], &p) || !sxgl_primitive_window(context, &clipped[1], &q)) {
+        return;
+    }
+    if (context->render_mode != GL_RENDER) {
+        sxgl_feedback_line(context, &clipped[0], &clipped[1]);
         return;
     }
     dx = q.x - p.x;
@@ -7682,6 +8000,11 @@ static void sxgl_draw_polygon(struct sxgl_context* context, const struct sxgl_ve
         return;
     }
     mode = context->polygon_mode[front ? 0 : 1];
+    if (mode == GL_FILL && context->render_mode != GL_RENDER) {
+        sxgl_feedback_polygon(context, buffers[current], count);
+        free(allocation);
+        return;
+    }
     if (mode == GL_FILL && context->polygon_smooth) {
         sxgl_raster_smooth_polygon(context, window, count,
             context->polygon_offset_fill && context->depth_test ? sxgl_polygon_depth_offset(context, window, count)
@@ -7719,6 +8042,7 @@ static void sxgl_draw_polygon(struct sxgl_context* context, const struct sxgl_ve
     }
     /* The boundary is one line loop: the stipple runs on round it. */
     context->line_stipple_phase = 0;
+    context->feedback_reset = 1;
     for (index = 0; index < count; ++index) {
         const struct sxgl_vertex* vertex = &buffers[current][index];
         if (!vertex->edge) {
@@ -8056,6 +8380,9 @@ static void sxgl_raster_pos(float x, float y, float z, float w, const char* call
     context->raster.distance = fabsf(eye[2] / (eye[3] != 0.0f ? eye[3] : 1.0f));
     context->raster.index = context->current_index;
     context->raster.valid = 1;
+    if (context->render_mode == GL_SELECT) {
+        sxgl_select_hit(context, window.z);
+    }
 }
 
 #define SXGL_RASTER_POS(suffix, type)                                                                    \
@@ -8344,6 +8671,10 @@ void glDrawPixels(GLsizei width, GLsizei height, GLenum format, GLenum type, con
         !sxgl_pixel_layout(context, &layout, context->unpack, format, type, width, height, "glDrawPixels")) {
         return;
     }
+    if (context->render_mode != GL_RENDER) {
+        sxgl_feedback_pixels(context, GL_DRAW_PIXEL_TOKEN);
+        return;
+    }
     if (context->raster.valid && width > 0 && height > 0 && pixels != 0) {
         sxgl_draw_pixel_source(context, &source);
     }
@@ -8368,6 +8699,10 @@ void glCopyPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum type)
     case GL_STENCIL: source.format = GL_STENCIL_INDEX; break;
     default:
         sxgl_raise(context, GL_INVALID_ENUM, "glCopyPixels", "invalid copy type");
+        return;
+    }
+    if (context->render_mode != GL_RENDER) {
+        sxgl_feedback_pixels(context, GL_COPY_PIXEL_TOKEN);
         return;
     }
     if (!context->raster.valid ||
@@ -8416,6 +8751,12 @@ void glBitmap(GLsizei width, GLsizei height, GLfloat xorig, GLfloat yorig, GLflo
         return;
     }
     if (!context->raster.valid) {
+        return;
+    }
+    if (context->render_mode != GL_RENDER) {
+        sxgl_feedback_pixels(context, GL_BITMAP_TOKEN);
+        context->raster.position[0] += xmove;
+        context->raster.position[1] += ymove;
         return;
     }
     left = floor((double)context->raster.position[0] - xorig);
@@ -8513,7 +8854,8 @@ static void sxgl_assemble(struct sxgl_context* context, const struct sxgl_vertex
 
     /* Points or lines for either face, or smooth polygons: whole polygons,
      * with their edges. */
-    if (context->polygon_mode[0] != GL_FILL || context->polygon_mode[1] != GL_FILL || context->polygon_smooth) {
+    if (context->polygon_mode[0] != GL_FILL || context->polygon_mode[1] != GL_FILL || context->polygon_smooth ||
+        context->render_mode != GL_RENDER) {
         switch (context->primitive) {
         case GL_TRIANGLES:
             held[count] = *vertex;
@@ -8818,6 +9160,7 @@ void glBegin(GLenum mode)
     context->polygon_count = 0;
     context->polygon_out_of_memory = 0;
     context->line_stipple_phase = 0;
+    context->feedback_reset = 1;
 }
 
 void glEnd(void)
@@ -9248,6 +9591,12 @@ void glGetPointerv(GLenum name, GLvoid** out)
     case GL_EDGE_FLAG_ARRAY_POINTER:
         array = &context->edge_flag_array;
         break;
+    case GL_SELECTION_BUFFER_POINTER:
+        *out = context->select_buffer;
+        return;
+    case GL_FEEDBACK_BUFFER_POINTER:
+        *out = context->feedback_buffer;
+        return;
     default:
         sxgl_raise(context, GL_INVALID_ENUM, "glGetPointerv", 0);
         return;
@@ -9775,7 +10124,11 @@ static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context
         COPY(polygon_offset_factor);
         COPY(polygon_offset_units);
     }
+    if (mask & GL_ACCUM_BUFFER_BIT) {
+        COPY(accum_clear);
+    }
     if (mask & GL_PIXEL_MODE_BIT) {
+        COPY(read_buffer);
         /* Not the pixel maps. */
         COPY(transfer.scale);
         COPY(transfer.bias);
@@ -9850,6 +10203,9 @@ static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context
         COPY(point_smooth);
         COPY(line_smooth);
         COPY(polygon_smooth);
+        COPY(dither);
+        COPY(colour_logic_op);
+        COPY(index_logic_op);
         COPY(texture_1d);
         COPY(texture_2d);
         for (index = 0; index < 4; ++index) {
@@ -9858,8 +10214,24 @@ static void sxgl_copy_attribs(struct sxgl_context* to, const struct sxgl_context
         for (index = 0; index < SXGL_MAX_LIGHTS; ++index) {
             COPY(lights[index].enabled);
         }
+        COPY(map_enabled);
+        COPY(auto_normal);
+    }
+    if (mask & GL_EVAL_BIT) {
+        COPY(map_enabled);
+        COPY(auto_normal);
+        COPY(grid_segments);
+        COPY(grid1_domain);
+        COPY(grid2_domain);
     }
     if (mask & GL_COLOR_BUFFER_BIT) {
+        COPY(draw_buffer);
+        COPY(dither);
+        COPY(colour_logic_op);
+        COPY(index_logic_op);
+        COPY(logic_op_mode);
+        COPY(index_mask);
+        COPY(clear_index);
         COPY(alpha_test);
         COPY(alpha_func);
         COPY(alpha_reference);
@@ -10029,4 +10401,895 @@ void glPopClientAttrib(void)
         context->index_array = entry->arrays[4];
         context->edge_flag_array = entry->arrays[5];
     }
+}
+
+/* ------------------------------------------------------------------------
+ * Evaluators (section 5.1)
+ * ------------------------------------------------------------------------ */
+
+/* Slot order of the maps, as their targets run: GL_MAP1_COLOR_4 + slot. */
+enum { SXGL_MAP_COLOUR, SXGL_MAP_INDEX, SXGL_MAP_NORMAL, SXGL_MAP_TEX1, SXGL_MAP_TEX2, SXGL_MAP_TEX3, SXGL_MAP_TEX4,
+    SXGL_MAP_VERTEX3, SXGL_MAP_VERTEX4 };
+static const int k_sxgl_map_size[SXGL_MAPS] = {4, 1, 3, 1, 2, 3, 4, 3, 4};
+/* What an undefined map evaluates to: its one control point. */
+static const float k_sxgl_map_initial[SXGL_MAPS][4] = {{1, 1, 1, 1}, {1, 0, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 0},
+    {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 1}, {0, 0, 0, 0}, {0, 0, 0, 1}};
+
+/* The map a target names, and whether it is 1D or 2D; -1 for no map. */
+static int sxgl_map_slot(GLenum target, int* dimensions)
+{
+    if (target >= GL_MAP1_COLOR_4 && target <= GL_MAP1_VERTEX_4) {
+        *dimensions = 1;
+        return (int)(target - GL_MAP1_COLOR_4);
+    }
+    if (target >= GL_MAP2_COLOR_4 && target <= GL_MAP2_VERTEX_4) {
+        *dimensions = 2;
+        return (int)(target - GL_MAP2_COLOR_4);
+    }
+    return -1;
+}
+
+static void sxgl_maps_free(struct sxgl_context* context)
+{
+    int dimension, slot;
+
+    for (dimension = 0; dimension < 2; ++dimension) {
+        for (slot = 0; slot < SXGL_MAPS; ++slot) {
+            free(context->maps[dimension][slot].points);
+            context->maps[dimension][slot].points = 0;
+        }
+    }
+}
+
+/* Validates and stores a map; `point(i, j, c)` reads the caller's control
+ * points, i along u and j along v. */
+static void sxgl_define_map(GLenum target, float u1, float u2, GLint ustride, GLint uorder, float v1, float v2,
+    GLint vstride, GLint vorder, const float* fpoints, const double* dpoints, int want, const char* call)
+{
+    struct sxgl_context* context = sxgl_enter(call);
+    struct sxgl_map* map;
+    float* points;
+    int dimensions = 0;
+    int slot = sxgl_map_slot(target, &dimensions);
+    int size, i, j, c;
+
+    if (context == 0) {
+        return;
+    }
+    if (slot < 0 || dimensions != want) {
+        sxgl_raise(context, GL_INVALID_ENUM, call, "not a map target");
+        return;
+    }
+    size = k_sxgl_map_size[slot];
+    if (u1 == u2 || (want == 2 && v1 == v2)) {
+        sxgl_raise(context, GL_INVALID_VALUE, call, "an empty domain");
+        return;
+    }
+    if (ustride < size || (want == 2 && vstride < size)) {
+        sxgl_raise(context, GL_INVALID_VALUE, call, "a stride shorter than a point");
+        return;
+    }
+    if (uorder < 1 || uorder > SXGL_MAX_EVAL_ORDER || vorder < 1 || vorder > SXGL_MAX_EVAL_ORDER) {
+        sxgl_raise(context, GL_INVALID_VALUE, call, "an order outside 1 to GL_MAX_EVAL_ORDER");
+        return;
+    }
+    if (fpoints == 0 && dpoints == 0) {
+        return;
+    }
+    points = (float*)malloc((size_t)uorder * (size_t)vorder * (size_t)size * sizeof(float));
+    if (points == 0) {
+        sxgl_raise(context, GL_OUT_OF_MEMORY, call, "the control points");
+        return;
+    }
+    for (i = 0; i < uorder; ++i) {
+        for (j = 0; j < vorder; ++j) {
+            for (c = 0; c < size; ++c) {
+                size_t at = (size_t)i * (size_t)ustride + (size_t)j * (size_t)vstride + (size_t)c;
+                points[((size_t)i * (size_t)vorder + (size_t)j) * (size_t)size + (size_t)c] =
+                    fpoints != 0 ? fpoints[at] : (float)dpoints[at];
+            }
+        }
+    }
+    map = &context->maps[dimensions - 1][slot];
+    free(map->points);
+    map->points = points;
+    map->order[0] = uorder;
+    map->order[1] = vorder;
+    map->domain[0] = u1;
+    map->domain[1] = u2;
+    map->domain[2] = want == 2 ? v1 : 0.0f;
+    map->domain[3] = want == 2 ? v2 : 1.0f;
+}
+
+/* A list keeps the points packed, as floats, `size` apart along v and
+ * `size * vorder` along u; it records nothing it could not read. */
+static void sxgl_save_map(GLenum target, float u1, float u2, GLint ustride, GLint uorder, float v1, float v2,
+    GLint vstride, GLint vorder, const float* fpoints, const double* dpoints, int want)
+{
+    int dimensions = 0;
+    int slot = sxgl_map_slot(target, &dimensions);
+    int size = slot >= 0 ? k_sxgl_map_size[slot] : 0;
+    int valid = slot >= 0 && dimensions == want && uorder >= 1 && uorder <= SXGL_MAX_EVAL_ORDER && vorder >= 1 &&
+        vorder <= SXGL_MAX_EVAL_ORDER && ustride >= size && (want == 1 || vstride >= size) &&
+        (fpoints != 0 || dpoints != 0);
+    size_t count = valid ? (size_t)uorder * (size_t)vorder * (size_t)size : 0u;
+    float* packed = count != 0 ? (float*)malloc(count * sizeof(float)) : 0;
+    int i, j, c;
+
+    for (i = 0; packed != 0 && i < uorder; ++i) {
+        for (j = 0; j < vorder; ++j) {
+            for (c = 0; c < size; ++c) {
+                size_t at = (size_t)i * (size_t)ustride + (size_t)j * (size_t)vstride + (size_t)c;
+                packed[((size_t)i * (size_t)vorder + (size_t)j) * (size_t)size + (size_t)c] =
+                    fpoints != 0 ? fpoints[at] : (float)dpoints[at];
+            }
+        }
+    }
+    if (valid && packed == 0) {
+        g_sxgl_current->lists.out_of_memory = 1;
+        return;
+    }
+    if (want == 1) {
+        sxgl_list_record(&g_sxgl_current->lists, SXGL_OP_glMap1f, "uddiib", (unsigned)target, (double)u1, (double)u2,
+            (unsigned)(valid ? size : ustride), (unsigned)uorder, (const void*)packed, count * sizeof(float));
+    } else {
+        sxgl_list_record(&g_sxgl_current->lists, SXGL_OP_glMap2f, "uddiiddiib", (unsigned)target, (double)u1,
+            (double)u2, (unsigned)(valid ? size * vorder : ustride), (unsigned)uorder, (double)v1, (double)v2,
+            (unsigned)(valid ? size : vstride), (unsigned)vorder, (const void*)packed, count * sizeof(float));
+    }
+    free(packed);
+}
+
+void glMap1f(GLenum target, GLfloat u1, GLfloat u2, GLint stride, GLint order, const GLfloat* points)
+{
+    if (sxgl_recording()) {
+        sxgl_save_map(target, u1, u2, stride, order, 0.0f, 1.0f, 0, 1, points, 0, 1);
+        return;
+    }
+    sxgl_define_map(target, u1, u2, stride, order, 0.0f, 1.0f, 0, 1, points, 0, 1, "glMap1f");
+}
+
+void glMap1d(GLenum target, GLdouble u1, GLdouble u2, GLint stride, GLint order, const GLdouble* points)
+{
+    if (sxgl_recording()) {
+        sxgl_save_map(target, (float)u1, (float)u2, stride, order, 0.0f, 1.0f, 0, 1, 0, points, 1);
+        return;
+    }
+    sxgl_define_map(target, (float)u1, (float)u2, stride, order, 0.0f, 1.0f, 0, 1, 0, points, 1, "glMap1d");
+}
+
+void glMap2f(GLenum target, GLfloat u1, GLfloat u2, GLint ustride, GLint uorder, GLfloat v1, GLfloat v2,
+    GLint vstride, GLint vorder, const GLfloat* points)
+{
+    if (sxgl_recording()) {
+        sxgl_save_map(target, u1, u2, ustride, uorder, v1, v2, vstride, vorder, points, 0, 2);
+        return;
+    }
+    sxgl_define_map(target, u1, u2, ustride, uorder, v1, v2, vstride, vorder, points, 0, 2, "glMap2f");
+}
+
+void glMap2d(GLenum target, GLdouble u1, GLdouble u2, GLint ustride, GLint uorder, GLdouble v1, GLdouble v2,
+    GLint vstride, GLint vorder, const GLdouble* points)
+{
+    if (sxgl_recording()) {
+        sxgl_save_map(target, (float)u1, (float)u2, ustride, uorder, (float)v1, (float)v2, vstride, vorder, 0,
+            points, 2);
+        return;
+    }
+    sxgl_define_map(target, (float)u1, (float)u2, ustride, uorder, (float)v1, (float)v2, vstride, vorder, 0, points,
+        2, "glMap2d");
+}
+
+/* What glGetMap answers, as floats; the count, or 0 after an error. */
+static int sxgl_get_map(GLenum target, GLenum query, float* out, size_t room, const char* call)
+{
+    struct sxgl_context* context = sxgl_enter(call);
+    const struct sxgl_map* map;
+    int dimensions = 0;
+    int slot = sxgl_map_slot(target, &dimensions);
+    size_t count, index;
+
+    if (context == 0) {
+        return 0;
+    }
+    if (slot < 0 || (query != GL_COEFF && query != GL_ORDER && query != GL_DOMAIN)) {
+        sxgl_raise(context, GL_INVALID_ENUM, call, 0);
+        return 0;
+    }
+    map = &context->maps[dimensions - 1][slot];
+    if (query == GL_ORDER) {
+        out[0] = (float)map->order[0];
+        out[1] = (float)map->order[1];
+        return dimensions;
+    }
+    if (query == GL_DOMAIN) {
+        memcpy(out, map->domain, 4 * sizeof(float));
+        return 2 * dimensions;
+    }
+    count = (size_t)map->order[0] * (size_t)map->order[1] * (size_t)k_sxgl_map_size[slot];
+    for (index = 0; index < count && index < room; ++index) {
+        out[index] = map->points != 0 ? map->points[index] : k_sxgl_map_initial[slot][index];
+    }
+    return (int)count;
+}
+
+#define SXGL_MAP_ROOM (SXGL_MAX_EVAL_ORDER * SXGL_MAX_EVAL_ORDER * 4)
+
+void glGetMapfv(GLenum target, GLenum query, GLfloat* v)
+{
+    static float values[SXGL_MAP_ROOM];
+    int count = sxgl_get_map(target, query, values, SXGL_MAP_ROOM, "glGetMapfv");
+
+    if (count > 0) {
+        memcpy(v, values, (size_t)count * sizeof(float));
+    }
+}
+
+void glGetMapdv(GLenum target, GLenum query, GLdouble* v)
+{
+    static float values[SXGL_MAP_ROOM];
+    int count = sxgl_get_map(target, query, values, SXGL_MAP_ROOM, "glGetMapdv");
+    int index;
+
+    for (index = 0; index < count; ++index) {
+        v[index] = (GLdouble)values[index];
+    }
+}
+
+void glGetMapiv(GLenum target, GLenum query, GLint* v)
+{
+    static float values[SXGL_MAP_ROOM];
+    int count = sxgl_get_map(target, query, values, SXGL_MAP_ROOM, "glGetMapiv");
+    int index;
+
+    for (index = 0; index < count; ++index) {
+        v[index] = (GLint)lroundf(values[index]);
+    }
+}
+
+/* The Bezier curve of `order` points `stride` floats apart, each of `size`
+ * floats, at t (de Casteljau), and its derivative in t when asked. */
+static void sxgl_bezier(const float* points, int order, int stride, int size, float t, float* out, float* derivative)
+{
+    float work[SXGL_MAX_EVAL_ORDER][4];
+    int level, i, c;
+
+    for (i = 0; i < order; ++i) {
+        for (c = 0; c < size; ++c) {
+            work[i][c] = points[i * stride + c];
+        }
+    }
+    for (c = 0; c < size && derivative != 0; ++c) {
+        derivative[c] = 0.0f;
+    }
+    for (level = order - 1; level >= 1; --level) {
+        if (level == 1 && derivative != 0) {
+            /* The last two points' difference, times the degree. */
+            for (c = 0; c < size; ++c) {
+                derivative[c] = (float)(order - 1) * (work[1][c] - work[0][c]);
+            }
+        }
+        for (i = 0; i < level; ++i) {
+            for (c = 0; c < size; ++c) {
+                work[i][c] += t * (work[i + 1][c] - work[i][c]);
+            }
+        }
+    }
+    for (c = 0; c < size; ++c) {
+        out[c] = work[0][c];
+    }
+}
+
+/* A map at (u, v), with its partial derivatives in u and v when asked. */
+static void sxgl_map_at(const struct sxgl_map* map, int slot, int dimensions, float u, float v, float out[4],
+    float du[4], float dv[4])
+{
+    int size = k_sxgl_map_size[slot];
+    float s = (u - map->domain[0]) / (map->domain[1] - map->domain[0]);
+    float t = (v - map->domain[2]) / (map->domain[3] - map->domain[2]);
+    int c;
+
+    if (map->points == 0) {
+        for (c = 0; c < 4; ++c) {
+            out[c] = k_sxgl_map_initial[slot][c];
+            if (du != 0) {
+                du[c] = 0.0f;
+                dv[c] = 0.0f;
+            }
+        }
+        return;
+    }
+    if (dimensions == 1) {
+        sxgl_bezier(map->points, map->order[0], size, size, s, out, 0);
+        return;
+    }
+    {
+        /* Each row along v first, then the rows along u. */
+        float rows[SXGL_MAX_EVAL_ORDER][4];
+        float row_slopes[SXGL_MAX_EVAL_ORDER][4];
+        int i;
+
+        for (i = 0; i < map->order[0]; ++i) {
+            sxgl_bezier(map->points + (size_t)i * (size_t)map->order[1] * (size_t)size, map->order[1], size, size, t,
+                rows[i], du != 0 ? row_slopes[i] : 0);
+        }
+        sxgl_bezier(&rows[0][0], map->order[0], 4, size, s, out, du);
+        if (du != 0) {
+            sxgl_bezier(&row_slopes[0][0], map->order[0], 4, size, s, dv, 0);
+            for (c = 0; c < size; ++c) {
+                du[c] /= map->domain[1] - map->domain[0];
+                dv[c] /= map->domain[3] - map->domain[2];
+            }
+        }
+    }
+}
+
+/* glEvalCoord: the enabled maps' values stand in for the current ones for
+ * one vertex, which they do not change (section 5.1). The highest-dimension
+ * texture and vertex maps win. */
+static void sxgl_eval(struct sxgl_context* context, int dimensions, float u, float v)
+{
+    const struct sxgl_map* maps = context->maps[dimensions - 1];
+    const int* enabled = context->map_enabled[dimensions - 1];
+    float colour[4], normal[3], tex[4], index = context->current_index;
+    float value[4], du[4], dv[4];
+    int vertex_slot = enabled[SXGL_MAP_VERTEX4] ? SXGL_MAP_VERTEX4 : enabled[SXGL_MAP_VERTEX3] ? SXGL_MAP_VERTEX3 : -1;
+    int slot, c;
+
+    memcpy(colour, context->current_colour, sizeof(colour));
+    memcpy(normal, context->current_normal, sizeof(normal));
+    memcpy(tex, context->current_tex, sizeof(tex));
+    if (enabled[SXGL_MAP_COLOUR]) {
+        sxgl_map_at(&maps[SXGL_MAP_COLOUR], SXGL_MAP_COLOUR, dimensions, u, v, context->current_colour, 0, 0);
+        sxgl_track_colour(context);
+    }
+    if (enabled[SXGL_MAP_INDEX]) {
+        sxgl_map_at(&maps[SXGL_MAP_INDEX], SXGL_MAP_INDEX, dimensions, u, v, value, 0, 0);
+        context->current_index = value[0];
+    }
+    if (dimensions == 2 && context->auto_normal && vertex_slot >= 0) {
+        float p[4];
+        sxgl_map_at(&maps[vertex_slot], vertex_slot, 2, u, v, p, du, dv);
+        if (vertex_slot == SXGL_MAP_VERTEX4) {
+            /* The derivatives of p / w, times w squared. */
+            for (c = 0; c < 3; ++c) {
+                du[c] = du[c] * p[3] - p[c] * du[3];
+                dv[c] = dv[c] * p[3] - p[c] * dv[3];
+            }
+        }
+        {
+            float n[3] = {du[1] * dv[2] - du[2] * dv[1], du[2] * dv[0] - du[0] * dv[2], du[0] * dv[1] - du[1] * dv[0]};
+            float length = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            for (c = 0; c < 3; ++c) {
+                context->current_normal[c] = length > 0.0f ? n[c] / length : n[c];
+            }
+        }
+    } else if (enabled[SXGL_MAP_NORMAL]) {
+        sxgl_map_at(&maps[SXGL_MAP_NORMAL], SXGL_MAP_NORMAL, dimensions, u, v, value, 0, 0);
+        memcpy(context->current_normal, value, sizeof(context->current_normal));
+    }
+    for (slot = SXGL_MAP_TEX4; slot >= SXGL_MAP_TEX1; --slot) {
+        if (enabled[slot]) {
+            float coordinates[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            sxgl_map_at(&maps[slot], slot, dimensions, u, v, value, 0, 0);
+            memcpy(coordinates, value, (size_t)k_sxgl_map_size[slot] * sizeof(float));
+            memcpy(context->current_tex, coordinates, sizeof(coordinates));
+            break;
+        }
+    }
+    if (vertex_slot >= 0) {
+        sxgl_map_at(&maps[vertex_slot], vertex_slot, dimensions, u, v, value, 0, 0);
+        if (!context->inside_begin) {
+            sxgl_raise(context, GL_INVALID_OPERATION, "glEvalCoord", "outside glBegin/glEnd");
+        } else {
+            sxgl_vertex4(context, value[0], value[1], value[2], vertex_slot == SXGL_MAP_VERTEX4 ? value[3] : 1.0f);
+        }
+    }
+    memcpy(context->current_colour, colour, sizeof(colour));
+    memcpy(context->current_normal, normal, sizeof(normal));
+    memcpy(context->current_tex, tex, sizeof(tex));
+    context->current_index = index;
+    if (enabled[SXGL_MAP_COLOUR]) {
+        sxgl_track_colour(context);
+    }
+}
+
+void glEvalCoord1d(GLdouble u)
+{
+    SXGL_SAVE(glEvalCoord1d, "d", (double)u);
+    if (g_sxgl_current != 0) {
+        sxgl_eval(g_sxgl_current, 1, (float)u, 0.0f);
+    }
+}
+
+void glEvalCoord2d(GLdouble u, GLdouble v)
+{
+    SXGL_SAVE(glEvalCoord2d, "dd", (double)u, (double)v);
+    if (g_sxgl_current != 0) {
+        sxgl_eval(g_sxgl_current, 2, (float)u, (float)v);
+    }
+}
+
+void glEvalCoord1f(GLfloat u)
+{
+    glEvalCoord1d(u);
+}
+
+void glEvalCoord1fv(const GLfloat* u)
+{
+    glEvalCoord1d(u[0]);
+}
+
+void glEvalCoord1dv(const GLdouble* u)
+{
+    glEvalCoord1d(u[0]);
+}
+
+void glEvalCoord2f(GLfloat u, GLfloat v)
+{
+    glEvalCoord2d(u, v);
+}
+
+void glEvalCoord2fv(const GLfloat* u)
+{
+    glEvalCoord2d(u[0], u[1]);
+}
+
+void glEvalCoord2dv(const GLdouble* u)
+{
+    glEvalCoord2d(u[0], u[1]);
+}
+
+void glMapGrid1d(GLint un, GLdouble u1, GLdouble u2)
+{
+    SXGL_SAVE(glMapGrid1d, "udd", (unsigned)un, (double)u1, (double)u2);
+    struct sxgl_context* context = sxgl_enter("glMapGrid1");
+
+    if (context == 0) {
+        return;
+    }
+    if (un <= 0) {
+        sxgl_raise(context, GL_INVALID_VALUE, "glMapGrid1", "no segments");
+        return;
+    }
+    context->grid_segments[0] = un;
+    context->grid1_domain[0] = (float)u1;
+    context->grid1_domain[1] = (float)u2;
+}
+
+void glMapGrid1f(GLint un, GLfloat u1, GLfloat u2)
+{
+    glMapGrid1d(un, u1, u2);
+}
+
+void glMapGrid2d(GLint un, GLdouble u1, GLdouble u2, GLint vn, GLdouble v1, GLdouble v2)
+{
+    SXGL_SAVE(glMapGrid2d, "uddudd", (unsigned)un, (double)u1, (double)u2, (unsigned)vn, (double)v1, (double)v2);
+    struct sxgl_context* context = sxgl_enter("glMapGrid2");
+
+    if (context == 0) {
+        return;
+    }
+    if (un <= 0 || vn <= 0) {
+        sxgl_raise(context, GL_INVALID_VALUE, "glMapGrid2", "no segments");
+        return;
+    }
+    context->grid_segments[1] = un;
+    context->grid_segments[2] = vn;
+    context->grid2_domain[0] = (float)u1;
+    context->grid2_domain[1] = (float)u2;
+    context->grid2_domain[2] = (float)v1;
+    context->grid2_domain[3] = (float)v2;
+}
+
+void glMapGrid2f(GLint un, GLfloat u1, GLfloat u2, GLint vn, GLfloat v1, GLfloat v2)
+{
+    glMapGrid2d(un, u1, u2, vn, v1, v2);
+}
+
+/* Grid point i of n from a to b, b itself at n. */
+static float sxgl_grid(int i, int n, float a, float b)
+{
+    return i == n ? b : a + (float)i * (b - a) / (float)n;
+}
+
+static void sxgl_eval_point2(struct sxgl_context* context, int i, int j)
+{
+    sxgl_eval(context, 2, sxgl_grid(i, context->grid_segments[1], context->grid2_domain[0], context->grid2_domain[1]),
+        sxgl_grid(j, context->grid_segments[2], context->grid2_domain[2], context->grid2_domain[3]));
+}
+
+void glEvalPoint1(GLint i)
+{
+    SXGL_SAVE(glEvalPoint1, "u", (unsigned)i);
+    struct sxgl_context* context = g_sxgl_current;
+
+    if (context != 0) {
+        sxgl_eval(context, 1, sxgl_grid(i, context->grid_segments[0], context->grid1_domain[0],
+            context->grid1_domain[1]), 0.0f);
+    }
+}
+
+void glEvalPoint2(GLint i, GLint j)
+{
+    SXGL_SAVE(glEvalPoint2, "uu", (unsigned)i, (unsigned)j);
+    if (g_sxgl_current != 0) {
+        sxgl_eval_point2(g_sxgl_current, i, j);
+    }
+}
+
+void glEvalMesh1(GLenum mode, GLint i1, GLint i2)
+{
+    SXGL_SAVE(glEvalMesh1, "uuu", (unsigned)mode, (unsigned)i1, (unsigned)i2);
+    struct sxgl_context* context = sxgl_enter("glEvalMesh1");
+    int i;
+
+    if (context == 0) {
+        return;
+    }
+    if (mode != GL_POINT && mode != GL_LINE) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glEvalMesh1", 0);
+        return;
+    }
+    glBegin(mode == GL_POINT ? GL_POINTS : GL_LINE_STRIP);
+    for (i = i1; i <= i2; ++i) {
+        sxgl_eval(context, 1, sxgl_grid(i, context->grid_segments[0], context->grid1_domain[0],
+            context->grid1_domain[1]), 0.0f);
+    }
+    glEnd();
+}
+
+void glEvalMesh2(GLenum mode, GLint i1, GLint i2, GLint j1, GLint j2)
+{
+    SXGL_SAVE(glEvalMesh2, "uuuuu", (unsigned)mode, (unsigned)i1, (unsigned)i2, (unsigned)j1, (unsigned)j2);
+    struct sxgl_context* context = sxgl_enter("glEvalMesh2");
+    int i, j;
+
+    if (context == 0) {
+        return;
+    }
+    if (mode != GL_POINT && mode != GL_LINE && mode != GL_FILL) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glEvalMesh2", 0);
+        return;
+    }
+    if (mode == GL_FILL) {
+        for (i = i1; i < i2; ++i) {
+            glBegin(GL_QUAD_STRIP);
+            for (j = j1; j <= j2; ++j) {
+                sxgl_eval_point2(context, i, j);
+                sxgl_eval_point2(context, i + 1, j);
+            }
+            glEnd();
+        }
+    } else if (mode == GL_LINE) {
+        for (i = i1; i <= i2; ++i) {
+            glBegin(GL_LINE_STRIP);
+            for (j = j1; j <= j2; ++j) {
+                sxgl_eval_point2(context, i, j);
+            }
+            glEnd();
+        }
+        for (j = j1; j <= j2; ++j) {
+            glBegin(GL_LINE_STRIP);
+            for (i = i1; i <= i2; ++i) {
+                sxgl_eval_point2(context, i, j);
+            }
+            glEnd();
+        }
+    } else {
+        glBegin(GL_POINTS);
+        for (i = i1; i <= i2; ++i) {
+            for (j = j1; j <= j2; ++j) {
+                sxgl_eval_point2(context, i, j);
+            }
+        }
+        glEnd();
+    }
+}
+
+/* ------------------------------------------------------------------------
+ * Selection and feedback (sections 5.2 and 5.3)
+ * ------------------------------------------------------------------------ */
+
+/* In both modes primitives go through transform, clipping and culling as
+ * ever and stop where rasterization would begin: sxgl_draw_point,
+ * sxgl_draw_line and sxgl_draw_polygon hand them here instead, and nothing
+ * reaches the framebuffer or the GPU. */
+
+static void sxgl_select_write(struct sxgl_context* context, GLuint value)
+{
+    if (context->select_count < context->select_size) {
+        context->select_buffer[context->select_count] = value;
+    }
+    context->select_count += 1;
+}
+
+static GLuint sxgl_select_depth(float z)
+{
+    double scaled = (double)sxgl_clamp01(z) * 4294967295.0;
+    return (GLuint)(scaled + 0.5);
+}
+
+/* The hit record for the names on the stack, if a primitive hit since the
+ * stack last changed. */
+static void sxgl_select_flush(struct sxgl_context* context)
+{
+    int index;
+
+    if (!context->select_hit) {
+        return;
+    }
+    sxgl_select_write(context, (GLuint)context->name_depth);
+    sxgl_select_write(context, sxgl_select_depth(context->select_min));
+    sxgl_select_write(context, sxgl_select_depth(context->select_max));
+    for (index = 0; index < context->name_depth; ++index) {
+        sxgl_select_write(context, context->name_stack[index]);
+    }
+    context->select_hits += 1;
+    context->select_hit = 0;
+    context->select_min = 1.0f;
+    context->select_max = 0.0f;
+}
+
+static void sxgl_select_hit(struct sxgl_context* context, float z)
+{
+    context->select_hit = 1;
+    context->select_min = z < context->select_min ? z : context->select_min;
+    context->select_max = z > context->select_max ? z : context->select_max;
+}
+
+static void sxgl_feedback_value(struct sxgl_context* context, float value)
+{
+    if (context->feedback_count < context->feedback_size) {
+        context->feedback_buffer[context->feedback_count] = value;
+    }
+    context->feedback_count += 1;
+}
+
+/* A vertex as the feedback type has it: window x, y (GL's, up) and z, clip
+ * w, the colour and the texture coordinates. */
+static void sxgl_feedback_vertex(struct sxgl_context* context, float x, float y, float z, float w,
+    const float colour[4], const float tex[4])
+{
+    GLenum type = context->feedback_type;
+    int index;
+
+    sxgl_feedback_value(context, x);
+    sxgl_feedback_value(context, y);
+    if (type != GL_2D) {
+        sxgl_feedback_value(context, z);
+    }
+    if (type == GL_4D_COLOR_TEXTURE) {
+        sxgl_feedback_value(context, w);
+    }
+    if (type == GL_3D_COLOR || type == GL_3D_COLOR_TEXTURE || type == GL_4D_COLOR_TEXTURE) {
+        for (index = 0; index < 4; ++index) {
+            sxgl_feedback_value(context, sxgl_clamp01(colour[index]));
+        }
+    }
+    if (type == GL_3D_COLOR_TEXTURE || type == GL_4D_COLOR_TEXTURE) {
+        for (index = 0; index < 4; ++index) {
+            sxgl_feedback_value(context, tex[index]);
+        }
+    }
+}
+
+/* A clipped vertex of a point, line or polygon. */
+static void sxgl_feedback_clipped(struct sxgl_context* context, const struct sxgl_vertex* vertex)
+{
+    struct sxgl_window_vertex window;
+
+    sxgl_to_window(context, vertex, &window, 0);
+    if (context->render_mode == GL_SELECT) {
+        sxgl_select_hit(context, window.z);
+    } else {
+        sxgl_feedback_vertex(context, window.x, window.y, window.z, vertex->clip[3], vertex->colour, vertex->tex);
+    }
+}
+
+static void sxgl_feedback_point(struct sxgl_context* context, const struct sxgl_vertex* vertex)
+{
+    if (context->render_mode == GL_FEEDBACK) {
+        sxgl_feedback_value(context, (float)GL_POINT_TOKEN);
+    }
+    sxgl_feedback_clipped(context, vertex);
+}
+
+static void sxgl_feedback_line(struct sxgl_context* context, const struct sxgl_vertex* a, const struct sxgl_vertex* b)
+{
+    if (context->render_mode == GL_FEEDBACK) {
+        /* The first segment after the stipple restarts says so. */
+        int reset = context->feedback_reset || context->primitive == GL_LINES;
+        sxgl_feedback_value(context, (float)(reset ? GL_LINE_RESET_TOKEN : GL_LINE_TOKEN));
+    }
+    context->feedback_reset = 0;
+    sxgl_feedback_clipped(context, a);
+    sxgl_feedback_clipped(context, b);
+}
+
+static void sxgl_feedback_polygon(struct sxgl_context* context, const struct sxgl_vertex* vertices, int count)
+{
+    int index;
+
+    if (context->render_mode == GL_FEEDBACK) {
+        sxgl_feedback_value(context, (float)GL_POLYGON_TOKEN);
+        sxgl_feedback_value(context, (float)count);
+    }
+    for (index = 0; index < count; ++index) {
+        sxgl_feedback_clipped(context, &vertices[index]);
+    }
+}
+
+/* glBitmap, glDrawPixels and glCopyPixels outside GL_RENDER: a token and the
+ * raster position in feedback, nothing in selection. */
+static void sxgl_feedback_pixels(struct sxgl_context* context, GLenum token)
+{
+    if (context->render_mode != GL_FEEDBACK || !context->raster.valid) {
+        return;
+    }
+    sxgl_feedback_value(context, (float)token);
+    sxgl_feedback_vertex(context, context->raster.position[0], context->raster.position[1],
+        context->raster.position[2], context->raster.position[3], context->raster.colour, context->raster.tex);
+}
+
+GLint glRenderMode(GLenum mode)
+{
+    struct sxgl_context* context = sxgl_enter("glRenderMode");
+    GLint result = 0;
+
+    if (context == 0) {
+        return 0;
+    }
+    if (mode != GL_RENDER && mode != GL_SELECT && mode != GL_FEEDBACK) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glRenderMode", 0);
+        return 0;
+    }
+    if (mode == GL_SELECT && context->select_buffer == 0) {
+        sxgl_raise(context, GL_INVALID_OPERATION, "glRenderMode", "no selection buffer");
+        return 0;
+    }
+    if (mode == GL_FEEDBACK && context->feedback_buffer == 0) {
+        sxgl_raise(context, GL_INVALID_OPERATION, "glRenderMode", "no feedback buffer");
+        return 0;
+    }
+    /* What the mode being left made: hit records, or feedback values; -1
+     * when they did not fit. */
+    if (context->render_mode == GL_SELECT) {
+        sxgl_select_flush(context);
+        result = context->select_count > context->select_size ? -1 : (GLint)context->select_hits;
+    } else if (context->render_mode == GL_FEEDBACK) {
+        result = context->feedback_count > context->feedback_size ? -1 : (GLint)context->feedback_count;
+    }
+    context->render_mode = mode;
+    context->select_count = 0;
+    context->select_hits = 0;
+    context->select_hit = 0;
+    context->select_min = 1.0f;
+    context->select_max = 0.0f;
+    context->name_depth = 0;
+    context->feedback_count = 0;
+    return result;
+}
+
+void glSelectBuffer(GLsizei size, GLuint* buffer)
+{
+    struct sxgl_context* context = sxgl_enter("glSelectBuffer");
+
+    if (context == 0) {
+        return;
+    }
+    if (context->render_mode == GL_SELECT) {
+        sxgl_raise(context, GL_INVALID_OPERATION, "glSelectBuffer", "in selection mode");
+        return;
+    }
+    if (size < 0) {
+        sxgl_raise(context, GL_INVALID_VALUE, "glSelectBuffer", 0);
+        return;
+    }
+    context->select_buffer = buffer;
+    context->select_size = (size_t)size;
+}
+
+void glFeedbackBuffer(GLsizei size, GLenum type, GLfloat* buffer)
+{
+    struct sxgl_context* context = sxgl_enter("glFeedbackBuffer");
+
+    if (context == 0) {
+        return;
+    }
+    if (context->render_mode == GL_FEEDBACK) {
+        sxgl_raise(context, GL_INVALID_OPERATION, "glFeedbackBuffer", "in feedback mode");
+        return;
+    }
+    if (type != GL_2D && type != GL_3D && type != GL_3D_COLOR && type != GL_3D_COLOR_TEXTURE &&
+        type != GL_4D_COLOR_TEXTURE) {
+        sxgl_raise(context, GL_INVALID_ENUM, "glFeedbackBuffer", 0);
+        return;
+    }
+    if (size < 0) {
+        sxgl_raise(context, GL_INVALID_VALUE, "glFeedbackBuffer", 0);
+        return;
+    }
+    context->feedback_buffer = buffer;
+    context->feedback_size = (size_t)size;
+    context->feedback_type = type;
+}
+
+/* The name stack: outside selection mode the commands do nothing. */
+static struct sxgl_context* sxgl_enter_names(const char* call)
+{
+    struct sxgl_context* context = sxgl_enter(call);
+
+    if (context == 0 || context->render_mode != GL_SELECT) {
+        return 0;
+    }
+    sxgl_select_flush(context);
+    return context;
+}
+
+void glInitNames(void)
+{
+    SXGL_SAVE(glInitNames, "");
+    struct sxgl_context* context = sxgl_enter_names("glInitNames");
+
+    if (context != 0) {
+        context->name_depth = 0;
+    }
+}
+
+void glLoadName(GLuint name)
+{
+    SXGL_SAVE(glLoadName, "u", (unsigned)name);
+    struct sxgl_context* context = sxgl_enter_names("glLoadName");
+
+    if (context == 0) {
+        return;
+    }
+    if (context->name_depth == 0) {
+        sxgl_raise(context, GL_INVALID_OPERATION, "glLoadName", "the name stack is empty");
+        return;
+    }
+    context->name_stack[context->name_depth - 1] = name;
+}
+
+void glPushName(GLuint name)
+{
+    SXGL_SAVE(glPushName, "u", (unsigned)name);
+    struct sxgl_context* context = sxgl_enter_names("glPushName");
+
+    if (context == 0) {
+        return;
+    }
+    if (context->name_depth == SXGL_MAX_NAME_STACK) {
+        sxgl_raise(context, GL_STACK_OVERFLOW, "glPushName", 0);
+        return;
+    }
+    context->name_stack[context->name_depth++] = name;
+}
+
+void glPopName(void)
+{
+    SXGL_SAVE(glPopName, "");
+    struct sxgl_context* context = sxgl_enter_names("glPopName");
+
+    if (context == 0) {
+        return;
+    }
+    if (context->name_depth == 0) {
+        sxgl_raise(context, GL_STACK_UNDERFLOW, "glPopName", 0);
+        return;
+    }
+    context->name_depth -= 1;
+}
+
+void glPassThrough(GLfloat token)
+{
+    SXGL_SAVE(glPassThrough, "d", (double)token);
+    struct sxgl_context* context = sxgl_enter("glPassThrough");
+
+    if (context == 0 || context->render_mode != GL_FEEDBACK) {
+        return;
+    }
+    sxgl_feedback_value(context, (float)GL_PASS_THROUGH_TOKEN);
+    sxgl_feedback_value(context, token);
 }

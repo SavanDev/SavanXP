@@ -15,7 +15,9 @@
  * in perspective, and every texture environment over every base format with
  * texture 0 and copies from the framebuffer, 1D textures, GL_CLAMP and
  * border texels, polygon modes, edge flags and the polygon stipple, and
- * point, line and polygon smoothing. The two rasterizers do
+ * point, line and polygon smoothing, logic operations and draw buffers,
+ * evaluators, and selection and feedback.
+ * The two rasterizers do
  * not agree on every edge pixel, so the check is a tolerance per channel and a
  * budget of pixels allowed past it.
  *
@@ -1949,6 +1951,208 @@ static void draw_smoothing(void)
     glDisable(GL_BLEND);
 }
 
+/* The 16 logic operations on triangles, smooth points and a pixel rectangle,
+ * and a draw buffer of GL_NONE. Every colour is constant: an operation turns
+ * the one-level differences of shading into any difference at all. */
+static void draw_logic_ops(void)
+{
+    static const GLenum ops[16] = {GL_CLEAR, GL_AND, GL_AND_REVERSE, GL_COPY, GL_AND_INVERTED, GL_NOOP, GL_XOR,
+        GL_OR, GL_NOR, GL_EQUIV, GL_INVERT, GL_OR_REVERSE, GL_COPY_INVERTED, GL_OR_INVERTED, GL_NAND, GL_SET};
+    static unsigned char pixels[12 * 12 * 4];
+    int index;
+
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(0.05f, 0.05f, 0.1f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0.0, WIDTH, 0.0, HEIGHT, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    for (index = 0; index < 8; ++index) {
+        glColor3ub((GLubyte)(index * 37), (GLubyte)(200 - index * 21), (GLubyte)(90 + index * 19));
+        glRectf((float)index * 20.0f, 0.0f, (float)index * 20.0f + 20.0f, HEIGHT);
+    }
+
+    glEnable(GL_COLOR_LOGIC_OP);
+    for (index = 0; index < 16; ++index) {
+        float x = 4.0f + (float)(index % 8) * 19.0f;
+        float y = 6.0f + (float)(index / 8) * 26.0f;
+        glLogicOp(ops[index]);
+        glColor3ub(0xc8, 0x5a, 0x33);
+        glBegin(GL_TRIANGLES);
+        glVertex2f(x, y);
+        glVertex2f(x + 16.0f, y);
+        glVertex2f(x + 8.0f, y + 20.0f);
+        glEnd();
+    }
+    glLogicOp(GL_XOR);
+    glEnable(GL_POINT_SMOOTH);
+    glPointSize(6.5f);
+    glBegin(GL_POINTS);
+    for (index = 0; index < 8; ++index) {
+        glColor3ub(255, 255, (GLubyte)(index * 32));
+        glVertex2f(10.0f + (float)index * 19.0f, 70.0f);
+    }
+    glEnd();
+    glDisable(GL_POINT_SMOOTH);
+    glPointSize(1.0f);
+    for (index = 0; index < 12 * 12; ++index) {
+        pixels[index * 4 + 0] = (unsigned char)(index * 7);
+        pixels[index * 4 + 1] = (unsigned char)(255 - index);
+        pixels[index * 4 + 2] = (unsigned char)(index * 3);
+        pixels[index * 4 + 3] = 255;
+    }
+    glLogicOp(GL_EQUIV);
+    glRasterPos2f(20.0f, 84.0f);
+    glDrawPixels(12, 12, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    glDisable(GL_COLOR_LOGIC_OP);
+
+    glDrawBuffer(GL_NONE);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glRectf(60.0f, 84.0f, 150.0f, 116.0f);
+    glDrawBuffer(GL_BACK);
+}
+
+/* Evaluators: a lit bicubic patch with automatic normals and a colour map,
+ * in perspective, and a rational curve as a line strip and as points. */
+static void draw_evaluators(void)
+{
+    static GLfloat patch[4][4][3];
+    static const GLfloat colours[2][2][4] = {{{1, 0.2f, 0.2f, 1}, {0.2f, 1, 0.2f, 1}}, {{0.2f, 0.2f, 1, 1}, {1, 1, 0.2f, 1}}};
+    static const GLfloat curve[4][4] = {{-1.6f, -1.1f, 0, 1}, {-0.4f, 0.4f, 0, 0.5f}, {0.6f, -0.9f, 0, 2}, {1.5f, 0.9f, 0, 1}};
+    static const GLfloat light[4] = {0.3f, 0.5f, 1.0f, 0.0f};
+    int i, j;
+
+    for (i = 0; i < 4; ++i) {
+        for (j = 0; j < 4; ++j) {
+            patch[i][j][0] = -1.2f + 0.8f * (float)i;
+            patch[i][j][1] = -1.0f + 0.7f * (float)j;
+            patch[i][j][2] = ((i == 1 || i == 2) && (j == 1 || j == 2)) ? 0.9f : -0.2f * (float)(i + j);
+        }
+    }
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(0.05f, 0.05f, 0.1f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glFrustum(-0.8, 0.8, -0.6, 0.6, 1.0, 10.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glTranslatef(0.0f, 0.0f, -3.5f);
+    glRotatef(-35.0f, 1.0f, 0.0f, 0.0f);
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_LIGHTING);
+    glEnable(GL_LIGHT0);
+    glLightfv(GL_LIGHT0, GL_POSITION, light);
+    glEnable(GL_COLOR_MATERIAL);
+    glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, GL_TRUE);
+    glMap2f(GL_MAP2_VERTEX_3, 0.0f, 1.0f, 3, 4, 0.0f, 1.0f, 12, 4, &patch[0][0][0]);
+    glMap2f(GL_MAP2_COLOR_4, 0.0f, 1.0f, 4, 2, 0.0f, 1.0f, 8, 2, &colours[0][0][0]);
+    glEnable(GL_MAP2_VERTEX_3);
+    glEnable(GL_MAP2_COLOR_4);
+    glEnable(GL_AUTO_NORMAL);
+    glMapGrid2f(12, 0.0f, 1.0f, 10, 0.0f, 1.0f);
+    glEvalMesh2(GL_FILL, 0, 12, 0, 10);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_COLOR_MATERIAL);
+    glDisable(GL_AUTO_NORMAL);
+    glDisable(GL_MAP2_COLOR_4);
+    glDisable(GL_DEPTH_TEST);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    glEvalMesh2(GL_LINE, 2, 10, 2, 8);
+    glDisable(GL_MAP2_VERTEX_3);
+
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glTranslatef(0.0f, 0.0f, -3.0f);
+    glMap1f(GL_MAP1_VERTEX_4, 0.0f, 1.0f, 4, 4, &curve[0][0]);
+    glEnable(GL_MAP1_VERTEX_4);
+    glMapGrid1f(40, 0.0f, 1.0f);
+    glColor3f(1.0f, 0.8f, 0.2f);
+    glLineWidth(2.0f);
+    glEvalMesh1(GL_LINE, 0, 40);
+    glLineWidth(1.0f);
+    glPointSize(3.0f);
+    glColor3f(0.2f, 1.0f, 1.0f);
+    glBegin(GL_POINTS);
+    for (i = 0; i <= 8; ++i) {
+        glEvalCoord1f((float)i / 8.0f);
+    }
+    glEnd();
+    glPointSize(1.0f);
+    glDisable(GL_MAP1_VERTEX_4);
+}
+
+/* Selection and feedback between two rendered quads: nothing in between may
+ * reach the image, and each context answers the same records. [0] holds the
+ * software context's, [1] the GPU's. */
+static GLuint g_select_records[2][64];
+static GLfloat g_feedback_values[2][256];
+static GLint g_select_hits[2];
+static GLint g_feedback_count[2];
+static int g_select_pass;
+
+static void draw_selection(void)
+{
+    int pass = g_select_pass++ & 1;
+
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(0.05f, 0.05f, 0.1f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glFrustum(-1.0, 1.0, -0.75, 0.75, 1.0, 10.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glColor3f(0.2f, 0.6f, 1.0f);
+    glRectf(-0.9f, -0.6f, -0.1f, 0.6f);
+
+    memset(g_select_records[pass], 0, sizeof(g_select_records[pass]));
+    glSelectBuffer(64, g_select_records[pass]);
+    glRenderMode(GL_SELECT);
+    glInitNames();
+    glPushName(10);
+    glBegin(GL_TRIANGLES);
+    glColor3f(1.0f, 0.0f, 0.0f);
+    glVertex3f(-0.8f, -0.5f, -2.0f);
+    glVertex3f(0.8f, -0.4f, -3.0f);
+    glVertex3f(0.0f, 0.7f, -4.0f);
+    glEnd();
+    glPushName(20);
+    glBegin(GL_LINES);
+    glVertex3f(-2.0f, 0.0f, -1.5f);
+    glVertex3f(2.0f, 0.2f, -5.0f);
+    glEnd();
+    glLoadName(30);
+    glPointSize(5.0f);
+    glBegin(GL_POINTS);
+    glVertex3f(0.3f, 0.3f, -2.5f);
+    glEnd();
+    glPointSize(1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    g_select_hits[pass] = glRenderMode(GL_RENDER);
+
+    memset(g_feedback_values[pass], 0, sizeof(g_feedback_values[pass]));
+    glFeedbackBuffer(256, GL_3D_COLOR, g_feedback_values[pass]);
+    glRenderMode(GL_FEEDBACK);
+    glBegin(GL_QUADS);
+    glColor3f(1.0f, 1.0f, 0.0f);
+    glVertex3f(-0.5f, -0.5f, -2.0f);
+    glColor3f(0.0f, 1.0f, 1.0f);
+    glVertex3f(0.5f, -0.5f, -2.0f);
+    glVertex3f(0.5f, 0.5f, -12.0f);
+    glVertex3f(-0.5f, 0.5f, -2.0f);
+    glEnd();
+    glPassThrough(7.0f);
+    glRasterPos3f(0.0f, 0.0f, -2.0f);
+    glBitmap(0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0);
+    g_feedback_count[pass] = glRenderMode(GL_RENDER);
+
+    glColor3f(1.0f, 0.5f, 0.2f);
+    glRectf(0.1f, -0.6f, 0.9f, 0.6f);
+}
+
 /* Draws `scene` with both contexts and compares the two images. */
 static void compare_scene(const char* name, void (*scene)(void), struct sxgl_context* software_context,
     struct sx_bitmap* software, struct sxgl_context* gpu_context, struct sx_bitmap* gpu, int budget)
@@ -2230,6 +2434,16 @@ int main(void)
             pixel_at(&gpu, 70, HEIGHT - 1 - 116) == background && pixel_at(&gpu, 73, HEIGHT - 1 - 116) != background,
         "the stipple is laid in GL's window coordinates");
     compare_scene("smoothing", draw_smoothing, software_context, &software, gpu_context, &gpu, MISMATCH_BUDGET);
+    compare_scene("logic ops", draw_logic_ops, software_context, &software, gpu_context, &gpu, MISMATCH_BUDGET);
+    compare_scene("evaluators", draw_evaluators, software_context, &software, gpu_context, &gpu, MISMATCH_BUDGET);
+    g_select_pass = 0;
+    compare_scene("selection", draw_selection, software_context, &software, gpu_context, &gpu, 0);
+    check(g_select_hits[0] == 3 && g_select_hits[1] == 3 &&
+            memcmp(g_select_records[0], g_select_records[1], sizeof(g_select_records[0])) == 0,
+        "selection makes the same hit records on both backends");
+    check(g_feedback_count[0] > 0 && g_feedback_count[0] == g_feedback_count[1] &&
+            memcmp(g_feedback_values[0], g_feedback_values[1], sizeof(g_feedback_values[0])) == 0,
+        "feedback writes the same values on both backends");
     /* A recorded scene is the direct one, pixel for pixel, on each backend. */
     check_listed("display list: scene", draw_scene, draw_listed_scene, software_context, &software, gpu_context, &gpu);
     check_listed("display list: points and lines", draw_points_and_lines, draw_listed_points_and_lines,

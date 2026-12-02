@@ -1,6 +1,6 @@
 # SxGL versions — from a subset to OpenGL, one version at a time
 
-> **Status: step 0 done (2026-11-26); step 1 in progress: lighting, mipmaps, points and lines, polygon offset for filled polygons, colour masking, stencil, the pixel calls, the texture matrix and texgen, display lists, the attribute stacks, the vertex families and arrays, user clip planes, textures, and polygons (modes, edge flags, the stipple and smoothing) done; the framebuffer next.** It replaces the rule
+> **Status: steps 0 (2026-11-26) and 1 (2026-12-02) done: SxGL is OpenGL 1.1, complete; step 2 next.** It replaces the rule
 > SxGL grew under — "the subset grows only when a consumer asks" — with a
 > target: the versions of OpenGL itself, 1.1 first. `<GL/gl.h>`,
 > `libsxgl.so.0.4` and `sxgl_get_proc_address` exist;
@@ -145,11 +145,13 @@ function cannot be declared without being registered.
 
 ### Step 1 — OpenGL 1.1, complete
 
+**Done (2026-12-02).** `GL_VERSION` reads `"1.1 SxGL"` and `<GL/gl.h>`
+defines `GL_VERSION_1_1`.
+
 This is the first honest version, and the largest step: it is everything the
-subset left out. Today's string, `"1.1 SxGL subset"`, already claims 1.1;
-there is no lower number that would be true either, so it stays until this
-step closes and then loses the word "subset". The gaps, measured against the
-header and `SXGL.md`:
+subset left out. The string was `"1.1 SxGL subset"` while it lasted: 1.1
+was the only number near the truth, and the word "subset" went when the
+step closed. The gaps, measured against the header and `SXGL.md`:
 
 | Area | Missing today |
 |---|---|
@@ -159,11 +161,11 @@ header and `SXGL.md`:
 | Lighting | **Done:** specular and `GL_SHININESS`, 8 lights, two-sided lighting, the local viewer, `GL_NORMALIZE` honoured, every `glLight`/`glLightModel`/`glMaterial` variant and their `glGet` |
 | Textures | **Done:** mipmaps, levels in `glTexImage2D` and the four mipmap minification filters; every variant of `glTexParameter` and `glTexEnv` and their `glGet`; `glIsTexture`; texture 0; every internal format; the `GL_BLEND` environment, and each environment over each base format; `glCopyTexImage2D`/`glCopyTexSubImage2D`; `glGetTexImage`; `glGetTexLevelParameter`; the proxies; priorities and residency; 1D textures; borders and `GL_TEXTURE_BORDER_COLOR`, with `GL_CLAMP` reaching them |
 | Pixels | **Done:** `glRasterPos`, `glBitmap`, `glPixelStore`, `glDrawPixels`, `glReadPixels`, `glCopyPixels`, `glPixelTransfer`, `glPixelMap` and its queries, `glPixelZoom` |
-| Fragment and framebuffer | **Done:** `glColorMask`; 8-bit stencil test, operations, masks and clears. **Missing:** `glLogicOp`; dithering (accepted); `glDrawBuffer`/`glReadBuffer` |
+| Fragment and framebuffer | **Done:** `glColorMask`; 8-bit stencil test, operations, masks and clears; `glLogicOp`; dithering (accepted); `glDrawBuffer`/`glReadBuffer`, with the front and back as one image; `glAccum` (no accumulation buffer), `glClearAccum`, `glIndexMask`, `glClearIndex` |
 | Display lists | **Done:** `glNewList`, `glEndList`, `glCallList(s)`, `glGenLists`, `glDeleteLists`, `glIsList`, `glListBase` |
-| Evaluators | `glMap1`/`glMap2`, `glEvalCoord`, `glEvalPoint`, `glMapGrid`, `glEvalMesh` |
-| Selection and feedback | `glRenderMode`, `glSelectBuffer`, `glFeedbackBuffer`, the name stack, `glPassThrough` |
-| State | **Done:** `glPushAttrib`/`glPopAttrib`, `glPushClientAttrib`/`glPopClientAttrib`; `glGetDoublev` and `glGet` of every attribute group's state in all four types; the pixel format and its limits; `glGetPointerv`. **Missing:** `GL_DOUBLEBUFFER`, the point and line size ranges, and the tokens of what is missing above |
+| Evaluators | **Done:** `glMap1`/`glMap2`, `glGetMap`, `glEvalCoord`, `glEvalPoint`, `glMapGrid`, `glEvalMesh`, `GL_AUTO_NORMAL` |
+| Selection and feedback | **Done:** `glRenderMode`, `glSelectBuffer`, `glFeedbackBuffer`, the name stack, `glPassThrough` |
+| State | **Done:** `glPushAttrib`/`glPopAttrib`, `glPushClientAttrib`/`glPopClientAttrib`; `glGetDoublev` and `glGet` of every attribute group's state in all four types; the pixel format and its limits; `glGetPointerv`; the point and line size ranges; `GL_DOUBLEBUFFER`; every token of OpenGL 1.1 |
 
 Mipmaps are on this list, not a later one: the mipmap filters are GL 1.0
 core, and only their automatic generation waits for 1.4. That removes the
@@ -190,16 +192,16 @@ left, in order (decided 2026-12-01):
 4. Polygons: `glPolygonMode`, stipple, edge flags, and smoothing of points,
    lines and polygons. **Done.**
 5. Framebuffer: `glLogicOp`, `glDrawBuffer`, `glReadBuffer`, and the calls of
-   the buffers and colour index mode SxGL has none of.
-6. Evaluators.
-7. Selection and feedback.
+   the buffers and colour index mode SxGL has none of. **Done.**
+6. Evaluators. **Done.**
+7. Selection and feedback. **Done.**
 
 A consumer may pull an item forward.
 
-OpenGL 1.1 has 336 entry points, and `<GL/gl.h>` declares 298 of them
-(2026-12-01; 150 before the attribute stacks, 155 before block 1). The count
-does not measure work: borders,
-smoothing and the `glGet` tokens add no entry point.
+OpenGL 1.1 has 336 entry points, and `<GL/gl.h>` declares all of them
+(2026-12-02; 150 before the attribute stacks, 155 before block 1). The count
+did not measure work: borders, smoothing and the `glGet` tokens add no entry
+point.
 
 **Done when:** every entry point and token of OpenGL 1.1 that the pixel
 format choices above do not exclude is implemented on both backends, the

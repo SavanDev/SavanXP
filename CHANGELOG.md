@@ -14,6 +14,13 @@ changes not released yet; each released version has its own file in
 - **SUN programs open shared libraries at run time: `sxn_library_open`, `sxn_library_symbol`, `sxn_library_close`,
   `sxn_library_address` (SDK 2.0)**, `<dlfcn.h>`'s counterpart over the same loader. A program that uses them exports
   its runtime: `DLOPEN`, `build-user.sh --export-dynamic`. [Run-time loading in SUN](docs/kernel/SHARED_LIBRARIES.md#run-time-loading-in-sun).
+- **SxGL is OpenGL 1.1, complete, on software and VirGL (SDK 2.0): `GL_VERSION` is `"1.1 SxGL"` and `<GL/gl.h>`
+  defines `GL_VERSION_1_1`.** The last calls: evaluators (`glMap1`, `glMap2`, `glGetMap`, `glEvalCoord`, `glEvalPoint`,
+  `glMapGrid`, `glEvalMesh`, `GL_AUTO_NORMAL`), selection and feedback (`glRenderMode`, `glSelectBuffer`,
+  `glFeedbackBuffer`, the name stack, `glPassThrough`), and `GL_SRC_ALPHA_SATURATE`.
+- **SxGL has logic operations and draw and read buffers, on software and VirGL (SDK 2.0).** `glLogicOp` and
+  `GL_COLOR_LOGIC_OP`, `glDrawBuffer`, `glReadBuffer`, `GL_DOUBLEBUFFER`, `GL_DITHER`; `glAccum`, `glClearAccum`,
+  `glIndexMask` and `glClearIndex` for a format with no accumulation buffer and no colour index mode.
 - **SxGL has polygon modes, edge flags, the polygon stipple and smoothing, on software and VirGL (SDK 2.0).**
   `glPolygonMode` with `GL_POLYGON_OFFSET_LINE` and `_POINT`, `glEdgeFlag`, `glEdgeFlagPointer`, `glPolygonStipple`,
   `glGetPolygonStipple`, `GL_POINT_SMOOTH`, `GL_LINE_SMOOTH`, `GL_POLYGON_SMOOTH` and their hints and size ranges.

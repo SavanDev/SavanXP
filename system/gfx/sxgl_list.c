@@ -66,6 +66,74 @@ static void sxgl_list_run_command(struct sxgl_list_state* lists, const union sxg
     case SXGL_OP_glClearStencil:
         glClearStencil((GLint)v[0].word);
         break;
+    case SXGL_OP_glLogicOp:
+        glLogicOp((GLenum)v[0].word);
+        break;
+    case SXGL_OP_glDrawBuffer:
+        glDrawBuffer((GLenum)v[0].word);
+        break;
+    case SXGL_OP_glReadBuffer:
+        glReadBuffer((GLenum)v[0].word);
+        break;
+    case SXGL_OP_glAccum:
+        glAccum((GLenum)v[0].word, (GLfloat)v[1].real);
+        break;
+    case SXGL_OP_glClearAccum:
+        glClearAccum((GLfloat)v[0].real, (GLfloat)v[1].real, (GLfloat)v[2].real, (GLfloat)v[3].real);
+        break;
+    case SXGL_OP_glIndexMask:
+        glIndexMask((GLuint)v[0].word);
+        break;
+    case SXGL_OP_glClearIndex:
+        glClearIndex((GLfloat)v[0].real);
+        break;
+    case SXGL_OP_glMap1f:
+        glMap1f((GLenum)v[0].word, (GLfloat)v[1].real, (GLfloat)v[2].real, (GLint)v[3].word, (GLint)v[4].word,
+            (const GLfloat*)BLOB(5));
+        break;
+    case SXGL_OP_glMap2f:
+        glMap2f((GLenum)v[0].word, (GLfloat)v[1].real, (GLfloat)v[2].real, (GLint)v[3].word, (GLint)v[4].word,
+            (GLfloat)v[5].real, (GLfloat)v[6].real, (GLint)v[7].word, (GLint)v[8].word, (const GLfloat*)BLOB(9));
+        break;
+    case SXGL_OP_glMapGrid1d:
+        glMapGrid1d((GLint)v[0].word, v[1].real, v[2].real);
+        break;
+    case SXGL_OP_glMapGrid2d:
+        glMapGrid2d((GLint)v[0].word, v[1].real, v[2].real, (GLint)v[3].word, v[4].real, v[5].real);
+        break;
+    case SXGL_OP_glEvalCoord1d:
+        glEvalCoord1d(v[0].real);
+        break;
+    case SXGL_OP_glEvalCoord2d:
+        glEvalCoord2d(v[0].real, v[1].real);
+        break;
+    case SXGL_OP_glEvalPoint1:
+        glEvalPoint1((GLint)v[0].word);
+        break;
+    case SXGL_OP_glEvalPoint2:
+        glEvalPoint2((GLint)v[0].word, (GLint)v[1].word);
+        break;
+    case SXGL_OP_glEvalMesh1:
+        glEvalMesh1((GLenum)v[0].word, (GLint)v[1].word, (GLint)v[2].word);
+        break;
+    case SXGL_OP_glEvalMesh2:
+        glEvalMesh2((GLenum)v[0].word, (GLint)v[1].word, (GLint)v[2].word, (GLint)v[3].word, (GLint)v[4].word);
+        break;
+    case SXGL_OP_glInitNames:
+        glInitNames();
+        break;
+    case SXGL_OP_glLoadName:
+        glLoadName((GLuint)v[0].word);
+        break;
+    case SXGL_OP_glPushName:
+        glPushName((GLuint)v[0].word);
+        break;
+    case SXGL_OP_glPopName:
+        glPopName();
+        break;
+    case SXGL_OP_glPassThrough:
+        glPassThrough((GLfloat)v[0].real);
+        break;
     case SXGL_OP_glClear:
         glClear((GLbitfield)v[0].word);
         break;

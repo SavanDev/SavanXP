@@ -9,10 +9,12 @@
  * null for it. The context calls (creating one over a bitmap, making it
  * current, swapping) are SxGL's own, in <sxgfx/sxgl.h>.
  *
- * GL_VERSION_1_1 is not defined, because the 1.1 here is not complete yet:
- * a program that tests the macro would assume every 1.1 call exists. It is
- * defined when GL_VERSION stops saying "subset".
+ * It is OpenGL 1.1, complete: every entry point and token of the version,
+ * with the pixel format of SXGL.md (one colour image, no accumulation
+ * buffer, no colour index mode).
  */
+
+#define GL_VERSION_1_1 1
 
 #ifdef __cplusplus
 extern "C" {
@@ -104,6 +106,51 @@ typedef double GLclampd;
 #define GL_COLOR_BUFFER_BIT 0x00004000
 #define GL_COLOR_WRITEMASK 0x0C23
 
+/* The framebuffer: one colour image, which GL_FRONT and GL_BACK both name
+ * (docs/desktop/SXGL.md); no accumulation buffer, no colour index mode. */
+#define GL_NONE 0
+#define GL_FRONT_LEFT 0x0400
+#define GL_FRONT_RIGHT 0x0401
+#define GL_BACK_LEFT 0x0402
+#define GL_BACK_RIGHT 0x0403
+#define GL_LEFT 0x0406
+#define GL_RIGHT 0x0407
+#define GL_AUX0 0x0409
+#define GL_AUX1 0x040A
+#define GL_AUX2 0x040B
+#define GL_AUX3 0x040C
+#define GL_DRAW_BUFFER 0x0C01
+#define GL_READ_BUFFER 0x0C02
+#define GL_DOUBLEBUFFER 0x0C32
+#define GL_DITHER 0x0BD0
+#define GL_LOGIC_OP_MODE 0x0BF0
+#define GL_INDEX_LOGIC_OP 0x0BF1
+#define GL_LOGIC_OP 0x0BF1
+#define GL_COLOR_LOGIC_OP 0x0BF2
+#define GL_CLEAR 0x1500
+#define GL_AND 0x1501
+#define GL_AND_REVERSE 0x1502
+#define GL_COPY 0x1503
+#define GL_AND_INVERTED 0x1504
+#define GL_NOOP 0x1505
+#define GL_XOR 0x1506
+#define GL_OR 0x1507
+#define GL_NOR 0x1508
+#define GL_EQUIV 0x1509
+#define GL_OR_REVERSE 0x150B
+#define GL_COPY_INVERTED 0x150C
+#define GL_OR_INVERTED 0x150D
+#define GL_NAND 0x150E
+#define GL_SET 0x150F
+#define GL_ACCUM 0x0100
+#define GL_LOAD 0x0101
+#define GL_RETURN 0x0102
+#define GL_MULT 0x0103
+#define GL_ADD 0x0104
+#define GL_ACCUM_CLEAR_VALUE 0x0B80
+#define GL_INDEX_CLEAR_VALUE 0x0C20
+#define GL_INDEX_WRITEMASK 0x0C21
+
 /* Attribute groups (glPushAttrib); the three buffer bits above are groups too */
 #define GL_CURRENT_BIT 0x00000001
 #define GL_POINT_BIT 0x00000002
@@ -126,6 +173,7 @@ typedef double GLclampd;
 #define GL_CLIENT_PIXEL_STORE_BIT 0x00000001
 #define GL_CLIENT_VERTEX_ARRAY_BIT 0x00000002
 #define GL_CLIENT_ALL_ATTRIB_BITS 0xFFFFFFFF
+#define GL_ALL_CLIENT_ATTRIB_BITS 0xFFFFFFFF
 #define GL_ATTRIB_STACK_DEPTH 0x0BB0
 #define GL_CLIENT_ATTRIB_STACK_DEPTH 0x0BB1
 #define GL_MAX_ATTRIB_STACK_DEPTH 0x0D35
@@ -168,6 +216,7 @@ typedef double GLclampd;
 #define GL_ONE_MINUS_DST_ALPHA 0x0305
 #define GL_DST_COLOR 0x0306
 #define GL_ONE_MINUS_DST_COLOR 0x0307
+#define GL_SRC_ALPHA_SATURATE 0x0308 /* a source factor only */
 
 /* Faces and winding */
 #define GL_FRONT 0x0404
@@ -585,6 +634,13 @@ GLAPI void APIENTRY glStencilFunc(GLenum function, GLint reference, GLuint mask)
 GLAPI void APIENTRY glStencilOp(GLenum fail, GLenum depth_fail, GLenum depth_pass);
 GLAPI void APIENTRY glStencilMask(GLuint mask);
 GLAPI void APIENTRY glColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha);
+GLAPI void APIENTRY glLogicOp(GLenum opcode);
+GLAPI void APIENTRY glDrawBuffer(GLenum mode);
+GLAPI void APIENTRY glReadBuffer(GLenum mode);
+GLAPI void APIENTRY glAccum(GLenum op, GLfloat value);
+GLAPI void APIENTRY glClearAccum(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha);
+GLAPI void APIENTRY glIndexMask(GLuint mask);
+GLAPI void APIENTRY glClearIndex(GLfloat c);
 GLAPI void APIENTRY glCullFace(GLenum mode);
 GLAPI void APIENTRY glFrontFace(GLenum mode);
 GLAPI void APIENTRY glShadeModel(GLenum mode);
@@ -837,6 +893,94 @@ GLAPI void APIENTRY glColorPointer(GLint size, GLenum type, GLsizei stride, cons
 GLAPI void APIENTRY glNormalPointer(GLenum type, GLsizei stride, const GLvoid* pointer);
 GLAPI void APIENTRY glTexCoordPointer(GLint size, GLenum type, GLsizei stride, const GLvoid* pointer);
 GLAPI void APIENTRY glEdgeFlagPointer(GLsizei stride, const GLvoid* pointer);
+
+/* Evaluators */
+#define GL_AUTO_NORMAL 0x0D80
+#define GL_MAP1_COLOR_4 0x0D90
+#define GL_MAP1_INDEX 0x0D91
+#define GL_MAP1_NORMAL 0x0D92
+#define GL_MAP1_TEXTURE_COORD_1 0x0D93
+#define GL_MAP1_TEXTURE_COORD_2 0x0D94
+#define GL_MAP1_TEXTURE_COORD_3 0x0D95
+#define GL_MAP1_TEXTURE_COORD_4 0x0D96
+#define GL_MAP1_VERTEX_3 0x0D97
+#define GL_MAP1_VERTEX_4 0x0D98
+#define GL_MAP2_COLOR_4 0x0DB0
+#define GL_MAP2_INDEX 0x0DB1
+#define GL_MAP2_NORMAL 0x0DB2
+#define GL_MAP2_TEXTURE_COORD_1 0x0DB3
+#define GL_MAP2_TEXTURE_COORD_2 0x0DB4
+#define GL_MAP2_TEXTURE_COORD_3 0x0DB5
+#define GL_MAP2_TEXTURE_COORD_4 0x0DB6
+#define GL_MAP2_VERTEX_3 0x0DB7
+#define GL_MAP2_VERTEX_4 0x0DB8
+#define GL_MAP1_GRID_DOMAIN 0x0DD0
+#define GL_MAP1_GRID_SEGMENTS 0x0DD1
+#define GL_MAP2_GRID_DOMAIN 0x0DD2
+#define GL_MAP2_GRID_SEGMENTS 0x0DD3
+#define GL_COEFF 0x0A00
+#define GL_ORDER 0x0A01
+#define GL_DOMAIN 0x0A02
+#define GL_MAX_EVAL_ORDER 0x0D30
+GLAPI void APIENTRY glMap1f(GLenum target, GLfloat u1, GLfloat u2, GLint stride, GLint order, const GLfloat* points);
+GLAPI void APIENTRY glMap1d(GLenum target, GLdouble u1, GLdouble u2, GLint stride, GLint order, const GLdouble* points);
+GLAPI void APIENTRY glMap2f(GLenum target, GLfloat u1, GLfloat u2, GLint ustride, GLint uorder, GLfloat v1, GLfloat v2,
+    GLint vstride, GLint vorder, const GLfloat* points);
+GLAPI void APIENTRY glMap2d(GLenum target, GLdouble u1, GLdouble u2, GLint ustride, GLint uorder, GLdouble v1,
+    GLdouble v2, GLint vstride, GLint vorder, const GLdouble* points);
+GLAPI void APIENTRY glGetMapfv(GLenum target, GLenum query, GLfloat* v);
+GLAPI void APIENTRY glGetMapdv(GLenum target, GLenum query, GLdouble* v);
+GLAPI void APIENTRY glGetMapiv(GLenum target, GLenum query, GLint* v);
+GLAPI void APIENTRY glEvalCoord1f(GLfloat u);
+GLAPI void APIENTRY glEvalCoord1d(GLdouble u);
+GLAPI void APIENTRY glEvalCoord1fv(const GLfloat* u);
+GLAPI void APIENTRY glEvalCoord1dv(const GLdouble* u);
+GLAPI void APIENTRY glEvalCoord2f(GLfloat u, GLfloat v);
+GLAPI void APIENTRY glEvalCoord2d(GLdouble u, GLdouble v);
+GLAPI void APIENTRY glEvalCoord2fv(const GLfloat* u);
+GLAPI void APIENTRY glEvalCoord2dv(const GLdouble* u);
+GLAPI void APIENTRY glMapGrid1f(GLint un, GLfloat u1, GLfloat u2);
+GLAPI void APIENTRY glMapGrid1d(GLint un, GLdouble u1, GLdouble u2);
+GLAPI void APIENTRY glMapGrid2f(GLint un, GLfloat u1, GLfloat u2, GLint vn, GLfloat v1, GLfloat v2);
+GLAPI void APIENTRY glMapGrid2d(GLint un, GLdouble u1, GLdouble u2, GLint vn, GLdouble v1, GLdouble v2);
+GLAPI void APIENTRY glEvalPoint1(GLint i);
+GLAPI void APIENTRY glEvalPoint2(GLint i, GLint j);
+GLAPI void APIENTRY glEvalMesh1(GLenum mode, GLint i1, GLint i2);
+GLAPI void APIENTRY glEvalMesh2(GLenum mode, GLint i1, GLint i2, GLint j1, GLint j2);
+
+/* Selection and feedback */
+#define GL_RENDER 0x1C00
+#define GL_FEEDBACK 0x1C01
+#define GL_SELECT 0x1C02
+#define GL_RENDER_MODE 0x0C40
+#define GL_2D 0x0600
+#define GL_3D 0x0601
+#define GL_3D_COLOR 0x0602
+#define GL_3D_COLOR_TEXTURE 0x0603
+#define GL_4D_COLOR_TEXTURE 0x0604
+#define GL_PASS_THROUGH_TOKEN 0x0700
+#define GL_POINT_TOKEN 0x0701
+#define GL_LINE_TOKEN 0x0702
+#define GL_POLYGON_TOKEN 0x0703
+#define GL_BITMAP_TOKEN 0x0704
+#define GL_DRAW_PIXEL_TOKEN 0x0705
+#define GL_COPY_PIXEL_TOKEN 0x0706
+#define GL_LINE_RESET_TOKEN 0x0707
+#define GL_FEEDBACK_BUFFER_POINTER 0x0DF0
+#define GL_FEEDBACK_BUFFER_SIZE 0x0DF1
+#define GL_FEEDBACK_BUFFER_TYPE 0x0DF2
+#define GL_SELECTION_BUFFER_POINTER 0x0DF3
+#define GL_SELECTION_BUFFER_SIZE 0x0DF4
+#define GL_NAME_STACK_DEPTH 0x0D70
+#define GL_MAX_NAME_STACK_DEPTH 0x0D37
+GLAPI GLint APIENTRY glRenderMode(GLenum mode);
+GLAPI void APIENTRY glSelectBuffer(GLsizei size, GLuint* buffer);
+GLAPI void APIENTRY glFeedbackBuffer(GLsizei size, GLenum type, GLfloat* buffer);
+GLAPI void APIENTRY glInitNames(void);
+GLAPI void APIENTRY glLoadName(GLuint name);
+GLAPI void APIENTRY glPushName(GLuint name);
+GLAPI void APIENTRY glPopName(void);
+GLAPI void APIENTRY glPassThrough(GLfloat token);
 GLAPI void APIENTRY glIndexPointer(GLenum type, GLsizei stride, const GLvoid* pointer);
 GLAPI void APIENTRY glInterleavedArrays(GLenum format, GLsizei stride, const GLvoid* pointer);
 GLAPI void APIENTRY glGetPointerv(GLenum name, GLvoid** out);

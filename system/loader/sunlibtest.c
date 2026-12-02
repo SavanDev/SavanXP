@@ -191,7 +191,7 @@ int main(void) {
     check(ldso_symbol_is_shared("glStencilFunc") &&
           sxgl_get_proc_address("glStencilFunc") == (sxgl_proc)ldso_lookup("glStencilFunc"),
           "glStencilFunc did not resolve from libsxgl");
-    check(sxgl_get_proc_address("glLogicOp") == 0, "unimplemented glLogicOp resolves");
+    check(sxgl_get_proc_address("glTexImage3D") == 0, "glTexImage3D, of GL 1.2, resolves");
 
     check_runtime_loading();
 
