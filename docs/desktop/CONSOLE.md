@@ -66,11 +66,41 @@ Enter. The editing keys are those of Windows 2000:
 | Esc | clear the line |
 | Up / Down | previous / next line in the history (50 lines) |
 | F3 | the rest of the previous line |
+| Tab / Shift+Tab | complete the word under the caret, stepping forward / back through the matches ([below](#tab)) |
 | Page Up / Page Down, wheel | scroll the buffer; typing returns to the bottom |
 | Ctrl+C | end the foreground job (below) |
 
 There is no raw mode yet: a program cannot read single keys. That needs a
 console mode request on the control channel and stays for the next slice.
+
+### Tab
+
+Tab completes as `cmd` does with completion on: the word under the caret
+becomes the first name that starts with it, each further Tab the next one in
+alphabetical order, Shift+Tab the previous one, wrapping around. Any other
+key (a modifier alone excepted) ends the stepping, and the next Tab starts
+from what is typed then. Nothing matching leaves the line alone.
+
+The console completes by itself, in `system/console/complete.c`, from what
+`sh` tells it on the control channel: its directory (`cwd`) and its own
+commands (`builtins`). `sh` never sees a Tab, so it never has to answer in the
+middle of a line. The word is read the way `sh` splits a line:
+
+| The word | Offered |
+|---|---|
+| The first of a command, or the one after `start`, `\|` or `;` | the builtins and the files in `/bin`, `/system` and `/rescue/bin`, `<name>.sxe` as `<name>`, which is how `sh` finds them |
+| Any other word | the names in the shell's directory |
+| A word with a `/` | the names in the directory before the last `/`, the shell's directory first when it is relative |
+
+`.` and `..` are never offered, and a name starting with `.` only for a word
+that does. A name with a space or a character `sh` breaks a word on comes back
+in double quotes, and a word already opened with a quote completes too. A
+directory is offered without a trailing `/`, as `cmd` does: type it to go on
+into the directory. `console-complete-test` (host) covers these rules;
+`shoot.sh --scenario console` shows a program name and a path stepped through.
+
+The kernel console has no Tab: there `sh` reads the kernel tty, which edits
+the line itself.
 
 ## The control channel
 
@@ -80,6 +110,8 @@ Fd 3 of `sh` carries text lines, one request each:
 |---|---|---|
 | `fg <pid> [<pid>...]` | a foreground job started: these processes | the processes attached to the console |
 | `fg` | the foreground job ended | — |
+| `cwd <path>` | the shell's directory, sent before each prompt | — (`cmd` completes itself) |
+| `builtins <name>...` | the commands `sh` runs itself, sent once at start | — |
 
 `cls` is not a control line: `sh` sends `ESC [ 2 J` down the output pipe, so
 the clear stays ordered with the prompt written right after it. A separate

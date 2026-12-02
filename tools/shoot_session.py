@@ -1259,8 +1259,8 @@ def scenario_taskmgrmenu(s):
 
 def scenario_console(s):
     """Command Prompt: opened with its hotkey, a builtin, a program's output,
-    the history, scrolling past a screen, and Ctrl+C on a program that would
-    never end."""
+    the history, Tab completing a program and a path, scrolling past a screen,
+    and Ctrl+C on a program that would never end."""
     s.open_console()
     s.shot("console-open")
     s.qmp.type_line("help")
@@ -1274,6 +1274,23 @@ def scenario_console(s):
     s.qmp.tap("up", pause=0.8)
     s.qmp.tap("up", pause=0.8)
     s.shot("console-history")
+    s.qmp.tap("esc", pause=0.5)
+    # Tab: a program name, then a path stepped through with Tab and back with
+    # Shift+Tab.
+    s.qmp.type_line("sysi")
+    s.qmp.tap("tab", pause=1.0)
+    s.shot("console-tab-program")
+    s.qmp.tap("esc", pause=0.5)
+    s.qmp.type_line("ls /system/c")
+    s.qmp.tap("tab", pause=1.0)
+    s.qmp.tap("tab", pause=1.0)
+    s.shot("console-tab-next")
+    s.qmp.key("shift", True)
+    time.sleep(0.1)
+    s.qmp.tap("tab")
+    s.qmp.key("shift", False)
+    time.sleep(1.0)
+    s.shot("console-tab-back")
     s.qmp.tap("esc", pause=0.5)
     s.qmp.tap("pgup", pause=1.0)
     s.shot("console-scrolled")

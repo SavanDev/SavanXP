@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **The Command Prompt completes with Tab: program names, `sh`'s commands and paths, stepped through with Tab and
+  Shift+Tab as in `cmd`.** `sh` tells the console its directory and builtins on the control channel (`cwd`,
+  `builtins`). [Tab](docs/desktop/CONSOLE.md#tab).
 - **Savan BASIC completes names: a `.` after a form, control or module lists its members, and Complete Word
   (Ctrl+Space) lists the names in scope or writes the only match.** The list is SXGUI's new `sxgui_completion_open`
   on an `SXGUI_TEXTEDIT`, for SUN and POSIX programs alike. [Completion](docs/userland/SXBASIC_IDE.md#completion).

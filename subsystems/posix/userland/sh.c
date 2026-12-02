@@ -522,6 +522,12 @@ static int sh_execute_pipeline(char* line) {
     }
 }
 
+/* The commands sh runs itself. The console offers them on Tab, from the
+ * "builtins" line sent at start. */
+static const char* const k_sh_builtins[] = {
+    "help", "clear", "exit", "exec", "which", "mkdir", "cd", "pwd",
+};
+
 static int sh_line_is_builtin(const char* line) {
     char token[32] = {};
     size_t index = 0;
@@ -534,14 +540,27 @@ static int sh_line_is_builtin(const char* line) {
     }
     token[index] = '\0';
 
-    return strcmp(token, "help") == 0 ||
-        strcmp(token, "clear") == 0 ||
-        strcmp(token, "exit") == 0 ||
-        strcmp(token, "exec") == 0 ||
-        strcmp(token, "which") == 0 ||
-        strcmp(token, "mkdir") == 0 ||
-        strcmp(token, "cd") == 0 ||
-        strcmp(token, "pwd") == 0;
+    for (index = 0; index < sizeof(k_sh_builtins) / sizeof(k_sh_builtins[0]); ++index) {
+        if (strcmp(token, k_sh_builtins[index]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* "builtins <name>...", with `start`, which only console mode has. */
+static void sh_report_builtins(void) {
+    size_t index = 0;
+
+    if (g_console_fd < 0) {
+        return;
+    }
+    sh_console_send("builtins start");
+    for (index = 0; index < sizeof(k_sh_builtins) / sizeof(k_sh_builtins[0]); ++index) {
+        sh_console_send(" ");
+        sh_console_send(k_sh_builtins[index]);
+    }
+    sh_console_send("\n");
 }
 
 /* Set when the line just run cleared the screen: the next prompt then sits on
@@ -552,6 +571,11 @@ static void shell_print_prompt(void) {
     char cwd[256] = {};
     shell_current_directory(cwd, sizeof(cwd));
     if (g_console_fd >= 0) {
+        /* The directory goes to the console first, for Tab to complete in.
+         * The prompt follows it on the output pipe. */
+        sh_console_send("cwd ");
+        sh_console_send(cwd);
+        sh_console_send("\n");
         /* cmd's default prompt, $P$G. */
         puts_out(cwd);
         puts_out(">");
@@ -715,6 +739,7 @@ int main(int argc, char** argv) {
         g_console_fd = *digit == '\0' && digit != argv[2] ? (int)fd : -1;
     }
 
+    sh_report_builtins();
     if (g_console_fd >= 0) {
         /* The banner of the Windows 2000 console, with our name. */
         printf("%s [Version %s]\n", SAVANXP_SYSTEM_NAME, SAVANXP_FULL_VERSION_NUMBER);

@@ -132,7 +132,7 @@ savanxp_system_service(NAME desktop LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLK
 # The Command Prompt (docs/desktop/CONSOLE.md): the console host, the first
 # SUN application. Not a service, but a piece of the system written against
 # the native API like them, so it lives here and links the same way.
-savanxp_system_service(NAME console SOURCES console.c)
+savanxp_system_service(NAME console SOURCES console.c complete.c)
 
 # sysinfo: the system's identity and the kernel's report on the machine, on
 # standard output. A command, not a service, and one of the rescue system's

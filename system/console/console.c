@@ -25,6 +25,7 @@
 #include "sxn/sxnwm.h"
 
 #include "console.sunres.h"
+#include "complete.h"
 
 /* The Windows 2000 defaults: an 80 x 300 screen buffer seen through an 80 x 25
  * window. */
@@ -101,6 +102,13 @@ struct console {
     long foreground[CON_MAX_FOREGROUND];
     int foreground_count;
 
+    /* Tab: the shell's directory and its own commands, from the control
+     * channel, and whether the last key was Tab, so the next one steps. */
+    char shell_cwd[CON_COMPLETE_PATH];
+    char builtins[CON_COMPLETE_MAX_BUILTINS][CON_COMPLETE_BUILTIN_NAME];
+    int builtin_count;
+    int completing;
+
     /* Scroll bar drag. */
     uint32_t buttons;
     int dragging;
@@ -108,6 +116,7 @@ struct console {
 };
 
 static struct console g_con;
+static struct con_completion g_completion;
 
 /* --- Screen buffer ----------------------------------------------------- */
 
@@ -432,6 +441,7 @@ static void submit_line(void) {
         }
     }
     g_con.history_cursor = g_con.history_count;
+    g_con.completing = 0;
     mark_caret();
     g_con.cursor_line = g_con.echo_end_line;
     g_con.cursor_col = g_con.echo_end_col;
@@ -508,6 +518,54 @@ static void history_rest(void) {
         g_con.input[index] = saved[index];
     }
     g_con.caret = g_con.input_length;
+}
+
+/* Tab and Shift+Tab: the word under the caret becomes the next (previous)
+ * name that starts with it, as cmd completes; pressing again steps through
+ * the rest. The first Tab lists the directories the word needs. */
+static void complete(int direction) {
+    char line[CON_COMPLETE_LINE];
+    char out[CON_COMPLETE_LINE];
+    int caret_bytes = 0;
+    int caret_out = 0;
+    int index = 0;
+
+    if (!g_con.completing) {
+        struct sxn_directory_entry entry;
+        int dir_count = 0;
+        int dir = 0;
+
+        (void)input_utf8(line, (int)sizeof(line));
+        for (index = 0; index < g_con.caret; ++index) {
+            char bytes[4];
+            caret_bytes += encode_utf8(g_con.input[index], bytes);
+        }
+        dir_count = con_complete_begin(&g_completion, line, caret_bytes, g_con.shell_cwd,
+            (const char(*)[CON_COMPLETE_BUILTIN_NAME])g_con.builtins, g_con.builtin_count);
+        for (dir = 0; dir < dir_count; ++dir) {
+            const long handle = sxn_open_directory(g_completion.dirs[dir].path);
+            if (handle < 0) {
+                continue;
+            }
+            while (sxn_read_directory(handle, &entry) > 0) {
+                entry.name[SXN_NAME_MAX - 1] = '\0';
+                con_complete_add(&g_completion, dir, entry.name, entry.info.type == SXN_FILE_TYPE_FILE);
+            }
+            (void)sxn_close(handle);
+        }
+        g_con.completing = 1;
+    }
+    if (!con_complete_step(&g_completion, direction, out, (int)sizeof(out), &caret_out)) {
+        return;
+    }
+    set_input_utf8(out);
+    /* The caret goes after the name, counted in characters. */
+    g_con.caret = 0;
+    for (index = 0; index < caret_out && g_con.caret < g_con.input_length; ++index) {
+        if (((uint8_t)out[index] & 0xc0) != 0x80) {
+            g_con.caret += 1;
+        }
+    }
 }
 
 /* --- View and scroll bar --------------------------------------------------- */
@@ -742,7 +800,16 @@ static void handle_key(const struct savanxp_input_event* event) {
     }
 
     edit_begin();
+    /* Any other key ends the stepping; a modifier alone does not, or Shift
+     * would end it before Shift+Tab steps back. */
+    if (event->key != SAVANXP_KEY_TAB && event->key != SAVANXP_KEY_SHIFT && event->key != SAVANXP_KEY_CTRL &&
+        event->key != SAVANXP_KEY_ALT && event->key != SAVANXP_KEY_ALT_GR) {
+        g_con.completing = 0;
+    }
     switch (event->key) {
+        case SAVANXP_KEY_TAB:
+            complete((modifiers & SAVANXP_KEY_MOD_SHIFT) != 0 ? -1 : 1);
+            break;
         case SAVANXP_KEY_LEFT:
             if (g_con.caret > 0) {
                 g_con.caret -= 1;
@@ -896,7 +963,41 @@ static void set_title_for_foreground(void) {
     (void)sxnwm_set_title(&g_con.wm, title);
 }
 
+/* "builtins <name>...": the commands sh runs itself, offered by Tab with the
+ * programs. */
+static void read_builtins(const char* cursor) {
+    g_con.builtin_count = 0;
+    while (*cursor != '\0' && g_con.builtin_count < CON_COMPLETE_MAX_BUILTINS) {
+        int length = 0;
+        while (*cursor == ' ') {
+            ++cursor;
+        }
+        while (cursor[length] != '\0' && cursor[length] != ' ') {
+            ++length;
+        }
+        if (length > 0 && length < CON_COMPLETE_BUILTIN_NAME) {
+            memcpy(g_con.builtins[g_con.builtin_count], cursor, (unsigned long)length);
+            g_con.builtins[g_con.builtin_count][length] = '\0';
+            g_con.builtin_count += 1;
+        }
+        cursor += length;
+    }
+}
+
 static void control_line(char* line) {
+    if (strncmp(line, "cwd ", 4) == 0) {
+        int length = 0;
+        while (line[4 + length] != '\0' && length + 1 < (int)sizeof(g_con.shell_cwd)) {
+            g_con.shell_cwd[length] = line[4 + length];
+            ++length;
+        }
+        g_con.shell_cwd[length] = '\0';
+        return;
+    }
+    if (strncmp(line, "builtins ", 9) == 0) {
+        read_builtins(line + 9);
+        return;
+    }
     if (line[0] == 'f' && line[1] == 'g' && (line[2] == '\0' || line[2] == ' ')) {
         const char* cursor = line + 2;
         g_con.foreground_count = 0;
