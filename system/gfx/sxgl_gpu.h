@@ -42,6 +42,12 @@ struct sxgl_stencil_state {
     GLuint write_mask;
 };
 
+/* What a texture environment spares, by the texture's base format. */
+#define SXGL_ENV_WHOLE 0
+#define SXGL_ENV_KEEP_RGB 1
+#define SXGL_ENV_KEEP_ALPHA 2
+#define SXGL_ENV_BLEND_ALPHA 3 /* GL_BLEND mixes alpha too, instead of multiplying it */
+
 struct sxgl_gpu;
 /* A texture's copy on the host, owned by the backend; SxGL keeps a pointer to
  * it in each texture object and the backend clears that pointer when it lets
@@ -49,7 +55,8 @@ struct sxgl_gpu;
 struct sxgl_gpu_texture;
 
 /* A vertex as SxGL hands it over: clip-space position, colour 0..1, texture
- * coordinates and the fog factor (1 = no fog). */
+ * coordinates, the fog factor (1 = no fog) and, for antialiasing, the
+ * coverage 0..1 that multiplies alpha. */
 struct sxgl_gpu_vertex {
     float clip[4];
     float colour[4];
@@ -57,6 +64,7 @@ struct sxgl_gpu_vertex {
     float q; /* divides tex, when the state is projective */
     float fog;
     float lod;
+    float coverage; /* read only when the state's coverage is on */
 };
 
 /* Everything a draw depends on, in GL's terms. The backend turns a change
@@ -82,6 +90,7 @@ struct sxgl_gpu_state {
     int blend;
     GLenum blend_source;
     GLenum blend_destination;
+    GLenum logic_op; /* 0, or the opcode while GL_COLOR_LOGIC_OP is on: it replaces blending */
     uint32_t colour_mask; /* RGB write enables */
     int fog;
     float fog_colour[4];
@@ -92,6 +101,7 @@ struct sxgl_gpu_state {
     /* Level i is level 0 halved i times in each dimension, never below 1;
      * `texture_levels` is 1 unless the minification filter mipmaps. */
     const uint32_t* texels[SXGL_GPU_MAX_LEVELS]; /* 0xAARRGGBB, row 0 is t = 0 */
+    int texel_pitch[SXGL_GPU_MAX_LEVELS]; /* texels from one row to the next */
     int texture_levels;
     int texture_width; /* of level 0 */
     int texture_height;
@@ -99,10 +109,19 @@ struct sxgl_gpu_state {
     int explicit_lod;
     int projective; /* some vertex has q other than 1; never with explicit_lod */
     GLenum texture_env;
+    int texture_env_rule; /* SXGL_ENV_* */
+    float texture_env_colour[4]; /* with GL_BLEND, zero otherwise */
     GLenum min_filter;
     GLenum mag_filter;
     GLenum wrap_s;
     GLenum wrap_t;
+    int texture_border; /* the texels hold one: 1, or 0 */
+    /* The polygon stipple, for polygons only: row y, bit x, in GL window
+     * coordinates modulo 32. */
+    int stipple;
+    uint32_t stipple_pattern[32];
+    int coverage; /* antialiasing: each vertex's coverage multiplies alpha */
+    float border_colour[4]; /* with GL_CLAMP, as the base format keeps it; zero otherwise */
 };
 
 /* NULL when there is no 3D device (or it refused): SxGL then rasterizes in

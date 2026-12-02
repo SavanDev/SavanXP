@@ -273,8 +273,54 @@ int main(void) {
            lives_in((const void*)shared.get_proc_address("glTexGendv"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glGetTexGeniv"), "libsxgl") &&
            lives_in((const void*)shared.get_proc_address("glNewList"), "libsxgl") &&
-           lives_in((const void*)shared.get_proc_address("glCallLists"), "libsxgl"));
-    report("glPolygonMode is absent", shared.get_proc_address("glPolygonMode") == 0);
+           lives_in((const void*)shared.get_proc_address("glCallLists"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPushAttrib"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPopClientAttrib"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glGetDoublev"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glVertex4sv"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glRectdv"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glArrayElement"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glInterleavedArrays"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glClipPlane"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glGetClipPlane"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glCopyTexImage2D"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glCopyTexSubImage2D"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glGetTexImage"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glGetTexLevelParameteriv"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPrioritizeTextures"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glAreTexturesResident"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glTexImage1D"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glTexSubImage1D"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glCopyTexImage1D"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glCopyTexSubImage1D"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPolygonMode"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPolygonStipple"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glGetPolygonStipple"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glEdgeFlag"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glEdgeFlagPointer"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glLogicOp"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glDrawBuffer"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glReadBuffer"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glAccum"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glClearAccum"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glIndexMask"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glClearIndex"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glMap1f"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glMap2d"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glGetMapfv"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glEvalCoord2f"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glMapGrid1d"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glEvalPoint2"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glEvalMesh2"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glRenderMode"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glSelectBuffer"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glFeedbackBuffer"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glInitNames"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glLoadName"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPushName"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPopName"), "libsxgl") &&
+           lives_in((const void*)shared.get_proc_address("glPassThrough"), "libsxgl"));
+    report("glTexImage3D (1.2) is absent", shared.get_proc_address("glTexImage3D") == 0);
     report("glNotACall is absent", shared.get_proc_address("glNotACall") == 0);
 
     linked.context_create_ex = sxgl_context_create_ex;
@@ -303,7 +349,7 @@ int main(void) {
         shared.make_current(context);
         version = (const char*)shared.GetString(GL_VERSION);
         extensions = (const char*)shared.GetString(GL_EXTENSIONS);
-        report("GL_VERSION from the library", version != 0 && strcmp(version, "1.1 SxGL subset") == 0);
+        report("GL_VERSION from the library", version != 0 && strcmp(version, "1.1 SxGL") == 0);
         report("GL_EXTENSIONS lists GL_EXT_bgra", extensions != 0 && strstr(extensions, "GL_EXT_bgra") != 0);
         shared.make_current(0);
         shared.context_destroy(context);

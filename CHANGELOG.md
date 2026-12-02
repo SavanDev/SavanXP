@@ -14,6 +14,26 @@ changes not released yet; each released version has its own file in
 - **SUN programs open shared libraries at run time: `sxn_library_open`, `sxn_library_symbol`, `sxn_library_close`,
   `sxn_library_address` (SDK 2.0)**, `<dlfcn.h>`'s counterpart over the same loader. A program that uses them exports
   its runtime: `DLOPEN`, `build-user.sh --export-dynamic`. [Run-time loading in SUN](docs/kernel/SHARED_LIBRARIES.md#run-time-loading-in-sun).
+- **SxGL is OpenGL 1.1, complete, on software and VirGL (SDK 2.0): `GL_VERSION` is `"1.1 SxGL"` and `<GL/gl.h>`
+  defines `GL_VERSION_1_1`.** The last calls: evaluators (`glMap1`, `glMap2`, `glGetMap`, `glEvalCoord`, `glEvalPoint`,
+  `glMapGrid`, `glEvalMesh`, `GL_AUTO_NORMAL`), selection and feedback (`glRenderMode`, `glSelectBuffer`,
+  `glFeedbackBuffer`, the name stack, `glPassThrough`), and `GL_SRC_ALPHA_SATURATE`.
+- **SxGL has logic operations and draw and read buffers, on software and VirGL (SDK 2.0).** `glLogicOp` and
+  `GL_COLOR_LOGIC_OP`, `glDrawBuffer`, `glReadBuffer`, `GL_DOUBLEBUFFER`, `GL_DITHER`; `glAccum`, `glClearAccum`,
+  `glIndexMask` and `glClearIndex` for a format with no accumulation buffer and no colour index mode.
+- **SxGL has polygon modes, edge flags, the polygon stipple and smoothing, on software and VirGL (SDK 2.0).**
+  `glPolygonMode` with `GL_POLYGON_OFFSET_LINE` and `_POINT`, `glEdgeFlag`, `glEdgeFlagPointer`, `glPolygonStipple`,
+  `glGetPolygonStipple`, `GL_POINT_SMOOTH`, `GL_LINE_SMOOTH`, `GL_POLYGON_SMOOTH` and their hints and size ranges.
+- **SxGL has every texture call of OpenGL 1.1, on software and VirGL (SDK 2.0).** 1D textures, borders and
+  `GL_TEXTURE_BORDER_COLOR`, texture 0, the `GL_BLEND` environment, every internal format, the `glCopyTex*` calls,
+  `glGetTexImage`, `glGetTexLevelParameter`, both proxies, `glPrioritizeTextures` and `glAreTexturesResident`.
+- **SxGL has six user clip planes, on software and VirGL (SDK 2.0).** `glClipPlane`, `glGetClipPlane` and
+  `GL_CLIP_PLANE0` to `5` cut polygons, points, lines and the raster position.
+- **SxGL has every vertex call and array type of OpenGL 1.1, on software and VirGL (SDK 2.0).** The `glVertex`, `glColor`,
+  `glNormal`, `glTexCoord`, `glIndex` and `glRect` families, `glArrayElement`, `glInterleavedArrays`, and the remaining
+  variants and queries of matrices, fog, textures and their environment.
+- **SxGL has the attribute stacks, on software and VirGL (SDK 2.0).** `glPushAttrib`, `glPopAttrib`, their client
+  counterparts and `glGetDoublev`; `glGet` returns the state of every attribute group in all four types.
 - **SxGL has display lists, on software and VirGL (SDK 2.0).** `glNewList`, `glEndList`, `glCallList`, `glCallLists`,
   `glListBase`, `glGenLists`, `glDeleteLists` and `glIsList`, with every command GL 1.1 lets a list hold.
 - **SxGL has the texture matrix, generated texture coordinates and projective texturing, on software and VirGL (SDK 2.0).**
@@ -502,6 +522,12 @@ changes not released yet; each released version has its own file in
 - **A SUN program's rename, new folder, removal or save no longer stops the machine while the disk works**
   (`sxn_rename_path`, `sxn_make_directory`, `sxn_write_file`, `sxn_flush_file` and the deletes): only the calling
   thread waits, as in POSIX's `fsync`. See [BLOCK_WRITEBACK.md](docs/kernel/BLOCK_WRITEBACK.md).
+- **SxGL's `GL_CLAMP` blends in the border past the edge of a texture, as GL says,** instead of sampling as
+  `GL_CLAMP_TO_EDGE`.
+- **SxGL's `GL_REPLACE` keeps the fragment's channels that a texture without them leaves alone:** its alpha with
+  `GL_RGB` and `GL_LUMINANCE`, its colour with `GL_ALPHA`.
+- **SxGL interpolates colour and fog with perspective, on software and VirGL.** A smooth or fogged polygon in perspective
+  no longer changes colour with what the edge of the window cuts off it, nor between the two backends.
 - **`build.sh` no longer rebuilds nearly everything when the tree is reached through a symlink.** It resolves its
   directory to the physical path, so every spelling of it shares one set of build commands.
 - **`cp` preserves the source when two paths name the same file.** Files preserves added or changed

@@ -66,6 +66,74 @@ static void sxgl_list_run_command(struct sxgl_list_state* lists, const union sxg
     case SXGL_OP_glClearStencil:
         glClearStencil((GLint)v[0].word);
         break;
+    case SXGL_OP_glLogicOp:
+        glLogicOp((GLenum)v[0].word);
+        break;
+    case SXGL_OP_glDrawBuffer:
+        glDrawBuffer((GLenum)v[0].word);
+        break;
+    case SXGL_OP_glReadBuffer:
+        glReadBuffer((GLenum)v[0].word);
+        break;
+    case SXGL_OP_glAccum:
+        glAccum((GLenum)v[0].word, (GLfloat)v[1].real);
+        break;
+    case SXGL_OP_glClearAccum:
+        glClearAccum((GLfloat)v[0].real, (GLfloat)v[1].real, (GLfloat)v[2].real, (GLfloat)v[3].real);
+        break;
+    case SXGL_OP_glIndexMask:
+        glIndexMask((GLuint)v[0].word);
+        break;
+    case SXGL_OP_glClearIndex:
+        glClearIndex((GLfloat)v[0].real);
+        break;
+    case SXGL_OP_glMap1f:
+        glMap1f((GLenum)v[0].word, (GLfloat)v[1].real, (GLfloat)v[2].real, (GLint)v[3].word, (GLint)v[4].word,
+            (const GLfloat*)BLOB(5));
+        break;
+    case SXGL_OP_glMap2f:
+        glMap2f((GLenum)v[0].word, (GLfloat)v[1].real, (GLfloat)v[2].real, (GLint)v[3].word, (GLint)v[4].word,
+            (GLfloat)v[5].real, (GLfloat)v[6].real, (GLint)v[7].word, (GLint)v[8].word, (const GLfloat*)BLOB(9));
+        break;
+    case SXGL_OP_glMapGrid1d:
+        glMapGrid1d((GLint)v[0].word, v[1].real, v[2].real);
+        break;
+    case SXGL_OP_glMapGrid2d:
+        glMapGrid2d((GLint)v[0].word, v[1].real, v[2].real, (GLint)v[3].word, v[4].real, v[5].real);
+        break;
+    case SXGL_OP_glEvalCoord1d:
+        glEvalCoord1d(v[0].real);
+        break;
+    case SXGL_OP_glEvalCoord2d:
+        glEvalCoord2d(v[0].real, v[1].real);
+        break;
+    case SXGL_OP_glEvalPoint1:
+        glEvalPoint1((GLint)v[0].word);
+        break;
+    case SXGL_OP_glEvalPoint2:
+        glEvalPoint2((GLint)v[0].word, (GLint)v[1].word);
+        break;
+    case SXGL_OP_glEvalMesh1:
+        glEvalMesh1((GLenum)v[0].word, (GLint)v[1].word, (GLint)v[2].word);
+        break;
+    case SXGL_OP_glEvalMesh2:
+        glEvalMesh2((GLenum)v[0].word, (GLint)v[1].word, (GLint)v[2].word, (GLint)v[3].word, (GLint)v[4].word);
+        break;
+    case SXGL_OP_glInitNames:
+        glInitNames();
+        break;
+    case SXGL_OP_glLoadName:
+        glLoadName((GLuint)v[0].word);
+        break;
+    case SXGL_OP_glPushName:
+        glPushName((GLuint)v[0].word);
+        break;
+    case SXGL_OP_glPopName:
+        glPopName();
+        break;
+    case SXGL_OP_glPassThrough:
+        glPassThrough((GLfloat)v[0].real);
+        break;
     case SXGL_OP_glClear:
         glClear((GLbitfield)v[0].word);
         break;
@@ -100,6 +168,9 @@ static void sxgl_list_run_command(struct sxgl_list_state* lists, const union sxg
         glFrustum((GLdouble)v[0].real, (GLdouble)v[1].real, (GLdouble)v[2].real, (GLdouble)v[3].real,
             (GLdouble)v[4].real, (GLdouble)v[5].real);
         break;
+    case SXGL_OP_glClipPlane:
+        glClipPlane((GLenum)v[0].word, (const GLdouble*)BLOB(1));
+        break;
     case SXGL_OP_glOrtho:
         glOrtho((GLdouble)v[0].real, (GLdouble)v[1].real, (GLdouble)v[2].real, (GLdouble)v[3].real,
             (GLdouble)v[4].real, (GLdouble)v[5].real);
@@ -130,6 +201,17 @@ static void sxgl_list_run_command(struct sxgl_list_state* lists, const union sxg
         break;
     case SXGL_OP_glPolygonOffset:
         glPolygonOffset((GLfloat)v[0].real, (GLfloat)v[1].real);
+        break;
+    case SXGL_OP_glPolygonMode:
+        glPolygonMode((GLenum)v[0].word, (GLenum)v[1].word);
+        break;
+    case SXGL_OP_glPolygonStipple:
+        sxgl_list_tight_unpack(saved, 1);
+        glPolygonStipple((const GLubyte*)BLOB(0));
+        sxgl_list_tight_unpack(saved, 0);
+        break;
+    case SXGL_OP_glEdgeFlag:
+        glEdgeFlag((GLboolean)v[0].word);
         break;
     case SXGL_OP_glShadeModel:
         glShadeModel((GLenum)v[0].word);
@@ -221,6 +303,34 @@ static void sxgl_list_run_command(struct sxgl_list_state* lists, const union sxg
     case SXGL_OP_glTexParameteri:
         glTexParameteri((GLenum)v[0].word, (GLenum)v[1].word, (GLint)v[2].word);
         break;
+    case SXGL_OP_glTexParameterf:
+        glTexParameterf((GLenum)v[0].word, (GLenum)v[1].word, (GLfloat)v[2].real);
+        break;
+    case SXGL_OP_glPrioritizeTextures: {
+        GLuint name = (GLuint)v[1].word;
+        GLclampf priority = (GLclampf)v[2].real;
+        glPrioritizeTextures((GLsizei)v[0].word, &name, &priority);
+        break;
+    }
+    case SXGL_OP_glCopyTexImage2D:
+        glCopyTexImage2D((GLenum)v[0].word, (GLint)v[1].word, (GLenum)v[2].word, (GLint)v[3].word, (GLint)v[4].word,
+            (GLsizei)v[5].word, (GLsizei)v[6].word, (GLint)v[7].word);
+        break;
+    case SXGL_OP_glCopyTexImage1D:
+        glCopyTexImage1D((GLenum)v[0].word, (GLint)v[1].word, (GLenum)v[2].word, (GLint)v[3].word, (GLint)v[4].word,
+            (GLsizei)v[5].word, (GLint)v[6].word);
+        break;
+    case SXGL_OP_glCopyTexSubImage1D:
+        glCopyTexSubImage1D((GLenum)v[0].word, (GLint)v[1].word, (GLint)v[2].word, (GLint)v[3].word,
+            (GLint)v[4].word, (GLsizei)v[5].word);
+        break;
+    case SXGL_OP_glTexParameterfv:
+        glTexParameterfv((GLenum)v[0].word, (GLenum)v[1].word, (const GLfloat*)BLOB(2));
+        break;
+    case SXGL_OP_glCopyTexSubImage2D:
+        glCopyTexSubImage2D((GLenum)v[0].word, (GLint)v[1].word, (GLint)v[2].word, (GLint)v[3].word,
+            (GLint)v[4].word, (GLint)v[5].word, (GLsizei)v[6].word, (GLsizei)v[7].word);
+        break;
     case SXGL_OP_glTexEnvi:
         glTexEnvi((GLenum)v[0].word, (GLenum)v[1].word, (GLint)v[2].word);
         break;
@@ -266,14 +376,23 @@ static void sxgl_list_run_command(struct sxgl_list_state* lists, const union sxg
     case SXGL_OP_glNormal3f:
         glNormal3f((GLfloat)v[0].real, (GLfloat)v[1].real, (GLfloat)v[2].real);
         break;
-    case SXGL_OP_glTexCoord2f:
-        glTexCoord2f((GLfloat)v[0].real, (GLfloat)v[1].real);
+    case SXGL_OP_glTexCoord4f:
+        glTexCoord4f((GLfloat)v[0].real, (GLfloat)v[1].real, (GLfloat)v[2].real, (GLfloat)v[3].real);
         break;
     case SXGL_OP_glRasterPos4f:
         glRasterPos4f((GLfloat)v[0].real, (GLfloat)v[1].real, (GLfloat)v[2].real, (GLfloat)v[3].real);
         break;
-    case SXGL_OP_glVertex3f:
-        glVertex3f((GLfloat)v[0].real, (GLfloat)v[1].real, (GLfloat)v[2].real);
+    case SXGL_OP_glVertex4f:
+        glVertex4f((GLfloat)v[0].real, (GLfloat)v[1].real, (GLfloat)v[2].real, (GLfloat)v[3].real);
+        break;
+    case SXGL_OP_glIndexf:
+        glIndexf((GLfloat)v[0].real);
+        break;
+    case SXGL_OP_glRectf:
+        glRectf((GLfloat)v[0].real, (GLfloat)v[1].real, (GLfloat)v[2].real, (GLfloat)v[3].real);
+        break;
+    case SXGL_OP_glTexEnvfv:
+        glTexEnvfv((GLenum)v[0].word, (GLenum)v[1].word, (const GLfloat*)BLOB(2));
         break;
     case SXGL_OP_glCallList:
         sxgl_list_call(lists, (GLuint)v[0].word);
@@ -281,8 +400,26 @@ static void sxgl_list_run_command(struct sxgl_list_state* lists, const union sxg
     case SXGL_OP_glCallLists:
         glCallLists((GLsizei)v[0].word, (GLenum)v[1].word, BLOB(2));
         break;
+    case SXGL_OP_glPushAttrib:
+        glPushAttrib((GLbitfield)v[0].word);
+        break;
+    case SXGL_OP_glPopAttrib:
+        glPopAttrib();
+        break;
     case SXGL_OP_glListBase:
         glListBase((GLuint)v[0].word);
+        break;
+    case SXGL_OP_glTexImage1D:
+        sxgl_list_tight_unpack(saved, 1);
+        glTexImage1D((GLenum)v[0].word, (GLint)v[1].word, (GLint)v[2].word, (GLsizei)v[3].word, (GLint)v[4].word,
+            (GLenum)v[5].word, (GLenum)v[6].word, BLOB(7));
+        sxgl_list_tight_unpack(saved, 0);
+        break;
+    case SXGL_OP_glTexSubImage1D:
+        sxgl_list_tight_unpack(saved, 1);
+        glTexSubImage1D((GLenum)v[0].word, (GLint)v[1].word, (GLint)v[2].word, (GLsizei)v[3].word,
+            (GLenum)v[4].word, (GLenum)v[5].word, BLOB(6));
+        sxgl_list_tight_unpack(saved, 0);
         break;
     case SXGL_OP_glTexImage2D:
         sxgl_list_tight_unpack(saved, 1);

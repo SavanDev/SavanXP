@@ -466,8 +466,8 @@ void test_errors()
     check(g_last_debug.find("glTexImage2D") == 0 && g_last_debug.find("power of two") != std::string::npos,
         "the debug sink names the call and the reason");
     check(glGetError() == GL_NO_ERROR, "glGetError clears the error");
-    glEnable(0x0B10); /* GL_POINT_SMOOTH: not in the subset */
-    check(glGetError() == GL_INVALID_ENUM, "a capability outside the subset is refused, not ignored");
+    glEnable(0x806F); /* GL_TEXTURE_3D: OpenGL 1.2 */
+    check(glGetError() == GL_INVALID_ENUM, "a capability OpenGL 1.1 lacks is refused, not ignored");
     glBegin(GL_TRIANGLES);
     glClear(GL_COLOR_BUFFER_BIT);
     glEnd();
@@ -477,8 +477,7 @@ void test_errors()
         glPushMatrix();
     }
     check(glGetError() == GL_STACK_OVERFLOW, "the projection stack is four deep");
-    check(std::strcmp((const char*)glGetString(GL_VERSION), "1.1 SxGL subset") == 0,
-        "GL_VERSION says it is a subset");
+    check(std::strcmp((const char*)glGetString(GL_VERSION), "1.1 SxGL") == 0, "GL_VERSION is 1.1");
 }
 
 void test_arrays()
