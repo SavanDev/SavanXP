@@ -1022,9 +1022,11 @@ loses no ticks.
   settled the first one's command under the lock: 5.6 s of `YIELD` holds in
   an 8 s window. An idle that finds a command running now leaves it to its
   core.
-- *Not chased:* the BSP tick's forced step ("Age" in
+- *Not chased then:* the BSP tick's forced step ("Age" in
   [BLOCK_WRITEBACK.md](../../kernel/BLOCK_WRITEBACK.md#draining)) still runs
   under the lock; one run showed a 143 ms tick hold before the copy started.
+  It no longer steps while another core moves the queue (item 2 of "Still
+  owed in 5.2" below).
 
 **Reads outside the lock: merged on 2026-12-01.** Built as branch
 `smp-storage-owner` (910fa017), it takes reads out the "single owner" way. A read
@@ -1142,7 +1144,17 @@ The 4 MB copy has not been measured again since those fixes.
    turn, and waited about 1 ms each time. `SAVANXP_SYS_PROC_INFO`,
    `SXN_SYS_SET_THREAD_BASE`, `SXN_SYS_SET_NONBLOCKING` and opening files
    cost it more (2026-12-01, KVM, 2 cores, a temporary probe, host in use).
-2. *The tick's forced step,* above, and the copy's writes.
+2. *The tick's forced step,* above, and the copy's writes. The step was forced
+   while an idle core was draining the queue: a temporary probe found the
+   application processor waiting for the disk 99.8% of the time the queue
+   held records, and the tick took a command in the gap between two of its
+   commands (2026-12-01, KVM, 2 cores, host loaded by another build). It now
+   waits until no other step has moved the queue for a second; one forced
+   flush took 232 ms before that. Under a loaded host the tick's longest holds
+   are elsewhere: `azalia::poll` reading the emulated HDA's registers took
+   20-325 ms on master and on audiod's SUN port alike, with drops. The tick
+   polls devices with the kernel lock held, so a slow device stops every
+   core. Not addressed. The copy's writes are not remeasured.
 3. *`audio-preferences` itself.* Without any of this it fails about one run in
    three under TCG, mostly on a gap of 22-43 ms with no underrun in the guest.
 4. *A writer starved beside a continuous reader; a read now carries the

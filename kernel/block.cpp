@@ -81,7 +81,8 @@ constexpr uint64_t kMaxQueuedBytes = 8u * 1024u * 1024u;
 // within one device command.
 constexpr uint32_t kStepSectors = 128;
 // A queue nobody drains because no CPU goes idle is drained from the timer:
-// once the oldest record is this old, one step per kForcedStepIntervalMs.
+// once the oldest record is this old and no other step has moved the queue
+// for as long, one step per kForcedStepIntervalMs.
 constexpr uint64_t kMaxAgeMs = 1000;
 constexpr uint64_t kForcedStepIntervalMs = 100;
 
@@ -89,6 +90,13 @@ Pending* g_queue_head = nullptr;
 Pending* g_queue_tail = nullptr;
 uint64_t g_clock_ms = 0;
 uint64_t g_last_forced_ms = 0;
+// When a step the timer did not force last moved the queue. A queue whose
+// oldest record is old while an idle core or a read keeps stepping it is
+// waiting for a slow disk, not starving: forcing a step then only takes the
+// next command from that core and runs it in the tick, under the kernel lock
+// with interrupts off, for as long as the disk takes.
+uint64_t g_background_progress_ms = 0;
+bool g_forcing_step = false;
 block::WritebackStats g_stats = {};
 uint64_t g_last_ticket = 0, g_completed_ticket = 0;
 uint8_t g_stage[static_cast<size_t>(kStepSectors) * block::kSectorSize];
@@ -174,6 +182,9 @@ void enqueue(Pending* record) {
 }
 
 void pop_head() {
+    if (!g_forcing_step) {
+        g_background_progress_ms = g_clock_ms;
+    }
     Pending* record = g_queue_head;
     g_queue_head = record->next;
     if (g_queue_head == nullptr) {
@@ -331,6 +342,9 @@ bool complete() {
     }
     ++g_stats.device_writes;
     device.unflushed = true;
+    if (!g_forcing_step) {
+        g_background_progress_ms = g_clock_ms;
+    }
     if (command.count < command.remaining) {
         g_queue_head->written += command.count;
         g_stats.queued_bytes -= static_cast<uint64_t>(command.count) * block::kSectorSize;
@@ -892,11 +906,13 @@ void writeback_tick(uint64_t now_ms) {
         return;
     }
     if (g_queue_head == nullptr || now_ms - g_queue_head->queued_ms < kMaxAgeMs ||
-        now_ms - g_last_forced_ms < kForcedStepIntervalMs) {
+        now_ms - g_background_progress_ms < kMaxAgeMs || now_ms - g_last_forced_ms < kForcedStepIntervalMs) {
         return;
     }
     g_last_forced_ms = now_ms;
+    g_forcing_step = true;
     (void)step();
+    g_forcing_step = false;
 }
 
 bool writeback_pending() {

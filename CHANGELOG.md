@@ -487,6 +487,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **The timer no longer takes a disk write from a core that is already draining the queue.** With a slow disk the
+  tick forced a step between two of the idle core's commands and ran it with every core stopped (232 ms for one flush).
+  See [BLOCK_WRITEBACK.md](docs/kernel/BLOCK_WRITEBACK.md).
 - **A SUN program's rename, new folder, removal or save no longer stops the machine while the disk works**
   (`sxn_rename_path`, `sxn_make_directory`, `sxn_write_file`, `sxn_flush_file` and the deletes): only the calling
   thread waits, as in POSIX's `fsync`. See [BLOCK_WRITEBACK.md](docs/kernel/BLOCK_WRITEBACK.md).

@@ -157,7 +157,13 @@ direct-mapped cache, for the devices that queue their writes.
     taken again (`console::begin_deferred_output`).
 - **Age.** If no CPU goes idle (a process that never sleeps), the timer tick on
   the bootstrap core does one step every 100 ms once the oldest record is a
-  second old, under the lock. It skips while a command is in flight.
+  second old and no other step has moved the queue for a second, under the
+  lock. It skips while a command is in flight. An old record alone is not
+  starvation: an idle core stepping a slow disk leaves the oldest record aging
+  between commands, and a step forced in that gap took the idle core's next
+  command and ran it in the tick, interrupts off, for as long as the disk took
+  (232 ms for a flush on a loaded host). The timer's own steps do not count as
+  progress, so a queue only the timer drains keeps its 100 ms pace.
 - **Budget.** The queue holds at most 8 MiB. A writer that would exceed it
   drains the queue itself until its data fits, so a fast writer is slowed to the
   disk's pace instead of exhausting kernel memory.
