@@ -193,11 +193,19 @@ have changed `struct sxgui_widget`.
 A press on an entry and a move of more than four pixels with the button
 held (`FILESAPP_DRAG_DISTANCE`) drags the entry to another program
 ([`DRAG_AND_DROP.md`](DRAG_AND_DROP.md)): its URI as `text/uri-list` and its
-path as plain text, the formats Copy writes, allowing a copy. Notepad opens
-a file dropped on it, and a Win32 window that takes files gets
-`WM_DROPFILES`. The status bar says when the drop was taken. Files is not a
-target yet: dropping onto a folder, which would copy or move there with the
-copy engine, is still to come.
+path as plain text, the formats Copy writes, allowing copy and move. Notepad
+opens a file dropped on it, and a Win32 window that takes files gets
+`WM_DROPFILES`. The status bar says when the drop was taken.
+
+Files is a target too. A file dropped on a folder's row goes into that
+folder (`..` is the parent); dropped anywhere else on the list, into the
+folder shown. It moves when the source allows a move (the desktop's icons
+and Files itself do), and is copied otherwise. While the drag is over the
+list the status bar says what a release would do ("Move to 'Desktop'");
+there is no highlight on the row. A drop runs the paste path, the copy
+engine with its progress dialog, as Paste does. Nothing is taken in My
+Computer, while a dialog is up or a copy runs, nor an entry over itself or
+over the folder it is already in.
 
 ### The copy engine and the progress dialog
 

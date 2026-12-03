@@ -3008,7 +3008,7 @@ def scenario_desktopdrag(s):
     # the cell it was let go on.
     s.run("filesapp /users/user/Desktop/dropin")
     image = s.shot("files-dropin")
-    # Files drags from the Details view's rows.
+    # The Details view: the name on one line, found by its text.
     image = files_choose_view(s, image, "Details")
     row = find_text(image, (200, 0, 1280, 770), "Notepad", TEXT, FIELD)[0]
     if row is None:
@@ -3035,6 +3035,58 @@ def scenario_desktopdrag(s):
         raise Failure("the document dropped on Notepad opened no window")
     expect_text(image, (300, 100, 1280, 770), "/users/user/Desktop/dropnote", TEXT, FACE,
                 "Notepad opened the dropped document")
+
+
+def scenario_filesdrop(s):
+    """Files as a drop target (docs/desktop/FILES.md, "Dragging"), for the eye.
+
+    The desktop's Notepad shortcut dropped on Files' list moves into the
+    folder shown, the profile ("into-profile": gone from the desktop, listed
+    in Files); Files' entry dropped on the Desktop folder's row moves back
+    ("into-desktop": on the desktop again, gone from the list). The text is
+    only searched to know where to drag from; nothing here asserts the moves.
+    """
+    def drag(start, end):
+        s.qmp.move_to(*start)
+        time.sleep(0.3)
+        s.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": True, "button": "left"}}])
+        time.sleep(0.5)
+        s.qmp._rel_step(12, 0)
+        time.sleep(0.8)
+        s.qmp.move_to(*end)
+        time.sleep(0.6)
+        s.qmp.move_to(end[0] + 2, end[1] + 2)
+        # Files answers each move; under TCG it can take a moment, and an
+        # answer after the release loses the drop.
+        time.sleep(2.0)
+        s.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": False, "button": "left"}}])
+        time.sleep(5.0)
+
+    s.open_files_profile()
+    files_choose_view(s, s.shot("files"), "Details")
+    # The shortcut onto the empty part of the list: into the profile.
+    drag(desktop_cell_icon(0, 2), (640, 560))
+    s.qmp.move_to(1100, 450)
+    time.sleep(1.0)
+    s.shot("into-profile")
+
+    # The entry onto the Desktop folder's row: back onto the desktop. A click
+    # on Files' caption makes it active; Home selects "..", which leaves the
+    # entry's name on the white field.
+    s.qmp.move_to(640, 177)
+    s.qmp.click()
+    time.sleep(1.0)
+    s.qmp.tap("home", pause=0.8)
+    image = s.shot("files-active")
+    box = (300, 290, 980, 600)
+    entry = find_text(image, box, "Notepad.sxlnk", TEXT, FIELD)[0]
+    folder = find_text(image, box, "Desktop", TEXT, FIELD)[0]
+    if entry is None or folder is None:
+        raise Failure("Files does not show the moved shortcut and the Desktop folder to drag between")
+    drag((entry[0] + 10, entry[1] + 6), (folder[0] + 10, folder[1] + 6))
+    s.qmp.move_to(1100, 450)
+    time.sleep(1.0)
+    s.shot("into-desktop")
 
 
 def scenario_taskbar(s):
@@ -5602,6 +5654,7 @@ SCENARIOS = {
     "desktopicons": scenario_desktopicons,
     "desktoppaste": scenario_desktoppaste,
     "desktopdrag": scenario_desktopdrag,
+    "filesdrop": scenario_filesdrop,
     "filesmenu": scenario_filesmenu,
     "filestoolbar": scenario_filestoolbar,
     "filesclipboard": scenario_filesclipboard,

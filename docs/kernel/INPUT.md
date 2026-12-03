@@ -90,6 +90,16 @@ The layout is a user preference that lives in the core:
 those ioctls and no events: it is 0666, so the user's desktop can choose the
 layout without being able to read keys.
 
+### Pending, URGENT: the layouts are incomplete
+
+The tables in `kernel/keyboard.cpp` stop at set 1 code `0x3A`. The Spanish
+layout's key left of Z (code `0x56`, the 102nd key of an ISO keyboard) maps to
+nothing, so `<` and `>` cannot be typed on the default layout: a shell
+redirection is impossible from the keyboard. The ES and EN tables are also
+partial in what AltGr and dead keys give. The keyboard core and its layouts
+need a full pass: every ISO and ANSI position, AltGr and dead keys for ES, and
+a test that types each printable character on each layout.
+
 ## Pointer speed
 
 The pointer speed is a user preference too, and it also lives in the input

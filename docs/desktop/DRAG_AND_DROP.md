@@ -169,7 +169,10 @@ reads its folder again when it hears the end.
 **Files** is the first source: a press on an entry of the list and a move
 of more than four pixels (`FILESAPP_DRAG_DISTANCE`) drags it as Copy puts
 it on the clipboard, its `file://` URI as `text/uri-list` and its path as
-plain text, allowing copy. One entry, as Files selects one at a time. **Notepad** is the first
+plain text, allowing copy and move. One entry, as Files selects one at a
+time. Files is also a target: a file dropped on a folder's row, or on the
+list, is moved or copied into that folder or the one shown, as Paste would
+([FILES.md](FILES.md#dragging)). **Notepad** is the first
 toolkit target: a file dropped on it is opened, as File, Open would.
 
 **Win32.** `winhost` forwards the drag events to `user32` as a host event.

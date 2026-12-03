@@ -283,6 +283,12 @@ push, plus the ones specific to each area:
   before deciding nothing covers the change.
 - A change that should be visible on screen is also looked at with
   `./tools/shoot.sh`, not only asserted by a serial token.
+- `./tools/shoot.sh` is for looking: it lets an agent see the screen. It is
+  not how a behavior is proven. A check that something worked asks the system
+  (a command, its exit status or output on the serial log, a file's presence,
+  a `nativetest` or host assertion), not pixels. A scenario that finds text or
+  colours to decide pass or fail is the last resort, kept for what has no
+  other way to be observed (how something is drawn).
 - A new feature comes with the assertion that proves it: a host test, a
   `nativetest` assertion or a smoke scenario registered in
   `tools/smoke_catalog.py`.

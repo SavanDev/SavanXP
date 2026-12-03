@@ -2425,34 +2425,19 @@ static void on_op_cancel(struct sxgui_widget *widget, void *user)
     sxgui_dialog_end(&g_app.ui, 0);
 }
 
-static void filesapp_paste(void)
+/* Copies or moves `source` into `folder` (the folder shown, or one in it for
+ * a drop) by the paste's rules, in the click for a moment and then behind
+ * the progress dialog. */
+static void filesapp_transfer(const char *source, const char *folder, int move)
 {
-    char source[FILESAPP_PATH_CAPACITY];
     char source_parent[FILESAPP_PATH_CAPACITY];
     char target[FILESAPP_PATH_CAPACITY];
     char message[FILESAPP_PATH_CAPACITY + 64];
-    int move = 0;
-    int found;
     int result;
 
-    /* My Computer holds volumes, not files: nothing is pasted into it. */
-    if (file_copy_running(&g_op) || sxgui_dialog_active(&g_app.ui) || filesapp_in_computer())
-    {
-        return;
-    }
-    found = filesapp_clipboard_source(source, sizeof(source), &move);
-    if (found < 0)
-    {
-        filesapp_set_status("Paste takes one item at a time.");
-        return;
-    }
-    if (found == 0)
-    {
-        return;
-    }
     snprintf(g_op_source_name, sizeof(g_op_source_name), "%s", file_paste_base_name(source));
     file_paste_parent(source, source_parent, sizeof(source_parent));
-    switch (file_paste_plan(source, g_current_path, move, g_op_name, sizeof(g_op_name), target, sizeof(target)))
+    switch (file_paste_plan(source, folder, move, g_op_name, sizeof(g_op_name), target, sizeof(target)))
     {
     case FILE_PASTE_ALREADY_THERE:
         /* Cut and pasted in the same folder: it is already here. */
@@ -2489,13 +2474,36 @@ static void filesapp_paste(void)
     }
     snprintf(g_op_title, sizeof(g_op_title), move ? "Moving..." : "Copying...");
     snprintf(g_op_route_text, sizeof(g_op_route_text), "From '%s' to '%s'", file_paste_base_name(source_parent),
-             file_paste_base_name(g_current_path));
+             file_paste_base_name(folder));
     g_op_time_text[0] = '\0';
     filesapp_update_progress();
     g_op_dialog.title = g_op_title;
     g_op_dialog_open = 1;
     sxgui_dialog_begin(&g_app.ui, &g_op_dialog, FILESAPP_PROGRESS_WIDTH, FILESAPP_PROGRESS_HEIGHT);
     g_app.tick_interval_ms = FILESAPP_BUSY_TICK_MS;
+}
+
+static void filesapp_paste(void)
+{
+    char source[FILESAPP_PATH_CAPACITY];
+    int move = 0;
+    int found;
+
+    /* My Computer holds volumes, not files: nothing is pasted into it. */
+    if (file_copy_running(&g_op) || sxgui_dialog_active(&g_app.ui) || filesapp_in_computer())
+    {
+        return;
+    }
+    found = filesapp_clipboard_source(source, sizeof(source), &move);
+    if (found < 0)
+    {
+        filesapp_set_status("Paste takes one item at a time.");
+        return;
+    }
+    if (found > 0)
+    {
+        filesapp_transfer(source, g_current_path, move);
+    }
 }
 
 static void on_tick(struct sxgui_app *app)
@@ -2679,6 +2687,8 @@ static void filesapp_show_menu(int item, int x, int y)
 #define FILESAPP_DRAG_DISTANCE 4
 
 static int g_drag_armed;
+/* The entry this window is dragging, while it is. */
+static char g_dragged_path[FILESAPP_PATH_CAPACITY];
 static int g_drag_x;
 static int g_drag_y;
 
@@ -2699,16 +2709,135 @@ static void filesapp_drag_selected(void)
     formats[1].name = SAVANXP_CLIPBOARD_TEXT;
     formats[1].data = path;
     formats[1].length = (unsigned int)strlen(path);
-    if (sxgui_app_drag_start(&g_app, formats, 2, SAVANXP_DRAG_EFFECT_COPY) < 0)
+    /* A copy or a move, as the target chooses: Files itself and a folder
+     * take a move, as the Explorer does on one volume. */
+    if (sxgui_app_drag_start(&g_app, formats, 2, SAVANXP_DRAG_EFFECT_COPY | SAVANXP_DRAG_EFFECT_MOVE) < 0)
     {
         filesapp_set_status("Cannot drag it.");
+        return;
     }
+    snprintf(g_dragged_path, sizeof(g_dragged_path), "%s", path);
 }
 
 static void on_drag_end(struct sxgui_app *app, uint32_t effect)
 {
     (void)app;
+    g_dragged_path[0] = '\0';
     filesapp_set_status(effect != 0u ? "Dropped." : "");
+}
+
+/* ---- a drop on Files ---------------------------------------------------------
+ *
+ * (docs/desktop/FILES.md, "Dragging".) A file dropped on a folder's row goes
+ * into that folder, and anywhere else on the list into the folder shown, by
+ * the paste's rules (file_paste.h) and with its progress dialog. It is moved
+ * when the source allows a move (Files' own entries, the desktop's icons)
+ * and copied otherwise. An entry dropped in the folder it is already in, or
+ * on itself, is not taken. */
+
+static int filesapp_drag_has_files(void)
+{
+    char name[SAVANXP_CLIPBOARD_NAME_CAPACITY];
+    int index;
+
+    /* The formats' names are enough to answer; the data is read on the drop. */
+    for (index = 0; index < (int)SAVANXP_CLIPBOARD_MAX_FORMATS; ++index)
+    {
+        if (dragdata_enum_format(index, name, (int)sizeof(name)) < 0)
+        {
+            break;
+        }
+        if (strcmp(name, SAVANXP_CLIPBOARD_URI_LIST) == 0)
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The folder a drop at (x, y) would go into, in `folder`; 0 when Files takes
+ * no drop there. */
+static int filesapp_drop_folder(int x, int y, char *folder, size_t capacity)
+{
+    int entry;
+
+    if (filesapp_in_computer() || sxgui_dialog_active(&g_app.ui) || file_copy_running(&g_op) ||
+        !sx_rect_contains_point(FILESAPP_LIST->rect, x, y))
+    {
+        return 0;
+    }
+    snprintf(folder, capacity, "%s", g_current_path);
+    entry = filesapp_entry_of(sxgui_listbox_row_at(FILESAPP_LIST, x, y));
+    if (entry >= 0 && entry < g_entry_count && g_entries[entry].is_dir)
+    {
+        if (strcmp(g_entries[entry].name, "..") == 0)
+        {
+            filesapp_parent_path(g_current_path, folder, capacity);
+        }
+        else if (!filesapp_join_path(g_current_path, g_entries[entry].name, folder, capacity))
+        {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static uint32_t on_drag_over(struct sxgui_app *app, int x, int y, uint32_t effects)
+{
+    char folder[FILESAPP_PATH_CAPACITY];
+    char parent[FILESAPP_PATH_CAPACITY];
+    char line[FILESAPP_PATH_CAPACITY + 16];
+    uint32_t effect = (effects & SAVANXP_DRAG_EFFECT_MOVE) != 0 ? SAVANXP_DRAG_EFFECT_MOVE : SAVANXP_DRAG_EFFECT_COPY;
+
+    (void)app;
+    if (!filesapp_drag_has_files() || !filesapp_drop_folder(x, y, folder, sizeof(folder)))
+    {
+        return 0;
+    }
+    if (g_dragged_path[0] != '\0')
+    {
+        file_paste_parent(g_dragged_path, parent, sizeof(parent));
+        if (strcmp(folder, parent) == 0 || strcmp(folder, g_dragged_path) == 0)
+        {
+            return 0;
+        }
+    }
+    snprintf(line, sizeof(line), "%s to '%s'", effect == SAVANXP_DRAG_EFFECT_MOVE ? "Move" : "Copy",
+             file_paste_base_name(folder));
+    filesapp_set_status(line);
+    return effect;
+}
+
+static void on_drag_leave(struct sxgui_app *app)
+{
+    (void)app;
+    filesapp_set_status("");
+}
+
+static void on_drop(struct sxgui_app *app, int x, int y, uint32_t effect)
+{
+    char list[FILE_PASTE_LIST_CAPACITY * 2];
+    char source[FILESAPP_PATH_CAPACITY];
+    char folder[FILESAPP_PATH_CAPACITY];
+    int length = dragdata_get_format(SAVANXP_CLIPBOARD_URI_LIST, list, (int)sizeof(list));
+    int found;
+
+    (void)app;
+    filesapp_set_status("");
+    if (length <= 0 || !filesapp_drop_folder(x, y, folder, sizeof(folder)))
+    {
+        return;
+    }
+    found = length > (int)sizeof(list) ? -1 : file_paste_path_from_list(list, (size_t)length, source, sizeof(source));
+    if (found < 0)
+    {
+        filesapp_set_status("A drop takes one item at a time.");
+        return;
+    }
+    if (found > 0)
+    {
+        filesapp_transfer(source, folder, effect == SAVANXP_DRAG_EFFECT_MOVE);
+    }
 }
 
 /* A press on an entry arms a drag; moving far enough with the button held
@@ -3689,6 +3818,9 @@ int main(int argc, char **argv)
     g_app.on_key = on_key;
     g_app.on_pointer = on_pointer;
     g_app.on_drag_end = on_drag_end;
+    g_app.on_drag_over = on_drag_over;
+    g_app.on_drag_leave = on_drag_leave;
+    g_app.on_drop = on_drop;
     g_app.on_resize = on_resize;
     g_app.on_tick = on_tick;
     g_app.tick_interval_ms = FILESAPP_IDLE_TICK_MS;
