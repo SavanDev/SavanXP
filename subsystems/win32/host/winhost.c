@@ -953,7 +953,20 @@ static int translate(const struct savanxp_wm_event *record, uint32_t id, sxw_eve
     }
     if (record->kind == SAVANXP_WM_EVENT_KEY) {
         const struct savanxp_input_event *k = &record->payload.key;
-        const uint32_t vk = virtual_key(k->key, (k->modifiers & SAVANXP_KEY_MOD_SHIFT) != 0u);
+        /* A key's character is a Unicode code point. One that types a
+         * character no virtual key stands for here (an N with tilde, an
+         * accented vowel) goes as VK_PACKET, which is how Windows hands a
+         * program a character that came from no key it knows. */
+        const int typed = k->ascii >= 0x20 && k->ascii != 0x7f && !(k->ascii >= 0x80 && k->ascii < 0xa0) &&
+                          k->ascii < 0x10000 && !(k->ascii >= 0xd800 && k->ascii <= 0xdfff);
+        uint32_t vk = virtual_key(k->key, (k->modifiers & SAVANXP_KEY_MOD_SHIFT) != 0u);
+        /* Down and up alike: the key code of such a key is its character
+         * (above the named keys' SAVANXP_KEY_UP..SAVANXP_KEY_ALT_GR, or below
+         * them past ASCII), while only the press carries it in ascii. */
+        if (vk == 0u && k->key >= 0xa0u && k->key < 0x10000u &&
+            (k->key < SAVANXP_KEY_UP || k->key > SAVANXP_KEY_ALT_GR)) {
+            vk = 0xe7u; /* VK_PACKET */
+        }
         if (vk == 0u || (k->type != SAVANXP_INPUT_EVENT_KEY_DOWN && k->type != SAVANXP_INPUT_EVENT_KEY_UP)) {
             return 0;
         }
@@ -963,7 +976,7 @@ static int translate(const struct savanxp_wm_event *record, uint32_t id, sxw_eve
         /* With Alt the character still goes along: it is the WM_SYSCHAR a
          * menu or a dialog looks its mnemonics up by. */
         const int control = (k->modifiers & SAVANXP_KEY_MOD_CTRL) != 0u;
-        event->c = event->b && !control && k->ascii >= 0x20 && k->ascii < 0x100 && k->ascii != 0x7f
+        event->c = event->b && !control && typed
                        ? (uint32_t)k->ascii
                        : event->b && (vk == 0x08u || vk == 0x09u || vk == 0x0du || vk == 0x1bu) ? vk : 0u;
         return 1;

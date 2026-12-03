@@ -1,8 +1,9 @@
 // The keyboard core's layouts (docs/kernel/INPUT.md): every printable ASCII
-// character is typed, on each layout, by pressing the physical key (set 1
-// position) and modifiers a user of that layout presses for it. The
-// expectations below describe the keyboards, written apart from the tables in
-// kernel/keyboard.cpp, so a wrong table entry fails here.
+// character, and each character a layout types beyond ASCII, is typed by
+// pressing the physical key (set 1 position) and modifiers a user of that
+// layout presses for it. The expectations below describe the keyboards,
+// written apart from the tables in kernel/keyboard.cpp, so a wrong table entry
+// fails here. Characters are Unicode code points.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -34,13 +35,16 @@ constexpr uint8_t kCapsLock = 0x3a;
 enum Modifier { none, shift, alt_gr };
 
 struct Key {
-    char character;
+    uint32_t character;
     uint8_t position;
     Modifier modifier;
 };
 
+/* The key code of the last press type_key made. */
+uint32_t g_typed_key = 0;
+
 /* The character a press of `position` types with `modifier` held, or 0. */
-char type_key(uint8_t position, Modifier modifier) {
+uint32_t type_key(uint8_t position, Modifier modifier) {
     if (modifier == shift) {
         input::submit_scancode(kLeftShift, false, true);
     } else if (modifier == alt_gr) {
@@ -49,7 +53,8 @@ char type_key(uint8_t position, Modifier modifier) {
     g_events = 0;
     g_last = {};
     input::submit_scancode(position, false, true);
-    const char typed = g_events == 1 ? g_last.ascii : 0;
+    const uint32_t typed = g_events == 1 ? g_last.character : 0;
+    g_typed_key = g_events == 1 ? g_last.key : 0;
     input::submit_scancode(position, false, false);
     if (modifier == shift) {
         input::submit_scancode(kLeftShift, false, false);
@@ -66,12 +71,12 @@ void add_common(Key* keys, size_t& count) {
         0x31, 0x18, 0x19, 0x10, 0x13, 0x1f, 0x14, 0x16, 0x2f, 0x11, 0x2d, 0x15, 0x2c,
     };
     for (int i = 0; i < 26; ++i) {
-        keys[count++] = {static_cast<char>('a' + i), kLetterPositions[i], none};
-        keys[count++] = {static_cast<char>('A' + i), kLetterPositions[i], shift};
+        keys[count++] = {static_cast<uint32_t>('a' + i), kLetterPositions[i], none};
+        keys[count++] = {static_cast<uint32_t>('A' + i), kLetterPositions[i], shift};
     }
     keys[count++] = {'0', 0x0b, none};
     for (int i = 1; i <= 9; ++i) {
-        keys[count++] = {static_cast<char>('0' + i), static_cast<uint8_t>(0x01 + i), none};
+        keys[count++] = {static_cast<uint32_t>('0' + i), static_cast<uint8_t>(0x01 + i), none};
     }
     keys[count++] = {' ', 0x39, none};
 }
@@ -94,6 +99,10 @@ size_t es_la_keys(Key* keys) {
         {',', 0x33, none}, {';', 0x33, shift},
         {'.', 0x34, none}, {':', 0x34, shift},
         {'-', 0x35, none}, {'_', 0x35, shift},
+        // Beyond ASCII.
+        {U'ñ', 0x27, none}, {U'Ñ', 0x27, shift},
+        {U'¿', 0x0d, none}, {U'¡', 0x0d, shift},
+        {U'°', 0x29, shift}, {U'¬', 0x29, alt_gr},
     };
     for (const Key& key : specific) {
         keys[count++] = key;
@@ -138,12 +147,15 @@ void check_layout(const char* name, int layout, size_t (*describe)(Key*)) {
     Key keys[128];
     const size_t count = describe(keys);
 
-    // Every printable character is described exactly once.
+    // Every printable ASCII character is described exactly once.
     bool described[128] = {};
     for (size_t i = 0; i < count; ++i) {
-        const unsigned char c = static_cast<unsigned char>(keys[i].character);
+        const uint32_t c = keys[i].character;
+        if (c >= 128) {
+            continue;
+        }
         char what[96];
-        snprintf(what, sizeof(what), "%s: '%c' is described once", name, c);
+        snprintf(what, sizeof(what), "%s: '%c' is described once", name, static_cast<char>(c));
         check(!described[c], what);
         described[c] = true;
     }
@@ -155,12 +167,16 @@ void check_layout(const char* name, int layout, size_t (*describe)(Key*)) {
 
     for (size_t i = 0; i < count; ++i) {
         const Key& key = keys[i];
-        const char typed = type_key(key.position, key.modifier);
+        const uint32_t typed = type_key(key.position, key.modifier);
         char what[128];
-        snprintf(what, sizeof(what), "%s: %s0x%02x types '%c' (got 0x%02x)", name,
-                 modifier_name(key.modifier), key.position, key.character,
-                 static_cast<unsigned>(static_cast<unsigned char>(typed)));
+        snprintf(what, sizeof(what), "%s: %s0x%02x types U+%04X (got U+%04X)", name,
+                 modifier_name(key.modifier), key.position, static_cast<unsigned>(key.character),
+                 static_cast<unsigned>(typed));
         check(typed == key.character, what);
+        // A key with no name of its own goes out as its character.
+        snprintf(what, sizeof(what), "%s: %s0x%02x has U+%04X as its key code", name,
+                 modifier_name(key.modifier), key.position, static_cast<unsigned>(key.character));
+        check(g_typed_key == key.character, what);
     }
 }
 
@@ -196,6 +212,9 @@ int main() {
     check(type_key(0x1e, none) == 'A', "ES-LA: Caps Lock types 'A'");
     check(type_key(0x56, none) == '<', "ES-LA: Caps Lock leaves 0x56 as '<'");
     check(type_key(0x1e, shift) == 'a', "ES-LA: Caps Lock and Shift type 'a'");
+    check(type_key(0x27, none) == U'Ñ', "ES-LA: Caps Lock types an upper case N with tilde");
+    check(type_key(0x27, shift) == U'ñ', "ES-LA: Caps Lock and Shift type a lower case N with tilde");
+    check(type_key(0x0d, none) == U'¿', "ES-LA: Caps Lock leaves the question mark key alone");
     input::submit_scancode(kCapsLock, false, true);
     input::submit_scancode(kCapsLock, false, false);
 

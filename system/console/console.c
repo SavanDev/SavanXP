@@ -858,8 +858,10 @@ static void handle_key(const struct savanxp_input_event* event) {
             history_rest();
             break;
         default: {
-            const uint32_t value = (uint8_t)event->ascii;
-            if (ctrl || alt || value < 0x20 || value == 0x7f) {
+            const uint32_t value = (uint32_t)event->ascii;
+            /* ascii is a Unicode code point; the controls (C0, DEL, C1) are
+             * not typed into the line. */
+            if (ctrl || alt || value < 0x20 || (value >= 0x7f && value < 0xa0)) {
                 break;
             }
             if (g_con.overwrite && g_con.caret < g_con.input_length) {

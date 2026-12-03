@@ -426,6 +426,9 @@ changes not released yet; each released version has its own file in
 - **A file's Properties in Files have an Executable box**, which sets or clears its execute bits with `chmod`; greyed
   for someone else's file and on FAT. Programs can ask whether a volume records permissions: `sxn_query_volume`
   (`SXN_SYS_QUERY_VOLUME`) and POSIX's `savanxp_volume_flags` (SDK 2.0). See [FILES.md](docs/desktop/FILES.md).
+- **Keys type characters beyond ASCII: on Latin American Spanish `ñ`, `Ñ`, `¿`, `¡`, `°` and `¬`, in libsxgui's
+  fields and editors, the Command Prompt, the desktop's rename and Win32 programs (as `VK_PACKET`).**
+  `savanxp_input_event.ascii` carries a Unicode code point; `sxgui_key_text` encodes it as UTF-8. [INPUT.md](docs/kernel/INPUT.md#the-character-a-key-types).
 
 ### Changed
 
@@ -632,6 +635,8 @@ changes not released yet; each released version has its own file in
 
 - **The ISO key left of Z types `<` and `>` on the Latin American Spanish layout, and `\` and `|` on English (US);
   it typed nothing.** Every printable ASCII character can now be typed on both layouts (`keyboard-layout-test`).
+
+- **Renaming an icon on the desktop takes the characters typed with AltGr (`@` on Latin American Spanish).**
 
 - **Power-off and reboot sync and mark every volume clean first, and the ACPI power button no longer drops queued writes.**
   Both go through `power::shutdown()`/`power::reboot()`; failures are logged (`power:`) instead of ignored.

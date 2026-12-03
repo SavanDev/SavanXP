@@ -7,7 +7,8 @@
  * harness (`./build.sh smoke kbd-smoke`) drives the emulated keyboard over
  * QMP. It checks make/break, the shifted table, the Ctrl modifier bit, the
  * extended-key (0xE0) path, Caps Lock on and off (the lock state and the
- * driver's LED callback) and AltGr. AltGr types something only on Latin
+ * driver's LED callback), AltGr, and a key that types a character beyond
+ * ASCII (the N with tilde). The last two are what they are only on Latin
  * American Spanish, so the test sets that layout for its run (the default is
  * EN) and puts back the one it found. It runs on both PS/2 and
  * virtio-keyboard. */
@@ -58,6 +59,9 @@ static const struct kbd_checkpoint g_checkpoints[] = {
     { "caps lock + b", 0, 0, 'B', SAVANXP_KEY_MOD_CAPS_LOCK, SAVANXP_KEY_MOD_SHIFT },
     { "caps lock off + b", 0, 0, 'b', 0, SAVANXP_KEY_MOD_CAPS_LOCK | SAVANXP_KEY_MOD_SHIFT },
     { "altgr+q", 0, 0, '@', SAVANXP_KEY_MOD_ALT_GR, 0 },
+    /* Beyond ASCII: the key right of L is the N with tilde on ES-LA, and
+     * ascii carries it as its code point. */
+    { "n with tilde", 0, 0, 0xf1, 0, SAVANXP_KEY_MOD_SHIFT | SAVANXP_KEY_MOD_ALT_GR },
 };
 
 static int checkpoint_matches(const struct kbd_checkpoint* cp, const struct savanxp_input_event* event) {

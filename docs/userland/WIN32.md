@@ -441,7 +441,9 @@ The messages each call sends, and their order, are the ones Windows XP sent
   `WM_SETCURSOR`; none of them while the pointer is captured. `GetKeyState`
   changes as each input message is taken, not as it arrives.
 - `TranslateMessage` posts `WM_CHAR` with the character the host typed for
-  the key, and for F1 the undocumented `WM_KEYF1` (`0x004D`), which
+  the key, in UTF-16; a key whose character has no virtual key here (`ñ`,
+  an accented vowel) arrives as `VK_PACKET`, as Windows sends it
+  ([INPUT.md](../kernel/INPUT.md#the-character-a-key-types)), and for F1 the undocumented `WM_KEYF1` (`0x004D`), which
   `DefWindowProc` turns into `WM_HELP` with a `HELPINFO` for the window, as
   Windows XP does and Solitaire expects; a double click is two presses within 500 ms and 2 pixels in a
   `CS_DBLCLKS` window.

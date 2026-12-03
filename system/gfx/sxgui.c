@@ -2741,6 +2741,100 @@ static int sxgui_text_prefix_width(char *buffer, int caret)
     return width;
 }
 
+/* The edit buffers hold UTF-8, and the caret, the selection and every edit
+ * stay on character boundaries: a character beyond ASCII (an N with tilde,
+ * an accented vowel) is several bytes, and moving or deleting one of them
+ * alone would leave a broken sequence in the text. */
+static int sxgui_utf8_continuation(char c)
+{
+    return ((unsigned char)c & 0xc0u) == 0x80u;
+}
+
+/* The start of the character before `at`. */
+static int sxgui_utf8_prev(const char *text, int at)
+{
+    if (at <= 0)
+    {
+        return 0;
+    }
+    at -= 1;
+    while (at > 0 && sxgui_utf8_continuation(text[at]))
+    {
+        at -= 1;
+    }
+    return at;
+}
+
+/* The end of the character that starts at `at`. */
+static int sxgui_utf8_next(const char *text, int at, int length)
+{
+    if (at >= length)
+    {
+        return length;
+    }
+    at += 1;
+    while (at < length && sxgui_utf8_continuation(text[at]))
+    {
+        at += 1;
+    }
+    return at;
+}
+
+/* `at` moved back to the start of the character it falls in. */
+static int sxgui_utf8_floor(const char *text, int at)
+{
+    while (at > 0 && sxgui_utf8_continuation(text[at]))
+    {
+        at -= 1;
+    }
+    return at;
+}
+
+/* sxgui.h. */
+int sxgui_key_text(const struct savanxp_input_event *event, char out[4])
+{
+    uint32_t value;
+
+    if (event->ascii < 0x20 || event->ascii == 0x7f)
+    {
+        return 0;
+    }
+    value = (uint32_t)event->ascii;
+    if (value < 0x80u)
+    {
+        out[0] = (char)value;
+        return 1;
+    }
+    if (value < 0xa0u || (value >= 0xd800u && value <= 0xdfffu) || value > 0x10ffffu)
+    {
+        return 0;
+    }
+    if (value < 0x800u)
+    {
+        out[0] = (char)(0xc0u | (value >> 6));
+        out[1] = (char)(0x80u | (value & 0x3fu));
+        return 2;
+    }
+    if (value < 0x10000u)
+    {
+        out[0] = (char)(0xe0u | (value >> 12));
+        out[1] = (char)(0x80u | ((value >> 6) & 0x3fu));
+        out[2] = (char)(0x80u | (value & 0x3fu));
+        return 3;
+    }
+    out[0] = (char)(0xf0u | (value >> 18));
+    out[1] = (char)(0x80u | ((value >> 12) & 0x3fu));
+    out[2] = (char)(0x80u | ((value >> 6) & 0x3fu));
+    out[3] = (char)(0x80u | (value & 0x3fu));
+    return 4;
+}
+
+static int sxgui_types_text(const struct savanxp_input_event *event)
+{
+    char ignored[4];
+    return sxgui_key_text(event, ignored) > 0;
+}
+
 static int sxgui_textfield_inner_width(const struct sxgui_widget *widget)
 {
     return widget->rect.width - 2 * 2 - 3 * 2;
@@ -2756,6 +2850,10 @@ static void sxgui_textfield_clamp_caret(struct sxgui_widget *widget)
     if (widget->caret > length)
     {
         widget->caret = length;
+    }
+    if (widget->edit_buffer != 0)
+    {
+        widget->caret = sxgui_utf8_floor(widget->edit_buffer, widget->caret);
     }
 }
 
@@ -3225,16 +3323,16 @@ static int sxgui_textfield_caret_from_point(const struct sxgui_widget *widget, i
     struct sx_rect inner = sxgui_inset(widget->rect, SXGUI_BORDER_SUNKEN);
     int local_x = x - (inner.x + SXGUI_TEXT_PAD) + widget->scroll;
     int length = (int)strlen(widget->edit_buffer);
-    int position;
+    int position = 0;
 
-    for (position = 0; position <= length; ++position)
+    for (;;)
     {
-        if (sxgui_text_prefix_width(widget->edit_buffer, position) >= local_x)
+        if (sxgui_text_prefix_width(widget->edit_buffer, position) >= local_x || position >= length)
         {
             return position;
         }
+        position = sxgui_utf8_next(widget->edit_buffer, position, length);
     }
-    return length;
 }
 
 static void sxgui_paint_textfield(struct sx_painter *painter, const struct sxgui_widget *widget)
@@ -3560,14 +3658,15 @@ static int sxgui_textedit_caret_from_point(const struct sxgui_widget *widget, in
     }
     start = sxgui_textedit_line_start(widget->edit_buffer, row);
     length = sxgui_textedit_line_length(widget->edit_buffer, start);
-    for (position = 0; position <= length; ++position)
+    position = 0;
+    for (;;)
     {
-        if (sxgui_text_prefix_width(widget->edit_buffer + start, position) >= local_x)
+        if (sxgui_text_prefix_width(widget->edit_buffer + start, position) >= local_x || position >= length)
         {
             return start + position;
         }
+        position = sxgui_utf8_next(widget->edit_buffer + start, position, length);
     }
-    return start + length;
 }
 
 /* ---- completion list ------------------------------------------------------
@@ -4741,7 +4840,7 @@ static int sxgui_propgrid_key(struct sxgui_widget *widget, const struct savanxp_
         widget->on_action = on_action;
         widget->sel_anchor = -1;
         sxgui_propgrid_reveal_caret(widget);
-        return handled || (event->ascii >= 32 && event->ascii < 127);
+        return handled || sxgui_types_text(event);
     }
     switch (event->key)
     {
@@ -4772,7 +4871,7 @@ static int sxgui_propgrid_key(struct sxgui_widget *widget, const struct savanxp_
         }
     }
     /* Typing on a text value starts an edit that replaces it, as in VB. */
-    if (event->ascii >= 32 && event->ascii < 127 &&
+    if (sxgui_types_text(event) &&
         (event->modifiers & SAVANXP_KEY_MOD_CTRL) == 0)
     {
         sxgui_propgrid_begin_edit(widget, 1);
@@ -6267,7 +6366,7 @@ static int sxgui_textfield_key(struct sxgui_widget *widget, const struct savanxp
         default:
             break;
         }
-        if (done || (event->ascii >= 32 && event->ascii < 127))
+        if (done || sxgui_types_text(event))
         {
             return 1;
         }
@@ -6278,7 +6377,7 @@ static int sxgui_textfield_key(struct sxgui_widget *widget, const struct savanxp
         int destructive =
             event->key == SAVANXP_KEY_BACKSPACE ||
             event->key == SAVANXP_KEY_DELETE ||
-            (event->ascii >= 32 && event->ascii < 127);
+            sxgui_types_text(event);
 
         if (destructive)
         {
@@ -6310,7 +6409,7 @@ static int sxgui_textfield_key(struct sxgui_widget *widget, const struct savanxp
     {
         if (widget->caret > 0)
         {
-            widget->caret -= 1;
+            widget->caret = sxgui_utf8_prev(widget->edit_buffer, widget->caret);
             sxgui_textfield_scroll_to_caret(widget);
             return 1;
         }
@@ -6320,7 +6419,7 @@ static int sxgui_textfield_key(struct sxgui_widget *widget, const struct savanxp
     {
         if (widget->caret < length)
         {
-            widget->caret += 1;
+            widget->caret = sxgui_utf8_next(widget->edit_buffer, widget->caret, length);
             sxgui_textfield_scroll_to_caret(widget);
             return 1;
         }
@@ -6342,11 +6441,12 @@ static int sxgui_textfield_key(struct sxgui_widget *widget, const struct savanxp
     {
         if (widget->caret > 0)
         {
+            int before = sxgui_utf8_prev(widget->edit_buffer, widget->caret);
             memmove(
-                widget->edit_buffer + widget->caret - 1,
+                widget->edit_buffer + before,
                 widget->edit_buffer + widget->caret,
                 (size_t)(length - widget->caret + 1));
-            widget->caret -= 1;
+            widget->caret = before;
             sxgui_textfield_scroll_to_caret(widget);
             sxgui_fire(widget, SXGUI_ACTION_CHANGE);
             return 1;
@@ -6357,27 +6457,33 @@ static int sxgui_textfield_key(struct sxgui_widget *widget, const struct savanxp
     {
         if (widget->caret < length)
         {
+            int after = sxgui_utf8_next(widget->edit_buffer, widget->caret, length);
             memmove(
                 widget->edit_buffer + widget->caret,
-                widget->edit_buffer + widget->caret + 1,
-                (size_t)(length - widget->caret));
+                widget->edit_buffer + after,
+                (size_t)(length - after + 1));
             sxgui_textfield_scroll_to_caret(widget);
             sxgui_fire(widget, SXGUI_ACTION_CHANGE);
             return 1;
         }
         return 0;
     }
-    if (event->ascii >= 32 && event->ascii < 127 && length < widget->edit_capacity - 1)
     {
-        memmove(
-            widget->edit_buffer + widget->caret + 1,
-            widget->edit_buffer + widget->caret,
-            (size_t)(length - widget->caret + 1));
-        widget->edit_buffer[widget->caret] = (char)event->ascii;
-        widget->caret += 1;
-        sxgui_textfield_scroll_to_caret(widget);
-        sxgui_fire(widget, SXGUI_ACTION_CHANGE);
-        return 1;
+        char text[4];
+        int count = sxgui_key_text(event, text);
+
+        if (count > 0 && length + count < widget->edit_capacity)
+        {
+            memmove(
+                widget->edit_buffer + widget->caret + count,
+                widget->edit_buffer + widget->caret,
+                (size_t)(length - widget->caret + 1));
+            memcpy(widget->edit_buffer + widget->caret, text, (size_t)count);
+            widget->caret += count;
+            sxgui_textfield_scroll_to_caret(widget);
+            sxgui_fire(widget, SXGUI_ACTION_CHANGE);
+            return 1;
+        }
     }
     return 0;
 }
@@ -7001,7 +7107,7 @@ static int sxgui_handle_key_widgets(struct sxgui_context *ctx, const struct sava
             }
             /* Any Ctrl+printable is consumed even when unhandled: without
              * this a Ctrl+B would end up typing a 'b' into the document. */
-            if (done || (event->ascii >= 32 && event->ascii < 127))
+            if (done || sxgui_types_text(event))
             {
                 return 1;
             }
@@ -7016,7 +7122,7 @@ static int sxgui_handle_key_widgets(struct sxgui_context *ctx, const struct sava
                 event->key == SAVANXP_KEY_BACKSPACE ||
                 event->key == SAVANXP_KEY_DELETE ||
                 event->key == SAVANXP_KEY_ENTER ||
-                (event->ascii >= 32 && event->ascii < 127);
+                sxgui_types_text(event);
 
             if (destructive)
             {
@@ -7065,7 +7171,7 @@ static int sxgui_handle_key_widgets(struct sxgui_context *ctx, const struct sava
         case SAVANXP_KEY_LEFT:
             if (widget->caret > 0)
             {
-                widget->caret -= 1;
+                widget->caret = sxgui_utf8_prev(widget->edit_buffer, widget->caret);
                 sxgui_textedit_reveal_caret(widget);
                 return 1;
             }
@@ -7073,7 +7179,7 @@ static int sxgui_handle_key_widgets(struct sxgui_context *ctx, const struct sava
         case SAVANXP_KEY_RIGHT:
             if (widget->caret < length)
             {
-                widget->caret += 1;
+                widget->caret = sxgui_utf8_next(widget->edit_buffer, widget->caret, length);
                 sxgui_textedit_reveal_caret(widget);
                 return 1;
             }
@@ -7093,7 +7199,8 @@ static int sxgui_handle_key_widgets(struct sxgui_context *ctx, const struct sava
             }
             target_start = sxgui_textedit_line_start(widget->edit_buffer, target);
             target_length = sxgui_textedit_line_length(widget->edit_buffer, target_start);
-            widget->caret = target_start + (column < target_length ? column : target_length);
+            widget->caret = sxgui_utf8_floor(
+                widget->edit_buffer, target_start + (column < target_length ? column : target_length));
             sxgui_textedit_reveal_caret(widget);
             return 1;
         }
@@ -7123,15 +7230,17 @@ static int sxgui_handle_key_widgets(struct sxgui_context *ctx, const struct sava
             }
             target_start = sxgui_textedit_line_start(widget->edit_buffer, target);
             target_length = sxgui_textedit_line_length(widget->edit_buffer, target_start);
-            widget->caret = target_start + (column < target_length ? column : target_length);
+            widget->caret = sxgui_utf8_floor(
+                widget->edit_buffer, target_start + (column < target_length ? column : target_length));
             sxgui_textedit_reveal_caret(widget);
             return 1;
         }
         case SAVANXP_KEY_BACKSPACE:
             if (widget->caret > 0)
             {
-                sxgui_edit_remove(widget, widget->caret - 1, widget->caret, 1, widget->caret - 1);
-                widget->caret -= 1;
+                int before = sxgui_utf8_prev(widget->edit_buffer, widget->caret);
+                sxgui_edit_remove(widget, before, widget->caret, 1, before);
+                widget->caret = before;
                 sxgui_textedit_reveal_caret(widget);
                 sxgui_fire(widget, SXGUI_ACTION_CHANGE);
                 return 1;
@@ -7140,7 +7249,9 @@ static int sxgui_handle_key_widgets(struct sxgui_context *ctx, const struct sava
         case SAVANXP_KEY_DELETE:
             if (widget->caret < length)
             {
-                sxgui_edit_remove(widget, widget->caret, widget->caret + 1, 1, widget->caret);
+                sxgui_edit_remove(
+                    widget, widget->caret, sxgui_utf8_next(widget->edit_buffer, widget->caret, length), 1,
+                    widget->caret);
                 sxgui_textedit_reveal_caret(widget);
                 sxgui_fire(widget, SXGUI_ACTION_CHANGE);
                 return 1;
@@ -7154,13 +7265,16 @@ static int sxgui_handle_key_widgets(struct sxgui_context *ctx, const struct sava
          * the same operation on the buffer. */
         {
             int inserted = 0;
+            char typed[4];
+            int typed_length = 0;
             if (event->key == SAVANXP_KEY_ENTER)
             {
                 inserted = '\n';
             }
-            else if (event->ascii >= 32 && event->ascii < 127)
+            else
             {
-                inserted = event->ascii;
+                typed_length = sxgui_key_text(event, typed);
+                inserted = typed_length > 0 ? event->ascii : 0;
             }
             if (inserted != 0)
             {
@@ -7173,6 +7287,11 @@ static int sxgui_handle_key_widgets(struct sxgui_context *ctx, const struct sava
                 int count = 1;
 
                 text[0] = (char)inserted;
+                if (typed_length > 0)
+                {
+                    memcpy(text, typed, (size_t)typed_length);
+                    count = typed_length;
+                }
                 if (inserted == '\n' && (widget->edit_flags & SXGUI_TEXTEDIT_AUTO_INDENT) != 0)
                 {
                     int at = start;

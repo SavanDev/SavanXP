@@ -72,49 +72,49 @@ uint32_t current_modifiers() {
     return modifiers;
 }
 
-bool is_alpha_character(char value) {
-    return value >= 'a' && value <= 'z';
+/* A letter Caps Lock changes: a to z and the lower case letters of Latin-1
+ * (the N with tilde, the accented vowels), whose shifted entry is the upper
+ * case one. */
+bool is_cased_letter(uint32_t value) {
+    return (value >= 'a' && value <= 'z') || (value >= 0xe0 && value <= 0xfe && value != 0xf7);
 }
 
-/* Scancode -> ASCII tables, one family per layout, indexed by set 1 position
- * from 0x00 to 0x58, the last key of a 102-key ISO keyboard (F12). Positions
- * that type nothing here (function keys, the keypad, which translate_keypad
- * handles) are 0.
+/* Scancode -> character tables, one family per layout, indexed by set 1
+ * position from 0x00 to 0x58, the last key of a 102-key ISO keyboard (F12).
+ * An entry is a Unicode code point; positions that type nothing here
+ * (function keys, the keypad, which translate_keypad handles) are 0.
  *
- * ES-LA is Latin American Spanish. Its keys that type a character outside
- * ASCII (the N with tilde, the opening question and exclamation marks, the
- * dead accents, the degree and not signs) still give an ASCII stand-in or
- * nothing until key events carry more than ASCII; docs/kernel/INPUT.md lists
- * them. EN is US QWERTY; it has no AltGr, so that table is all zeros and
- * falls back to normal/shifted below. On an ISO keyboard, EN's 102nd key
+ * ES-LA is Latin American Spanish, as Windows' "Latin American" layout
+ * places it. EN is US QWERTY; it has no AltGr, so that table is all zeros
+ * and falls back to normal/shifted below. On an ISO keyboard, EN's 102nd key
  * (0x56) types \ and |, as Windows' US layout does. */
 constexpr size_t kLayoutPositions = 0x59;
 
-const char kNormalEsLa[kLayoutPositions] = {
-    /* 0x00 */ 0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '\'', 0, '\b', '\t',
+const uint32_t kNormalEsLa[kLayoutPositions] = {
+    /* 0x00 */ 0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '\'', U'¿', '\b', '\t',
     /* 0x10 */ 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '\'', '+', '\n', 0, 'a', 's',
-    /* 0x20 */ 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '{', '|', 0, '}', 'z', 'x', 'c', 'v',
+    /* 0x20 */ 'd', 'f', 'g', 'h', 'j', 'k', 'l', U'ñ', '{', '|', 0, '}', 'z', 'x', 'c', 'v',
     /* 0x30 */ 'b', 'n', 'm', ',', '.', '-', 0, '*', 0, ' ', 0, 0, 0, 0, 0, 0,
     /* 0x40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     /* 0x50 */ 0, 0, 0, 0, 0, 0, '<', 0, 0,
 };
-const char kShiftedEsLa[kLayoutPositions] = {
-    /* 0x00 */ 0, 27, '!', '"', '#', '$', '%', '&', '/', '(', ')', '=', '?', 0, '\b', '\t',
+const uint32_t kShiftedEsLa[kLayoutPositions] = {
+    /* 0x00 */ 0, 27, '!', '"', '#', '$', '%', '&', '/', '(', ')', '=', '?', U'¡', '\b', '\t',
     /* 0x10 */ 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '"', '*', '\n', 0, 'A', 'S',
-    /* 0x20 */ 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '[', 0, 0, ']', 'Z', 'X', 'C', 'V',
+    /* 0x20 */ 'D', 'F', 'G', 'H', 'J', 'K', 'L', U'Ñ', '[', U'°', 0, ']', 'Z', 'X', 'C', 'V',
     /* 0x30 */ 'B', 'N', 'M', ';', ':', '_', 0, '*', 0, ' ', 0, 0, 0, 0, 0, 0,
     /* 0x40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     /* 0x50 */ 0, 0, 0, 0, 0, 0, '>', 0, 0,
 };
-const char kAltGrEsLa[kLayoutPositions] = {
+const uint32_t kAltGrEsLa[kLayoutPositions] = {
     /* 0x00 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '\\', 0, 0, 0,
     /* 0x10 */ '@', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '~', 0, 0, 0, 0,
-    /* 0x20 */ 0, 0, 0, 0, 0, 0, 0, 0, '^', 0, 0, '`', 0, 0, 0, 0,
+    /* 0x20 */ 0, 0, 0, 0, 0, 0, 0, 0, '^', U'¬', 0, '`', 0, 0, 0, 0,
     /* 0x30 */ 0, 0, 0, 0, 0, 0, 0, '*', 0, ' ', 0, 0, 0, 0, 0, 0,
     /* 0x40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     /* 0x50 */ 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
-const char kNormalEn[kLayoutPositions] = {
+const uint32_t kNormalEn[kLayoutPositions] = {
     /* 0x00 */ 0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b', '\t',
     /* 0x10 */ 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n', 0, 'a', 's',
     /* 0x20 */ 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0, '\\', 'z', 'x', 'c', 'v',
@@ -122,7 +122,7 @@ const char kNormalEn[kLayoutPositions] = {
     /* 0x40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     /* 0x50 */ 0, 0, 0, 0, 0, 0, '\\', 0, 0,
 };
-const char kShiftedEn[kLayoutPositions] = {
+const uint32_t kShiftedEn[kLayoutPositions] = {
     /* 0x00 */ 0, 27, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '\b', '\t',
     /* 0x10 */ 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', '\n', 0, 'A', 'S',
     /* 0x20 */ 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0, '|', 'Z', 'X', 'C', 'V',
@@ -130,12 +130,12 @@ const char kShiftedEn[kLayoutPositions] = {
     /* 0x40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     /* 0x50 */ 0, 0, 0, 0, 0, 0, '|', 0, 0,
 };
-const char kAltGrEn[kLayoutPositions] = {};
+const uint32_t kAltGrEn[kLayoutPositions] = {};
 
 struct LayoutTables {
-    const char* normal;
-    const char* shifted;
-    const char* alt_gr;
+    const uint32_t* normal;
+    const uint32_t* shifted;
+    const uint32_t* alt_gr;
 };
 
 const LayoutTables kLayoutTables[2] = {
@@ -148,7 +148,7 @@ const LayoutTables kLayoutTables[2] = {
  * default, US English. init applies the saved one at boot. */
 savanxp_keyboard_layout g_active_layout = SAVANXP_KEYBOARD_LAYOUT_EN;
 
-char translate_main_block(uint8_t scancode, bool shift_active, bool caps_lock_active, bool alt_gr_active) {
+uint32_t translate_main_block(uint8_t scancode, bool shift_active, bool caps_lock_active, bool alt_gr_active) {
     const LayoutTables& tables = kLayoutTables[g_active_layout];
 
     if (scancode >= kLayoutPositions) {
@@ -159,13 +159,13 @@ char translate_main_block(uint8_t scancode, bool shift_active, bool caps_lock_ac
         return tables.alt_gr[scancode];
     }
 
-    const char normal = tables.normal[scancode];
-    const char shifted = tables.shifted[scancode];
+    const uint32_t normal = tables.normal[scancode];
+    const uint32_t shifted = tables.shifted[scancode];
     if (normal == 0) {
         return 0;
     }
 
-    if (is_alpha_character(normal)) {
+    if (is_cased_letter(normal)) {
         const bool uppercase = shift_active != caps_lock_active;
         return uppercase ? shifted : normal;
     }
@@ -173,7 +173,7 @@ char translate_main_block(uint8_t scancode, bool shift_active, bool caps_lock_ac
     return shift_active ? shifted : normal;
 }
 
-char translate_keypad(uint8_t scancode, bool shift_active, bool num_lock_active) {
+uint32_t translate_keypad(uint8_t scancode, bool shift_active, bool num_lock_active) {
     switch (scancode) {
         case 0x37: return '*';
         case 0x4a: return '-';
@@ -193,7 +193,7 @@ char translate_keypad(uint8_t scancode, bool shift_active, bool num_lock_active)
     }
 }
 
-char translate_ascii(uint8_t scancode, bool extended) {
+uint32_t translate_character(uint8_t scancode, bool extended) {
     const bool shift_active = keyboard_shift_active();
     if (extended) {
         switch (scancode) {
@@ -203,7 +203,7 @@ char translate_ascii(uint8_t scancode, bool extended) {
         }
     }
 
-    const char keypad = translate_keypad(scancode, shift_active, g_num_lock_enabled);
+    const uint32_t keypad = translate_keypad(scancode, shift_active, g_num_lock_enabled);
     if (keypad != 0) {
         return keypad;
     }
@@ -277,15 +277,17 @@ uint32_t translate_key_code(uint8_t scancode, bool extended) {
     }
 }
 
-void emit_key_event(uint32_t key, bool pressed, char ascii_key, char ascii_text, bool repeat = false) {
-    if (key == SAVANXP_KEY_NONE && ascii_key == 0) {
+/* A key with no SAVANXP_KEY_* name of its own goes out as the character it
+ * types, so its key code is that character. */
+void emit_key_event(uint32_t key, bool pressed, uint32_t character, bool repeat = false) {
+    if (key == SAVANXP_KEY_NONE && character == 0) {
         return;
     }
 
     input::submit_key_event({
-        .key = key != SAVANXP_KEY_NONE ? key : static_cast<uint32_t>(static_cast<uint8_t>(ascii_key)),
+        .key = key != SAVANXP_KEY_NONE ? key : character,
         .pressed = pressed,
-        .ascii = static_cast<char>(pressed ? ascii_text : 0),
+        .character = pressed ? character : 0,
         .modifiers = current_modifiers() | (repeat ? input::modifier_repeat : 0u),
     });
 }
@@ -360,12 +362,12 @@ void submit_scancode(uint8_t scancode, bool extended, bool pressed) {
     g_keys_down[position] = pressed;
 
     const uint32_t key_code = translate_key_code(scancode, extended);
-    const char translated = translate_ascii(scancode, extended);
-    emit_key_event(key_code, pressed, translated, translated, repeat);
+    const uint32_t translated = translate_character(scancode, extended);
+    emit_key_event(key_code, pressed, translated, repeat);
 }
 
 void submit_key(uint32_t key, bool pressed) {
-    emit_key_event(key, pressed, 0, 0);
+    emit_key_event(key, pressed, 0);
 }
 
 bool set_keyboard_layout(int layout) {

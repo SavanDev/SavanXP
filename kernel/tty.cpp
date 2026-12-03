@@ -48,12 +48,17 @@ void handle_key_event(const input::KeyEvent& event) {
     }
 
     if ((event.modifiers & input::modifier_ctrl) != 0 &&
-        (event.ascii == 'l' || event.ascii == 'L')) {
+        (event.character == 'l' || event.character == 'L')) {
         clear();
         return;
     }
 
-    handle_input_char(event.ascii);
+    // The text console's line is bytes and its font is indexed by byte, so it
+    // takes ASCII only; a character beyond it (an N with tilde, an accented
+    // vowel) is typed in the graphics session (docs/kernel/INPUT.md).
+    if (event.character < 0x80) {
+        handle_input_char(static_cast<char>(event.character));
+    }
 }
 
 void handle_input_char(char character) {

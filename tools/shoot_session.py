@@ -2708,9 +2708,10 @@ def scenario_kbdlayout(s):
     s.qmp.layout_keys = Qmp.ES_LA_KEYS
 
     # Check that the core really switched: in Notepad, the physical key that
-    # types '[' on US types an apostrophe on ES-LA, just chosen.
+    # types ';' on US types an N with tilde on ES-LA, just chosen, drawn from
+    # its UTF-8 in the editor.
     s.open_notepad()
-    s.qmp.tap("bracket_left")
+    s.qmp.tap("semicolon")
     time.sleep(0.5)
     s.shot("notepad-es-la")
 

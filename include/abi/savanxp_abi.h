@@ -1722,6 +1722,10 @@ enum savanxp_key_modifier {
     SAVANXP_KEY_MOD_REPEAT = 1u << 7,
 };
 
+/* A key event. `ascii` keeps its old name but holds the character the key
+ * typed as a Unicode code point (ñ is 0xF1, € 0x20AC), or 0; a key with no
+ * SAVANXP_KEY_* name of its own has that character as its key code too
+ * (docs/kernel/INPUT.md#the-character-a-key-types). */
 struct savanxp_input_event {
     uint32_t type;
     uint32_t key;
