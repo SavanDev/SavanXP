@@ -1465,8 +1465,9 @@ target_compile_options(savanxp-device-inventory-test PRIVATE -O1 -Wall -Wextra -
 set_target_properties(savanxp-device-inventory-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
 add_test(NAME device-inventory-test COMMAND savanxp-device-inventory-test)
 
-add_executable(savanxp-file-copy-error-test subsystems/posix/userland/file_copy.c tests/host/file_copy_error_test.c)
-target_include_directories(savanxp-file-copy-error-test PRIVATE "${CMAKE_SOURCE_DIR}/subsystems/posix/userland")
+add_executable(savanxp-file-copy-error-test system/shell/file_copy.c subsystems/posix/userland/file_copy_io_posix.c
+    tests/host/file_copy_error_test.c)
+target_include_directories(savanxp-file-copy-error-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
 target_compile_options(savanxp-file-copy-error-test PRIVATE -UNDEBUG -idirafter "${CMAKE_SOURCE_DIR}/subsystems/posix/sdk/v1/include")
 target_link_options(savanxp-file-copy-error-test PRIVATE -Wl,--wrap=readdir -Wl,--wrap=rename)
 add_test(NAME file-copy-error-test COMMAND savanxp-file-copy-error-test)

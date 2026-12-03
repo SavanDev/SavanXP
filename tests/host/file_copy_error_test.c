@@ -1,8 +1,9 @@
-#include "file_copy.h"
+#include "shell/file_copy.h"
 
 #include <savanxp/volume.h>
 
 #include <assert.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>

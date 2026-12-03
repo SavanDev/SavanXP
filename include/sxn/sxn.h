@@ -205,6 +205,18 @@ static inline long sxn_query_volume(long handle, struct sxn_volume_info* out) {
     return sxn_trap(SXN_SYS_QUERY_VOLUME, (unsigned long)handle, (unsigned long)out, sizeof(*out));
 }
 
+/* fchmod: the permission bits of an open file or directory. Only its owner
+ * may; -EINVAL on a volume that records no owners. Durable with the volume's
+ * next sync (a flush, a rename). */
+static inline long sxn_set_file_mode(long handle, unsigned mode) {
+    return sxn_trap(SXN_SYS_SET_FILE_MODE, (unsigned long)handle, mode, 0);
+}
+
+/* Which node an open file or directory is: equal nodes, same file. */
+static inline long sxn_query_file_id(long handle, struct sxn_file_id* out) {
+    return sxn_trap(SXN_SYS_QUERY_FILE_ID, (unsigned long)handle, (unsigned long)out, sizeof(*out));
+}
+
 /* LockFileEx and UnlockFileEx: a byte range of the open file, shared or
  * SXN_LOCK_EXCLUSIVE, waiting unless SXN_LOCK_FAIL_IMMEDIATELY. Unlock names
  * exactly the range that was locked. */

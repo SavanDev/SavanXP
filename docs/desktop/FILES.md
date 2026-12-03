@@ -196,7 +196,9 @@ copy engine, is still to come.
 
 ### The copy engine and the progress dialog
 
-`file_copy.c` copies a piece at a time: `file_copy_step` does one directory
+`file_copy.c` (in `system/shell/`, shared with the desktop:
+[The shell's data and its I/O](DESKTOP_ARCHITECTURE.md#the-shells-data-and-its-io))
+copies a piece at a time: `file_copy_step` does one directory
 entry or one 16 KiB buffer and returns. A copy walks the source twice, once
 to count its items and bytes so the bar has a total, once to copy. The
 same engine runs `cp`, which calls it to the end with `FILE_COPY_MERGE`

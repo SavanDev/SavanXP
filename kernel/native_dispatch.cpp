@@ -620,6 +620,31 @@ int native_query_volume(Process& proc, uint64_t handle, uint64_t user_out, size_
     return copy_versioned_out(proc, user_out, size, info);
 }
 
+int native_set_file_mode(Process& proc, uint64_t handle, uint64_t mode) {
+    if (file_handle(proc, handle, object::access_query) == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    if ((mode & ~static_cast<uint64_t>(vfs::kModePermissions)) != 0) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    // POSIX's fchmod underneath: the owner's check and the volume's store.
+    return process::fchmod_fd(proc, handle, static_cast<uint16_t>(mode));
+}
+
+int native_query_file_id(Process& proc, uint64_t handle, uint64_t user_out, size_t size) {
+    const object::IoObject* file = file_handle(proc, handle, object::access_query);
+    if (file == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    if (size < SXN_FILE_ID_V1_SIZE) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    sxn_file_id id;
+    memset(&id, 0, sizeof(id));
+    id.node = vfs::node_number(*file->node);
+    return copy_versioned_out(proc, user_out, size, id);
+}
+
 // The open file behind a SUN lock call: a regular file, open for reading or
 // writing (docs/kernel/FILE_LOCKS.md).
 object::IoObject* lockable_file(Process& proc, uint64_t handle) {
@@ -2055,6 +2080,12 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             return context;
         case SXN_SYS_QUERY_VOLUME:
             context->rax = static_cast<uint64_t>(native_query_volume(*caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx)));
+            return context;
+        case SXN_SYS_SET_FILE_MODE:
+            context->rax = static_cast<uint64_t>(native_set_file_mode(*caller, context->rdi, context->rsi));
+            return context;
+        case SXN_SYS_QUERY_FILE_ID:
+            context->rax = static_cast<uint64_t>(native_query_file_id(*caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx)));
             return context;
         case SXN_SYS_OPEN_DEVICE:
             context->rax = static_cast<uint64_t>(native_open_device(*caller, context->rdi, static_cast<uint32_t>(context->rsi)));

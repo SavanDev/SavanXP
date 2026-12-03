@@ -10,7 +10,7 @@
 #include "shared/version.h"
 
 #include "shell/file_assoc.h"
-#include "file_copy.h"
+#include "shell/file_copy.h"
 #include "savanxp/volume.h"
 #include "sxgfx/mime_icon.h"
 #include "shell/shortcut.h"

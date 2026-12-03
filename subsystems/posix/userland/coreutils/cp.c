@@ -4,7 +4,7 @@
 #include <sys/stat.h>
 
 #include "coreutils.h"
-#include "../file_copy.h"
+#include "shell/file_copy.h"
 
 /* The copy itself is Files' engine (file_copy.h), run to the end in one go:
  * a folder is filled when it exists, a file overwritten, and a failure on one

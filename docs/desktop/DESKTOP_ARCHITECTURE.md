@@ -211,6 +211,20 @@ What the interface promises holds on both sides:
 - Both reap the programs they started on the next launch, so none stays a
   zombie under the shell.
 
+**The copy engine** (`system/shell/file_copy.c`, `include/shell/file_copy.h`)
+that Files and `cp` copy and move with is one of these modules too, so the
+desktop can paste with the same rules: the free name, a move that removes its
+originals only once all of it is copied, the refusals. Its I/O is an interface
+of its own, `include/shell/file_copy_io.h`, because it works on open handles
+(a directory listed level by level, a file copied a buffer at a time, a
+revision checked on each write) where `shell_io` reads and writes whole
+files. `subsystems/posix/userland/file_copy_io_posix.c` and
+`system/desktop/file_copy_io_sun.c` implement it, the second on
+[slice 34](../kernel/KERNEL_NATIVE_API.md#slice-34-copying-files-from-sun).
+Two differences stay: SUN takes absolute paths only, and has no umask, so a
+SUN copy gets exactly its source's bits where POSIX masks them with `022`.
+`file-copy-error-test` runs the engine over the POSIX side on the host.
+
 The fallback icon the modules hand out (`include/shell/desktop_icons.h`) is
 plain data in `system/shell/` too, shared with windowd.
 

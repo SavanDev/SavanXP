@@ -496,7 +496,8 @@ endforeach()
 savanxp_program(NAME cp SOURCES
     subsystems/posix/userland/coreutils/cp.c
     subsystems/posix/userland/coreutils/coreutils.c
-    subsystems/posix/userland/file_copy.c)
+    system/shell/file_copy.c
+    subsystems/posix/userland/file_copy_io_posix.c)
 foreach(tool false ps sleep true)
     savanxp_program(NAME ${tool} SOURCES subsystems/posix/userland/coreutils/${tool}.c)
 endforeach()
@@ -530,7 +531,8 @@ savanxp_program(NAME aboutapp DEPENDS libgfx2d libsxfont libsxgui libsxgfx LINK_
     subsystems/posix/userland/aboutapp.c)
 savanxp_program(NAME filesapp DEPENDS libgfx2d libsxfont libsxgui libsxgfx LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/filesapp.c
-    subsystems/posix/userland/file_copy.c
+    system/shell/file_copy.c
+    subsystems/posix/userland/file_copy_io_posix.c
     system/shell/file_assoc.c
     system/gfx/mime_icon.c
     system/gfx/mime_icon_large.c

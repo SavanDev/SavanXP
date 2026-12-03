@@ -100,7 +100,8 @@ savanxp_system_service(NAME windowd LINK_PROFILE PIE DEPENDS libgfx2d libsxfont 
 # windows of one process (docs/desktop/DESKTOP_ARCHITECTURE.md). windowd starts
 # it as the shell. No .sxres, so it stays out of the launcher. It shares the
 # shell's data (system/shell/) with Program Manager and Files through
-# shell_io_sun.c, and the background's format with Display Properties.
+# shell_io_sun.c, their copy engine through file_copy_io_sun.c, and the
+# background's format with Display Properties.
 savanxp_system_service(NAME desktop LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} libsximg SOURCES
     desktop.c
     desktop_sys.c
@@ -117,7 +118,9 @@ savanxp_system_service(NAME desktop LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLK
     desktop_submenu.c
     desktop_view.c
     shell_io_sun.c
+    file_copy_io_sun.c
     SHARED_SOURCES
+    system/shell/file_copy.c
     system/gfx/wallpaper.c
     system/shell/desktop_icons.c
     system/shell/progman_registry.c

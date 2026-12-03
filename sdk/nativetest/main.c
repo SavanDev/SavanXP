@@ -2659,6 +2659,32 @@ static void test_file_positions(void) {
                            SXN_VOLUME_INFO_V1_SIZE - 1u) == -SAVANXP_EINVAL);
             check(sxn_query_volume(0x7fff, &volume) == -SAVANXP_EBADF);
         }
+        /* SET_FILE_MODE: what the copy engine gives a copy, its source's
+         * bits; anything past 07777 is refused. */
+        check(sxn_set_file_mode(handle, 0644u) == 0);
+        check(sxn_query_path("/users/native-seek-test", &info) == 0 && info.mode == 0644u);
+        check(sxn_set_file_mode(handle, 010644u) == -SAVANXP_EINVAL);
+        check(sxn_set_file_mode(0x7fff, 0600u) == -SAVANXP_EBADF);
+        /* QUERY_FILE_ID: two handles of one file share a node, another
+         * file and a directory have their own. */
+        {
+            struct sxn_file_id id;
+            struct sxn_file_id again;
+            struct sxn_file_id other;
+            long second = sxn_open_file("/users/native-seek-test", 0);
+            long directory = sxn_open_directory("/users");
+
+            memset(&id, 0xff, sizeof(id));
+            check(sxn_query_file_id(handle, &id) == 0 && id.node != 0u && id.reserved == 0u);
+            check(second >= 0 && sxn_query_file_id(second, &again) == 0 && again.node == id.node);
+            check(directory >= 0 && sxn_query_file_id(directory, &other) == 0 && other.node != 0u &&
+                  other.node != id.node);
+            check(sxn_trap(SXN_SYS_QUERY_FILE_ID, (unsigned long)handle, (unsigned long)&id,
+                           SXN_FILE_ID_V1_SIZE - 1u) == -SAVANXP_EINVAL);
+            check(sxn_query_file_id(0x7fff, &id) == -SAVANXP_EBADF);
+            if (second >= 0) (void)sxn_close(second);
+            if (directory >= 0) (void)sxn_close(directory);
+        }
         check(sxn_close(handle) == 0);
     }
     check(sxn_query_path("/users/native-seek-test", &info) == 0 && info.size == 4u);
@@ -4737,6 +4763,10 @@ int main(int argc, char** argv) {
             if (sxn_query_path("/system/native-file-test.txt", &info) != 0 || info.size != 22u) sxn_exit(8);
             /* Only the system gives a file away. */
             if (sxn_set_owner("/system/native-file-test.txt", 1001u, SXN_KEEP_ID) != -SAVANXP_EPERM) sxn_exit(9);
+            /* Only the owner changes the bits, through a query handle too. */
+            handle = sxn_open_file("/system/native-file-test.txt", 0);
+            if (handle < 0 || sxn_set_file_mode(handle, 0777u) != -SAVANXP_EPERM) sxn_exit(10);
+            (void)sxn_close(handle);
         }
         sxn_exit(0);
     }

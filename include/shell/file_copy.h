@@ -2,7 +2,9 @@
 
 /*
  * Copying and moving a file or a folder tree a piece at a time
- * (docs/desktop/FILES.md, "Cut, Copy and Paste").
+ * (docs/desktop/FILES.md, "Cut, Copy and Paste"). Files, cp and the desktop
+ * run this one engine; it reaches the system through shell/file_copy_io.h,
+ * which each subsystem implements.
  *
  * A program with a window cannot copy a big folder in one call: its loop
  * would stop for as long as the copy takes. file_copy_step does one small
@@ -18,7 +20,8 @@
  * never loses the only copy of anything.
  */
 
-#include <dirent.h>
+#include "shell/file_copy_io.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -52,7 +55,7 @@ enum file_copy_state {
 };
 
 struct file_copy_level {
-    DIR *directory;
+    struct file_copy_io_directory *directory;
     size_t from_length;
     size_t to_length;
 };
@@ -84,8 +87,8 @@ struct file_copy {
     char to[FILE_COPY_PATH_CAPACITY];
     struct file_copy_level levels[FILE_COPY_MAX_DEPTH];
     int depth;
-    int in_fd;
-    int out_fd;
+    long in_fd;  /* file_copy_io handles, -1 when closed */
+    long out_fd;
     int root_is_directory;
     int root_started;
     int created_output;

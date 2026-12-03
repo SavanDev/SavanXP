@@ -76,6 +76,8 @@ object/process factoring, not before.
 - Slice 30: `SXN_SYS_DEVICE_SNAPSHOT`, the hardware inventory for Device
   Manager.
 - Slice 32: `SXN_SPAWN_FLAG_DIRECTORY`, a child that starts in a directory.
+- Slice 34: `SXN_SYS_SET_FILE_MODE` and `SXN_SYS_QUERY_FILE_ID`, what the
+  copy engine needs to copy from the SUN desktop.
 - Files (VFS-A step 1): `sx::open_file`, `read_file`, `write_file`,
   `seek_file`, `close_handle` in `kernel/sx_file.cpp`, with `sx::IoResult`;
   native dispatch and POSIX translation both call them
@@ -262,6 +264,31 @@ Two things stayed on purpose, and the guard says so:
 - The constant names are shared wire vocabulary. Only the *ownership*
   inverted; renaming 345 call sites to a name nobody else uses would be
   cosmetics, not isolation.
+
+## Slice 34: copying files from SUN
+
+What the copy engine (`system/shell/file_copy.c`) needs to run in the SUN
+desktop as it runs in Files and `cp`
+([DESKTOP_ARCHITECTURE.md](../desktop/DESKTOP_ARCHITECTURE.md#the-shells-data-and-its-io)).
+POSIX has both already, as `fchmod` and `st_ino`.
+
+- `SXN_SYS_SET_FILE_MODE` (`0x1059`): rdi = handle of an open file or
+  directory (query access is enough), rsi = permission bits (07777). POSIX's
+  `fchmod_fd` underneath: only the owner or a caller acting as the system
+  (`-EPERM`), `-EINVAL` past 07777 or on a volume that records no owners
+  (FAT), `-EBADF`. Not synced, like `SET_OWNER`. A copy gets its source's
+  bits with it after `CREATE_FILE` or `MAKE_DIRECTORY`, which make 0600 and
+  0700.
+- `SXN_SYS_QUERY_FILE_ID` (`0x105A`): rdi = handle (query access), rsi =
+  `struct sxn_file_id`, rdx = its size (`SXN_FILE_ID_V1_SIZE`, 8). `node` is
+  `vfs::node_number`, what POSIX reports as `st_ino`: the same for every name
+  and handle of a live node, never 0. A call of its own rather than a field
+  of `sxn_file_info`, which `sxn_directory_entry` embeds and so cannot grow.
+  The engine refuses a copy into itself or onto its own source with it.
+
+`nativetest` sets a file's bits and reads them back, refuses bits past 07777
+and a bad handle, has the user refused on the system's file, and finds one
+node for two handles of a file and another for a directory.
 
 ## Slice 33: a view's access after the map
 

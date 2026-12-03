@@ -532,6 +532,20 @@ enum sxn_syscall_number {
      * SXN_VOLUME_INFO_V1_SIZE. Open to every subsystem: the POSIX copy
      * engine asks it. GetVolumeInformationByHandle's FILE_PERSISTENT_ACLS. */
     SXN_SYS_QUERY_VOLUME = 0x1058,
+    /* rdi = handle of an open file or directory (query access is enough),
+     * rsi = permission bits (07777). Changes them, as POSIX's fchmod: only
+     * the owner or a caller acting as the system (-EPERM). Like SET_OWNER
+     * it does not sync the volume; the next sync makes it durable. -EBADF
+     * for any other handle, -EINVAL on a volume that records no owners
+     * (FAT). SetFileAttributes for the bits. */
+    SXN_SYS_SET_FILE_MODE = 0x1059,
+    /* rdi = handle of an open file or directory (query access is enough),
+     * rsi = struct sxn_file_id (written), rdx = its size. The node behind
+     * the handle: two handles or paths name the same file or directory
+     * exactly when their nodes are equal while both are open, as POSIX's
+     * st_ino. Writes at most `size` bytes. 0, -EBADF, -EINVAL for a size
+     * below SXN_FILE_ID_V1_SIZE. GetFileInformationByHandle's file index. */
+    SXN_SYS_QUERY_FILE_ID = 0x105A,
 };
 
 /* SXN_SYS_SET_OWNER: leave this id as it is. */
@@ -653,6 +667,14 @@ struct sxn_volume_info {
 };
 
 #define SXN_VOLUME_INFO_V1_SIZE 8u
+
+/* SXN_SYS_QUERY_FILE_ID. Grows at the end only. */
+struct sxn_file_id {
+    uint32_t node;     /* never 0; the same for every name and handle of a live node */
+    uint32_t reserved; /* 0 */
+};
+
+#define SXN_FILE_ID_V1_SIZE 8u
 
 /* The longest name an entry carries, with its NUL. */
 #define SXN_NAME_MAX 256u
