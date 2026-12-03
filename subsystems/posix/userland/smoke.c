@@ -243,6 +243,21 @@ static int validate_boot_volume(void) {
     return 1;
 }
 
+/* A command line longer than sh takes (255 characters): the redirection at
+ * its head would run if sh ran the line cut short, as it used to. */
+static const char* overlong_line(void) {
+    static char line[320];
+    const char* head = "echo cut > /smoke/longline.txt";
+    size_t length = strlen(head);
+
+    memcpy(line, head, length);
+    while (length < sizeof(line) - 6) {
+        line[length++] = ' ';
+    }
+    memcpy(line + length, "tail", 5);
+    return line;
+}
+
 static int file_missing(const char* path) {
     return !file_exists(path);
 }
@@ -371,6 +386,7 @@ int main(void) {
     const char* locktest_argv[] = {"/bin/locktest", 0};
     const char* heaptest_argv[] = {"/bin/heaptest", 0};
     const char* sh_argv[] = {"/bin/sh", "-c", "echo shell-redirect > /smoke/sh.txt", 0};
+    const char* long_argv[] = {"/bin/sh", "-c", overlong_line(), 0};
     /* A SUN program is console.sxe on disk; the shell finds it as `console`. */
     const char* which_argv[] = {"/bin/sh", "-c", "which console", 0};
     const char* echo_argv[] = {"/bin/echo", "smoke-echo", 0};
@@ -495,6 +511,8 @@ int main(void) {
         !prepare_smoke_directory() ||
         !validate_file_contract() ||
         !run_and_expect("/bin/sh", sh_argv, 3, 0) ||
+        !run_and_expect("/bin/sh", long_argv, 3, 1) ||
+        !file_missing("/smoke/longline.txt") ||
         !validate_file_contains("/smoke/sh.txt", "shell-redirect") ||
         !run_to_file("/bin/sh", which_argv, 3, "/smoke/which.txt") ||
         !validate_file_contains("/smoke/which.txt", "/system/console.sxe") ||

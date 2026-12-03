@@ -1,5 +1,6 @@
 #include "shell_core.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "shared/version.h"
@@ -666,11 +667,16 @@ static int sh_run_line(char* line) {
 }
 
 /* Lines from fd 0, which may hold several per read (a pipe) or one (the
- * kernel tty). 1 with a line in `line`, 0 at end of input. */
+ * kernel tty). 1 with a line in `line`, 0 at end of input, -1 for a line
+ * longer than `capacity - 1`: it is read to its end and dropped. Running it
+ * cut short would run another command than the one written, and a line past
+ * g_input used to come back as a second line made of its tail. */
 static char g_input[512];
 static size_t g_input_length = 0;
 
 static int sh_read_line(char* line, size_t capacity) {
+    int too_long = 0;
+
     for (;;) {
         size_t index = 0;
         long count = 0;
@@ -678,16 +684,31 @@ static int sh_read_line(char* line, size_t capacity) {
         while (index < g_input_length && g_input[index] != '\n') {
             ++index;
         }
-        if (index < g_input_length || g_input_length == sizeof(g_input)) {
-            const size_t take = index < capacity - 1 ? index : capacity - 1;
-            const size_t consumed = index < g_input_length ? index + 1 : g_input_length;
+        if (index < g_input_length) {
+            const size_t consumed = index + 1;
+            /* A CRLF line fits by its text: the '\r' does not count. */
+            const size_t text = index > 0 && g_input[index - 1] == '\r' ? index - 1 : index;
 
-            memcpy(line, g_input, take);
-            line[take] = '\0';
+            if (!too_long && text < capacity) {
+                memcpy(line, g_input, text);
+                line[text] = '\0';
+            } else {
+                too_long = 1;
+            }
             memmove(g_input, g_input + consumed, g_input_length - consumed);
             g_input_length -= consumed;
+            if (too_long) {
+                return -1;
+            }
             shell_trim_newline(line);
             return 1;
+        }
+        if (g_input_length == sizeof(g_input)) {
+            /* A full buffer and no newline: the line is longer than any we
+             * run. What came so far is dropped and the rest up to its newline
+             * with it. */
+            too_long = 1;
+            g_input_length = 0;
         }
         count = savanxp_read(0, g_input + g_input_length, sizeof(g_input) - g_input_length);
         if (count > 0) {
@@ -698,16 +719,28 @@ static int sh_read_line(char* line, size_t capacity) {
          * one, and used to come back here forever. */
         if (g_console_fd >= 0) {
             if (g_input_length == 0) {
-                return 0;
+                return too_long ? -1 : 0;
             }
             /* A last line without its newline. */
-            g_input[g_input_length] = '\0';
-            memcpy(line, g_input, g_input_length < capacity ? g_input_length + 1 : capacity);
-            line[capacity - 1] = '\0';
+            if (too_long || g_input_length >= capacity) {
+                g_input_length = 0;
+                return -1;
+            }
+            memcpy(line, g_input, g_input_length);
+            line[g_input_length] = '\0';
             g_input_length = 0;
+            shell_trim_newline(line);
             return 1;
         }
     }
+}
+
+/* What sh says of a line it will not run because it does not fit. */
+static void sh_line_too_long(size_t capacity) {
+    char text[64];
+
+    snprintf(text, sizeof(text), "sh: line too long, %u characters at most\n", (unsigned)(capacity - 1));
+    puts_err(text);
 }
 
 int main(int argc, char** argv) {
@@ -716,7 +749,11 @@ int main(int argc, char** argv) {
     if (argc >= 3 && strcmp(argv[1], "-c") == 0) {
         int result = SHELL_EXEC_RESULT_OK;
         size_t index = 0;
-        while (argv[2][index] != '\0' && index + 1 < sizeof(line)) {
+        while (argv[2][index] != '\0') {
+            if (index + 1 >= sizeof(line)) {
+                sh_line_too_long(sizeof(line));
+                return 1;
+            }
             line[index] = argv[2][index];
             ++index;
         }
@@ -753,8 +790,15 @@ int main(int argc, char** argv) {
         sh_reap_started();
         shell_print_prompt();
         memset(line, 0, sizeof(line));
-        if (!sh_read_line(line, sizeof(line))) {
-            return 0;
+        {
+            const int read = sh_read_line(line, sizeof(line));
+            if (read == 0) {
+                return 0;
+            }
+            if (read < 0) {
+                sh_line_too_long(sizeof(line));
+                continue;
+            }
         }
         {
             const int had_command = line[0] != '\0';

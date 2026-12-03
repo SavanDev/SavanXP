@@ -548,6 +548,8 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **`sh` no longer runs a command line longer than 255 characters cut short: it drops it with `sh: line too
+  long`** (`sh -c` exits with 1), and the tail of a line past its input buffer no longer runs as a second command.
 - **A program copied from a FAT volume to SxFS can run.** FAT stores no permissions, so every file there reads as
   0644, and Files and `cp` copied that onto the new file; the copy of an ELF image now gets execute where it may be
   read. See [FILES.md](docs/desktop/FILES.md#the-copy-engine-and-the-progress-dialog).

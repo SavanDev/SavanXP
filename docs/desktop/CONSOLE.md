@@ -161,6 +161,12 @@ which is how a GUI program started from `cmd` behaves.
 `sh` also stops on end of input, which it never could: reading the kernel tty,
 end of input did not exist.
 
+A command line holds 255 characters at most, in any mode and with `sh -c`. A
+longer one is not run: `sh` reads it to its end, drops it and says
+`sh: line too long, 255 characters at most` (`sh -c` exits with 1). Running it
+cut short would run another command than the one written. The console's own
+line stops taking keys at the same length.
+
 ## `help`
 
 `help` prints every command by category, from text in `shell_print_help()`
