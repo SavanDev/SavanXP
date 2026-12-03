@@ -11,7 +11,7 @@ bool graphics_active();
 bool acquire_graphics_session(uint32_t pid);
 void release_graphics_session(uint32_t pid);
 bool owns_graphics_session(uint32_t pid);
-void handle_key_event(uint32_t key, bool pressed, char ascii, uint32_t modifiers);
+void handle_key_event(uint32_t key, bool pressed, uint32_t character, uint32_t modifiers);
 // absolute_x/absolute_y con has_absolute en true son la posicion verdadera del
 // puntero y viajan hasta userland en savanxp_mouse_event: sin ellas, un delta
 // descartado por cola llena es posicion que no vuelve. Los dispositivos

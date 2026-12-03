@@ -223,8 +223,63 @@ int main(void)
     sxgui_textedit_set_caret(w, 1000);
     CHECK(w->caret == 15 && w->sel_anchor == -1);
 
+    /* A character beyond ASCII arrives as its code point and is stored as
+     * UTF-8; the caret and the edits move over it whole. */
+    CHECK(sxgui_textedit_document(w, "") == 0);
+    key(0xf1, 0xf1, 0);              /* n with tilde */
+    key('o', 'o', 0);
+    key(0x20ac, 0x20ac, 0);          /* euro sign, three bytes */
+    CHECK(strcmp(w->edit_buffer, "\xc3\xb1o\xe2\x82\xac") == 0 && w->caret == 6);
+    key(SAVANXP_KEY_LEFT, 0, 0);
+    CHECK(w->caret == 3);
+    key(SAVANXP_KEY_LEFT, 0, 0);
+    key(SAVANXP_KEY_LEFT, 0, 0);
+    CHECK(w->caret == 0);
+    key(SAVANXP_KEY_RIGHT, 0, 0);
+    CHECK(w->caret == 2);
+    key(SAVANXP_KEY_DELETE, 0, 0);
+    CHECK(strcmp(w->edit_buffer, "\xc3\xb1\xe2\x82\xac") == 0 && w->caret == 2);
+    key(SAVANXP_KEY_DELETE, 0, 0);
+    CHECK(strcmp(w->edit_buffer, "\xc3\xb1") == 0);
+    key(SAVANXP_KEY_BACKSPACE, 0, 0);
+    CHECK(strcmp(w->edit_buffer, "") == 0 && w->caret == 0);
+    key(0x7f, 0x7f, 0);              /* DEL is not text */
+    key(0x85, 0x85, 0);              /* nor is a C1 control */
+    CHECK(strcmp(w->edit_buffer, "") == 0);
+    /* Up and down keep the byte column only as far as a character boundary. */
+    CHECK(sxgui_textedit_document(w, "\xc3\xa1\xc3\xa9\nab") == 0);
+    w->caret = 5 + 1;                /* after the 'a' of the second line */
+    key(SAVANXP_KEY_UP, 0, 0);
+    CHECK(w->caret == 0);
+    w->caret = 5 + 2;
+    key(SAVANXP_KEY_UP, 0, 0);
+    CHECK(w->caret == 2);
+
     sxgui_textedit_release(w);
     CHECK(w->edit_state == 0 && w->edit_buffer == 0);
+
+    /* A single-line field does the same. */
+    {
+        char line[6] = "";
+        struct sxgui_widget field[1];
+        field[0] = sxgui_textfield(sx_rect_make(0, 0, 200, 22), line, (int)sizeof(line));
+        sxgui_context_init(&g_ctx, pixels, &info, field, 1);
+        sxgui_focus(&g_ctx, 0);
+        key(0xe1, 0xe1, 0);          /* a with acute */
+        key('b', 'b', 0);
+        CHECK(strcmp(line, "\xc3\xa1" "b") == 0 && field[0].caret == 3);
+        key(SAVANXP_KEY_LEFT, 0, 0);
+        key(SAVANXP_KEY_LEFT, 0, 0);
+        CHECK(field[0].caret == 0);
+        key(SAVANXP_KEY_DELETE, 0, 0);
+        CHECK(strcmp(line, "b") == 0);
+        key(SAVANXP_KEY_END, 0, 0);
+        key(0x20ac, 0x20ac, 0);
+        key(0x20ac, 0x20ac, 0);      /* would not fit: 1 + 3 + 3 + NUL > 6 */
+        CHECK(strcmp(line, "b\xe2\x82\xac") == 0);
+        key(SAVANXP_KEY_BACKSPACE, 0, 0);
+        CHECK(strcmp(line, "b") == 0 && field[0].caret == 1);
+    }
 
     if (failures) return 1;
     puts("SXGUI TEXTEDIT TEST PASS");

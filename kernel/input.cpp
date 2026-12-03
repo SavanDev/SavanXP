@@ -90,7 +90,7 @@ void notify_keyboard_leds(uint32_t lock_modifiers) {
 
 void submit_key_event(const KeyEvent& event) {
     if (ui::graphics_active()) {
-        ui::handle_key_event(event.key, event.pressed, event.pressed ? event.ascii : 0, event.modifiers);
+        ui::handle_key_event(event.key, event.pressed, event.pressed ? event.character : 0, event.modifiers);
         return;
     }
 

@@ -555,6 +555,13 @@ void sxgui_paint_dialog_window(struct sxgui_context *ctx, uint32_t *pixels, cons
 int sxgui_handle_pointer(struct sxgui_context *ctx, const struct savanxp_gui_pointer_event *event);
 int sxgui_handle_key(struct sxgui_context *ctx, const struct savanxp_input_event *event);
 
+/* The text a key types, as UTF-8 in `out`, and its length in bytes (1 to 4);
+ * 0 when the key types nothing an editor inserts: no character, a control
+ * character, or a code point UTF-8 cannot carry. The event's `ascii` is a
+ * Unicode code point (docs/kernel/INPUT.md). For a program that edits text
+ * of its own; the toolkit's fields and editors already do this. */
+int sxgui_key_text(const struct savanxp_input_event *event, char out[4]);
+
 /* Cursor shape (enum savanxp_cursor_shape) the widget under the pointer
  * wants shown, as of the last sxgui_handle_pointer call. */
 int sxgui_cursor_shape(const struct sxgui_context *ctx);

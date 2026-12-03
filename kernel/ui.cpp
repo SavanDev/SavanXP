@@ -394,14 +394,14 @@ bool owns_graphics_session(uint32_t pid) {
     return g_owner_pid != 0 && g_owner_pid == pid;
 }
 
-void handle_key_event(uint32_t key, bool pressed, char ascii, uint32_t modifiers) {
+void handle_key_event(uint32_t key, bool pressed, uint32_t character, uint32_t modifiers) {
     if (!graphics_active()) {
         return;
     }
     enqueue_event(
         pressed ? SAVANXP_INPUT_EVENT_KEY_DOWN : SAVANXP_INPUT_EVENT_KEY_UP,
         key,
-        ascii,
+        static_cast<int32_t>(character),
         modifiers
     );
 }

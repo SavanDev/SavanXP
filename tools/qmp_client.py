@@ -169,6 +169,9 @@ def send_kbd_smoke_actions(client: QmpClient) -> None:
     client.tap("caps_lock")
     client.tap("b")
     client.chord("alt_r", "q")
+    client.tap("semicolon")
+    client.tap("bracket_left")
+    client.tap("a")
 
 
 # The range virtio-tablet publishes: 0 at one corner, 32767 at the other, and

@@ -2686,8 +2686,9 @@ def scenario_kbdlayout(s):
     it.
 
     Fixed geometry (1280x800, see desktop_taskbar.c and windowd.c): the
-    indicator is the first cell of the tray; the popup is 160x44, anchored
-    above the tray at x=1116..1276, y=728..772.
+    indicator is the first cell of the tray; the popup is 160x64, anchored
+    above the tray at x=1116..1276, y=708..772, with a row every 20 pixels
+    from y=710: English (US), Spanish (Latin America), Spanish (Spain).
     """
     s.shot("desktop")
 
@@ -2698,9 +2699,9 @@ def scenario_kbdlayout(s):
     time.sleep(1.0)
     s.shot("popup-abierto")
 
-    # The popup's first row ("Spanish (Latin America)"); the guest starts on
-    # the second, English (US), the default. From here on type_line types
-    # for ES-LA.
+    # The popup's second row ("Spanish (Latin America)"); the guest starts on
+    # the first, English (US), the default. From here on type_line types for
+    # ES-LA.
     s.qmp.move_to(1228, 740)
     s.qmp.click()
     time.sleep(1.5)
@@ -2708,11 +2709,31 @@ def scenario_kbdlayout(s):
     s.qmp.layout_keys = Qmp.ES_LA_KEYS
 
     # Check that the core really switched: in Notepad, the physical key that
-    # types '[' on US types an apostrophe on ES-LA, just chosen.
+    # types ';' on US types an N with tilde on ES-LA, just chosen, drawn from
+    # its UTF-8 in the editor; then the dead acute (US '[') and an a make an
+    # a with acute.
     s.open_notepad()
+    s.qmp.tap("semicolon")
     s.qmp.tap("bracket_left")
+    s.qmp.tap("a")
     time.sleep(0.5)
     s.shot("notepad-es-la")
+
+    # The third row, Spanish (Spain); back in Notepad, the key left of Enter
+    # types a c with cedilla there.
+    s.qmp.move_to(1181, 787)
+    s.qmp.click()
+    time.sleep(1.0)
+    s.shot("popup-es-la")
+    s.qmp.move_to(1228, 760)
+    s.qmp.click()
+    time.sleep(1.5)
+    s.qmp.move_to(640, 400)
+    s.qmp.click()
+    time.sleep(0.5)
+    s.qmp.tap("backslash")
+    time.sleep(0.5)
+    s.shot("notepad-es")
 
 
 def scenario_contextmenu(s):

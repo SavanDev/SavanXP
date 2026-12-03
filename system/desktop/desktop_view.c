@@ -1733,19 +1733,31 @@ static uint32_t rename_key(const struct savanxp_input_event *event)
         end_rename(0);
         break;
     case SAVANXP_KEY_BACKSPACE:
+        /* The name is UTF-8: Backspace takes off the whole last character. */
+        while (length > 0 && ((unsigned char)g_edit[length - 1] & 0xc0u) == 0x80u)
+        {
+            length -= 1;
+        }
         if (length > 0)
         {
             g_edit[length - 1] = '\0';
         }
         break;
     default:
-        if (event->ascii >= 32 && event->ascii < 127 && length + 1 < sizeof(g_edit) &&
-            (event->modifiers & (SAVANXP_KEY_MOD_CTRL | SAVANXP_KEY_MOD_ALT)) == 0)
+    {
+        /* AltGr sets Alt too; a character typed with it is still text. */
+        uint32_t held = event->modifiers & (SAVANXP_KEY_MOD_CTRL | SAVANXP_KEY_MOD_ALT);
+        char text[4];
+        int count = sxgui_key_text(event, text);
+
+        if (count > 0 && length + (size_t)count < sizeof(g_edit) &&
+            (held == 0 || (event->modifiers & SAVANXP_KEY_MOD_ALT_GR) != 0))
         {
-            g_edit[length] = (char)event->ascii;
-            g_edit[length + 1] = '\0';
+            memcpy(g_edit + length, text, (size_t)count);
+            g_edit[length + (size_t)count] = '\0';
         }
         break;
+    }
     }
     return DESKTOP_ACTION_REPAINT;
 }

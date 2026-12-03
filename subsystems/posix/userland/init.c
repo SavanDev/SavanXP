@@ -912,7 +912,7 @@ static void apply_keyboard_layout_preference(void) {
     }
     savanxp_close((int)config_fd);
     layout = digit - '0';
-    if (layout != SAVANXP_KEYBOARD_LAYOUT_ES_LA && layout != SAVANXP_KEYBOARD_LAYOUT_EN) {
+    if (layout < 0 || layout >= SAVANXP_KEYBOARD_LAYOUT_COUNT) {
         return;
     }
 

@@ -29,7 +29,9 @@ constexpr uint32_t kLockModifiers = modifier_caps_lock | modifier_num_lock | mod
 struct KeyEvent {
     uint32_t key;
     bool pressed;
-    char ascii;
+    // The character the key typed, as a Unicode code point, or 0. It travels
+    // to userland in savanxp_input_event.ascii.
+    uint32_t character;
     uint32_t modifiers;
 };
 
