@@ -199,10 +199,11 @@ class Qmp(object):
         for ch in text:
             self.tap("spc" if ch == " " else ch, pause=0.12)
 
-    # The keys of the guest's default layout (Spanish) for the punctuation a
-    # command line needs: (qcode, shifted). A qcode is the physical key, so a
-    # symbol is wherever ES puts it, not where a US keyboard does.
-    ES_KEYS = {
+    # The keys of the guest's default layout (Latin American Spanish) for the
+    # punctuation a command line needs: (qcode, shifted). A qcode is the
+    # physical key, so a symbol is wherever ES-LA puts it, not where a US
+    # keyboard does; "less" is the ISO key left of Z.
+    ES_LA_KEYS = {
         " ": ("spc", False),
         ";": ("comma", True),
         ":": ("dot", True),
@@ -218,17 +219,17 @@ class Qmp(object):
     }
 
     def type_line(self, text):
-        """Types a command line on the guest's ES layout: letters, digits and
-        the punctuation in ES_KEYS. Upper case letters go with Shift."""
+        """Types a command line on the guest's ES-LA layout: letters, digits
+        and the punctuation in ES_LA_KEYS. Upper case letters go with Shift."""
         for ch in text:
-            if ch in self.ES_KEYS:
-                qcode, shifted = self.ES_KEYS[ch]
+            if ch in self.ES_LA_KEYS:
+                qcode, shifted = self.ES_LA_KEYS[ch]
             elif ch.isalpha() and ch.isupper():
                 qcode, shifted = ch.lower(), True
             elif ch.isalnum():
                 qcode, shifted = ch, False
             else:
-                raise ValueError("type_line: no key for %r on the ES layout" % ch)
+                raise ValueError("type_line: no key for %r on the ES-LA layout" % ch)
             if shifted:
                 self.key("shift", True)
                 time.sleep(0.05)
@@ -2577,28 +2578,31 @@ def scenario_diskmgmt(s):
 
 
 def scenario_kbdlayout(s):
-    """Selector de layout de teclado: click en el indicador de la taskbar
-    abre el popup anclado, click en una fila lo aplica y lo cierra.
+    """The keyboard layout selector: a click on the taskbar indicator opens
+    the anchored popup, and a click on a row applies that layout and closes
+    it.
 
-    Geometria fija (1280x800, ver build/taskbar.c/windowd.c): el indicador
-    mide 32px en el extremo derecho de la franja de 28px; el popup mide
-    96x44 y queda anclado justo arriba, pegado al mismo borde derecho.
+    Fixed geometry (1280x800, see desktop_taskbar.c and windowd.c): the
+    indicator is the first cell of the tray; the popup is 160x44, anchored
+    above the tray at x=1116..1276, y=728..772.
     """
     s.shot("desktop")
 
-    s.qmp.move_to(1262, 786)
+    # The indicator: the tray's first cell, 30 wide, at x=1166..1195 (the
+    # speaker and the clock follow it, see taskbar_smoke.py).
+    s.qmp.move_to(1181, 787)
     s.qmp.click()
     time.sleep(1.0)
     s.shot("popup-abierto")
 
-    # Segunda fila del popup ("English").
+    # The popup's second row ("English (US)").
     s.qmp.move_to(1228, 760)
     s.qmp.click()
     time.sleep(1.0)
     s.shot("layout-en")
 
-    # Confirmar que el driver de verdad cambio: notepad + la tecla fisica que
-    # en ES da apostrofe/comilla y en US (recien elegido) da '['.
+    # Check that the core really switched: in Notepad, the physical key that
+    # types an apostrophe on ES-LA types '[' on US, just chosen.
     s.open_notepad()
     s.qmp.tap("bracket_left")
     time.sleep(0.5)

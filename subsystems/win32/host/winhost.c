@@ -857,7 +857,7 @@ static long g_layout = -1;
 
 static long keyboard_layout(void) {
     if (g_layout < 0) {
-        g_layout = SAVANXP_KEYBOARD_LAYOUT_ES;
+        g_layout = SAVANXP_KEYBOARD_LAYOUT_ES_LA;
         long device = sxn_open_device("input0", SXN_DEVICE_READ);
         if (device >= 0) {
             long layout = sxn_device_control(device, INPUT_IOC_GET_LAYOUT, 0);
@@ -879,9 +879,9 @@ static uint32_t virtual_key(uint32_t key, int shift) {
         return key;
     }
     /* Shift and 0 to 9, by layout. */
-    static const char k_shifted_es[] = "=!\"#$%&/()";
+    static const char k_shifted_es_la[] = "=!\"#$%&/()";
     static const char k_shifted_en[] = ")!@#$%^&*(";
-    const char *shifted = keyboard_layout() == SAVANXP_KEYBOARD_LAYOUT_EN ? k_shifted_en : k_shifted_es;
+    const char *shifted = keyboard_layout() == SAVANXP_KEYBOARD_LAYOUT_EN ? k_shifted_en : k_shifted_es_la;
     for (uint32_t i = 0; shift && i < 10u; ++i) {
         if (key == (uint32_t)(unsigned char)shifted[i]) {
             return '0' + i;

@@ -54,7 +54,7 @@
  * every TASKBAR_LAYOUT_POLL_FRAMES passes catches changes made elsewhere, such
  * as the `volume` command. */
 #define TASKBAR_LAYOUT_POLL_FRAMES 30
-static const char *k_layout_labels[2] = {"ES", "EN"};
+static const char *k_layout_labels[2] = {"LA", "EN"};
 
 /* /dev/audio0, for the read control requests only. */
 static long g_audio_device = -1;
@@ -92,7 +92,7 @@ static int g_pressed_index = -1;
 /* The item a right click pressed (a task button's index, or -1 for the bare
  * bar), or -2 for none. */
 static int g_context_pressed = -2;
-static int g_active_layout = SAVANXP_KEYBOARD_LAYOUT_ES;
+static int g_active_layout = SAVANXP_KEYBOARD_LAYOUT_ES_LA;
 static long g_keyboard_device = -1;
 
 /* W2K-style clock: HH:MM from the RTC (UTC, which is what the RTC gives, see
@@ -619,7 +619,7 @@ int desktop_taskbar_refresh_indicators(void)
     if (g_keyboard_device >= 0)
     {
         long layout = sxn_device_control(g_keyboard_device, INPUT_IOC_GET_LAYOUT, 0);
-        if ((layout == SAVANXP_KEYBOARD_LAYOUT_ES || layout == SAVANXP_KEYBOARD_LAYOUT_EN) &&
+        if ((layout == SAVANXP_KEYBOARD_LAYOUT_ES_LA || layout == SAVANXP_KEYBOARD_LAYOUT_EN) &&
             (int)layout != g_active_layout)
         {
             g_active_layout = (int)layout;

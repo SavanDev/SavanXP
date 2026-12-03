@@ -76,47 +76,61 @@ bool is_alpha_character(char value) {
     return value >= 'a' && value <= 'z';
 }
 
-/* Scancode -> ASCII tables, one family per layout, indexed by set 1
- * scancode. kNormalEs/kShiftedEs/kAltGrEs are the original layout.
- * kNormalEn/kShiftedEn/kAltGrEn are standard US QWERTY derived from the
- * canonical set 1; English has no AltGr, so that table is all zeros and falls
- * back to normal/shifted below. */
-const char kNormalEs[] = {
-    0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '\'', 0, '\b',
-    '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '\'', '+', '\n', 0,
-    'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '{', '|', 0, '}', 'z',
-    'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '-', 0, '*', 0, ' ', 0
+/* Scancode -> ASCII tables, one family per layout, indexed by set 1 position
+ * from 0x00 to 0x58, the last key of a 102-key ISO keyboard (F12). Positions
+ * that type nothing here (function keys, the keypad, which translate_keypad
+ * handles) are 0.
+ *
+ * ES-LA is Latin American Spanish. Its keys that type a character outside
+ * ASCII (the N with tilde, the opening question and exclamation marks, the
+ * dead accents, the degree and not signs) still give an ASCII stand-in or
+ * nothing until key events carry more than ASCII; docs/kernel/INPUT.md lists
+ * them. EN is US QWERTY; it has no AltGr, so that table is all zeros and
+ * falls back to normal/shifted below. On an ISO keyboard, EN's 102nd key
+ * (0x56) types \ and |, as Windows' US layout does. */
+constexpr size_t kLayoutPositions = 0x59;
+
+const char kNormalEsLa[kLayoutPositions] = {
+    /* 0x00 */ 0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '\'', 0, '\b', '\t',
+    /* 0x10 */ 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '\'', '+', '\n', 0, 'a', 's',
+    /* 0x20 */ 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '{', '|', 0, '}', 'z', 'x', 'c', 'v',
+    /* 0x30 */ 'b', 'n', 'm', ',', '.', '-', 0, '*', 0, ' ', 0, 0, 0, 0, 0, 0,
+    /* 0x40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    /* 0x50 */ 0, 0, 0, 0, 0, 0, '<', 0, 0,
 };
-const char kShiftedEs[] = {
-    0, 27, '!', '"', '#', '$', '%', '&', '/', '(', ')', '=', '?', 0, '\b',
-    '\t', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '"', '*', '\n', 0,
-    'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '[', 0, 0, ']', 'Z',
-    'X', 'C', 'V', 'B', 'N', 'M', ';', ':', '_', 0, '*', 0, ' ', 0
+const char kShiftedEsLa[kLayoutPositions] = {
+    /* 0x00 */ 0, 27, '!', '"', '#', '$', '%', '&', '/', '(', ')', '=', '?', 0, '\b', '\t',
+    /* 0x10 */ 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '"', '*', '\n', 0, 'A', 'S',
+    /* 0x20 */ 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '[', 0, 0, ']', 'Z', 'X', 'C', 'V',
+    /* 0x30 */ 'B', 'N', 'M', ';', ':', '_', 0, '*', 0, ' ', 0, 0, 0, 0, 0, 0,
+    /* 0x40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    /* 0x50 */ 0, 0, 0, 0, 0, 0, '>', 0, 0,
 };
-const char kAltGrEs[] = {
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '\\', 0, 0,
-    0, '@', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '~', 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '^', 0, 0, '`', 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '*', 0, ' ', 0
+const char kAltGrEsLa[kLayoutPositions] = {
+    /* 0x00 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '\\', 0, 0, 0,
+    /* 0x10 */ '@', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '~', 0, 0, 0, 0,
+    /* 0x20 */ 0, 0, 0, 0, 0, 0, 0, 0, '^', 0, 0, '`', 0, 0, 0, 0,
+    /* 0x30 */ 0, 0, 0, 0, 0, 0, 0, '*', 0, ' ', 0, 0, 0, 0, 0, 0,
+    /* 0x40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    /* 0x50 */ 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
-const char kNormalEn[] = {
-    0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b',
-    '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n', 0,
-    'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0, '\\', 'z',
-    'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/', 0, '*', 0, ' ', 0
+const char kNormalEn[kLayoutPositions] = {
+    /* 0x00 */ 0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b', '\t',
+    /* 0x10 */ 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n', 0, 'a', 's',
+    /* 0x20 */ 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0, '\\', 'z', 'x', 'c', 'v',
+    /* 0x30 */ 'b', 'n', 'm', ',', '.', '/', 0, '*', 0, ' ', 0, 0, 0, 0, 0, 0,
+    /* 0x40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    /* 0x50 */ 0, 0, 0, 0, 0, 0, '\\', 0, 0,
 };
-const char kShiftedEn[] = {
-    0, 27, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '\b',
-    '\t', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', '\n', 0,
-    'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0, '|', 'Z',
-    'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?', 0, '*', 0, ' ', 0
+const char kShiftedEn[kLayoutPositions] = {
+    /* 0x00 */ 0, 27, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '\b', '\t',
+    /* 0x10 */ 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', '\n', 0, 'A', 'S',
+    /* 0x20 */ 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0, '|', 'Z', 'X', 'C', 'V',
+    /* 0x30 */ 'B', 'N', 'M', '<', '>', '?', 0, '*', 0, ' ', 0, 0, 0, 0, 0, 0,
+    /* 0x40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    /* 0x50 */ 0, 0, 0, 0, 0, 0, '|', 0, 0,
 };
-const char kAltGrEn[] = {
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-};
+const char kAltGrEn[kLayoutPositions] = {};
 
 struct LayoutTables {
     const char* normal;
@@ -125,19 +139,19 @@ struct LayoutTables {
 };
 
 const LayoutTables kLayoutTables[2] = {
-    {kNormalEs, kShiftedEs, kAltGrEs},
+    {kNormalEsLa, kShiftedEsLa, kAltGrEsLa},
     {kNormalEn, kShiftedEn, kAltGrEn},
 };
 
 /* The layout is a user preference, not key state: it lives apart from the
  * modifier flags above and nothing that resets them sends it back to
  * English. */
-savanxp_keyboard_layout g_active_layout = SAVANXP_KEYBOARD_LAYOUT_ES;
+savanxp_keyboard_layout g_active_layout = SAVANXP_KEYBOARD_LAYOUT_ES_LA;
 
 char translate_main_block(uint8_t scancode, bool shift_active, bool caps_lock_active, bool alt_gr_active) {
     const LayoutTables& tables = kLayoutTables[g_active_layout];
 
-    if (scancode >= sizeof(kNormalEs)) {
+    if (scancode >= kLayoutPositions) {
         return 0;
     }
 
@@ -355,7 +369,7 @@ void submit_key(uint32_t key, bool pressed) {
 }
 
 bool set_keyboard_layout(int layout) {
-    if (layout != SAVANXP_KEYBOARD_LAYOUT_ES && layout != SAVANXP_KEYBOARD_LAYOUT_EN) {
+    if (layout != SAVANXP_KEYBOARD_LAYOUT_ES_LA && layout != SAVANXP_KEYBOARD_LAYOUT_EN) {
         return false;
     }
     g_active_layout = static_cast<savanxp_keyboard_layout>(layout);

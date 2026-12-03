@@ -4,18 +4,18 @@
 #include "sxn/sxnprofile.h"
 
 /*
- * The keyboard layout selector (ES/EN): a popup of the desktop, anchored in
+ * The keyboard layout selector (ES-LA/EN): a popup of the desktop, anchored in
  * the tray corner above the layout button. Mouse only; it closes as soon as a
  * row is chosen.
  */
 
-#define KBDLAYOUTPOPUP_WIDTH 96
+#define KBDLAYOUTPOPUP_WIDTH 160
 #define KBDLAYOUTPOPUP_HEIGHT 44
 #define KBDLAYOUTPOPUP_MARGIN 2
 #define KBDLAYOUTPOPUP_ROW_COUNT 2
 #define KBDLAYOUTPOPUP_ROW_HEIGHT 20
 
-static const char *k_row_labels[KBDLAYOUTPOPUP_ROW_COUNT] = {"Spanish", "English"};
+static const char *k_row_labels[KBDLAYOUTPOPUP_ROW_COUNT] = {"Spanish (Latin America)", "English (US)"};
 
 static struct sx_rect popup_row_rect(const struct savanxp_fb_info *info, int row)
 {
@@ -85,7 +85,7 @@ static void popup_paint(struct desktop_surface *gfx, int current_layout, int hot
 }
 
 static long g_keyboard_device = -1;
-static int g_current_layout = SAVANXP_KEYBOARD_LAYOUT_ES;
+static int g_current_layout = SAVANXP_KEYBOARD_LAYOUT_ES_LA;
 static int g_pressed_row = -1;
 static int g_hot_row = -1;
 static uint32_t g_last_buttons = 0;
@@ -95,7 +95,7 @@ static int keyboard_open(void)
     g_pressed_row = -1;
     g_hot_row = -1;
     g_last_buttons = 0;
-    g_current_layout = SAVANXP_KEYBOARD_LAYOUT_ES;
+    g_current_layout = SAVANXP_KEYBOARD_LAYOUT_ES_LA;
     /* The layout without the keys: /dev/input0 is windowd's, and the desktop
      * runs as the user. Setting the layout is a mutating operation, so the
      * handle needs write access. */
@@ -103,7 +103,7 @@ static int keyboard_open(void)
     if (g_keyboard_device >= 0)
     {
         long layout = sxn_device_control(g_keyboard_device, INPUT_IOC_GET_LAYOUT, 0);
-        if (layout == SAVANXP_KEYBOARD_LAYOUT_ES || layout == SAVANXP_KEYBOARD_LAYOUT_EN)
+        if (layout == SAVANXP_KEYBOARD_LAYOUT_ES_LA || layout == SAVANXP_KEYBOARD_LAYOUT_EN)
         {
             g_current_layout = (int)layout;
         }

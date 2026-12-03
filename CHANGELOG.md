@@ -537,6 +537,9 @@ changes not released yet; each released version has its own file in
 - **The boot framebuffer is checked once before anything draws; the boot log gains two `framebuffer:` lines.**
   A malformed descriptor now leaves serial output only instead of being drawn into; a BGR one boots with a warning.
   DISPI mode changes pass the same check. FB1b of [FRAMEBUFFER_ROADMAP.md](docs/roadmaps/open/FRAMEBUFFER_ROADMAP.md).
+- **The Spanish keyboard layout is named for what it is, Latin American Spanish: `SAVANXP_KEYBOARD_LAYOUT_ES_LA`
+  replaces `SAVANXP_KEYBOARD_LAYOUT_ES` (same value, so a saved `keyboard.cfg` still applies), the taskbar shows `LA`
+  and the selector lists "Spanish (Latin America)" and "English (US)".** [Layouts](docs/kernel/INPUT.md#layouts).
 
 ### Fixed
 
@@ -619,6 +622,9 @@ changes not released yet; each released version has its own file in
   FB4 of [FRAMEBUFFER_ROADMAP.md](docs/roadmaps/open/FRAMEBUFFER_ROADMAP.md).
 
 - **Closing Notepad with unsaved changes (X, Alt+F4) asks "save changes?" instead of discarding them.**
+
+- **The ISO key left of Z types `<` and `>` on the Latin American Spanish layout, and `\` and `|` on English (US);
+  it typed nothing.** Every printable ASCII character can now be typed on both layouts (`keyboard-layout-test`).
 
 - **Power-off and reboot sync and mark every volume clean first, and the ACPI power button no longer drops queued writes.**
   Both go through `power::shutdown()`/`power::reboot()`; failures are logged (`power:`) instead of ignored.

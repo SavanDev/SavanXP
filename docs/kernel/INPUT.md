@@ -59,7 +59,7 @@ reports.
 **physical key positions as PC/AT scancode set 1** (`input::submit_scancode`:
 7-bit code, `extended` for the `0xE0` prefix, pressed or released). The core
 keeps the shift/ctrl/alt state and the Caps/Num/Scroll lock state, applies the
-active layout (`SAVANXP_KEYBOARD_LAYOUT_ES` or `_EN`), and emits the
+active layout (`SAVANXP_KEYBOARD_LAYOUT_ES_LA` or `_EN`), and emits the
 `SAVANXP_KEY_*` code, the text character and the modifier mask.
 
 Keys with no set 1 position of their own (Pause, Print Screen) go through
@@ -90,15 +90,40 @@ The layout is a user preference that lives in the core:
 those ioctls and no events: it is 0666, so the user's desktop can choose the
 layout without being able to read keys.
 
-### Pending, URGENT: the layouts are incomplete
+### Layouts
 
-The tables in `kernel/keyboard.cpp` stop at set 1 code `0x3A`. The Spanish
-layout's key left of Z (code `0x56`, the 102nd key of an ISO keyboard) maps to
-nothing, so `<` and `>` cannot be typed on the default layout: a shell
-redirection is impossible from the keyboard. The ES and EN tables are also
-partial in what AltGr and dead keys give. The keyboard core and its layouts
-need a full pass: every ISO and ANSI position, AltGr and dead keys for ES, and
-a test that types each printable character on each layout.
+There are two, and the value of each is what `keyboard.cfg` stores:
+
+- **ES-LA** (`SAVANXP_KEYBOARD_LAYOUT_ES_LA`, 0, the default): Latin
+  American Spanish, as Windows' "Latin American" layout places it. AltGr is
+  the right Alt only. The taskbar shows it as `LA`.
+- **EN** (`SAVANXP_KEYBOARD_LAYOUT_EN`, 1): US QWERTY, with no AltGr. On an
+  ISO keyboard its 102nd key (`0x56`) types `\` and `|`, as Windows' US
+  layout does.
+
+The tables cover every set 1 position up to `0x58` (F12), the 102nd key
+included, which on ES-LA types `<` and `>`. Every printable ASCII character
+can be typed on both layouts, and `keyboard-layout-test` (a host test that
+builds `kernel/keyboard.cpp`) types each one from its key.
+
+### Pending, URGENT: what ES-LA cannot type yet
+
+A key event carries one ASCII character (`input::KeyEvent::ascii` is a
+`char`), so the ES-LA keys whose characters are outside ASCII type a
+stand-in or nothing:
+
+| Position | ES-LA gives | Today |
+|---|---|---|
+| `0x27` | `ñ` `Ñ` | `;` `:` |
+| `0x0D` | `¿` `¡` | nothing |
+| `0x1A` | dead `´`, dead `¨` | `'` `"` |
+| `0x29` | Shift `°`, AltGr `¬` | nothing; unshifted, the vertical bar works |
+
+What remains, in order: key events that carry Unicode (the ABI's
+`savanxp_input_event.ascii` is already `int32_t`; the core and its
+consumers are not), dead keys in the core, and a separate Spanish (Spain)
+layout next to ES-LA. Win32's `virtual_key` in `winhost.c` keeps its own
+per-layout table and has to follow each new layout.
 
 ## Pointer speed
 
@@ -168,6 +193,10 @@ arrives. What `usb-hid`'s costs depends on the host controller and was not
 measured.
 
 ## Verification
+
+`keyboard-layout-test` (CTest) types every printable ASCII character on
+each layout through the keyboard core, the 102nd key on both, and Caps Lock
+over it.
 
 `./build.sh smoke kbd-smoke` drives the keyboard over QMP: plain and shifted
 letters, Ctrl, an extended key, Enter, Caps Lock on and off, and AltGr on the
