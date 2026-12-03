@@ -191,6 +191,14 @@ Other available targets:
 - `tools/shoot.sh --scenario desktop` performs the native visual/QMP check on a
   disposable image copy.
 
+A scenario in `tools/shoot_session.py` reads the screen to find where to click;
+whether something worked it asks the system. `Session.wait_serial` waits for a
+line a program writes to the serial log (the desktop's `desktop: copied ...`,
+say), and `Session.query` runs commands in a Command Prompt with their output
+on `/dev/serial` and returns it (`Session.ls` lists folders with it). `sh` reads
+a command line of 255 characters at most and drops the rest, so `query` refuses
+a longer one; a `cd` among its commands shortens the paths of the rest.
+
 ## First boot
 
 The system enters `init` and then `sh` as the main shell. To see the base state

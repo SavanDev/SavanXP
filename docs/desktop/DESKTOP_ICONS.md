@@ -167,7 +167,8 @@ So an icon copied on the desktop pastes in Files and the other way round.
 
 `desktop-paste-smoke` (`tools/shoot.sh --scenario desktoppaste`) copies and
 pastes a shortcut, cuts it and pastes it into a folder, pastes Files' Copy,
-and cancels the progress of a big paste.
+and cancels the progress of a big paste. It checks each transfer by the
+desktop's `desktop: copied/moved ...` log line and the folders' contents.
 
 ### Drag and drop
 
@@ -191,7 +192,8 @@ a Linux one.
 
 `desktop-drag-smoke` (`tools/shoot.sh --scenario desktopdrag`) drops an icon
 into a folder, drags Files' entry onto a cell of the background, and drops a
-document on the Notepad shortcut.
+document on the Notepad shortcut. It checks them by the log lines, the cells
+saved in `desktopicons.ini`, the folder and `ps`.
 
 ### The desktop's windows
 

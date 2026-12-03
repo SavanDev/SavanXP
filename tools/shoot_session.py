@@ -13,6 +13,7 @@ import argparse
 import io
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -259,6 +260,13 @@ class Qmp(object):
                 self.tap(qcode, pause=0.12)
 
 
+# The kernel's periodic measurements share the serial port with everything
+# else and can land between the lines of a query's answer.
+STATS_LINE = re.compile(r"^[a-z0-9]+-stats: ")
+# The longest command line sh takes whole: its buffer is 256 bytes.
+SH_LINE_MAX = 255
+
+
 class Session(object):
     def __init__(self, qmp, out_dir, serial=None):
         self.qmp = qmp
@@ -349,6 +357,82 @@ class Session(object):
         self.qmp.type_line("start %s; exit" % command)
         self.qmp.tap("ret")
         time.sleep(wait)
+
+    def query(self, command, timeout=60.0):
+        """Runs `command` in a Command Prompt and returns what it printed.
+
+        This is how a scenario asks the system instead of reading the screen
+        (AGENTS.md, "Minimum verification"): the output goes to /dev/serial,
+        between two markers, and is read back from the serial log. `command`
+        may chain several with `;`, each redirected on its own; a `cd` among
+        them shortens the paths of the rest.
+        """
+        if self.serial is None:
+            raise Failure("query needs the guest serial log")
+        self.queries = getattr(self, "queries", 0) + 1
+        tag = "Q%d" % self.queries
+        parts = [part.strip() for part in command.split(";")]
+        line = "; ".join(part if part.startswith("cd ") else part + " > /dev/serial" for part in parts)
+        line = "echo %s-BEGIN > /dev/serial; %s; echo %s-END > /dev/serial; exit" % (tag, line, tag)
+        # sh reads a line into 256 bytes (sh_read_line in sh.c) and drops the
+        # rest without a word, the closing marker and the exit with it.
+        if len(line) > SH_LINE_MAX:
+            raise ValueError("query: %d characters, sh takes %d: %s" % (len(line), SH_LINE_MAX, command))
+        self.open_console()
+        self.qmp.type_line(line)
+        self.qmp.tap("ret")
+        # A marker counts only as a line of its own: the typed command holds
+        # the same words, followed by a space.
+        begin = re.compile(r"^%s-BEGIN\r?$" % tag, re.M)
+        end = re.compile(r"^%s-END\r?$" % tag, re.M)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            time.sleep(1.0)
+            with io.open(self.serial, "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            first = begin.search(text)
+            last = end.search(text, first.end()) if first else None
+            if last:
+                time.sleep(1.0)  # The console's exit, before the next action.
+                lines = text[first.end():last.start()].replace("\r", "").split("\n")
+                return "\n".join(line for line in lines if line and not STATS_LINE.match(line))
+        raise Failure("query got no answer on the serial log: " + command)
+
+    def serial_mark(self):
+        """Where the serial log ends now, for wait_serial to search after."""
+        if self.serial is None:
+            raise Failure("this scenario reads the guest serial log")
+        with io.open(self.serial, "r", encoding="utf-8", errors="replace") as fh:
+            return len(fh.read())
+
+    def wait_serial(self, pattern, since, label, timeout=30.0):
+        """Waits for a line matching `pattern` written after `since`; its match."""
+        regex = re.compile(pattern, re.M)
+        deadline = time.time() + timeout
+        while True:
+            with io.open(self.serial, "r", encoding="utf-8", errors="replace") as fh:
+                match = regex.search(fh.read(), since)
+            if match:
+                return match
+            if time.time() >= deadline:
+                raise Failure(label)
+            time.sleep(0.5)
+
+    def ls(self, *paths):
+        """The names in each folder, one query for all: {path: set(names)}."""
+        tags = ["L%d" % index for index in range(len(paths))]
+        parts = []
+        for tag, path in zip(tags, paths):
+            parts += ["echo %s" % tag, "ls %s" % path]
+        text = self.query("; ".join(parts))
+        result = {path: set() for path in paths}
+        current = None
+        for name in text.split("\n"):
+            if name in tags:
+                current = paths[tags.index(name)]
+            elif current is not None and name:
+                result[current].add(name)
+        return result
 
     def shot(self, name):
         self.index += 1
@@ -2821,10 +2905,19 @@ def scenario_desktoppaste(s):
     (a new folder renamed "moved") moves it in, which Files then lists there. Files' Copy pastes on the
     desktop too, the same formats both ways. A big folder pasted shows the
     progress dialog, and Esc cancels it.
+
+    The screen is read to find where to click, and for what only shows there
+    (the faded icon, the menus, the dialog). Whether each paste happened is
+    asked of the system: the desktop's own log line for each transfer, and
+    the folders listed at the end.
     """
     WHITE = (255, 255, 255)
     desktop = (0, 0, 460, 740)
     background = (600, 500)
+    folder_path = "/users/user/Desktop"
+
+    def transfer(verb, source, target, since, label):
+        return s.wait_serial(r"^desktop: %s '%s' as '%s'\r?$" % (verb, source, target), since, label)
 
     def find_label(image, text):
         for fg, bg in ((WHITE, FACE), (SELECT_TEXT, SELECT)):
@@ -2860,8 +2953,12 @@ def scenario_desktoppaste(s):
     s.qmp.move_to(*background)
     s.qmp.click()
     time.sleep(0.6)
+    mark = s.serial_mark()
     s.qmp.chord("ctrl", "v")
-    image, copy_label = expect_label("pasted", "Copy of", "Ctrl+V made no 'Copy of' icon on the desktop")
+    copied = transfer("copied", "([^']+)", "(Copy of \\1)", mark, "Ctrl+V on the background made no 'Copy of' it")
+    copy_name = copied.group(2)
+    print("  pasted: " + copy_name)
+    image, copy_label = expect_label("pasted", "Copy of", "no 'Copy of' icon to cut after Ctrl+V")
 
     # A folder to move it into, from the background's menu: Paste is on it now.
     s.qmp.move_to(*background)
@@ -2875,7 +2972,7 @@ def scenario_desktoppaste(s):
         s.qmp.tap("backspace", pause=0.08)
     s.qmp.type_text("moved")
     s.qmp.tap("ret", pause=1.5)
-    image, folder_label = expect_label("folder", "moved", "New Folder made no icon named 'moved'")
+    image, folder_label = expect_label("folder", "moved", "no icon named 'moved' to paste on")
 
     # Cut the copy: its icon fades.
     icon = (copy_label[0] + 6, copy_label[1] - 22)
@@ -2897,11 +2994,10 @@ def scenario_desktoppaste(s):
     s.qmp.click("right")
     time.sleep(1.0)
     image = s.shot("folder-menu")
+    mark = s.serial_mark()
     menu_item(image, "Paste", "the folder's menu has no Paste")
-    time.sleep(2.0)
-    image = s.shot("moved")
-    if find_label(image, "Copy of") is not None:
-        raise Failure("the moved icon is still on the desktop")
+    transfer("moved", re.escape(copy_name), re.escape(copy_name), mark, "Paste on the folder did not move the cut icon")
+    s.shot("moved")
 
     # Files lists it in the folder; its Copy pastes back on the desktop.
     s.run("filesapp /users/user/Desktop/moved")
@@ -2909,7 +3005,7 @@ def scenario_desktoppaste(s):
     # The icon view wraps the name: "Copy of" is its first line.
     row = find_text(image, (0, 0, 1280, 770), "Copy of", TEXT, FIELD)[0]
     if row is None:
-        raise Failure("Files does not list the moved shortcut in the folder")
+        raise Failure("no 'Copy of' entry to copy in Files")
     s.qmp.move_to(row[0] + 10, row[1] + 6)
     s.qmp.click()
     time.sleep(0.6)
@@ -2920,8 +3016,13 @@ def scenario_desktoppaste(s):
     s.qmp.move_to(*background)
     s.qmp.click()
     time.sleep(0.6)
+    mark = s.serial_mark()
     s.qmp.chord("ctrl", "v")
-    expect_label("from-files", "Copy of", "Files' Copy did not paste on the desktop")
+    # The same name back: the move left the Desktop without it. A copy left
+    # behind would have made this one "Copy of Copy of".
+    transfer("copied", re.escape(copy_name), re.escape(copy_name), mark,
+             "Files' Copy did not paste on the desktop under its own name")
+    s.shot("from-files")
 
     # A big folder: the progress dialog shows, and Esc cancels it.
     s.run("filesapp /")
@@ -2946,6 +3047,7 @@ def scenario_desktoppaste(s):
     s.qmp.move_to(1100, 450)
     s.qmp.click()
     time.sleep(0.6)
+    mark = s.serial_mark()
     s.qmp.chord("ctrl", "v")
     time.sleep(2.0)
     image = s.shot("progress")
@@ -2953,9 +3055,40 @@ def scenario_desktoppaste(s):
                 "a long paste shows the progress dialog")
     expect_text(image, (300, 200, 980, 600), "Cancel", TEXT, FACE, "the progress dialog has Cancel")
     s.qmp.tap("esc", pause=2.0)
+    s.wait_serial(r"^desktop: the copy of 'bin' was cancelled\r?$", mark, "Esc did not cancel the copy of /bin")
     image = s.shot("cancelled")
     if find_text(image, (300, 200, 980, 600), "Copying...", SELECT_TEXT, SELECT)[0] is not None:
-        raise Failure("Esc did not cancel the copy")
+        raise Failure("the progress dialog stayed after Esc")
+
+    lists = s.ls(folder_path, folder_path + "/moved")
+    desktop_names, moved_names = lists[folder_path], lists[folder_path + "/moved"]
+    if not desktop_names:
+        raise Failure("the Desktop folder listed empty")
+    print("  Desktop: %s; moved: %s" % (sorted(desktop_names), sorted(moved_names)))
+    if "moved" not in desktop_names:
+        raise Failure("New Folder made no folder named 'moved' on the Desktop")
+    if moved_names != {copy_name}:
+        raise Failure("the folder 'moved' should hold %r, holds %s" % (copy_name, sorted(moved_names)))
+    if sorted(name for name in desktop_names if name.startswith("Copy")) != [copy_name]:
+        raise Failure("the Desktop should hold %r once" % copy_name)
+
+    # Cancelling keeps what was already copied: a part of /bin, which no
+    # longer grows.
+    text = s.query("cd %s; echo P1; ls bin; sleep 5; echo P2; ls bin; echo B; ls /bin" % folder_path)
+    lists, current = {}, None
+    for line in text.split("\n"):
+        if line in ("P1", "P2", "B"):
+            current = lists.setdefault(line, set())
+        elif current is not None:
+            current.add(line)
+    partial1, partial2, bin_names = lists.get("P1", set()), lists.get("P2", set()), lists.get("B", set())
+    if not bin_names or not partial1 < bin_names:
+        raise Failure("the cancelled copy of /bin is not a part of it: %d of %d entries"
+                      % (len(partial1), len(bin_names)))
+    if partial2 != partial1:
+        raise Failure("the copy of /bin kept going after Esc: %d entries, then %d"
+                      % (len(partial1), len(partial2)))
+    print("  cancel: %d of %d entries of /bin copied, unchanged 5 s later" % (len(partial1), len(bin_names)))
 
 
 def scenario_desktopdrag(s):
@@ -2964,6 +3097,10 @@ def scenario_desktopdrag(s):
     An icon dropped on a folder's icon moves into it, which Files then
     lists; Files' entry dragged onto the background is copied to the cell it
     was let go on; a document dropped on a program's shortcut opens in it.
+
+    The screen is read to find where to drag from and to. Whether each drop
+    did its work is asked of the system: the desktop's log line for each
+    transfer, the cells it saves (desktopicons.ini), the folder and ps.
     """
     WHITE = (255, 255, 255)
     desktop = (0, 0, 460, 740)
@@ -3025,10 +3162,13 @@ def scenario_desktopdrag(s):
     s.qmp.click()
     time.sleep(1.0)
     folder = new_item("New Folder", "dropin")
+    mark = s.serial_mark()
     drag(desktop_cell_icon(0, 2), folder)
-    image = s.shot("into-folder")
-    if find_label(image, "Notepad", (0, 140, 90, 220)) is not None:
-        raise Failure("the icon dropped on the folder is still on the desktop")
+    moved = s.wait_serial(r"^desktop: moved '(Notepad[^']*)' as '\1'\r?$", mark,
+                          "the Notepad shortcut dropped on the folder did not move into it")
+    shortcut = moved.group(1)
+    print("  into the folder: " + shortcut)
+    s.shot("into-folder")
 
     # Files lists it there; dragged onto the background, it is copied to
     # the cell it was let go on.
@@ -3041,26 +3181,41 @@ def scenario_desktopdrag(s):
         raise Failure("Files does not list the shortcut dropped in the folder")
     # Left of Files' window: a drop on Files itself is not the desktop's.
     target = desktop_cell_icon(2, 8)
+    mark = s.serial_mark()
     drag((row[0] + 10, row[1] + 6), target)
+    s.wait_serial(r"^desktop: copied '%s' as '%s'\r?$" % (re.escape(shortcut), re.escape(shortcut)), mark,
+                  "Files' entry dropped on the background was not copied to the Desktop")
     s.qmp.chord("alt", "f4")
     time.sleep(3.0)
     s.qmp.move_to(*background)
     time.sleep(0.5)
-    image = s.shot("from-files")
-    if find_label(image, "Notepad", desktop_cell_box(2, 8)) is None:
-        raise Failure("Files' entry dropped on the background is not in the cell it was let go on")
+    s.shot("from-files")
 
     # A document dropped on the program's shortcut opens in it.
     document = new_item("New Text Document", "dropnote")
-    before = s.shot("before-open")
+    s.shot("before-open")
     drag(document, desktop_cell_icon(2, 8))
     time.sleep(6.0)
     image = s.shot("opened")
-    centre = (640, 380)
-    if image.getpixel(centre) == before.getpixel(centre):
-        raise Failure("the document dropped on Notepad opened no window")
+    # The title is how Notepad says which file it has; nothing else does yet.
     expect_text(image, (300, 100, 1280, 770), "/users/user/Desktop/dropnote", TEXT, FACE,
                 "Notepad opened the dropped document")
+
+    text = s.query("cd /users/user; echo I; cat Settings/desktopicons.ini; echo D; ls Desktop/dropin; echo P; ps")
+    sections, current = {}, None
+    for line in text.split("\n"):
+        if line in ("I", "D", "P"):
+            current = sections.setdefault(line, [])
+        elif current is not None:
+            current.append(line)
+    cells = dict(line.split("=", 1) for line in sections.get("I", []) if "=" in line)
+    print("  cells: %s" % cells)
+    if sections.get("D") != [shortcut]:
+        raise Failure("the folder 'dropin' should hold %r, holds %s" % (shortcut, sections.get("D")))
+    if cells.get(shortcut) != "2,8":
+        raise Failure("Files' entry dropped on cell 2,8 was placed at %s" % cells.get(shortcut))
+    if not any(line.split()[-1:] == ["notepad"] for line in sections.get("P", [])):
+        raise Failure("the document dropped on Notepad's shortcut started no notepad: %s" % sections.get("P"))
 
 
 def scenario_filesdrop(s):
