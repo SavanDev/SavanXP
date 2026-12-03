@@ -51,6 +51,9 @@ class Qmp(object):
         # eso cambia por completo como se lo lleva a una posicion. Ver move_to.
         self.abs_pointer = abs_pointer
         self.screen = screen
+        # The guest's active layout, which type_line types for: the default
+        # (EN) until a scenario chooses another one in the guest.
+        self.layout_keys = Qmp.EN_KEYS
         deadline = time.time() + timeout
         while True:
             self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -188,21 +191,36 @@ class Qmp(object):
         time.sleep(0.6)
 
     def type_text(self, text):
-        # Los qcodes de QEMU no son los caracteres: la barra espaciadora es
-        # "spc". Las letras y digitos si coinciden con su caracter.
+        # QEMU's qcodes are not characters: the space bar is "spc". Letters
+        # and digits do match their character.
         #
-        # La puntuacion NO entra aca. Un qcode es la TECLA FISICA, y el guest la
-        # traduce con su layout activo, que por default es ES: mandar "slash"
-        # -- la tecla que dice / en un teclado US -- escribe un guion. Para
-        # tipear un simbolo hay que saber su combinacion en el layout del guest,
-        # asi que lo hace el escenario, no este helper.
+        # Punctuation does NOT go here. A qcode is the PHYSICAL key, and the
+        # guest translates it with its active layout: on ES-LA, "slash" (the
+        # key that says / on a US keyboard) types a dash. type_line knows
+        # where each layout puts the punctuation.
         for ch in text:
             self.tap("spc" if ch == " " else ch, pause=0.12)
 
-    # The keys of the guest's default layout (Latin American Spanish) for the
-    # punctuation a command line needs: (qcode, shifted). A qcode is the
-    # physical key, so a symbol is wherever ES-LA puts it, not where a US
-    # keyboard does; "less" is the ISO key left of Z.
+    # The punctuation a command line needs, per layout: (qcode, shifted). A
+    # qcode is the physical key, so a symbol is wherever the layout puts it.
+    # EN, US English, is the guest's default.
+    EN_KEYS = {
+        " ": ("spc", False),
+        ";": ("semicolon", False),
+        ":": ("semicolon", True),
+        ".": ("dot", False),
+        ",": ("comma", False),
+        "-": ("minus", False),
+        "_": ("minus", True),
+        "/": ("slash", False),
+        "=": ("equal", False),
+        '"': ("apostrophe", True),
+        ">": ("dot", True),
+        "<": ("comma", True),
+    }
+
+    # Latin American Spanish, for a scenario that chooses it; "less" is the
+    # ISO key left of Z.
     ES_LA_KEYS = {
         " ": ("spc", False),
         ";": ("comma", True),
@@ -219,17 +237,18 @@ class Qmp(object):
     }
 
     def type_line(self, text):
-        """Types a command line on the guest's ES-LA layout: letters, digits
-        and the punctuation in ES_LA_KEYS. Upper case letters go with Shift."""
+        """Types a command line on the guest's active layout (layout_keys):
+        letters, digits and the punctuation in its map. Upper case letters go
+        with Shift."""
         for ch in text:
-            if ch in self.ES_LA_KEYS:
-                qcode, shifted = self.ES_LA_KEYS[ch]
+            if ch in self.layout_keys:
+                qcode, shifted = self.layout_keys[ch]
             elif ch.isalpha() and ch.isupper():
                 qcode, shifted = ch.lower(), True
             elif ch.isalnum():
                 qcode, shifted = ch, False
             else:
-                raise ValueError("type_line: no key for %r on the ES-LA layout" % ch)
+                raise ValueError("type_line: no key for %r on the active layout" % ch)
             if shifted:
                 self.key("shift", True)
                 time.sleep(0.05)
@@ -2595,18 +2614,21 @@ def scenario_kbdlayout(s):
     time.sleep(1.0)
     s.shot("popup-abierto")
 
-    # The popup's second row ("English (US)").
-    s.qmp.move_to(1228, 760)
+    # The popup's first row ("Spanish (Latin America)"); the guest starts on
+    # the second, English (US), the default. From here on type_line types
+    # for ES-LA.
+    s.qmp.move_to(1228, 740)
     s.qmp.click()
-    time.sleep(1.0)
-    s.shot("layout-en")
+    time.sleep(1.5)
+    s.shot("layout-es-la")
+    s.qmp.layout_keys = Qmp.ES_LA_KEYS
 
     # Check that the core really switched: in Notepad, the physical key that
-    # types an apostrophe on ES-LA types '[' on US, just chosen.
+    # types '[' on US types an apostrophe on ES-LA, just chosen.
     s.open_notepad()
     s.qmp.tap("bracket_left")
     time.sleep(0.5)
-    s.shot("notepad-en")
+    s.shot("notepad-es-la")
 
 
 def scenario_contextmenu(s):
@@ -3851,8 +3873,7 @@ def scenario_webview(s):
     what appears was produced by the real parser: the h1 in the title font and
     a list item in the body's, asserted pixel by pixel against libgfx2d.
 
-    type_line types the slash as Shift+7: the guest's active layout is ES and
-    the qcode is the physical key, so "slash" would type a dash.
+    type_line types the path on the guest's active layout, EN by default.
     """
     s.open_webview()
     welcome = s.shot("webview-bienvenida")
@@ -4071,16 +4092,16 @@ def scenario_webview_http(s):
         # leaves address focus, so Tab returns to it before each new location.
         def type_dns_url(url):
             s.qmp.type_text("dns")
-            s.qmp.chord("shift", "dot")
-            s.qmp.chord("shift", "7")
-            s.qmp.chord("shift", "7")
+            s.qmp.chord("shift", "semicolon")
+            s.qmp.tap("slash", pause=0.12)
+            s.qmp.tap("slash", pause=0.12)
             for ch in url:
                 if ch == ".":
                     s.qmp.tap("dot", pause=0.2)
                 elif ch == ":":
-                    s.qmp.chord("shift", "dot")
+                    s.qmp.chord("shift", "semicolon")
                 elif ch == "/":
-                    s.qmp.chord("shift", "7")
+                    s.qmp.tap("slash", pause=0.12)
                 else:
                     s.qmp.tap(ch, pause=0.12)
         s.qmp.tap("tab", pause=1.0)
@@ -4537,25 +4558,24 @@ def check_downloads_on_disk():
 
 
 def type_http_url(s, hostport, path, scheme="http"):
-    """Types scheme://hostport/path with the guest's Spanish layout.
+    """Types scheme://hostport/path with the guest's default layout (EN).
 
-    Symbols go through their combination in the active layout (see
-    type_text): "/" is Shift+7, ":" is Shift+period, and "-" is the key US
-    keyboards have "/" on.
+    Symbols go through their keys on that layout (see type_text): "/" is the
+    slash key, ":" is Shift+semicolon and "-" is the minus key.
     """
     s.qmp.type_text(scheme)
-    s.qmp.chord("shift", "dot")
-    s.qmp.chord("shift", "7")
-    s.qmp.chord("shift", "7")
+    s.qmp.chord("shift", "semicolon")
+    s.qmp.tap("slash", pause=0.12)
+    s.qmp.tap("slash", pause=0.12)
     for ch in hostport + path:
         if ch == ".":
             s.qmp.tap("dot", pause=0.2)
         elif ch == ":":
-            s.qmp.chord("shift", "dot")
+            s.qmp.chord("shift", "semicolon")
         elif ch == "/":
-            s.qmp.chord("shift", "7")
-        elif ch == "-":
             s.qmp.tap("slash", pause=0.12)
+        elif ch == "-":
+            s.qmp.tap("minus", pause=0.12)
         else:
             s.qmp.tap(ch, pause=0.12)
 

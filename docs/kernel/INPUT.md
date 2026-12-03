@@ -94,12 +94,19 @@ layout without being able to read keys.
 
 There are two, and the value of each is what `keyboard.cfg` stores:
 
-- **ES-LA** (`SAVANXP_KEYBOARD_LAYOUT_ES_LA`, 0, the default): Latin
-  American Spanish, as Windows' "Latin American" layout places it. AltGr is
-  the right Alt only. The taskbar shows it as `LA`.
-- **EN** (`SAVANXP_KEYBOARD_LAYOUT_EN`, 1): US QWERTY, with no AltGr. On an
-  ISO keyboard its 102nd key (`0x56`) types `\` and `|`, as Windows' US
-  layout does.
+- **EN** (`SAVANXP_KEYBOARD_LAYOUT_EN`, 1, the default): US QWERTY, with no
+  AltGr. On an ISO keyboard its 102nd key (`0x56`) types `\` and `|`, as
+  Windows' US layout does.
+- **ES-LA** (`SAVANXP_KEYBOARD_LAYOUT_ES_LA`, 0): Latin American Spanish, as
+  Windows' "Latin American" layout places it. AltGr is the right Alt only.
+  The taskbar shows it as `LA`.
+
+The kernel starts on EN. `init` applies the user's `keyboard.cfg` before
+`windowd` starts, whichever layout it names; a missing file or a digit that
+names no layout leaves EN. Smokes and `shoot.sh` scenarios remove
+`keyboard.cfg` from their copy of the disk (`tools/smoke_profile.py`), so
+they always type on EN; one that wants another layout chooses it in the
+guest, as `kbdlayout` does, and tells `Qmp.type_line` (`layout_keys`).
 
 The tables cover every set 1 position up to `0x58` (F12), the 102nd key
 included, which on ES-LA types `<` and `>`. Every printable ASCII character
@@ -199,8 +206,8 @@ each layout through the keyboard core, the 102nd key on both, and Caps Lock
 over it.
 
 `./build.sh smoke kbd-smoke` drives the keyboard over QMP: plain and shifted
-letters, Ctrl, an extended key, Enter, Caps Lock on and off, and AltGr on the
-Spanish layout. Run it twice, once plain (PS/2) and once with `--virtio`: the
+letters, Ctrl, an extended key, Enter, Caps Lock on and off, and AltGr on
+ES-LA, which `kbdtest` sets for its run and then puts back. Run it twice, once plain (PS/2) and once with `--virtio`: the
 two runs exercise the two drivers through the same core. `pointer-smoke
 --virtio` covers the absolute pointer, and `native-hw-smoke` the PS/2 keys
 into a native program. `elevation-smoke` checks the claim: a second reader

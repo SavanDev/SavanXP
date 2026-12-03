@@ -144,9 +144,9 @@ const LayoutTables kLayoutTables[2] = {
 };
 
 /* The layout is a user preference, not key state: it lives apart from the
- * modifier flags above and nothing that resets them sends it back to
- * English. */
-savanxp_keyboard_layout g_active_layout = SAVANXP_KEYBOARD_LAYOUT_ES_LA;
+ * modifier flags above and nothing that resets them sends it back to the
+ * default, US English. init applies the saved one at boot. */
+savanxp_keyboard_layout g_active_layout = SAVANXP_KEYBOARD_LAYOUT_EN;
 
 char translate_main_block(uint8_t scancode, bool shift_active, bool caps_lock_active, bool alt_gr_active) {
     const LayoutTables& tables = kLayoutTables[g_active_layout];

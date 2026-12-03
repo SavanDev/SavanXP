@@ -564,8 +564,8 @@ enum savanxp_ioctl_group {
 };
 
 /* The layouts the keyboard core applies (docs/kernel/INPUT.md). ES_LA is
- * Latin American Spanish, the default. The values are what keyboard.cfg
- * stores, so they never change. */
+ * Latin American Spanish; EN, US English, is the default. The values are
+ * what keyboard.cfg stores, so they never change. */
 enum savanxp_keyboard_layout {
     SAVANXP_KEYBOARD_LAYOUT_ES_LA = 0,
     SAVANXP_KEYBOARD_LAYOUT_EN = 1,

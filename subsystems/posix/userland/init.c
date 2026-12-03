@@ -895,9 +895,11 @@ static long open_user_setting(const char* name) {
 
 /* The preferred layout (one ASCII digit, the pattern desktop.cfg uses), set
  * BEFORE windowd starts so it is active for the first key. Through
- * /dev/keyboard, which has the layout and none of the keys. */
+ * /dev/keyboard, which has the layout and none of the keys. Without the file,
+ * or with a digit that names no layout, the kernel's default (EN) stays. */
 static void apply_keyboard_layout_preference(void) {
     char digit = 0;
+    int layout;
     long config_fd = open_user_setting(KEYBOARD_LAYOUT_CONFIG_NAME);
     long input_fd;
 
@@ -909,7 +911,8 @@ static void apply_keyboard_layout_preference(void) {
         return;
     }
     savanxp_close((int)config_fd);
-    if (digit != '0' + SAVANXP_KEYBOARD_LAYOUT_EN) {
+    layout = digit - '0';
+    if (layout != SAVANXP_KEYBOARD_LAYOUT_ES_LA && layout != SAVANXP_KEYBOARD_LAYOUT_EN) {
         return;
     }
 
@@ -917,7 +920,7 @@ static void apply_keyboard_layout_preference(void) {
     if (input_fd < 0) {
         return;
     }
-    (void)input_set_layout((int)input_fd, SAVANXP_KEYBOARD_LAYOUT_EN);
+    (void)input_set_layout((int)input_fd, layout);
     savanxp_close((int)input_fd);
 }
 

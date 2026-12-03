@@ -857,7 +857,7 @@ static long g_layout = -1;
 
 static long keyboard_layout(void) {
     if (g_layout < 0) {
-        g_layout = SAVANXP_KEYBOARD_LAYOUT_ES_LA;
+        g_layout = SAVANXP_KEYBOARD_LAYOUT_EN;
         long device = sxn_open_device("input0", SXN_DEVICE_READ);
         if (device >= 0) {
             long layout = sxn_device_control(device, INPUT_IOC_GET_LAYOUT, 0);

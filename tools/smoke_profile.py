@@ -14,6 +14,8 @@ that wants a specific resolution will write its own display.cfg on top of a
 clean copy. Effects also start from their defaults, so pixel checks do not
 inherit the developer's shadow choices. The pointer speed too: a scenario that
 drives a relative mouse moves it by counts, and a saved speed would scale them.
+And the keyboard layout: QMP sends physical keys, and every scenario types for
+the default layout (EN), so a saved one would type other characters.
 """
 
 from __future__ import annotations
@@ -34,6 +36,10 @@ DISPLAY_PREFERENCE_PATHS = (
     "display.cfg",
     "users/user/Settings/effects.cfg",
     "users/user/Settings/mouse.cfg",
+    # init looks for keyboard.cfg where it looks for display.cfg.
+    "users/user/Settings/keyboard.cfg",
+    "users/user/keyboard.cfg",
+    "keyboard.cfg",
 )
 
 def reset_audio_preferences(sxfs_cli: Path, image: Path) -> None:

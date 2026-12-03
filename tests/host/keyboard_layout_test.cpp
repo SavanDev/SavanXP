@@ -178,6 +178,9 @@ void notify_keyboard_leds(uint32_t) {}
 } // namespace input
 
 int main() {
+    // Before anybody sets one, the layout is the default: US English.
+    check(input::keyboard_layout() == SAVANXP_KEYBOARD_LAYOUT_EN, "the layout at boot is EN");
+
     check_layout("ES-LA", SAVANXP_KEYBOARD_LAYOUT_ES_LA, es_la_keys);
     check_layout("EN", SAVANXP_KEYBOARD_LAYOUT_EN, en_keys);
 

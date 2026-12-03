@@ -92,7 +92,7 @@ static int g_pressed_index = -1;
 /* The item a right click pressed (a task button's index, or -1 for the bare
  * bar), or -2 for none. */
 static int g_context_pressed = -2;
-static int g_active_layout = SAVANXP_KEYBOARD_LAYOUT_ES_LA;
+static int g_active_layout = SAVANXP_KEYBOARD_LAYOUT_EN;
 static long g_keyboard_device = -1;
 
 /* W2K-style clock: HH:MM from the RTC (UTC, which is what the RTC gives, see

@@ -540,6 +540,8 @@ changes not released yet; each released version has its own file in
 - **The Spanish keyboard layout is named for what it is, Latin American Spanish: `SAVANXP_KEYBOARD_LAYOUT_ES_LA`
   replaces `SAVANXP_KEYBOARD_LAYOUT_ES` (same value, so a saved `keyboard.cfg` still applies), the taskbar shows `LA`
   and the selector lists "Spanish (Latin America)" and "English (US)".** [Layouts](docs/kernel/INPUT.md#layouts).
+- **The default keyboard layout is English (US); Latin American Spanish is chosen in the taskbar.** `init` now
+  applies any layout saved in `keyboard.cfg`, not only English, and smokes no longer inherit the developer's layout.
 
 ### Fixed
 

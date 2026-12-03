@@ -188,10 +188,10 @@ def _move_to(client: QmpClient, x: int, y: int) -> None:
 
 
 def _type_line(client: QmpClient, text: str) -> None:
-    """Types a command line on the guest's ES-LA layout (Qmp.ES_LA_KEYS)."""
+    """Types a command line on the guest's default layout (Qmp.EN_KEYS)."""
     for ch in text:
-        if ch in Qmp.ES_LA_KEYS:
-            qcode, shifted = Qmp.ES_LA_KEYS[ch]
+        if ch in Qmp.EN_KEYS:
+            qcode, shifted = Qmp.EN_KEYS[ch]
         else:
             qcode, shifted = ch, False
         if shifted:

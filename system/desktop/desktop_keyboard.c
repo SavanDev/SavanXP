@@ -85,7 +85,7 @@ static void popup_paint(struct desktop_surface *gfx, int current_layout, int hot
 }
 
 static long g_keyboard_device = -1;
-static int g_current_layout = SAVANXP_KEYBOARD_LAYOUT_ES_LA;
+static int g_current_layout = SAVANXP_KEYBOARD_LAYOUT_EN;
 static int g_pressed_row = -1;
 static int g_hot_row = -1;
 static uint32_t g_last_buttons = 0;
@@ -95,7 +95,7 @@ static int keyboard_open(void)
     g_pressed_row = -1;
     g_hot_row = -1;
     g_last_buttons = 0;
-    g_current_layout = SAVANXP_KEYBOARD_LAYOUT_ES_LA;
+    g_current_layout = SAVANXP_KEYBOARD_LAYOUT_EN;
     /* The layout without the keys: /dev/input0 is windowd's, and the desktop
      * runs as the user. Setting the layout is a mutating operation, so the
      * handle needs write access. */

@@ -209,8 +209,8 @@ Now `Session.run(command)` in `tools/shoot_session.py` presses Ctrl+Alt+T,
 waits for the console, types `start <program>; exit` and Enter. The console
 closes, the program opens with the focus, and no other window stays behind.
 `taskbar-smoke` does the same from `tools/taskbar_smoke.py`. Typing goes
-through `Qmp.type_line`, which knows where the guest's default ES layout puts
-`;`, `/` and the rest. `shoot.sh --scenario console` exercises the console
+through `Qmp.type_line`, which knows where the guest's active layout (EN, the
+default, unless a scenario chose another) puts `;`, `/` and the rest. `shoot.sh --scenario console` exercises the console
 itself: a builtin, a long listing, the history, scrolling and Ctrl+C.
 The program's parent is a shell that already exited, so it is re-parented to
 `init` like any orphan; nothing in `windowd` depends on who started a normal
