@@ -203,6 +203,13 @@ int desktop_transfer_running(void);
 int desktop_transfer_tick(void);
 /* The name the last transfer gave its item where it went. */
 const char *desktop_transfer_name(void);
+/* A drag's data, /dev/dragdata (docs/desktop/DRAG_AND_DROP.md): what an icon
+ * dragged off the desktop leaves there, 0 or -1; whether the drag over the
+ * desktop carries files, by its formats' names; the one path it names, 1,
+ * or 0 for none and -1 for several. */
+int desktop_dragdata_put(const char *path);
+int desktop_dragdata_has_files(void);
+int desktop_dragdata_source(char *path, size_t capacity);
 /* The progress dialog's keys: Esc, Enter and Space cancel. */
 uint32_t desktop_progress_key(const struct savanxp_input_event *event);
 /* desktop_view.c: the icons on the background (docs/desktop/DESKTOP_ICONS.md). */
@@ -213,6 +220,10 @@ int desktop_view_tick(void);
 void desktop_view_paint(struct sx_painter *painter, const struct savanxp_fb_info *info);
 uint32_t desktop_view_pointer(const struct savanxp_gui_pointer_event *pointer);
 uint32_t desktop_view_key(const struct savanxp_input_event *event);
+/* A drag record for the background. For ENTER and OVER, `*reply` is the effect
+ * the desktop would take at that point (0 for none), which desktop.c answers
+ * with. DESKTOP_ACTION_REPAINT when the icons changed. */
+uint32_t desktop_view_drag(const struct savanxp_wm_drag_event *drag, uint32_t *reply);
 
 /* desktop_hung.c: the window the dialog is about (its id is its pid). */
 void desktop_hung_set_target(uint32_t window_id, const char *title);
@@ -257,6 +268,9 @@ void desktop_repaint_popup(enum desktop_popup popup);
 void desktop_repaint_background(void);
 /* The wallpaper changed: it is drawn again, not only the icons over it. */
 void desktop_wallpaper_changed(void);
+/* Starts a drag from the background, allowing `effects`, while the left
+ * button is held on it (sxnwm_drag_start). 0, or a negative status. */
+long desktop_drag_start(uint32_t effects);
 /* The desktop's main window, for launching programs from it. */
 const struct desktop_surface *desktop_main_window(void);
 /* Starts a program; it connects to windowd for its own window. */

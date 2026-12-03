@@ -22,6 +22,9 @@
  *
  * Mouse: click selects, double click opens, dragging moves an icon to
  * another cell, a right click opens the icon's or the background's menu.
+ * Dragging is the system's (docs/desktop/DRAG_AND_DROP.md): an icon dragged
+ * off the desktop carries its file to another program, an icon dropped on a
+ * folder's icon goes into it, and the desktop takes files dropped on it.
  * Keyboard, once the background has the focus: the arrows, Enter, Delete,
  * F2 (rename in place), F5, Shift+F10 or the Menu key, a letter to jump, and
  * Ctrl+X, Ctrl+C and Ctrl+V to cut, copy and paste (desktop_transfer.c).
@@ -79,6 +82,21 @@ static int g_drag_x = 0;
 static int g_drag_y = 0;
 static int g_last_click_item = -1;
 static unsigned long g_last_click_ms = 0;
+
+/* An icon's drag through windowd: the desktop is then the source and a
+ * target like any window, and sees the pointer only through the drag's
+ * records. g_drag_visible: the drag is over the desktop, so the icon follows
+ * it. Without windowd's drag (it refused) the icon is dragged on the desktop
+ * alone, as before. */
+static int g_system_drag = 0;
+static int g_drag_visible = 0;
+/* A drag over the desktop: whether it carries files, and the icon that
+ * would take the drop, drawn selected. */
+static int g_drag_files = 0;
+static int g_drop_target = -1;
+/* Where a file dropped on the background goes: its cell, once copied. */
+static int g_drop_column = -1;
+static int g_drop_row = -1;
 
 /* Rename in place: the item and the text being typed. */
 static int g_editing = -1;
@@ -850,9 +868,10 @@ void desktop_view_paint(struct sx_painter *painter, const struct savanxp_fb_info
     {
         const struct view_item *item = &g_items[index];
         struct sx_rect icon;
-        int selected = index == g_selected;
+        int selected = index == g_selected || index == g_drop_target;
+        int floating = g_dragging && (!g_system_drag || g_drag_visible);
 
-        if (!item->used || (g_dragging && index == g_press_item))
+        if (!item->used || (floating && index == g_press_item))
         {
             continue;
         }
@@ -868,7 +887,7 @@ void desktop_view_paint(struct sx_painter *painter, const struct savanxp_fb_info
         }
     }
     /* The icon being dragged follows the pointer, on top of the rest. */
-    if (g_dragging && g_press_item >= 0 && g_items[g_press_item].used)
+    if (g_dragging && (!g_system_drag || g_drag_visible) && g_press_item >= 0 && g_items[g_press_item].used)
     {
         const struct view_item *item = &g_items[g_press_item];
         struct sx_rect icon = icon_rect(item);
@@ -977,6 +996,7 @@ static void end_rename(int commit)
     char name[VIEW_NAME_CAPACITY];
     char path[SHORTCUT_PATH_CAPACITY];
     int index = g_editing;
+
 
     g_editing = -1;
     desktop_repaint_background();
@@ -1305,6 +1325,233 @@ static void show_menu(int index, int x, int y)
 
 /* ---- input ---------------------------------------------------------------------- */
 
+/* The cell under the screen point (x, y), inside the grid. */
+static void cell_at(int x, int y, int *column, int *row)
+{
+    int at_column = (x - VIEW_ORIGIN_X) / VIEW_CELL_WIDTH;
+    int at_row = (y - VIEW_ORIGIN_Y) / VIEW_CELL_HEIGHT;
+
+    *column = at_column < 0 ? 0 : (at_column >= grid_columns() ? grid_columns() - 1 : at_column);
+    *row = at_row < 0 ? 0 : (at_row >= grid_rows() ? grid_rows() - 1 : at_row);
+}
+
+/* The dragged icon let go at (x, y): it takes the cell its centre is over,
+ * and an icon already there trades cells with it. */
+static void place_dragged(int x, int y)
+{
+    struct view_item *item = &g_items[g_press_item];
+    struct sx_rect cell = cell_rect(item->column, item->row);
+    int column;
+    int row;
+    int other;
+
+    cell_at(cell.x + VIEW_CELL_WIDTH / 2 + (x - g_press_x), cell.y + VIEW_CELL_HEIGHT / 2 + (y - g_press_y),
+            &column, &row);
+    other = cell_taken(column, row, g_press_item);
+    if (other >= 0)
+    {
+        g_items[other].column = item->column;
+        g_items[other].row = item->row;
+    }
+    item->column = column;
+    item->row = row;
+    save_positions();
+    g_last_click_item = -1;
+}
+
+/* ---- dropping ------------------------------------------------------------------- */
+
+#define VIEW_DROP_NONE 0
+#define VIEW_DROP_FOLDER 1
+#define VIEW_DROP_PROGRAM 2
+
+/* What an icon does with a file dropped on it: a folder (or a shortcut to
+ * one) takes it in, a program (or a shortcut to one) opens it, as on the
+ * Windows desktop. `path` gets the folder or the program, `workdir` a
+ * shortcut's working directory. */
+static int drop_kind(int index, char *path, size_t capacity, char *workdir, size_t workdir_capacity)
+{
+    const struct view_item *item;
+
+    workdir[0] = '\0';
+    if (index < 0 || !g_items[index].used)
+    {
+        return VIEW_DROP_NONE;
+    }
+    item = &g_items[index];
+    if (item->is_dir)
+    {
+        snprintf(path, capacity, "%s", item->path);
+        return VIEW_DROP_FOLDER;
+    }
+    if (item->is_shortcut)
+    {
+        struct shortcut shortcut;
+
+        if (shortcut_load(item->path, &shortcut) != 0)
+        {
+            return VIEW_DROP_NONE;
+        }
+        snprintf(path, capacity, "%s", shortcut.target);
+        snprintf(workdir, workdir_capacity, "%s", shortcut.workdir);
+        if (path_is_directory(shortcut.target))
+        {
+            return VIEW_DROP_FOLDER;
+        }
+        return shortcut_is_program_path(shortcut.target) ? VIEW_DROP_PROGRAM : VIEW_DROP_NONE;
+    }
+    snprintf(path, capacity, "%s", item->path);
+    return shortcut_is_program_path(item->path) ? VIEW_DROP_PROGRAM : VIEW_DROP_NONE;
+}
+
+/* The effect a drop at (x, y) would take, and the icon that would take it.
+ * The desktop's own icon moves: to another cell, or into a folder. A file
+ * from another program is copied when its source allows it (windowd prefers
+ * a copy too). A program opens the file whatever the source allows. */
+static uint32_t drop_effect(int x, int y, uint32_t effects, int *target)
+{
+    char path[SHORTCUT_PATH_CAPACITY];
+    char workdir[SHORTCUT_PATH_CAPACITY];
+    uint32_t paste = (effects & SAVANXP_DRAG_EFFECT_COPY) != 0 ? SAVANXP_DRAG_EFFECT_COPY : SAVANXP_DRAG_EFFECT_MOVE;
+    int hit = item_at(x, y);
+    int kind;
+
+    if (g_system_drag && hit == g_press_item)
+    {
+        hit = -1;
+    }
+    kind = drop_kind(hit, path, sizeof(path), workdir, sizeof(workdir));
+    *target = kind != VIEW_DROP_NONE ? hit : -1;
+    if (!g_drag_files)
+    {
+        *target = -1;
+        return 0;
+    }
+    if (kind == VIEW_DROP_PROGRAM)
+    {
+        return SAVANXP_DRAG_EFFECT_COPY;
+    }
+    if (g_system_drag)
+    {
+        return SAVANXP_DRAG_EFFECT_MOVE;
+    }
+    return paste;
+}
+
+/* Starts `program` with the dropped file, as its shortcut would start it. */
+static void open_with(const char *program, const char *file, const char *workdir)
+{
+    if (shell_io_launch(program, file, workdir) < 0)
+    {
+        desktop_confirm("Desktop", "Cannot open the file with this program.", 0, 0);
+    }
+}
+
+static void drop(int x, int y, uint32_t effect)
+{
+    char file[SHORTCUT_PATH_CAPACITY];
+    char path[SHORTCUT_PATH_CAPACITY];
+    char workdir[SHORTCUT_PATH_CAPACITY];
+    int move = effect == SAVANXP_DRAG_EFFECT_MOVE;
+    int hit = item_at(x, y);
+    int kind;
+    int found;
+
+    if (g_system_drag && hit == g_press_item)
+    {
+        hit = -1;
+    }
+    kind = drop_kind(hit, path, sizeof(path), workdir, sizeof(workdir));
+    if (g_system_drag)
+    {
+        snprintf(file, sizeof(file), "%s", g_items[g_press_item].path);
+        found = 1;
+    }
+    else
+    {
+        found = desktop_dragdata_source(file, sizeof(file));
+    }
+    if (found < 0)
+    {
+        desktop_confirm("Desktop", "A drop takes one item at a time.", 0, 0);
+        return;
+    }
+    if (found == 0)
+    {
+        return;
+    }
+    if (kind == VIEW_DROP_PROGRAM)
+    {
+        open_with(path, file, workdir);
+    }
+    else if (kind == VIEW_DROP_FOLDER)
+    {
+        (void)desktop_transfer_start(file, path, move);
+    }
+    else if (g_system_drag)
+    {
+        place_dragged(x, y);
+    }
+    else
+    {
+        cell_at(x, y, &g_drop_column, &g_drop_row);
+        if (desktop_transfer_start(file, g_folder, move) != 0)
+        {
+            g_drop_column = -1;
+        }
+    }
+}
+
+uint32_t desktop_view_drag(const struct savanxp_wm_drag_event *drag, uint32_t *reply)
+{
+    int target = -1;
+
+    *reply = 0;
+    switch (drag->phase)
+    {
+    case SAVANXP_WM_DRAG_ENTER:
+        g_drag_files = g_system_drag || desktop_dragdata_has_files();
+        /* fall through */
+    case SAVANXP_WM_DRAG_OVER:
+        *reply = drop_effect(drag->x, drag->y, drag->effects, &target);
+        g_drop_target = *reply != 0 ? target : -1;
+        if (g_system_drag)
+        {
+            g_drag_visible = 1;
+            g_drag_x = drag->x;
+            g_drag_y = drag->y;
+        }
+        return DESKTOP_ACTION_REPAINT;
+    case SAVANXP_WM_DRAG_LEAVE:
+        g_drop_target = -1;
+        g_drag_visible = 0;
+        return DESKTOP_ACTION_REPAINT;
+    case SAVANXP_WM_DRAG_DROP:
+        g_drop_target = -1;
+        g_drag_visible = 0;
+        drop(drag->x, drag->y, drag->effect);
+        return DESKTOP_ACTION_REPAINT;
+    case SAVANXP_WM_DRAG_END:
+        /* The source's end: dropped here, elsewhere, or not at all. The
+         * pointer comes back with the button already up. */
+        if (g_system_drag && drag->effect != 0u)
+        {
+            desktop_log("desktop: the drag of '%s' ended with effect %u\n",
+                        g_press_item >= 0 ? g_items[g_press_item].name : "", (unsigned)drag->effect);
+        }
+        g_system_drag = 0;
+        g_drag_visible = 0;
+        g_dragging = 0;
+        g_press_item = -1;
+        g_last_buttons = 0;
+        g_last_click_item = -1;
+        (void)rescan();
+        return DESKTOP_ACTION_REPAINT;
+    default:
+        return DESKTOP_ACTION_NONE;
+    }
+}
+
 uint32_t desktop_view_pointer(const struct savanxp_gui_pointer_event *pointer)
 {
     uint32_t down = pointer->buttons & ~g_last_buttons;
@@ -1352,6 +1599,11 @@ uint32_t desktop_view_pointer(const struct savanxp_gui_pointer_event *pointer)
         if (!g_dragging && (dx * dx + dy * dy) > VIEW_DRAG_THRESHOLD * VIEW_DRAG_THRESHOLD)
         {
             g_dragging = 1;
+            /* The system's drag, carrying the file as Copy does: a copy or a
+             * move, as the target chooses. */
+            g_system_drag = desktop_dragdata_put(g_items[g_press_item].path) == 0 &&
+                desktop_drag_start(SAVANXP_DRAG_EFFECT_COPY | SAVANXP_DRAG_EFFECT_MOVE) >= 0;
+            g_drag_visible = g_system_drag;
         }
         if (g_dragging)
         {
@@ -1364,27 +1616,7 @@ uint32_t desktop_view_pointer(const struct savanxp_gui_pointer_event *pointer)
     {
         if (g_dragging && g_press_item >= 0 && g_items[g_press_item].used)
         {
-            struct view_item *item = &g_items[g_press_item];
-            struct sx_rect cell = cell_rect(item->column, item->row);
-            int center_x = cell.x + VIEW_CELL_WIDTH / 2 + (pointer->x - g_press_x);
-            int center_y = cell.y + VIEW_CELL_HEIGHT / 2 + (pointer->y - g_press_y);
-            int column = (center_x - VIEW_ORIGIN_X) / VIEW_CELL_WIDTH;
-            int row = (center_y - VIEW_ORIGIN_Y) / VIEW_CELL_HEIGHT;
-            int other;
-
-            column = column < 0 ? 0 : (column >= grid_columns() ? grid_columns() - 1 : column);
-            row = row < 0 ? 0 : (row >= grid_rows() ? grid_rows() - 1 : row);
-            /* Dropped on another icon: the two trade cells. */
-            other = cell_taken(column, row, g_press_item);
-            if (other >= 0)
-            {
-                g_items[other].column = item->column;
-                g_items[other].row = item->row;
-            }
-            item->column = column;
-            item->row = row;
-            save_positions();
-            g_last_click_item = -1;
+            place_dragged(pointer->x, pointer->y);
         }
         g_dragging = 0;
         g_press_item = -1;
@@ -1651,7 +1883,15 @@ static int transfer_ended(void)
     if (index >= 0)
     {
         g_selected = index;
+        /* Dropped on the background: it goes where it was let go. */
+        if (g_drop_column >= 0 && cell_taken(g_drop_column, g_drop_row, index) < 0)
+        {
+            g_items[index].column = g_drop_column;
+            g_items[index].row = g_drop_row;
+            save_positions();
+        }
     }
+    g_drop_column = -1;
     return 1;
 }
 

@@ -141,7 +141,7 @@ allows; of several bits, copy wins over move and move over link.
 | Side | SUN | POSIX | Toolkit (SXGUI-C) | Win32 (`winhost`, `user32`) |
 | --- | --- | --- | --- | --- |
 | The data | `sxn_dragdata_open` and the `sxnclip.h` calls | `dragdata_set_formats`, `dragdata_get_format`, `dragdata_enum_format` in `savanxp/libc.h` | the subsystem's own calls | `winhost` over SUN |
-| Source | `sxnwm_drag_start` | `gfx_drag_start` | `sxgui_app_drag_start` (POSIX), `sxngui_app_drag_start` (SUN) | — (OLE's `DoDragDrop`, later) |
+| Source | `sxnwm_drag_start` (the desktop's icons: `desktop_drag_start`) | `gfx_drag_start` | `sxgui_app_drag_start` (POSIX), `sxngui_app_drag_start` (SUN) | — (OLE's `DoDragDrop`, later) |
 | Target | `SAVANXP_WM_EVENT_DRAG` records, `sxnwm_drag_reply` | `gfx_poll_window_drag`, `gfx_drag_reply` | `on_drag_over`, `on_drag_leave`, `on_drop` | `WS_EX_ACCEPTFILES` windows get `WM_DROPFILES` |
 
 **The toolkit** gives an application, in both of its runtimes, hooks next
@@ -153,6 +153,18 @@ reads the formats it wants. A source calls `sxgui_app_drag_start` (or
 button is held, and hears the end through `on_drag_end`. While a drag is on,
 the source's window gets no pointer records, so the toolkit ends any press
 it was tracking when the drag ends.
+
+**The desktop** is a source and a target, both on its background window
+([DESKTOP_ICONS.md](DESKTOP_ICONS.md#drag-and-drop)). An icon dragged past
+four pixels (`VIEW_DRAG_THRESHOLD`) leaves its file in `/dev/dragdata` as
+Files does and allows copy and move. Over itself the desktop answers move:
+let go on the background, the icon takes that cell (as the local drag did
+before); on a folder's icon, it moves in. Dropped files from another
+program are copied onto the background, at the cell they were let go on, or
+into a folder's icon; on a program's icon, or a shortcut to one, the program
+opens the file, as on the Windows desktop. A file that a drop moves is moved
+by the target, with the copy engine: the source deletes nothing and only
+reads its folder again when it hears the end.
 
 **Files** is the first source: a press on an entry of the list and a move
 of more than four pixels (`FILESAPP_DRAG_DISTANCE`) drags it as Copy puts
@@ -191,6 +203,6 @@ work needs it.
   layer, which is the natural next step.
 - **No modifier keys.** Windows chooses move or copy with Shift and Ctrl;
   here the target answers one effect and the source's allowance decides.
-- **No drop on the desktop or the taskbar yet.** They are targets like any
-  window; the desktop has not written its answer.
+- **No drop on the taskbar.** It is a target like any window and never
+  answers; the desktop's background does.
 - **No dragging between machines or sessions.** One store, one session.

@@ -23,6 +23,9 @@ changes not released yet; each released version has its own file in
 - **The desktop cuts, copies and pastes files: Cut, Copy and Paste in the icon and background menus, Ctrl+X, Ctrl+C,
   Ctrl+V, Paste on a folder's icon, the cut icon faded and a progress dialog with Cancel**, with Files' formats and
   copy engine, so either pastes what the other copied. [Cut, Copy and Paste](docs/desktop/DESKTOP_ICONS.md#cut-copy-and-paste).
+- **Drag and drop on the desktop: icons dragged to other programs and into folders on it, files from other programs
+  dropped on the background (at that cell) or on a folder, and a file dropped on a program's icon opened by it.**
+  [Drag and drop](docs/desktop/DESKTOP_ICONS.md#drag-and-drop).
 - **SUN changes an open file's permission bits and tells which file a handle is: `sxn_set_file_mode` and
   `sxn_query_file_id` (`SXN_SYS_SET_FILE_MODE`, `SXN_SYS_QUERY_FILE_ID`)**, POSIX's `fchmod` and `st_ino`. Files' copy
   engine runs on them in SUN programs. [Slice 34](docs/kernel/KERNEL_NATIVE_API.md#slice-34-copying-files-from-sun).

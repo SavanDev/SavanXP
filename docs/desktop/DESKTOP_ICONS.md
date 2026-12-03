@@ -114,8 +114,9 @@ shortcut is made for them: `/system/console.sxe` becomes `Command Prompt.sxlnk`.
 
 Mouse: click selects (the icon is tinted and the label takes the selection
 colour), double click opens, dragging moves an icon to the cell it is dropped
-on (dropped on another icon, the two trade cells), a right click opens the
-icon's menu or the background's.
+on (dropped on another icon, the two trade cells; on a folder, into it:
+[Drag and drop](#drag-and-drop)), a right click opens the icon's menu or the
+background's.
 
 Keyboard, once the background has been clicked: arrows move the selection,
 Enter opens, Delete asks before deleting, F2 renames in place (Enter keeps,
@@ -167,6 +168,30 @@ So an icon copied on the desktop pastes in Files and the other way round.
 `desktop-paste-smoke` (`tools/shoot.sh --scenario desktoppaste`) copies and
 pastes a shortcut, cuts it and pastes it into a folder, pastes Files' Copy,
 and cancels the progress of a big paste.
+
+### Drag and drop
+
+Dragging an icon is the system's drag ([DRAG_AND_DROP.md](DRAG_AND_DROP.md)),
+so it reaches other programs and theirs reach the desktop:
+
+| Dragged | Let go on | Does |
+|---|---|---|
+| A desktop icon | the background, or an icon that takes nothing | moves to that cell (trading with an icon there) |
+| A desktop icon | a folder's icon, or a shortcut to a folder | moves into it (Paste's rules, the progress dialog past 500 ms) |
+| A desktop icon, or a file from another program | a program's icon, or a shortcut to one | the program opens the file as its argument, in the shortcut's working directory |
+| A desktop icon | another program's window | what that program does with a file: Notepad and WordPad open it |
+| A file from another program | the background | copied into the Desktop folder, at the cell it was let go on |
+| A file from another program | a folder's icon | copied into it, or moved when the source allows only a move |
+
+While a drag is over the desktop the icon that would take it is drawn
+selected, and the dragged icon follows the pointer; off the desktop it
+stays in its cell. A drop takes one file at a time, as Paste does. A program
+opened by a drop is only a SavanXP program (`shortcut_is_program_path`), not
+a Linux one.
+
+`desktop-drag-smoke` (`tools/shoot.sh --scenario desktopdrag`) drops an icon
+into a folder, drags Files' entry onto a cell of the background, and drops a
+document on the Notepad shortcut.
 
 ### The desktop's windows
 

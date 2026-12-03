@@ -2932,6 +2932,111 @@ def scenario_desktoppaste(s):
         raise Failure("Esc did not cancel the copy")
 
 
+def scenario_desktopdrag(s):
+    """Drag and drop on the desktop (docs/desktop/DRAG_AND_DROP.md).
+
+    An icon dropped on a folder's icon moves into it, which Files then
+    lists; Files' entry dragged onto the background is copied to the cell it
+    was let go on; a document dropped on a program's shortcut opens in it.
+    """
+    WHITE = (255, 255, 255)
+    desktop = (0, 0, 460, 740)
+    background = (600, 500)
+
+    def find_label(image, text, box=desktop):
+        for fg, bg in ((WHITE, FACE), (SELECT_TEXT, SELECT)):
+            origin = find_text(image, box, text, fg, bg, solid_only=True)[0]
+            if origin is not None:
+                return origin
+        return None
+
+    def drag(start, end):
+        s.qmp.move_to(*start)
+        time.sleep(0.3)
+        s.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": True, "button": "left"}}])
+        time.sleep(0.5)
+        s.qmp._rel_step(12, 0)
+        time.sleep(0.8)
+        s.qmp.move_to(*end)
+        time.sleep(0.6)
+        s.qmp.move_to(end[0] + 2, end[1] + 2)
+        time.sleep(0.8)
+        s.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": False, "button": "left"}}])
+        time.sleep(2.0)
+
+    def new_item(entry, name):
+        s.qmp.move_to(*background)
+        s.qmp.click("right")
+        time.sleep(1.0)
+        image = s.shot("menu-" + name)
+        origin = find_text(image, (0, 0, 1280, 770), entry, TEXT, FACE)[0]
+        if origin is None:
+            raise Failure("the background's menu has no " + entry)
+        # Over the item first, then the click, as a hand does.
+        s.qmp.move_to(origin[0] + 6, origin[1] + 4)
+        time.sleep(0.5)
+        s.qmp.click()
+        time.sleep(1.5)
+        for _ in range(len(entry) + 4):
+            s.qmp.tap("backspace", pause=0.08)
+        s.qmp.type_text(name)
+        s.qmp.tap("ret", pause=1.5)
+        # Making the item syncs the volume, which can hold the desktop for
+        # some seconds; the keys wait in its queue meanwhile.
+        deadline = time.time() + 20
+        while True:
+            image = s.shot(name)
+            origin = find_label(image, name)
+            if origin is not None:
+                return (origin[0] + 8, origin[1] - 20)
+            if time.time() >= deadline:
+                raise Failure("%s made no icon named %r" % (entry, name))
+            time.sleep(1.0)
+
+    # The Notepad shortcut dropped on a folder's icon moves in. A click on
+    # the background first gives the desktop the keyboard for the rename.
+    s.qmp.move_to(*background)
+    s.qmp.click()
+    time.sleep(1.0)
+    folder = new_item("New Folder", "dropin")
+    drag(desktop_cell_icon(0, 2), folder)
+    image = s.shot("into-folder")
+    if find_label(image, "Notepad", (0, 140, 90, 220)) is not None:
+        raise Failure("the icon dropped on the folder is still on the desktop")
+
+    # Files lists it there; dragged onto the background, it is copied to
+    # the cell it was let go on.
+    s.run("filesapp /users/user/Desktop/dropin")
+    image = s.shot("files-dropin")
+    # Files drags from the Details view's rows.
+    image = files_choose_view(s, image, "Details")
+    row = find_text(image, (200, 0, 1280, 770), "Notepad", TEXT, FIELD)[0]
+    if row is None:
+        raise Failure("Files does not list the shortcut dropped in the folder")
+    # Left of Files' window: a drop on Files itself is not the desktop's.
+    target = desktop_cell_icon(2, 8)
+    drag((row[0] + 10, row[1] + 6), target)
+    s.qmp.chord("alt", "f4")
+    time.sleep(3.0)
+    s.qmp.move_to(*background)
+    time.sleep(0.5)
+    image = s.shot("from-files")
+    if find_label(image, "Notepad", desktop_cell_box(2, 8)) is None:
+        raise Failure("Files' entry dropped on the background is not in the cell it was let go on")
+
+    # A document dropped on the program's shortcut opens in it.
+    document = new_item("New Text Document", "dropnote")
+    before = s.shot("before-open")
+    drag(document, desktop_cell_icon(2, 8))
+    time.sleep(6.0)
+    image = s.shot("opened")
+    centre = (640, 380)
+    if image.getpixel(centre) == before.getpixel(centre):
+        raise Failure("the document dropped on Notepad opened no window")
+    expect_text(image, (300, 100, 1280, 770), "/users/user/Desktop/dropnote", TEXT, FACE,
+                "Notepad opened the dropped document")
+
+
 def scenario_taskbar(s):
     """Taskbar: real clicks, with pixel VERIFICATION.
 
@@ -5496,6 +5601,7 @@ SCENARIOS = {
     "contextmenu": scenario_contextmenu,
     "desktopicons": scenario_desktopicons,
     "desktoppaste": scenario_desktoppaste,
+    "desktopdrag": scenario_desktopdrag,
     "filesmenu": scenario_filesmenu,
     "filestoolbar": scenario_filestoolbar,
     "filesclipboard": scenario_filesclipboard,

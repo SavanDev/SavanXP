@@ -890,6 +890,12 @@ SCENARIOS: dict[str, Scenario] = {
         480.0, "handoff: starting /bin/init", "taskbar", completion="host",
         ready_wait=45.0, host_action="visual", visual_scenario="desktoppaste",
     ),
+    "desktop-drag-smoke": _qemu_scenario(
+        "", "DESKTOP DRAG SMOKE PASS", "DESKTOP DRAG SMOKE FAIL",
+        "Desktop drag and drop: an icon into a folder, Files' entry onto a cell, a document onto a program",
+        480.0, "handoff: starting /bin/init", "taskbar", completion="host",
+        ready_wait=45.0, host_action="visual", visual_scenario="desktopdrag",
+    ),
     "image-assoc-smoke": _qemu_scenario(
         "", "IMAGE ASSOC SMOKE PASS", "IMAGE ASSOC SMOKE FAIL",
         "Files/desktop Open in Image Viewer and Edit in Paint, including document shortcuts",

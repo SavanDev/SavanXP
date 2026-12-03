@@ -732,6 +732,27 @@ static void settings_changed(uint32_t changed)
 
 /* The background: a new size (windowd resizes it when the video mode
  * changes), then its ring. */
+/* The background as a drop target, and as the source of an icon dragged
+ * (docs/desktop/DRAG_AND_DROP.md): the icons answer, this sends it. */
+static void background_drag(const struct savanxp_wm_drag_event *drag)
+{
+    uint32_t reply = 0;
+
+    if ((desktop_view_drag(drag, &reply) & DESKTOP_ACTION_REPAINT) != 0)
+    {
+        g_background_repaint = 1;
+    }
+    if (drag->phase == SAVANXP_WM_DRAG_ENTER || drag->phase == SAVANXP_WM_DRAG_OVER)
+    {
+        (void)sxnwm_drag_reply(&g_main, drag->drag, reply & drag->effects);
+    }
+}
+
+long desktop_drag_start(uint32_t effects)
+{
+    return sxnwm_drag_start(&g_main, effects);
+}
+
 static void service_background(void)
 {
     struct savanxp_wm_event record;
@@ -755,6 +776,10 @@ static void service_background(void)
         else if (record.kind == SAVANXP_WM_EVENT_SETTINGS)
         {
             settings_changed(record.payload.settings.changed);
+        }
+        else if (record.kind == SAVANXP_WM_EVENT_DRAG)
+        {
+            background_drag(&record.payload.drag);
         }
     }
 }
