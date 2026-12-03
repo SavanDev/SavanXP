@@ -2103,36 +2103,15 @@ static void write_window_list(struct savanxp_wm_window_list *list, struct savanx
     list->sequence += 1;
 }
 
-static void publish_window_list(struct windowd_session *session)
+/* The task list as it is now, into `out` (cleared first): what every reader
+ * of the list is given, and the copy a program with no window asks for
+ * (SAVANXP_WM_HELLO_TASK_LIST). */
+static void build_window_list(struct windowd_session *session, struct savanxp_wm_window_list *out)
 {
-    /* Static, not on the stack: it is over ten KiB -- every entry carries its
-     * icon -- and this WM keeps large buffers off the stack. */
-    static struct savanxp_wm_window_list staging;
     int index;
     int written = 0;
-    int readers = 0;
 
-    if (session == 0)
-    {
-        return;
-    }
-    if (session->desktop_windows[0].window_list != 0)
-    {
-        readers += 1;
-    }
-    for (index = 0; index < WINDOWD_MAX_OVERLAY_CLIENTS; ++index)
-    {
-        if (session->overlay_clients[index].pid > 0 && session->overlay_clients[index].window_list != 0)
-        {
-            readers += 1;
-        }
-    }
-    if (readers == 0)
-    {
-        return;
-    }
-
-    memset(&staging, 0, sizeof(staging));
+    memset(out, 0, sizeof(*out));
 
     /*
      * A STABLE order, by slot, not by z-order.
@@ -2156,7 +2135,7 @@ static void publish_window_list(struct windowd_session *session)
         {
             continue;
         }
-        entry = &staging.windows[written];
+        entry = &out->windows[written];
         /* The id is the pid: stable while the window lives, and the WM can
          * resolve it back without a counter of its own. NOT the array index,
          * which moves with the z-order: a click arriving with a stale index
@@ -2210,8 +2189,39 @@ static void publish_window_list(struct windowd_session *session)
         ++written;
     }
 
-    staging.count = (uint32_t)written;
-    staging.version = SAVANXP_WM_SHELL_PROTOCOL_VERSION;
+    out->count = (uint32_t)written;
+    out->version = SAVANXP_WM_SHELL_PROTOCOL_VERSION;
+}
+
+static void publish_window_list(struct windowd_session *session)
+{
+    /* Static, not on the stack: it is over ten KiB -- every entry carries its
+     * icon -- and this WM keeps large buffers off the stack. */
+    static struct savanxp_wm_window_list staging;
+    int index;
+    int readers = 0;
+
+    if (session == 0)
+    {
+        return;
+    }
+    if (session->desktop_windows[0].window_list != 0)
+    {
+        readers += 1;
+    }
+    for (index = 0; index < WINDOWD_MAX_OVERLAY_CLIENTS; ++index)
+    {
+        if (session->overlay_clients[index].pid > 0 && session->overlay_clients[index].window_list != 0)
+        {
+            readers += 1;
+        }
+    }
+    if (readers == 0)
+    {
+        return;
+    }
+
+    build_window_list(session, &staging);
 
     /*
      * Each list is written only if something really changed. Comparing is
@@ -2787,6 +2797,54 @@ static int process_has_window(const struct windowd_session *session, long pid)
 }
 
 /*
+ * A copy of the task list for a program with no window
+ * (SAVANXP_WM_HELLO_TASK_LIST): a section holding the list as it is now, then
+ * the welcome, and the connection is over. Nothing of it is kept; a program
+ * that wants a later state asks again. A window of the program's own would
+ * take the focus and be on the list it reads.
+ */
+static void answer_task_list(struct windowd_session *session, struct windowd_pending_connection *connection)
+{
+    struct savanxp_wm_event record;
+    struct savanxp_wm_window_list *list;
+    int section_fd;
+
+    section_fd = (int)section_create(
+        sizeof(struct savanxp_wm_window_list),
+        SAVANXP_SECTION_READ | SAVANXP_SECTION_WRITE);
+    if (section_fd < 0)
+    {
+        refuse_connection(connection, section_fd);
+        return;
+    }
+    list = (struct savanxp_wm_window_list *)map_view(
+        section_fd,
+        SAVANXP_SECTION_READ | SAVANXP_SECTION_WRITE);
+    if (result_is_error((long)list))
+    {
+        close_fd_if_needed(&section_fd);
+        refuse_connection(connection, -SAVANXP_ENOMEM);
+        return;
+    }
+    build_window_list(session, list);
+    (void)unmap_view(list);
+
+    memset(&record, 0, sizeof(record));
+    record.kind = SAVANXP_WM_EVENT_WELCOME;
+    record.payload.welcome.status = 0;
+    record.payload.welcome.handle_count = 1u;
+    /* The pipe is empty: the handle and a whole record fit, and a client
+     * that went away only fails the write. */
+    (void)savanxp_fcntl(connection->write_fd, SAVANXP_F_SETFL, SAVANXP_OPEN_NONBLOCK);
+    if (pipe_send_handle(connection->write_fd, section_fd) >= 0)
+    {
+        (void)savanxp_write(connection->write_fd, &record, sizeof(record));
+    }
+    close_fd_if_needed(&section_fd);
+    close_pending_connection(connection);
+}
+
+/*
  * The hello arrived: the connection becomes a window. The desktop's process
  * gets the background and the shell role; a process windowd started gets the
  * slot held for it; anybody else, a free slot. The surface is sized now, from
@@ -2828,6 +2886,11 @@ static void admit_connection(
         close_pending_connection(connection);
         eprintf("windowd: the session is ending; asking every window to close\n");
         service_end_session(session, dirty);
+        return;
+    }
+    if ((hello->flags & SAVANXP_WM_HELLO_TASK_LIST) != 0u)
+    {
+        answer_task_list(session, connection);
         return;
     }
     if (connection->pid <= 0 || process_has_window(session, connection->pid))

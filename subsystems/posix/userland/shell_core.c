@@ -95,7 +95,7 @@ void shell_print_help(const struct shell_capture_sink* sink) {
     shell_emit_text(sink, 1, SAVANXP_DISPLAY_NAME " shell\n");
     shell_emit_text(sink, 1, "Builtins: help clear exit exec which mkdir cd pwd start\n");
     shell_emit_text(sink, 1, "Files: ls cat cp mv rm mkdir rmdir truncate df sync fscheck\n");
-    shell_emit_text(sink, 1, "System: sysinfo uname ps date sleep echo true false beep\n");
+    shell_emit_text(sink, 1, "System: sysinfo uname ps tasklist date sleep echo true false beep\n");
     shell_emit_text(sink, 1, "Settings: display volume mouse sound\n");
     shell_emit_text(sink, 1, "Network: netinfo ping tcpget udpsend udprecv ntpsync\n");
     shell_emit_text(sink, 1, "Programs: desktop notepad calc paint mines filesapp progman\n");

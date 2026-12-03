@@ -4574,6 +4574,21 @@ static void run_session_end(void) {
     check(client > 0);
     check(session_end_wait_port(SESSION_END_CLIENT_PORT, 20000ul));
 
+    /* This driver has no window, and still reads the task list
+     * (sxnwm_task_list_snapshot, what tasklist prints): the client's window
+     * is on it, by its pid, and no window of the driver's own appeared. */
+    {
+        static struct savanxp_wm_window_list tasks;
+        uint32_t index;
+        int listed = 0;
+        check(sxnwm_task_list_snapshot(&tasks) == 0);
+        for (index = 0; index < tasks.count; ++index) {
+            listed += tasks.windows[index].window_id == (uint32_t)client;
+        }
+        check(listed == 1);
+        (void)sxn_log("nativetest: session-end: a program with no window reads the client's task");
+    }
+
     /* Cancelled: the window turns its close down. */
     check(session_end_request(handles, &first));
     check(first.stage == SAVANXP_SHUTDOWN_STAGE_ACCEPTED && first.status == 0);
@@ -4893,6 +4908,7 @@ int main(int argc, char** argv) {
         static struct savanxp_gpu_client_surface_header header;
         struct savanxp_wm_desktop_pointer pointer;
         struct sxnwm_client window = {0};
+        check(sxnwm_task_list_snapshot(0) == -SAVANXP_EINVAL);
         check(sxnwm_query_pointer(0, &pointer) == -SAVANXP_EINVAL);
         check(sxnwm_query_pointer(&window, &pointer) == -SAVANXP_EINVAL);
         window.header = &header;

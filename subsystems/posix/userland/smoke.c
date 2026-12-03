@@ -1,4 +1,5 @@
 #include "libc.h"
+#include "savanxp/wm_shell_protocol.h"
 
 /* The kernel generator's state through POSIX (docs/kernel/RANDOM.md): the
  * smoke machine has virtio-rng, so it must be seeded from it. */
@@ -258,6 +259,30 @@ static const char* overlong_line(void) {
     return line;
 }
 
+/* gfx_task_list_snapshot, the task list for a program with no window: no
+ * buffer is EINVAL, and the call reaches the WM or says there is none. The
+ * list itself is checked against a real window in session-end-smoke. */
+static int validate_task_list_snapshot(void) {
+    static struct savanxp_wm_window_list list;
+    long result;
+
+    if (gfx_task_list_snapshot(0) != -SAVANXP_EINVAL) {
+        printf("SMOKE FAIL gfx_task_list_snapshot accepted no buffer\n");
+        return 0;
+    }
+    result = gfx_task_list_snapshot(&list);
+    if (result == -SAVANXP_ENODEV) {
+        printf("smoke: ok gfx_task_list_snapshot (no desktop)\n");
+        return 1;
+    }
+    if (result != 0 || list.version != SAVANXP_WM_SHELL_PROTOCOL_VERSION || list.count > SAVANXP_WM_MAX_WINDOWS) {
+        printf("SMOKE FAIL gfx_task_list_snapshot (%ld)\n", result);
+        return 0;
+    }
+    printf("smoke: ok gfx_task_list_snapshot (%u windows)\n", (unsigned)list.count);
+    return 1;
+}
+
 static int file_missing(const char* path) {
     return !file_exists(path);
 }
@@ -512,6 +537,7 @@ int main(void) {
         !validate_file_contract() ||
         !run_and_expect("/bin/sh", sh_argv, 3, 0) ||
         !run_and_expect("/bin/sh", long_argv, 3, 1) ||
+        !validate_task_list_snapshot() ||
         !file_missing("/smoke/longline.txt") ||
         !validate_file_contains("/smoke/sh.txt", "shell-redirect") ||
         !run_to_file("/bin/sh", which_argv, 3, "/smoke/which.txt") ||

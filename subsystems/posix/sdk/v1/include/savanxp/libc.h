@@ -350,6 +350,11 @@ long gfx_desktop_launch_arg(
  * any other process, or before it connected. */
 int gfx_shell_request_fd(void);
 int gfx_shell_window_list_fd(void);
+/* The task list as it is now (wm/wm_shell_protocol.h), for a program with no
+ * window: the POSIX side of sxnwm_task_list_snapshot. 0, -ENODEV with no WM,
+ * or the WM's answer. */
+struct savanxp_wm_window_list;
+long gfx_task_list_snapshot(struct savanxp_wm_window_list* out);
 long gfx_desktop_set_cursor_shape(const struct savanxp_gfx_context* context, uint32_t shape);
 /* SetWindowText: a new window title; icon, accent and style stay as published
  * from the program's resources. Titles longer than

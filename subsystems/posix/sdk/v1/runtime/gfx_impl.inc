@@ -1725,6 +1725,62 @@ long gfx_window_close(const struct savanxp_gfx_context* owner, struct savanxp_gf
     return 0;
 }
 
+long gfx_task_list_snapshot(struct savanxp_wm_window_list* out) {
+    int32_t handles[2] = {-1, -1};
+    int section_fd = -1;
+    struct savanxp_wm_hello hello;
+    struct savanxp_wm_welcome welcome;
+    const struct savanxp_wm_window_list* mapped = 0;
+    long result = 0;
+
+    if (out == 0) {
+        return -SAVANXP_EINVAL;
+    }
+    result = sxn_port_connect(SAVANXP_WM_PORT_NAME, handles);
+    if (result < 0) {
+        return result == -SAVANXP_ENOENT ? -SAVANXP_ENODEV : result;
+    }
+    memset(&hello, 0, sizeof(hello));
+    hello.magic = SAVANXP_WM_HELLO_MAGIC;
+    hello.version = SAVANXP_WM_PROTOCOL_VERSION;
+    hello.flags = SAVANXP_WM_HELLO_TASK_LIST;
+    if (savanxp_write(handles[0], &hello, sizeof(hello)) != (long)sizeof(hello)) {
+        result = -SAVANXP_EPIPE;
+        goto done;
+    }
+    result = gfx_wait_welcome(handles[1], &welcome);
+    if (result < 0) {
+        goto done;
+    }
+    if (welcome.status != 0) {
+        result = welcome.status < 0 ? welcome.status : -SAVANXP_EIO;
+        goto done;
+    }
+    if (welcome.handle_count != 1u) {
+        result = -SAVANXP_EIO;
+        goto done;
+    }
+    result = pipe_receive_handle(handles[1]);
+    if (result < 0) {
+        goto done;
+    }
+    section_fd = (int)result;
+    mapped = (const struct savanxp_wm_window_list*)map_view(section_fd, SAVANXP_SECTION_READ);
+    if (result_is_error((long)mapped)) {
+        result = (long)mapped;
+        goto done;
+    }
+    *out = *mapped;
+    (void)unmap_view((void*)mapped);
+    result = out->version == SAVANXP_WM_SHELL_PROTOCOL_VERSION && out->count <= SAVANXP_WM_MAX_WINDOWS
+                 ? 0 : -SAVANXP_EIO;
+done:
+    gfx_close_fd(&section_fd);
+    gfx_close_fd(&handles[0]);
+    gfx_close_fd(&handles[1]);
+    return result;
+}
+
 long gfx_query_pointer(const struct savanxp_gfx_context* context, struct savanxp_wm_desktop_pointer* out) {
     return context ? savanxp_wm_query_pointer(context->header, out) : -SAVANXP_EINVAL;
 }

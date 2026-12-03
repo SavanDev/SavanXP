@@ -338,6 +338,11 @@ SUN wraps them as `sxnwm_task_list_open`, `sxnwm_task_list_read`,
 the Task Manager it launches receives a list holding its own window, and
 that a user may not close the system's window.
 
+A program with no window reads the same list once, with
+`sxnwm_task_list_snapshot` (POSIX: `gfx_task_list_snapshot`); `tasklist`
+prints it in the console
+([WM_SUBSYSTEM.md](../desktop/WM_SUBSYSTEM.md#the-task-list-without-a-window)).
+
 ## What the Task Manager does not have
 
 **Users.** There is one account. Who runs each process is the User Name

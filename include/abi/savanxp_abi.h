@@ -1858,6 +1858,12 @@ struct savanxp_wm_drag_event {
  * one turned the close down (-ECANCELED). Nothing else travels on that
  * connection (docs/kernel/POWER.md#ending-the-session). */
 #define SAVANXP_WM_HELLO_END_SESSION 0x00000008u
+/* Not a window: a copy of the task list (wm/wm_shell_protocol.h) as it is
+ * now, for a program with no window of its own (`tasklist`). Any client may
+ * ask. The WM answers once with a WELCOME and one handle, a section holding a
+ * savanxp_wm_window_list, and the connection is over
+ * (docs/desktop/WM_SUBSYSTEM.md#the-task-list-without-a-window). */
+#define SAVANXP_WM_HELLO_TASK_LIST 0x00000010u
 
 struct savanxp_wm_hello {
     uint32_t magic;        /* SAVANXP_WM_HELLO_MAGIC */

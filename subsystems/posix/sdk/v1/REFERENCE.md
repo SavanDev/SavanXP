@@ -200,6 +200,8 @@ Public helpers:
   `gfx_blit_text`
 - `sx_scaled_presenter`: integer pixel-art scaling, centered layout and row
   damage
+- the desktop's windows: `gfx_task_list_snapshot`, a copy of the task list
+  for a program with no window (SDK 2.0)
 
 The contract:
 

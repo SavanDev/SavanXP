@@ -20,6 +20,10 @@ changes not released yet; each released version has its own file in
 - **The Xash3D client installs `extras.pk3`, the engine's menu images, fonts and data:** the main menu's minimize and
   close buttons are no longer blank squares. Packed from the pinned `xash-extras` without its touch controls and logos.
 - **POSIX has ISO C's `rand`, `srand` and `RAND_MAX` (SDK 2.0).**
+- **`tasklist` prints the desktop's windows in the console: pid, state (`active`, `minimized`, ...) and name.** A
+  program with no window reads the task list with SUN's `sxnwm_task_list_snapshot` or POSIX's
+  `gfx_task_list_snapshot` (SDK 2.0), a `SAVANXP_WM_HELLO_TASK_LIST` hello that is not a window.
+  [The task list without a window](docs/desktop/WM_SUBSYSTEM.md#the-task-list-without-a-window).
 - **Visual scenarios ask the system instead of the screen: `Session.query` runs commands with their output on
   `/dev/serial` and `Session.wait_serial` waits for a program's log line.** `desktop-paste-smoke` and
   `desktop-drag-smoke` decide by them. [Running in QEMU](docs/build/DEVELOPING.md#running-in-qemu).

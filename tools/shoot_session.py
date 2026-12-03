@@ -3100,7 +3100,8 @@ def scenario_desktopdrag(s):
 
     The screen is read to find where to drag from and to. Whether each drop
     did its work is asked of the system: the desktop's log line for each
-    transfer, the cells it saves (desktopicons.ini), the folder and ps.
+    transfer, the cells it saves (desktopicons.ini), the folder, and the
+    windows (tasklist).
     """
     WHITE = (255, 255, 255)
     desktop = (0, 0, 460, 740)
@@ -3197,14 +3198,16 @@ def scenario_desktopdrag(s):
     drag(document, desktop_cell_icon(2, 8))
     time.sleep(6.0)
     image = s.shot("opened")
-    # The title is how Notepad says which file it has; nothing else does yet.
+    # Which file Notepad has shows only in its status bar: its title is just
+    # "Notepad", so tasklist (below) proves the window, the screen the file.
     expect_text(image, (300, 100, 1280, 770), "/users/user/Desktop/dropnote", TEXT, FACE,
                 "Notepad opened the dropped document")
 
-    text = s.query("cd /users/user; echo I; cat Settings/desktopicons.ini; echo D; ls Desktop/dropin; echo P; ps")
+    text = s.query("cd /users/user; echo I; cat Settings/desktopicons.ini; echo D; ls Desktop/dropin; "
+                   "echo T; tasklist")
     sections, current = {}, None
     for line in text.split("\n"):
-        if line in ("I", "D", "P"):
+        if line in ("I", "D", "T"):
             current = sections.setdefault(line, [])
         elif current is not None:
             current.append(line)
@@ -3214,8 +3217,9 @@ def scenario_desktopdrag(s):
         raise Failure("the folder 'dropin' should hold %r, holds %s" % (shortcut, sections.get("D")))
     if cells.get(shortcut) != "2,8":
         raise Failure("Files' entry dropped on cell 2,8 was placed at %s" % cells.get(shortcut))
-    if not any(line.split()[-1:] == ["notepad"] for line in sections.get("P", [])):
-        raise Failure("the document dropped on Notepad's shortcut started no notepad: %s" % sections.get("P"))
+    if not any(line.split()[-1:] == ["Notepad"] for line in sections.get("T", [])[1:]):
+        raise Failure("the document dropped on Notepad's shortcut opened no Notepad window: %s"
+                      % sections.get("T"))
 
 
 def scenario_filesdrop(s):

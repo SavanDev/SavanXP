@@ -917,6 +917,73 @@ static inline long sxnwm_task_list_open(struct sxnwm_client* owner, const struct
     return 0;
 }
 
+/* The task list as it is now, copied into *out, for a program with no window
+ * (EnumWindows from a console program): a connection that is not a window
+ * (SAVANXP_WM_HELLO_TASK_LIST), answered once. 0, -ENOENT with no WM, or the
+ * WM's answer. */
+static inline long sxnwm_task_list_snapshot(struct savanxp_wm_window_list* out) {
+    int32_t handles[2] = {-1, -1};
+    struct savanxp_wm_hello hello = {0};
+    struct savanxp_wm_event record = {0};
+    long section = -1;
+    long base = 0;
+    long result = 0;
+
+    if (out == 0) {
+        return -SAVANXP_EINVAL;
+    }
+    result = sxn_port_connect(SAVANXP_WM_PORT_NAME, handles);
+    if (result < 0) {
+        return result;
+    }
+    hello.magic = SAVANXP_WM_HELLO_MAGIC;
+    hello.version = SAVANXP_WM_PROTOCOL_VERSION;
+    hello.flags = SAVANXP_WM_HELLO_TASK_LIST;
+    if (sxn_write(handles[0], &hello, sizeof(hello)) != (long)sizeof(hello)) {
+        result = -SAVANXP_EPIPE;
+        goto done;
+    }
+    for (;;) {
+        result = sxn_read(handles[1], &record, sizeof(record));
+        if (result != (long)sizeof(record)) {
+            result = result < 0 ? result : -SAVANXP_EPIPE;
+            goto done;
+        }
+        if (record.kind == SAVANXP_WM_EVENT_WELCOME) {
+            break;
+        }
+    }
+    if (record.payload.welcome.status != 0) {
+        result = record.payload.welcome.status;
+        goto done;
+    }
+    if (record.payload.welcome.handle_count != 1u) {
+        result = -SAVANXP_EIO;
+        goto done;
+    }
+    section = sxn_pipe_receive_handle(handles[1]);
+    if (section < 0) {
+        result = section;
+        goto done;
+    }
+    base = sxn_map_view(section, SXN_SECTION_READ);
+    if (base <= 0) {
+        result = base < 0 ? base : -SAVANXP_ENOMEM;
+        goto done;
+    }
+    *out = *(const struct savanxp_wm_window_list*)base;
+    (void)sxn_unmap_view((unsigned long)base);
+    result = out->version == SAVANXP_WM_SHELL_PROTOCOL_VERSION && out->count <= SAVANXP_WM_MAX_WINDOWS
+                 ? 0 : -SAVANXP_EIO;
+done:
+    if (section >= 0) {
+        (void)sxn_close(section);
+    }
+    (void)sxn_close(handles[0]);
+    (void)sxn_close(handles[1]);
+    return result;
+}
+
 /* Copy the list whole into *out, retrying while the WM is writing it. 0, or
  * -EAGAIN if it never held still. */
 static inline long sxnwm_task_list_read(const struct savanxp_wm_window_list* list,

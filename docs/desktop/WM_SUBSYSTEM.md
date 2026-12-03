@@ -504,6 +504,30 @@ asserts the snapshot and refusal contract, and `linux-xclient` proves the
 actual windowd publication along a recorded pointer path.
 
 
+## The task list without a window
+
+Every connection to the WM used to become a window: the hello is answered
+with a surface. A program that only wants to know which windows exist --
+`tasklist` in the console, a scenario that checks a program opened -- would
+then take the focus and appear on the list it reads. Win32's `EnumWindows`
+needs no window either.
+
+A hello with `SAVANXP_WM_HELLO_TASK_LIST` is not a window, like
+`SAVANXP_WM_HELLO_END_SESSION`. `windowd` builds the list as every reader
+gets it (`build_window_list`: the main windows, by slot, with their flags,
+icon and label), puts it in a new section, sends that one handle and a
+WELCOME, and closes the connection. Nothing is kept: the copy is the list at
+that moment, and a program that wants a later one asks again. Any client may
+ask, as any window may ask for `SAVANXP_WM_WINDOW_ACTION_TASK_LIST`.
+
+SUN's `sxnwm_task_list_snapshot` and POSIX's `gfx_task_list_snapshot` copy
+it out. `tasklist` prints one line per task: the pid, the flags as words
+(`active`, `minimized`, `maximized`, `not-responding`) and the label, which
+is the program's name ("Notepad"), not the file it has open. `nativetest`
+checks in `session-end-smoke` that a process with no window finds its
+client's window by pid, and `desktop-drag-smoke` reads `tasklist` for the
+Notepad a dropped document opens.
+
 ### Resizing a small hinted window
 
 A size hint may start a client below the ordinary 200x140 interactive frame
