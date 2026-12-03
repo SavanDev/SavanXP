@@ -2787,6 +2787,151 @@ def scenario_desktopicons(s):
         raise Failure("New Folder made no icon")
 
 
+def scenario_desktoppaste(s):
+    """Cut, Copy and Paste on the desktop (docs/desktop/DESKTOP_ICONS.md).
+
+    Ctrl+C on a shortcut and Ctrl+V on the background make "Copy of" it, as
+    Files names a copy. Cut fades the copy's icon; Paste on a folder's icon
+    (a new folder renamed "moved") moves it in, which Files then lists there. Files' Copy pastes on the
+    desktop too, the same formats both ways. A big folder pasted shows the
+    progress dialog, and Esc cancels it.
+    """
+    WHITE = (255, 255, 255)
+    desktop = (0, 0, 460, 740)
+    background = (600, 500)
+
+    def find_label(image, text):
+        for fg, bg in ((WHITE, FACE), (SELECT_TEXT, SELECT)):
+            origin = find_text(image, desktop, text, fg, bg, solid_only=True)[0]
+            if origin is not None:
+                return origin
+        return None
+
+    def expect_label(name, text, label):
+        deadline = time.time() + 20
+        while True:
+            image = s.shot(name)
+            origin = find_label(image, text)
+            if origin is not None:
+                return image, origin
+            if time.time() >= deadline:
+                raise Failure(label)
+            time.sleep(1.0)
+
+    def menu_item(image, text, label):
+        origin = find_text(image, (0, 0, 1280, 770), text, TEXT, FACE)[0]
+        if origin is None:
+            raise Failure(label)
+        s.qmp.move_to(origin[0] + 6, origin[1] + 4)
+        s.qmp.click()
+        time.sleep(1.5)
+
+    # Copy the Notepad shortcut and paste it on the background.
+    s.qmp.move_to(*desktop_cell_icon(0, 2))
+    s.qmp.click()
+    time.sleep(0.6)
+    s.qmp.chord("ctrl", "c")
+    s.qmp.move_to(*background)
+    s.qmp.click()
+    time.sleep(0.6)
+    s.qmp.chord("ctrl", "v")
+    image, copy_label = expect_label("pasted", "Copy of", "Ctrl+V made no 'Copy of' icon on the desktop")
+
+    # A folder to move it into, from the background's menu: Paste is on it now.
+    s.qmp.move_to(*background)
+    s.qmp.click("right")
+    time.sleep(1.0)
+    image = s.shot("menu-paste")
+    expect_text(image, (600, 500, 900, 720), "Paste", TEXT, FACE,
+                "the background's menu offers Paste while a file is on the clipboard")
+    menu_item(image, "New Folder", "the background's menu has no New Folder")
+    for _ in range(len("New Folder")):
+        s.qmp.tap("backspace", pause=0.08)
+    s.qmp.type_text("moved")
+    s.qmp.tap("ret", pause=1.5)
+    image, folder_label = expect_label("folder", "moved", "New Folder made no icon named 'moved'")
+
+    # Cut the copy: its icon fades.
+    icon = (copy_label[0] + 6, copy_label[1] - 22)
+    s.qmp.move_to(copy_label[0] + 6, copy_label[1] + 4)
+    s.qmp.click()
+    time.sleep(0.6)
+    s.qmp.move_to(*background)
+    time.sleep(0.4)
+    before = s.shot("before-cut")
+    s.qmp.chord("ctrl", "x")
+    time.sleep(1.0)
+    after = s.shot("cut")
+    box = (icon[0] - 24, icon[1] - 20, icon[0] + 40, icon[1] + 20)
+    if before.crop(box).tobytes() == after.crop(box).tobytes():
+        raise Failure("Cut left the icon as it was; it should fade")
+
+    # Paste on the folder's icon moves it in.
+    s.qmp.move_to(folder_label[0] + 6, folder_label[1] + 4)
+    s.qmp.click("right")
+    time.sleep(1.0)
+    image = s.shot("folder-menu")
+    menu_item(image, "Paste", "the folder's menu has no Paste")
+    time.sleep(2.0)
+    image = s.shot("moved")
+    if find_label(image, "Copy of") is not None:
+        raise Failure("the moved icon is still on the desktop")
+
+    # Files lists it in the folder; its Copy pastes back on the desktop.
+    s.run("filesapp /users/user/Desktop/moved")
+    image = s.shot("files-folder")
+    # The icon view wraps the name: "Copy of" is its first line.
+    row = find_text(image, (0, 0, 1280, 770), "Copy of", TEXT, FIELD)[0]
+    if row is None:
+        raise Failure("Files does not list the moved shortcut in the folder")
+    s.qmp.move_to(row[0] + 10, row[1] + 6)
+    s.qmp.click()
+    time.sleep(0.6)
+    s.qmp.chord("ctrl", "c")
+    time.sleep(0.6)
+    s.qmp.chord("alt", "f4")
+    time.sleep(2.0)
+    s.qmp.move_to(*background)
+    s.qmp.click()
+    time.sleep(0.6)
+    s.qmp.chord("ctrl", "v")
+    expect_label("from-files", "Copy of", "Files' Copy did not paste on the desktop")
+
+    # A big folder: the progress dialog shows, and Esc cancels it.
+    s.run("filesapp /")
+    image = s.shot("files-root")
+    # Right of the desktop's icons: a short word also matches their pixels.
+    row = find_text(image, (200, 0, 1280, 770), "bin", TEXT, FIELD)[0]
+    if row is None:
+        raise Failure("Files does not list /bin")
+    # The click on the icon also gives Files the keyboard, whichever window
+    # had it when the Command Prompt closed; it must show selected.
+    s.qmp.move_to(row[0] + 6, row[1] + 6)
+    s.qmp.click()
+    time.sleep(1.0)
+    image = s.shot("files-bin")
+    expect_text(image, (row[0] - 30, row[1] - 6, row[0] + 60, row[1] + 20), "bin", SELECT_TEXT, SELECT,
+                "a click selects /bin in Files")
+    s.qmp.chord("ctrl", "c")
+    time.sleep(0.6)
+    s.qmp.chord("alt", "f4")
+    time.sleep(2.0)
+    # Right of where Files was, in case it is still there.
+    s.qmp.move_to(1100, 450)
+    s.qmp.click()
+    time.sleep(0.6)
+    s.qmp.chord("ctrl", "v")
+    time.sleep(2.0)
+    image = s.shot("progress")
+    expect_text(image, (300, 200, 980, 600), "Copying...", SELECT_TEXT, SELECT,
+                "a long paste shows the progress dialog")
+    expect_text(image, (300, 200, 980, 600), "Cancel", TEXT, FACE, "the progress dialog has Cancel")
+    s.qmp.tap("esc", pause=2.0)
+    image = s.shot("cancelled")
+    if find_text(image, (300, 200, 980, 600), "Copying...", SELECT_TEXT, SELECT)[0] is not None:
+        raise Failure("Esc did not cancel the copy")
+
+
 def scenario_taskbar(s):
     """Taskbar: real clicks, with pixel VERIFICATION.
 
@@ -5350,6 +5495,7 @@ SCENARIOS = {
     "kbdlayout": scenario_kbdlayout,
     "contextmenu": scenario_contextmenu,
     "desktopicons": scenario_desktopicons,
+    "desktoppaste": scenario_desktoppaste,
     "filesmenu": scenario_filesmenu,
     "filestoolbar": scenario_filestoolbar,
     "filesclipboard": scenario_filesclipboard,

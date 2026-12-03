@@ -120,13 +120,13 @@ icon's menu or the background's.
 Keyboard, once the background has been clicked: arrows move the selection,
 Enter opens, Delete asks before deleting, F2 renames in place (Enter keeps,
 Esc cancels, a click elsewhere keeps), F5 re-reads the folder, Shift+F10 or
-the Menu key open the menu, and a letter jumps to the next name that starts
-with it.
+the Menu key open the menu, a letter jumps to the next name that starts
+with it, and Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste.
 
 | Menu | Items |
 |---|---|
-| Background | Arrange Icons (folders first, then by name), Refresh, New Folder, New Text Document, Open Command Prompt, Properties (opens [Display Properties](./DISPLAY_PROPERTIES.md)) |
-| Icon | Open, Edit (when an editor is associated), Rename, Delete |
+| Background | Arrange Icons (folders first, then by name), Refresh, Paste, New Folder, New Text Document, Open Command Prompt, Properties (opens [Display Properties](./DISPLAY_PROPERTIES.md)) |
+| Icon | Open, Edit (when an editor is associated), Cut, Copy, Paste (into a folder), Rename, Delete |
 
 New Folder and New Text Document create "New Folder" / "New Text
 Document.txt" (with " (2)" and on when taken) and start their name being
@@ -134,13 +134,47 @@ edited. Delete removes a file or an **empty** folder after a question; a
 folder with something inside is refused, since there is no Recycle Bin to
 take it back from.
 
+### Cut, Copy and Paste
+
+The desktop cuts, copies and pastes as Files does
+([FILES.md](FILES.md#cut-copy-and-paste)), with the same formats on the
+clipboard and the same rules, from `system/shell/file_paste.c`, and the same
+copy engine, `system/shell/file_copy.c` over `file_copy_io_sun.c`
+([The shell's data and its I/O](DESKTOP_ARCHITECTURE.md#the-shells-data-and-its-io)).
+So an icon copied on the desktop pastes in Files and the other way round.
+
+- **Cut and Copy** put the selected icon's file on the clipboard: its
+  `file://` URI, its path as text, and the drop effect `move` or `copy`. A
+  shortcut is copied as the `.sxlnk` file it is, not as its target.
+- **Paste** on the background, or Ctrl+V, puts what the clipboard names into
+  the Desktop folder; Paste on a folder's icon puts it into that folder. A
+  copy takes a free name ("Copy of ...", as in Files), a move keeps its own;
+  a move into the folder it is already in does nothing. Paste is disabled in
+  the menus while the clipboard holds no file or a paste is under way.
+- **The cut icon is faded** to half its opacity until the clipboard changes:
+  `desktop_view.c` reads its sequence every 500 ms
+  (`VIEW_CLIPBOARD_CHECK_MS`), as Files does. A finished move empties the
+  clipboard, as Windows does.
+- **The progress dialog.** A paste runs in the click for up to 500 ms; past
+  that, the loop carries it 40 ms at a time and a dialog shows it: "Copying..."
+  or "Moving...", the file, "From '<folder>' to '<folder>'", the bar and the
+  time remaining, and Cancel (Enter, Space and Esc press it too). Cancelling
+  keeps what was already copied, as in Files. The dialog is a popup in the
+  Start menu's window (`desktop_transfer.c`), so the Start menu replaces it;
+  the paste goes on unseen and only Cancel stops it. A failure says what
+  failed in a message. The new icon takes the first free cell and is selected.
+
+`desktop-paste-smoke` (`tools/shoot.sh --scenario desktoppaste`) copies and
+pastes a shortcut, cuts it and pastes it into a folder, pastes Files' Copy,
+and cancels the progress of a big paste.
+
 ### The desktop's windows
 
 A process has four owned windows (`SAVANXP_WM_MAX_OWNED_WINDOWS`) and the
 desktop already used all of them: taskbar, Start menu, tray popup, End
 Program. The context menu and the delete question share the Start menu's
 (id 2): none of them is ever open with another, as the three tray popups
-share id 3. `desktop_open_popup_at` places a popup with its corner at a
+share id 3. A paste's progress dialog takes id 2 as well. `desktop_open_popup_at` places a popup with its corner at a
 screen point and flips it left or up where it would not fit above the
 taskbar; a popup whose size depends on its content gives it through
 `desktop_popup_ops.measure`.

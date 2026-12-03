@@ -153,7 +153,7 @@ Which windows the desktop has, and what each is:
 |---|---|---|
 | 0 | Background (wallpaper) | `background`, granted at launch |
 | 1 | Taskbar | `panel`, bottom edge, 28 px |
-| 2 | Start menu, the background's context menu ([DESKTOP_ICONS.md](./DESKTOP_ICONS.md)), or a dialog of the shell (the icon confirmation, Shut Down) | `popup`; the menus dismissable, the dialogs centred and not; never two open, so one id |
+| 2 | Start menu, the background's context menu ([DESKTOP_ICONS.md](./DESKTOP_ICONS.md)), or a dialog of the shell (the icon confirmation, Shut Down, a paste's progress) | `popup`; the menus dismissable, the dialogs centred and not; never two open, so one id |
 | 3 | Volume, clock or keyboard-layout popup, or the Start menu's cascade ([START_MENU.md](./START_MENU.md)) | `popup`, dismissable; the three share the tray corner, so one id, and the cascade borrows it while the Start menu is open |
 | 4 | End Program ([Closing a window](#closing-a-window)), or a program's context menu over the cascade | `popup`; the dialog centred and not dismissable; the menu borrows the id while no program is hung, and gives it up to the dialog |
 
@@ -221,6 +221,10 @@ revision checked on each write) where `shell_io` reads and writes whole
 files. `subsystems/posix/userland/file_copy_io_posix.c` and
 `system/desktop/file_copy_io_sun.c` implement it, the second on
 [slice 34](../kernel/KERNEL_NATIVE_API.md#slice-34-copying-files-from-sun).
+What a paste decides before the engine runs -- the formats on the
+clipboard, the name a copy gets, a move into its own folder -- is
+`system/shell/file_paste.c` (`include/shell/file_paste.h`), plain logic over
+the engine, which `file-paste-test` runs on the host.
 Two differences stay: SUN takes absolute paths only, and has no umask, so a
 SUN copy gets exactly its source's bits where POSIX masks them with `022`.
 `file-copy-error-test` runs the engine over the POSIX side on the host.

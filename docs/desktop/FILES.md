@@ -150,6 +150,11 @@ file dialog.
 
 ## Cut, Copy and Paste
 
+The formats and the rules below are `system/shell/file_paste.c`, shared with
+the desktop, which cuts, copies and pastes its icons the same way
+([DESKTOP_ICONS.md](DESKTOP_ICONS.md#cut-copy-and-paste)), so either one
+pastes what the other copied.
+
 **What goes on the clipboard** ([`CLIPBOARD.md`](CLIPBOARD.md)). Copy and
 Cut write three formats at once through the toolkit
 (`sxgui_clipboard_set_formats`): `text/uri-list` with the entry's

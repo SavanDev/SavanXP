@@ -20,6 +20,9 @@ changes not released yet; each released version has its own file in
 - **The Xash3D client installs `extras.pk3`, the engine's menu images, fonts and data:** the main menu's minimize and
   close buttons are no longer blank squares. Packed from the pinned `xash-extras` without its touch controls and logos.
 - **POSIX has ISO C's `rand`, `srand` and `RAND_MAX` (SDK 2.0).**
+- **The desktop cuts, copies and pastes files: Cut, Copy and Paste in the icon and background menus, Ctrl+X, Ctrl+C,
+  Ctrl+V, Paste on a folder's icon, the cut icon faded and a progress dialog with Cancel**, with Files' formats and
+  copy engine, so either pastes what the other copied. [Cut, Copy and Paste](docs/desktop/DESKTOP_ICONS.md#cut-copy-and-paste).
 - **SUN changes an open file's permission bits and tells which file a handle is: `sxn_set_file_mode` and
   `sxn_query_file_id` (`SXN_SYS_SET_FILE_MODE`, `SXN_SYS_QUERY_FILE_ID`)**, POSIX's `fchmod` and `st_ino`. Files' copy
   engine runs on them in SUN programs. [Slice 34](docs/kernel/KERNEL_NATIVE_API.md#slice-34-copying-files-from-sun).

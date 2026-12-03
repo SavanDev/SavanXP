@@ -884,6 +884,12 @@ SCENARIOS: dict[str, Scenario] = {
         "imgview-selftest", "IMGVIEW SELFTEST PASS", "IMGVIEW SELFTEST FAIL",
         "Native image sections, BMP/PNG/JPEG pixels, reduction, errors and folder navigation",
     ),
+    "desktop-paste-smoke": _qemu_scenario(
+        "", "DESKTOP PASTE SMOKE PASS", "DESKTOP PASTE SMOKE FAIL",
+        "Desktop Cut/Copy/Paste: a copy, a cut faded and moved into a folder, Files' Copy, progress and cancel",
+        480.0, "handoff: starting /bin/init", "taskbar", completion="host",
+        ready_wait=45.0, host_action="visual", visual_scenario="desktoppaste",
+    ),
     "image-assoc-smoke": _qemu_scenario(
         "", "IMAGE ASSOC SMOKE PASS", "IMAGE ASSOC SMOKE FAIL",
         "Files/desktop Open in Image Viewer and Edit in Paint, including document shortcuts",

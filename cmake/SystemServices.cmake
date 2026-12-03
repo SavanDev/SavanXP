@@ -117,10 +117,12 @@ savanxp_system_service(NAME desktop LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLK
     desktop_shutdown.c
     desktop_submenu.c
     desktop_view.c
+    desktop_transfer.c
     shell_io_sun.c
     file_copy_io_sun.c
     SHARED_SOURCES
     system/shell/file_copy.c
+    system/shell/file_paste.c
     system/gfx/wallpaper.c
     system/shell/desktop_icons.c
     system/shell/progman_registry.c

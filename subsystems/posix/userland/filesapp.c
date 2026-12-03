@@ -11,6 +11,7 @@
 
 #include "shell/file_assoc.h"
 #include "shell/file_copy.h"
+#include "shell/file_paste.h"
 #include "savanxp/volume.h"
 #include "sxgfx/mime_icon.h"
 #include "shell/shortcut.h"
@@ -2034,13 +2035,13 @@ static void filesapp_build_properties_dialog(void)
  * its path in plain text, so a text editor pastes the path, and with a drop
  * effect saying "copy" or "move". Paste takes the one URI there and copies or
  * moves it into the folder shown, through the shared engine (file_copy.h).
+ * The formats and the paste's rules are shared with the desktop
+ * (file_paste.h).
  *
  * The cut entry is drawn faded until it is pasted or something else is
  * copied: the clipboard's sequence says which, read on a slow tick.
  */
 
-#define FILESAPP_DROP_EFFECT "application/x-savanxp-drop-effect"
-#define FILESAPP_URI_CAPACITY (FILESAPP_PATH_CAPACITY * 3 + 16)
 /* The tick while nothing runs: how soon Paste follows another program's
  * copy. While a paste runs it is the frame's 16 ms. */
 #define FILESAPP_IDLE_TICK_MS 500
@@ -2056,142 +2057,11 @@ static unsigned long long g_cut_sequence;
 static unsigned long long g_seen_sequence = ~0ull;
 static int g_paste_available;
 
-/* RFC 3986: the unreserved characters and '/' stay, every other byte is
- * %XX. A path with a space or a non-ASCII name survives the trip. */
-static int filesapp_uri_from_path(const char *path, char *uri, size_t capacity)
-{
-    static const char k_hex[] = "0123456789ABCDEF";
-    size_t used = 0;
-    const unsigned char *cursor = (const unsigned char *)path;
-
-    if (snprintf(uri, capacity, "file://") >= (int)capacity)
-    {
-        return -1;
-    }
-    used = 7;
-    for (; *cursor != '\0'; ++cursor)
-    {
-        unsigned char c = *cursor;
-        int plain = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' ||
-                    c == '.' || c == '_' || c == '~' || c == '/';
-
-        if (used + (plain ? 1u : 3u) >= capacity)
-        {
-            return -1;
-        }
-        if (plain)
-        {
-            uri[used++] = (char)c;
-        }
-        else
-        {
-            uri[used++] = '%';
-            uri[used++] = k_hex[c >> 4];
-            uri[used++] = k_hex[c & 15u];
-        }
-    }
-    uri[used] = '\0';
-    return 0;
-}
-
-static int filesapp_hex_value(char c)
-{
-    if (c >= '0' && c <= '9')
-    {
-        return c - '0';
-    }
-    if (c >= 'a' && c <= 'f')
-    {
-        return c - 'a' + 10;
-    }
-    if (c >= 'A' && c <= 'F')
-    {
-        return c - 'A' + 10;
-    }
-    return -1;
-}
-
-/* The path of a file:// URI of `length` bytes: an empty host or
- * "localhost", %XX decoded. Anything else, a NUL included, is refused. */
-static int filesapp_path_from_uri(const char *uri, size_t length, char *path, size_t capacity)
-{
-    size_t index = 7;
-    size_t used = 0;
-
-    if (length < 8 || strncmp(uri, "file://", 7) != 0)
-    {
-        return -1;
-    }
-    if (uri[index] != '/')
-    {
-        if (length - index < 10 || strncmp(uri + index, "localhost/", 10) != 0)
-        {
-            return -1;
-        }
-        index += 9;
-    }
-    for (; index < length; ++index)
-    {
-        char c = uri[index];
-
-        if (c == '%')
-        {
-            int high = index + 2 < length ? filesapp_hex_value(uri[index + 1]) : -1;
-            int low = index + 2 < length ? filesapp_hex_value(uri[index + 2]) : -1;
-
-            if (high < 0 || low < 0 || (high == 0 && low == 0))
-            {
-                return -1;
-            }
-            c = (char)(high * 16 + low);
-            index += 2;
-        }
-        if (used + 1 >= capacity)
-        {
-            return -1;
-        }
-        path[used++] = c;
-    }
-    path[used] = '\0';
-    return path[0] == '/' ? 0 : -1;
-}
-
-/* The one path a text/uri-list names, skipping comment lines. 1 with a
- * path, 0 when it names none, -1 when it names several or a URI this
- * cannot read. */
-static int filesapp_path_from_list(const char *list, int length, char *path, size_t capacity)
-{
-    int found = 0;
-    int start = 0;
-
-    while (start < length)
-    {
-        int end = start;
-        int stop;
-
-        while (end < length && list[end] != '\n')
-        {
-            ++end;
-        }
-        stop = end > start && list[end - 1] == '\r' ? end - 1 : end;
-        if (stop > start && list[start] != '#')
-        {
-            if (found || filesapp_path_from_uri(list + start, (size_t)(stop - start), path, capacity) != 0)
-            {
-                return -1;
-            }
-            found = 1;
-        }
-        start = end + 1;
-    }
-    return found;
-}
-
 /* What the clipboard offers to paste: a path and whether it was cut. 1 with
  * one, 0 with none, -1 with several items (not taken yet). */
 static int filesapp_clipboard_source(char *path, size_t capacity, int *move)
 {
-    char list[FILESAPP_URI_CAPACITY * 2];
+    char list[FILE_PASTE_LIST_CAPACITY * 2];
     char effect[16];
     int length = sxgui_clipboard_get_format(SAVANXP_CLIPBOARD_URI_LIST, list, (int)sizeof(list));
     int result;
@@ -2205,13 +2075,13 @@ static int filesapp_clipboard_source(char *path, size_t capacity, int *move)
     {
         return -1;
     }
-    result = filesapp_path_from_list(list, length, path, capacity);
+    result = file_paste_path_from_list(list, (size_t)length, path, capacity);
     if (result <= 0)
     {
         return result;
     }
-    effect_length = sxgui_clipboard_get_format(FILESAPP_DROP_EFFECT, effect, (int)sizeof(effect) - 1);
-    *move = effect_length == 4 && strncmp(effect, "move", 4) == 0;
+    effect_length = sxgui_clipboard_get_format(FILE_PASTE_DROP_EFFECT, effect, (int)sizeof(effect) - 1);
+    *move = effect_length > 0 && file_paste_effect_is_move(effect, (size_t)effect_length);
     return 1;
 }
 
@@ -2338,24 +2208,22 @@ static void filesapp_check_clipboard(void)
 static void filesapp_put_selected(int cut)
 {
     char path[FILESAPP_PATH_CAPACITY];
-    char uri[FILESAPP_URI_CAPACITY];
-    char list[FILESAPP_URI_CAPACITY + 2];
+    char list[FILE_PASTE_LIST_CAPACITY];
     struct sxgui_clipboard_format formats[3];
     const char *effect = cut ? "move" : "copy";
 
     if (!filesapp_take_subject() || !filesapp_subject_path(path, sizeof(path)) ||
-        filesapp_uri_from_path(path, uri, sizeof(uri)) != 0)
+        file_paste_list_from_path(path, list, sizeof(list)) < 0)
     {
         return;
     }
-    snprintf(list, sizeof(list), "%s\r\n", uri);
     formats[0].name = SAVANXP_CLIPBOARD_URI_LIST;
     formats[0].data = list;
     formats[0].length = (unsigned int)strlen(list);
     formats[1].name = SAVANXP_CLIPBOARD_TEXT;
     formats[1].data = path;
     formats[1].length = (unsigned int)strlen(path);
-    formats[2].name = FILESAPP_DROP_EFFECT;
+    formats[2].name = FILE_PASTE_DROP_EFFECT;
     formats[2].data = effect;
     formats[2].length = 4;
     if (sxgui_clipboard_set_formats(formats, 3) < 0)
@@ -2407,14 +2275,6 @@ static struct sxgui_dialog g_message_dialog;
 static struct sxgui_widget g_message_widgets[3];
 static char g_message_text[2][FILESAPP_PATH_CAPACITY + 64];
 
-/* The last component of `path`, "/" for the root. */
-static const char *filesapp_base_name(const char *path)
-{
-    const char *slash = strrchr(path, '/');
-
-    return slash == 0 ? path : slash[1] == '\0' ? "/" : slash + 1;
-}
-
 static void filesapp_show_message(const char *title, const char *first, const char *second)
 {
     snprintf(g_message_text[0], sizeof(g_message_text[0]), "%s", first);
@@ -2449,7 +2309,7 @@ static void filesapp_update_progress(void)
     }
     else
     {
-        snprintf(g_op_current_text, sizeof(g_op_current_text), "%s", filesapp_base_name(g_op.current));
+        snprintf(g_op_current_text, sizeof(g_op_current_text), "%s", file_paste_base_name(g_op.current));
     }
     if (done > total)
     {
@@ -2540,7 +2400,7 @@ static void filesapp_finish_op(void)
         break;
     case FILE_COPY_FAILED:
         snprintf(line, sizeof(line), "Cannot %s '%s': %s.", g_op_move ? "move" : "copy",
-                 filesapp_base_name(g_op.failed_path), strerror(g_op.error));
+                 file_paste_base_name(g_op.failed_path), strerror(g_op.error));
         if (g_op_move && g_op.done_items >= g_op.total_items)
         {
             /* The copy is whole; only the originals could not all go. */
@@ -2590,29 +2450,24 @@ static void filesapp_paste(void)
     {
         return;
     }
-    snprintf(g_op_source_name, sizeof(g_op_source_name), "%s", filesapp_base_name(source));
-    filesapp_parent_path(source, source_parent, sizeof(source_parent));
-    if (move && strcmp(source_parent, g_current_path) == 0)
+    snprintf(g_op_source_name, sizeof(g_op_source_name), "%s", file_paste_base_name(source));
+    file_paste_parent(source, source_parent, sizeof(source_parent));
+    switch (file_paste_plan(source, g_current_path, move, g_op_name, sizeof(g_op_name), target, sizeof(target)))
     {
+    case FILE_PASTE_ALREADY_THERE:
         /* Cut and pasted in the same folder: it is already here. */
         g_cut_path[0] = '\0';
         filesapp_refresh_icons();
         filesapp_set_status("It is already in this folder.");
         return;
-    }
-    if (move)
-    {
-        snprintf(g_op_name, sizeof(g_op_name), "%s", g_op_source_name);
-    }
-    else if (file_copy_free_name(g_current_path, g_op_source_name, g_op_name, sizeof(g_op_name)) != 0)
-    {
+    case FILE_PASTE_NO_FREE_NAME:
         filesapp_set_status("Cannot find a free name for the copy.");
         return;
-    }
-    if (file_copy_join(target, sizeof(target), g_current_path, g_op_name) != 0)
-    {
+    case FILE_PASTE_TOO_LONG:
         filesapp_set_status("Path too long.");
         return;
+    default:
+        break;
     }
 
     g_op_move = move;
@@ -2620,19 +2475,7 @@ static void filesapp_paste(void)
     result = file_copy_begin(&g_op, source, target, move ? FILE_COPY_MOVE : 0);
     if (result < 0)
     {
-        if (result == -EINVAL)
-        {
-            snprintf(message, sizeof(message), "Cannot %s '%s' into itself.", move ? "move" : "copy",
-                     g_op_source_name);
-        }
-        else if (result == -EEXIST)
-        {
-            snprintf(message, sizeof(message), "There is already an item named '%s' here.", g_op_name);
-        }
-        else
-        {
-            snprintf(message, sizeof(message), "Cannot paste '%s': %s.", g_op_source_name, strerror(-result));
-        }
+        file_paste_describe(result, move, g_op_source_name, g_op_name, message, sizeof(message));
         filesapp_set_status(message);
         return;
     }
@@ -2645,8 +2488,8 @@ static void filesapp_paste(void)
         return;
     }
     snprintf(g_op_title, sizeof(g_op_title), move ? "Moving..." : "Copying...");
-    snprintf(g_op_route_text, sizeof(g_op_route_text), "From '%s' to '%s'", filesapp_base_name(source_parent),
-             filesapp_base_name(g_current_path));
+    snprintf(g_op_route_text, sizeof(g_op_route_text), "From '%s' to '%s'", file_paste_base_name(source_parent),
+             file_paste_base_name(g_current_path));
     g_op_time_text[0] = '\0';
     filesapp_update_progress();
     g_op_dialog.title = g_op_title;
@@ -2842,16 +2685,14 @@ static int g_drag_y;
 static void filesapp_drag_selected(void)
 {
     char path[FILESAPP_PATH_CAPACITY];
-    char uri[FILESAPP_URI_CAPACITY];
-    char list[FILESAPP_URI_CAPACITY + 2];
+    char list[FILE_PASTE_LIST_CAPACITY];
     struct sxgui_clipboard_format formats[2];
 
     if (!filesapp_take_subject() || !filesapp_subject_path(path, sizeof(path)) ||
-        filesapp_uri_from_path(path, uri, sizeof(uri)) != 0)
+        file_paste_list_from_path(path, list, sizeof(list)) < 0)
     {
         return;
     }
-    snprintf(list, sizeof(list), "%s\r\n", uri);
     formats[0].name = SAVANXP_CLIPBOARD_URI_LIST;
     formats[0].data = list;
     formats[0].length = (unsigned int)strlen(list);
@@ -3507,37 +3348,9 @@ static void filesapp_copy_engine_selftest(void)
     filesapp_copy_check(!filesapp_test_exists(FILESAPP_TEST_ROOT), "remove the scratch tree");
 }
 
-static void filesapp_uri_selftest(void)
-{
-    char uri[FILESAPP_URI_CAPACITY];
-    char path[FILESAPP_PATH_CAPACITY];
-    static const char k_list[] = "# a comment\r\nfile:///users/user/My%20notes.txt\r\n";
-    static const char k_two[] = "file:///a\r\nfile:///b\r\n";
-
-    filesapp_copy_check(filesapp_uri_from_path("/users/user/My notes \xc3\xbc.txt", uri, sizeof(uri)) == 0 &&
-                            strcmp(uri, "file:///users/user/My%20notes%20%C3%BC.txt") == 0,
-                        "a path becomes a percent-encoded URI");
-    filesapp_copy_check(filesapp_path_from_uri(uri, strlen(uri), path, sizeof(path)) == 0 &&
-                            strcmp(path, "/users/user/My notes \xc3\xbc.txt") == 0,
-                        "the URI decodes back to the path");
-    filesapp_copy_check(filesapp_path_from_uri("file://localhost/tmp/a", 22, path, sizeof(path)) == 0 &&
-                            strcmp(path, "/tmp/a") == 0,
-                        "a localhost URI is read");
-    filesapp_copy_check(filesapp_path_from_uri("http://host/a", 13, path, sizeof(path)) != 0 &&
-                            filesapp_path_from_uri("file:///a%00b", 13, path, sizeof(path)) != 0 &&
-                            filesapp_path_from_uri("file://other/a", 14, path, sizeof(path)) != 0,
-                        "another scheme, another host and a NUL are refused");
-    filesapp_copy_check(filesapp_path_from_list(k_list, (int)sizeof(k_list) - 1, path, sizeof(path)) == 1 &&
-                            strcmp(path, "/users/user/My notes.txt") == 0,
-                        "a list skips its comments");
-    filesapp_copy_check(filesapp_path_from_list(k_two, (int)sizeof(k_two) - 1, path, sizeof(path)) == -1,
-                        "a list of two is not taken yet");
-}
-
 static int filesapp_copy_selftest(void)
 {
     g_copy_failures = 0;
-    filesapp_uri_selftest();
     filesapp_copy_engine_selftest();
     printf("FILESAPP SMOKE copy checks done, %d failed\n", g_copy_failures);
     return g_copy_failures;

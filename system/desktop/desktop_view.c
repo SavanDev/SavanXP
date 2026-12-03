@@ -23,7 +23,8 @@
  * Mouse: click selects, double click opens, dragging moves an icon to
  * another cell, a right click opens the icon's or the background's menu.
  * Keyboard, once the background has the focus: the arrows, Enter, Delete,
- * F2 (rename in place), F5, Shift+F10 or the Menu key, and a letter to jump.
+ * F2 (rename in place), F5, Shift+F10 or the Menu key, a letter to jump, and
+ * Ctrl+X, Ctrl+C and Ctrl+V to cut, copy and paste (desktop_transfer.c).
  *
  * No malloc for the items: a fixed pool with each icon's pixels inside.
  */
@@ -41,6 +42,8 @@
 #define VIEW_DRAG_THRESHOLD 4
 #define VIEW_DOUBLE_CLICK_MS 450ul
 #define VIEW_RESCAN_MS 2000ul
+/* How soon a cut icon stops being faded after something else is copied. */
+#define VIEW_CLIPBOARD_CHECK_MS 500ul
 #define VIEW_POSITIONS_NAME "desktopicons.ini" /* in the profile: shell_io_settings_path */
 #define VIEW_POSITIONS_MAX_BYTES 4096
 
@@ -83,6 +86,12 @@ static char g_edit[VIEW_NAME_CAPACITY];
 
 /* The item a menu or a question is about. */
 static int g_subject = -1;
+
+/* The icon that was cut, drawn faded while the clipboard still holds what
+ * Cut put there (its sequence has not moved). */
+static char g_cut_name[VIEW_NAME_CAPACITY];
+static uint64_t g_cut_sequence = 0;
+static unsigned long g_next_clipboard_check_ms = 0;
 
 /* Saved cell of each name, read once from the profile. */
 struct view_position
@@ -724,7 +733,8 @@ static void draw_icon_pixels(struct sx_painter *painter, const uint32_t *pixels,
 }
 
 /* A selected icon is tinted with the selection colour, half and half, as
- * Windows draws it. */
+ * Windows draws it; a cut one is at half its opacity, as the Explorer ghosts
+ * it. */
 static void draw_item_icon(struct sx_painter *painter, const struct view_item *item, int x, int y, int selected)
 {
     static uint32_t tinted[VIEW_ICON_SIZE * VIEW_ICON_SIZE];
@@ -733,7 +743,18 @@ static void draw_item_icon(struct sx_painter *painter, const struct view_item *i
     {
         return;
     }
-    if (selected)
+    if (g_cut_name[0] != '\0' && strcmp(item->name, g_cut_name) == 0)
+    {
+        int index;
+
+        for (index = 0; index < VIEW_ICON_SIZE * VIEW_ICON_SIZE; ++index)
+        {
+            uint32_t pixel = item->pixels[index];
+            tinted[index] = (pixel & 0x00FFFFFFu) | (((pixel >> 24) / 2u) << 24);
+        }
+        draw_icon_pixels(painter, tinted, x, y);
+    }
+    else if (selected)
     {
         uint32_t tint = SXGUI_COLOR_SELECT;
         int index;
@@ -869,15 +890,21 @@ void desktop_view_paint(struct sx_painter *painter, const struct savanxp_fb_info
 #define VIEW_CMD_DELETE 11
 #define VIEW_CMD_RENAME 12
 #define VIEW_CMD_EDIT 13
+#define VIEW_CMD_CUT 14
+#define VIEW_CMD_COPY 15
+#define VIEW_CMD_PASTE 16
 
 /* The Command Prompt, as Ctrl+Alt+T opens it (docs/desktop/CONSOLE.md). */
 static const char *k_console_path = "/system/console.sxe";
 /* Display Properties (docs/desktop/DISPLAY_PROPERTIES.md). */
 static const char *k_display_path = "/system/display.sxe";
 
-static const struct sxgui_menu_item k_background_items[] = {
+/* Not const: Paste is enabled while the clipboard holds a file. */
+static struct sxgui_menu_item k_background_items[] = {
     {"Arrange Icons", VIEW_CMD_ARRANGE, 0},
     {"Refresh", VIEW_CMD_REFRESH, 0},
+    {0, 0, 0},
+    {"Paste", VIEW_CMD_PASTE, SXGUI_MENU_DISABLED},
     {0, 0, 0},
     {"New Folder", VIEW_CMD_NEW_FOLDER, 0},
     {"New Text Document", VIEW_CMD_NEW_TEXT, 0},
@@ -897,6 +924,10 @@ static const struct sxgui_menu k_background_menu = {
 static struct sxgui_menu_item k_item_items[] = {
     {"Open", VIEW_CMD_OPEN, 0},
     {"Edit", VIEW_CMD_EDIT, SXGUI_MENU_DISABLED},
+    {0, 0, 0},
+    {"Cut", VIEW_CMD_CUT, 0},
+    {"Copy", VIEW_CMD_COPY, 0},
+    {"Paste", VIEW_CMD_PASTE, SXGUI_MENU_DISABLED},
     {0, 0, 0},
     {"Rename", VIEW_CMD_RENAME, 0},
     {"Delete", VIEW_CMD_DELETE, 0},
@@ -1118,6 +1149,68 @@ static void create_new(int folder)
     begin_rename(index);
 }
 
+/* ---- cut, copy and paste ------------------------------------------------------ */
+
+static void forget_cut(void)
+{
+    if (g_cut_name[0] != '\0')
+    {
+        g_cut_name[0] = '\0';
+        desktop_repaint_background();
+    }
+}
+
+static void put_item(int index, int cut)
+{
+    if (index < 0 || !g_items[index].used)
+    {
+        return;
+    }
+    if (desktop_clipboard_put(g_items[index].path, cut) != 0)
+    {
+        desktop_confirm("Desktop", "Cannot put it on the clipboard.", 0, 0);
+        return;
+    }
+    g_cut_name[0] = '\0';
+    if (cut)
+    {
+        snprintf(g_cut_name, sizeof(g_cut_name), "%s", g_items[index].name);
+        g_cut_sequence = desktop_clipboard_sequence();
+    }
+    desktop_repaint_background();
+}
+
+static int can_paste(void)
+{
+    char source[SHORTCUT_PATH_CAPACITY];
+    int move = 0;
+
+    return !desktop_transfer_running() && desktop_clipboard_source(source, sizeof(source), &move) > 0;
+}
+
+/* Paste into `folder`: the Desktop folder, or a folder on it. */
+static void paste_into(const char *folder)
+{
+    char source[SHORTCUT_PATH_CAPACITY];
+    int move = 0;
+    int found = desktop_clipboard_source(source, sizeof(source), &move);
+
+    if (found < 0)
+    {
+        desktop_confirm("Desktop", "Paste takes one item at a time.", 0, 0);
+        return;
+    }
+    if (found == 0)
+    {
+        return;
+    }
+    if (desktop_transfer_start(source, folder, move) == 1)
+    {
+        /* Cut and pasted where it already is. */
+        forget_cut();
+    }
+}
+
 static void run_command(int id)
 {
     switch (id)
@@ -1165,6 +1258,23 @@ static void run_command(int id)
             ask_delete(g_subject);
         }
         break;
+    case VIEW_CMD_CUT:
+    case VIEW_CMD_COPY:
+        if (subject_valid())
+        {
+            put_item(g_subject, id == VIEW_CMD_CUT);
+        }
+        break;
+    case VIEW_CMD_PASTE:
+        if (g_subject < 0)
+        {
+            paste_into(g_folder);
+        }
+        else if (subject_valid() && g_items[g_subject].is_dir)
+        {
+            paste_into(g_items[g_subject].path);
+        }
+        break;
     default:
         break;
     }
@@ -1174,16 +1284,21 @@ static void run_command(int id)
 /* The menu for the item under (x, y), or the background's. */
 static void show_menu(int index, int x, int y)
 {
+    int paste = can_paste();
+
     g_subject = index;
     if (index >= 0)
     {
         g_selected = index;
         desktop_repaint_background();
         k_item_items[1].flags = shortcut_can_edit_path(g_items[g_subject].path) ? 0 : SXGUI_MENU_DISABLED;
+        /* Paste on an icon goes into it: only a folder takes it. */
+        k_item_items[5].flags = paste && g_items[g_subject].is_dir ? 0 : SXGUI_MENU_DISABLED;
         desktop_context_menu(&k_item_menu, run_command, x, y);
     }
     else
     {
+        k_background_items[3].flags = paste ? 0 : SXGUI_MENU_DISABLED;
         desktop_context_menu(&k_background_menu, run_command, x, y);
     }
 }
@@ -1416,6 +1531,27 @@ uint32_t desktop_view_key(const struct savanxp_input_event *event)
     {
         return rename_key(event);
     }
+    /* Ctrl+X, Ctrl+C and Ctrl+V: the selected icon, and the desktop itself
+     * for a paste, as the Windows desktop takes it. */
+    if ((event->modifiers & (SAVANXP_KEY_MOD_CTRL | SAVANXP_KEY_MOD_ALT | SAVANXP_KEY_MOD_SHIFT)) ==
+        SAVANXP_KEY_MOD_CTRL)
+    {
+        int letter = event->ascii >= 'A' && event->ascii <= 'Z' ? event->ascii - 'A' + 'a' : event->ascii;
+
+        if (letter == 'x' || letter == 'c')
+        {
+            put_item(g_selected, letter == 'x');
+            return DESKTOP_ACTION_REPAINT;
+        }
+        if (letter == 'v')
+        {
+            if (!desktop_transfer_running())
+            {
+                paste_into(g_folder);
+            }
+            return DESKTOP_ACTION_REPAINT;
+        }
+    }
     switch (event->key)
     {
     case SAVANXP_KEY_LEFT:
@@ -1498,18 +1634,61 @@ void desktop_view_resize(const struct savanxp_fb_info *info)
     clamp_into_screen();
 }
 
+/* A transfer that ended changed the folder: the item it made is selected. */
+static int transfer_ended(void)
+{
+    int index;
+
+    if (!desktop_transfer_tick())
+    {
+        return 0;
+    }
+    if (rescan())
+    {
+        save_positions();
+    }
+    index = find_item(desktop_transfer_name());
+    if (index >= 0)
+    {
+        g_selected = index;
+    }
+    return 1;
+}
+
+/* The cut icon stops being faded once the clipboard changed: what was cut
+ * was pasted, or something else was copied, by any program. */
+static int check_cut(unsigned long now)
+{
+    if (g_cut_name[0] == '\0' || now < g_next_clipboard_check_ms)
+    {
+        return 0;
+    }
+    g_next_clipboard_check_ms = now + VIEW_CLIPBOARD_CHECK_MS;
+    if (desktop_clipboard_sequence() == g_cut_sequence && find_item(g_cut_name) >= 0)
+    {
+        return 0;
+    }
+    g_cut_name[0] = '\0';
+    return 1;
+}
+
 int desktop_view_tick(void)
 {
     unsigned long now = desktop_uptime_ms();
+    int changed = transfer_ended() | check_cut(now);
 
+    if (changed)
+    {
+        g_next_scan_ms = now + VIEW_RESCAN_MS;
+    }
     if (now < g_next_scan_ms || g_dragging || g_editing >= 0)
     {
-        return 0;
+        return changed;
     }
     g_next_scan_ms = now + VIEW_RESCAN_MS;
     if (!g_folder_ready)
     {
         ensure_folder();
     }
-    return rescan();
+    return rescan() | changed;
 }

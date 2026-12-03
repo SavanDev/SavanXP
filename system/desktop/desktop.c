@@ -80,6 +80,7 @@ static const struct desktop_popup_ops *const k_popup_ops[DESKTOP_POPUP_COUNT] = 
     &desktop_confirm_ops,
     &desktop_shutdown_ops,
     &desktop_submenu_ops,
+    &desktop_progress_ops,
 };
 
 /* The connection: the background is its main window. */
@@ -173,7 +174,7 @@ static struct desktop_popup_slot *slot_for(enum desktop_popup popup)
      * the desktop uses them all, so the context menu takes the Start menu's
      * slot: as on Windows, opening either closes the other. */
     if (popup == DESKTOP_POPUP_START_MENU || popup == DESKTOP_POPUP_CONTEXT_MENU || popup == DESKTOP_POPUP_CONFIRM ||
-        popup == DESKTOP_POPUP_SHUTDOWN)
+        popup == DESKTOP_POPUP_SHUTDOWN || popup == DESKTOP_POPUP_PROGRESS)
     {
         return &g_start_menu;
     }
@@ -338,11 +339,13 @@ void desktop_toggle_popup(enum desktop_popup popup)
     }
 }
 
-/* The menus. A question stays until it is answered. */
+/* The menus. A question stays until it is answered, and a copy's progress
+ * while it runs. */
 void desktop_close_popups(void)
 {
     if (!(g_start_menu.open &&
-          (g_start_menu.kind == DESKTOP_POPUP_CONFIRM || g_start_menu.kind == DESKTOP_POPUP_SHUTDOWN)))
+          (g_start_menu.kind == DESKTOP_POPUP_CONFIRM || g_start_menu.kind == DESKTOP_POPUP_SHUTDOWN ||
+           g_start_menu.kind == DESKTOP_POPUP_PROGRESS)))
     {
         close_slot(&g_start_menu);
     }
@@ -576,6 +579,11 @@ static void handle_desktop_key(const struct savanxp_input_event *event)
     if (g_start_menu.open && g_start_menu.kind == DESKTOP_POPUP_SHUTDOWN)
     {
         apply_actions(desktop_shutdown_key(event), &g_start_menu);
+        return;
+    }
+    if (g_start_menu.open && g_start_menu.kind == DESKTOP_POPUP_PROGRESS)
+    {
+        apply_actions(desktop_progress_key(event), &g_start_menu);
         return;
     }
     if ((desktop_view_key(event) & DESKTOP_ACTION_REPAINT) != 0)

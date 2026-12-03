@@ -81,7 +81,10 @@ enum desktop_popup
     DESKTOP_POPUP_SHUTDOWN = 7,
     /* The Start menu's cascade (Programs, Settings), in the tray's window. */
     DESKTOP_POPUP_SUBMENU = 8,
-    DESKTOP_POPUP_COUNT = 9,
+    /* A copy or a move under way (desktop_transfer.c), in the Start menu's
+     * window like the questions. */
+    DESKTOP_POPUP_PROGRESS = 9,
+    DESKTOP_POPUP_COUNT = 10,
 };
 
 /* Bits a module's pointer or tick handler returns. */
@@ -135,6 +138,7 @@ extern const struct desktop_popup_ops desktop_contextmenu_ops;
 extern const struct desktop_popup_ops desktop_confirm_ops;
 extern const struct desktop_popup_ops desktop_shutdown_ops;
 extern const struct desktop_popup_ops desktop_submenu_ops;
+extern const struct desktop_popup_ops desktop_progress_ops;
 
 /* desktop_contextmenu.c: shows `menu` at the screen point (x, y); the id of
  * the item chosen goes to `command` once the menu is closed. */
@@ -179,6 +183,28 @@ void desktop_startmenu_set_show_edition(int show);
 void desktop_startmenu_submenu_entered(void);
 void desktop_startmenu_submenu_closed(void);
 
+/* desktop_transfer.c: files cut, copied and pasted, with Files' formats and
+ * copy engine (docs/desktop/DESKTOP_ICONS.md, "Cut, Copy and Paste"). */
+/* Puts the file at `path` on the clipboard, cut (`move`) or copied. 0, or -1. */
+int desktop_clipboard_put(const char *path, int move);
+/* What the clipboard offers to paste: 1 with a path (and whether it was cut),
+ * 0 with none, -1 with several items. */
+int desktop_clipboard_source(char *path, size_t capacity, int *move);
+/* The clipboard's sequence, which rises with every change; 0 unread. */
+uint64_t desktop_clipboard_sequence(void);
+/* Copies or moves `source` into `folder`, as Paste in Files does: in the call
+ * for a moment, then on behind the progress dialog. 0 when it started or is
+ * done, 1 for a move into the folder it is in, -1 when refused (the person
+ * was told). */
+int desktop_transfer_start(const char *source, const char *folder, int move);
+int desktop_transfer_running(void);
+/* Carries a transfer on, every loop. 1 once one ended since the last call:
+ * the folders it touched changed. */
+int desktop_transfer_tick(void);
+/* The name the last transfer gave its item where it went. */
+const char *desktop_transfer_name(void);
+/* The progress dialog's keys: Esc, Enter and Space cancel. */
+uint32_t desktop_progress_key(const struct savanxp_input_event *event);
 /* desktop_view.c: the icons on the background (docs/desktop/DESKTOP_ICONS.md). */
 void desktop_view_init(const struct savanxp_fb_info *info);
 void desktop_view_resize(const struct savanxp_fb_info *info);

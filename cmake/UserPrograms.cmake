@@ -532,6 +532,7 @@ savanxp_program(NAME aboutapp DEPENDS libgfx2d libsxfont libsxgui libsxgfx LINK_
 savanxp_program(NAME filesapp DEPENDS libgfx2d libsxfont libsxgui libsxgfx LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/filesapp.c
     system/shell/file_copy.c
+    system/shell/file_paste.c
     subsystems/posix/userland/file_copy_io_posix.c
     system/shell/file_assoc.c
     system/gfx/mime_icon.c
