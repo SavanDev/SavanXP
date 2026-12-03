@@ -85,6 +85,9 @@ changes not released yet; each released version has its own file in
 - **Win32 programs draw TrueType text: `gdi32` over `libsxfont` through `winhost`, with Windows XP's metrics.** Any size,
   style and charset from `/system/fonts` and `C:\windows\fonts`: `ExtTextOutW`, `GetCharWidthW`, `GetOutlineTextMetricsW`,
   `EnumFontFamiliesExW`, `StretchDIBits`, `CreatePen`; fixture `text.exe`. [Text](docs/userland/WIN32.md#user32-and-gdi32).
+- **Win32 programs get the common controls' status bar: `msctls_statusbar32` in SSW's `comctl32.dll` (WP8a).** Parts,
+  texts, owner-drawn parts, the simple mode and the size grip as Windows XP draws them; `SystemParametersInfoW`
+  answers `SPI_GETNONCLIENTMETRICS`. Fixture `statusbar.exe`. [Status bar](docs/userland/WIN32.md#status-bar).
 - **Win32 programs get a RichEdit control: SSW's own `msftedit.dll` with `RICHEDIT50W` (WP7).** Text, lines,
   caret, selections, scrolling, undo and redo, `EN_` notifications, character and paragraph formats (`EM_SETCHARFORMAT`,
   `EM_SETPARAFORMAT`, `EM_SETTARGETDEVICE`) drawn on screen, `EM_STREAMIN`/`EM_STREAMOUT` in text, UTF-16 and RTF,

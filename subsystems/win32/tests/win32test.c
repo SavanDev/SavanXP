@@ -30,7 +30,8 @@
  * Symbol), richstream.exe, richfind.exe, and the clipboard across
  * subsystems -- "clip.exe put" leaves its formats, this program (a SUN one)
  * checks them on /dev/clipboard and leaves the same set itself, and
- * "clip.exe get" must then print what Windows XP printed after put.
+ * "clip.exe get" must then print what Windows XP printed after put -- and
+ * then statusbar.exe, plain and with "ink".
  *
  * With --drop it runs win32-drop (docs/desktop/DRAG_AND_DROP.md): it starts
  * windowd and "clip.exe drop", logging "WIN32 DROP READY", and once its
@@ -115,6 +116,9 @@ static const fixture k_windowed[] = {
     {"richfind.exe", "richfind.out", 0u, 0, 0, 0},
 };
 static const fixture k_clip_put = {"clip.exe", "clip-put.out", 0u, 0, 0, 0};
+/* The status bar, and with "ink" where its texts land in Liberation Sans. */
+static const fixture k_statusbar = {"statusbar.exe", "statusbar.out", 0u, 0, 0, 0};
+static const fixture k_statusbar_ink = {"statusbar.exe", "statusbar-ink.out", 0u, 0, 0, 0};
 /* gdi32's text over the host's faces in /system/fonts; text-savanxp.out is
  * the host harness's, which tests/host/win32_harness_test.py holds against
  * Windows XP's (docs/userland/WIN32.md, "Text"). */
@@ -638,5 +642,7 @@ int main(int argc, char **argv) {
     failures += !clip_across();
     failures += !run_with(&k_clip_get, "get");
     failures += !run_with(&k_text, "liberation");
+    failures += !run(&k_statusbar);
+    failures += !run_with(&k_statusbar_ink, "ink");
     sxn_exit(failures == 0 ? 0 : 1);
 }

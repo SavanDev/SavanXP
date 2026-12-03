@@ -17,6 +17,7 @@ typedef unsigned int UINT;
 typedef int INT;
 typedef int *LPINT;
 typedef unsigned long ULONG_PTR;
+typedef long LONG_PTR;
 typedef ULONG_PTR DWORD_PTR;
 typedef ULONG_PTR SIZE_T;
 typedef char CHAR;
@@ -362,6 +363,33 @@ typedef struct tagDRAWITEMSTRUCT {
     RECT rcItem;
     ULONG_PTR itemData;
 } DRAWITEMSTRUCT, *LPDRAWITEMSTRUCT;
+
+/* SystemParametersInfoW's SPI_GETNONCLIENTMETRICS. */
+#define SPI_GETNONCLIENTMETRICS 0x0029
+typedef struct tagNONCLIENTMETRICSW {
+    UINT cbSize;
+    int iBorderWidth;
+    int iScrollWidth;
+    int iScrollHeight;
+    int iCaptionWidth;
+    int iCaptionHeight;
+    LOGFONTW lfCaptionFont;
+    int iSmCaptionWidth;
+    int iSmCaptionHeight;
+    LOGFONTW lfSmCaptionFont;
+    int iMenuWidth;
+    int iMenuHeight;
+    LOGFONTW lfMenuFont;
+    LOGFONTW lfStatusFont;
+    LOGFONTW lfMessageFont;
+} NONCLIENTMETRICSW;
+
+/* The header of every WM_NOTIFY (winuser.h's). */
+typedef struct tagNMHDR {
+    HWND hwndFrom;
+    UINT_PTR idFrom;
+    UINT code;
+} NMHDR;
 
 typedef struct tagINITCOMMONCONTROLSEX {
     DWORD dwSize;
@@ -953,6 +981,7 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 #define SIZE_MAXIMIZED 2
 
 #define HTCLIENT 1
+#define HTBOTTOMRIGHT 17
 #define MA_ACTIVATE 1
 
 #define MK_LBUTTON 0x0001
@@ -1617,6 +1646,7 @@ typedef struct {
 #define SM_CYCAPTION 4
 #define SM_CXBORDER 5
 #define SM_CYBORDER 6
+#define SM_CYSMICON 50
 #define SM_CXDLGFRAME 7
 #define SM_CYDLGFRAME 8
 #define SM_CYVTHUMB 9

@@ -553,13 +553,25 @@ the build host, documents written by Windows XP's WordPad among them.
 
 ### WP8 — common controls and dialogs
 
-Size L.
+Size L, in parts, each its own commits, a fixture for each run on Windows
+XP: 8a the status bar; 8b the toolbar, image lists and tooltips; 8c the tab
+control and `PropertySheetW`; 8d Find, Replace and Font; 8e Open, Save As,
+`GetFileTitleW`, Page Setup and `PrintDlgExW`.
 
 - `comctl32`: `ToolbarWindow32` (bitmap strips, separators, combo boxes
   inside it, tooltips), `msctls_statusbar32` (parts and the simple mode for
   menu help), `tooltips_class32`, image lists, `PropertySheetW` with
   `SysTabControl32`. Drawn in the classic style; the manifest's request for
   version 6 is accepted.
+
+  **8a done (2026-12-03).** `statusbar.exe` sets and reads back parts,
+  texts of every kind, an owner-drawn part, the simple mode, a minimum
+  height and a font, clicks each part and asks where the grip is; SSW's
+  `msctls_statusbar32` answers byte for byte as Windows XP RTM's
+  `comctl32.dll` did, pixels outside the text included, and its texts land
+  where XP's do in Liberation Sans (`win32-harness-test`, `win32-hello`;
+  [WIN32.md](../../userland/WIN32.md#status-bar)). `user32` answers
+  `SPI_GETNONCLIENTMETRICS`, which MFC makes the bar's font from.
 - `comdlg32`: `ChooseFontW`; `FindTextW` and `ReplaceTextW`, modeless, with
   `FINDMSGSTRING`; `GetOpenFileNameW` and `GetSaveFileNameW`, drawn here
   (D2), with their list of types, `DEFAULTFORMATDIALOG` appended to Save

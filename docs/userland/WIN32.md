@@ -267,7 +267,7 @@ in Western European languages.
 | `gdi32.dll` | The matrix's twenty-seven: `GetStockObject`, `SelectObject`, `DeleteObject`, `CreateSolidBrush`, `SetBrushOrgEx`, `PatBlt`, `SetROP2`, `MoveToEx`, `LineTo`, `LineDDA`, `SetPixel`, `GetPixel`, `PtVisible`, `GetDeviceCaps`, `CreateFontW`, `TextOutW`, `SetTextColor`, `SetBkColor`, `GetTextExtentPoint32W`, `GetTextMetricsW`, `CreateCompatibleDC`, `DeleteDC`, `CreateCompatibleBitmap`, `BitBlt`, `StretchBlt`, `GetObjectA`, `GetDCOrgEx`; for WordPad, `GetObjectW` and `CreateFontIndirectW`; private: `SxwCreateSurfaceDC`, `SxwSurfaceOfDC`, `SxwCreateBitmapFromDIB`, `SxwSetBkMode` |
 | `user32.dll` | The matrix's sixty-two: windows and messages (classes, creation and destruction, showing, moving, enabling, focus, the message calls, painting, capture, keys, timers, the rectangle helpers, `DrawTextW`, `FrameRect`, `InvertRect`, `GetSysColor`, `SetCursorPos`, `ShowCursor`), resources (`LoadBitmapA` and `W`, `LoadStringW`, `LoadStringA`, `LoadIconW`, `LoadCursorW`, `LoadImageW`, `LoadAcceleratorsW`, `TranslateAcceleratorW`), menus (`GetMenu`, `EnableMenuItem`), dialogs (`DialogBoxParamW`, `EndDialog`, `GetDlgItem`, `CheckDlgButton`, `IsDlgButtonChecked`, `CheckRadioButton`, `MessageBoxW`) and `WinHelpW`; for WordPad, `GetSystemMetrics`, `GetSysColorBrush`, `RegisterClipboardFormatW`, `FindWindowW`, `GetActiveWindow`, `GetCursorPos`, `wsprintfW` and the rest of the rectangle helpers; the full list is `dlls/user32/user32.def`. Private: `SxwDialogBoxIndirectParamW` |
 | `shell32.dll` | `ShellAboutW` |
-| `comctl32.dll` | `InitCommonControlsEx`, which registers nothing: Solitaire uses no common control |
+| `comctl32.dll` | `InitCommonControlsEx`; the classes are registered when it loads, the status bar since WP8a ([Common controls](#common-controls)). Solitaire uses no common control |
 | `ole32.dll` | `OleInitialize`, `OleUninitialize`, `CoRegisterMessageFilter`, `CoTaskMemAlloc`, `CoTaskMemFree`: the minimum WordPad and MFC need ([WIN32_WORDPAD_ROADMAP.md](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md#ole-is-the-minimum-wordpad-and-mfc-need)) |
 | `shlwapi.dll` | `PathFindFileNameW` |
 | `comdlg32.dll` | `PrintDlgW`, which finds no printer, and `CommDlgExtendedError` ([WordPad](#wordpad)) |
@@ -529,7 +529,12 @@ The rules the host follows, each measured on Windows XP RTM with
   Grey edges are drawn where the face's `gasp` asks for them, in sixteenths
   of coverage blended in linear light with a gamma of 2.3, XP's standard
   smoothing; `SystemParametersInfoW` answers `SPI_GETFONTSMOOTHING` 1 and
-  `SPI_GETFONTSMOOTHINGTYPE` `FE_FONTSMOOTHINGSTANDARD`.
+  `SPI_GETFONTSMOOTHINGTYPE` `FE_FONTSMOOTHINGSTANDARD`, and
+  `SPI_GETNONCLIENTMETRICS` Windows XP's classic metrics (borders 1, scroll
+  bars 16, captions 18 and small ones 12 by 15, menus 18) with Tahoma at
+  -11 for every font, bold for the captions, `DEFAULT_CHARSET`; a `cbSize`
+  other than the structure's fails. MFC makes its status bar's font from
+  `lfStatusFont`.
 - **Enumeration.** `EnumFontFamiliesExW` gives one entry per charset the
   face's code-page ranges hold, in XP's order (Western, Hebrew, Arabic,
   Greek, Turkish, Baltic, Central European, Cyrillic, Vietnamese, ...),
@@ -1238,6 +1243,65 @@ scrolling, and the I-beam pointer,
 which waits for `SetCursor` (only declared). Inside WordPad's process the
 DLL does not load yet: see [WordPad](#wordpad).
 
+## Common controls
+
+`dlls/comctl32/` is SSW's `comctl32.dll` (WP8), drawn as Windows XP's
+version 5 draws them: the classic look a program without a manifest gets.
+The classes are registered when the DLL loads, as Windows XP's are, and
+`InitCommonControlsEx` only checks its argument. A control asks its parent
+`WM_NOTIFYFORMAT` (`NF_QUERY`) while it is created, and notifies with
+`WM_NOTIFY` and the `NM_` codes. Each rule below is what Windows XP's
+`comctl32.dll` answered and drew for the fixtures; their outputs, pixels
+outside the text included, are byte for byte that DLL's.
+
+### Status bar
+
+`status.c`, `msctls_statusbar32` (WP8a), as `statusbar.exe` measured it.
+
+- **Size and place.** The height follows the font: its line, its internal
+  leading (2 without one) and a border above and below, at least a small
+  icon's 16 rows with them and at least `SB_SETMINHEIGHT`'s, plus the two
+  rows above the parts: 20 with the default font, Tahoma at -11 from
+  `SPI_GETNONCLIENTMETRICS`, which `WM_GETFONT` answers. The bar sits along
+  the parent's bottom (or top, `CCS_TOP`) across its whole width, when it
+  is made, on `WM_SIZE` and on `WM_SETFONT`; `SB_SETMINHEIGHT` waits for the
+  next `WM_SIZE`. With `CCS_NORESIZE` the program places it, as MFC's
+  `CStatusBar` does.
+- **Parts.** `SB_SETPARTS` takes 1 to 255 right edges (-1 for the right
+  side) and forgets the texts of parts it drops; `SB_GETBORDERS` answers 0,
+  2 and 2. A part starts two pixels after the one before and runs from row 2
+  to the bottom; `SB_GETRECT` keeps it 15 pixels from the right side, grip
+  or not, and fails in the simple mode. Each part is drawn with a thin
+  sunken edge (`SBT_POPOUT`: `BDR_RAISEDINNER`, light above and shadow
+  below; `SBT_NOBORDERS`: none), a part ending at -1 to the right side.
+- **Texts.** `SB_SETTEXTW` (`WM_SETTEXT` for part 0) paints the part at
+  once without erasing it, so a part that turns `SBT_NOBORDERS` keeps its
+  old edge until the bar is erased, as on Windows XP. The text keeps two
+  pixels from each side of the part, centred in its height; a tab moves
+  what follows to the centre and a second to the right
+  (`SBT_NOTABPARSING`: neither). `SB_GETTEXTW` and `SB_GETTEXTLENGTHW`
+  answer the length and, above it, the type; an owner-drawn part
+  (`SBT_OWNERDRAW`) answers its data, sends its parent `WM_DRAWITEM` with
+  the part inside its edge as `rcItem` (`CtlType`, `itemAction` and
+  `itemState` are not set on Windows XP), and its length is the type alone.
+- **The simple mode** (`SB_SIMPLE`, MFC's menu help) draws one sunken part
+  across the bar with the text of part 255 (`SB_SIMPLEID`), which is not
+  read back; entering and leaving it sends `SBN_SIMPLEMODECHANGE`, and the
+  parts keep their texts.
+- **The grip**, a 12-pixel square of diagonals (one highlight pixel, two
+  shadow, one face) in the bottom-right 13 pixels, is drawn with
+  `SBARS_SIZEGRIP`, and without it when the parent can be resized and the
+  bar sits in its bottom-right corner; not while the parent is maximized
+  (not measured). Where it is drawn, the rightmost 14 pixels answer
+  `WM_NCHITTEST` with `HTBOTTOMRIGHT`.
+- **The pointer.** Releasing a button sends `NM_CLICK` or `NM_RCLICK`, a
+  double click `NM_DBLCLK` or `NM_RDBLCLK`, with an `NMMOUSE` holding the
+  part (255 in the simple mode, -2 past the last) and the point;
+  `dwItemData` and `dwHitInfo` are not set on Windows XP.
+
+Not written: icons in parts (`SB_SETICON`) and the tooltips of
+`SBARS_TOOLTIPS`, which WordPad does not use.
+
 ## The registry
 
 `HKEY_CURRENT_USER` is one text file per user, kept by the host
@@ -1320,6 +1384,7 @@ Each fixture is built here and runs unchanged on Windows XP.
 | `richformat.exe` | WP7b: `RICHEDIT50W` as for `richedit.exe`, every structure it fills first filled with `0x5a`. The default formats before and after `WM_SETFONT`; sizes of `CHARFORMAT2W`, `CHARFORMATW` and `PARAFORMAT2` that are refused or taken; character formats set by range and read back character by character as runs, ranges that disagree, the format at each caret position, `SCF_DEFAULT`, `SCF_ALL` and `SCF_WORD`; undo and redo of format changes and of formatted text; the format typed, replaced and set at a collapsed selection; paragraph formats set and read per paragraph, split and joined; then where each line lands with sizes, alignment, indents, tab stops, a bullet, spacing and the three wrap modes, with every `WM_COMMAND` and `WM_NOTIFY` its parent gets | Microsoft's own `msftedit.dll` on Windows XP RTM: `expected/richformat.out`, status 0. The harness and `winhost` print `richformat-savanxp.out`, the same but for the bulleted lines (Symbol, see [RichEdit](#richedit)), which `win32_richformat_compare.py` holds to it |
 | `richstream.exe` | WP7c: `RICHEDIT50W` as for `richformat.exe`, with `WM_SETFONT`'s Liberation Sans. Text, UTF-16 and RTF streamed out, whole, by selection and to a callback that fails; text streamed in whole over formatted text, in pieces that split a CR LF, as UTF-16 and Windows-1252, by selection and undone, from a callback that fails, empty; RTF out of formatted text (every effect at once, the line spacing rules, a bullet, hidden text, a soft line break), whole and by selection; RTF documents read and shown (text, runs, paragraphs, the RTF written back): fonts and colours, escapes, groups to skip, paragraphs, a picture, an object, text that is not RTF, a document cut short, `\deff`, nothing, in pieces, and by selection; copy and paste of RTF. Each callback call is written with its size. "`richstream.exe corpus` FILES" reads each file as RTF, shows it, writes it and reads and writes that again | Microsoft's own `msftedit.dll` on Windows XP RTM: `expected/richstream.out` and, with the corpus of `fixtures/richstream/corpus/` (documents Windows XP's control and WordPad wrote, and one by hand), `expected/richstream-corpus.out`, status 0 |
 | `richfind.exe` | WP7d: `RICHEDIT50W` as for `richstream.exe`, without a font, the clipboard emptied first. Text found by `EM_FINDTEXT`, `EM_FINDTEXTW`, `EM_FINDTEXTEX` (with an ANSI and a wide string) and `EM_FINDTEXTEXW`, down and up, by case and whole word, in ranges of every shape, and every match in turn; Find Next, Replace and Replace All as MFC's `CRichEditView` does them, with `EM_EXGETSEL`, `EM_GETSELTEXT`, `EM_HIDESELECTION` and `EM_REPLACESEL`, and undo after; `EM_GETOLEINTERFACE`'s object, its references, interfaces and methods, kept past the window's end; a logging `IRichEditOleCallback` set, set again and set to NULL, through focus, copy, cut, paste, `EM_CANPASTE`, `EM_PASTESPECIAL`, pastes the callback refuses, the right button, `WM_CONTEXTMENU`, an `\object` read in and the window's end, the clipboard's `IDataObject` asked for its formats. The parent writes the notifications | Microsoft's own `msftedit.dll` on Windows XP RTM: `expected/richfind.out`, status 0 |
+| `statusbar.exe` | WP8a: `SPI_GETNONCLIENTMETRICS`; `msctls_statusbar32` in a resizable window, aligned by the control, at the top, without the grip style, placed as MFC places it, and in a child window the program resizes. Parts set and read back (borders, rectangles, texts and their types, past the end, none, too many), texts of every kind (plain, `SBT_NOBORDERS`, `SBT_POPOUT`, tabs, `SBT_NOTABPARSING`, owner-drawn), `WM_SETTEXT`, the simple mode, `SB_SETMINHEIGHT`, a font, `WM_NCHITTEST` across the grip, both buttons clicked and double-clicked on each part (mouse messages posted to it), and the control's pixels row by row with its texts empty. With `ink`, Liberation Sans at -11 and -20 in it and the box of each text's ink, left, centred, right, in three places, without tabs and in the simple mode. The parent writes `WM_NOTIFYFORMAT`, `WM_NOTIFY` and `WM_DRAWITEM` | Windows XP RTM's own `comctl32.dll`: `expected/statusbar.out` and `expected/statusbar-ink.out`, status 0 |
 
 The bytes Windows XP wrote are kept in `subsystems/win32/fixtures/expected/`
 (`-text` in `.gitattributes`: CRLF and Windows-1252 as they came). Both hosts'
@@ -1378,6 +1443,7 @@ these files built with Clang and lld 23.1.4:
 | `richformat.exe` | `32dd28b9ace67e8585a349795f08c655bb99992b9cf9a14f3e24f444c544e6d4` (2026-12-02, on the English Windows XP, with the user's `msftedit.dll` beside it) |
 | `richstream.exe` | `b599dbe6afd040ccf6e6efeb501e882d15583f8e7f359a299a644ec05eba13d7` (2026-12-02, on the English Windows XP, with the user's `msftedit.dll` and the corpus beside it) |
 | `richfind.exe` | `7a20ee50ed8a7407cafd753668b64f3cec9308e98016fb01bbeaf1839dde68fd` (2026-12-02, on the English Windows XP, with the user's `msftedit.dll` beside it) |
+| `statusbar.exe` | `176aa18a84c4773fad113016f08c62052e01c99efd644457375a244573fd5a11` (2026-12-03, on the English Windows XP, its own `comctl32.dll`, with `LSANS.TTF` beside it) |
 
 A different compiler version may change the bytes, not the behaviour; when
 a fixture changes, it is run on Windows XP again and this table follows. The
@@ -1866,7 +1932,8 @@ windowed ones, `hooks.exe`, `clip.exe`, `richedit.exe`, `richformat.exe`
 then the clipboard across
 subsystems: `clip.exe put` leaves its formats, `win32test` checks the set on
 `/dev/clipboard` with SUN's calls and writes the same set itself, and
-`clip.exe get` must print what Windows XP printed after `put`.
+`clip.exe get` must print what Windows XP printed after `put`; then
+`statusbar.exe`, plain and with `ink`.
 
 `win32-dialog` (`./build.sh smoke win32-dialog`) does the same with
 `dialog.exe` (`win32test.sxe --dialog`, `tools/win32_dialog_smoke.py`): its

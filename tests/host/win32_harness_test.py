@@ -32,7 +32,10 @@ reads the RTF documents of fixtures/richstream/corpus/ (written by Windows
 XP's control and WordPad, and by hand), copied next to it, writes each back
 and reads that again; both outputs are Windows XP's. richfind.exe finds and
 replaces text, asks the control's IRichEditOle and logs what the control
-asks of an OLE callback; its output is Windows XP's.
+asks of an OLE callback; its output is Windows XP's. statusbar.exe drives
+comctl32's status bar and writes its pixels outside the text, and
+"statusbar.exe ink" where its texts land in Liberation Sans; both outputs are
+Windows XP's.
 
 With --cards FOLDER it runs only cards.exe, with the user's own cards.dll
 from FOLDER copied next to it in a temporary folder; without the file it
@@ -124,6 +127,8 @@ CASES = [
     ("richformat.exe", [], "richformat-savanxp.out", 0x0, None, False, None),
     ("richstream.exe", [], "richstream.out", 0x0, None, False, None),
     ("richfind.exe", [], "richfind.out", 0x0, None, False, None),
+    ("statusbar.exe", [], "statusbar.out", 0x0, None, False, None),
+    ("statusbar.exe", ["ink"], "statusbar-ink.out", 0x0, None, False, None),
 ]
 
 # The RTF corpus richstream.exe reads, in this order, from its own folder.

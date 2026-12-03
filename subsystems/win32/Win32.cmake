@@ -246,8 +246,9 @@ sxw_image(NAME user32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x7e410000
 sxw_image(NAME shell32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x7c9c0000
     SOURCES "${SXW_DLLS}/shell32/shell32.c" "${SXW_DLLS}/shell32/drop.c" ${SXW_shell32_DECLARED}
     DEF "${SXW_shell32_DEF}" LIBS user32 kernel32 ntdll)
-sxw_image(NAME comctl32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x5d090000
-    SOURCES "${SXW_DLLS}/comctl32/comctl32.c" DEF "${SXW_DLLS}/comctl32/comctl32.def")
+sxw_image(NAME comctl32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x5d090000 ENTRY DllMain
+    SOURCES "${SXW_DLLS}/comctl32/comctl32.c" "${SXW_DLLS}/comctl32/status.c"
+    DEF "${SXW_DLLS}/comctl32/comctl32.def" LIBS user32 gdi32 kernel32 ntdll)
 # What WordPad's start-up needs from them, and the rest of its load-time
 # imports declared (docs/roadmaps/open/WIN32_WORDPAD_ROADMAP.md, WP1).
 sxw_image(NAME ole32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x774e0000
@@ -347,6 +348,9 @@ sxw_image(NAME richstream.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console E
     SOURCES "${SXW_FX}/richstream/richstream.c" LIBS user32 gdi32 kernel32)
 sxw_image(NAME richfind.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
     SOURCES "${SXW_FX}/richfind/richfind.c" LIBS user32 gdi32 kernel32)
+# WP8: common controls and dialogs.
+sxw_image(NAME statusbar.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
+    SOURCES "${SXW_FX}/statusbar/statusbar.c" LIBS user32 gdi32 kernel32 comctl32)
 sxw_image(NAME nosuch.dll KIND dll DIR "${SXW_STUBS}"
     SOURCES "${SXW_FX}/missing/stub.c" DEF "${SXW_FX}/missing/nosuch.def")
 sxw_image(NAME kernel32.dll KIND dll DIR "${SXW_STUBS}"
@@ -395,7 +399,7 @@ if(SAVANXP_INCLUDE_TEST_APPS)
                 "${SXW_FIXTURES}/hooks.exe" "${SXW_FIXTURES}/controls.exe" "${SXW_FIXTURES}/clip.exe"
                 "${SXW_FIXTURES}/text.exe" "${SXW_FIXTURES}/richedit.exe"
                 "${SXW_FIXTURES}/richformat.exe" "${SXW_FIXTURES}/richstream.exe"
-                "${SXW_FIXTURES}/richfind.exe"
+                "${SXW_FIXTURES}/richfind.exe" "${SXW_FIXTURES}/statusbar.exe"
                 "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/tests/"
         COMMAND "${CMAKE_COMMAND}" -E copy_directory
                 "${SXW_FX}/expected" "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/tests/expected")

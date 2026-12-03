@@ -1,0 +1,64 @@
+statusbar.exe: InitCommonControlsEx 1
+ink: 
+  parent WM_NOTIFYFORMAT : NF_QUERY from other
+  made : yes style 0x00000100
+  SB_SETPARTS : 2 -> 1
+  window : 0,280,400,300 client 0,0,400,20 style 0x50000100
+  SB_SETTEXTW : 0 type 0x00000000 -> 1
+  SB_SETTEXTW : 1 type 0x00000000 -> 1
+  : left part 0 ink 3,7,11,15 part 1 ink 205,7,213,15
+  SB_SETTEXTW : 0 type 0x00000000 -> 1
+  SB_SETTEXTW : 1 type 0x00000000 -> 1
+  : I part 0 ink 3,7,4,15 part 1 ink 205,7,206,15
+  SB_SETTEXTW : 0 type 0x00000000 -> 1
+  SB_SETTEXTW : 1 type 0x00000000 -> 1
+  : center part 0 ink 100,7,101,15 part 1 ink 301,7,302,15
+  SB_SETTEXTW : 0 type 0x00000000 -> 1
+  SB_SETTEXTW : 1 type 0x00000000 -> 1
+  : right part 0 ink 197,7,198,15 part 1 ink none
+  SB_SETTEXTW : 0 type 0x00000000 -> 1
+  SB_SETTEXTW : 1 type 0x00000000 -> 1
+  : three part 0 ink 3,7,198,15 part 1 ink 205,7,302,15
+  SB_SETTEXTW : 0 type 0x00000100 -> 1
+  SB_SETTEXTW : 1 type 0x00000100 -> 1
+  : noborders part 0 ink 3,7,4,15 part 1 ink none
+  SB_SETTEXTW : 0 type 0x00000200 -> 1
+  SB_SETTEXTW : 1 type 0x00000200 -> 1
+  : popout part 0 ink 3,7,4,15 part 1 ink none
+  SB_SETTEXTW : 0 type 0x00000800 -> 1
+  SB_SETTEXTW : 1 type 0x00000800 -> 1
+  : notabs part 0 ink 3,7,14,15 part 1 ink 205,7,214,15
+  parent WM_NOTIFY id : 200 SBN_SIMPLEMODECHANGE
+  SB_SETTEXTW : 255 type 0x00000000 -> 1
+  simple:  ink 3,7,4,15
+  parent WM_NOTIFY id : 200 SBN_SIMPLEMODECHANGE
+  window : 0,272,400,300 client 0,0,400,28 style 0x50000100
+  SB_SETTEXTW : 0 type 0x00000000 -> 1
+  SB_SETTEXTW : 1 type 0x00000000 -> 1
+  : left part 0 ink 3,7,18,22 part 1 ink 205,7,220,22
+  SB_SETTEXTW : 0 type 0x00000000 -> 1
+  SB_SETTEXTW : 1 type 0x00000000 -> 1
+  : I part 0 ink 4,8,6,22 part 1 ink 206,8,208,22
+  SB_SETTEXTW : 0 type 0x00000000 -> 1
+  SB_SETTEXTW : 1 type 0x00000000 -> 1
+  : center part 0 ink 99,8,101,22 part 1 ink 300,8,302,22
+  SB_SETTEXTW : 0 type 0x00000000 -> 1
+  SB_SETTEXTW : 1 type 0x00000000 -> 1
+  : right part 0 ink 194,8,196,22 part 1 ink none
+  SB_SETTEXTW : 0 type 0x00000000 -> 1
+  SB_SETTEXTW : 1 type 0x00000000 -> 1
+  : three part 0 ink 4,8,196,22 part 1 ink 206,8,302,22
+  SB_SETTEXTW : 0 type 0x00000100 -> 1
+  SB_SETTEXTW : 1 type 0x00000100 -> 1
+  : noborders part 0 ink 4,8,6,22 part 1 ink none
+  SB_SETTEXTW : 0 type 0x00000200 -> 1
+  SB_SETTEXTW : 1 type 0x00000200 -> 1
+  : popout part 0 ink 4,8,6,22 part 1 ink none
+  SB_SETTEXTW : 0 type 0x00000800 -> 1
+  SB_SETTEXTW : 1 type 0x00000800 -> 1
+  : notabs part 0 ink 4,8,27,22 part 1 ink 206,8,223,22
+  parent WM_NOTIFY id : 200 SBN_SIMPLEMODECHANGE
+  SB_SETTEXTW : 255 type 0x00000000 -> 1
+  simple:  ink 4,8,6,19
+  parent WM_NOTIFY id : 200 SBN_SIMPLEMODECHANGE
+destroy: 

@@ -161,8 +161,52 @@ BOOL WINAPI GetCursorPos(LPPOINT lpPoint) {
 /* What gdi32 draws text with: edges smoothed in grey, XP's standard
  * smoothing (docs/userland/WIN32.md, "Text"). Other actions fail, as they
  * did while the call was only declared. */
+/* An interface font as Windows XP's classic metrics give it: Tahoma at
+ * -11, DEFAULT_CHARSET. */
+static void interface_font(LOGFONTW *lf, LONG weight) {
+    static const WCHAR k_tahoma[] = {'T', 'a', 'h', 'o', 'm', 'a', 0};
+    BYTE *b = (BYTE *)lf;
+    for (unsigned i = 0; i < sizeof *lf; ++i) {
+        b[i] = 0;
+    }
+    lf->lfHeight = -11;
+    lf->lfWeight = weight;
+    lf->lfCharSet = 1; /* DEFAULT_CHARSET */
+    for (int i = 0; k_tahoma[i] != 0; ++i) {
+        lf->lfFaceName[i] = k_tahoma[i];
+    }
+}
+
+/* SPI_GETNONCLIENTMETRICS: what Windows XP answers with the classic
+ * metrics GetSystemMetrics gives (WP8a's statusbar.exe); MFC makes its
+ * status bar's font from lfStatusFont. A size other than the structure's
+ * fails. */
+static BOOL nonclient_metrics(NONCLIENTMETRICSW *m) {
+    if (m == NULL || m->cbSize != sizeof *m) {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    m->iBorderWidth = 1;
+    m->iScrollWidth = 16;
+    m->iScrollHeight = 16;
+    m->iCaptionWidth = 18;
+    m->iCaptionHeight = 18;
+    interface_font(&m->lfCaptionFont, FW_BOLD);
+    m->iSmCaptionWidth = 12;
+    m->iSmCaptionHeight = 15;
+    interface_font(&m->lfSmCaptionFont, FW_BOLD);
+    m->iMenuWidth = 18;
+    m->iMenuHeight = 18;
+    interface_font(&m->lfMenuFont, FW_NORMAL);
+    interface_font(&m->lfStatusFont, FW_NORMAL);
+    interface_font(&m->lfMessageFont, FW_NORMAL);
+    return TRUE;
+}
+
 static BOOL system_parameters(UINT uiAction, LPVOID pvParam) {
     switch (uiAction) {
+    case SPI_GETNONCLIENTMETRICS:
+        return nonclient_metrics((NONCLIENTMETRICSW *)pvParam);
     case 0x004a: /* SPI_GETFONTSMOOTHING */
     case 0x200a: /* SPI_GETFONTSMOOTHINGTYPE: FE_FONTSMOOTHINGSTANDARD */
         if (pvParam == NULL) {

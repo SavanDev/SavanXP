@@ -185,12 +185,6 @@ typedef struct _settextex {
     UINT codepage;
 } SETTEXTEX;
 
-typedef struct tagNMHDR {
-    HWND hwndFrom;
-    UINT_PTR idFrom;
-    UINT code;
-} NMHDR;
-
 typedef struct _selchange {
     NMHDR nmhdr;
     CHARRANGE chrg;
