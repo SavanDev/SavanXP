@@ -368,3 +368,99 @@ void rich_splice_formats(rich *r, int cp, int remove, const WCHAR *insert, int i
         r->pfi[rich_para_end(r, cp)] = para;
     }
 }
+
+/* ---- Finding text ------------------------------------------------------------------------ */
+
+/* A character in lower case, for a search that ignores case: ASCII,
+ * Latin-1, Latin Extended-A, Greek and Cyrillic, which is what the text of
+ * a document in code page 1252 and its neighbours holds. */
+static WCHAR fold(WCHAR c) {
+    if ((c >= 'A' && c <= 'Z') || (c >= 0xc0 && c <= 0xde && c != 0xd7) || (c >= 0x391 && c <= 0x3ab && c != 0x3a2) ||
+        (c >= 0x410 && c <= 0x42f)) {
+        return (WCHAR)(c + 0x20);
+    }
+    if (c >= 0x400 && c <= 0x40f) {
+        return (WCHAR)(c + 0x50);
+    }
+    if (c >= 0x100 && c <= 0x177 && c != 0x130 && c != 0x138 && (c < 0x139 || c > 0x148) && (c & 1) == 0) {
+        return (WCHAR)(c + 1);
+    }
+    if (((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17e)) && (c & 1) != 0) {
+        return (WCHAR)(c + 1);
+    }
+    return c;
+}
+
+/* The document's characters, its final paragraph mark as a CR. */
+static WCHAR char_at(const rich *r, int cp) {
+    return cp < r->length ? r->text[cp] : '\r';
+}
+
+/* Letters and digits make words; for a whole word, what comes before and
+ * after a match must not be one of them (Windows XP's control finds "cat"
+ * in "x-cat", "cat_1" and "cat's", and not in "cat2" or "écat"). */
+static int is_word_char(const rich *r, int cp) {
+    return cp >= 0 && cp < r->length && rich_word_class(r, cp) == CLASS_WORD;
+}
+
+static int matches_at(const rich *r, int cp, const WCHAR *what, int n, DWORD flags) {
+    for (int i = 0; i < n; ++i) {
+        const WCHAR c = char_at(r, cp + i);
+        if ((flags & FR_MATCHCASE) != 0 ? c != what[i] : fold(c) != fold(what[i])) {
+            return 0;
+        }
+    }
+    if ((flags & FR_WHOLEWORD) != 0 && (is_word_char(r, cp - 1) || is_word_char(r, cp + n))) {
+        return 0;
+    }
+    return 1;
+}
+
+/* EM_FINDTEXT and its kin, as Windows XP's control answers them. Down
+ * (FR_DOWN), a match lies in cpMin..cpMax, -1 for the end; up, it lies in
+ * cpMax..cpMin, -1 for the start, and the nearest to cpMin is found. The
+ * final paragraph mark can be found as a CR. A negative cpMin, a range the
+ * wrong way round and an empty string find nothing. Returns the match's
+ * start, or -1, and the match in `found` (-1 and -1 for none). */
+LONG rich_find(const rich *r, DWORD flags, LONG min, LONG max, const WCHAR *what, CHARRANGE *found) {
+    found->cpMin = -1;
+    found->cpMax = -1;
+    if (what == 0 || what[0] == 0 || min < 0) {
+        return -1;
+    }
+    int n = 0;
+    while (what[n] != 0) {
+        ++n;
+    }
+    const LONG total = r->length + 1;
+    LONG lo;
+    LONG hi;
+    if ((flags & FR_DOWN) != 0) {
+        lo = min;
+        hi = max == -1 || max > total ? total : max;
+    } else {
+        lo = max == -1 ? 0 : max;
+        hi = min > total ? total : min;
+    }
+    if (hi < lo) {
+        return -1;
+    }
+    if ((flags & FR_DOWN) != 0) {
+        for (LONG cp = lo; cp + n <= hi; ++cp) {
+            if (matches_at(r, (int)cp, what, n, flags)) {
+                found->cpMin = cp;
+                found->cpMax = cp + n;
+                return cp;
+            }
+        }
+    } else {
+        for (LONG cp = hi - n; cp >= lo; --cp) {
+            if (matches_at(r, (int)cp, what, n, flags)) {
+                found->cpMin = cp;
+                found->cpMax = cp + n;
+                return cp;
+            }
+        }
+    }
+    return -1;
+}

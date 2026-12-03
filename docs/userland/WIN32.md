@@ -958,12 +958,14 @@ are not there yet.
 `dlls/msftedit/` is SSW's `msftedit.dll`, at Windows XP's base
 (`0x4B460000`), with the `RICHEDIT50W` class WordPad's document is made of
 ([the plan's decision](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md#richedit-is-written-here-2026-11-21)).
-WP7a, the text, WP7b, its formats, and WP7c, its streams and RTF, are
-written: `text.c` keeps the text and converts it in and out, `format.c`
-keeps the formats, `layout.c` breaks the text into lines, `undo.c` keeps
-undo and redo, `rtf.c` reads and writes RTF, and `msftedit.c` is the
-window. Every rule below is what Microsoft's `msftedit.dll` answered
-`richedit.exe`, `richformat.exe` and `richstream.exe` on Windows XP RTM,
+WP7a, the text, WP7b, its formats, WP7c, its streams and RTF, and WP7d,
+finding text and the OLE interfaces, are written: `text.c` keeps the text,
+converts it in and out and finds in it, `format.c` keeps the formats,
+`layout.c` breaks the text into lines, `undo.c` keeps undo and redo,
+`rtf.c` reads and writes RTF, `ole.c` answers for OLE, and `msftedit.c` is
+the window. Every rule below is what Microsoft's `msftedit.dll` answered
+`richedit.exe`, `richformat.exe`, `richstream.exe` and `richfind.exe` on
+Windows XP RTM,
 and the fixtures' outputs are byte for byte that control's, but for one
 difference of fonts (bullets, below).
 
@@ -1093,6 +1095,8 @@ difference of fonts (bullets, below).
   with CR LF and "Rich Text Format", the selection's RTF. A paste takes the
   RTF when there is one, formats, paragraphs and last paragraph mark
   included, and otherwise the text, dropping its last paragraph mark.
+  `EM_PASTESPECIAL` pastes the format it is given, text or RTF, and answers
+  0. With an OLE callback, both ask it first ([below](#finding-text-and-ole)).
 
 ### Streams and RTF
 
@@ -1165,8 +1169,72 @@ the same), all of it or the selection (`SFF_SELECTION`).
   `\uc` other than 1 inside a group, which skips one character whatever it
   says. `richstream.exe corpus` reads documents of none of these.
 
-Not there yet: pictures and objects, which wait for OLE (WP9); finding text
-and the OLE interfaces (WP7d), horizontal scrolling, and the I-beam pointer,
+### Finding text and OLE
+
+WP7d: what WordPad's Find and Replace boxes and MFC's `CRichEditView` ask
+of the control besides text, formats and streams.
+
+- **Finding.** `EM_FINDTEXT`, `EM_FINDTEXTW`, `EM_FINDTEXTEX` and
+  `EM_FINDTEXTEXW` take the string as UTF-16 all four: in a `RICHEDIT50W`
+  window Windows XP's control reads the A messages' string as wide too, and
+  MFC's Unicode `CRichEditCtrl::FindText` sends `EM_FINDTEXTEX` with a wide
+  string. They answer where the match starts, or -1; the EX messages write
+  the match in `chrgText`, -1 and -1 when there is none. With `FR_DOWN` a
+  match lies within `cpMin`..`cpMax`, -1 for the end, and the first is
+  found; without it, within `cpMax`..`cpMin`, -1 for the start, and the
+  one nearest `cpMin` is found. A range given the wrong way round, a
+  negative `cpMin` and an empty string find nothing; the final paragraph
+  mark can be found as a CR, and `\r\n` matches nothing. Case is ignored
+  unless `FR_MATCHCASE`, for ASCII, Latin-1, Latin Extended-A, Greek and
+  Cyrillic. `FR_WHOLEWORD` wants no letter or digit just before and just
+  after the match: "cat" is a word in "x-cat", "cat_1", "(cat)" and
+  "cat's", not in "cat2" or "écat".
+- **A hidden selection** (`EM_HIDESELECTION`) is not drawn, and moving it
+  paints nothing, so MFC's Replace All, which hides it and replaces in a
+  loop of `EM_FINDTEXTEX`, `EM_EXSETSEL` and `EM_REPLACESEL`, sends only
+  `EN_SELCHANGE` and `EN_CHANGE` until it shows it again.
+- **`IRichEditOle`.** `EM_GETOLEINTERFACE` answers 1, with or without a
+  pointer to fill, and hands out the same object each time with a
+  reference for the caller. The control holds one more and drops it when
+  its window goes; the object lives while anyone holds one. Its `IUnknown`
+  is a pointer of its own sharing the count. It gives no other interface;
+  Windows XP's also gives the Text Object Model's `ITextDocument`, which
+  neither WordPad nor MFC asks for and which is not written. It holds no objects: `GetObjectCount` and
+  `GetLinkCount` answer 0, `GetObject`, `ConvertObject`,
+  `SetLinkAvailable`, `SetDvaspect`, `HandsOffStorage` and `SaveCompleted`
+  answer `E_INVALIDARG` for every index, and `SetHostNames`,
+  `InPlaceDeactivate` and `ContextSensitiveHelp` `S_OK`. `GetClientSite`
+  makes a new client site each time, which does nothing. `InsertObject`,
+  `ActivateAs`, `GetClipboardData` and `ImportDataObject` fail: they need
+  OLE objects (WP9), and were not measured.
+- **The callback.** `EM_SETOLECALLBACK` keeps a reference to the callback
+  until the window goes and answers 1; given NULL it answers 0 and keeps
+  the one it had. Windows XP's control calls it, where OLE is not
+  initialized, at these points only, and SSW's does the same:
+  - a copy or a cut calls `GetClipboardData` with the selection and
+    `RECO_COPY` (a cut too); the control copies as it does without a
+    callback, whatever it answers, since OLE's clipboard is not kept;
+  - a paste and `EM_PASTESPECIAL` call `QueryAcceptData` with the
+    clipboard as an `IDataObject`, the format asked for (0 for a paste),
+    `RECO_PASTE` and `fReally` TRUE; anything but `S_OK` stops the paste,
+    and the format the callback writes back is ignored, as on Windows XP.
+    `EM_CANPASTE` calls it with `fReally` FALSE and answers 1 only when it
+    accepts and the clipboard has the format. The `IDataObject` answers
+    `QueryGetData` and `GetData` for `CF_UNICODETEXT`, `CF_TEXT`,
+    `CF_OEMTEXT` and "Rich Text Format" on an `HGLOBAL` (a copy the caller
+    frees), and `DV_E_CLIPFORMAT` for the rest;
+  - `WM_CONTEXTMENU`, which `WM_RBUTTONUP` sends, calls `GetContextMenu`
+    with the selection's type and range; a menu it gives is tracked with the
+    parent as its owner (not measured) and destroyed, and the message goes
+    no further. Without a callback it reaches the parent. The right button
+    focuses the control and leaves the selection;
+  - an `\object` read in calls `GetNewStorage`; the object is not loaded,
+    which needs OLE (WP9), and its `\result` is shown.
+
+  Taking and losing the focus call nothing.
+
+Not there yet: pictures and objects, which wait for OLE (WP9), horizontal
+scrolling, and the I-beam pointer,
 which waits for `SetCursor` (only declared). Inside WordPad's process the
 DLL does not load yet: see [WordPad](#wordpad).
 
@@ -1251,6 +1319,7 @@ Each fixture is built here and runs unchanged on Windows XP.
 | `richedit.exe` | WP7a: `RICHEDIT50W` from `msftedit.dll` next to it, at Liberation Sans -13 (given to Windows XP from the files beside it). Without arguments: the class, the control's defaults, then text set and read back with every length and text message, selections, replacements, undo and redo, `WM_CHAR`, the limit, lines and positions both ways, the formatting rectangle, wrapping, the options, scrolling, every `EM_FINDWORDBREAK` code at every position, the clipboard, read-only and a single-line control, with every `WM_COMMAND` and `WM_NOTIFY` its parent gets. With `input`, driven by its input script: typing, the caret and selections by keyboard, deleting, undo, the clipboard, clicks, a double click, drags that select and one that moves text, scrolling by typing and by page; F2 writes the state, and a dump holds the control with a selection, where no caret blinks | Microsoft's own `msftedit.dll` on Windows XP RTM: `expected/richedit.out` and, run as `richedit.exe input`, `richedit-input.out`; status 0 |
 | `richformat.exe` | WP7b: `RICHEDIT50W` as for `richedit.exe`, every structure it fills first filled with `0x5a`. The default formats before and after `WM_SETFONT`; sizes of `CHARFORMAT2W`, `CHARFORMATW` and `PARAFORMAT2` that are refused or taken; character formats set by range and read back character by character as runs, ranges that disagree, the format at each caret position, `SCF_DEFAULT`, `SCF_ALL` and `SCF_WORD`; undo and redo of format changes and of formatted text; the format typed, replaced and set at a collapsed selection; paragraph formats set and read per paragraph, split and joined; then where each line lands with sizes, alignment, indents, tab stops, a bullet, spacing and the three wrap modes, with every `WM_COMMAND` and `WM_NOTIFY` its parent gets | Microsoft's own `msftedit.dll` on Windows XP RTM: `expected/richformat.out`, status 0. The harness and `winhost` print `richformat-savanxp.out`, the same but for the bulleted lines (Symbol, see [RichEdit](#richedit)), which `win32_richformat_compare.py` holds to it |
 | `richstream.exe` | WP7c: `RICHEDIT50W` as for `richformat.exe`, with `WM_SETFONT`'s Liberation Sans. Text, UTF-16 and RTF streamed out, whole, by selection and to a callback that fails; text streamed in whole over formatted text, in pieces that split a CR LF, as UTF-16 and Windows-1252, by selection and undone, from a callback that fails, empty; RTF out of formatted text (every effect at once, the line spacing rules, a bullet, hidden text, a soft line break), whole and by selection; RTF documents read and shown (text, runs, paragraphs, the RTF written back): fonts and colours, escapes, groups to skip, paragraphs, a picture, an object, text that is not RTF, a document cut short, `\deff`, nothing, in pieces, and by selection; copy and paste of RTF. Each callback call is written with its size. "`richstream.exe corpus` FILES" reads each file as RTF, shows it, writes it and reads and writes that again | Microsoft's own `msftedit.dll` on Windows XP RTM: `expected/richstream.out` and, with the corpus of `fixtures/richstream/corpus/` (documents Windows XP's control and WordPad wrote, and one by hand), `expected/richstream-corpus.out`, status 0 |
+| `richfind.exe` | WP7d: `RICHEDIT50W` as for `richstream.exe`, without a font, the clipboard emptied first. Text found by `EM_FINDTEXT`, `EM_FINDTEXTW`, `EM_FINDTEXTEX` (with an ANSI and a wide string) and `EM_FINDTEXTEXW`, down and up, by case and whole word, in ranges of every shape, and every match in turn; Find Next, Replace and Replace All as MFC's `CRichEditView` does them, with `EM_EXGETSEL`, `EM_GETSELTEXT`, `EM_HIDESELECTION` and `EM_REPLACESEL`, and undo after; `EM_GETOLEINTERFACE`'s object, its references, interfaces and methods, kept past the window's end; a logging `IRichEditOleCallback` set, set again and set to NULL, through focus, copy, cut, paste, `EM_CANPASTE`, `EM_PASTESPECIAL`, pastes the callback refuses, the right button, `WM_CONTEXTMENU`, an `\object` read in and the window's end, the clipboard's `IDataObject` asked for its formats. The parent writes the notifications | Microsoft's own `msftedit.dll` on Windows XP RTM: `expected/richfind.out`, status 0 |
 
 The bytes Windows XP wrote are kept in `subsystems/win32/fixtures/expected/`
 (`-text` in `.gitattributes`: CRLF and Windows-1252 as they came). Both hosts'
@@ -1308,6 +1377,7 @@ these files built with Clang and lld 23.1.4:
 | `richedit.exe` | `e35e5b1f41a250dc17208cf33c666fb495461589f5d8de8a940e267cce327569` (2026-11-27, on the English Windows XP, with the user's `msftedit.dll` beside it) |
 | `richformat.exe` | `32dd28b9ace67e8585a349795f08c655bb99992b9cf9a14f3e24f444c544e6d4` (2026-12-02, on the English Windows XP, with the user's `msftedit.dll` beside it) |
 | `richstream.exe` | `b599dbe6afd040ccf6e6efeb501e882d15583f8e7f359a299a644ec05eba13d7` (2026-12-02, on the English Windows XP, with the user's `msftedit.dll` and the corpus beside it) |
+| `richfind.exe` | `7a20ee50ed8a7407cafd753668b64f3cec9308e98016fb01bbeaf1839dde68fd` (2026-12-02, on the English Windows XP, with the user's `msftedit.dll` beside it) |
 
 A different compiler version may change the bytes, not the behaviour; when
 a fixture changes, it is run on Windows XP again and this table follows. The
@@ -1792,7 +1862,8 @@ with Windows XP's. Run it under `--accel kvm` as well.
 
 After the console fixtures `win32test.sxe` starts `windowd` and runs the
 windowed ones, `hooks.exe`, `clip.exe`, `richedit.exe`, `richformat.exe`
-(against `richformat-savanxp.out`) and `richstream.exe`, then the clipboard across
+(against `richformat-savanxp.out`), `richstream.exe` and `richfind.exe`,
+then the clipboard across
 subsystems: `clip.exe put` leaves its formats, `win32test` checks the set on
 `/dev/clipboard` with SUN's calls and writes the same set itself, and
 `clip.exe get` must print what Windows XP printed after `put`.

@@ -510,6 +510,7 @@ static void control_word(reader *d, const char *w, int has_param, int param) {
     }
     if (same_word(w, "object")) {
         s->dest = DEST_OBJECT;
+        rich_object_found(d->r);
         return;
     }
     if (same_word(w, "result")) {

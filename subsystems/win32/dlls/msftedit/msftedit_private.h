@@ -13,6 +13,7 @@
 
 #include <windows.h>
 #include <richedit.h>
+#include <richole.h>
 
 typedef unsigned int u32;
 
@@ -145,7 +146,8 @@ typedef struct rich {
     DWORD options;
     DWORD edit_style;
     DWORD lang_options;
-    void *ole_callback;
+    IRichEditOleCallback *ole_callback; /* EM_SETOLECALLBACK's, with a reference */
+    struct rich_ole *ole;               /* EM_GETOLEINTERFACE's, made the first time */
 
     HFONT font;      /* WM_SETFONT's, as WM_GETFONT would answer */
     int line_height; /* the default format's line, for scrolling by lines */
@@ -218,6 +220,7 @@ int rich_find_word_break(const rich *r, int code, int cp);
 void rich_splice_formats(rich *r, int cp, int remove, const WCHAR *insert, int insert_length, const WORD *cf,
                          int cf_one, const WORD *pf);
 int rich_para_end(const rich *r, int cp);
+LONG rich_find(const rich *r, DWORD flags, LONG min, LONG max, const WCHAR *what, CHARRANGE *found);
 
 /* msftedit.c: what a change of formats asks of the window. */
 enum {
@@ -227,6 +230,16 @@ enum {
     FORMATS_EN_CHANGE  /* EN_CHANGE alone */
 };
 void rich_formats_changed(rich *r, int what);
+
+/* ole.c: IRichEditOle and what the control asks of EM_SETOLECALLBACK's
+ * callback (docs/userland/WIN32.md, "OLE"). */
+LRESULT rich_ole_interface(rich *r, void **out);
+LRESULT rich_set_ole_callback(rich *r, IRichEditOleCallback *callback);
+void rich_ole_detach(rich *r);
+void rich_callback_copy(rich *r, int min, int max);
+int rich_callback_accept(rich *r, UINT format, int really);
+int rich_callback_context_menu(rich *r, WORD seltype, int x, int y);
+void rich_object_found(rich *r);
 
 /* format.c */
 int rich_formats_init(rich *r);

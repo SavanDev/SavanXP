@@ -261,6 +261,7 @@ sxw_image(NAME shlwapi.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x77f60000
 sxw_image(NAME msftedit.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x4b460000 ENTRY DllMain
     SOURCES "${SXW_DLLS}/msftedit/msftedit.c" "${SXW_DLLS}/msftedit/text.c" "${SXW_DLLS}/msftedit/layout.c"
             "${SXW_DLLS}/msftedit/undo.c" "${SXW_DLLS}/msftedit/format.c" "${SXW_DLLS}/msftedit/rtf.c"
+            "${SXW_DLLS}/msftedit/ole.c"
             ${SXW_msftedit_DECLARED}
     DEF "${SXW_msftedit_DEF}" LIBS user32 gdi32 kernel32 ntdll)
 
@@ -344,6 +345,8 @@ sxw_image(NAME richformat.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console E
     SOURCES "${SXW_FX}/richformat/richformat.c" LIBS user32 gdi32 kernel32)
 sxw_image(NAME richstream.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
     SOURCES "${SXW_FX}/richstream/richstream.c" LIBS user32 gdi32 kernel32)
+sxw_image(NAME richfind.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
+    SOURCES "${SXW_FX}/richfind/richfind.c" LIBS user32 gdi32 kernel32)
 sxw_image(NAME nosuch.dll KIND dll DIR "${SXW_STUBS}"
     SOURCES "${SXW_FX}/missing/stub.c" DEF "${SXW_FX}/missing/nosuch.def")
 sxw_image(NAME kernel32.dll KIND dll DIR "${SXW_STUBS}"
@@ -392,6 +395,7 @@ if(SAVANXP_INCLUDE_TEST_APPS)
                 "${SXW_FIXTURES}/hooks.exe" "${SXW_FIXTURES}/controls.exe" "${SXW_FIXTURES}/clip.exe"
                 "${SXW_FIXTURES}/text.exe" "${SXW_FIXTURES}/richedit.exe"
                 "${SXW_FIXTURES}/richformat.exe" "${SXW_FIXTURES}/richstream.exe"
+                "${SXW_FIXTURES}/richfind.exe"
                 "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/tests/"
         COMMAND "${CMAKE_COMMAND}" -E copy_directory
                 "${SXW_FX}/expected" "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/tests/expected")

@@ -532,6 +532,18 @@ Size XL, in parts, each its own commits.
   objects and `EM_SETOLECALLBACK` keeping MFC's callback, which MFC's
   `CRichEditView` needs whatever OLE does. No `EM_FORMATRANGE` (D3).
 
+  **Done (2026-12-02).** `richfind.exe` finds text down and up, by case
+  and whole word, with all four `EM_FINDTEXT` messages, replaces as MFC's
+  Find and Replace do, asks the control's `IRichEditOle` and logs every
+  call the control makes of an OLE callback; SSW's control answers byte
+  for byte as Microsoft's did on Windows XP RTM (`win32-harness-test`,
+  `win32-hello`; [WIN32.md](../../userland/WIN32.md#finding-text-and-ole)).
+  Even without OLE initialized, Windows XP's control calls the callback on
+  copy, cut, paste, `EM_CANPASTE`, the context menu and an `\object`
+  read in, and hands `QueryAcceptData` an `IDataObject` over the
+  clipboard; SSW's does the same. With OLE initialized, as in WordPad's
+  process, the callback may hear more; that is measured with WP9.
+
 **Done when:** a fixture that creates `RICHEDIT50W` gives the same answers
 on Windows XP, with Microsoft's control, as on SavanXP with ours: formats
 read back by range after setting them and after an RTF round trip, the text
@@ -574,7 +586,9 @@ nothing. `shell32`: `ShellExecuteExW`, `SHGetSettings`,
 `SHGetSpecialFolderPathW`, `SHGetFileInfoW`. Help as above. The pictures
 WP7c left: with OLE initialized, Windows XP's control keeps a `\pict` (DIB
 first) as an object and draws it; what it does is measured first, with
-`richstream.exe` run after `OleInitialize`.
+`richstream.exe` run after `OleInitialize`, and `richfind.exe` likewise
+for what the control then asks of its OLE callback (WP7d measured it
+without OLE).
 
 **Done when:** the user's WordPad starts, opens each menu and dialog,
 and exits with "No" to saving, in the harness and on SavanXP.

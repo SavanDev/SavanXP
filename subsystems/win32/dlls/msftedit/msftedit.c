@@ -15,7 +15,10 @@
  * as Windows XP's control answered fixtures/richformat. WP7c adds the
  * streams, EM_STREAMIN and EM_STREAMOUT in text, Unicode text and RTF
  * (rtf.c), and RTF on the clipboard, as Windows XP's control answered
- * fixtures/richstream.
+ * fixtures/richstream. WP7d adds finding text (EM_FINDTEXT and its kin),
+ * the IRichEditOle EM_GETOLEINTERFACE hands out and the calls the control
+ * makes of EM_SETOLECALLBACK's callback (ole.c), as Windows XP's control
+ * answered fixtures/richfind.
  */
 #include "msftedit_private.h"
 
@@ -326,14 +329,17 @@ static void select(rich *r, int anchor, int caret) {
     const int old_caret = r->caret;
     r->anchor = anchor;
     r->caret = caret;
-    if (old_anchor != old_caret && anchor != caret) {
+    /* A hidden selection (EM_HIDESELECTION) is not drawn, so moving it
+     * paints nothing, as MFC's Replace All relies on. */
+    const int paint = !r->hidden_selection;
+    if (paint && old_anchor != old_caret && anchor != caret) {
         paint_span(r, old_anchor, anchor);
         paint_span(r, old_caret, caret);
-    } else {
+    } else if (paint) {
         paint_span(r, old_anchor, old_caret);
     }
     scroll_caret(r);
-    if (old_anchor == old_caret) {
+    if (paint && old_anchor == old_caret) {
         paint_span(r, anchor, caret);
     }
     place_caret(r);
@@ -754,6 +760,7 @@ static void copy_selection(rich *r) {
     if (max <= min) {
         return;
     }
+    rich_callback_copy(r, min, sel_max(r));
     const int n = max - min + rich_count_breaks(r->text + min, max - min);
     HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)(n + 1) * sizeof(WCHAR));
     if (h == NULL) {
@@ -843,14 +850,27 @@ static int paste_rtf(rich *r) {
 }
 
 /* Pastes the clipboard over the selection: its RTF, or else its text,
- * whose last paragraph mark is dropped, as Windows XP's control drops it.
- * What the limit leaves no room for is not pasted, with EN_MAXTEXT. */
-static void paste(rich *r) {
-    if (is_read_only(r) || !OpenClipboard(r->hwnd)) {
+ * whose last paragraph mark is dropped, as Windows XP's control drops it;
+ * with a `format` (EM_PASTESPECIAL), that one only. An OLE callback is
+ * asked first, and a paste it does not accept does not happen. What the
+ * limit leaves no room for is not pasted, with EN_MAXTEXT. */
+static void paste(rich *r, UINT format) {
+    if (is_read_only(r) || !rich_callback_accept(r, format, 1)) {
         return;
     }
-    if (IsClipboardFormatAvailable(rtf_format()) && paste_rtf(r)) {
+    const int as_text = format == CF_UNICODETEXT || format == CF_TEXT || format == CF_OEMTEXT;
+    if (format != 0 && !as_text && format != rtf_format()) {
+        return;
+    }
+    if (!OpenClipboard(r->hwnd)) {
+        return;
+    }
+    if (!as_text && IsClipboardFormatAvailable(rtf_format()) && paste_rtf(r)) {
         return; /* paste_rtf closed the clipboard */
+    }
+    if (format != 0 && !as_text) {
+        CloseClipboard();
+        return;
     }
     HANDLE h = GetClipboardData(CF_UNICODETEXT);
     if (h == NULL) {
@@ -1474,6 +1494,7 @@ static rich *create(HWND h, const CREATESTRUCTW *cs) {
 
 static void destroy(rich *r) {
     SetWindowLongW(r->hwnd, 0, 0);
+    rich_ole_detach(r);
     rich_undo_clear(&r->undo);
     rich_undo_clear(&r->redo);
     rich_free(r->undo.records);
@@ -1963,10 +1984,15 @@ LRESULT WINAPI RichEditWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         }
         return 0;
     case WM_PASTE:
-        paste(r);
+        paste(r, 0);
         return 0;
-    case EM_CANPASTE:
-        return can_paste((UINT)w);
+    case EM_PASTESPECIAL:
+        paste(r, (UINT)w);
+        return 0;
+    case EM_CANPASTE: {
+        const int accepted = rich_callback_accept(r, (UINT)w, 0);
+        return accepted && can_paste((UINT)w);
+    }
 
     case EM_GETEVENTMASK:
         return (LRESULT)r->event_mask;
@@ -2013,13 +2039,33 @@ LRESULT WINAPI RichEditWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     case EM_SETZOOM:
         return 1;
     case EM_SETOLECALLBACK:
-        r->ole_callback = (void *)l;
-        return 1;
+        return rich_set_ole_callback(r, (IRichEditOleCallback *)l);
     case EM_GETOLEINTERFACE:
-        if (l != 0) {
-            *(void **)l = 0;
+        return rich_ole_interface(r, (void **)l);
+
+    /* The strings are UTF-16 in all four, as in any RICHEDIT50W window. */
+    case EM_FINDTEXT:
+    case EM_FINDTEXTW: {
+        const FINDTEXTW *ft = (const FINDTEXTW *)l;
+        CHARRANGE found;
+        return ft == 0 ? -1 : rich_find(r, (DWORD)w, ft->chrg.cpMin, ft->chrg.cpMax, ft->lpstrText, &found);
+    }
+    case EM_FINDTEXTEX:
+    case EM_FINDTEXTEXW: {
+        FINDTEXTEXW *ft = (FINDTEXTEXW *)l;
+        return ft == 0 ? -1 : rich_find(r, (DWORD)w, ft->chrg.cpMin, ft->chrg.cpMax, ft->lpstrText, &ft->chrgText);
+    }
+
+    case WM_RBUTTONDOWN:
+        if (!r->focused) {
+            SetFocus(h);
         }
         return 0;
+    case WM_CONTEXTMENU:
+        if (rich_callback_context_menu(r, selection_type(r), (SHORT)LOWORD(l), (SHORT)HIWORD(l))) {
+            return 0;
+        }
+        return DefWindowProcW(h, msg, w, l);
 
     case WM_KEYDOWN:
         handle_key(r, (int)w);

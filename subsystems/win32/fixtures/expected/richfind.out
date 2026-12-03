@@ -1,0 +1,360 @@
+richfind.exe: msftedit.dll loaded made
+find: 
+  command : EN_CHANGE
+  text : [The cat sat on the mat.\rCat catalog CAT cat's\rconcatenate \u00e9t\u00e9 \u00c9T\u00c9 the end] sel 0-0
+  length : 75
+  EM_FINDTEXTEXW : down 0..-1 [cat] -> 4 text 4-7
+  EM_FINDTEXTEXW : down 5..-1 [cat] -> 24 text 24-27
+  EM_FINDTEXTEXW : down+case 0..-1 [Cat] -> 24 text 24-27
+  EM_FINDTEXTEXW : down+case 0..-1 [CAT] -> 36 text 36-39
+  EM_FINDTEXTEXW : down+word 0..-1 [cat] -> 4 text 4-7
+  EM_FINDTEXTEXW : down+case+word 0..-1 [cat] -> 4 text 4-7
+  EM_FINDTEXTEXW : down 0..10 [mat] -> -1 text -1--1
+  EM_FINDTEXTEXW : down 0..21 [mat] -> -1 text -1--1
+  EM_FINDTEXTEXW : down 0..22 [mat] -> 19 text 19-22
+  EM_FINDTEXTEXW : down 20..30 [mat] -> -1 text -1--1
+  EM_FINDTEXTEXW : down 19..19 [mat] -> -1 text -1--1
+  EM_FINDTEXTEXW : down 0..-1 [mat.\rCat] -> 19 text 19-27
+  EM_FINDTEXTEXW : down 0..-1 [mat.\r\nCat] -> -1 text -1--1
+  EM_FINDTEXTEXW : down 0..-1 [\r] -> 23 text 23-24
+  EM_FINDTEXTEXW : down 30..-1 [\r] -> 45 text 45-46
+  EM_FINDTEXTEXW : down 0..-1 [] -> -1 text -1--1
+  EM_FINDTEXTEXW : down 0..-1 [zebra] -> -1 text -1--1
+  EM_FINDTEXTEXW : down 10..5 [cat] -> -1 text -1--1
+  EM_FINDTEXTEXW : down 30..0 [cat] -> -1 text -1--1
+  EM_FINDTEXTEXW : down -1..0 [cat] -> -1 text -1--1
+  EM_FINDTEXTEXW : down -5..-1 [cat] -> -1 text -1--1
+  EM_FINDTEXTEXW : down 0..1000 [end] -> 70 text 70-73
+  EM_FINDTEXTEXW : down 100..1000 [end] -> -1 text -1--1
+  EM_FINDTEXTEXW : down 0..-1 [\u00e9t\u00e9] -> 58 text 58-61
+  EM_FINDTEXTEXW : down 0..-1 [\u00c9t\u00c9] -> 58 text 58-61
+  EM_FINDTEXTEXW : down+case 0..-1 [\u00c9T\u00c9] -> 62 text 62-65
+  EM_FINDTEXTEXW : down+word 0..-1 [t] -> -1 text -1--1
+  EM_FINDTEXTEXW : down+word 0..-1 [cat'] -> -1 text -1--1
+  EM_FINDTEXTEXW : down+word 0..-1 [at] -> -1 text -1--1
+  EM_FINDTEXTEXW : down+word 0..-1 [ cat] -> -1 text -1--1
+  EM_FINDTEXTEXW : down+word 0..-1 [mat.] -> 19 text 19-23
+  EM_FINDTEXTEXW : up 40..0 [cat] -> 36 text 36-39
+  EM_FINDTEXTEXW : up 40..-1 [cat] -> 36 text 36-39
+  EM_FINDTEXTEXW : up 0..40 [cat] -> -1 text -1--1
+  EM_FINDTEXTEXW : up 5..40 [cat] -> -1 text -1--1
+  EM_FINDTEXTEXW : up -1..0 [cat] -> -1 text -1--1
+  EM_FINDTEXTEXW : up -1..-1 [cat] -> -1 text -1--1
+  EM_FINDTEXTEXW : up 7..0 [cat] -> 4 text 4-7
+  EM_FINDTEXTEXW : up 6..0 [cat] -> -1 text -1--1
+  EM_FINDTEXTEXW : up 1000..0 [end] -> 70 text 70-73
+  EM_FINDTEXTEXW : up 1000..0 [\r] -> 73 text 73-74
+  EM_FINDTEXTEXW : up+word 60..0 [cat] -> 40 text 40-43
+  EM_FINDTEXTEXW : up+case 60..0 [Cat] -> 24 text 24-27
+  EM_FINDTEXTEXW : up 60..0 [] -> -1 text -1--1
+  all : down [cat]: 4-7 24-27 28-31 36-39 40-43 49-52
+  all : down+word [cat]: 4-7 24-27 36-39 40-43
+  all : down+word [the]: 0-3 15-18 66-69
+  all : down+case [at]: 5-7 9-11 20-22 25-27 29-31 41-43 50-52 54-56
+  all : up [cat]: 49-52 40-43 36-39 28-31 24-27 4-7
+  all : up+word [cat]: 40-43 36-39 24-27 4-7
+  all : up [aa]:
+  command : EN_CHANGE
+  all : down+word [cat]: 2-5 6-9 12-15 24-27 30-33 35-38 40-43 44-47
+  all : up+word [cat]: 44-47 40-43 35-38 30-33 24-27 12-15 6-9 2-5
+  command : EN_CHANGE
+  all : down [aa]: 0-2 2-4
+  all : down [ana]: 6-9
+  all : up [ana]: 8-11
+  command : EN_CHANGE
+  EM_FINDTEXTW : down 0..-1 [cat] -> 4
+  EM_FINDTEXTW : down+word 0..-1 [cat] -> 4
+  EM_FINDTEXTW : up 40..0 [cat] -> 36
+  EM_FINDTEXTW : down 0..-1 [zebra] -> -1
+  EM_FINDTEXT : down 0..-1 a[cat] -> -1
+  EM_FINDTEXT : down+case 0..-1 a[CAT] -> -1
+  EM_FINDTEXT : down 0..-1 a[été] -> -1
+  EM_FINDTEXT : up 40..0 a[cat] -> -1
+  EM_FINDTEXTEX : down a[cat] -> -1 text -1--1
+  EM_FINDTEXTEX : down w[cat] -> 4 text 4-7
+  EM_FINDTEXTEX : down+word a[cat] -> -1 text -1--1
+  EM_FINDTEXTEX : down+word w[cat] -> 24 text 24-27
+  EM_FINDTEXTEX : up a[sat] -> -1 text -1--1
+  EM_FINDTEXTEX : up w[sat] -> 8 text 8-11
+  text : [The cat sat on the mat.\rCat catalog CAT cat's\rconcatenate \u00e9t\u00e9 \u00c9T\u00c9 the end] sel 0-0
+  command : EN_UPDATE
+replace: 
+  command : EN_CHANGE
+  text : [one cat, two cats; Cat.\rconcat cat] sel 0-0
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 4-7 type 0x00000005
+  find : [cat] next found sel 4-7
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 13-16 type 0x00000005
+  find : [cat] next found sel 13-16
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 27-30 type 0x00000005
+  find : [cat] next found sel 27-30
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 31-34 type 0x00000005
+  find : [cat] next found sel 31-34
+  find : [cat] next not found sel 31-34
+  find : [cat] next not found sel 31-34
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 27-30 type 0x00000005
+  find : [cat] previous found sel 27-30
+  find : [dog] next not found sel 27-30
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 4-7 type 0x00000005
+  find : [cat] next found sel 4-7
+  replace : [cat] with [dog]
+  EM_GETSELTEXT -> : 3 [cat]
+  notify : EN_SELCHANGE 7-7 type 0x00000000
+  command : EN_CHANGE
+  text : [one dog, two cats; Cat.\rconcat cat] sel 7-7
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 13-16 type 0x00000005
+  find : [cat] next found sel 13-16
+  can undo : 1 name 0 can redo 0
+  replace : [CAT] with [bird]
+  EM_GETSELTEXT -> : 3 [cat]
+  notify : EN_SELCHANGE 17-17 type 0x00000000
+  command : EN_CHANGE
+  text : [one dog, two birds; Cat.\rconcat cat] sel 17-17
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 20-23 type 0x00000005
+  find : [CAT] next found sel 20-23
+  can undo : 0 name 0 can redo 0
+  replace : [zzz] with [bird]
+  EM_GETSELTEXT -> : 3 [Cat] (selection differs)
+  find : [zzz] next not found sel 20-23
+  text : [one dog, two birds; Cat.\rconcat cat] sel 20-23
+  can undo : 0 name 0 can redo 0
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 5-9 type 0x00000005
+  replace all : [cat] with [lion]
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 20-23 type 0x00000005
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 24-24 type 0x00000000
+  command : EN_CHANGE
+  notify : EN_SELCHANGE 29-32 type 0x00000005
+  notify : EN_SELCHANGE 33-33 type 0x00000000
+  command : EN_CHANGE
+  notify : EN_SELCHANGE 34-37 type 0x00000005
+  notify : EN_SELCHANGE 38-38 type 0x00000000
+  command : EN_CHANGE
+  replaced : 3
+  text : [one dog, two birds; lion.\rconlion lion] sel 38-38
+  can undo : 0 name 0 can redo 0
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  replace all : [o] with [0]
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-1 type 0x00000001
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 1-1 type 0x00000000
+  command : EN_CHANGE
+  notify : EN_SELCHANGE 5-6 type 0x00000001
+  notify : EN_SELCHANGE 6-6 type 0x00000000
+  command : EN_CHANGE
+  notify : EN_SELCHANGE 11-12 type 0x00000001
+  notify : EN_SELCHANGE 12-12 type 0x00000000
+  command : EN_CHANGE
+  notify : EN_SELCHANGE 22-23 type 0x00000001
+  notify : EN_SELCHANGE 23-23 type 0x00000000
+  command : EN_CHANGE
+  notify : EN_SELCHANGE 27-28 type 0x00000001
+  notify : EN_SELCHANGE 28-28 type 0x00000000
+  command : EN_CHANGE
+  notify : EN_SELCHANGE 31-32 type 0x00000001
+  notify : EN_SELCHANGE 32-32 type 0x00000000
+  command : EN_CHANGE
+  notify : EN_SELCHANGE 36-37 type 0x00000001
+  notify : EN_SELCHANGE 37-37 type 0x00000000
+  command : EN_CHANGE
+  replaced : 7
+  text : [0ne d0g, tw0 birds; li0n.\rc0nli0n li0n] sel 37-37
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  replace all : [lion] with [] none
+  replace all : [nothing] with [x] none
+  can undo : 0 name 0 can redo 0
+  EM_SELECTIONTYPE : 0x00000000
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-39 type 0x00000005
+  EM_SELECTIONTYPE all : 0x00000005
+  EM_GETSELTEXT all -> : 38 [0ne d0g, tw0 birds; li0n.\rc0nli0n li0n]
+ole: 
+  EM_GETOLEINTERFACE null -> : 1
+  EM_GETOLEINTERFACE -> : 1 object
+  again : same
+  AddRef : 4
+  Release : 3
+  Release : 2
+  QueryInterface : IUnknown -> S_OK other release 2
+  QueryInterface : IRichEditOle -> S_OK same release 2
+  QueryInterface : IRichEditOleCallback -> E_NOINTERFACE null
+  QueryInterface : IOleClientSite -> E_NOINTERFACE null
+  QueryInterface : other -> E_NOINTERFACE null
+  GetObjectCount : 0
+  GetLinkCount : 0
+  GetObject : 0 cp 0 size 56 flags 0x00000000 -> E_INVALIDARG cp 0x00000000
+  GetObject : 1 cp 0 size 56 flags 0x00000007 -> E_INVALIDARG cp 0x00000000
+  GetObject : -1 cp 0 size 56 flags 0x00000000 -> E_INVALIDARG cp 0x00000000
+  GetObject : -2 cp 0 size 56 flags 0x00000000 -> E_INVALIDARG cp 0x00000000
+  GetObject : -2 cp 3 size 56 flags 0x00000001 -> E_INVALIDARG cp 0x00000003
+  GetObject : 0 cp 0 size 0 flags 0x00000000 -> E_INVALIDARG cp 0x00000000
+  SetHostNames : S_OK
+  SetLinkAvailable : E_INVALIDARG
+  SetDvaspect : E_INVALIDARG
+  HandsOffStorage : E_INVALIDARG
+  SaveCompleted : E_INVALIDARG
+  InPlaceDeactivate : S_OK
+  ContextSensitiveHelp : S_OK
+  GetClientSite : S_OK object release 0
+  destroy, then: 
+  GetObjectCount : 0
+  SetHostNames : S_OK
+  Release : 0
+callback: 
+  command : EN_CHANGE
+ : right button, no callback
+  command : EN_SETFOCUS
+  parent WM_CONTEXTMENU: 
+  command : EN_UPDATE sel 0-0
+ : EM_CANPASTE 0, no callback
+  -> : 0
+  EM_SETOLECALLBACK : callback -> 1 refs 2
+  EM_SETOLECALLBACK : callback -> 1 refs 2
+  EM_SETOLECALLBACK : null -> 0 refs 2
+  EM_SETOLECALLBACK : callback -> 1 refs 2
+ : focus
+ : unfocus
+  command : EN_KILLFOCUS
+  command : EN_SETFOCUS
+ : copy
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-5 type 0x00000005
+  callback : GetClipboardData 0-5 reco 2
+ : cut
+  command : EN_UPDATE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 6-11 type 0x00000005
+  callback : GetClipboardData 6-11 reco 2
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 6-6 type 0x00000000
+  command : EN_CHANGE
+  text : [Hello \rsecond line] sel 6-6
+ : paste
+  callback : QueryAcceptData data yes format 0x00000000 reco 0 really 1 picture no
+  notify : EN_SELCHANGE 11-11 type 0x00000000
+  command : EN_CHANGE
+  text : [Hello world\rsecond line] sel 11-11
+ : EM_CANPASTE 0
+  callback : QueryAcceptData data yes format 0x00000000 reco 0 really 0 picture no
+  -> : 1
+ : EM_CANPASTE CF_UNICODETEXT
+  callback : QueryAcceptData data yes format 0x0000000d reco 0 really 0 picture no
+  -> : 1
+ : EM_CANPASTE CF_BITMAP
+  callback : QueryAcceptData data yes format 0x00000002 reco 0 really 0 picture no
+  -> : 0
+ : EM_PASTESPECIAL CF_UNICODETEXT
+  callback : QueryAcceptData data yes format 0x0000000d reco 0 really 1 picture no
+  notify : EN_SELCHANGE 16-16 type 0x00000000
+  command : EN_CHANGE
+  -> : 0
+  text : [Hello worldworld\rsecond line] sel 16-16
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  command : EN_CHANGE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-4 type 0x00000005
+  notify : EN_SELCHANGE 0-4 type 0x00000005
+  command : EN_CHANGE
+  callback : GetClipboardData 0-4 reco 2
+ : paste, answering 0
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  command : EN_CHANGE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-4 type 0x00000005
+  notify : EN_SELCHANGE 0-4 type 0x00000005
+  command : EN_CHANGE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 10-10 type 0x00000000
+  callback : QueryAcceptData data yes format 0x00000000 reco 0 really 1 picture no
+    QueryGetData : CF_UNICODETEXT tymed 1 -> S_OK
+    QueryGetData : CF_TEXT tymed 1 -> S_OK
+    QueryGetData : RTF tymed 1 -> S_OK
+    QueryGetData : CF_BITMAP tymed 1 -> 0x8004006a
+    GetData CF_UNICODETEXT -> : S_OK tymed 1 no owner [bold]
+  notify : EN_SELCHANGE 14-14 type 0x00000000
+  command : EN_CHANGE
+  text : [bold plainbold] sel 14-14
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 10-11 type 0x00000001
+  pasted bold : 1
+ : paste, answering 1
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  command : EN_CHANGE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-4 type 0x00000005
+  notify : EN_SELCHANGE 0-4 type 0x00000005
+  command : EN_CHANGE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 10-10 type 0x00000000
+  callback : QueryAcceptData data yes format 0x00000000 reco 0 really 1 picture no
+  text : [bold plain] sel 10-10
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 10-11 type 0x00000001
+  pasted bold : 1
+ : paste, answering 2
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  command : EN_CHANGE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-4 type 0x00000005
+  notify : EN_SELCHANGE 0-4 type 0x00000005
+  command : EN_CHANGE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 10-10 type 0x00000000
+  callback : QueryAcceptData data yes format 0x00000000 reco 0 really 1 picture no
+  text : [bold plain] sel 10-10
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 10-11 type 0x00000001
+  pasted bold : 1
+ : paste, answering 3
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  command : EN_CHANGE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 0-4 type 0x00000005
+  notify : EN_SELCHANGE 0-4 type 0x00000005
+  command : EN_CHANGE
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 10-10 type 0x00000000
+  callback : QueryAcceptData data yes format 0x00000000 reco 0 really 1 picture no
+  notify : EN_SELCHANGE 14-14 type 0x00000000
+  command : EN_CHANGE
+  text : [bold plainbold] sel 14-14
+  command : EN_UPDATE
+  notify : EN_SELCHANGE 10-11 type 0x00000001
+  pasted bold : 1
+ : right button
+  callback : GetContextMenu type 0x00000001 object no range 10-11 sel 10-11
+ : WM_CONTEXTMENU
+  callback : GetContextMenu type 0x00000001 object no range 10-11
+ : object
+  callback : GetNewStorage
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  command : EN_CHANGE
+  -> : 18
+  text : [before shown after] sel 0-0
+ : ole
+  GetObjectCount : 0
+  GetClientSite : S_OK refs 2
+ : destroy
+  command : EN_KILLFOCUS
+  notify : 0x00000708
+ :  refs 1
+  command : EN_UPDATE
+destroy: 

@@ -27,10 +27,10 @@
  * After the console fixtures it starts windowd and runs the windowed ones:
  * hooks.exe, clip.exe, richedit.exe, richformat.exe (against the harness's
  * own output, Windows XP's but for bulleted lines, which XP draws in
- * Symbol), richstream.exe, and the clipboard across subsystems -- "clip.exe
- * put" leaves its formats, this program (a SUN one) checks them on
- * /dev/clipboard and leaves the same set itself, and "clip.exe get" must
- * then print what Windows XP printed after put.
+ * Symbol), richstream.exe, richfind.exe, and the clipboard across
+ * subsystems -- "clip.exe put" leaves its formats, this program (a SUN one)
+ * checks them on /dev/clipboard and leaves the same set itself, and
+ * "clip.exe get" must then print what Windows XP printed after put.
  *
  * With --drop it runs win32-drop (docs/desktop/DRAG_AND_DROP.md): it starts
  * windowd and "clip.exe drop", logging "WIN32 DROP READY", and once its
@@ -112,6 +112,7 @@ static const fixture k_windowed[] = {
     /* The harness's own, Windows XP's but for bulleted lines (Symbol). */
     {"richformat.exe", "richformat-savanxp.out", 0u, 0, 0, 0},
     {"richstream.exe", "richstream.out", 0u, 0, 0, 0},
+    {"richfind.exe", "richfind.out", 0u, 0, 0, 0},
 };
 static const fixture k_clip_put = {"clip.exe", "clip-put.out", 0u, 0, 0, 0};
 /* gdi32's text over the host's faces in /system/fonts; text-savanxp.out is

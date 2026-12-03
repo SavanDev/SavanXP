@@ -220,6 +220,37 @@ typedef struct _POINTL {
     LONG y;
 } POINTL;
 
+/* ---- Finding text (WP7d) ----------------------------------------------- */
+
+/* commdlg.h's values, which EM_FINDTEXT and its kin take in wParam. */
+#ifndef FR_DOWN
+#define FR_DOWN 0x00000001
+#define FR_WHOLEWORD 0x00000002
+#define FR_MATCHCASE 0x00000004
+#endif
+
+typedef struct _findtexta {
+    CHARRANGE chrg;
+    LPCSTR lpstrText;
+} FINDTEXTA;
+
+typedef struct _findtextw {
+    CHARRANGE chrg;
+    LPCWSTR lpstrText;
+} FINDTEXTW;
+
+typedef struct _findtextexa {
+    CHARRANGE chrg;
+    LPCSTR lpstrText;
+    CHARRANGE chrgText;
+} FINDTEXTEXA;
+
+typedef struct _findtextexw {
+    CHARRANGE chrg;
+    LPCWSTR lpstrText;
+    CHARRANGE chrgText;
+} FINDTEXTEXW;
+
 /* ---- Streams (WP7c) ---------------------------------------------------- */
 
 #define SF_TEXT 0x0001

@@ -85,11 +85,12 @@ changes not released yet; each released version has its own file in
 - **Win32 programs draw TrueType text: `gdi32` over `libsxfont` through `winhost`, with Windows XP's metrics.** Any size,
   style and charset from `/system/fonts` and `C:\windows\fonts`: `ExtTextOutW`, `GetCharWidthW`, `GetOutlineTextMetricsW`,
   `EnumFontFamiliesExW`, `StretchDIBits`, `CreatePen`; fixture `text.exe`. [Text](docs/userland/WIN32.md#user32-and-gdi32).
-- **Win32 programs get a RichEdit control: SSW's own `msftedit.dll` with `RICHEDIT50W` (WP7a to WP7c).** Text, lines,
+- **Win32 programs get a RichEdit control: SSW's own `msftedit.dll` with `RICHEDIT50W` (WP7).** Text, lines,
   caret, selections, scrolling, undo and redo, `EN_` notifications, character and paragraph formats (`EM_SETCHARFORMAT`,
-  `EM_SETPARAFORMAT`, `EM_SETTARGETDEVICE`) drawn on screen, `EM_STREAMIN`/`EM_STREAMOUT` in text, UTF-16 and RTF, and
-  copy and paste in RTF, as Windows XP's control answers them; fixtures `richedit.exe`, `richformat.exe`,
-  `richstream.exe` with an RTF corpus, scenario `win32-richedit`. [RichEdit](docs/userland/WIN32.md#richedit).
+  `EM_SETPARAFORMAT`, `EM_SETTARGETDEVICE`) drawn on screen, `EM_STREAMIN`/`EM_STREAMOUT` in text, UTF-16 and RTF,
+  copy and paste in RTF, `EM_FINDTEXTEXW` and its kin, `EM_GETOLEINTERFACE`'s `IRichEditOle` and `EM_SETOLECALLBACK`, as
+  Windows XP's control answers them; fixtures `richedit.exe`, `richformat.exe`, `richstream.exe` with an RTF corpus,
+  `richfind.exe`, scenario `win32-richedit`. [RichEdit](docs/userland/WIN32.md#richedit).
 - **Display Properties gains an Appearance tab: interface fonts and font smoothing, applied live (SDK 2.0).** Face and
   size for window text and title bars in `appearance.cfg`; Effects moved there. `sxnwm_settings_changed`,
   `gfx_settings_changed`, `SAVANXP_WM_EVENT_SETTINGS`; `appearance-smoke`. [Appearance](docs/desktop/DISPLAY_PROPERTIES.md#appearance).
