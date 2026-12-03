@@ -24,6 +24,9 @@ bool g_scroll_lock_enabled = false;
 // Which keys are down, by set 1 position (bit 7 for the 0xE0 ones): a make
 // code for a key already down is the keyboard repeating it.
 bool g_keys_down[256] = {};
+// The dead key pressed last, waiting for the key it accents (a table entry
+// with kDead), or 0.
+uint32_t g_pending_dead = 0;
 
 bool keyboard_shift_active() {
     return g_left_shift_pressed || g_right_shift_pressed;
@@ -87,12 +90,22 @@ bool is_cased_letter(uint32_t value) {
  * ES-LA is Latin American Spanish, as Windows' "Latin American" layout
  * places it. EN is US QWERTY; it has no AltGr, so that table is all zeros
  * and falls back to normal/shifted below. On an ISO keyboard, EN's 102nd key
- * (0x56) types \ and |, as Windows' US layout does. */
+ * (0x56) types \ and |, as Windows' US layout does.
+ *
+ * A dead key types nothing itself: its entry is kDead with the accent's
+ * spacing character, and the accent goes on the next key (see
+ * submit_scancode and docs/kernel/INPUT.md#dead-keys). */
 constexpr size_t kLayoutPositions = 0x59;
+
+constexpr uint32_t kDead = 0x80000000u;
+constexpr uint32_t kDeadAcute = kDead | U'´';
+constexpr uint32_t kDeadDiaeresis = kDead | U'¨';
+constexpr uint32_t kDeadCircumflex = kDead | '^';
+constexpr uint32_t kDeadGrave = kDead | '`';
 
 const uint32_t kNormalEsLa[kLayoutPositions] = {
     /* 0x00 */ 0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '\'', U'¿', '\b', '\t',
-    /* 0x10 */ 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '\'', '+', '\n', 0, 'a', 's',
+    /* 0x10 */ 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', kDeadAcute, '+', '\n', 0, 'a', 's',
     /* 0x20 */ 'd', 'f', 'g', 'h', 'j', 'k', 'l', U'ñ', '{', '|', 0, '}', 'z', 'x', 'c', 'v',
     /* 0x30 */ 'b', 'n', 'm', ',', '.', '-', 0, '*', 0, ' ', 0, 0, 0, 0, 0, 0,
     /* 0x40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -100,7 +113,7 @@ const uint32_t kNormalEsLa[kLayoutPositions] = {
 };
 const uint32_t kShiftedEsLa[kLayoutPositions] = {
     /* 0x00 */ 0, 27, '!', '"', '#', '$', '%', '&', '/', '(', ')', '=', '?', U'¡', '\b', '\t',
-    /* 0x10 */ 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '"', '*', '\n', 0, 'A', 'S',
+    /* 0x10 */ 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', kDeadDiaeresis, '*', '\n', 0, 'A', 'S',
     /* 0x20 */ 'D', 'F', 'G', 'H', 'J', 'K', 'L', U'Ñ', '[', U'°', 0, ']', 'Z', 'X', 'C', 'V',
     /* 0x30 */ 'B', 'N', 'M', ';', ':', '_', 0, '*', 0, ' ', 0, 0, 0, 0, 0, 0,
     /* 0x40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -109,7 +122,7 @@ const uint32_t kShiftedEsLa[kLayoutPositions] = {
 const uint32_t kAltGrEsLa[kLayoutPositions] = {
     /* 0x00 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '\\', 0, 0, 0,
     /* 0x10 */ '@', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '~', 0, 0, 0, 0,
-    /* 0x20 */ 0, 0, 0, 0, 0, 0, 0, 0, '^', U'¬', 0, '`', 0, 0, 0, 0,
+    /* 0x20 */ 0, 0, 0, 0, 0, 0, 0, 0, kDeadCircumflex, U'¬', 0, kDeadGrave, 0, 0, 0, 0,
     /* 0x30 */ 0, 0, 0, 0, 0, 0, 0, '*', 0, ' ', 0, 0, 0, 0, 0, 0,
     /* 0x40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     /* 0x50 */ 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -131,6 +144,37 @@ const uint32_t kShiftedEn[kLayoutPositions] = {
     /* 0x50 */ 0, 0, 0, 0, 0, 0, '|', 0, 0,
 };
 const uint32_t kAltGrEn[kLayoutPositions] = {};
+
+/* What a dead key's accent makes of the letter after it: the precomposed
+ * Latin-1 letter. A pair not listed has no such letter, and the accent is
+ * typed alone before the key. */
+struct Composition {
+    uint32_t accent;
+    uint32_t base;
+    uint32_t composed;
+};
+
+const Composition kCompositions[] = {
+    {U'´', 'a', U'á'}, {U'´', 'e', U'é'}, {U'´', 'i', U'í'}, {U'´', 'o', U'ó'}, {U'´', 'u', U'ú'},
+    {U'´', 'y', U'ý'}, {U'´', 'A', U'Á'}, {U'´', 'E', U'É'}, {U'´', 'I', U'Í'}, {U'´', 'O', U'Ó'},
+    {U'´', 'U', U'Ú'}, {U'´', 'Y', U'Ý'},
+    {U'¨', 'a', U'ä'}, {U'¨', 'e', U'ë'}, {U'¨', 'i', U'ï'}, {U'¨', 'o', U'ö'}, {U'¨', 'u', U'ü'},
+    {U'¨', 'y', U'ÿ'}, {U'¨', 'A', U'Ä'}, {U'¨', 'E', U'Ë'}, {U'¨', 'I', U'Ï'}, {U'¨', 'O', U'Ö'},
+    {U'¨', 'U', U'Ü'},
+    {'^', 'a', U'â'}, {'^', 'e', U'ê'}, {'^', 'i', U'î'}, {'^', 'o', U'ô'}, {'^', 'u', U'û'},
+    {'^', 'A', U'Â'}, {'^', 'E', U'Ê'}, {'^', 'I', U'Î'}, {'^', 'O', U'Ô'}, {'^', 'U', U'Û'},
+    {'`', 'a', U'à'}, {'`', 'e', U'è'}, {'`', 'i', U'ì'}, {'`', 'o', U'ò'}, {'`', 'u', U'ù'},
+    {'`', 'A', U'À'}, {'`', 'E', U'È'}, {'`', 'I', U'Ì'}, {'`', 'O', U'Ò'}, {'`', 'U', U'Ù'},
+};
+
+uint32_t compose(uint32_t accent, uint32_t base) {
+    for (const Composition& entry : kCompositions) {
+        if (entry.accent == accent && entry.base == base) {
+            return entry.composed;
+        }
+    }
+    return 0;
+}
 
 struct LayoutTables {
     const uint32_t* normal;
@@ -292,6 +336,36 @@ void emit_key_event(uint32_t key, bool pressed, uint32_t character, bool repeat 
     });
 }
 
+/* A character that no key of its own typed (an accent typed alone), as a
+ * press and a release with the character as key code. */
+void type_alone(uint32_t character) {
+    emit_key_event(SAVANXP_KEY_NONE, true, character);
+    emit_key_event(SAVANXP_KEY_NONE, false, character);
+}
+
+/* Ctrl or Alt held, without AltGr: a key makes a shortcut, not text, so a
+ * dead key neither waits nor accents it. */
+bool shortcut_active() {
+    return (keyboard_ctrl_active() || keyboard_alt_active()) && !keyboard_alt_gr_active();
+}
+
+/* Keys pressed between a dead key and the key it accents, which leave the
+ * accent waiting: Shift to type a capital, AltGr, and the locks. */
+bool is_modifier_key(uint32_t key_code) {
+    switch (key_code) {
+        case SAVANXP_KEY_SHIFT:
+        case SAVANXP_KEY_CTRL:
+        case SAVANXP_KEY_ALT:
+        case SAVANXP_KEY_ALT_GR:
+        case SAVANXP_KEY_CAPSLOCK:
+        case SAVANXP_KEY_NUMLOCK:
+        case SAVANXP_KEY_SCROLLLOCK:
+            return true;
+        default:
+            return false;
+    }
+}
+
 void update_modifier_state(uint8_t scancode, bool extended, bool pressed) {
     if (extended) {
         switch (scancode) {
@@ -363,6 +437,41 @@ void submit_scancode(uint8_t scancode, bool extended, bool pressed) {
 
     const uint32_t key_code = translate_key_code(scancode, extended);
     const uint32_t translated = translate_character(scancode, extended);
+
+    if ((translated & kDead) != 0) {
+        // A dead key's press and release type nothing; the accent waits.
+        if (pressed && !repeat && !shortcut_active()) {
+            if (g_pending_dead != 0) {
+                // Two dead keys in a row: both accents, alone.
+                type_alone(g_pending_dead & ~kDead);
+                type_alone(translated & ~kDead);
+                g_pending_dead = 0;
+            } else {
+                g_pending_dead = translated;
+            }
+        }
+        return;
+    }
+
+    if (pressed && g_pending_dead != 0 && !is_modifier_key(key_code)) {
+        const uint32_t accent = g_pending_dead & ~kDead;
+        g_pending_dead = 0;
+        // A shortcut, a key that types nothing (an arrow) or a control
+        // character (Enter, Tab, Backspace, Esc) drops the accent.
+        if (translated >= 0x20 && translated != 0x7f && !shortcut_active()) {
+            const uint32_t composed = translated == ' ' ? accent : compose(accent, translated);
+            // The key keeps its own key code (the letter, the space bar),
+            // and types the accented letter, as WM_KEYDOWN 'A' with WM_CHAR
+            // 'á' on Windows.
+            const uint32_t key = key_code != SAVANXP_KEY_NONE ? key_code : translated;
+            if (composed != 0) {
+                emit_key_event(key, true, composed, repeat);
+                return;
+            }
+            type_alone(accent);
+        }
+    }
+
     emit_key_event(key_code, pressed, translated, repeat);
 }
 
@@ -375,6 +484,8 @@ bool set_keyboard_layout(int layout) {
         return false;
     }
     g_active_layout = static_cast<savanxp_keyboard_layout>(layout);
+    // An accent waiting belongs to the layout it was typed on.
+    g_pending_dead = 0;
     return true;
 }
 

@@ -429,6 +429,8 @@ changes not released yet; each released version has its own file in
 - **Keys type characters beyond ASCII: on Latin American Spanish `ñ`, `Ñ`, `¿`, `¡`, `°` and `¬`, in libsxgui's
   fields and editors, the Command Prompt, the desktop's rename and Win32 programs (as `VK_PACKET`).**
   `savanxp_input_event.ascii` carries a Unicode code point; `sxgui_key_text` encodes it as UTF-8. [INPUT.md](docs/kernel/INPUT.md#the-character-a-key-types).
+- **Dead keys: on Latin American Spanish `´` and `¨` right of P, `^` and `` ` `` with AltGr, so `´` then `a` types
+  `á` and the space bar types the accent alone.** `~` stays a plain character. [Dead keys](docs/kernel/INPUT.md#dead-keys).
 
 ### Changed
 

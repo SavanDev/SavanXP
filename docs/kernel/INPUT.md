@@ -126,8 +126,10 @@ There are two, and the value of each is what `keyboard.cfg` stores:
   Windows' US layout does.
 - **ES-LA** (`SAVANXP_KEYBOARD_LAYOUT_ES_LA`, 0): Latin American Spanish, as
   Windows' "Latin American" layout places it: `ñ` right of L, `¿` `¡` right
-  of 0, `|` `°` and AltGr `¬` left of 1. AltGr is the right Alt only. Caps
-  Lock changes `ñ` as it changes a letter. The taskbar shows it as `LA`.
+  of 0, `|` `°` and AltGr `¬` left of 1, the dead `´` and `¨` right of P, and
+  the dead `^` and `` ` `` with AltGr on `{` and `}`. AltGr is the right Alt
+  only. Caps Lock changes `ñ` as it changes a letter. The taskbar shows it as
+  `LA`.
 
 The kernel starts on EN. `init` applies the user's `keyboard.cfg` before
 `windowd` starts, whichever layout it names; a missing file or a digit that
@@ -142,12 +144,32 @@ can be typed on both layouts, and `keyboard-layout-test` (a host test that
 builds `kernel/keyboard.cpp`) types each one from its key, and each
 character beyond ASCII a layout has.
 
-### Pending, URGENT: dead keys and Spanish (Spain)
+### Dead keys
 
-The key right of P on ES-LA should be the dead acute and diaeresis
-(`´` then `a` is `á`); it types `'` and `"` instead, and AltGr's `^` and
-`` ` `` there are not dead either. What remains, in order: dead keys in the
-core, and a separate Spanish (Spain) layout next to ES-LA. Win32's
+A dead key types nothing when pressed and sends no event; its accent waits
+in the core for the next key:
+
+| Next key | Typed |
+|---|---|
+| a letter the accent has a Latin-1 form of (`´` + `a`) | that letter (`á`), as the press of the letter's key: its key code stays `a` |
+| the space bar | the accent alone (`´` is U+00B4, `¨` U+00A8) |
+| another character (`x`, `ñ`, a second dead key) | the accent alone, then that key as usual |
+| Enter, Tab, Backspace, Esc, an arrow, a function key | that key; the accent is dropped |
+| Shift, AltGr, Ctrl, Alt, a lock | nothing yet: the accent keeps waiting |
+| a key with Ctrl or Alt held (a shortcut) | the shortcut; the accent is dropped |
+
+An accent typed alone goes out as a press and a release with the accent as
+key code. A dead key pressed with Ctrl or Alt does not wait, the keyboard's
+repeats of a held dead key add nothing, and changing the layout drops a
+waiting accent. The accents are `´`, `¨`, `^` and `` ` ``; the vowels they
+compose with (and `ý`, `ÿ`) are all in Latin-1, which the fonts draw.
+
+`~` is not a dead key on any layout, unlike Windows' Spanish layouts and
+like Linux's `latam` and `es`: a shell needs `~` far more often than `ã`.
+
+### Pending, URGENT: Spanish (Spain)
+
+A separate Spanish (Spain) layout next to ES-LA remains. Win32's
 `virtual_key` in `winhost.c` keeps its own per-layout table and has to
 follow each new layout.
 
@@ -222,14 +244,16 @@ measured.
 
 `keyboard-layout-test` (CTest) types every printable ASCII character on
 each layout through the keyboard core, every character beyond ASCII a layout
-has, the 102nd key on both, and Caps Lock over them. `sxgui-textedit-test`
+has, the 102nd key on both, Caps Lock over them, and every rule of the
+dead keys. `sxgui-textedit-test`
 types characters beyond ASCII into an editor and a field and moves and
 deletes over them.
 
 `./build.sh smoke kbd-smoke` drives the keyboard over QMP: plain and shifted
 letters, Ctrl, an extended key, Enter, Caps Lock on and off, and on ES-LA
-(which `kbdtest` sets for its run and then puts back) AltGr and the key that
-types `ñ`, whose event must carry `0xF1`. Run it twice, once plain (PS/2) and once with `--virtio`: the
+(which `kbdtest` sets for its run and then puts back) AltGr, the key that
+types `ñ`, whose event must carry `0xF1`, and the dead acute followed by `a`,
+which must arrive as `0xE1`. Run it twice, once plain (PS/2) and once with `--virtio`: the
 two runs exercise the two drivers through the same core. `pointer-smoke
 --virtio` covers the absolute pointer, and `native-hw-smoke` the PS/2 keys
 into a native program. `elevation-smoke` checks the claim: a second reader

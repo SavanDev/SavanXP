@@ -2709,9 +2709,12 @@ def scenario_kbdlayout(s):
 
     # Check that the core really switched: in Notepad, the physical key that
     # types ';' on US types an N with tilde on ES-LA, just chosen, drawn from
-    # its UTF-8 in the editor.
+    # its UTF-8 in the editor; then the dead acute (US '[') and an a make an
+    # a with acute.
     s.open_notepad()
     s.qmp.tap("semicolon")
+    s.qmp.tap("bracket_left")
+    s.qmp.tap("a")
     time.sleep(0.5)
     s.shot("notepad-es-la")
 
