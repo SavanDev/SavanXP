@@ -59,35 +59,8 @@ reports.
 **physical key positions as PC/AT scancode set 1** (`input::submit_scancode`:
 7-bit code, `extended` for the `0xE0` prefix, pressed or released). The core
 keeps the shift/ctrl/alt state and the Caps/Num/Scroll lock state, applies the
-active layout (`SAVANXP_KEYBOARD_LAYOUT_ES_LA` or `_EN`), and emits the
+active layout (`SAVANXP_KEYBOARD_LAYOUT_EN`, `_ES_LA` or `_ES`), and emits the
 `SAVANXP_KEY_*` code, the text character and the modifier mask.
-
-### The character a key types
-
-The character is a **Unicode code point**, in `savanxp_input_event.ascii`
-(the field keeps its old name, so programs keep compiling; it is an
-`int32_t`), 0 when the key types nothing. A key with no `SAVANXP_KEY_*` name
-of its own goes out with that character as its key code too, `ñ` as `0xF1`
-like `a` as `0x61`; the named keys sit at 256–288, and no layout types a
-character there. The layouts type ASCII, Latin-1 and the euro sign, which is
-what the system fonts draw (`tools/font/genfont.py`).
-
-Who takes it:
-
-- **Text editing in libsxgui** (fields, editors, the property grid): the
-  buffers are UTF-8, the character is inserted encoded, and the caret,
-  Backspace, Delete, the arrows and a click stay on character boundaries.
-  `sxgui_key_text` gives the same encoding to a program that edits text of
-  its own, as the desktop's rename does; SUN and POSIX programs use it alike.
-- **The Command Prompt** keeps its line as code points and sends it to the
-  shell as UTF-8.
-- **Win32**: the character goes as `WM_CHAR` in UTF-16; a key whose
-  character no virtual key stands for is `VK_PACKET` (`0xE7`), as on Windows.
-- **The kernel's text console** (before the graphics session) takes ASCII
-  only: its line is bytes and its font is indexed by byte. A character
-  beyond ASCII is dropped there.
-- `sxnwidgets.h`'s field takes ASCII only: its 5x7 font has nothing else.
-- The X11 server has no keyboard input yet.
 
 Keys with no set 1 position of their own (Pause, Print Screen) go through
 `input::submit_key`.
@@ -119,7 +92,8 @@ layout without being able to read keys.
 
 ### Layouts
 
-There are two, and the value of each is what `keyboard.cfg` stores:
+There are three, and the value of each is what `keyboard.cfg` stores; a new
+one takes the next value, and `SAVANXP_KEYBOARD_LAYOUT_COUNT` follows it:
 
 - **EN** (`SAVANXP_KEYBOARD_LAYOUT_EN`, 1, the default): US QWERTY, with no
   AltGr. On an ISO keyboard its 102nd key (`0x56`) types `\` and `|`, as
@@ -130,6 +104,15 @@ There are two, and the value of each is what `keyboard.cfg` stores:
   the dead `^` and `` ` `` with AltGr on `{` and `}`. AltGr is the right Alt
   only. Caps Lock changes `ñ` as it changes a letter. The taskbar shows it as
   `LA`.
+- **ES** (`SAVANXP_KEYBOARD_LAYOUT_ES`, 2): Spanish as in Spain, as Windows'
+  "Spanish" layout places it: `º` `ª` and AltGr `\` left of 1, AltGr `|` `@`
+  `#` `~` `€` `¬` on 1 to 6, `·` on Shift+3, `¡` `¿` right of 0, `€` also on
+  AltGr+E, the dead `` ` `` and `^` right of P (AltGr `[`), `ñ`, the dead `´`
+  and `¨` right of it (AltGr `{`), and `ç` left of Enter (AltGr `}`). The
+  taskbar shows it as `ES`.
+
+The selector lists them as English (US), Spanish (Latin America) and
+Spanish (Spain).
 
 The kernel starts on EN. `init` applies the user's `keyboard.cfg` before
 `windowd` starts, whichever layout it names; a missing file or a digit that
@@ -139,10 +122,37 @@ they always type on EN; one that wants another layout chooses it in the
 guest, as `kbdlayout` does, and tells `Qmp.type_line` (`layout_keys`).
 
 The tables cover every set 1 position up to `0x58` (F12), the 102nd key
-included, which on ES-LA types `<` and `>`. Every printable ASCII character
-can be typed on both layouts, and `keyboard-layout-test` (a host test that
-builds `kernel/keyboard.cpp`) types each one from its key, and each
-character beyond ASCII a layout has.
+included, which on ES-LA and ES types `<` and `>`. Every printable ASCII
+character can be typed on every layout, and `keyboard-layout-test` (a host
+test that builds `kernel/keyboard.cpp`) types each one from its key, and
+each character beyond ASCII a layout has.
+
+### The character a key types
+
+The character is a **Unicode code point**, in `savanxp_input_event.ascii`
+(the field keeps its old name, so programs keep compiling; it is an
+`int32_t`), 0 when the key types nothing. A key with no `SAVANXP_KEY_*` name
+of its own goes out with that character as its key code too, `ñ` as `0xF1`
+like `a` as `0x61`; the named keys sit at 256–288, and no layout types a
+character there. The layouts type ASCII, Latin-1 and the euro sign, which is
+what the system fonts draw (`tools/font/genfont.py`).
+
+Who takes it:
+
+- **Text editing in libsxgui** (fields, editors, the property grid): the
+  buffers are UTF-8, the character is inserted encoded, and the caret,
+  Backspace, Delete, the arrows and a click stay on character boundaries.
+  `sxgui_key_text` gives the same encoding to a program that edits text of
+  its own, as the desktop's rename does; SUN and POSIX programs use it alike.
+- **The Command Prompt** keeps its line as code points and sends it to the
+  shell as UTF-8.
+- **Win32**: the character goes as `WM_CHAR` in UTF-16; a key whose
+  character no virtual key stands for is `VK_PACKET` (`0xE7`), as on Windows.
+- **The kernel's text console** (before the graphics session) takes ASCII
+  only: its line is bytes and its font is indexed by byte. A character
+  beyond ASCII is dropped there.
+- `sxnwidgets.h`'s field takes ASCII only: its 5x7 font has nothing else.
+- The X11 server has no keyboard input yet.
 
 ### Dead keys
 
@@ -167,11 +177,14 @@ compose with (and `ý`, `ÿ`) are all in Latin-1, which the fonts draw.
 `~` is not a dead key on any layout, unlike Windows' Spanish layouts and
 like Linux's `latam` and `es`: a shell needs `~` far more often than `ã`.
 
-### Pending, URGENT: Spanish (Spain)
+### Adding a layout
 
-A separate Spanish (Spain) layout next to ES-LA remains. Win32's
-`virtual_key` in `winhost.c` keeps its own per-layout table and has to
-follow each new layout.
+A layout is three tables in `kernel/keyboard.cpp` (normal, Shift, AltGr),
+its value in the ABI enum, a row and a label in the desktop's selector and
+taskbar (`desktop_keyboard.c`, `desktop_taskbar.c`), its description in
+`keyboard-layout-test`, and the characters Shift types on the digits in
+Win32's `virtual_key` (`winhost.c`), which maps them back to the digit's
+virtual key.
 
 ## Pointer speed
 
@@ -244,10 +257,9 @@ measured.
 
 `keyboard-layout-test` (CTest) types every printable ASCII character on
 each layout through the keyboard core, every character beyond ASCII a layout
-has, the 102nd key on both, Caps Lock over them, and every rule of the
-dead keys. `sxgui-textedit-test`
-types characters beyond ASCII into an editor and a field and moves and
-deletes over them.
+has, the 102nd key, Caps Lock over them, and every rule of the dead keys.
+`sxgui-textedit-test` types characters beyond ASCII into an editor and a
+field and moves and deletes over them.
 
 `./build.sh smoke kbd-smoke` drives the keyboard over QMP: plain and shifted
 letters, Ctrl, an extended key, Enter, Caps Lock on and off, and on ES-LA

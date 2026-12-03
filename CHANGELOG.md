@@ -431,6 +431,8 @@ changes not released yet; each released version has its own file in
   `savanxp_input_event.ascii` carries a Unicode code point; `sxgui_key_text` encodes it as UTF-8. [INPUT.md](docs/kernel/INPUT.md#the-character-a-key-types).
 - **Dead keys: on Latin American Spanish `´` and `¨` right of P, `^` and `` ` `` with AltGr, so `´` then `a` types
   `á` and the space bar types the accent alone.** `~` stays a plain character. [Dead keys](docs/kernel/INPUT.md#dead-keys).
+- **A Spanish (Spain) keyboard layout, `SAVANXP_KEYBOARD_LAYOUT_ES`: `ç`, `º` `ª`, `·`, `€` on AltGr+E and AltGr+5,
+  and its dead keys; the selector lists it, the taskbar shows `ES`.** [Layouts](docs/kernel/INPUT.md#layouts).
 
 ### Changed
 

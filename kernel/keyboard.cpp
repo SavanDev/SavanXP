@@ -88,8 +88,9 @@ bool is_cased_letter(uint32_t value) {
  * (function keys, the keypad, which translate_keypad handles) are 0.
  *
  * ES-LA is Latin American Spanish, as Windows' "Latin American" layout
- * places it. EN is US QWERTY; it has no AltGr, so that table is all zeros
- * and falls back to normal/shifted below. On an ISO keyboard, EN's 102nd key
+ * places it, and ES Spanish as Windows' "Spanish" layout does. EN is US
+ * QWERTY; it has no AltGr, so that table is all zeros and falls back to
+ * normal/shifted below. On an ISO keyboard, EN's 102nd key
  * (0x56) types \ and |, as Windows' US layout does.
  *
  * A dead key types nothing itself: its entry is kDead with the accent's
@@ -144,6 +145,30 @@ const uint32_t kShiftedEn[kLayoutPositions] = {
     /* 0x50 */ 0, 0, 0, 0, 0, 0, '|', 0, 0,
 };
 const uint32_t kAltGrEn[kLayoutPositions] = {};
+const uint32_t kNormalEs[kLayoutPositions] = {
+    /* 0x00 */ 0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '\'', U'¡', '\b', '\t',
+    /* 0x10 */ 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', kDeadGrave, '+', '\n', 0, 'a', 's',
+    /* 0x20 */ 'd', 'f', 'g', 'h', 'j', 'k', 'l', U'ñ', kDeadAcute, U'º', 0, U'ç', 'z', 'x', 'c', 'v',
+    /* 0x30 */ 'b', 'n', 'm', ',', '.', '-', 0, '*', 0, ' ', 0, 0, 0, 0, 0, 0,
+    /* 0x40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    /* 0x50 */ 0, 0, 0, 0, 0, 0, '<', 0, 0,
+};
+const uint32_t kShiftedEs[kLayoutPositions] = {
+    /* 0x00 */ 0, 27, '!', '"', U'·', '$', '%', '&', '/', '(', ')', '=', '?', U'¿', '\b', '\t',
+    /* 0x10 */ 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', kDeadCircumflex, '*', '\n', 0, 'A', 'S',
+    /* 0x20 */ 'D', 'F', 'G', 'H', 'J', 'K', 'L', U'Ñ', kDeadDiaeresis, U'ª', 0, U'Ç', 'Z', 'X', 'C', 'V',
+    /* 0x30 */ 'B', 'N', 'M', ';', ':', '_', 0, '*', 0, ' ', 0, 0, 0, 0, 0, 0,
+    /* 0x40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    /* 0x50 */ 0, 0, 0, 0, 0, 0, '>', 0, 0,
+};
+const uint32_t kAltGrEs[kLayoutPositions] = {
+    /* 0x00 */ 0, 0, '|', '@', '#', '~', U'€', U'¬', 0, 0, 0, 0, 0, 0, 0, 0,
+    /* 0x10 */ 0, 0, U'€', 0, 0, 0, 0, 0, 0, 0, '[', ']', 0, 0, 0, 0,
+    /* 0x20 */ 0, 0, 0, 0, 0, 0, 0, 0, '{', '\\', 0, '}', 0, 0, 0, 0,
+    /* 0x30 */ 0, 0, 0, 0, 0, 0, 0, '*', 0, ' ', 0, 0, 0, 0, 0, 0,
+    /* 0x40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    /* 0x50 */ 0, 0, 0, 0, 0, 0, 0, 0, 0,
+};
 
 /* What a dead key's accent makes of the letter after it: the precomposed
  * Latin-1 letter. A pair not listed has no such letter, and the accent is
@@ -182,9 +207,11 @@ struct LayoutTables {
     const uint32_t* alt_gr;
 };
 
-const LayoutTables kLayoutTables[2] = {
+// Indexed by savanxp_keyboard_layout.
+const LayoutTables kLayoutTables[SAVANXP_KEYBOARD_LAYOUT_COUNT] = {
     {kNormalEsLa, kShiftedEsLa, kAltGrEsLa},
     {kNormalEn, kShiftedEn, kAltGrEn},
+    {kNormalEs, kShiftedEs, kAltGrEs},
 };
 
 /* The layout is a user preference, not key state: it lives apart from the
@@ -480,7 +507,7 @@ void submit_key(uint32_t key, bool pressed) {
 }
 
 bool set_keyboard_layout(int layout) {
-    if (layout != SAVANXP_KEYBOARD_LAYOUT_ES_LA && layout != SAVANXP_KEYBOARD_LAYOUT_EN) {
+    if (layout < 0 || layout >= SAVANXP_KEYBOARD_LAYOUT_COUNT) {
         return false;
     }
     g_active_layout = static_cast<savanxp_keyboard_layout>(layout);

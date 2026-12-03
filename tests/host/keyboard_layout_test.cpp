@@ -150,6 +150,36 @@ size_t es_la_keys(Key* keys) {
     return add_specific(keys, count, specific, sizeof(specific) / sizeof(specific[0]));
 }
 
+/* Spanish as in Spain, as Windows' "Spanish" layout has it, with '~' a
+ * plain character on AltGr+4. */
+size_t es_keys(Key* keys) {
+    size_t count = 0;
+    add_common(keys, count);
+    static const Key specific[] = {
+        {U'º', 0x29, none}, {U'ª', 0x29, shift}, {'\\', 0x29, alt_gr},
+        {'!', 0x02, shift}, {'|', 0x02, alt_gr},
+        {'"', 0x03, shift}, {'@', 0x03, alt_gr},
+        {U'·', 0x04, shift}, {'#', 0x04, alt_gr},
+        {'$', 0x05, shift}, {'~', 0x05, alt_gr},
+        {'%', 0x06, shift}, {U'€', 0x06, alt_gr},
+        {'&', 0x07, shift}, {U'¬', 0x07, alt_gr},
+        {'/', 0x08, shift}, {'(', 0x09, shift}, {')', 0x0a, shift}, {'=', 0x0b, shift},
+        {'\'', 0x0c, none}, {'?', 0x0c, shift},
+        {U'¡', 0x0d, none}, {U'¿', 0x0d, shift},
+        {U'€', 0x12, alt_gr},
+        {'`', 0x1a, none, true}, {'^', 0x1a, shift, true}, {'[', 0x1a, alt_gr},
+        {'+', 0x1b, none}, {'*', 0x1b, shift}, {']', 0x1b, alt_gr},
+        {U'ñ', 0x27, none}, {U'Ñ', 0x27, shift},
+        {U'´', 0x28, none, true}, {U'¨', 0x28, shift, true}, {'{', 0x28, alt_gr},
+        {U'ç', 0x2b, none}, {U'Ç', 0x2b, shift}, {'}', 0x2b, alt_gr},
+        {'<', 0x56, none}, {'>', 0x56, shift},
+        {',', 0x33, none}, {';', 0x33, shift},
+        {'.', 0x34, none}, {':', 0x34, shift},
+        {'-', 0x35, none}, {'_', 0x35, shift},
+    };
+    return add_specific(keys, count, specific, sizeof(specific) / sizeof(specific[0]));
+}
+
 /* US QWERTY. */
 size_t en_keys(Key* keys) {
     size_t count = 0;
@@ -337,6 +367,30 @@ void check_dead_keys() {
     input::submit_scancode(kCapsLock, false, true);
     input::submit_scancode(kCapsLock, false, false);
 
+    // ES puts the grave and the circumflex right of P, the acute and the
+    // diaeresis right of the N with tilde.
+    input::set_keyboard_layout(SAVANXP_KEYBOARD_LAYOUT_ES);
+    reset_typed();
+    press(0x1a);
+    press(0x1e);
+    check(typed_is(U"à"), "ES: grave then a types a with grave");
+    reset_typed();
+    press(0x1a, shift);
+    press(0x12);
+    check(typed_is(U"ê"), "ES: circumflex then e types e with circumflex");
+    reset_typed();
+    press(0x28);
+    press(0x18);
+    check(typed_is(U"ó"), "ES: acute then o types o with acute");
+    reset_typed();
+    press(0x28, shift);
+    press(0x16, shift);
+    check(typed_is(U"Ü"), "ES: diaeresis then Shift+U types U with diaeresis");
+    reset_typed();
+    press(0x28);
+    press(0x2b);
+    check(typed_is(U"´ç"), "ES: acute then c with cedilla puts nothing together");
+
     // EN has no dead keys: the same key types an opening bracket at once.
     input::set_keyboard_layout(SAVANXP_KEYBOARD_LAYOUT_EN);
     reset_typed();
@@ -368,6 +422,7 @@ int main() {
 
     check_layout("ES-LA", SAVANXP_KEYBOARD_LAYOUT_ES_LA, es_la_keys);
     check_layout("EN", SAVANXP_KEYBOARD_LAYOUT_EN, en_keys);
+    check_layout("ES", SAVANXP_KEYBOARD_LAYOUT_ES, es_keys);
     check_dead_keys();
 
     // On an ISO keyboard with the US layout, the 102nd key types \ and |.
@@ -394,7 +449,17 @@ int main() {
 
     check(!input::set_keyboard_layout(-1), "a negative layout is refused");
     check(!input::set_keyboard_layout(99), "an unknown layout is refused");
+    check(!input::set_keyboard_layout(SAVANXP_KEYBOARD_LAYOUT_COUNT), "the layout count is not a layout");
     check(input::keyboard_layout() == SAVANXP_KEYBOARD_LAYOUT_ES_LA, "a refused layout changes nothing");
+
+    // Caps Lock on ES changes the c with cedilla as a letter.
+    input::set_keyboard_layout(SAVANXP_KEYBOARD_LAYOUT_ES);
+    input::submit_scancode(kCapsLock, false, true);
+    input::submit_scancode(kCapsLock, false, false);
+    check(type_key(0x2b, none) == U'Ç', "ES: Caps Lock types an upper case c with cedilla");
+    check(type_key(0x29, none) == U'º', "ES: Caps Lock leaves the ordinal indicator alone");
+    input::submit_scancode(kCapsLock, false, true);
+    input::submit_scancode(kCapsLock, false, false);
 
     printf("keyboard-layout-test: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

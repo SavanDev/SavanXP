@@ -54,7 +54,8 @@
  * every TASKBAR_LAYOUT_POLL_FRAMES passes catches changes made elsewhere, such
  * as the `volume` command. */
 #define TASKBAR_LAYOUT_POLL_FRAMES 30
-static const char *k_layout_labels[2] = {"LA", "EN"};
+/* Indexed by savanxp_keyboard_layout. */
+static const char *k_layout_labels[SAVANXP_KEYBOARD_LAYOUT_COUNT] = {"LA", "EN", "ES"};
 
 /* /dev/audio0, for the read control requests only. */
 static long g_audio_device = -1;
@@ -619,7 +620,7 @@ int desktop_taskbar_refresh_indicators(void)
     if (g_keyboard_device >= 0)
     {
         long layout = sxn_device_control(g_keyboard_device, INPUT_IOC_GET_LAYOUT, 0);
-        if ((layout == SAVANXP_KEYBOARD_LAYOUT_ES_LA || layout == SAVANXP_KEYBOARD_LAYOUT_EN) &&
+        if (layout >= 0 && layout < SAVANXP_KEYBOARD_LAYOUT_COUNT &&
             (int)layout != g_active_layout)
         {
             g_active_layout = (int)layout;

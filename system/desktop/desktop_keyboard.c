@@ -4,18 +4,22 @@
 #include "sxn/sxnprofile.h"
 
 /*
- * The keyboard layout selector (ES-LA/EN): a popup of the desktop, anchored in
+ * The keyboard layout selector (EN/ES-LA/ES): a popup of the desktop, anchored in
  * the tray corner above the layout button. Mouse only; it closes as soon as a
  * row is chosen.
  */
 
 #define KBDLAYOUTPOPUP_WIDTH 160
-#define KBDLAYOUTPOPUP_HEIGHT 44
+#define KBDLAYOUTPOPUP_HEIGHT 64
 #define KBDLAYOUTPOPUP_MARGIN 2
-#define KBDLAYOUTPOPUP_ROW_COUNT 2
+#define KBDLAYOUTPOPUP_ROW_COUNT 3
 #define KBDLAYOUTPOPUP_ROW_HEIGHT 20
 
-static const char *k_row_labels[KBDLAYOUTPOPUP_ROW_COUNT] = {"Spanish (Latin America)", "English (US)"};
+/* The rows in the order they are listed, and the layout each one sets. */
+static const char *k_row_labels[KBDLAYOUTPOPUP_ROW_COUNT] = {
+    "English (US)", "Spanish (Latin America)", "Spanish (Spain)"};
+static const int k_row_layouts[KBDLAYOUTPOPUP_ROW_COUNT] = {
+    SAVANXP_KEYBOARD_LAYOUT_EN, SAVANXP_KEYBOARD_LAYOUT_ES_LA, SAVANXP_KEYBOARD_LAYOUT_ES};
 
 static struct sx_rect popup_row_rect(const struct savanxp_fb_info *info, int row)
 {
@@ -73,7 +77,7 @@ static void popup_paint(struct desktop_surface *gfx, int current_layout, int hot
             &painter,
             text_x,
             text_y,
-            row == current_layout ? "> " : "  ",
+            k_row_layouts[row] == current_layout ? "> " : "  ",
             text_color);
         sx_painter_draw_text(
             &painter,
@@ -103,7 +107,7 @@ static int keyboard_open(void)
     if (g_keyboard_device >= 0)
     {
         long layout = sxn_device_control(g_keyboard_device, INPUT_IOC_GET_LAYOUT, 0);
-        if (layout == SAVANXP_KEYBOARD_LAYOUT_ES_LA || layout == SAVANXP_KEYBOARD_LAYOUT_EN)
+        if (layout >= 0 && layout < SAVANXP_KEYBOARD_LAYOUT_COUNT)
         {
             g_current_layout = (int)layout;
         }
@@ -141,14 +145,15 @@ static uint32_t keyboard_pointer(struct desktop_surface *gfx, const struct savan
     {
         if (row >= 0 && row == g_pressed_row)
         {
+            int layout = k_row_layouts[row];
             if (g_keyboard_device < 0 ||
-                sxn_device_control(g_keyboard_device, INPUT_IOC_SET_LAYOUT, (unsigned long)row) < 0)
+                sxn_device_control(g_keyboard_device, INPUT_IOC_SET_LAYOUT, (unsigned long)layout) < 0)
             {
                 desktop_log("desktop: INPUT_IOC_SET_LAYOUT failed\n");
             }
             else
             {
-                char digit = (char)('0' + row);
+                char digit = (char)('0' + layout);
                 char path[256];
                 /* The user's, in the profile; init applies it at boot. */
                 if (sxn_settings_path("keyboard.cfg", 1, path, sizeof(path)) == 0)

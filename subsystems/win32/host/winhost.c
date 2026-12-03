@@ -878,12 +878,16 @@ static uint32_t virtual_key(uint32_t key, int shift) {
     if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) {
         return key;
     }
-    /* Shift and 0 to 9, by layout. */
-    static const char k_shifted_es_la[] = "=!\"#$%&/()";
-    static const char k_shifted_en[] = ")!@#$%^&*(";
-    const char *shifted = keyboard_layout() == SAVANXP_KEYBOARD_LAYOUT_EN ? k_shifted_en : k_shifted_es_la;
+    /* Shift and 0 to 9, by layout, as the characters they type. */
+    static const uint32_t k_shifted_es_la[10] = {'=', '!', '"', '#', '$', '%', '&', '/', '(', ')'};
+    static const uint32_t k_shifted_en[10] = {')', '!', '@', '#', '$', '%', '^', '&', '*', '('};
+    static const uint32_t k_shifted_es[10] = {'=', '!', '"', 0xb7u /* middle dot */, '$', '%', '&', '/', '(', ')'};
+    const long layout = keyboard_layout();
+    const uint32_t *shifted = layout == SAVANXP_KEYBOARD_LAYOUT_EN ? k_shifted_en
+                              : layout == SAVANXP_KEYBOARD_LAYOUT_ES ? k_shifted_es
+                                                                     : k_shifted_es_la;
     for (uint32_t i = 0; shift && i < 10u; ++i) {
-        if (key == (uint32_t)(unsigned char)shifted[i]) {
+        if (key == shifted[i]) {
             return '0' + i;
         }
     }
