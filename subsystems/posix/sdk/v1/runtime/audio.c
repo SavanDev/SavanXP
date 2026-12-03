@@ -3,6 +3,7 @@
 #include "savanxp/audio_server.h"
 #include "savanxp/libc.h"
 #include "sxn/sxn.h"
+#include "sxn/sxnaudio.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -850,4 +851,69 @@ long sx_audio_mixer_update(struct sx_audio_mixer* mixer)
         }
         return sent;
     }
+}
+
+long sx_audio_server_snapshot(struct savanxp_audiod_snapshot* out)
+{
+    struct sxnaudio_control control;
+    long result;
+    long pause;
+    int attempt;
+
+    if (out == 0)
+    {
+        return -SAVANXP_EINVAL;
+    }
+    result = sxnaudio_control_open(&control);
+    if (result < 0)
+    {
+        return result;
+    }
+    /* Waited on with a timeout, never set: the object floor's sleep. */
+    pause = sxn_event_create(SXN_EVENT_MANUAL_RESET);
+    result = pause < 0 ? pause : sxnaudio_control_query(&control, 1u);
+    /* The daemon answers within a turn of its mixer; a second is plenty. */
+    for (attempt = 0; result >= 0 && attempt < 100; ++attempt)
+    {
+        long got = sxnaudio_control_read(&control, out);
+        if (got == 1)
+        {
+            result = 1;
+            break;
+        }
+        if (got < 0)
+        {
+            result = got;
+            break;
+        }
+        (void)sxn_wait_one(pause, 10);
+    }
+    if (pause >= 0)
+    {
+        (void)sxn_close(pause);
+    }
+    sxnaudio_control_close(&control);
+    return result == 1 ? 0 : result < 0 ? result : -SAVANXP_ETIMEDOUT;
+}
+
+long sx_audio_server_stream_control(
+    const struct savanxp_audiod_stream_state* stream,
+    uint16_t kind,
+    uint8_t value)
+{
+    struct sxnaudio_control control;
+    long result;
+
+    if (stream == 0)
+    {
+        return -SAVANXP_EINVAL;
+    }
+    result = sxnaudio_control_open(&control);
+    if (result < 0)
+    {
+        return result;
+    }
+    result = sxnaudio_control_change(&control, stream, kind, value);
+    sxnaudio_control_close(&control);
+    return result < 0 ? result : 0;
 }

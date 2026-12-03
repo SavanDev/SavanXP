@@ -860,7 +860,7 @@ SCENARIOS: dict[str, Scenario] = {
     "sound-capture-smoke": _qemu_scenario(
         "", "SOUND CAPTURE SMOKE PASS", "SOUND CAPTURE SMOKE FAIL",
         "SUN Sound input gain/mute, stereo recording test and replayed PCM",
-        300.0, "handoff: starting /bin/init", "taskbar", completion="host",
+        600.0, "handoff: starting /bin/init", "taskbar", completion="host",
         ready_wait=45.0, host_action="visual", visual_scenario="sound_capture", clean_audio_preferences=True,
         audio_device="hda", capture_fixture=True, no_network=True,
         wav_name="sound-capture.wav", wav_check="recording",
@@ -868,14 +868,14 @@ SCENARIOS: dict[str, Scenario] = {
     "sound-smoke": _qemu_scenario(
         "", "SOUND SMOKE PASS", "SOUND SMOKE FAIL",
         "SUN Sound panel from the volume popup, live mixer controls and meters",
-        300.0, "handoff: starting /bin/init", "taskbar", completion="host",
+        540.0, "handoff: starting /bin/init", "taskbar", completion="host",
         ready_wait=45.0, host_action="visual", visual_scenario="sound", clean_audio_preferences=True,
         prepare=("./tools/build-user.sh --source sdk/nativetest --name nativetest --native",),
     ),
     "volume-popup-offline": _qemu_scenario(
         "", "VOLUME POPUP SMOKE PASS", "VOLUME POPUP SMOKE FAIL",
         "Tray volume popup lists and adjusts native audio streams with no NIC",
-        300.0, "handoff: starting /bin/init", "taskbar", completion="host",
+        420.0, "handoff: starting /bin/init", "taskbar", completion="host",
         ready_wait=45.0, host_action="visual", visual_scenario="volume_popup", clean_audio_preferences=True,
         no_network=True,
         prepare=("./tools/build-user.sh --source sdk/nativetest --name nativetest --native",),

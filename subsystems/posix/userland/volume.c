@@ -75,8 +75,13 @@ static void persist_volume(unsigned int volume, unsigned int muted) {
     (void)savanxp_sync();
 }
 
-/* Volumen por app: censo y niveles del demonio, no del device. Esto no se
- * persiste: los streams mueren con sus programas y el nivel con ellos. */
+/* Per-application volume: the daemon's census and levels, not the device's.
+ * They are not persisted: streams die with their programs, and their levels
+ * with them.
+ *
+ * The native port comes first: it needs no network, and its snapshot also
+ * carries mute, peaks and the process. The UDP census stays for an older
+ * daemon without that port. */
 static int volume_query_apps(
     struct sx_audio_server_entry* entries,
     size_t capacity,
@@ -87,44 +92,68 @@ static int volume_query_apps(
 
     sock = savanxp_socket(SAVANXP_AF_INET, SAVANXP_SOCK_DGRAM, SAVANXP_IPPROTO_UDP);
     if (sock < 0) {
-        eprintf("volume: sin socket (%s)\n", result_error_string(sock));
+        eprintf("volume: no socket (%s)\n", result_error_string(sock));
         return 1;
     }
     count = sx_audio_server_list((int)sock, entries, capacity);
     savanxp_close((int)sock);
     if (count < 0) {
-        eprintf("volume: sin demonio (%s)\n", result_error_string(count));
+        eprintf("volume: no audio daemon (%s)\n", result_error_string(count));
         return 1;
     }
     *count_out = count;
     return 0;
 }
 
+/* One line per stream under a header; the name goes last, since it may hold
+ * spaces. PEAK is the stream's left/right peak after its gain and mute
+ * (0..32767), and the last line the mix's. Through UDP only the port, the
+ * name and the volume are known: the rest reads "-". */
 static int volume_list_apps(void) {
+    static struct savanxp_audiod_snapshot snapshot;
     struct sx_audio_server_entry entries[VOLUME_LIST_CAPACITY];
     long count = 0;
     long index;
+    long status = sx_audio_server_snapshot(&snapshot);
 
+    if (status == 0) {
+        printf("PORT  PID  VOL MUTED PEAK        NAME\n");
+        for (index = 0; index < (long)snapshot.count; ++index) {
+            const struct savanxp_audiod_stream_state* stream = &snapshot.streams[index];
+            printf("%-5u %-4u %-3u %-5s %5u/%-5u %s\n",
+                   (unsigned int)stream->port,
+                   (unsigned int)stream->pid,
+                   (unsigned int)stream->volume,
+                   stream->muted ? "yes" : "no",
+                   (unsigned int)stream->peak_left,
+                   (unsigned int)stream->peak_right,
+                   stream->name[0] != '\0' ? stream->name : "(anonymous)");
+        }
+        printf("mix peak %u/%u\n", (unsigned int)snapshot.peak_left, (unsigned int)snapshot.peak_right);
+        return 0;
+    }
+    if (status != -SAVANXP_ENOENT) {
+        eprintf("volume: the audio daemon did not answer (%s)\n", result_error_string(status));
+        return 1;
+    }
     if (volume_query_apps(entries, VOLUME_LIST_CAPACITY, &count) != 0) {
         return 1;
     }
-    if (count == 0) {
-        printf("volume: no hay apps sonando\n");
-        return 0;
-    }
+    printf("PORT  PID  VOL MUTED PEAK        NAME\n");
     for (index = 0; index < count && (size_t)index < VOLUME_LIST_CAPACITY; ++index) {
-        printf("%u %s %u\n",
+        printf("%-5u -    %-3u -     -           %s\n",
                (unsigned int)entries[index].port,
-               entries[index].name[0] != '\0' ? entries[index].name : "(anonimo)",
-               (unsigned int)entries[index].volume);
+               (unsigned int)entries[index].volume,
+               entries[index].name[0] != '\0' ? entries[index].name : "(anonymous)");
     }
     if (count > (long)VOLUME_LIST_CAPACITY) {
-        printf("volume: ... y %u mas\n", (unsigned int)(count - (long)VOLUME_LIST_CAPACITY));
+        printf("volume: ... and %u more\n", (unsigned int)(count - (long)VOLUME_LIST_CAPACITY));
     }
     return 0;
 }
 
 static int volume_set_app(const char* name, const char* level_text) {
+    static struct savanxp_audiod_snapshot snapshot;
     struct sx_audio_server_entry entries[VOLUME_LIST_CAPACITY];
     unsigned int level = 0;
     long count = 0;
@@ -137,6 +166,31 @@ static int volume_set_app(const char* name, const char* level_text) {
         puts_fd(2, "usage: volume set <app> <0-100>\n");
         return 1;
     }
+    status = sx_audio_server_snapshot(&snapshot);
+    if (status == 0) {
+        const struct savanxp_audiod_stream_state* target = 0;
+        for (index = 0; index < (long)snapshot.count; ++index) {
+            if (strcmp(snapshot.streams[index].name, name) == 0) {
+                target = &snapshot.streams[index];
+                ++matches;
+            }
+        }
+        if (matches != 1) {
+            eprintf("volume: '%s' matches %d apps (it has to be 1)\n", name, matches);
+            return 1;
+        }
+        status = sx_audio_server_stream_control(target, SAVANXP_AUDIOD_STREAM_VOLUME, (uint8_t)level);
+        if (status < 0) {
+            eprintf("volume: could not set it (%s)\n", result_error_string(status));
+            return 1;
+        }
+        printf("volume: %s at %u\n", name, level);
+        return 0;
+    }
+    if (status != -SAVANXP_ENOENT) {
+        eprintf("volume: the audio daemon did not answer (%s)\n", result_error_string(status));
+        return 1;
+    }
     if (volume_query_apps(entries, VOLUME_LIST_CAPACITY, &count) != 0) {
         return 1;
     }
@@ -146,12 +200,12 @@ static int volume_set_app(const char* name, const char* level_text) {
         }
     }
     if (matches != 1) {
-        eprintf("volume: '%s' coincide con %d apps (tiene que ser 1)\n", name, matches);
+        eprintf("volume: '%s' matches %d apps (it has to be 1)\n", name, matches);
         return 1;
     }
     sock = savanxp_socket(SAVANXP_AF_INET, SAVANXP_SOCK_DGRAM, SAVANXP_IPPROTO_UDP);
     if (sock < 0) {
-        eprintf("volume: sin socket (%s)\n", result_error_string(sock));
+        eprintf("volume: no socket (%s)\n", result_error_string(sock));
         return 1;
     }
     status = 0;
@@ -162,10 +216,10 @@ static int volume_set_app(const char* name, const char* level_text) {
     }
     savanxp_close((int)sock);
     if (status < 0) {
-        eprintf("volume: no se pudo fijar (%s)\n", result_error_string(status));
+        eprintf("volume: could not set it (%s)\n", result_error_string(status));
         return 1;
     }
-    printf("volume: %s a %u\n", name, level);
+    printf("volume: %s at %u\n", name, level);
     return 0;
 }
 
@@ -208,7 +262,18 @@ int main(int argc, char** argv) {
     muted = (unsigned int)status;
 
     if (argc == 1) {
+        struct savanxp_audio_capture_state input;
         printf("volume: %u\nmuted: %s\n", volume, muted != 0 ? "yes" : "no");
+        /* The input, where the device has one: its gain, mute, live peaks
+         * (0..32767) and whether a capture is running. */
+        if (audio_capture_get_state((int)fd, &input) == 0) {
+            printf("input: %u %s peak %u/%u %s\n",
+                   (unsigned int)input.volume,
+                   input.muted ? "muted" : "unmuted",
+                   (unsigned int)input.peak_left,
+                   (unsigned int)input.peak_right,
+                   input.active ? "capturing" : "idle");
+        }
         savanxp_close((int)fd);
         return 0;
     }

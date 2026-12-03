@@ -247,6 +247,11 @@ The contract:
   frame sink with a growable stereo buffer and unsigned-8 mono voices, source
   rate/pitch conversion, and classic volume/separation panning. Link it with
   `./tools/build-user.sh --audio`; the kernel remains a raw PCM transport.
+- The input's gain, mute and live peaks: `audio_capture_get_state`,
+  `audio_capture_set_volume`, `audio_capture_set_muted` (SDK 2.0).
+- The mixer through `audiod`'s native port, without a NIC:
+  `sx_audio_server_snapshot` (every stream's gain, mute, peaks and process)
+  and `sx_audio_server_stream_control` (`savanxp/audio_server.h`, SDK 2.0).
 
 ## POSIX layer
 

@@ -77,6 +77,19 @@ long sx_audio_server_list(
     struct sx_audio_server_entry* out,
     size_t capacity);
 
+/* The mixer through the daemon's native port, which needs no network: the
+ * POSIX side of sxnaudio_control_query and sxnaudio_control_change. The
+ * snapshot holds every stream (native and UDP) with its id, port, gain,
+ * mute, peaks and process, and the output's peaks; 0, -ENOENT with no
+ * native daemon, -ETIMEDOUT, or negative errno. A stream is changed by its
+ * id and port, so a reused port cannot take another stream's command:
+ * kind is SAVANXP_AUDIOD_STREAM_VOLUME (0..100) or _MUTED (0 or 1). */
+long sx_audio_server_snapshot(struct savanxp_audiod_snapshot* out);
+long sx_audio_server_stream_control(
+    const struct savanxp_audiod_stream_state* stream,
+    uint16_t kind,
+    uint8_t value);
+
 #ifdef __cplusplus
 }
 #endif

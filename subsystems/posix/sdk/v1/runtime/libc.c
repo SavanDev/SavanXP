@@ -577,6 +577,33 @@ long audio_get_muted(int fd) {
     return savanxp_ioctl(fd, AUDIO_IOC_GET_MUTED, 0);
 }
 
+long audio_capture_get_state(int fd, struct savanxp_audio_capture_state* state) {
+    long result;
+
+    if (state == 0) {
+        return -SAVANXP_EINVAL;
+    }
+    result = savanxp_ioctl(fd, AUDIO_IOC_CAPTURE_GET_STATE, (unsigned long)state);
+    if (result < 0) {
+        return result;
+    }
+    return state->volume <= 100u && state->muted <= 1u && state->active <= 1u ? 0 : -SAVANXP_EIO;
+}
+
+long audio_capture_set_volume(int fd, int volume) {
+    if (volume < 0 || volume > 100) {
+        return -SAVANXP_EINVAL;
+    }
+    return savanxp_ioctl(fd, AUDIO_IOC_CAPTURE_SET_VOLUME, (unsigned long)volume);
+}
+
+long audio_capture_set_muted(int fd, int muted) {
+    if (muted < 0 || muted > 1) {
+        return -SAVANXP_EINVAL;
+    }
+    return savanxp_ioctl(fd, AUDIO_IOC_CAPTURE_SET_MUTED, (unsigned long)muted);
+}
+
 /* Both go through init, which ends the session first, and fall back to
  * /dev/power where init does not serve (sxn_request_shutdown). */
 int power_shutdown(void) {

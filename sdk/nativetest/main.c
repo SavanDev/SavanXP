@@ -2446,7 +2446,9 @@ static void audio_source(const char* name) {
     if (period == 109) amplitude = 3000;
     if (sxnaudio_open(&stream,name) < 0) sxn_exit(1);
     started = sxn_clock_ns();
-    while (sxn_clock_ns() - started < 180000000000ull) {
+    /* Ten minutes: the scenarios that use it ask the mixer between steps,
+     * and a source that stops halfway would leave them nothing to read. */
+    while (sxn_clock_ns() - started < 600000000000ull) {
         uint32_t due = sxnaudio_frames_due(&stream,30), i;
         long written;
         // Catch up the requested 30 ms lead in one turn after scheduling

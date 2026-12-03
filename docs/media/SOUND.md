@@ -29,7 +29,8 @@ and `sxnaudio_control_change`), the same snapshot this panel reads. The legacy
 UDP census must not be used for the tray: it only answers where an IPv4 address
 is configured, so on a physical host without a supported NIC the popup listed
 no applications at all. `smoke volume-popup-offline` boots without a NIC and
-checks the rows, the wheel, mute and the link.
+checks the rows on screen, and what the wheel, mute and the link did through
+`volume`, `volume list` and `tasklist`.
 
 The panel is a fixed-size property sheet modelled on the classic Sounds and
 Audio Devices sheet, with five tabs:
@@ -227,9 +228,11 @@ reading between two measurement windows must not blank a continuous signal.
   peak values and rejection of commands targeting a reused port.
 - `./build.sh smoke sound-smoke` (or `tools/shoot.sh --scenario sound`): two
   sustained SUN sources, opening the panel from the speaker popup, complete
-  application list, selection, mute and sliders, and meters that stop/resume.
+  application list, selection, mute and sliders. What each control did is
+  read from the mixer with `volume` and `volume list` (gain, mute and the
+  peaks the meters draw), not from the meters' pixels.
   The sources are `nativetest.sxe audio-source ToneA/ToneB`, an explicitly
-  requested visual-test mode that exits after three minutes. The smoke rebuilds
+  requested visual-test mode that exits after ten minutes. The smoke rebuilds
   and installs this SDK test program before booting. Before running `shoot.sh`
   directly, build/install it with
   `tools/build-user.sh --source sdk/nativetest --name nativetest --native`.
@@ -241,7 +244,8 @@ reading between two measurement windows must not blank a continuous signal.
   also requires a continuous duplex playback interval with the expected tone.
 - `sound-capture-smoke` boots HDA without networking and checks input selection,
   live levels, gain/mute, a three-second recording and playback while input is
-  muted. The recorded output must retain the fixture's independent 400/600 Hz
+  muted. The input's gain, mute and peaks are read from the device with
+  `volume`'s `input:` line; the replay, shorter than a query, on screen. The recorded output must retain the fixture's independent 400/600 Hz
   stereo channels, amplitudes and duration; screenshots alone do not pass it.
 
 Per-user persistence and failure recovery remain in the six-stage

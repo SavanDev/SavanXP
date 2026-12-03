@@ -184,6 +184,12 @@ long audio_set_volume(int fd, int volume);
 long audio_get_volume(int fd);
 long audio_set_muted(int fd, int muted);
 long audio_get_muted(int fd);
+/* The input's gain (0..100), mute, live peaks and whether a capture runs:
+ * the POSIX side of sxnaudio_capture_state, _volume and _muted
+ * (AUDIO_IOC_CAPTURE_GET_STATE, _SET_VOLUME, _SET_MUTED). 0 or -errno. */
+long audio_capture_get_state(int fd, struct savanxp_audio_capture_state* state);
+long audio_capture_set_volume(int fd, int volume);
+long audio_capture_set_muted(int fd, int muted);
 long gpu_open(void);
 long gpu_get_info(int fd, struct savanxp_gpu_info* info);
 long gpu_acquire(int fd);

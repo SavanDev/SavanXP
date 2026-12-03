@@ -5231,29 +5231,28 @@ def sound_app_row(image, x, y, name):
 def scenario_audio_ports_offline(s):
     """Exercise the installed external binaries, with no network fallback.
 
-    Each game must appear in Sound and produce actual output while it is the
-    only playback client. This catches old embedded UDP-only SDK runtimes.
+    Each game must reach the mixer (the snapshot Sound shows, read with
+    `volume list` through the native port) as the only playback client, and
+    produce actual output, measured in QEMU's WAV. This catches old embedded
+    UDP-only SDK runtimes, which play nothing without a NIC.
     """
     wav = Path(s.out).resolve().parent.parent / "audio-ports-offline.wav"
 
     def check_port(name):
-        x,y = open_sound_sheet(s,name+"-sound-open")
-        sound_tab(s,x,y,"Applications")
-        s.qmp.move_to(1000,120)
-        time.sleep(1.0)
-        image = s.shot(name+"-sound-list")
-        if sound_app_row(image,x,y,name) is None:
-            raise Failure("installed %s is absent from the mixer without a NIC" % name)
-        expect_text(image,(x+20,y+366,x+420,y+396),"1 application",TEXT,FACE,
-                    "only the real external port is a playback client")
-        time.sleep(9.0)
+        _, streams, _ = audio_state(s)
+        if name not in streams:
+            raise Failure("installed %s is absent from the mixer without a NIC: %s" % (name, sorted(streams)))
+        if len(streams) != 1:
+            raise Failure("only the real external port should be a playback client: %s" % sorted(streams))
+        time.sleep(5.0)
         level = _wav_signal(wav)
         if level is None or level < 0.001:
             raise Failure("installed %s has no audible PCM without a NIC: RMS %s" % (name,level))
-        print("  offline %s: mixer row present, captured RMS %.4f" % (name,level))
-        s.qmp.chord("alt","f4")  # Sound
-        time.sleep(2.0)
-        s.qmp.chord("alt","f4")  # Game
+        print("  offline %s: in the mixer, captured RMS %.4f" % (name,level))
+        # The game has the keyboard again only once it is clicked.
+        s.qmp.move_to(640,400)
+        s.qmp.click()
+        s.qmp.chord("alt","f4")
         time.sleep(3.0)
 
     s.open_doom()
@@ -5265,6 +5264,50 @@ def scenario_audio_ports_offline(s):
     s.qmp.tap("z",pause=3.0)
     check_port("ccleste")
     s.shot("offline-ports-closed")
+
+
+def audio_state(s, extra="", streams_too=True):
+    """The master and every mixer stream, asked of the system in one query.
+
+    `volume` prints the kernel's master level and mute; `volume list` the
+    daemon's snapshot through its native port, which needs no NIC. Returns
+    (master, streams, extra lines): master as {"volume": int, "muted": bool,
+    "input": {"volume", "muted", "peak", "capturing"} where there is one},
+    streams as {name: {"volume", "muted", "peak", "pid"}} and the output of
+    `extra`, a command run in the same query. Without `streams_too` the
+    streams are not listed, which leaves room in sh's 255 characters.
+    """
+    text = s.query("echo M; volume" + ("; echo S; volume list" if streams_too else "") +
+                   ("; echo X; " + extra if extra else ""))
+    sections, current = {}, None
+    for line in text.split("\n"):
+        if line in ("M", "S", "X"):
+            current = sections.setdefault(line, [])
+        elif current is not None:
+            current.append(line)
+    master = {}
+    for line in sections.get("M", []):
+        if line.startswith("volume: "):
+            master["volume"] = int(line.split()[1])
+        elif line.startswith("muted: "):
+            master["muted"] = line.split()[1] == "yes"
+        elif line.startswith("input: "):
+            fields = line.split()
+            left, right = fields[4].split("/")
+            master["input"] = {"volume": int(fields[1]), "muted": fields[2] == "muted",
+                               "peak": (int(left), int(right)), "capturing": fields[5] == "capturing"}
+    streams = {}
+    for line in sections.get("S", [])[1:]:
+        fields = line.split(None, 5)
+        if len(fields) == 6 and fields[0].isdigit():
+            left, right = fields[4].split("/")
+            streams[fields[5]] = {"volume": int(fields[2]), "muted": fields[3] == "yes",
+                                  "peak": (int(left), int(right)), "pid": fields[1]}
+    if "volume" not in master or "muted" not in master:
+        raise Failure("volume did not report the master: %s" % sections.get("M"))
+    print("  audio: master %s, streams %s" % (master, {name: (st["volume"], st["muted"], st["peak"])
+                                                         for name, st in streams.items()}))
+    return master, streams, sections.get("X", [])
 
 
 def start_two_tones(s, volume):
@@ -5337,36 +5380,54 @@ def scenario_volume_popup(s):
                 expect_pixel(image,x+10+ix,y+208+iy,(red,green,blue),"Doom row shows Doom's window icon")
     if all(image.getpixel((x+10+ix,y+128+iy)) == FACE for ix in range(16) for iy in range(16)):
         raise Failure("a stream without a window has no icon")
-    # The wheel over ToneB's row lowers that stream only.
+    # The wheel over ToneB's row lowers that stream only, and the speaker
+    # glyph beside the device mutes the master. What each did is asked of
+    # the system; the query's console closes the popup.
     s.qmp.move_to(x+100,y+176)
     s.qmp.wheel(-2)
     time.sleep(1.5)
-    image = s.shot("volume-popup-wheel")
-    expect_text(image,(x+180,y+186,x+232,y+206),"90%",TEXT,FACE,"wheel lowers the application under the pointer")
-    expect_text(image,(x+180,y+146,x+232,y+166),"100%",TEXT,FACE,"the other application keeps its level")
-    # The speaker glyph beside the device mutes the master.
+    s.shot("volume-popup-wheel")
     s.qmp.move_to(x+19,y+49)
     s.qmp.click()
     s.qmp.move_to(x+150,y+20)
     time.sleep(1.0)
     image = s.shot("volume-popup-muted")
     expect_pixel(image,x+22,y+46,(192,0,0),"muted speaker is crossed out")
+    master, streams, _ = audio_state(s)
+    if not master["muted"]:
+        raise Failure("the popup's speaker did not mute the master")
+    if streams.get("ToneB", {}).get("volume") != 90:
+        raise Failure("the wheel over ToneB did not lower it to 90: %s" % streams.get("ToneB"))
+    if streams.get("ToneA", {}).get("volume") != 100:
+        raise Failure("the other application did not keep its level: %s" % streams.get("ToneA"))
+    # Open again: the speaker unmutes, and the link opens Sound.
+    s.qmp.move_to(1208,787)
+    s.qmp.click()
+    s.qmp.move_to(1000,120)
+    time.sleep(2.0)
+    image = s.shot("volume-popup-again")
+    if find_caption(image,"Applications") != (x+10,y+110):
+        raise Failure("the volume popup did not open again where it was")
     s.qmp.move_to(x+19,y+49)
     s.qmp.click()
     s.qmp.move_to(x+150,y+20)
     time.sleep(1.0)
     s.shot("volume-popup-unmuted")
-    # The link opens Sound and closes the popup.
     s.qmp.move_to(x+190,y+264)
     s.qmp.click()
     s.qmp.move_to(1000,120)
-    for _ in range(15):
-        time.sleep(1.0)
-        image = s.shot("volume-popup-sound")
-        if find_caption(image,"Device volume") is not None:
-            break
-    else:
-        raise Failure("the popup link did not open Sound")
+    time.sleep(8.0)
+    s.shot("volume-popup-sound")
+    # And `volume set` levels a stream by name through the native port.
+    master, _, extra = audio_state(s, "tasklist; echo V; volume set ToneB 100; volume list", streams_too=False)
+    tasks = extra[:extra.index("V")] if "V" in extra else extra
+    after = extra[extra.index("V") + 1:] if "V" in extra else []
+    if master["muted"]:
+        raise Failure("the popup's speaker did not unmute the master")
+    if not any(line.split()[-1:] == ["Sound"] for line in tasks[1:]):
+        raise Failure("the popup link did not open Sound: %s" % tasks)
+    if not any(line.split()[-1:] == ["ToneB"] and line.split()[2] == "100" for line in after):
+        raise Failure("volume set did not bring ToneB back to 100: %s" % after)
 
 
 def scenario_sound(s):
@@ -5431,35 +5492,53 @@ def scenario_sound(s):
     s.qmp.click()
     image = settle("sound-selected")
     expect_text(image,(x+32,y+243,x+408,y+266),"ToneB",TEXT,FACE,"selected stream follows list selection")
+    # What each control did is asked of the mixer (audio_state): a stream's
+    # peak is after its gain and mute, so it is what its meter draws.
     s.qmp.move_to(x+39,y+330)
     s.qmp.click()
-    image = settle("sound-muted-app")
-    expect_pixel(image,x+40,y+303,FIELD,"muted application meter is silent")
+    settle("sound-muted-app")
+    _, streams, _ = audio_state(s)
+    tone_a, tone_b = streams.get("ToneA", {}), streams.get("ToneB", {})
+    if not tone_b.get("muted") or tone_b.get("peak") != (0, 0):
+        raise Failure("Mute did not silence ToneB: %s" % tone_b)
+    if tone_a.get("muted") or max(tone_a.get("peak", (0, 0))) == 0:
+        raise Failure("muting ToneB touched ToneA: %s" % tone_a)
     # Unmute preserves gain; keyboard Home/End exercises the native slider.
     s.qmp.move_to(x+39,y+330)
     s.qmp.click()
     s.qmp.move_to(x+190,y+281)
     s.qmp.click()
     s.qmp.tap("home")
-    image = settle("sound-zero-gain")
-    expect_text(image,(x+360,y+266,x+420,y+294),"0%",TEXT,FACE,"application slider applies zero gain")
-    expect_pixel(image,x+40,y+303,FIELD,"zero gain clears selected meter")
+    settle("sound-zero-gain")
+    _, streams, _ = audio_state(s)
+    tone_b = streams.get("ToneB", {})
+    if tone_b.get("muted") or tone_b.get("volume") != 0 or tone_b.get("peak") != (0, 0):
+        raise Failure("unmuted at zero gain, ToneB should be silent at 0: %s" % tone_b)
+    s.qmp.move_to(x+190,y+281)
+    s.qmp.click()
     s.qmp.tap("end")
-    image = settle("sound-restored-gain")
-    expect_text(image,(x+360,y+266,x+420,y+294),"100%",TEXT,FACE,"application slider restores gain")
-    expect_pixel(image,x+40,y+303,SELECT,"selected meter resumes")
-    # Volume page: device mute clears and restores the device meter.
+    settle("sound-restored-gain")
+    # Volume page: the device mute is the kernel's master.
     sound_tab(s,x,y,"Volume")
     image = settle("sound-volume-again")
-    expect_pixel(image,x+84,y+163,SELECT,"another application keeps playing")
+    expect_pixel(image,x+84,y+163,SELECT,"the device meter draws the mixed PCM")
     s.qmp.move_to(x+83,y+196)
     s.qmp.click()
-    image = settle("sound-master-muted")
-    expect_pixel(image,x+84,y+163,FIELD,"device mute clears the device meter")
+    settle("sound-master-muted")
+    master, streams, _ = audio_state(s)
+    tone_b = streams.get("ToneB", {})
+    if not master["muted"]:
+        raise Failure("the device's Mute did not mute the master")
+    if tone_b.get("volume") != 100 or max(tone_b.get("peak", (0, 0))) == 0:
+        raise Failure("End did not bring ToneB back to 100: %s" % tone_b)
+    if max(streams.get("ToneA", {}).get("peak", (0, 0))) == 0:
+        raise Failure("ToneA stopped playing: %s" % streams.get("ToneA"))
     s.qmp.move_to(x+83,y+196)
     s.qmp.click()
-    image = settle("sound-master-restored")
-    expect_pixel(image,x+84,y+163,SELECT,"device unmute restores the device meter")
+    settle("sound-master-restored")
+    master, _, _ = audio_state(s)
+    if master["muted"]:
+        raise Failure("the device's Mute did not unmute the master")
     # Hardware page lists the connector.
     sound_tab(s,x,y,"Hardware")
     image = settle("sound-hardware")
@@ -5472,7 +5551,20 @@ def scenario_sound(s):
 
 
 def scenario_sound_capture(s):
-    """Record and replay the deterministic stereo microphone through Sound."""
+    """Record and replay the deterministic stereo microphone through Sound.
+
+    The input's gain, mute and live peaks are asked of the device (`volume`'s
+    input line), not read from the meter. The replay lasts three seconds,
+    less than a query takes, so it is checked on screen and in QEMU's WAV.
+    """
+    def expect_input(label, volume, muted, sounding):
+        master, _, _ = audio_state(s)
+        state = master.get("input")
+        if state is None or not state["capturing"]:
+            raise Failure("%s: no capture is running: %s" % (label, state))
+        if state["volume"] != volume or state["muted"] != muted or (max(state["peak"]) > 0) != sounding:
+            raise Failure("%s: expected gain %d, %s, %s; the input is %s" % (
+                label, volume, "muted" if muted else "unmuted", "sounding" if sounding else "silent", state))
     s.open_console()
     s.qmp.type_line("volume 100; volume unmute; exit")
     s.qmp.tap("ret")
@@ -5492,7 +5584,7 @@ def scenario_sound_capture(s):
     image = settle("capture-live")
     expect_text(image,(x+20,y+134,x+420,y+156),"Sound recording",TEXT,FACE,"Audio page has a recording group")
     expect_text(image,(x+76,y+179,x+408,y+203),"HD Audio analog codec",TEXT,FIELD,"input selector names the effective capture device")
-    expect_pixel(image,*INPUT_METER,SELECT,"known microphone drives the live input meter")
+    expect_pixel(image,*INPUT_METER,SELECT,"the input meter draws the live microphone")
     s.qmp.move_to(x+398,y+191); s.qmp.click(); time.sleep(1.0)
     image = s.shot("capture-input-list")
     expect_text(image,(x+76,y+201,x+408,y+234),"HD Audio analog codec",SELECT_TEXT,SELECT,
@@ -5500,22 +5592,19 @@ def scenario_sound_capture(s):
     s.qmp.tap("ret")
     image = settle("capture-input-selected")
     expect_text(image,(x+20,y+366,x+420,y+396),"0 applications",TEXT,FACE,"idempotent input selection is acknowledged without a route error")
-    expect_pixel(image,*INPUT_METER,SELECT,"selecting the current input preserves capture")
-    # Input gain and mute must affect the input meter without a playback owner.
+    expect_input("selecting the current input preserves capture", 100, False, True)
+    # Input gain and mute must affect the input without a playback owner.
     s.qmp.move_to(x+216,y+225); s.qmp.click(); s.qmp.tap("home")
-    image = settle("capture-zero")
-    expect_text(image,(x+360,y+210,x+420,y+238),"0%",TEXT,FACE,"input gain reaches zero")
-    expect_pixel(image,*INPUT_METER,FIELD,"zero input gain clears the meter")
-    s.qmp.tap("end")
-    image = settle("capture-gain-restored")
-    expect_text(image,(x+360,y+210,x+420,y+238),"100%",TEXT,FACE,"input gain is restored")
-    expect_pixel(image,*INPUT_METER,SELECT,"input meter resumes with gain")
+    settle("capture-zero")
+    expect_input("zero input gain", 0, False, False)
+    s.qmp.move_to(x+216,y+225); s.qmp.click(); s.qmp.tap("end")
+    settle("capture-gain-restored")
     s.qmp.move_to(x+83,y+278); s.qmp.click()
-    image = settle("capture-muted")
-    expect_pixel(image,*INPUT_METER,FIELD,"input mute is effective")
+    settle("capture-muted")
+    expect_input("input mute after restoring the gain", 100, True, False)
     s.qmp.move_to(x+83,y+278); s.qmp.click()
-    image = settle("capture-unmuted")
-    expect_pixel(image,*INPUT_METER,SELECT,"input unmute preserves gain")
+    settle("capture-unmuted")
+    expect_input("input unmute preserves gain", 100, False, True)
     # Voice page: the hardware test records three seconds.
     sound_tab(s,x,y,"Voice")
     image = settle("capture-voice")
@@ -5551,8 +5640,8 @@ def scenario_sound_capture(s):
     expect_text(image,(x+76,y+207,x+408,y+233),"Recorded 3.0 s.",TEXT,FACE,"recording remains replayable")
     sound_tab(s,x,y,"Audio")
     s.qmp.move_to(x+83,y+278); s.qmp.click()
-    image = settle("capture-monitor-restored")
-    expect_pixel(image,*INPUT_METER,SELECT,"live monitoring resumes after the test")
+    settle("capture-monitor-restored")
+    expect_input("live monitoring resumes after the test", 100, False, True)
     s.qmp.move_to(x+200,y+429); s.qmp.click(); settle("capture-closed")
 
 

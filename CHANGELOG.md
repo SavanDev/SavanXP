@@ -25,8 +25,9 @@ changes not released yet; each released version has its own file in
   `gfx_task_list_snapshot` (SDK 2.0), a `SAVANXP_WM_HELLO_TASK_LIST` hello that is not a window.
   [The task list without a window](docs/desktop/WM_SUBSYSTEM.md#the-task-list-without-a-window).
 - **Visual scenarios ask the system instead of the screen: `Session.query` runs commands with their output on
-  `/dev/serial` and `Session.wait_serial` waits for a program's log line.** `desktop-paste-smoke` and
-  `desktop-drag-smoke` decide by them. [Running in QEMU](docs/build/DEVELOPING.md#running-in-qemu).
+  `/dev/serial` and `Session.wait_serial` waits for a program's log line.** `desktop-paste-smoke`,
+  `desktop-drag-smoke`, `volume-popup-offline`, `sound-smoke`, `sound-capture-smoke` and `audio-ports-offline`
+  decide by them. [Running in QEMU](docs/build/DEVELOPING.md#running-in-qemu).
 - **The desktop cuts, copies and pastes files: Cut, Copy and Paste in the icon and background menus, Ctrl+X, Ctrl+C,
   Ctrl+V, Paste on a folder's icon, the cut icon faded and a progress dialog with Cancel**, with Files' formats and
   copy engine, so either pastes what the other copied. [Cut, Copy and Paste](docs/desktop/DESKTOP_ICONS.md#cut-copy-and-paste).
@@ -433,6 +434,9 @@ changes not released yet; each released version has its own file in
 
 ### Changed
 
+- **`volume list` and `volume set` work without a NIC through `audiod`'s native port; `list` shows mute, peaks and
+  process, and `volume` the input's gain, mute and peaks.** POSIX gains `sx_audio_server_snapshot`,
+  `sx_audio_server_stream_control` and `audio_capture_get_state`/`_set_volume`/`_set_muted` (SDK 2.0).
 - **`audiod` is a SUN program**, `/system/audiod.sxe` from `system/audiod`; `/bin/audiod` is retired. Its protocol and
   preferences files are unchanged; its log lines are all English. SUN gains `sxn_set_owner` (`SXN_SYS_SET_OWNER`), POSIX's `chown`, which
   its save worker uses to give the person their preferences ([AUDIO_DAEMON.md](docs/media/AUDIO_DAEMON.md)).

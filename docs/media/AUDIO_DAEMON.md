@@ -31,8 +31,8 @@ while remaining silent and absent from Sound on the no-NIC physical host.
 Rebuild the ports with the current SDK and reinstall their executables while
 retaining `/games` data. Preserving a port is not the same as upgrading it.
 `smoke audio-ports-offline` boots HDA without a NIC and checks the installed
-Doom and Celeste independently: each must appear in Sound and produce actual
-recorded PCM. This supplements the SDK-level offline test with real consumers.
+Doom and Celeste independently: each must be the mixer's only stream (`volume
+list`, the snapshot Sound shows) and produce actual recorded PCM. This supplements the SDK-level offline test with real consumers.
 
 The kernel already delivers UDP to its own address without ARP or a NIC on
 the path (`sendto` short-circuits to the local socket table), with a 1024
@@ -79,10 +79,15 @@ dropped and counted. There is deliberately no access control, matching a
 single-user machine where every program already shares the screen.
 
 Per-application volume rides the same control socket: a client `DECLARE`s a
-name, `LIST` returns the census the popup and `volume list` read, and
-`SET_VOLUME` levels any stream by port. Levels are per session and are not
-persisted; the stream's name is announced again every 10 s so a restarted
-daemon relearns it.
+name, `LIST` returns the census, and `SET_VOLUME` levels any stream by port.
+Levels are per session and are not persisted; the stream's name is announced
+again every 10 s so a restarted daemon relearns it.
+
+`volume list` and `volume set` use the native port first
+(`sx_audio_server_snapshot`, `sx_audio_server_stream_control`, the POSIX side
+of the [Sound panel control](#sound-panel-control)), so they work without a
+NIC and also show each stream's mute, peaks and process; the UDP census is
+their fallback for a daemon without that port.
 
 ## SUN clients
 
