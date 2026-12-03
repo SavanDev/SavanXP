@@ -92,6 +92,10 @@ static void default_para_format(PARAFORMAT2 *pf) {
     pf->bOutlineLevel = 1;
 }
 
+void rich_default_pf(PARAFORMAT2 *pf) {
+    default_para_format(pf);
+}
+
 int rich_formats_init(rich *r) {
     r->cf_capacity = 8;
     r->cfs = rich_alloc((u32)r->cf_capacity * sizeof(char_format));
@@ -182,6 +186,22 @@ static int intern_pf(rich *r, const PARAFORMAT2 *pf) {
     }
     copy_bytes(&r->pfs[r->pf_count], pf, sizeof *pf);
     return r->pf_count++;
+}
+
+int rich_intern_cf(rich *r, const CHARFORMAT2W *cf) {
+    return intern_cf(r, cf);
+}
+
+/* A paragraph format the RTF reader made: kept apart from equal ones the
+ * control made, as on Windows XP, whose writer starts a new \pard where a
+ * paragraph's format is another one even when it reads the same. The mark
+ * is cbSize, which the table does not otherwise use. */
+int rich_intern_rtf_pf(rich *r, const PARAFORMAT2 *pf) {
+    PARAFORMAT2 marked;
+    copy_bytes(&marked, pf, sizeof marked);
+    marked.cbSize = 1;
+    marked.dwMask = 0;
+    return intern_pf(r, &marked);
 }
 
 /* ---- Fonts --------------------------------------------------------------------------------- */
@@ -389,6 +409,7 @@ static LRESULT write_cf(CHARFORMAT2W *out, const CHARFORMAT2W *cf, DWORD mask) {
         copy_bytes(out, cf, sizeof *cf);
         out->cbSize = size;
         out->dwMask = mask;
+        out->dwEffects &= ~(DWORD)CFE_HIDDEN; /* kept, and written as \v, but not read back */
         return (LRESULT)mask;
     }
     mask &= CF1_MASK;
@@ -396,7 +417,7 @@ static LRESULT write_cf(CHARFORMAT2W *out, const CHARFORMAT2W *cf, DWORD mask) {
     copy_bytes(&whole, cf, sizeof whole);
     whole.cbSize = size;
     whole.dwMask = mask;
-    whole.dwEffects &= CF1_MASK & CF_EFFECTS; /* no CFE_AUTOBACKCOLOR in the first version */
+    whole.dwEffects &= CF1_MASK & CF_EFFECTS & ~(DWORD)CFE_HIDDEN; /* no CFE_AUTOBACKCOLOR in the first version */
     copy_bytes(out, &whole, size < sizeof(CHARFORMATW) ? size : FACE_END);
     return (LRESULT)mask;
 }

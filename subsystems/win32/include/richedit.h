@@ -220,6 +220,34 @@ typedef struct _POINTL {
     LONG y;
 } POINTL;
 
+/* ---- Streams (WP7c) ---------------------------------------------------- */
+
+#define SF_TEXT 0x0001
+#define SF_RTF 0x0002
+#define SF_RTFNOOBJS 0x0003
+#define SF_TEXTIZED 0x0004
+#define SF_UNICODE 0x0010
+#define SF_USECODEPAGE 0x0020
+#define SF_NCRFORNONASCII 0x0040
+#define SFF_WRITEXTRAPAR 0x0080
+#define SFF_SELECTION 0x8000
+#define SFF_PLAINRTF 0x4000
+#define SFF_PERSISTVIEWSCALE 0x2000
+#define SFF_KEEPDOCINFO 0x1000
+#define SFF_PWD 0x0800
+
+/* The callback EM_STREAMIN and EM_STREAMOUT call for each piece. */
+typedef DWORD(CALLBACK *EDITSTREAMCALLBACK)(DWORD_PTR cookie, LPBYTE buffer, LONG cb, LONG *done);
+
+typedef struct _editstream {
+    DWORD_PTR dwCookie;
+    DWORD dwError;
+    EDITSTREAMCALLBACK pfnCallback;
+} EDITSTREAM;
+
+/* The character that stands for an embedded object in the text. */
+#define WCH_EMBEDDING 0xFFFC
+
 /* ---- Formats (WP7b) ---------------------------------------------------- */
 
 #define SCF_SELECTION 0x0001
@@ -268,6 +296,7 @@ typedef struct _POINTL {
 #define CFE_STRIKEOUT 0x00000008
 #define CFE_PROTECTED 0x00000010
 #define CFE_LINK 0x00000020
+#define CFE_HIDDEN 0x00000100
 #define CFE_SUBSCRIPT 0x00010000
 #define CFE_SUPERSCRIPT 0x00020000
 #define CFE_AUTOBACKCOLOR CFM_BACKCOLOR

@@ -124,6 +124,9 @@ int rich_char_width(const rich *r, int cp, int x, const PARAFORMAT2 *pf) {
     if (c == '\t') {
         return next_tab(pf, x) - x;
     }
+    if (c == 0x000b) {
+        return 0; /* a soft line break (RTF's \line) */
+    }
     return glyph_width(r, cp, c);
 }
 
@@ -236,8 +239,14 @@ static int layout_paragraph(rich *r, int p, int q, int wrap, int y) {
         int i = pos;
         int last_break = -1; /* where the next line would start */
         int x_at_break = left;
+        int soft = 0; /* the line ends at a soft line break */
         while (i < q) {
             const WCHAR c = r->text[i];
+            if (c == 0x000b) {
+                ++i;
+                soft = 1;
+                break;
+            }
             const int w = rich_char_width(r, i, x, pf);
             if (c == ' ' || c == '\t') {
                 x += w;
@@ -258,7 +267,7 @@ static int layout_paragraph(rich *r, int p, int q, int wrap, int y) {
         }
         int end = i;
         int ends_paragraph = i >= q;
-        if (!ends_paragraph && last_break > pos) {
+        if (!ends_paragraph && !soft && last_break > pos) {
             end = last_break;
             x = x_at_break;
             ends_paragraph = 0;

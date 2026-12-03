@@ -112,15 +112,26 @@ WCHAR *rich_import(const WCHAR *in, int n, int multiline, int *out_length) {
     return out;
 }
 
-/* The control's text with each CR as CR LF, into at most capacity - 1
- * characters and a terminator. Returns the characters written. */
+/* The line breaks the text has when it goes out with CR LF: its paragraph
+ * marks, and the soft breaks RTF's \line puts in (VT). */
+int rich_count_breaks(const WCHAR *text, int length) {
+    int n = 0;
+    for (int i = 0; i < length; ++i) {
+        n += text[i] == '\r' || text[i] == 0x000b;
+    }
+    return n;
+}
+
+/* The control's text with each CR, and each soft line break (VT), as CR
+ * LF, into at most capacity - 1 characters and a terminator. Returns the
+ * characters written. */
 int rich_crlf_copy(const WCHAR *text, int length, WCHAR *out, int capacity) {
     int k = 0;
     if (capacity <= 0) {
         return 0;
     }
     for (int i = 0; i < length; ++i) {
-        if (text[i] == '\r') {
+        if (text[i] == '\r' || text[i] == 0x000b) {
             if (k + 2 > capacity - 1) {
                 break;
             }

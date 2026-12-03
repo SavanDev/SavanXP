@@ -27,7 +27,7 @@
  * After the console fixtures it starts windowd and runs the windowed ones:
  * hooks.exe, clip.exe, richedit.exe, richformat.exe (against the harness's
  * own output, Windows XP's but for bulleted lines, which XP draws in
- * Symbol), and the clipboard across subsystems -- "clip.exe
+ * Symbol), richstream.exe, and the clipboard across subsystems -- "clip.exe
  * put" leaves its formats, this program (a SUN one) checks them on
  * /dev/clipboard and leaves the same set itself, and "clip.exe get" must
  * then print what Windows XP printed after put.
@@ -111,6 +111,7 @@ static const fixture k_windowed[] = {
     {"richedit.exe", "richedit.out", 0u, 0, 0, 0},
     /* The harness's own, Windows XP's but for bulleted lines (Symbol). */
     {"richformat.exe", "richformat-savanxp.out", 0u, 0, 0, 0},
+    {"richstream.exe", "richstream.out", 0u, 0, 0, 0},
 };
 static const fixture k_clip_put = {"clip.exe", "clip-put.out", 0u, 0, 0, 0};
 /* gdi32's text over the host's faces in /system/fonts; text-savanxp.out is

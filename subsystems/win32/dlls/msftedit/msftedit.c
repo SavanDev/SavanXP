@@ -12,8 +12,10 @@
  * fixtures/richedit (docs/userland/WIN32.md, "RichEdit"). WP7b adds the
  * formats (format.c): characters drawn in their own fonts and colours, and
  * paragraphs with their alignment, indents, tab stops, bullets and spacing,
- * as Windows XP's control answered fixtures/richformat. Streams and RTF
- * are WP7c.
+ * as Windows XP's control answered fixtures/richformat. WP7c adds the
+ * streams, EM_STREAMIN and EM_STREAMOUT in text, Unicode text and RTF
+ * (rtf.c), and RTF on the clipboard, as Windows XP's control answered
+ * fixtures/richstream.
  */
 #include "msftedit_private.h"
 
@@ -372,23 +374,27 @@ static void user_select(rich *r, int anchor, int caret) {
 /* ---- Changing the text ------------------------------------------------------------------- */
 
 /* Replaces the selection with text already in the control's form, leaving
- * the caret after it. kind < 0 records no undo and forgets what there was. */
-static void replace_selection(rich *r, const WCHAR *text, int n, int kind, int force_selchange) {
+ * the caret after it: each character in its format from `cfs` and each
+ * paragraph mark in its paragraph format from `pfs`, or, without them, in
+ * the format typed text would take and the paragraph's. kind < 0 records
+ * no undo and forgets what there was. */
+static void replace_selection_formats(rich *r, const WCHAR *text, int n, int kind, int force_selchange,
+                                      const WORD *cfs, const WORD *pfs) {
     const int min = sel_min(r);
     const int max = sel_text_max(r);
     const int cf = rich_insert_cf(r);
     if (kind >= 0) {
-        if (kind == UNDO_TYPING && n == 1) {
+        if (kind == UNDO_TYPING && n == 1 && cfs == 0) {
             rich_undo_typing(r, min, r->text + min, max - min, text[0], cf);
         } else {
-            rich_undo_push_formats(r, kind, min, max - min, text, n, 0, cf, 0);
+            rich_undo_push_formats(r, kind, min, max - min, text, n, cfs, cf, pfs);
         }
     } else {
         r->typing_open = 0;
         rich_undo_clear(&r->undo);
         rich_undo_clear(&r->redo);
     }
-    rich_splice_formats(r, min, max - min, text, n, 0, cf, 0);
+    rich_splice_formats(r, min, max - min, text, n, cfs, cf, pfs);
     r->insert_cf = -1;
     r->modified = 1;
     const int old_anchor = r->anchor;
@@ -405,6 +411,44 @@ static void replace_selection(rich *r, const WCHAR *text, int n, int kind, int f
     }
     place_caret(r);
     if (force_selchange || old_anchor != r->anchor || old_caret != r->caret) {
+        selchange(r);
+    }
+    command(r, EN_CHANGE);
+}
+
+static void replace_selection(rich *r, const WCHAR *text, int n, int kind, int force_selchange) {
+    replace_selection_formats(r, text, n, kind, force_selchange, 0, 0);
+}
+
+/* Replaces all the text, as a stream read whole does: each character in its
+ * format from `cfs` (or `cf_one`), each paragraph mark in its paragraph
+ * format from `pfs` (or the first paragraph's), and the final paragraph
+ * mark in end_cf and end_pf where they are not negative. Undo is
+ * forgotten, the caret goes to the start, and the text is modified. */
+static void replace_document(rich *r, const WCHAR *text, int n, const WORD *cfs, int cf_one, const WORD *pfs,
+                             int end_cf, int end_pf) {
+    if (n > r->limit) {
+        r->limit = n;
+    }
+    rich_undo_clear(&r->undo);
+    rich_undo_clear(&r->redo);
+    r->typing_open = 0;
+    rich_splice_formats(r, 0, r->length, text, n, cfs, cf_one, pfs);
+    if (end_cf >= 0) {
+        r->cfi[r->length] = (WORD)end_cf;
+    }
+    if (end_pf >= 0) {
+        r->pfi[r->length] = (WORD)end_pf;
+    }
+    r->insert_cf = -1;
+    r->modified = 1;
+    r->scroll_y = 0;
+    const int moved = r->anchor != 0 || r->caret != 0;
+    r->anchor = r->caret = 0;
+    invalidate_all(r);
+    relayout(r, 1);
+    place_caret(r);
+    if (moved) {
         selchange(r);
     }
     command(r, EN_CHANGE);
@@ -436,6 +480,7 @@ static void set_text(rich *r, const WCHAR *in) {
     r->insert_cf = -1;
     r->modified = 0;
     r->scroll_y = 0;
+    rich_reset_document(r);
     const int moved = r->anchor != 0 || r->caret != 0;
     r->anchor = r->caret = 0;
     invalidate_all(r);
@@ -467,8 +512,241 @@ void rich_formats_changed(rich *r, int what) {
     }
 }
 
+/* ---- Streams ------------------------------------------------------------------------------- */
+
+#define TEXT_READ_SIZE 4094
+#define ANSI_CODE_PAGE 1252
+
+/* A stream over bytes in memory, for the clipboard's RTF. */
+typedef struct memory_stream {
+    const BYTE *data;
+    int length;
+    int pos;
+} memory_stream;
+
+static DWORD CALLBACK read_memory(DWORD_PTR cookie, LPBYTE buffer, LONG cb, LONG *done) {
+    memory_stream *m = (memory_stream *)cookie;
+    int n = m->length - m->pos;
+    if (n > cb) {
+        n = (int)cb;
+    }
+    for (int i = 0; i < n; ++i) {
+        buffer[i] = m->data[m->pos + i];
+    }
+    m->pos += n;
+    *done = n;
+    return 0;
+}
+
+static int is_rtf_format(WPARAM format) {
+    const WPARAM kind = format & 0x0f;
+    return kind == SF_RTF || kind == SF_RTFNOOBJS;
+}
+
+/* EM_STREAMIN with text: everything the callback gives, asked for in
+ * pieces of 4094 bytes until it gives none, in Windows-1252 or UTF-16. Read
+ * whole, it replaces the text in the format of its first character; by
+ * selection, it replaces the selection as one undoable action. Returns the
+ * bytes read. */
+static LRESULT stream_in_text(rich *r, WPARAM format, EDITSTREAM *es) {
+    BYTE *data = 0;
+    int length = 0;
+    int capacity = 0;
+    for (;;) {
+        if (length + TEXT_READ_SIZE > capacity) {
+            const int grown_capacity = capacity == 0 ? 2 * TEXT_READ_SIZE : capacity * 2;
+            BYTE *grown = rich_alloc((u32)grown_capacity);
+            if (grown == 0) {
+                break;
+            }
+            for (int i = 0; i < length; ++i) {
+                grown[i] = data[i];
+            }
+            rich_free(data);
+            data = grown;
+            capacity = grown_capacity;
+        }
+        LONG got = 0;
+        const DWORD error = es->pfnCallback(es->dwCookie, data + length, TEXT_READ_SIZE, &got);
+        if (error != 0) {
+            es->dwError = error;
+            break;
+        }
+        if (got <= 0) {
+            break;
+        }
+        length += got > TEXT_READ_SIZE ? TEXT_READ_SIZE : (int)got;
+    }
+    int count = 0;
+    WCHAR *wide = 0;
+    if ((format & SF_UNICODE) != 0) {
+        count = length / 2;
+        wide = rich_alloc((u32)(count + 1) * sizeof(WCHAR));
+        for (int i = 0; wide != 0 && i < count; ++i) {
+            wide[i] = (WCHAR)(data[2 * i] | (data[2 * i + 1] << 8));
+        }
+    } else {
+        wide = rich_alloc((u32)(length + 1) * sizeof(WCHAR));
+        if (wide != 0 && length > 0) {
+            count = MultiByteToWideChar(ANSI_CODE_PAGE, 0, (const char *)data, length, wide, length);
+        }
+    }
+    rich_free(data);
+    if (wide == 0) {
+        return 0;
+    }
+    int n = 0;
+    WCHAR *text = rich_import(wide, count, r->multiline, &n);
+    rich_free(wide);
+    if (text == 0) {
+        return 0;
+    }
+    if ((format & SFF_SELECTION) != 0) {
+        replace_selection(r, text, n, UNDO_UNKNOWN, 0);
+    } else {
+        const int cf = r->cfi[0];
+        replace_document(r, text, n, 0, cf, 0, cf, -1);
+        rich_reset_document(r);
+    }
+    rich_free(text);
+    return length;
+}
+
+/* EM_STREAMIN with RTF. A stream that is not RTF reads nothing: read whole,
+ * it leaves the control empty. Read whole, a document whose last paragraph
+ * ends in \par gives that mark to the final one; a document of one
+ * paragraph gives the final mark the formats it ended in; and the others
+ * leave it as it was. Returns the characters put in. */
+static LRESULT stream_in_rtf(rich *r, WPARAM format, EDITSTREAM *es, int kind) {
+    rtf_text t;
+    rich_rtf_read(r, es, &t);
+    const int selection = (format & SFF_SELECTION) != 0;
+    if (!t.is_rtf) {
+        if (!selection) {
+            replace_document(r, 0, 0, 0, 0, 0, -1, -1);
+            rich_reset_document(r);
+        }
+        rich_rtf_free(&t);
+        return 0;
+    }
+    int n = t.length;
+    if (selection) {
+        replace_selection_formats(r, t.text, n, kind, kind == UNDO_PASTE, t.cf, t.pf);
+    } else {
+        int end_cf = -1;
+        int end_pf = -1;
+        if (n > 0 && t.text[n - 1] == '\r') {
+            --n;
+            end_cf = t.cf[n];
+            end_pf = t.pf[n];
+        } else if (rich_count_crs(t.text, n) == 0) {
+            end_cf = t.end_cf;
+            end_pf = t.end_pf;
+        }
+        replace_document(r, t.text, n, t.cf, 0, t.pf, end_cf, end_pf);
+        rich_rtf_take_document(r, &t);
+    }
+    rich_rtf_free(&t);
+    return n;
+}
+
+static LRESULT stream_in(rich *r, WPARAM format, EDITSTREAM *es) {
+    if (es == 0 || es->pfnCallback == 0) {
+        return 0;
+    }
+    es->dwError = 0;
+    if (is_rtf_format(format)) {
+        return stream_in_rtf(r, format, es, UNDO_UNKNOWN);
+    }
+    return stream_in_text(r, format, es);
+}
+
+/* EM_STREAMOUT: the text (CR LF for each paragraph mark, the final one
+ * and hidden text left out) in Windows-1252 or UTF-16, or the RTF of the text and its
+ * final mark; all of it, or the selection. The callback gets it in one
+ * piece; nothing is written for no bytes. Returns the bytes it took. */
+static LRESULT stream_out(rich *r, WPARAM format, EDITSTREAM *es) {
+    if (es == 0 || es->pfnCallback == 0) {
+        return 0;
+    }
+    es->dwError = 0;
+    int a = 0;
+    int b = r->length + 1;
+    if ((format & SFF_SELECTION) != 0) {
+        a = sel_min(r);
+        b = sel_max(r);
+    }
+    BYTE *data = 0;
+    int length = 0;
+    if (is_rtf_format(format)) {
+        if (!rich_rtf_write(r, a, b, &data, &length)) {
+            return 0;
+        }
+    } else {
+        if (b > r->length) {
+            b = r->length;
+        }
+        const int count = a < b ? b - a + rich_count_breaks(r->text + a, b - a) : 0;
+        WCHAR *wide = rich_alloc((u32)(count + 1) * sizeof(WCHAR));
+        if (wide == 0) {
+            return 0;
+        }
+        /* Hidden text (\v) stays out of the text, as on Windows XP. */
+        int k = 0;
+        for (int i = a; i < b; ++i) {
+            if ((r->cfs[r->cfi[i]].cf.dwEffects & CFE_HIDDEN) != 0) {
+                continue;
+            }
+            if (r->text[i] == '\r' || r->text[i] == 0x000b) {
+                wide[k++] = '\r';
+                wide[k++] = '\n';
+            } else {
+                wide[k++] = r->text[i];
+            }
+        }
+        const int kept = k;
+        if ((format & SF_UNICODE) != 0) {
+            length = kept * 2;
+            data = rich_alloc((u32)length + 1);
+            for (int i = 0; data != 0 && i < kept; ++i) {
+                data[2 * i] = (BYTE)wide[i];
+                data[2 * i + 1] = (BYTE)(wide[i] >> 8);
+            }
+        } else {
+            data = rich_alloc((u32)count + 1);
+            length = data != 0 && kept > 0
+                         ? WideCharToMultiByte(ANSI_CODE_PAGE, 0, wide, kept, (char *)data, kept, NULL, NULL)
+                         : 0;
+        }
+        rich_free(wide);
+        if (data == 0) {
+            return 0;
+        }
+    }
+    LONG done = 0;
+    if (length > 0) {
+        const DWORD error = es->pfnCallback(es->dwCookie, data, length, &done);
+        if (error != 0) {
+            es->dwError = error;
+            done = 0;
+        }
+    }
+    rich_free(data);
+    return done;
+}
+
 /* ---- The clipboard ----------------------------------------------------------------------- */
 
+static UINT rtf_format(void) {
+    static UINT format;
+    if (format == 0) {
+        format = RegisterClipboardFormatW(L"Rich Text Format");
+    }
+    return format;
+}
+
+/* Copies the selection as text with CR LF and as RTF, as Windows XP's
+ * control does where OLE is not initialized. */
 static void copy_selection(rich *r) {
     r->own_clipboard = 0;
     const int min = sel_min(r);
@@ -476,7 +754,7 @@ static void copy_selection(rich *r) {
     if (max <= min) {
         return;
     }
-    const int n = max - min + rich_count_crs(r->text + min, max - min);
+    const int n = max - min + rich_count_breaks(r->text + min, max - min);
     HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)(n + 1) * sizeof(WCHAR));
     if (h == NULL) {
         return;
@@ -484,12 +762,32 @@ static void copy_selection(rich *r) {
     WCHAR *p = (WCHAR *)GlobalLock(h);
     rich_crlf_copy(r->text + min, max - min, p, n + 1);
     GlobalUnlock(h);
+    BYTE *rtf = 0;
+    int rtf_length = 0;
+    HGLOBAL h_rtf = NULL;
+    if (rich_rtf_write(r, min, sel_max(r), &rtf, &rtf_length)) {
+        h_rtf = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)rtf_length);
+        BYTE *q = h_rtf != NULL ? (BYTE *)GlobalLock(h_rtf) : 0;
+        for (int i = 0; q != 0 && i < rtf_length; ++i) {
+            q[i] = rtf[i];
+        }
+        if (h_rtf != NULL) {
+            GlobalUnlock(h_rtf);
+        }
+        rich_free(rtf);
+    }
     if (!OpenClipboard(r->hwnd)) {
         GlobalFree(h);
+        if (h_rtf != NULL) {
+            GlobalFree(h_rtf);
+        }
         return;
     }
     EmptyClipboard();
     SetClipboardData(CF_UNICODETEXT, h);
+    if (h_rtf != NULL) {
+        SetClipboardData(rtf_format(), h_rtf);
+    }
     CloseClipboard();
     r->own_clipboard = GetClipboardSequenceNumber();
     r->clipboard_length = n;
@@ -497,17 +795,62 @@ static void copy_selection(rich *r) {
 
 static int can_paste(UINT format) {
     if (format == 0) {
-        return IsClipboardFormatAvailable(CF_UNICODETEXT) || IsClipboardFormatAvailable(CF_TEXT);
+        return IsClipboardFormatAvailable(rtf_format()) || IsClipboardFormatAvailable(CF_UNICODETEXT) ||
+               IsClipboardFormatAvailable(CF_TEXT);
     }
-    return (format == CF_UNICODETEXT || format == CF_TEXT || format == CF_OEMTEXT) && IsClipboardFormatAvailable(format);
+    return (format == CF_UNICODETEXT || format == CF_TEXT || format == CF_OEMTEXT || format == rtf_format()) &&
+           IsClipboardFormatAvailable(format);
 }
 
-/* Pastes the clipboard's text over the selection. Its last paragraph mark is
- * dropped, as Windows XP's control drops it; what the limit leaves no room
- * for is not pasted, with EN_MAXTEXT. */
+/* Pastes the clipboard's RTF over the selection, as one undoable action,
+ * closing the clipboard; returns 0, the clipboard still open, when it has
+ * none that reads. */
+static int paste_rtf(rich *r) {
+    HANDLE h = GetClipboardData(rtf_format());
+    if (h == NULL) {
+        return 0;
+    }
+    memory_stream m;
+    m.data = (const BYTE *)GlobalLock(h);
+    m.length = (int)GlobalSize(h);
+    m.pos = 0;
+    if (m.data == 0) {
+        return 0;
+    }
+    EDITSTREAM es;
+    es.dwCookie = (DWORD_PTR)&m;
+    es.dwError = 0;
+    es.pfnCallback = read_memory;
+    rtf_text t;
+    rich_rtf_read(r, &es, &t);
+    GlobalUnlock(h);
+    if (!t.is_rtf) {
+        rich_rtf_free(&t);
+        return 0;
+    }
+    CloseClipboard();
+    int n = t.length;
+    const int room = r->limit - (r->length - (sel_text_max(r) - sel_min(r)));
+    if (n > room) {
+        n = room > 0 ? room : 0;
+        command(r, EN_MAXTEXT);
+    }
+    if (n > 0) {
+        replace_selection_formats(r, t.text, n, UNDO_PASTE, 1, t.cf, t.pf);
+    }
+    rich_rtf_free(&t);
+    return 1;
+}
+
+/* Pastes the clipboard over the selection: its RTF, or else its text,
+ * whose last paragraph mark is dropped, as Windows XP's control drops it.
+ * What the limit leaves no room for is not pasted, with EN_MAXTEXT. */
 static void paste(rich *r) {
     if (is_read_only(r) || !OpenClipboard(r->hwnd)) {
         return;
+    }
+    if (IsClipboardFormatAvailable(rtf_format()) && paste_rtf(r)) {
+        return; /* paste_rtf closed the clipboard */
     }
     HANDLE h = GetClipboardData(CF_UNICODETEXT);
     if (h == NULL) {
@@ -522,10 +865,7 @@ static void paste(rich *r) {
     if (text == 0) {
         return;
     }
-    /* Windows XP's control pastes what it copied itself as RTF, which keeps
-     * the last paragraph mark; plain text loses it. Until the RTF of WP7c,
-     * the clipboard's sequence number tells the two apart. */
-    if (n > 0 && text[n - 1] == '\r' && GetClipboardSequenceNumber() != r->own_clipboard) {
+    if (n > 0 && text[n - 1] == '\r') {
         --n;
     }
     const int room = r->limit - (r->length - (sel_text_max(r) - sel_min(r)));
@@ -551,7 +891,7 @@ static int text_length_ex(const rich *r, const GETTEXTLENGTHEX *g) {
     if ((flags & GTL_NUMCHARS) != 0 && (flags & GTL_NUMBYTES) != 0) {
         return (int)0x80070057; /* E_INVALIDARG */
     }
-    const int length = (flags & GTL_USECRLF) != 0 ? r->length + rich_count_crs(r->text, r->length) : r->length;
+    const int length = (flags & GTL_USECRLF) != 0 ? r->length + rich_count_breaks(r->text, r->length) : r->length;
     if ((flags & GTL_NUMCHARS) != 0) {
         return length;
     }
@@ -609,7 +949,7 @@ static int get_text_ex(const rich *r, const GETTEXTEX *g, void *out) {
         w[k] = 0;
         return k;
     }
-    const int length = b - a + (crlf ? rich_count_crs(r->text + a, b - a) : 0);
+    const int length = b - a + (crlf ? rich_count_breaks(r->text + a, b - a) : 0);
     WCHAR *wide = rich_alloc((u32)(length + 1) * sizeof(WCHAR));
     if (wide == 0) {
         return 0;
@@ -702,7 +1042,7 @@ static void draw_piece(rich *r, HDC dc, const line_info *l, int a, int b, int le
     int i = a;
     while (i < b) {
         int j = i;
-        while (j < b && r->text[l->start + j] != '\t') {
+        while (j < b && r->text[l->start + j] != '\t' && r->text[l->start + j] != 0x000b) {
             ++j;
         }
         if (j > i) {
@@ -1128,6 +1468,7 @@ static rich *create(HWND h, const CREATESTRUCTW *cs) {
     SetWindowLongW(h, GWL_STYLE, (LONG)r->style);
     SetWindowLongW(h, 0, (LONG)r);
     rich_measure_font(r);
+    rich_reset_document(r);
     return r;
 }
 
@@ -1324,7 +1665,7 @@ LRESULT WINAPI RichEditWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         set_text(r, (LPCWSTR)l);
         return 1;
     case WM_GETTEXTLENGTH:
-        return r->length + rich_count_crs(r->text, r->length);
+        return r->length + rich_count_breaks(r->text, r->length);
     case WM_GETTEXT:
         if (l == 0 || w == 0) {
             return 0;
@@ -1494,6 +1835,10 @@ LRESULT WINAPI RichEditWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             invalidate_all(r);
         }
         return 1;
+    case EM_STREAMIN:
+        return stream_in(r, w, (EDITSTREAM *)l);
+    case EM_STREAMOUT:
+        return stream_out(r, w, (EDITSTREAM *)l);
     case EM_GETCHARFORMAT:
         return rich_get_char_format(r, w, (CHARFORMAT2W *)l);
     case EM_SETCHARFORMAT:

@@ -513,6 +513,20 @@ Size XL, in parts, each its own commits.
   and skips groups it does not know; the writer writes what it reads back.
   `\pict` (DIB first) is drawn by the control; `\object` shows its
   `\result`.
+
+  **Done (2026-12-02), pictures excepted.** `richstream.exe` streams text,
+  UTF-16 and RTF in and out, whole and by selection, with callbacks that
+  fail, reads RTF documents of every kind it was given and copies and
+  pastes RTF; "`richstream.exe corpus`" reads documents Windows XP's control
+  and WordPad wrote, writes them back and reads that again. SSW's control
+  answers both byte for byte as Microsoft's did on Windows XP RTM
+  (`win32-harness-test`, `win32-hello`; [WIN32.md](../../userland/WIN32.md#streams-and-rtf)).
+  The clipboard carries RTF, which replaces 7a's sequence number.
+  Windows XP's control drops a `\pict`, and shows an `\object`'s
+  `\result` alone, in a process that has not initialized OLE, as the
+  fixtures' have not; SSW's does the same, and drawing pictures waits for
+  OLE (WP9). Word's style sheets and fields, font binding and code pages
+  other than 1252 are not kept (WIN32.md, "Not kept").
 - **7d, the rest.** `EM_FINDTEXTEXW` and the selection messages Buscar and
   Reemplazar use; `EM_GETOLEINTERFACE` returning an `IRichEditOle` with no
   objects and `EM_SETOLECALLBACK` keeping MFC's callback, which MFC's
@@ -557,7 +571,10 @@ tolerates it (measured first); `CoRegisterMessageFilter`,
 strings, `OleRegGetUserType` from the registry. `oledlg.dll`: Insertar
 objeto and Pegado especial end as cancelled, `OleUIAddVerbMenuW` adds
 nothing. `shell32`: `ShellExecuteExW`, `SHGetSettings`,
-`SHGetSpecialFolderPathW`, `SHGetFileInfoW`. Help as above.
+`SHGetSpecialFolderPathW`, `SHGetFileInfoW`. Help as above. The pictures
+WP7c left: with OLE initialized, Windows XP's control keeps a `\pict` (DIB
+first) as an object and draws it; what it does is measured first, with
+`richstream.exe` run after `OleInitialize`.
 
 **Done when:** the user's WordPad starts, opens each menu and dialog,
 and exits with "No" to saving, in the harness and on SavanXP.

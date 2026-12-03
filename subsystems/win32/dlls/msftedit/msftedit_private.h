@@ -180,7 +180,29 @@ typedef struct rich {
     int caret_shown;
     DWORD own_clipboard; /* the clipboard's sequence number after our copy */
     int clipboard_length;
+
+    /* What the RTF header says (rtf.c): the code page and the default
+     * language, each 0 when a document read in did not give it. */
+    int doc_codepage;
+    int doc_deflang;
 } rich;
+
+/* What the RTF reader read: the text in the control's form, each
+ * character's format, each paragraph mark's paragraph format, and the
+ * formats where the document ended. */
+typedef struct rtf_text {
+    WCHAR *text;
+    WORD *cf;
+    WORD *pf;
+    int length;
+    int capacity;
+    int end_cf;
+    int end_pf;
+    int is_rtf; /* it started as RTF */
+    int codepage;     /* \ansicpg, 0 for none */
+    int deflang;      /* \deflang, 0 for none */
+    int deff_charset; /* the default font's \fcharset, -1 for none */
+} rtf_text;
 
 /* text.c */
 void *rich_alloc(u32 size);
@@ -190,6 +212,7 @@ int rich_count_crs(const WCHAR *text, int length);
 int rich_convert_in(const WCHAR *in, int n, WCHAR *out, int multiline);
 WCHAR *rich_import(const WCHAR *in, int n, int multiline, int *out_length);
 int rich_crlf_copy(const WCHAR *text, int length, WCHAR *out, int capacity);
+int rich_count_breaks(const WCHAR *text, int length);
 int rich_word_class(const rich *r, int cp);
 int rich_find_word_break(const rich *r, int code, int cp);
 void rich_splice_formats(rich *r, int cp, int remove, const WCHAR *insert, int insert_length, const WORD *cf,
@@ -217,6 +240,16 @@ LRESULT rich_set_char_format(rich *r, WPARAM which, const CHARFORMAT2W *in);
 LRESULT rich_get_para_format(rich *r, PARAFORMAT2 *out);
 LRESULT rich_set_para_format(rich *r, const PARAFORMAT2 *in);
 int rich_twips_to_pixels(int twips);
+int rich_intern_cf(rich *r, const CHARFORMAT2W *cf);
+int rich_intern_rtf_pf(rich *r, const PARAFORMAT2 *pf);
+void rich_default_pf(PARAFORMAT2 *pf);
+
+/* rtf.c */
+void rich_reset_document(rich *r);
+int rich_rtf_read(rich *r, EDITSTREAM *es, rtf_text *out);
+void rich_rtf_take_document(rich *r, const rtf_text *t);
+void rich_rtf_free(rtf_text *t);
+int rich_rtf_write(rich *r, int a, int b, BYTE **out, int *out_length);
 
 /* layout.c */
 void rich_measure_font(rich *r);

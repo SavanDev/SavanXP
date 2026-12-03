@@ -26,7 +26,11 @@ the control about character and paragraph formats: byte for byte against
 richformat-savanxp.out, the harness's own, which win32test holds winhost to;
 that file is held against richformat.out, Windows XP's, through
 win32_richformat_compare: equal but for the height of a bulleted line, which
-XP takes from Symbol (docs/userland/WIN32.md, "RichEdit").
+XP takes from Symbol (docs/userland/WIN32.md, "RichEdit"). richstream.exe
+streams text and RTF in and out of the control, and "richstream.exe corpus"
+reads the RTF documents of fixtures/richstream/corpus/ (written by Windows
+XP's control and WordPad, and by hand), copied next to it, writes each back
+and reads that again; both outputs are Windows XP's.
 
 With --cards FOLDER it runs only cards.exe, with the user's own cards.dll
 from FOLDER copied next to it in a temporary folder; without the file it
@@ -116,7 +120,11 @@ CASES = [
     ("richedit.exe", [], "richedit.out", 0x0, None, False, None),
     ("richedit.exe", ["input"], "richedit-input.out", 0x0, None, False, "richedit/input.txt"),
     ("richformat.exe", [], "richformat-savanxp.out", 0x0, None, False, None),
+    ("richstream.exe", [], "richstream.out", 0x0, None, False, None),
 ]
+
+# The RTF corpus richstream.exe reads, in this order, from its own folder.
+CORPUS = ["XPFMT.RTF", "XPMORE.RTF", "EDGE.RTF", "WP1.RTF"]
 
 # The fixtures that leave the clipboard to the next run: they share one
 # --clipboard file, as two programs share it on Windows XP.
@@ -129,6 +137,25 @@ DUMPS = {
     "controls.exe": ["controls-dropdown", "controls-menu"],
     "richedit.exe": ["richedit-selection"],
 }
+
+
+def run_corpus(args, expected_dir):
+    """richstream.exe corpus, next to the documents; returns the failures."""
+    corpus = expected_dir.parent / "richstream" / "corpus"
+    with tempfile.TemporaryDirectory() as scratch:
+        folder = pathlib.Path(scratch)
+        shutil.copy(f"{args.fixtures}/richstream.exe", folder / "richstream.exe")
+        for name in CORPUS:
+            shutil.copy(corpus / name, folder / name)
+        command = [args.harness, "--dlls", args.system32, str(folder / "richstream.exe"), "corpus"] + CORPUS
+        result = subprocess.run(command, capture_output=True, timeout=60, cwd=scratch)
+    expected = (expected_dir / "richstream-corpus.out").read_bytes()
+    label = "richstream.exe corpus -> richstream-corpus.out"
+    if result.stdout != expected or result.returncode != 0:
+        print(f"FAIL {label}: status {result.returncode}, stdout {result.stdout[:200]!r}...")
+        return 1
+    print(f"ok   {label}")
+    return 0
 
 
 def run_cards(args, expected_dir):
@@ -321,6 +348,7 @@ def main():
                 print(f"FAIL {label}: " + "; ".join(problems))
             else:
                 print(f"ok   {label}")
+    failures += run_corpus(args, expected_dir)
     failures += run_text(args, ["liberation"], [], expected_dir / "text-liberation.out", 0, True,
                          "text.exe liberation -> text-liberation.out")
     problems = win32_richformat_compare.compare((expected_dir / "richformat.out").read_text(encoding="latin-1"),

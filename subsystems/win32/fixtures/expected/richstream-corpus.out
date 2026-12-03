@@ -1,0 +1,227 @@
+richstream.exe: msftedit.dll loaded made
+corpus : [XPFMT.RTF]
+settext : [x]
+  returns : 112 error 0x00000000
+  text : 116 [Bold italic under red big face back strike sub\r\nCentered para\r\nIndented with\ttab\r\nBullet item\r\nSpecial \\ { } \u00e9 \u20ac end]
+  sel : 0-0
+  modify : -1 canundo 0 undoname 0 canredo 0
+  run : 0-4 mask 0xfeffffff effects 0x44000001 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 700 back 0x00000000 lcid 0x00000409 utype 1
+  run : 4-5 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 5-11 mask 0xfeffffff effects 0x44000002 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 11-12 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 12-17 mask 0xfeffffff effects 0x44000004 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 17-18 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 18-21 mask 0xfeffffff effects 0x04000000 height 200 offset 0 color 0x000000ff charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 21-22 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 22-25 mask 0xfeffffff effects 0x44000000 height 280 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 25-26 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 26-30 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000031 face [Courier New] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 30-31 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 31-35 mask 0xfeffffff effects 0x40000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x0000ffff lcid 0x00000409 utype 1
+  run : 35-36 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 36-42 mask 0xfeffffff effects 0x44000008 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 42-43 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 43-46 mask 0xfeffffff effects 0x44010000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 46-117 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 47 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 3 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 61 mask 0xd0fffdff numbering 0 effects 0x00000000 start 720 right 360 offset -360 align 1 tabs 2 {0x000005a0,0x00000b40} before 120 after 240 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 79 mask 0xd0fffdff numbering 1 effects 0x00000000 start 0 right 0 offset 360 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 1 numstyle 0 numtab 0
+  para : 91 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  rtf : flags 0x00000002
+  out cb : 699
+  returns : 699 error 0x00000000 bytes 699
+  |:  {\rtf1\ansi\ansicpg1252\deff0\deflang1033{\fonttbl{\f0\fnil\fcharset0 Liberation Sans;}{\f1\fmodern\fprq1\fcharset0 Courier New;}{\f2\fnil\fcharset2 Symbol;}}<0d><0a>
+  |:  {\colortbl ;\red255\green0\blue0;\red255\green255\blue0;}<0d><0a>
+  |:  {\*\generator Msftedit 5.41.15.1515;}\viewkind4\uc1\pard\b\f0\fs20 Bold\b0  \i italic\i0  \ul under\ulnone  \cf1 red\cf0  \fs28 big\fs20  \f1 face\f0  \highlight2 back\highlight0  \strike strike\strike0  \sub sub\nosupersub\par<0d><0a>
+  |:  \pard\qc Centered para\par<0d><0a>
+  |:  \pard\fi360\li360\ri360\sb120\sa240\tx1440\tx2880 Indented with\tab tab\par<0d><0a>
+  |:  \pard{\pntext\f2\'B7\tab}{\*\pn\pnlvlblt\pnf2\pnindent0{\pntxtb\'B7}}\fi-360\li360 Bullet item\par<0d><0a>
+  |:  \pard Special \\ \{ \} \'e9 \'80 end\par<0d><0a>
+  |:  }<0d><0a>
+  |:  <00>
+settext : [x]
+  again : flags 0x00000002 bytes 698
+  in cb : 4092 gives 698
+  returns : 112 error 0x00000000
+  again : flags 0x00000002
+  out cb : 699
+  returns : 699 error 0x00000000 bytes 699
+  |:  {\rtf1\ansi\ansicpg1252\deff0\deflang1033{\fonttbl{\f0\fnil\fcharset0 Liberation Sans;}{\f1\fmodern\fprq1\fcharset0 Courier New;}{\f2\fnil\fcharset2 Symbol;}}<0d><0a>
+  |:  {\colortbl ;\red255\green0\blue0;\red255\green255\blue0;}<0d><0a>
+  |:  {\*\generator Msftedit 5.41.15.1515;}\viewkind4\uc1\pard\b\f0\fs20 Bold\b0  \i italic\i0  \ul under\ulnone  \cf1 red\cf0  \fs28 big\fs20  \f1 face\f0  \highlight2 back\highlight0  \strike strike\strike0  \sub sub\nosupersub\par<0d><0a>
+  |:  \pard\qc Centered para\par<0d><0a>
+  |:  \pard\fi360\li360\ri360\sb120\sa240\tx1440\tx2880 Indented with\tab tab\par<0d><0a>
+  |:  \pard{\pntext\f2\'B7\tab}{\*\pn\pnlvlblt\pnf2\pnindent0{\pntxtb\'B7}}\fi-360\li360 Bullet item\par<0d><0a>
+  |:  \pard Special \\ \{ \} \'e9 \'80 end\par<0d><0a>
+  |:  }<0d><0a>
+  |:  <00>
+  round trip : same
+corpus : [XPMORE.RTF]
+settext : [x]
+  returns : 82 error 0x00000000
+  text : 89 [one all two lang three\r\nrule one\r\nrule two\r\nrule three\r\nrule four\r\nrule five\r\nsoft\r\nbreak]
+  sel : 0-0
+  modify : -1 canundo 0 undoname 0 canredo 0
+  run : 0-4 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 4-7 mask 0xfeffffff effects 0x0002001f height 300 offset 0 color 0x00008000 charset 0 pitch 0x00000012 face [Times New Roman] weight 700 back 0x00ff0000 lcid 0x00000c0a utype 1
+  run : 7-12 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 12-16 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000c0a utype 1
+  run : 16-90 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 23 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 32 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 41 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 300 rule 3 style -1 numstart 0 numstyle 0 numtab 0
+  para : 52 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 300 rule 4 style -1 numstart 0 numstyle 0 numtab 0
+  para : 62 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 40 rule 5 style -1 numstart 0 numstyle 0 numtab 0
+  para : 72 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 77 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  rtf : flags 0x00000002
+  out cb : 606
+  returns : 606 error 0x00000000 bytes 606
+  |:  {\rtf1\ansi\ansicpg1252\deff0\deflang1033{\fonttbl{\f0\fnil\fcharset0 Liberation Sans;}{\f1\froman\fprq2\fcharset0 Times New Roman;}}<0d><0a>
+  |:  {\colortbl ;\red0\green128\blue0;\red0\green0\blue255;}<0d><0a>
+  |:  {\*\generator Msftedit 5.41.15.1515;}\viewkind4\uc1\pard\f0\fs20 one \cf1\highlight2\lang3082\ul\super\b\i\strike\protect\f1\fs30 all\cf0\highlight0\lang1033\ulnone\nosupersub\b0\i0\strike0\protect0\f0\fs20  two \lang3082 lang\lang1033  three\par<0d><0a>
+  |:  rule one\par<0d><0a>
+  |:  rule two\par<0d><0a>
+  |:  \pard\sl300\slmult0 rule three\par<0d><0a>
+  |:  \pard\sl-300\slmult0 rule four\par<0d><0a>
+  |:  \pard\sl480\slmult1 rule five\par<0d><0a>
+  |:  \pard soft\line break\par<0d><0a>
+  |:  }<0d><0a>
+  |:  <00>
+settext : [x]
+  again : flags 0x00000002 bytes 605
+  in cb : 4092 gives 605
+  returns : 82 error 0x00000000
+  again : flags 0x00000002
+  out cb : 606
+  returns : 606 error 0x00000000 bytes 606
+  |:  {\rtf1\ansi\ansicpg1252\deff0\deflang1033{\fonttbl{\f0\fnil\fcharset0 Liberation Sans;}{\f1\froman\fprq2\fcharset0 Times New Roman;}}<0d><0a>
+  |:  {\colortbl ;\red0\green128\blue0;\red0\green0\blue255;}<0d><0a>
+  |:  {\*\generator Msftedit 5.41.15.1515;}\viewkind4\uc1\pard\f0\fs20 one \cf1\highlight2\lang3082\ul\super\b\i\strike\protect\f1\fs30 all\cf0\highlight0\lang1033\ulnone\nosupersub\b0\i0\strike0\protect0\f0\fs20  two \lang3082 lang\lang1033  three\par<0d><0a>
+  |:  rule one\par<0d><0a>
+  |:  rule two\par<0d><0a>
+  |:  \pard\sl300\slmult0 rule three\par<0d><0a>
+  |:  \pard\sl-300\slmult0 rule four\par<0d><0a>
+  |:  \pard\sl480\slmult1 rule five\par<0d><0a>
+  |:  \pard soft\line break\par<0d><0a>
+  |:  }<0d><0a>
+  |:  <00>
+  round trip : same
+corpus : [EDGE.RTF]
+settext : [x]
+  returns : 201 error 0x00000000
+  text : 210 [Escaped \\ { } and \u20ac from \\u\r\n after a binary picture\r\npictures gone\r\ndeep groups\r\n\u00b7\u00d7 symbol bytes back\r\ncolour from a table without the auto entry\r\n kept\r\na size of zero\r\nwords\r\nafter a backslash and a new line]
+  sel : 0-0
+  modify : -1 canundo 0 undoname 0 canredo 0
+  run : 0-78 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 78-93 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 2 pitch 0x00000000 face [Symbol] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 93-99 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 99-141 mask 0xfeffffff effects 0x04000000 height 240 offset 0 color 0x001e140a charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 141-148 mask 0xfeffffff effects 0x44000000 height 240 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 148-211 mask 0xfeffffff effects 0x44000000 height 0 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 28 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 52 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 66 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 78 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 99 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 142 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 148 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 163 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 169 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  rtf : flags 0x00000002
+  out cb : 507
+  returns : 507 error 0x00000000 bytes 507
+  |:  {\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fnil\fcharset0 Liberation Sans;}{\f1\fnil\fcharset2 Symbol;}}<0d><0a>
+  |:  {\colortbl ;\red10\green20\blue30;}<0d><0a>
+  |:  {\*\generator Msftedit 5.41.15.1515;}\viewkind4\uc1\pard\lang1033\f0\fs24 Escaped \\ \{ \} and \'80 from \\u\par<0d><0a>
+  |:   after a binary picture\par<0d><0a>
+  |:  pictures gone\par<0d><0a>
+  |:  deep groups\par<0d><0a>
+  |:  \f1\'b7\'d7 symbol bytes\f0  back\par<0d><0a>
+  |:  \cf1 colour from a table without the auto entry\cf0\par<0d><0a>
+  |:   kept\par<0d><0a>
+  |:  \fs0 a size of zero\par<0d><0a>
+  |:  words\par<0d><0a>
+  |:  after a backslash and a new line\par<0d><0a>
+  |:  }<0d><0a>
+  |:  <00>
+settext : [x]
+  again : flags 0x00000002 bytes 506
+  in cb : 4092 gives 506
+  returns : 201 error 0x00000000
+  again : flags 0x00000002
+  out cb : 507
+  returns : 507 error 0x00000000 bytes 507
+  |:  {\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fnil\fcharset0 Liberation Sans;}{\f1\fnil\fcharset2 Symbol;}}<0d><0a>
+  |:  {\colortbl ;\red10\green20\blue30;}<0d><0a>
+  |:  {\*\generator Msftedit 5.41.15.1515;}\viewkind4\uc1\pard\lang1033\f0\fs24 Escaped \\ \{ \} and \'80 from \\u\par<0d><0a>
+  |:   after a binary picture\par<0d><0a>
+  |:  pictures gone\par<0d><0a>
+  |:  deep groups\par<0d><0a>
+  |:  \f1\'b7\'d7 symbol bytes\f0  back\par<0d><0a>
+  |:  \cf1 colour from a table without the auto entry\cf0\par<0d><0a>
+  |:   kept\par<0d><0a>
+  |:  \fs0 a size of zero\par<0d><0a>
+  |:  words\par<0d><0a>
+  |:  after a backslash and a new line\par<0d><0a>
+  |:  }<0d><0a>
+  |:  <00>
+  round trip : same
+corpus : [WP1.RTF]
+settext : [x]
+  returns : 140 error 0x00000000
+  text : 147 [WordPad document\r\nbold italic underlined plain\r\nCentered line\r\nRight line\r\n\tTabbed, then {braces} and \\backslash\r\nFirst item\r\nSecond item\r\nThe end.]
+  sel : 0-0
+  modify : -1 canundo 0 undoname 0 canredo 0
+  run : 0-17 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000020 face [Arial] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 17-21 mask 0xfeffffff effects 0x44000001 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000020 face [Arial] weight 700 back 0x00000000 lcid 0x00000409 utype 1
+  run : 21-22 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000020 face [Arial] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 22-28 mask 0xfeffffff effects 0x44000002 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000020 face [Arial] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 28-29 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000020 face [Arial] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 29-39 mask 0xfeffffff effects 0x44000004 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000020 face [Arial] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  run : 39-148 mask 0xfeffffff effects 0x44000000 height 200 offset 0 color 0x00000000 charset 0 pitch 0x00000020 face [Arial] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 17 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 46 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 3 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 60 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 2 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 71 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 109 mask 0xd0fffdff numbering 1 effects 0x00000000 start 0 right 0 offset 720 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 1 numstyle 0 numtab 0
+  para : 120 mask 0xd0fffdff numbering 1 effects 0x00000000 start 0 right 0 offset 720 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 1 numstyle 0 numtab 0
+  para : 132 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  rtf : flags 0x00000002
+  out cb : 525
+  returns : 525 error 0x00000000 bytes 525
+  |:  {\rtf1\ansi\ansicpg1252\deff0\deflang1033{\fonttbl{\f0\fswiss\fcharset0 Arial;}{\f1\fnil\fcharset2 Symbol;}}<0d><0a>
+  |:  {\*\generator Msftedit 5.41.15.1515;}\viewkind4\uc1\pard\f0\fs20 WordPad document\par<0d><0a>
+  |:  \b bold\b0  \i italic\i0  \ul underlined\ulnone  plain\par<0d><0a>
+  |:  \pard\qc Centered line\par<0d><0a>
+  |:  \pard\qr Right line\par<0d><0a>
+  |:  \pard\tab Tabbed, then \{braces\} and \\backslash\par<0d><0a>
+  |:  \pard{\pntext\f1\'B7\tab}{\*\pn\pnlvlblt\pnf1\pnindent0{\pntxtb\'B7}}\fi-720\li720 First item\par<0d><0a>
+  |:  {\pntext\f1\'B7\tab}Second item\par<0d><0a>
+  |:  \pard The end.\par<0d><0a>
+  |:  }<0d><0a>
+  |:  <00>
+settext : [x]
+  again : flags 0x00000002 bytes 524
+  in cb : 4092 gives 524
+  returns : 140 error 0x00000000
+  again : flags 0x00000002
+  out cb : 525
+  returns : 525 error 0x00000000 bytes 525
+  |:  {\rtf1\ansi\ansicpg1252\deff0\deflang1033{\fonttbl{\f0\fswiss\fcharset0 Arial;}{\f1\fnil\fcharset2 Symbol;}}<0d><0a>
+  |:  {\*\generator Msftedit 5.41.15.1515;}\viewkind4\uc1\pard\f0\fs20 WordPad document\par<0d><0a>
+  |:  \b bold\b0  \i italic\i0  \ul underlined\ulnone  plain\par<0d><0a>
+  |:  \pard\qc Centered line\par<0d><0a>
+  |:  \pard\qr Right line\par<0d><0a>
+  |:  \pard\tab Tabbed, then \{braces\} and \\backslash\par<0d><0a>
+  |:  \pard{\pntext\f1\'B7\tab}{\*\pn\pnlvlblt\pnf1\pnindent0{\pntxtb\'B7}}\fi-720\li720 First item\par<0d><0a>
+  |:  {\pntext\f1\'B7\tab}Second item\par<0d><0a>
+  |:  \pard The end.\par<0d><0a>
+  |:  }<0d><0a>
+  |:  <00>
+  round trip : same
+destroy: 

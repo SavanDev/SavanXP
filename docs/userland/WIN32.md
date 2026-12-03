@@ -958,13 +958,14 @@ are not there yet.
 `dlls/msftedit/` is SSW's `msftedit.dll`, at Windows XP's base
 (`0x4B460000`), with the `RICHEDIT50W` class WordPad's document is made of
 ([the plan's decision](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md#richedit-is-written-here-2026-11-21)).
-WP7a, the text, and WP7b, its formats, are written: `text.c` keeps the text
-and converts it in and out, `format.c` keeps the formats, `layout.c` breaks
-the text into lines, `undo.c` keeps undo and redo, and `msftedit.c` is the
+WP7a, the text, WP7b, its formats, and WP7c, its streams and RTF, are
+written: `text.c` keeps the text and converts it in and out, `format.c`
+keeps the formats, `layout.c` breaks the text into lines, `undo.c` keeps
+undo and redo, `rtf.c` reads and writes RTF, and `msftedit.c` is the
 window. Every rule below is what Microsoft's `msftedit.dll` answered
-`richedit.exe` and `richformat.exe` on Windows XP RTM, and the fixtures'
-outputs are byte for byte that control's, but for one difference of fonts
-(bullets, below).
+`richedit.exe`, `richformat.exe` and `richstream.exe` on Windows XP RTM,
+and the fixtures' outputs are byte for byte that control's, but for one
+difference of fonts (bullets, below).
 
 - **The class.** Registered when the DLL attaches: `CS_GLOBALCLASS |
   CS_PARENTDC | CS_DBLCLKS`, four bytes of window extra, no cursor (the
@@ -976,7 +977,9 @@ outputs are byte for byte that control's, but for one difference of fonts
   returns each paragraph's last line with its CR, the last one included.
   Coming in (`WM_SETTEXT`, `EM_REPLACESEL`, a paste), CR LF and a lone LF
   are a CR and CR CR LF is a space; a single-line control keeps what comes
-  before the first line break. Going out, `WM_GETTEXT` writes CR LF;
+  before the first line break. RTF's `\line` is a soft line break inside a
+  paragraph, a VT (U+000B) that ends its line on screen. Going out,
+  `WM_GETTEXT` writes CR LF for each CR and VT;
   `EM_GETTEXTEX` and `EM_GETTEXTRANGE` write the CR alone unless asked
   (`GT_USECRLF`). `EM_GETTEXTLENGTHEX` is exact with `GTL_NUMCHARS`,
   `GTL_PRECISE` or no flag, twice the length otherwise, and
@@ -1085,16 +1088,87 @@ outputs are byte for byte that control's, but for one difference of fonts
   Delete): letters and digits, punctuation, the hyphen (which a line may
   break after), spaces, and the paragraph mark are each a class, and a word
   is a run of one class followed by its spaces.
-- **The clipboard** is `user32`'s plain one: a copy puts `CF_UNICODETEXT`
-  with CR LF, and a paste takes it, dropping the text's last paragraph mark.
-  Windows XP's control also offers OLE's formats and RTF, and pastes its own
-  copy back as RTF, which keeps that mark; until WP7c's RTF, the control
-  recognizes its own copy by the clipboard's sequence number.
+- **The clipboard** is `user32`'s plain one, as Windows XP's control uses it
+  in a process that has not initialized OLE: a copy puts `CF_UNICODETEXT`
+  with CR LF and "Rich Text Format", the selection's RTF. A paste takes the
+  RTF when there is one, formats, paragraphs and last paragraph mark
+  included, and otherwise the text, dropping its last paragraph mark.
 
-Not there yet: streams and RTF (WP7c), finding text and the
-OLE interfaces (WP7d), horizontal scrolling, and the I-beam pointer, which
-waits for `SetCursor` (only declared). Inside WordPad's process the DLL does
-not load yet: see [WordPad](#wordpad).
+### Streams and RTF
+
+`EM_STREAMIN` and `EM_STREAMOUT` (WP7c) move the text through the
+program's callback as text in Windows-1252 (`SF_TEXT`), as UTF-16
+(`SF_UNICODE`) or as RTF (`SF_RTF`, `SF_RTFNOOBJS`; `SFF_PLAINRTF` writes
+the same), all of it or the selection (`SFF_SELECTION`).
+
+- **Reading.** Text is asked for in pieces of 4,094 bytes until the
+  callback gives none, RTF in pieces of 4,092 until the document's group
+  closes. Read whole, text replaces everything in the format of the first
+  character, the final paragraph mark too; RTF replaces it in its own
+  formats. Either way undo is forgotten, the caret goes to the start, the
+  text counts as modified and `EN_CHANGE` follows (`EN_SELCHANGE` first if
+  the selection moved). By selection, it replaces the selection as one
+  undoable action, as `EM_REPLACESEL` does. Text answers the bytes read, RTF
+  the characters put in. A callback's error stops the reading where it is,
+  in `dwError`; a stream that does not start with `{\rtf` (or is empty)
+  reads nothing and leaves -16, read whole leaving the control empty; one
+  that ends before its group closes keeps what it gave and leaves
+  `0x80070026`.
+- **The last paragraph.** Read whole, a document whose last paragraph ends
+  in `\par` gives that mark to the final one; a document of one paragraph
+  gives the final mark the formats it ended in; any other keeps the final
+  mark as it was, its paragraph format included.
+- **What the reader takes:** the font table (`\fnil` to `\fdecor`,
+  `\fprq`, `\fcharset`; with a table, text starts in `\deff`'s font at 12
+  points, without one in the control's default), the colour table, `\plain`,
+  `\b`, `\i`, the underlines (`\ul`, `\ulw`, `\uldb`, `\uld`,
+  `\ulnone`), `\strike`, `\protect`, `\v`, `\super`, `\sub`,
+  `\nosupersub`, `\f`, `\fs` (`\fs0` included), `\cf`, `\highlight` and
+  `\cb`, `\lang`; `\pard`, `\ql` to `\qj`, `\li`, `\ri`, `\fi`, `\sb`,
+  `\sa`, `\sl` with `\slmult` (0 single, negative exact, positive at
+  least, `\slmult1` multiple, in twelfths), the tab stops with their kind
+  and leader, and the bullet of `{\*\pn\pnlvlblt}` (which also sets a
+  numbering start of 1); `\par`, `\line`, `\tab`, the quotes, dashes and
+  bullet by name, `\~`, `\-`, `\_`, `\'hh` in Windows-1252 (a Symbol font's
+  bytes stay as they are), `\uN` with `\uc`'s fallback skipped, `\binN`
+  skipped, and `\ansicpg` and `\deflang` for the header it writes. It skips
+  `\pntext`, the style sheet, `\info`, field instructions, every `\*`
+  group it does not know, and pictures: Windows XP's control drops a
+  `\pict`, and shows only an `\object`'s `\result`, where the process has
+  not initialized OLE, as every fixture's has not. Paragraph formats it
+  makes are kept apart from equal ones the control made, so a paragraph
+  after a read keeps its own `\pard` when it is written.
+- **What the writer writes:** `{\rtf1\ansi`, `\ansicpg` and `\deflang` as
+  the control has them (1252 and the user's language, until a document read
+  whole gives its own: `\ansicpg`, or else its default font's code page,
+  and `\deflang` or nothing), `\deff0`, the fonts the range uses in the
+  order it uses them (Symbol last when a paragraph has a bullet), the
+  colours likewise, then `\*\generator Msftedit 5.41.15.1515` and
+  `\viewkind4` when the range holds a paragraph mark, and `\uc1`. Each
+  paragraph whose format is another one than the paragraph's before starts
+  with `\pard` and what differs from the default: the bullet's
+  `{\pntext}` and `{\*\pn}` groups, `\fi`, `\li`, `\ri`, `\sb`, `\sa`,
+  `\sl` and `\slmult` (rules 1 and 2 as `\sl0\slmult0`), the alignment, the
+  tab stops; a bulleted paragraph without `\pard` repeats its `{\pntext}`.
+  Each run writes what changes, in the order `\cf`, `\highlight`, `\lang`,
+  the underline, `\super`/`\sub`, `\b`, `\i`, `\strike`, `\protect`,
+  `\v`, `\f`, `\fs`; the first writes `\f` and `\fs` always. A character
+  outside Windows-1252 is `\uN?`; `\par` is followed by CR LF, and the
+  document ends with `}`, CR LF and a NUL, all of it in one call of the
+  callback. Text out writes CR LF for each paragraph mark but the final
+  one, leaves hidden text out, and writes `?` for what Windows-1252 lacks.
+- **Not kept**, where Windows XP's control keeps them: Word's style sheets,
+  fields, `\listtext`, `\keepn` and `\kerning`; the font binding that gives
+  a character outside the font's code page a font of another character set
+  (both on reading `\uN` and on `WM_SETTEXT`); `\'hh` in code pages other
+  than 1252, which `kernel32` does not have; and Windows XP's handling of a
+  `\uc` other than 1 inside a group, which skips one character whatever it
+  says. `richstream.exe corpus` reads documents of none of these.
+
+Not there yet: pictures and objects, which wait for OLE (WP9); finding text
+and the OLE interfaces (WP7d), horizontal scrolling, and the I-beam pointer,
+which waits for `SetCursor` (only declared). Inside WordPad's process the
+DLL does not load yet: see [WordPad](#wordpad).
 
 ## The registry
 
@@ -1176,6 +1250,7 @@ Each fixture is built here and runs unchanged on Windows XP.
 
 | `richedit.exe` | WP7a: `RICHEDIT50W` from `msftedit.dll` next to it, at Liberation Sans -13 (given to Windows XP from the files beside it). Without arguments: the class, the control's defaults, then text set and read back with every length and text message, selections, replacements, undo and redo, `WM_CHAR`, the limit, lines and positions both ways, the formatting rectangle, wrapping, the options, scrolling, every `EM_FINDWORDBREAK` code at every position, the clipboard, read-only and a single-line control, with every `WM_COMMAND` and `WM_NOTIFY` its parent gets. With `input`, driven by its input script: typing, the caret and selections by keyboard, deleting, undo, the clipboard, clicks, a double click, drags that select and one that moves text, scrolling by typing and by page; F2 writes the state, and a dump holds the control with a selection, where no caret blinks | Microsoft's own `msftedit.dll` on Windows XP RTM: `expected/richedit.out` and, run as `richedit.exe input`, `richedit-input.out`; status 0 |
 | `richformat.exe` | WP7b: `RICHEDIT50W` as for `richedit.exe`, every structure it fills first filled with `0x5a`. The default formats before and after `WM_SETFONT`; sizes of `CHARFORMAT2W`, `CHARFORMATW` and `PARAFORMAT2` that are refused or taken; character formats set by range and read back character by character as runs, ranges that disagree, the format at each caret position, `SCF_DEFAULT`, `SCF_ALL` and `SCF_WORD`; undo and redo of format changes and of formatted text; the format typed, replaced and set at a collapsed selection; paragraph formats set and read per paragraph, split and joined; then where each line lands with sizes, alignment, indents, tab stops, a bullet, spacing and the three wrap modes, with every `WM_COMMAND` and `WM_NOTIFY` its parent gets | Microsoft's own `msftedit.dll` on Windows XP RTM: `expected/richformat.out`, status 0. The harness and `winhost` print `richformat-savanxp.out`, the same but for the bulleted lines (Symbol, see [RichEdit](#richedit)), which `win32_richformat_compare.py` holds to it |
+| `richstream.exe` | WP7c: `RICHEDIT50W` as for `richformat.exe`, with `WM_SETFONT`'s Liberation Sans. Text, UTF-16 and RTF streamed out, whole, by selection and to a callback that fails; text streamed in whole over formatted text, in pieces that split a CR LF, as UTF-16 and Windows-1252, by selection and undone, from a callback that fails, empty; RTF out of formatted text (every effect at once, the line spacing rules, a bullet, hidden text, a soft line break), whole and by selection; RTF documents read and shown (text, runs, paragraphs, the RTF written back): fonts and colours, escapes, groups to skip, paragraphs, a picture, an object, text that is not RTF, a document cut short, `\deff`, nothing, in pieces, and by selection; copy and paste of RTF. Each callback call is written with its size. "`richstream.exe corpus` FILES" reads each file as RTF, shows it, writes it and reads and writes that again | Microsoft's own `msftedit.dll` on Windows XP RTM: `expected/richstream.out` and, with the corpus of `fixtures/richstream/corpus/` (documents Windows XP's control and WordPad wrote, and one by hand), `expected/richstream-corpus.out`, status 0 |
 
 The bytes Windows XP wrote are kept in `subsystems/win32/fixtures/expected/`
 (`-text` in `.gitattributes`: CRLF and Windows-1252 as they came). Both hosts'
@@ -1232,6 +1307,7 @@ these files built with Clang and lld 23.1.4:
 | `clip.exe` | `a38ab7dcfa1c567eaedadd5fbf4698fc7f45c31b30cd48c8ee466d4b28506e9a` (2026-11-25) |
 | `richedit.exe` | `e35e5b1f41a250dc17208cf33c666fb495461589f5d8de8a940e267cce327569` (2026-11-27, on the English Windows XP, with the user's `msftedit.dll` beside it) |
 | `richformat.exe` | `32dd28b9ace67e8585a349795f08c655bb99992b9cf9a14f3e24f444c544e6d4` (2026-12-02, on the English Windows XP, with the user's `msftedit.dll` beside it) |
+| `richstream.exe` | `b599dbe6afd040ccf6e6efeb501e882d15583f8e7f359a299a644ec05eba13d7` (2026-12-02, on the English Windows XP, with the user's `msftedit.dll` and the corpus beside it) |
 
 A different compiler version may change the bytes, not the behaviour; when
 a fixture changes, it is run on Windows XP again and this table follows. The
@@ -1693,6 +1769,8 @@ golden images (`expected/window.ppm.gz`, `dialog-menu.ppm.gz`,
 as must `richedit.exe input`'s (`richedit-selection.ppm.gz`);
 `richformat.exe` is compared with `richformat-savanxp.out`, which in turn
 is held to Windows XP's `richformat.out` outside the bulleted lines;
+`richstream.exe corpus` runs next to the files of
+`fixtures/richstream/corpus/`;
 `clip.exe put` and `clip.exe get` share one `--clipboard` file;
 a different one is kept in the build directory as `win32-NAME-actual.ppm`.
 
@@ -1713,8 +1791,8 @@ the golden image, while the guest compares the messages and the status
 with Windows XP's. Run it under `--accel kvm` as well.
 
 After the console fixtures `win32test.sxe` starts `windowd` and runs the
-windowed ones, `hooks.exe`, `clip.exe`, `richedit.exe` and `richformat.exe`
-(against `richformat-savanxp.out`), then the clipboard across
+windowed ones, `hooks.exe`, `clip.exe`, `richedit.exe`, `richformat.exe`
+(against `richformat-savanxp.out`) and `richstream.exe`, then the clipboard across
 subsystems: `clip.exe put` leaves its formats, `win32test` checks the set on
 `/dev/clipboard` with SUN's calls and writes the same set itself, and
 `clip.exe get` must print what Windows XP printed after `put`.

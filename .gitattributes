@@ -8,3 +8,7 @@ assets/desktop/cursors/hackneyed/* -text -whitespace
 # Output recorded on Windows XP for the Win32 fixtures: CRLF and Windows-1252
 # bytes, compared byte for byte.
 subsystems/win32/fixtures/expected/* -text -whitespace
+
+# RTF documents the Win32 RichEdit corpus reads, as their writers wrote them
+# (CRLF, a NUL at the end of WordPad's).
+subsystems/win32/fixtures/richstream/corpus/* -text -whitespace

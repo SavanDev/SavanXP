@@ -17,6 +17,7 @@ typedef unsigned int UINT;
 typedef int INT;
 typedef int *LPINT;
 typedef unsigned long ULONG_PTR;
+typedef ULONG_PTR DWORD_PTR;
 typedef ULONG_PTR SIZE_T;
 typedef char CHAR;
 typedef unsigned short WCHAR;
