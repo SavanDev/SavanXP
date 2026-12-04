@@ -46,6 +46,7 @@ struct Nic {
     // it has delivered. Such a NIC is polled by the tick only as a safety
     // net (docs/net/NETWORKING.md#receive-interrupts-and-the-tick).
     bool (*interrupts)(uint32_t& delivered);
+    bool (*present)() = nullptr;
 };
 
 // Driver candidato, mismo patron que display::Driver / audio::Driver.
@@ -58,6 +59,7 @@ struct Driver {
     bool (*probe)();
     // Solo valido despues de un probe() que devolvio true.
     const Nic& (*nic)();
+    bool dhcp = false;
 };
 
 constexpr size_t kMaxDrivers = 4;
@@ -70,6 +72,8 @@ const Driver* bound_driver();
 
 // Dispatcher. Todo es no-op seguro si no quedo ningun NIC atado.
 bool present();
+bool bind_if_unassigned(const Driver& driver);
+void discard_transmit();
 void attach(const Events& events);
 bool bring_up();
 int prepare();

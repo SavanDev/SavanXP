@@ -51,6 +51,8 @@ void test_classify_usb() {
     check(inventory::classify_usb_interface(0x09, 0x00, 0x00) == SXN_DEVICE_CLASS_USB, "hub");
     check(inventory::classify_usb_interface(0x01, 0x01, 0x00) == SXN_DEVICE_CLASS_SOUND, "audio");
     check(inventory::classify_usb_interface(0x02, 0x06, 0x00) == SXN_DEVICE_CLASS_NETWORK, "CDC");
+    check(inventory::classify_usb_interface(0xe0, 0x01, 0x03) == SXN_DEVICE_CLASS_NETWORK, "RNDIS");
+    check(inventory::classify_usb_interface(0xe0, 0x01, 0x01) == SXN_DEVICE_CLASS_UNKNOWN, "Bluetooth is not RNDIS");
     check(inventory::classify_usb_interface(0xff, 0x00, 0x00) == SXN_DEVICE_CLASS_UNKNOWN, "vendor specific");
 }
 

@@ -16,6 +16,8 @@
 #include "kernel/string.hpp"
 #include "kernel/timer.hpp"
 
+#include "dhcp.hpp"
+
 namespace net {
 
 enum class TcpState : uint8_t {
@@ -285,9 +287,35 @@ struct ReorderStash {
 ReorderStash g_tcp_reorder = {};
 constexpr bool kLogNet = false;
 
-constexpr uint32_t kConfiguredIpv4 = (10u << 24) | (0u << 16) | (2u << 8) | 15u;
-constexpr uint32_t kConfiguredMask = (255u << 24) | (255u << 16) | (255u << 8) | 0u;
-constexpr uint32_t kConfiguredGateway = (10u << 24) | (0u << 16) | (2u << 8) | 2u;
+constexpr uint32_t kStaticIpv4 = 0x0a00020f;
+constexpr uint32_t kStaticMask = 0xffffff00;
+constexpr uint32_t kStaticGateway = 0x0a000202;
+constexpr uint32_t kStaticDns = 0x0a000203;
+constexpr uint32_t kIpv4Broadcast = 0xffffffff;
+constexpr uint8_t kEthernetBroadcast[] = {255, 255, 255, 255, 255, 255};
+
+uint32_t g_ipv4 = kStaticIpv4;
+uint32_t g_mask = kStaticMask;
+uint32_t g_gateway = kStaticGateway;
+uint32_t g_dns = kStaticDns;
+
+enum class DhcpPhase { idle, selecting, requesting, bound, rebinding };
+struct DhcpClient {
+    DhcpPhase phase;
+    dhcp::Lease lease;
+    uint32_t transaction;
+    uint64_t retry_ms;
+    uint64_t offer_deadline_ms;
+    uint64_t rebind_ms;
+    uint64_t expires_ms;
+};
+DhcpClient g_dhcp = {};
+uint32_t g_last_transaction = 0;
+
+bool uses_dhcp() {
+    const nic::Driver* driver = nic::bound_driver();
+    return driver != nullptr && driver->dhcp;
+}
 
 
 int negative_error(sx_status code) {
@@ -360,7 +388,7 @@ bool seq_geq(uint32_t left, uint32_t right) {
 }
 
 bool same_subnet(uint32_t left, uint32_t right) {
-    return (left & kConfiguredMask) == (right & kConfiguredMask);
+    return (left & g_mask) == (right & g_mask);
 }
 
 uint16_t compute_checksum(const void* data, size_t length) {
@@ -503,7 +531,7 @@ bool send_icmp_echo(uint32_t destination_ip, const uint8_t* destination_mac, uin
     ipv4->ttl = 64;
     ipv4->protocol = kIpProtocolIcmp;
     ipv4->checksum = 0;
-    ipv4->source_ip = host_to_be32(kConfiguredIpv4);
+    ipv4->source_ip = host_to_be32(g_ipv4);
     ipv4->destination_ip = host_to_be32(destination_ip);
 
     icmp->type = 8;
@@ -545,7 +573,7 @@ bool send_icmp_reply(
     out_eth->type = host_to_be16(kEtherTypeIpv4);
 
     *out_ipv4 = ipv4;
-    out_ipv4->source_ip = host_to_be32(kConfiguredIpv4);
+    out_ipv4->source_ip = host_to_be32(g_ipv4);
     out_ipv4->destination_ip = ipv4.source_ip;
     out_ipv4->ttl = 64;
     out_ipv4->checksum = 0;
@@ -661,7 +689,8 @@ int bind_socket_port(net::Socket* socket, uint16_t port) {
         if (port == 0) {
             return negative_error(SX_ENOSPC);
         }
-    } else if (find_bound_socket(port) != nullptr) {
+    } else if (find_bound_socket(port) != nullptr ||
+        (uses_dhcp() && port == dhcp::kClientPort && socket->type == SAVANXP_SOCK_DGRAM)) {
         return negative_error(SX_EBUSY);
     }
 
@@ -713,7 +742,7 @@ bool dequeue_udp_packet(net::Socket& socket, net::UdpPacket& packet) {
 }
 
 bool deliver_udp_payload(uint32_t source_ip, uint16_t source_port, uint32_t destination_ip, uint16_t destination_port, const uint8_t* payload, size_t length) {
-    if (destination_ip != kConfiguredIpv4) {
+    if (destination_ip != g_ipv4) {
         return false;
     }
 
@@ -925,7 +954,7 @@ bool send_tcp_segment(
     ipv4->ttl = 64;
     ipv4->protocol = kIpProtocolTcp;
     ipv4->checksum = 0;
-    ipv4->source_ip = host_to_be32(kConfiguredIpv4);
+    ipv4->source_ip = host_to_be32(g_ipv4);
     ipv4->destination_ip = host_to_be32(destination_ip);
 
     tcp->source_port = host_to_be16(socket.local_port);
@@ -944,7 +973,7 @@ bool send_tcp_segment(
         memcpy(out_payload, payload, payload_length);
     }
 
-    tcp->checksum = host_to_be16(compute_transport_checksum(kConfiguredIpv4, destination_ip, kIpProtocolTcp, tcp, sizeof(TcpHeader) + payload_length));
+    tcp->checksum = host_to_be16(compute_transport_checksum(g_ipv4, destination_ip, kIpProtocolTcp, tcp, sizeof(TcpHeader) + payload_length));
     ipv4->checksum = host_to_be16(compute_checksum(ipv4, sizeof(Ipv4Header)));
 
     ++g_tcp_stats.segments_sent;
@@ -1150,7 +1179,8 @@ bool send_udp_datagram(
     uint16_t source_port,
     uint16_t destination_port,
     const uint8_t* payload,
-    size_t payload_length
+    size_t payload_length,
+    uint32_t source_ip
 ) {
     if (payload == nullptr || payload_length > 1024 || destination_mac == nullptr) {
         return false;
@@ -1174,7 +1204,7 @@ bool send_udp_datagram(
     ipv4->ttl = 64;
     ipv4->protocol = kIpProtocolUdp;
     ipv4->checksum = 0;
-    ipv4->source_ip = host_to_be32(kConfiguredIpv4);
+    ipv4->source_ip = host_to_be32(source_ip);
     ipv4->destination_ip = host_to_be32(destination_ip);
 
     udp->source_port = host_to_be16(source_port);
@@ -1187,8 +1217,93 @@ bool send_udp_datagram(
     return nic::transmit(frame, sizeof(EthernetHeader) + sizeof(Ipv4Header) + sizeof(UdpHeader) + payload_length);
 }
 
+void start_dhcp_transaction(DhcpPhase phase, uint64_t now) {
+    g_dhcp.phase = phase;
+    g_dhcp.transaction = static_cast<uint32_t>(timer::monotonic_ns()) ^ ++g_last_transaction;
+    g_dhcp.retry_ms = now;
+}
+
+void dhcp_tick() {
+    if (!uses_dhcp() || !nic::present() || nic::prepare() != 0) {
+        return;
+    }
+    const uint64_t now = monotonic_ms();
+    if (g_up && now >= g_dhcp.expires_ms) {
+        net::interface_lost();
+    }
+    if (g_dhcp.phase == DhcpPhase::idle ||
+        (g_dhcp.phase == DhcpPhase::requesting && now >= g_dhcp.offer_deadline_ms)) {
+        g_ipv4 = g_mask = g_gateway = g_dns = 0;
+        start_dhcp_transaction(DhcpPhase::selecting, now);
+    } else if (g_dhcp.phase == DhcpPhase::bound) {
+        if (now < g_dhcp.rebind_ms) {
+            return;
+        }
+        start_dhcp_transaction(DhcpPhase::rebinding, now);
+    }
+    if (now < g_dhcp.retry_ms) {
+        return;
+    }
+    const bool rebinding = g_dhcp.phase == DhcpPhase::rebinding;
+    const auto type = g_dhcp.phase == DhcpPhase::selecting ? dhcp::Type::discover : dhcp::Type::request;
+    uint8_t request[dhcp::kRequestSize];
+    dhcp::encode(request, g_dhcp.transaction, nic::mac_address(), g_dhcp.lease, type, rebinding);
+    const bool sent = send_udp_datagram(kIpv4Broadcast, kEthernetBroadcast, dhcp::kClientPort, dhcp::kServerPort,
+        request, sizeof(request), rebinding ? g_ipv4 : 0);
+    g_dhcp.retry_ms = now + (sent ? 1000 : 50);
+}
+
+void handle_dhcp(const uint8_t* data, size_t length) {
+    dhcp::Reply reply;
+    const auto phase = g_dhcp.phase;
+    if (phase == DhcpPhase::idle || phase == DhcpPhase::bound ||
+        !dhcp::decode(data, length, g_dhcp.transaction, nic::mac_address(), reply)) {
+        return;
+    }
+    const uint64_t now = monotonic_ms();
+    const auto& lease = reply.lease;
+    if (phase == DhcpPhase::selecting) {
+        if (reply.type == dhcp::Type::offer && lease.address != 0) {
+            g_dhcp.lease = lease;
+            g_dhcp.phase = DhcpPhase::requesting;
+            g_dhcp.offer_deadline_ms = now + 3500;
+            g_dhcp.retry_ms = now;
+        }
+        return;
+    }
+    if (phase == DhcpPhase::requesting && lease.server != g_dhcp.lease.server) {
+        return;
+    }
+    if (reply.type == dhcp::Type::nak) {
+        net::interface_lost();
+        return;
+    }
+    if (reply.type != dhcp::Type::ack || lease.address != g_dhcp.lease.address ||
+        lease.mask == 0 || lease.gateway == 0 || lease.seconds == 0) {
+        return;
+    }
+    const bool changed = !g_up || g_mask != lease.mask || g_gateway != lease.gateway;
+    if (changed) {
+        flush_arp_cache();
+    }
+    g_ipv4 = lease.address;
+    g_mask = lease.mask;
+    g_gateway = lease.gateway;
+    g_dns = lease.dns;
+    g_dhcp.lease = lease;
+    g_dhcp.phase = DhcpPhase::bound;
+    g_dhcp.rebind_ms = now + uint64_t(lease.seconds) * 875;
+    g_dhcp.expires_ms = now + uint64_t(lease.seconds) * 1000;
+    g_up = true;
+    if (changed) {
+        set_status(SAVANXP_NET_STATUS_READY);
+        console::printf("net: DHCP ready %u.%u.%u.%u\n",
+            g_ipv4 >> 24, (g_ipv4 >> 16) & 255, (g_ipv4 >> 8) & 255, g_ipv4 & 255);
+    }
+}
+
 void handle_arp(const EthernetHeader&, const uint8_t* payload, size_t length) {
-    if (length < sizeof(ArpPacket)) {
+    if ((!g_up && uses_dhcp()) || length < sizeof(ArpPacket)) {
         return;
     }
 
@@ -1216,8 +1331,8 @@ void handle_arp(const EthernetHeader&, const uint8_t* payload, size_t length) {
     );
     remember_arp(sender_ip, arp->sender_mac);
 
-    if (be16_to_host(arp->operation) == kArpOpRequest && target_ip == kConfiguredIpv4) {
-        (void)send_arp(kArpOpReply, arp->sender_mac, kConfiguredIpv4, sender_ip);
+    if (be16_to_host(arp->operation) == kArpOpRequest && target_ip == g_ipv4) {
+        (void)send_arp(kArpOpReply, arp->sender_mac, g_ipv4, sender_ip);
     }
 }
 
@@ -1274,12 +1389,17 @@ void handle_udp(const Ipv4Header& ipv4, const uint8_t* payload, size_t length) {
     const uint32_t source_ip = be32_to_host(ipv4.source_ip);
 
     // Over IPv4 a sender may leave the UDP checksum out, and says so with zero.
+    const uint32_t destination_ip = be32_to_host(ipv4.destination_ip);
     if (udp->checksum != 0 &&
-        !transport_checksum_valid(source_ip, kConfiguredIpv4, kIpProtocolUdp, payload, udp_length)) {
+        !transport_checksum_valid(source_ip, destination_ip, kIpProtocolUdp, payload, udp_length)) {
         return;
     }
 
-    (void)deliver_udp_payload(source_ip, source_port, kConfiguredIpv4, destination_port, udp_payload, udp_payload_length);
+    if (uses_dhcp() && source_port == dhcp::kServerPort && destination_port == dhcp::kClientPort) {
+        handle_dhcp(udp_payload, udp_payload_length);
+    } else if (destination_ip == g_ipv4 && (!uses_dhcp() || g_up)) {
+        (void)deliver_udp_payload(source_ip, source_port, destination_ip, destination_port, udp_payload, udp_payload_length);
+    }
 }
 
 void deliver_tcp(uint32_t source_ip, const uint8_t* payload, size_t length) {
@@ -1432,7 +1552,7 @@ void handle_tcp(const Ipv4Header& ipv4, const uint8_t* payload, size_t length) {
         }
     }
 
-    if (!transport_checksum_valid(source_ip, kConfiguredIpv4, kIpProtocolTcp, payload, length)) {
+    if (!transport_checksum_valid(source_ip, g_ipv4, kIpProtocolTcp, payload, length)) {
         return;
     }
 
@@ -1496,7 +1616,12 @@ void handle_ipv4(const EthernetHeader& ethernet, const uint8_t* payload, size_t 
     if ((be16_to_host(ipv4->flags_fragment) & kIpv4FragmentMask) != 0) {
         return;
     }
-    if (destination_ip != kConfiguredIpv4) {
+    if (ipv4->protocol == kIpProtocolUdp && uses_dhcp() &&
+        (!g_up || destination_ip == kIpv4Broadcast || destination_ip == g_ipv4)) {
+        handle_udp(*ipv4, payload + header_length, total_length - header_length);
+        return;
+    }
+    if (destination_ip != g_ipv4 || (uses_dhcp() && !g_up)) {
         return;
     }
     if (ipv4->protocol == kIpProtocolIcmp) {
@@ -1564,6 +1689,7 @@ void net_pump(bool from_tick = false) {
         return;
     }
     g_in_pump = true;
+    dhcp_tick();
     if (from_tick) {
         nic::poll_from_tick();
     } else {
@@ -1606,7 +1732,7 @@ bool resolve_arp(uint32_t target_ip, uint32_t timeout_ms, uint8_t out_mac[6]) {
         (unsigned)(target_ip & 0xffu),
         (unsigned)timeout_ms
     );
-    if (!send_arp(kArpOpRequest, nullptr, kConfiguredIpv4, target_ip)) {
+    if (!send_arp(kArpOpRequest, nullptr, g_ipv4, target_ip)) {
         return false;
     }
 
@@ -1630,9 +1756,7 @@ bool resolve_arp(uint32_t target_ip, uint32_t timeout_ms, uint8_t out_mac[6]) {
     }
 }
 
-// Sube la interfaz. El driver hace lo suyo (reset, buffers, RX/TX enable)
-// y aca queda solo el estado de red: cache ARP limpia y el status que ve
-// userland.
+// Bring up hardware, then wait for address configuration when the link uses DHCP.
 bool bring_up() {
     if (!nic::present()) {
         set_status(SAVANXP_NET_STATUS_NO_DEVICE);
@@ -1643,8 +1767,19 @@ bool bring_up() {
         return true;
     }
 
+    if (uses_dhcp()) {
+        const uint64_t deadline = monotonic_ms() + 6000;
+        while (!g_up && nic::present() && monotonic_ms() < deadline) {
+            net_pump();
+            if (!g_up && wait_for_tick()) {
+                return false;
+            }
+        }
+        return g_up;
+    }
+
     if (!nic::bring_up()) {
-        // El driver ya reporto el motivo puntual por Events::status.
+        // The driver reports the specific failure through Events::status.
         return false;
     }
 
@@ -1659,6 +1794,13 @@ int prepare_interface() {
     if (g_up) {
         return 0;
     }
+    if (uses_dhcp()) {
+        if (!nic::present()) {
+            return -SX_ENODEV;
+        }
+        dhcp_tick();
+        return -SX_EAGAIN;
+    }
     const int result = nic::prepare();
     if (result == 0) {
         flush_arp_cache();
@@ -1671,11 +1813,9 @@ int prepare_interface() {
 // SUN never sleeps inside setup or address resolution. A pending route owns
 // only its deadline and retry state; closing its socket cancels it immediately.
 int prepare_route(net::Socket& socket, uint32_t destination_ip, uint8_t out_mac[6]) {
-    const uint32_t hop =
-        same_subnet(kConfiguredIpv4, destination_ip) ? destination_ip : kConfiguredGateway;
     const uint64_t now = monotonic_ms();
-    if (socket.route_ip != hop) {
-        socket.route_ip = hop;
+    if (socket.route_ip != destination_ip) {
+        socket.route_ip = destination_ip;
         socket.route_pending = false;
         socket.route_error = 0;
     }
@@ -1688,6 +1828,7 @@ int prepare_route(net::Socket& socket, uint32_t destination_ip, uint8_t out_mac[
         socket.route_retry_ms = 0;
     }
     const int result = prepare_interface();
+    const uint32_t hop = same_subnet(g_ipv4, destination_ip) ? destination_ip : g_gateway;
     if (result == 0 && arp_lookup(hop, out_mac)) {
         socket.route_pending = false;
         return 0;
@@ -1700,7 +1841,7 @@ int prepare_route(net::Socket& socket, uint32_t destination_ip, uint8_t out_mac[
         set_status(SAVANXP_NET_STATUS_ARP_TIMEOUT);
     } else if (result == 0 && now >= socket.route_retry_ms) {
         socket.route_retry_ms = now + 250u;
-        if (!send_arp(kArpOpRequest, nullptr, kConfiguredIpv4, hop)) {
+        if (!send_arp(kArpOpRequest, nullptr, g_ipv4, hop)) {
             socket.route_error = -SX_EIO;
         }
     }
@@ -1714,10 +1855,15 @@ int prepare_route(net::Socket& socket, uint32_t destination_ip, uint8_t out_mac[
 
 int net_ioctl(uint64_t request, uint64_t argument, uint32_t granted_access) {
     if (request != NET_IOC_GET_INFO && request != NET_IOC_GET_TCP_STATS &&
-        request != NET_IOC_GET_TCP_LIFETIMES && (granted_access & object::access_write) == 0) {
+        request != NET_IOC_GET_TCP_LIFETIMES && request != NET_IOC_GET_DNS && (granted_access & object::access_write) == 0) {
         return negative_error(SX_EACCES);
     }
     switch (request) {
+        case NET_IOC_GET_DNS:
+            if (uses_dhcp() && !g_up) {
+                return negative_error(nic::present() ? SX_EAGAIN : SX_ENODEV);
+            }
+            return process::copy_to_user(argument, &g_dns, sizeof(g_dns)) ? 0 : negative_error(SX_EINVAL);
         case NET_IOC_GET_INFO: {
             if (!process::validate_user_range(argument, sizeof(savanxp_net_info), true)) {
                 return negative_error(SX_EINVAL);
@@ -1730,9 +1876,9 @@ int net_ioctl(uint64_t request, uint64_t argument, uint32_t granted_access) {
             info.up = g_up ? 1u : 0u;
             info.link = (nic::present() && g_up) ? 1u : 0u;
             memcpy(info.mac, nic::mac_address(), sizeof(info.mac));
-            info.ipv4 = kConfiguredIpv4;
-            info.netmask = kConfiguredMask;
-            info.gateway = kConfiguredGateway;
+            info.ipv4 = g_ipv4;
+            info.netmask = g_mask;
+            info.gateway = g_gateway;
             info.last_status = g_last_status;
             info.tx_frames = stats.tx_frames;
             info.rx_frames = stats.rx_frames;
@@ -1817,7 +1963,7 @@ int net_ioctl(uint64_t request, uint64_t argument, uint32_t granted_access) {
                 return negative_error(nic::present() ? SX_EIO : SX_ENODEV);
             }
 
-            const uint32_t next_hop = same_subnet(kConfiguredIpv4, request_data.ipv4) ? request_data.ipv4 : kConfiguredGateway;
+            const uint32_t next_hop = same_subnet(g_ipv4, request_data.ipv4) ? request_data.ipv4 : g_gateway;
             uint8_t next_hop_mac[6] = {};
             if (!resolve_arp(next_hop, request_data.timeout_ms != 0 ? request_data.timeout_ms : 1000u, next_hop_mac)) {
                 return negative_error(SX_ETIMEDOUT);
@@ -1949,7 +2095,7 @@ int bind_socket(Socket* socket, uint64_t user_address) {
     if (!process::copy_from_user(&address, user_address, sizeof(address))) {
         return negative_error(SX_EINVAL);
     }
-    if (address.ipv4 != 0 && address.ipv4 != kConfiguredIpv4) {
+    if (address.ipv4 != 0 && address.ipv4 != g_ipv4) {
         return negative_error(SX_EINVAL);
     }
     return bind_socket_port(socket, address.port);
@@ -2085,14 +2231,14 @@ int sendto_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t u
         return bind_result;
     }
 
-    if (address.ipv4 == kConfiguredIpv4) {
-        if (!deliver_udp_payload(kConfiguredIpv4, socket->local_port, address.ipv4, address.port, payload, count)) {
+    if (address.ipv4 == g_ipv4) {
+        if (!deliver_udp_payload(g_ipv4, socket->local_port, address.ipv4, address.port, payload, count)) {
             return negative_error(SX_EIO);
         }
         return static_cast<int>(count);
     }
 
-    const uint32_t next_hop = same_subnet(kConfiguredIpv4, address.ipv4) ? address.ipv4 : kConfiguredGateway;
+    const uint32_t next_hop = same_subnet(g_ipv4, address.ipv4) ? address.ipv4 : g_gateway;
     uint8_t next_hop_mac[6] = {};
     if (socket->asynchronous) {
         int result = prepare_route(*socket, address.ipv4, next_hop_mac);
@@ -2102,7 +2248,7 @@ int sendto_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t u
     } else if (!resolve_arp(next_hop, 1000u, next_hop_mac)) {
         return negative_error(SX_ETIMEDOUT);
     }
-    if (!send_udp_datagram(address.ipv4, next_hop_mac, socket->local_port, address.port, payload, count)) {
+    if (!send_udp_datagram(address.ipv4, next_hop_mac, socket->local_port, address.port, payload, count, g_ipv4)) {
         return negative_error(SX_EIO);
     }
     return static_cast<int>(count);
@@ -2436,10 +2582,33 @@ void initialize() {
     g_device.ioctl = net_ioctl;
     g_ready = device::register_node("/dev/net0", &g_device, true);
 
-    // El NIC ya lo ato nic::bind_best() desde kernel_main; aca solo se
-    // enganchan los callbacks por los que el driver entrega frames y reporta
-    // sus propias fallas.
+    if (uses_dhcp()) {
+        g_ipv4 = g_mask = g_gateway = g_dns = 0;
+    }
+    // The selected NIC delivers frames and reports driver failures through these callbacks.
     nic::attach(kNicEvents);
+    set_status(nic::present() ? SAVANXP_NET_STATUS_IDLE : SAVANXP_NET_STATUS_NO_DEVICE);
+}
+
+void interface_lost() {
+    g_up = false;
+    g_ipv4 = g_mask = g_gateway = g_dns = 0;
+    g_dhcp = {};
+    flush_arp_cache();
+    nic::discard_transmit();
+    g_tcp_reorder.in_use = false;
+    for (auto& socket : g_sockets) {
+        if (!socket.in_use) {
+            continue;
+        }
+        socket.route_pending = false;
+        socket.route_error = 0;
+        socket.packet_queue_head = 0;
+        socket.packet_queue_size = 0;
+        if (socket.type == SAVANXP_SOCK_STREAM && socket.tcp_state != TcpState::closed) {
+            tcp_abort(socket, SAVANXP_NET_STATUS_TCP_RESET);
+        }
+    }
     set_status(nic::present() ? SAVANXP_NET_STATUS_IDLE : SAVANXP_NET_STATUS_NO_DEVICE);
 }
 

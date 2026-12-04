@@ -9,7 +9,11 @@ struct Sink;
 // The USB stack (kernel/usb/): xHCI controllers, the devices on their ports,
 // and the class drivers that turn them into keyboards, pointers and disks.
 // Polled, like every driver here. See docs/roadmaps/done/USB_ROADMAP.md.
+namespace nic { struct Driver; }
+
 namespace usb {
+
+const nic::Driver& rndis_nic_driver();
 
 // Starts every xHCI controller and enumerates what is plugged in. Runs once
 // at boot, after pci:: and before input and storage are probed.

@@ -228,6 +228,8 @@ set(SAVANXP_KERNEL_SOURCES
     kernel/usb/hid_report.cpp
     kernel/usb/hub.cpp
     kernel/usb/umass.cpp
+    kernel/usb/rndis.cpp
+    kernel/usb/rndis_packet.cpp
     kernel/usb/usb.cpp
     kernel/usb/hc.cpp
     kernel/usb/xhci.cpp
@@ -286,6 +288,7 @@ set(SAVANXP_KERNEL_SOURCES
     kernel/rtc.cpp
     kernel/heap.cpp
     kernel/net.cpp
+    kernel/dhcp.cpp
     kernel/object.cpp
     kernel/physical_memory.cpp
     kernel/vmm.cpp
@@ -1473,6 +1476,13 @@ target_compile_options(savanxp-device-inventory-test PRIVATE -O1 -Wall -Wextra -
 set_target_properties(savanxp-device-inventory-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
 add_test(NAME device-inventory-test COMMAND savanxp-device-inventory-test)
 
+add_executable(savanxp-rndis-network-test kernel/usb/rndis_packet.cpp kernel/dhcp.cpp
+    tests/host/rndis_network_test.cpp)
+target_include_directories(savanxp-rndis-network-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
+target_compile_options(savanxp-rndis-network-test PRIVATE -O1 -Wall -Wextra -Werror)
+set_target_properties(savanxp-rndis-network-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
+add_test(NAME rndis-network-test COMMAND savanxp-rndis-network-test)
+
 add_executable(savanxp-file-copy-error-test system/shell/file_copy.c subsystems/posix/userland/file_copy_io_posix.c
     tests/host/file_copy_error_test.c)
 target_include_directories(savanxp-file-copy-error-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
@@ -1529,7 +1539,7 @@ target_link_options(savanxp-compositor-effects-test PRIVATE -Wl,--gc-sections)
 add_test(NAME compositor-effects-test COMMAND savanxp-compositor-effects-test)
 
 add_custom_target(savanxp_tests
-    DEPENDS savanxp-file-copy-error-test savanxp-file-paste-test savanxp-sxgui-menu-test savanxp-sxgui-textedit-test savanxp-sxgui-completion-test savanxp-sxgui-propgrid-test savanxp-sxgui-iconview-test savanxp-sxgui-design-test savanxp-imgview-test savanxp-console-complete-test savanxp-webview-favorites-test savanxp-sxndns-message-test savanxp-sxnhttp-message-test savanxp-webengine-test savanxp-webengine-layout-test savanxp-sxbasic-test savanxp-sxbide-complete-test savanxp-sxjpeg-test savanxp-compositor-effects-test savanxp-cursor-cur-test savanxp-audio-preference-io-test savanxp-kernel-memory-compare-test savanxp-random-crypto-test savanxp-pointer-motion-test savanxp-keyboard-layout-test savanxp-region-list-test savanxp-framebuffer-layout-test savanxp-device-inventory-test savanxp-lifecycle-test savanxp-audio-preferences-test savanxp-audio-peak-meter-test savanxp-audio-devices-test savanxp-azalia-capture-test savanxp-jack-policy-test savanxp-sxmidi-fm-test savanxp-azalia-test savanxp-gfx2d-test savanxp-sxgl-test savanxp-sxgl-conformance-test savanxp-audio-test savanxp-partition-test savanxp-acpi-tables-test savanxp-iommu-tables-test savanxp-amd-vi-tables-test savanxp-sxdisk-test savanxp-block-writeback-test savanxp-sxfs-volume-test savanxp-sxfs-namespace-test savanxp-sxfs-vfs-test savanxp-sxfs-recovery-test savanxp-fs-registry-test savanxp-fat-volume-test savanxp-fat-vfs-test savanxp-kernel-audio-gain-test savanxp-ccleste-wav-test savanxp-sxmidi-test savanxp-doom-mus-test savanxp-sximg-test savanxp-sxfont-test savanxp-pixels-text-test savanxp-ui-face-files-test savanxp-sxfont-ui-test
+    DEPENDS savanxp-rndis-network-test savanxp-file-copy-error-test savanxp-file-paste-test savanxp-sxgui-menu-test savanxp-sxgui-textedit-test savanxp-sxgui-completion-test savanxp-sxgui-propgrid-test savanxp-sxgui-iconview-test savanxp-sxgui-design-test savanxp-imgview-test savanxp-console-complete-test savanxp-webview-favorites-test savanxp-sxndns-message-test savanxp-sxnhttp-message-test savanxp-webengine-test savanxp-webengine-layout-test savanxp-sxbasic-test savanxp-sxbide-complete-test savanxp-sxjpeg-test savanxp-compositor-effects-test savanxp-cursor-cur-test savanxp-audio-preference-io-test savanxp-kernel-memory-compare-test savanxp-random-crypto-test savanxp-pointer-motion-test savanxp-keyboard-layout-test savanxp-region-list-test savanxp-framebuffer-layout-test savanxp-device-inventory-test savanxp-lifecycle-test savanxp-audio-preferences-test savanxp-audio-peak-meter-test savanxp-audio-devices-test savanxp-azalia-capture-test savanxp-jack-policy-test savanxp-sxmidi-fm-test savanxp-azalia-test savanxp-gfx2d-test savanxp-sxgl-test savanxp-sxgl-conformance-test savanxp-audio-test savanxp-partition-test savanxp-acpi-tables-test savanxp-iommu-tables-test savanxp-amd-vi-tables-test savanxp-sxdisk-test savanxp-block-writeback-test savanxp-sxfs-volume-test savanxp-sxfs-namespace-test savanxp-sxfs-vfs-test savanxp-sxfs-recovery-test savanxp-fs-registry-test savanxp-fat-volume-test savanxp-fat-vfs-test savanxp-kernel-audio-gain-test savanxp-ccleste-wav-test savanxp-sxmidi-test savanxp-doom-mus-test savanxp-sximg-test savanxp-sxfont-test savanxp-pixels-text-test savanxp-ui-face-files-test savanxp-sxfont-ui-test
     COMMENT "Building SavanXP host tests")
 add_test(NAME gfx2d-test COMMAND savanxp-gfx2d-test)
 add_test(NAME sxgl-test COMMAND savanxp-sxgl-test)

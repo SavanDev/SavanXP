@@ -505,6 +505,7 @@ void initialize() {
     register_hub_driver();
     register_hid_driver();
     register_storage_driver();
+    register_rndis_driver();
     for (uint8_t controller = 0; controller < hc::controller_count(); ++controller) {
         // Every port once: what is there at boot. Its change bits go with it.
         (void)hc::take_port_changes(controller, true);

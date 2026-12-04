@@ -64,13 +64,14 @@ struct sxndns_resolver
 {
     struct sxn_ipv4_endpoint server;
     uint32_t sequence;
+    uint32_t use_system_server;
     struct sxndns_cache_entry cache[SXNDNS_CACHE_ENTRIES];
     /* Owned by sxndns_resolve: replies land here rather than on the stack of
      * a worker thread. */
     unsigned char scratch[SXNDNS_SCRATCH_CAP];
 };
 
-/* Points `resolver` at 10.0.2.3:53 with an empty cache. */
+/* Starts with an empty cache and uses the system DNS server on port 53. */
 void sxndns_init(struct sxndns_resolver *resolver);
 
 /* Asks `server` from now on. A server other than the current one empties the

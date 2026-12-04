@@ -9,7 +9,7 @@ read directly from the source; TCP is not.
 ## The shape of the stack
 
 ```
-app  ──►  socket syscalls  ──►  net::  ──►  nic::  ──►  rtl8139 / rtl8168 / virtio-net
+app  ──►  socket syscalls  ──►  net::  ──►  nic::  ──►  rtl8139 / rtl8168 / virtio-net / rndis
                                  │
                                  ├─ ARP cache (16 entries, 60 s lifetime)
                                  ├─ ICMP echo (/dev/net0 NET_IOC_PING)
@@ -21,6 +21,29 @@ The BSP's timer services the stack independently of socket consumers. NIC
 interrupts may also receive frames, and blocking calls can request a pass.
 Every entry uses the kernel's existing global lock; the network core is shared
 by SUN and POSIX rather than duplicated behind their syscall surfaces.
+
+## USB tethering
+
+Connect the phone to an xHCI USB port and enable USB tethering before starting
+SavanXP. The RNDIS interface takes priority over the PCI NICs at boot. On a
+machine where no NIC was selected, enabling tethering after boot also works.
+Use the `rndis-only` kernel boot option to reserve the network interface for
+USB tethering when the computer also has a supported PCI NIC.
+The stack uses one interface; unplugging the phone drops its lease and existing
+TCP connections. Reconnecting it reacquires the lease.
+
+The USB class driver negotiates RNDIS and reads the MAC address during USB
+enumeration. It uses one asynchronous bulk transfer per direction, with at most
+16 received frames delivered per network pass. Only xHCI provides asynchronous
+bulk transfers. The shared IPv4 stack acquires the address, mask, gateway and
+first DNS server from DHCP, then tries to rebind before expiry. PCI NICs retain
+their existing static IPv4 setup. `NET_IOC_GET_DNS` on `/dev/net0` returns the
+current DNS server as a 32-bit host-order address, or `-EAGAIN` while the lease
+is pending. The default SUN resolver uses that address.
+
+`./build.sh smoke rndis-smoke` boots with QEMU's USB RNDIS device as its only
+NIC and checks DHCP, ARP and ICMP over the link. The `native-network-rndis`
+scenario runs the SUN socket and resolver tests on the same transport.
 
 ## What TCP guarantees
 
@@ -322,7 +345,8 @@ What `sxndns_resolve` does with a name:
   resolver given a different server (`sxndns_set_server`) empties its cache:
   those answers were the old server's.
 - **Otherwise one A/IN question over UDP** to the resolver's server
-  (`10.0.2.3:53` by default, QEMU slirp's DNS), from a fresh ephemeral port.
+  (DHCP on USB tethering, `10.0.2.3:53` with the static settings, or a caller's
+  explicit server), from a fresh ephemeral port.
   Budgets are monotonic: up to six seconds for the route to the server (NIC
   setup, ARP), then two attempts of two seconds each, each with a new TXID.
 - **A reply is believed only from the server's own address and port, for this

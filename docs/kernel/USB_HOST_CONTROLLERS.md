@@ -4,6 +4,7 @@ The USB stack in `kernel/usb/` reaches devices through four controller
 drivers: xHCI for machines from about 2012 on, and for the ones before it EHCI
 (USB 2.0 high speed) with its UHCI or OHCI companions (USB 1.1 low and full
 speed). HID, hubs and mass storage do not know which one a device hangs from.
+RNDIS uses asynchronous bulk transfers, currently available on xHCI.
 The stack itself, its phases and the xHCI driver are in
 [USB_ROADMAP.md](../roadmaps/done/USB_ROADMAP.md); this document is about the
 controllers and what makes the older three differ.

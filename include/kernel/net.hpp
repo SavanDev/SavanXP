@@ -12,6 +12,7 @@ namespace net {
 struct Socket;
 
 void initialize();
+void interface_lost();
 bool ready();
 bool present();
 void poll();

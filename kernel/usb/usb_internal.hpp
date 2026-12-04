@@ -116,6 +116,7 @@ constexpr uint8_t kRequestClearFeature = 1;
 constexpr uint8_t kRequestSetFeature = 3;
 constexpr uint8_t kRequestGetDescriptor = 6;
 constexpr uint8_t kRequestSetConfiguration = 9;
+constexpr uint8_t kRequestSetInterface = 11;
 
 // bmRequestType.
 constexpr uint8_t kRequestIn = 0x80;
@@ -219,6 +220,7 @@ const char* status_name(int status);
 
 // The class drivers, registered by usb::initialize().
 void register_hid_driver();
+void register_rndis_driver();
 void register_storage_driver();
 void register_hub_driver();
 const ClassDriver& storage_class_driver();
@@ -305,8 +307,15 @@ using InterruptCallback = void (*)(Device& device, uint8_t endpoint_address, int
     const uint8_t* data, uint32_t length);
 bool submit_interrupt(Device& device, uint8_t endpoint_address, uint16_t length, InterruptCallback callback);
 
-// Drains every controller's event ring or schedule: completes interrupt
-// reads and records port changes.
+// Asynchronous bulk endpoints own a page of DMA storage per direction.
+constexpr uint16_t kAsyncBulkCapacity = 4096;
+bool supports_async_bulk(const Device& device);
+bool add_async_bulk(Device& device, const EndpointDescriptor& endpoint, uint8_t max_burst);
+// OUT data is copied before submission. IN data is valid until the next
+// submission or device removal. Callbacks run while controller events drain.
+bool submit_bulk(Device& device, uint8_t address, const void* out, uint16_t length, InterruptCallback callback);
+
+// Drains controller events, completing asynchronous transfers and recording port changes.
 void poll();
 
 // What a controller driver gives hc.cpp. `local` is the driver's own index of
@@ -331,6 +340,8 @@ struct ControllerOps {
     bool (*submit_interrupt)(Device& device, uint8_t endpoint_address, uint16_t length,
         InterruptCallback callback);
     void (*poll)(uint8_t local);
+    bool (*add_async_bulk)(Device&, const EndpointDescriptor&, uint8_t) = nullptr;
+    bool (*submit_bulk)(Device&, uint8_t, const void*, uint16_t, InterruptCallback) = nullptr;
 };
 
 // Eight UHCI or OHCI and two EHCI on a 2008 south bridge, and room for xHCI.

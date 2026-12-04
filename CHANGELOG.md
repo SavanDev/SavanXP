@@ -8,6 +8,10 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **USB RNDIS on xHCI lets Android phones share their connection with SavanXP.**
+  The network stack obtains IPv4, gateway and DNS settings over DHCP.
+  [USB tethering](docs/net/NETWORKING.md#usb-tethering).
+
 - **The Command Prompt completes with Tab: program names, `sh`'s commands and paths, stepped through with Tab and
   Shift+Tab as in `cmd`.** `sh` tells the console its directory and builtins on the control channel (`cwd`,
   `builtins`). [Tab](docs/desktop/CONSOLE.md#tab).

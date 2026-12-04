@@ -176,7 +176,8 @@ struct Endpoint {
     uint64_t data_trb;
     bool data_seen;
     uint32_t data_residual;
-    // Interrupt IN.
+    // Asynchronous interrupt IN or bulk transfer.
+    memory::PageAllocation bulk_page;
     usb::hc::InterruptCallback callback;
     uint8_t* buffer;
     uint64_t buffer_physical;
@@ -974,6 +975,7 @@ void disable_device(Device& device) {
     }
     for (Endpoint& endpoint : state.endpoints) {
         release(endpoint.ring.page);
+        release(endpoint.bulk_page);
     }
     release(state.output);
     release(state.input);
@@ -1113,7 +1115,7 @@ int bulk(Device& device, uint8_t address, void* buffer, uint32_t length, uint32_
     if (actual != nullptr) {
         *actual = 0;
     }
-    if (!endpoint.active || length > kMaxBulkBytes) {
+    if (!endpoint.active || endpoint.bulk_page.virtual_address != nullptr || length > kMaxBulkBytes) {
         return status_error;
     }
     const bool in = (address & 0x80) != 0;
@@ -1173,7 +1175,7 @@ bool reset_endpoint(Device& device, uint8_t address) {
     return recover_endpoint(controller_of(device), device, endpoint_index(address), true);
 }
 
-bool submit_interrupt(Device& device, uint8_t address, uint16_t length, InterruptCallback callback) {
+bool submit_async(Device& device, uint8_t address, const void* out, uint16_t length, InterruptCallback callback) {
     Controller& controller = controller_of(device);
     const uint8_t index = endpoint_index(address);
     Endpoint& endpoint = state_of(device).endpoints[index];
@@ -1181,12 +1183,52 @@ bool submit_interrupt(Device& device, uint8_t address, uint16_t length, Interrup
         return false;
     }
     endpoint.callback = callback;
-    endpoint.length = length > kInterruptBufferSize ? kInterruptBufferSize : length;
+    endpoint.length = length;
+    if (out != nullptr) {
+        memcpy(endpoint.buffer, out, length);
+    }
     endpoint.pending = true;
     endpoint.pending_trb = ring_push(endpoint.ring, endpoint.buffer_physical, endpoint.length,
         (kTrbNormal << 10) | kTrbShortPacketInterrupt | kTrbInterruptOnCompletion);
     ring_doorbell(controller, device.slot, index);
     return true;
+}
+
+bool submit_interrupt(Device& device, uint8_t address, uint16_t length, InterruptCallback callback) {
+    if (state_of(device).endpoints[endpoint_index(address)].bulk_page.virtual_address != nullptr) {
+        return false;
+    }
+    return submit_async(device, address, nullptr, length > kInterruptBufferSize ? kInterruptBufferSize : length,
+        callback);
+}
+
+bool add_async_bulk(Device& device, const EndpointDescriptor& descriptor, uint8_t max_burst) {
+    static_assert(hc::kAsyncBulkCapacity == memory::kPageSize);
+    Endpoint& endpoint = state_of(device).endpoints[endpoint_index(descriptor.address)];
+    if (endpoint.active || (descriptor.attributes & 3) != kTransferBulk) {
+        return false;
+    }
+    memory::PageAllocation page = {};
+    if (!allocate_zeroed(controller_of(device), page)) {
+        return false;
+    }
+    if (!add_endpoint(device, descriptor, max_burst)) {
+        release(page);
+        return false;
+    }
+    endpoint.bulk_page = page;
+    endpoint.buffer = static_cast<uint8_t*>(page.virtual_address);
+    endpoint.buffer_physical = page.physical_address;
+    return true;
+}
+
+bool submit_bulk(Device& device, uint8_t address, const void* out, uint16_t length, InterruptCallback callback) {
+    const Endpoint& endpoint = state_of(device).endpoints[endpoint_index(address)];
+    if (!endpoint.bulk_page.virtual_address || length > hc::kAsyncBulkCapacity ||
+        ((address & 0x80) == 0 && out == nullptr)) {
+        return false;
+    }
+    return submit_async(device, address, out, length, callback);
 }
 
 void poll(uint8_t index) {
@@ -1210,6 +1252,8 @@ const hc::ControllerOps kOps = {
     &reset_endpoint,
     &submit_interrupt,
     &poll,
+    &add_async_bulk,
+    &submit_bulk,
 };
 
 size_t start() {

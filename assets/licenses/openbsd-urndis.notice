@@ -1,0 +1,10 @@
+name=OpenBSD urndis(4) USB Ethernet driver
+license=ISC-style permissive license
+copyright=Copyright (c) 2010 Jonathan Armani
+copyright=Copyright (c) 2010 Fabien Romano
+copyright=Copyright (c) 2010 Michael Knudsen
+origin=https://github.com/openbsd/src (sys/dev/usb/if_urndis.c and sys/dev/rndis.h)
+version=if_urndis.c rev 1.75 and rndis.h rev 1.3
+used-in=the kernel (USB RNDIS network driver)
+provenance=OpenBSD urndis(4) USB Ethernet driver
+text=assets/licenses/openbsd-urndis.txt

@@ -238,6 +238,20 @@ bool submit_interrupt(Device& device, uint8_t endpoint_address, uint16_t length,
     return ops_of(device.controller).submit_interrupt(device, endpoint_address, length, callback);
 }
 
+bool supports_async_bulk(const Device& device) {
+    return ops_of(device.controller).add_async_bulk != nullptr;
+}
+
+bool add_async_bulk(Device& device, const EndpointDescriptor& endpoint, uint8_t max_burst) {
+    auto add = ops_of(device.controller).add_async_bulk;
+    return add != nullptr && add(device, endpoint, max_burst);
+}
+
+bool submit_bulk(Device& device, uint8_t address, const void* out, uint16_t length, InterruptCallback callback) {
+    auto submit = ops_of(device.controller).submit_bulk;
+    return submit != nullptr && submit(device, address, out, length, callback);
+}
+
 void poll() {
     for (size_t index = 0; index < g_count; ++index) {
         g_controllers[index].ops->poll(g_controllers[index].local);

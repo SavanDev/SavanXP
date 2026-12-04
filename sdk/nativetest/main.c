@@ -3366,6 +3366,13 @@ static void test_native_network_offline(void) {
 
 /* Socket checks use SUN traps exclusively, including cancellation waits. */
 static void test_sockets(void) {
+    uint32_t dns = 0;
+    long net = sxn_open_device("net0", SXN_DEVICE_READ);
+    check(net >= 0);
+    if (net >= 0) {
+        check(sxn_device_control(net, NET_IOC_GET_DNS, (unsigned long)&dns) == 0 && dns == 0x0a000203u);
+        check(sxn_close(net) == 0);
+    }
     long rx = sxn_socket_create(SXN_SOCKET_UDP);
     long tx = sxn_socket_create(SXN_SOCKET_UDP);
     long tcp = sxn_socket_create(SXN_SOCKET_TCP);

@@ -66,6 +66,11 @@ uint32_t classify_usb_interface(uint8_t class_code, uint8_t subclass, uint8_t pr
             return SXN_DEVICE_CLASS_DISK;
         case 0x09:
             return SXN_DEVICE_CLASS_USB;
+        case 0xe0:
+            return subclass == 0x01 && protocol == 0x03 ? SXN_DEVICE_CLASS_NETWORK : SXN_DEVICE_CLASS_UNKNOWN;
+        case 0xef:
+            return ((subclass == 0x01 || subclass == 0x04) && protocol == 0x01)
+                ? SXN_DEVICE_CLASS_NETWORK : SXN_DEVICE_CLASS_UNKNOWN;
         default:
             return SXN_DEVICE_CLASS_UNKNOWN;
     }

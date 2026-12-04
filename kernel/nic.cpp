@@ -90,7 +90,24 @@ const Driver* bind_best() {
 
 const Driver* bound_driver() { return g_bound_driver; }
 
-bool present() { return g_nic != nullptr; }
+bool present() {
+    return g_nic != nullptr && (g_nic->present == nullptr || g_nic->present());
+}
+
+bool bind_if_unassigned(const Driver& driver) {
+    if (g_bound_driver != nullptr || g_events.frame == nullptr || !driver.probe()) {
+        return false;
+    }
+    g_bound_driver = &driver;
+    g_nic = &driver.nic();
+    g_nic->attach(g_events);
+    return true;
+}
+
+void discard_transmit() {
+    g_tx_head = 0;
+    g_tx_size = 0;
+}
 
 void attach(const Events& events) {
     g_events = events;
@@ -100,7 +117,7 @@ void attach(const Events& events) {
 }
 
 bool bring_up() { return g_nic != nullptr && g_nic->bring_up(); }
-int prepare() { return g_nic != nullptr ? g_nic->prepare() : -SX_ENODEV; }
+int prepare() { return present() ? g_nic->prepare() : -SX_ENODEV; }
 bool is_up() { return g_nic != nullptr && g_nic->is_up(); }
 const uint8_t* mac_address() { return g_nic != nullptr ? g_nic->mac_address() : g_no_mac; }
 

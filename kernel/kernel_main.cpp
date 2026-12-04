@@ -372,15 +372,16 @@ namespace
         console::printf("audio: no driver claimed any sound hardware\n");
     }
     audio_device::initialize();
-    // NIC: the same priority registry as display and audio. virtio-net wins
-    // when its PCI probe finds one; rtl8139 and rtl8168 claim different
-    // device IDs, so on real hardware at most one of them matches. A probe
-    // recognizes the device but does not bring it up: net:: asks for that
-    // when someone issues NET_IOC_UP on /dev/net0.
-    nic::register_driver(virtio_net::driver());
-    rtl8139::leave_transmit_buffer_unmapped(boot::has_option(boot_info.cmdline, "rtl8139-unmapped-tx"));
-    nic::register_driver(rtl8139::driver());
-    nic::register_driver(rtl8168::driver());
+    // An enabled USB tether takes precedence over PCI NICs. Each probe
+    // recognizes the device; net:: brings up the selected interface.
+    if (!boot::has_option(boot_info.cmdline, "rndis-only"))
+    {
+        nic::register_driver(virtio_net::driver());
+        rtl8139::leave_transmit_buffer_unmapped(boot::has_option(boot_info.cmdline, "rtl8139-unmapped-tx"));
+        nic::register_driver(rtl8139::driver());
+        nic::register_driver(rtl8168::driver());
+    }
+    nic::register_driver(usb::rndis_nic_driver());
     if (const nic::Driver* bound = nic::bind_best())
     {
         console::printf("nic: driver '%s'\n", bound->name);

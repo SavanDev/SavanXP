@@ -257,6 +257,7 @@ SMOKE_USB=False
 SMOKE_USB_STICK_MIB=0
 SMOKE_NO_PS2=False
 SMOKE_NO_NETWORK=False
+SMOKE_USB_NETWORK=False
 SMOKE_NO_RNG=False
 SMOKE_CAPTURE_FIXTURE=False
 SMOKE_CLEAN_AUDIO_PREFERENCES=False
@@ -301,6 +302,7 @@ if [[ "$COMMAND" == smoke ]]; then
         SMOKE_REQUIRES_VIRTIO=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field requires_virtio)
         SMOKE_CAPTURE_FIXTURE=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field capture_fixture)
         SMOKE_CLEAN_AUDIO_PREFERENCES=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field clean_audio_preferences)
+        SMOKE_USB_NETWORK=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field usb_network)
         SMOKE_NO_NETWORK=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field no_network)
         SMOKE_NO_RNG=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field no_rng)
         SMOKE_NO_DISK=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field no_disk)
@@ -646,6 +648,7 @@ case "$COMMAND" in
         [[ "$SMOKE_REQUIRES_VIRTIO" == True ]] && SMOKE_ARGS+=(--requires-virtio)
         [[ "$SMOKE_CAPTURE_FIXTURE" == True ]] && SMOKE_ARGS+=(--capture-fixture)
         [[ "$SMOKE_CLEAN_AUDIO_PREFERENCES" == True ]] && SMOKE_ARGS+=(--clean-audio-preferences)
+        [[ "$SMOKE_USB_NETWORK" == True ]] && SMOKE_ARGS+=(--usb-network)
         [[ "$SMOKE_NO_NETWORK" == True ]] && SMOKE_ARGS+=(--no-network)
         [[ "$SMOKE_NO_RNG" == True ]] && SMOKE_ARGS+=(--no-rng)
         [[ "$SMOKE_NO_DISK" == True ]] && SMOKE_ARGS+=(--no-disk)

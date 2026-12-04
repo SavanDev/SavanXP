@@ -23,6 +23,7 @@ void sxndns_init(struct sxndns_resolver *resolver)
     memset(resolver, 0, sizeof(*resolver));
     resolver->server.ipv4 = SXNDNS_DEFAULT_SERVER;
     resolver->server.port = SXNDNS_DEFAULT_PORT;
+    resolver->use_system_server = 1;
 }
 
 void sxndns_flush(struct sxndns_resolver *resolver)
@@ -47,6 +48,7 @@ void sxndns_set_server(struct sxndns_resolver *resolver, const struct sxn_ipv4_e
     resolver->server.ipv4 = server->ipv4;
     resolver->server.port = server->port;
     resolver->server.reserved = 0;
+    resolver->use_system_server = 0;
 }
 
 static int parse_decimal(const char *text, size_t length, unsigned limit, unsigned *value)
@@ -188,6 +190,62 @@ static int cancel_is_set(long cancel)
     struct sxn_io_interest wait = {(int32_t)cancel, 0};
 
     return cancel >= 0 && sxn_wait_io(&wait, 1, 0) == 0;
+}
+
+static long refresh_system_server(struct sxndns_resolver *resolver, long cancel)
+{
+    uint32_t server = 0;
+    long device = sxn_open_device("net0", SXN_DEVICE_READ);
+    long delay = -1;
+    long status;
+    uint64_t deadline = sxn_clock_ns() + SXNDNS_ROUTE_NS;
+
+    if (device < 0)
+    {
+        return SXNDNS_ERROR_NETWORK;
+    }
+    while ((status = sxn_device_control(device, NET_IOC_GET_DNS, (unsigned long)&server)) == -SAVANXP_EAGAIN)
+    {
+        uint64_t now = sxn_clock_ns();
+        if (now >= deadline)
+        {
+            break;
+        }
+        if (cancel < 0 && delay < 0)
+        {
+            delay = sxn_event_create(SXN_EVENT_MANUAL_RESET);
+            if (delay < 0)
+            {
+                break;
+            }
+        }
+        long remaining_ms = (long)((deadline - now + 999999u) / 1000000u);
+        if (sxn_wait_one(cancel >= 0 ? cancel : delay, remaining_ms < 50 ? remaining_ms : 50) == 0 && cancel >= 0)
+        {
+            sxn_close(device);
+            return SXNDNS_ERROR_CANCELLED;
+        }
+    }
+    if (delay >= 0)
+    {
+        sxn_close(delay);
+    }
+    sxn_close(device);
+    if (status == -SAVANXP_ENOSYS || status == -SAVANXP_EACCES)
+    {
+        /* Older kernels only have the static configuration and require write access for unknown controls. */
+        server = SXNDNS_DEFAULT_SERVER;
+    }
+    if (server == 0)
+    {
+        return SXNDNS_ERROR_NETWORK;
+    }
+    if (server != resolver->server.ipv4)
+    {
+        sxndns_flush(resolver);
+        resolver->server.ipv4 = server;
+    }
+    return 0;
 }
 
 static uint16_t next_txid(struct sxndns_resolver *resolver)
@@ -514,6 +572,14 @@ long sxndns_resolve(struct sxndns_resolver *resolver, const char *name, long can
     if (sxndns_normalize_name(name, asked, sizeof(asked)) != 0)
     {
         return SXNDNS_ERROR_BAD_NAME;
+    }
+    if (resolver->use_system_server)
+    {
+        long result = refresh_system_server(resolver, cancel);
+        if (result != 0)
+        {
+            return result;
+        }
     }
     now = sxn_clock_ns();
     cached = cache_find(resolver, asked, now);

@@ -232,6 +232,7 @@ def main() -> int:
                              "paravirtual device the base machine does not have.")
     parser.add_argument("--capture-fixture", action="store_true", help="deterministic ALSA file microphone, never host audio")
     parser.add_argument("--clean-audio-preferences", action="store_true", help="reset audio settings only on the disposable smoke image")
+    parser.add_argument("--usb-network", action="store_true", help="use a USB RNDIS NIC")
     parser.add_argument("--no-network", action="store_true", help="boot without a NIC")
     parser.add_argument("--no-rng", action="store_true",
                         help="boot without virtio-rng and without the CPU's RDRAND and RDSEED")
@@ -431,6 +432,7 @@ def main() -> int:
         serial_path=log_path,
         qmp_path=qmp_path if (args.qmp_driver or args.qmp_callback) else None,
         network=not args.no_network,
+        usb_network=args.usb_network,
         rng=not args.no_rng,
         audio_device=args.audio_device,
         capture_fixture=args.capture_fixture,

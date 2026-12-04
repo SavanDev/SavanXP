@@ -104,6 +104,16 @@ which is why both go into the registry.
 - Distributed in: the kernel binary as the `rtl8168` NIC driver (HW-1 in
   [REAL_HARDWARE.md](../hardware/REAL_HARDWARE.md))
 
+### OpenBSD urndis(4) USB Ethernet driver
+
+- Origin: [OpenBSD if_urndis.c](https://github.com/openbsd/src/blob/master/sys/dev/usb/if_urndis.c)
+  rev 1.75 and [rndis.h](https://github.com/openbsd/src/blob/master/sys/dev/rndis.h) rev 1.3
+- License: ISC-style permissive license. The notices from Jonathan Armani,
+  Fabien Romano and Michael Knudsen are retained in the adapted sources and on disk.
+- Decision: selective port of class matching, control negotiation and Ethernet
+  framing into `kernel/usb/rndis.cpp` and `kernel/usb/rndis_packet.cpp`.
+- Distributed in: the kernel binary as the `rndis` USB and NIC driver.
+
 ### OpenBSD nvme(4) NVMe driver
 
 - Origin: OpenBSD `sys/dev/ic/nvme.c`, `sys/dev/ic/nvmereg.h` and

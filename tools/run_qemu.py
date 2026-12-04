@@ -162,6 +162,7 @@ def build_qemu_args(
     usb: bool = False,
     usb_stick: Path | None = None,
     network: bool = True,
+    usb_network: bool = False,
     ps2: bool = True,
     usb_pointer: str = "tablet",
     usb_hub: bool = False,
@@ -251,7 +252,7 @@ def build_qemu_args(
         args_list += ["-device", "amd-iommu,intremap=on,dma-remap=on"]
     elif iommu == "intel":
         args_list += ["-device", "intel-iommu,intremap=on"]
-    args_list += ["-netdev", "user,id=net0"] if network else ["-nic", "none"]
+    args_list += ["-netdev", "user,id=net0"] if network or usb_network else ["-nic", "none"]
     if rng:
         args_list += ["-device", "virtio-rng-pci"]
     for socket_path in (monitor_path, qmp_path):
@@ -287,7 +288,7 @@ def build_qemu_args(
             "virtio-blk-pci,drive=svdisk",
         ]
         args_list += [
-            *(["-device", "virtio-net-pci,netdev=net0"] if network else []),
+            *(["-device", "virtio-net-pci,netdev=net0"] if network and not usb_network else []),
             *disk_devices,
             "-device",
             ("virtio-vga-gl" if gl else "virtio-vga") + ",xres=1280,yres=800",
@@ -333,17 +334,19 @@ def build_qemu_args(
                 f"ide-hd,drive=svextra{index},bus={bus},serial={serial}",
             ]
         args_list += [
-            *(["-device", "rtl8139,netdev=net0"] if network else []),
+            *(["-device", "rtl8139,netdev=net0"] if network and not usb_network else []),
             *disk_devices,
             "-device",
             "VGA,edid=on,xres=1280,yres=800",
         ]
     host_devices, usb_bus = usb_host_devices(usb_host)
-    if usb or usb_stick is not None:
+    if usb or usb_stick is not None or usb_network:
         args_list += host_devices
         trace_path = os.environ.get("SAVANXP_USB_TRACE")
         if trace_path:
             args_list += ["-trace", f"enable=usb_xhci_*,file={trace_path}"]
+    if usb_network:
+        args_list += ["-device", f"usb-net,bus={usb_bus},netdev=net0,id=usbrndis"]
     if usb:
         if usb_pointer not in USB_POINTERS:
             raise SystemExit(f"unknown USB pointer {usb_pointer!r}; expected one of {', '.join(USB_POINTERS)}")

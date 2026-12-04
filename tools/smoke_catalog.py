@@ -34,6 +34,7 @@ class Scenario:
     visual_scenario: str = ""
     requires_virtio: bool = False
     no_network: bool = False
+    usb_network: bool = False
     # No virtio-rng and a CPU without RDRAND or RDSEED: a machine whose kernel
     # generator can never be seeded (docs/kernel/RANDOM.md).
     no_rng: bool = False
@@ -82,6 +83,7 @@ def _qemu_scenario(
     visual_scenario: str = "",
     requires_virtio: bool = False,
     no_network: bool = False,
+    usb_network: bool = False,
     no_rng: bool = False,
     no_disk: bool = False,
     extra_disk_mib: int = 0,
@@ -120,6 +122,7 @@ def _qemu_scenario(
         visual_scenario=visual_scenario,
         requires_virtio=requires_virtio,
         no_network=no_network,
+        usb_network=usb_network,
         no_rng=no_rng,
         no_disk=no_disk,
         extra_disk_mib=extra_disk_mib,
@@ -526,6 +529,11 @@ SCENARIOS: dict[str, Scenario] = {
         "NET SMOKE PASS",
         "NET SMOKE FAIL",
         "User-network ICMP and ARP self-test",
+    ),
+    "rndis-smoke": _qemu_scenario(
+        "netsmoke", "NET SMOKE PASS", "NET SMOKE FAIL",
+        "USB RNDIS on xHCI obtains a DHCP lease and exchanges ARP and ICMP",
+        usb_network=True,
     ),
     "cursor-fallback-smoke": _qemu_scenario(
         "cursor-fallback-selftest", "CURSOR SMOKE PASS", "CURSOR SMOKE FAIL",
@@ -1109,6 +1117,13 @@ SCENARIOS: dict[str, Scenario] = {
         host_server="tcp",
         prepare=("./tools/build-user.sh --source sdk/nativetest --name nativetest --native",),
     ),
+    "native-network-rndis": _qemu_scenario(
+        "nativenetwork {port}", "NATIVE NETWORK PASS", "NATIVE NETWORK FAIL",
+        "SUN TCP, UDP and DNS against the native network fixtures over USB RNDIS",
+        host_server="tcp",
+        usb_network=True,
+        prepare=("./tools/build-user.sh --source sdk/nativetest --name nativetest --native",),
+    ),
     # The Win32 subsystem's W1 gate (docs/userland/WIN32.md): a SUN parent runs
     # the PE32 fixtures through winhost and compares output and exit status
     # with Windows XP's. Run it under --accel kvm too: TCG does not fault on a
@@ -1686,6 +1701,7 @@ def main() -> int:
             "visual_scenario",
             "requires_virtio",
             "no_network",
+            "usb_network",
             "no_rng",
             "no_disk",
             "extra_disk_mib",

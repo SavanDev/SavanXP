@@ -430,7 +430,9 @@ See [NETWORKING.md](../net/NETWORKING.md#closing-keeps-protocol-state-alive).
 Names resolve through `sxn/sxndns.h`: a caller-owned resolver with a TTL
 cache, source-checked UDP, a TCP retry for truncated replies and a cancel
 event ([NETWORKING.md](../net/NETWORKING.md#name-resolution-sxndns)); the
-`native-network` scenario asserts it against `tools/dns_fixture.py`. TLS
+`native-network` scenario asserts it against `tools/dns_fixture.py`. The default
+resolver reads the system server with `NET_IOC_GET_DNS` on `/dev/net0`; callers
+can still select a server with `sxndns_set_server`. TLS
 remains a later browser milestone.
 
 `./build.sh smoke native-network` exercises native UDP loopback, source
