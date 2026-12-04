@@ -880,6 +880,14 @@ SCENARIOS: dict[str, Scenario] = {
         ready_wait=45.0, host_action="visual", visual_scenario="sound", clean_audio_preferences=True,
         prepare=("./tools/build-user.sh --source sdk/nativetest --name nativetest --native",),
     ),
+    "webview-system-dns": _qemu_scenario(
+        "", "WEBVIEW SYSTEM DNS PASS", "WEBVIEW SYSTEM DNS FAIL",
+        "Web Viewer sends its default DNS question to the server learned over USB tethering",
+        180.0, "handoff: starting /bin/init", "taskbar", completion="host",
+        ready_wait=20.0, host_action="visual", visual_scenario="webview_system_dns", usb_network=True,
+        prepare=('test -x "$SAVANXP_OUTPUT_ROOT/diskfs/system/webview.sxe" || '
+                 '{ echo "Run ./ports/openssl/build.sh before this scenario" >&2; exit 1; }',),
+    ),
     "network-tray-smoke": _qemu_scenario(
         "", "NETWORK TRAY SMOKE PASS", "NETWORK TRAY SMOKE FAIL",
         "Taskbar network popup shows the DHCP lease and follows USB removal and reconnection",

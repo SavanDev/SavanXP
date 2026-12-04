@@ -3772,7 +3772,8 @@ static void test_native_dns(unsigned port) {
     if (dns_port == 0 || dns_port > 65535) goto cleanup;
 
     sxndns_init(resolver);
-    check(resolver->server.ipv4 == SXNDNS_DEFAULT_SERVER && resolver->server.port == 53);
+    check(resolver->use_system_server && resolver->server.ipv4 == SXNDNS_DEFAULT_SERVER &&
+        resolver->server.port == SXNDNS_DEFAULT_PORT);
     server.ipv4 = 0x0a000202u;
     server.port = (uint16_t)dns_port;
     server.reserved = 0;
@@ -3866,6 +3867,15 @@ static void test_native_dns(unsigned port) {
         }
     }
     sxn_log("nativetest: sxndns cancels through a manual-reset event");
+
+    /* A zero endpoint restores automatic DNS and drops the override's answers. */
+    struct sxn_ipv4_endpoint automatic = {0};
+    sxndns_set_server(resolver, &automatic);
+    check(resolver->use_system_server && resolver->server.port == SXNDNS_DEFAULT_PORT &&
+        resolver->cache[0].name[0] == '\0');
+    sxndns_set_server(resolver, &server);
+    check(!resolver->use_system_server && resolver->server.ipv4 == server.ipv4 &&
+        resolver->server.port == server.port);
 cleanup:
     if (control >= 0) check(sxn_close(control) == 0);
     if (cancel >= 0) check(sxn_close(cancel) == 0);

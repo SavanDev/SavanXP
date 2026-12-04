@@ -302,16 +302,18 @@ for a page no longer on screen is dropped.
 
 Names resolve through SUN's shared resolver, `sxndns`, documented in
 [`NETWORKING.md`](../net/NETWORKING.md#name-resolution-sxndns): numeric IPv4
-never touches the network; anything else is one A/IN question to the window's
-DNS server (10.0.2.3 under QEMU slirp), with CNAME chains, a TCP retry for a
+never touches DNS. Host names use the system DNS server by default, including
+the server supplied by DHCP on a USB tether. The resolver asks for an A record
+and follows CNAME chains, with a TCP retry for a
 truncated reply, replies believed only from the server's address and port, and
 answers cached for their TTL. NXDOMAIN reads `No such host: <name>.`; every
 other failure reads `Cannot resolve <name>:` and the resolver's own sentence
 for it.
 
 Two overrides exist for tests: `webview --dns 10.0.2.2:5353` at launch, and
-`dns://10.0.2.2:5353` typed in the address bar (config, never history). A new
-server empties the window's DNS cache.
+`dns://10.0.2.2:5353` typed in the address bar. Type `dns://auto` to restore
+system DNS. These settings stay out of history. Changing the server or mode
+empties the DNS cache.
 
 ## What it is not (yet)
 
@@ -323,6 +325,10 @@ rather than overflowing (the engine's emergency break), and there is no
 horizontal scroll.
 
 ## Verification
+
+`./build.sh smoke webview-system-dns` checks the DNS destination on the wire
+with a nondefault server supplied by DHCP over RNDIS. Build the OpenSSL port
+first so the image includes Web Viewer.
 
 `./tools/shoot.sh --scenario webview` boots the system, opens local files,
 fetches from `tools/webview_http_server.py` over slirp, clicks a link, toggles

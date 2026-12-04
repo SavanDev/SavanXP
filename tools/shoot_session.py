@@ -15,6 +15,7 @@ import json
 import os
 import re
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -5435,6 +5436,62 @@ def start_two_tones(s, volume):
     s.qmp.tap("ret")
 
 
+def scenario_webview_system_dns(s):
+    """Check which server Web Viewer actually queries on an RNDIS lease."""
+    lease = r"net: DHCP ready 10\.0\.2\.15"
+    s.wait_serial(lease, 0, "the startup RNDIS adapter never acquired a lease")
+    mark = s.serial_mark()
+    s.qmp.cmd("device_del", id="usbrndis")
+    s.wait_serial(r"usb: .* removed", mark, "the startup RNDIS adapter was never removed")
+
+    # Give DHCP a DNS address distinct from slirp's usual 10.0.2.3. Capture
+    # the browser's question without relying on an upstream DNS response.
+    server = "10.0.2.53"
+    capture = Path(s.out) / "webview-dns.pcap"
+    s.qmp.cmd("netdev_add", type="user", id="webdns", dns=server)
+    s.qmp.cmd("object-add", **{
+        "qom-type": "filter-dump", "id": "webdns-capture",
+        "netdev": "webdns", "file": str(capture),
+    })
+    mark = s.serial_mark()
+    s.qmp.cmd("device_add", driver="usb-net", bus="xhci.0", netdev="webdns", id="webdns-adapter")
+    s.wait_serial(lease, mark, "the RNDIS adapter with custom DNS never acquired its lease")
+    s.run("webview")
+    s.qmp.move_to(520, 259)
+    s.qmp.click()
+    s.qmp.chord("ctrl", "a")
+    type_http_url(s, "webview-system-dns.invalid", "/")
+    s.shot("webview-address")
+    s.qmp.move_to(902, 259)
+    s.qmp.click()
+
+    question = b"\x12webview-system-dns\x07invalid\x00"
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        data = capture.read_bytes()
+        # pcap has a 24-byte file header and a 16-byte header per packet.
+        endian = "<" if data[:4] in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1") else ">"
+        offset = 24
+        while offset + 16 <= len(data):
+            size = struct.unpack_from(endian + "I", data, offset + 8)[0]
+            offset += 16
+            frame = data[offset:offset + size]
+            offset += size
+            # Ethernet / IPv4 / UDP. Only inspect the browser's unique question.
+            if len(frame) < 42 or frame[12:14] != b"\x08\x00" or frame[23] != 17:
+                continue
+            udp = 14 + (frame[14] & 0x0f) * 4
+            if frame[udp + 2:udp + 4] == b"\x00\x35" and question in frame[udp + 8:]:
+                destination = socket.inet_ntoa(frame[30:34])
+                if destination != server:
+                    raise Failure("Web Viewer queried %s instead of DHCP DNS %s" % (destination, server))
+                print("  Web Viewer sent its DNS question to the DHCP server " + destination)
+                return
+        time.sleep(0.2)
+    s.shot("webview-dns-failure")
+    raise Failure("Web Viewer did not send its DNS question")
+
+
 def scenario_network_tray(s):
     """View the RNDIS lease and keep the popup open through a USB replug."""
     lease = r"net: DHCP ready 10\.0\.2\.15"
@@ -6018,6 +6075,7 @@ SCENARIOS = {
     "sound": scenario_sound,
     "volume_popup": scenario_volume_popup,
     "network_tray": scenario_network_tray,
+    "webview_system_dns": scenario_webview_system_dns,
     "logview": scenario_logview,
     "sxgldiag": scenario_sxgldiag,
     "sound_capture": scenario_sound_capture,

@@ -41,7 +41,19 @@ void sxndns_set_server(struct sxndns_resolver *resolver, const struct sxn_ipv4_e
     {
         return;
     }
-    if (resolver->server.ipv4 != server->ipv4 || resolver->server.port != server->port)
+    if (server->ipv4 == 0 && server->port == 0)
+    {
+        if (!resolver->use_system_server)
+        {
+            sxndns_flush(resolver);
+            resolver->server.ipv4 = SXNDNS_DEFAULT_SERVER;
+            resolver->server.port = SXNDNS_DEFAULT_PORT;
+            resolver->use_system_server = 1;
+        }
+        return;
+    }
+    if (resolver->use_system_server ||
+        resolver->server.ipv4 != server->ipv4 || resolver->server.port != server->port)
     {
         sxndns_flush(resolver);
     }

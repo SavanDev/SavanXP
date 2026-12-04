@@ -74,8 +74,8 @@ struct sxndns_resolver
 /* Starts with an empty cache and uses the system DNS server on port 53. */
 void sxndns_init(struct sxndns_resolver *resolver);
 
-/* Asks `server` from now on. A server other than the current one empties the
- * cache: its answers were the old server's. */
+/* Asks `server` from now on. A zero endpoint selects the system DNS server
+ * on port 53. Changing the server or mode empties the cache. */
 void sxndns_set_server(struct sxndns_resolver *resolver, const struct sxn_ipv4_endpoint *server);
 
 /* Forgets every cached answer. */

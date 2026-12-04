@@ -952,8 +952,8 @@ static struct webview_picture_thread g_picture_threads[WEBVIEW_PICTURE_THREADS];
 static int g_picture_thread_count;
 static long g_picture_event = -1; /* auto-reset: a job, or quitting, is waiting */
 
-/* The UI's own: the DNS server the next request carries (--dns, dns://). The
- * worker hands it to its resolver, which empties its cache when it changes. */
+/* DNS policy copied to each request. A zero endpoint selects the system
+ * resolver. --dns and dns:// can supply an explicit server. */
 static struct sxn_ipv4_endpoint g_dns_server;
 
 static void webview_lock(void)
@@ -2189,12 +2189,15 @@ static int webview_open_location(const char *location, int push, int hist_target
     }
     if (strncmp(location, "dns://", 6) == 0)
     {
-        /* Resolver override, typed not launched: `dns://10.0.2.2:5353`.
-         * Config, not a page: it sets the server the next load asks, reports
-         * it, reverts the bar and stays out of history. Same parser as --dns. */
+        /* A resolver setting stays out of navigation history. */
         struct sxn_ipv4_endpoint server;
 
-        if (sxndns_parse_server(location + 6, &server) == 0)
+        if (strcmp(location + 6, "auto") == 0)
+        {
+            g_dns_server = (struct sxn_ipv4_endpoint){0};
+            snprintf(g_status, sizeof(g_status), "Using system DNS.");
+        }
+        else if (sxndns_parse_server(location + 6, &server) == 0)
         {
             g_dns_server = server;
             snprintf(g_status, sizeof(g_status), "Resolver: %s.", location + 6);
@@ -3802,7 +3805,6 @@ int main(int argc, char **argv)
         int i;
 
         sxndns_init(&g_resolver);
-        g_dns_server = g_resolver.server;
         if (argv != 0)
         {
             for (i = 1; i < argc; ++i)

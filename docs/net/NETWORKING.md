@@ -396,7 +396,8 @@ receives, which is how the test tells a cached answer apart.
 resolver its caller hands it. The consumer today is the Web Viewer (`system/webview/webview.c`, see
 [`WEBVIEWER.md`](../desktop/WEBVIEWER.md#names)), with two overrides for tests:
 `webview --dns 10.0.2.2:5353` at launch and `dns://10.0.2.2:5353` typed in the
-address bar (config, never history). `ntpsync` and the other tools still want
+address bar. `dns://auto` restores the system setting. Each request carries its
+DNS mode, including stylesheets, images and downloads. `ntpsync` and the other tools still want
 numeric IPv4.
 
 **Pending, POSIX parity:** the POSIX subsystem has no resolver at all, no
