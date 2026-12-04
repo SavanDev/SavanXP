@@ -25,6 +25,7 @@ ASSETS = [
     ("k_shutdown_icon_large", ("assets", "desktop", "icons", "32x32", "shutdown.png")),
     ("k_programs_icon", ("assets", "desktop", "icons", "mime", "16x16", "folder.png")),
     ("k_settings_icon", ("assets", "desktop", "icons", "16x16", "app-display.png")),
+    ("k_network_icon", ("assets", "desktop", "icons", "16x16", "device-network.png")),
     # Altavoz de la taskbar en sus cuatro niveles, del set del reproductor
     # (nombres de la Icon Naming Specification de freedesktop): el dibujo es
     # el mismo en los cuatro lados y asi no hay dos artes que diverjan.

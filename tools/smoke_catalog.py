@@ -880,6 +880,12 @@ SCENARIOS: dict[str, Scenario] = {
         ready_wait=45.0, host_action="visual", visual_scenario="sound", clean_audio_preferences=True,
         prepare=("./tools/build-user.sh --source sdk/nativetest --name nativetest --native",),
     ),
+    "network-tray-smoke": _qemu_scenario(
+        "", "NETWORK TRAY SMOKE PASS", "NETWORK TRAY SMOKE FAIL",
+        "Taskbar network popup shows the DHCP lease and follows USB removal and reconnection",
+        180.0, "handoff: starting /bin/init", "taskbar", completion="host",
+        ready_wait=20.0, host_action="visual", visual_scenario="network_tray", usb_network=True,
+    ),
     "volume-popup-offline": _qemu_scenario(
         "", "VOLUME POPUP SMOKE PASS", "VOLUME POPUP SMOKE FAIL",
         "Tray volume popup lists and adjusts native audio streams with no NIC",

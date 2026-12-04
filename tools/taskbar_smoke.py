@@ -90,18 +90,18 @@ def _expect_button(image: Image.Image, index: int, active: bool, state: str) -> 
 
 def _expect_strip(image: Image.Image, state: str) -> None:
     # Between the window buttons and the tray: with two 160-wide windows the
-    # buttons end at x=390 and the tray well (1164..1277) starts at x=1164.
+    # buttons end at x=390 and the tray well (1140..1277) starts at x=1140.
     actual = _pixel(image, 1000, 786)
     if actual != FACE:
         raise TaskbarSmokeError(f"{state}: taskbar strip expected {FACE}, got {actual}")
 
 
 def _expect_clock(image: Image.Image, state: str) -> None:
-    # Mirrors desktop_taskbar.c: one sunken well of 114 at the right edge
-    # (x=1164..1277, y=775..798), with the clock as its rightmost flat cell
+    # Mirrors desktop_taskbar.c: one sunken well of 138 at the right edge
+    # (x=1140..1277, y=775..798), with the clock as its rightmost flat cell
     # (x=1220..1275). The edges are solid fills; the text is only asserted
     # present (antialiased, not pixel exact).
-    if _pixel(image, 1164, 775) != SHADOW:
+    if _pixel(image, 1140, 775) != SHADOW:
         raise TaskbarSmokeError(f"{state}: clock top-left expected {SHADOW}")
     if _pixel(image, 1277, 798) != LIGHT:
         raise TaskbarSmokeError(f"{state}: clock bottom-right expected {LIGHT}")

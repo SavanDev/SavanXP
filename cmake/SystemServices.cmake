@@ -112,6 +112,7 @@ savanxp_system_service(NAME desktop LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLK
     desktop_taskbar.c
     desktop_startmenu.c
     desktop_volume.c
+    desktop_network.c
     desktop_clock.c
     desktop_keyboard.c
     desktop_hung.c

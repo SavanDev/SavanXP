@@ -27,7 +27,7 @@ _Static_assert(
  *   id 2  Start menu  popup, bottom left above the taskbar; or a context
  *                     menu at the pointer, or an icon's question, centred
  *                     (one at a time: they share the id)
- *   id 3  tray popup  volume, clock or keyboard layout, bottom right; or
+ *   id 3  tray popup  network, volume, clock or keyboard layout, bottom right; or
  *                     the Start menu's cascade, or a pinned shortcut's
  *                     context menu over the Start menu
  *   id 4  End Program a program asked to close is not responding (centred);
@@ -81,6 +81,7 @@ static const struct desktop_popup_ops *const k_popup_ops[DESKTOP_POPUP_COUNT] = 
     &desktop_shutdown_ops,
     &desktop_submenu_ops,
     &desktop_progress_ops,
+    &desktop_network_ops,
 };
 
 /* The connection: the background is its main window. */

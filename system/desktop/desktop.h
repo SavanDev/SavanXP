@@ -84,7 +84,8 @@ enum desktop_popup
     /* A copy or a move under way (desktop_transfer.c), in the Start menu's
      * window like the questions. */
     DESKTOP_POPUP_PROGRESS = 9,
-    DESKTOP_POPUP_COUNT = 10,
+    DESKTOP_POPUP_NETWORK = 10,
+    DESKTOP_POPUP_COUNT = 11,
 };
 
 /* Bits a module's pointer or tick handler returns. */
@@ -131,6 +132,10 @@ struct desktop_popup_ops
 
 extern const struct desktop_popup_ops desktop_startmenu_ops;
 extern const struct desktop_popup_ops desktop_volume_ops;
+extern const struct desktop_popup_ops desktop_network_ops;
+int desktop_network_refresh(void);
+void desktop_network_shutdown(void);
+void desktop_network_paint_badge(struct sx_painter *painter, int x, int y);
 extern const struct desktop_popup_ops desktop_clock_ops;
 extern const struct desktop_popup_ops desktop_keyboard_ops;
 extern const struct desktop_popup_ops desktop_hung_ops;

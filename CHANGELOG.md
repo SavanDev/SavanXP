@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **The taskbar shows the current network state.** Click the network icon to
+  see the IPv4 address and gateway when connected.
+
 - **USB RNDIS on xHCI lets Android phones share their connection with SavanXP.**
   The network stack obtains IPv4, gateway and DNS settings over DHCP.
   [USB tethering](docs/net/NETWORKING.md#usb-tethering).

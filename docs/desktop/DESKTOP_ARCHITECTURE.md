@@ -154,7 +154,7 @@ Which windows the desktop has, and what each is:
 | 0 | Background (wallpaper) | `background`, granted at launch |
 | 1 | Taskbar | `panel`, bottom edge, 28 px |
 | 2 | Start menu, the background's context menu ([DESKTOP_ICONS.md](./DESKTOP_ICONS.md)), or a dialog of the shell (the icon confirmation, Shut Down, a paste's progress) | `popup`; the menus dismissable, the dialogs centred and not; never two open, so one id |
-| 3 | Volume, clock or keyboard-layout popup, or the Start menu's cascade ([START_MENU.md](./START_MENU.md)) | `popup`, dismissable; the three share the tray corner, so one id, and the cascade borrows it while the Start menu is open |
+| 3 | Network, volume, clock or keyboard-layout popup, or the Start menu's cascade ([START_MENU.md](./START_MENU.md)) | `popup`, dismissable; the tray popups share one id, and the cascade borrows it while the Start menu is open |
 | 4 | End Program ([Closing a window](#closing-a-window)), or a program's context menu over the cascade | `popup`; the dialog centred and not dismissable; the menu borrows the id while no program is hung, and gives it up to the dialog |
 
 The modules are `system/desktop/desktop_*.c`, one per window kind, behind a
@@ -165,6 +165,11 @@ ring and the other windows' from the connection's event pipe
 (`sxnwm_poll_owned_input`), and asks the system for the rest itself
 (`desktop_sys.c`, `desktop_background.c`, `shell_io_sun.c`). The modules
 paint into a `struct desktop_surface`, a window's size and pixels.
+
+The network icon polls `NET_IOC_GET_INFO` on `net0` with read access. Its
+popup shows the current IPv4 address and gateway when the interface is ready.
+The status describes the local interface. The desktop leaves connection setup
+to the network stack and programs using it.
 
 ### progman
 

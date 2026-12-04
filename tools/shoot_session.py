@@ -673,10 +673,10 @@ def expect_button(image, index, active, label):
 
 def expect_taskbar_present(image, label):
     width, height = image.size
-    # Right of the buttons and left of the tray (114 px wide, 2 px from the
+    # Right of the buttons and left of the tray (138 px wide, 2 px from the
     # edge): the strip has to be bare face there. Further right is the clock,
     # whose digits change.
-    expect_pixel(image, width - TASKBAR_MARGIN - 114 - 20, height - (TASKBAR_HEIGHT // 2), FACE,
+    expect_pixel(image, width - TASKBAR_MARGIN - 138 - 20, height - (TASKBAR_HEIGHT // 2), FACE,
                  "%s: the taskbar strip" % label)
 
 
@@ -2748,8 +2748,8 @@ def scenario_kbdlayout(s):
     """
     s.shot("desktop")
 
-    # The indicator: the tray's first cell, 30 wide, at x=1166..1195 (the
-    # speaker and the clock follow it, see taskbar_smoke.py).
+    # The layout cell is 30 px wide at x=1166..1195, between the network and
+    # volume cells (see taskbar_smoke.py).
     s.qmp.move_to(1181, 787)
     s.qmp.click()
     time.sleep(1.0)
@@ -5435,6 +5435,41 @@ def start_two_tones(s, volume):
     s.qmp.tap("ret")
 
 
+def scenario_network_tray(s):
+    """View the RNDIS lease and keep the popup open through a USB replug."""
+    lease = r"net: DHCP ready 10\.0\.2\.15"
+    s.wait_serial(lease, 0, "the USB adapter never acquired its startup lease")
+    image = s.shot("network-tray")
+    width, height = image.size
+    box = (width - 220, height - 130, width - 4, height - 28)
+
+    s.qmp.move_to(width - 126, height - 13)
+    s.qmp.click()
+    s.qmp.move_to(width - 242, height - 150)
+    image = s.shot("network-connected")
+    expect_pixel(image, width - 123, height - 9, (81, 204, 105), "the network icon marks the connection")
+    expect_text(image, box, "Network status", TEXT, FACE, "the tray opens Network status", which="title")
+    expect_text(image, box, "Connected", TEXT, FACE, "the popup reports the connection")
+    expect_text(image, box, "IPv4: 10.0.2.15", TEXT, FACE, "the popup shows the DHCP address")
+    expect_text(image, box, "Gateway: 10.0.2.2", TEXT, FACE, "the popup shows the gateway")
+
+    mark = s.serial_mark()
+    s.qmp.cmd("device_del", id="usbrndis")
+    s.wait_serial(r"usb: .* removed", mark, "the guest never reported USB removal")
+    time.sleep(1.5)
+    image = s.shot("network-disconnected")
+    expect_pixel(image, width - 125, height - 12, (133, 35, 38), "the network icon marks the missing adapter")
+    expect_text(image, box, "No network adapter", TEXT, FACE, "the open popup updates on removal")
+
+    mark = s.serial_mark()
+    s.qmp.cmd("device_add", driver="usb-net", bus="xhci.0", netdev="net0", id="usbrndis2")
+    s.wait_serial(lease, mark, "the replacement USB adapter never acquired a lease")
+    time.sleep(1.5)
+    image = s.shot("network-reconnected")
+    expect_text(image, box, "Connected", TEXT, FACE, "the open popup updates on reconnect")
+    expect_text(image, box, "IPv4: 10.0.2.15", TEXT, FACE, "the popup shows the new lease")
+
+
 def scenario_volume_popup(s):
     """The tray volume popup lists audiod's native streams and adjusts them.
 
@@ -5982,6 +6017,7 @@ SCENARIOS = {
     "cursor_settings": scenario_cursor_settings,
     "sound": scenario_sound,
     "volume_popup": scenario_volume_popup,
+    "network_tray": scenario_network_tray,
     "logview": scenario_logview,
     "sxgldiag": scenario_sxgldiag,
     "sound_capture": scenario_sound_capture,

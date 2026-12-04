@@ -13,10 +13,9 @@
  *
  * The explorer.exe model: windowd manages windows, the shell shows them. It
  * lists the open windows and carries the Start button, which opens the Start
- * menu (desktop_startmenu.c) with progman's catalog as a flat list. No
- * notification area: the clock in the corner is a button that opens the
- * calendar (desktop_clock.c), and the speaker and layout buttons open their own
- * popups (desktop_volume.c, desktop_keyboard.c).
+ * menu (desktop_startmenu.c) with progman's catalog as a flat list. The
+ * notification area opens popups for network status, keyboard layout,
+ * volume and the calendar.
  *
  * What it cannot know on its own -- which windows exist, which is active, which
  * is minimized -- windowd tells it through the window list section
@@ -34,25 +33,24 @@
 #define TASKBAR_MARGIN_Y 3
 #define TASKBAR_MARGIN_BOTTOM 1
 #define TASKBAR_ICON_SIZE 16
-/* The tray is one sunken well; the layout, speaker and clock sit flat inside
- * it, side by side, as in the NT 4 notification area. */
+/* The tray is one sunken well with flat buttons side by side. */
 #define TASKBAR_TRAY_INSET 2
+#define TASKBAR_NETWORK_WIDTH 24
 #define TASKBAR_LAYOUT_WIDTH 30
 #define TASKBAR_VOLUME_WIDTH 24
 #define TASKBAR_CLOCK_WIDTH 56
 #define TASKBAR_TRAY_WIDTH \
-    ((TASKBAR_TRAY_INSET * 2) + TASKBAR_LAYOUT_WIDTH + TASKBAR_VOLUME_WIDTH + TASKBAR_CLOCK_WIDTH)
+    ((TASKBAR_TRAY_INSET * 2) + TASKBAR_NETWORK_WIDTH + TASKBAR_LAYOUT_WIDTH + TASKBAR_VOLUME_WIDTH + TASKBAR_CLOCK_WIDTH)
 #define TASKBAR_START_WIDTH 64
 #define TASKBAR_HIT_START (-3)
 #define TASKBAR_HIT_LAYOUT (-2)
 #define TASKBAR_HIT_VOLUME (-4)
 #define TASKBAR_HIT_CLOCK (-5)
+#define TASKBAR_HIT_NETWORK (-6)
 
-/* The indicators (layout, speaker) are read through control requests on
- * device handles opened once and never read or written. The desktop's own popups ask for a refresh as
- * soon as they change something (DESKTOP_ACTION_TASKBAR_CHANGED); the polling
- * every TASKBAR_LAYOUT_POLL_FRAMES passes catches changes made elsewhere, such
- * as the `volume` command. */
+/* Control requests on open device handles supply the tray indicators. Popups
+ * can request an immediate refresh through DESKTOP_ACTION_TASKBAR_CHANGED.
+ * Polling catches external changes, including USB network hotplug. */
 #define TASKBAR_LAYOUT_POLL_FRAMES 30
 /* Indexed by savanxp_keyboard_layout. */
 static const char *k_layout_labels[SAVANXP_KEYBOARD_LAYOUT_COUNT] = {"LA", "EN", "ES"};
@@ -269,7 +267,6 @@ static struct sx_rect taskbar_tray_rect(const struct savanxp_fb_info *info)
         taskbar_item_height(info));
 }
 
-/* The tray items are flat cells inside the well: layout, speaker, clock. */
 static struct sx_rect taskbar_tray_cell(const struct savanxp_fb_info *info, int offset, int width)
 {
     struct sx_rect tray = taskbar_tray_rect(info);
@@ -281,19 +278,24 @@ static struct sx_rect taskbar_tray_cell(const struct savanxp_fb_info *info, int 
         tray.height - (TASKBAR_TRAY_INSET * 2));
 }
 
+static struct sx_rect taskbar_network_rect(const struct savanxp_fb_info *info)
+{
+    return taskbar_tray_cell(info, 0, TASKBAR_NETWORK_WIDTH);
+}
+
 static struct sx_rect taskbar_layout_rect(const struct savanxp_fb_info *info)
 {
-    return taskbar_tray_cell(info, 0, TASKBAR_LAYOUT_WIDTH);
+    return taskbar_tray_cell(info, TASKBAR_NETWORK_WIDTH, TASKBAR_LAYOUT_WIDTH);
 }
 
 static struct sx_rect taskbar_volume_rect(const struct savanxp_fb_info *info)
 {
-    return taskbar_tray_cell(info, TASKBAR_LAYOUT_WIDTH, TASKBAR_VOLUME_WIDTH);
+    return taskbar_tray_cell(info, TASKBAR_NETWORK_WIDTH + TASKBAR_LAYOUT_WIDTH, TASKBAR_VOLUME_WIDTH);
 }
 
 static struct sx_rect taskbar_clock_rect(const struct savanxp_fb_info *info)
 {
-    return taskbar_tray_cell(info, TASKBAR_LAYOUT_WIDTH + TASKBAR_VOLUME_WIDTH, TASKBAR_CLOCK_WIDTH);
+    return taskbar_tray_cell(info, TASKBAR_NETWORK_WIDTH + TASKBAR_LAYOUT_WIDTH + TASKBAR_VOLUME_WIDTH, TASKBAR_CLOCK_WIDTH);
 }
 
 /* One pixel of border: `top_left` on the top and left edges, `bottom_right`
@@ -469,22 +471,25 @@ static void taskbar_paint(struct desktop_surface *gfx)
     }
 
     {
-        /* The tray: one sunken well at the right edge. The keyboard layout, the
-         * speaker and the clock are flat cells inside it (they are buttons that
-         * open popups, but NT 4 gives them no frame); a pressed one moves its
-         * content one pixel. */
+        /* A pressed tray button moves its content one pixel. */
         struct sx_rect tray = taskbar_tray_rect(&gfx->info);
+        struct sx_rect network_rect = taskbar_network_rect(&gfx->info);
         struct sx_rect layout_rect = taskbar_layout_rect(&gfx->info);
         struct sx_rect volume_rect = taskbar_volume_rect(&gfx->info);
         struct sx_rect clock_rect = taskbar_clock_rect(&gfx->info);
         const char *label = k_layout_labels[g_active_layout];
         const struct savanxp_embedded_bitmap_asset *glyph = taskbar_volume_glyph();
+        int network_shift = g_pressed_index == TASKBAR_HIT_NETWORK;
+        int network_x = network_rect.x + (network_rect.width - (int)k_network_icon.width) / 2 + network_shift;
+        int network_y = network_rect.y + (network_rect.height - (int)k_network_icon.height) / 2 + network_shift;
         int layout_shift = (g_pressed_index == TASKBAR_HIT_LAYOUT) ? 1 : 0;
         int volume_shift = (g_pressed_index == TASKBAR_HIT_VOLUME) ? 1 : 0;
         int clock_shift = (g_pressed_index == TASKBAR_HIT_CLOCK) ? 1 : 0;
 
         sx_painter_fill_rect(&painter, tray, SXGUI_COLOR_FACE);
         taskbar_edges(&painter, tray, SXGUI_COLOR_SHADOW, SXGUI_COLOR_LIGHT);
+        taskbar_paint_glyph(&painter, &k_network_icon, network_x, network_y);
+        desktop_network_paint_badge(&painter, network_x, network_y);
 
         sx_painter_draw_text(
             &painter,
@@ -518,12 +523,19 @@ static int taskbar_hit(const struct savanxp_fb_info *info, int x, int y)
     struct sx_rect clock_rect = taskbar_clock_rect(info);
     struct sx_rect layout_rect = taskbar_layout_rect(info);
     struct sx_rect volume_rect = taskbar_volume_rect(info);
+    struct sx_rect network_rect = taskbar_network_rect(info);
     struct sx_rect start_rect = taskbar_start_rect(info);
 
     if (x >= start_rect.x && x < start_rect.x + start_rect.width &&
         y >= start_rect.y && y < start_rect.y + start_rect.height)
     {
         return TASKBAR_HIT_START;
+    }
+
+    if (x >= network_rect.x && x < network_rect.x + network_rect.width &&
+        y >= network_rect.y && y < network_rect.y + network_rect.height)
+    {
+        return TASKBAR_HIT_NETWORK;
     }
 
     if (x >= volume_rect.x && x < volume_rect.x + volume_rect.width &&
@@ -609,13 +621,14 @@ void desktop_taskbar_shutdown(void)
         (void)sxn_close(g_audio_device);
         g_audio_device = -1;
     }
+    desktop_network_shutdown();
     /* The list is the connection's: it goes with it. */
     g_list = 0;
 }
 
 int desktop_taskbar_refresh_indicators(void)
 {
-    int changed = 0;
+    int changed = desktop_network_refresh();
 
     if (g_keyboard_device >= 0)
     {
@@ -799,6 +812,10 @@ uint32_t desktop_taskbar_pointer(const struct desktop_surface *gfx, const struct
     else if (index == TASKBAR_HIT_LAYOUT && index == g_pressed_index)
     {
         desktop_toggle_popup(DESKTOP_POPUP_KEYBOARD);
+    }
+    else if (index == TASKBAR_HIT_NETWORK && index == g_pressed_index)
+    {
+        desktop_toggle_popup(DESKTOP_POPUP_NETWORK);
     }
     else if (index == TASKBAR_HIT_VOLUME && index == g_pressed_index)
     {
