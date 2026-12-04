@@ -29,7 +29,8 @@ struct sx_tcb {
 };
 
 /* A recursive lock for the runtime's own state. It costs nothing until the
- * first pthread_create: before that there is nobody to exclude. */
+ * process's first thread (pthread_create or sxn_thread_create): before that
+ * there is nobody to exclude. */
 struct sx_lock {
     volatile uint32_t word;
     volatile uintptr_t owner;
@@ -40,7 +41,7 @@ struct sx_lock {
 
 /* Set once the main thread's TCB is in %fs. Until then errno is a global. */
 extern int sx_tls_ready;
-/* Set by the first pthread_create and never cleared. */
+/* Set by the first pthread_create or sxn_thread_create and never cleared. */
 extern volatile int sx_threads_started;
 
 static inline struct sx_tcb* sx_tcb_self(void) {

@@ -451,12 +451,19 @@ static inline long sxn_spawn_ex_in(struct sxn_spawn_request* request, const char
 
 /* A request for `path` with `argc` arguments, the caller's own stdio and no
  * extra handles. */
+/* Set by a process's first thread, created here or by pthread_create, and
+ * never cleared: the runtime's locks (malloc, stdio) cost nothing until
+ * then (subsystems/posix/sdk/v1/runtime/pthread.c). */
+extern volatile int sx_threads_started;
+
 /* CreateThread: a thread of this process starts at `entry` with `argument`,
  * on a stack the caller allocated (its top, the highest address). `entry`
  * must end with sxn_thread_exit, never return. Returns a handle that
  * sxn_wait_one/sxn_wait_many see signaled when the thread ends; *tid (if not
- * null) gets its id. Threads of one process run on several cores at once. */
+ * null) gets its id. Threads of one process run on several cores at once,
+ * so the runtime's locks are turned on before the first one starts. */
 static inline long sxn_thread_create(void (*entry)(void*), void* argument, void* stack_top, uint32_t* tid) {
+    __atomic_store_n(&sx_threads_started, 1, __ATOMIC_SEQ_CST);
     return sxn_trap4(SXN_SYS_THREAD_CREATE, (unsigned long)entry, (unsigned long)argument,
                      (unsigned long)stack_top, (unsigned long)tid);
 }
@@ -466,6 +473,12 @@ static inline void sxn_thread_exit(int code) __attribute__((noreturn));
 static inline void sxn_thread_exit(int code) {
     sxn_trap(SXN_SYS_THREAD_EXIT, (unsigned long)(long)code, 0, 0);
     __builtin_unreachable();
+}
+
+/* GetCurrentThreadId: the pid for the main thread, the id sxn_thread_create
+ * reported for the others. */
+static inline uint32_t sxn_thread_current_id(void) {
+    return (uint32_t)sxn_trap(SXN_SYS_THREAD_ID, 0, 0, 0);
 }
 
 /* GetExitCodeThread: 0 with *code set, -EAGAIN while the thread runs. */

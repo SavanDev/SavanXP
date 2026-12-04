@@ -546,6 +546,11 @@ enum sxn_syscall_number {
      * st_ino. Writes at most `size` bytes. 0, -EBADF, -EINVAL for a size
      * below SXN_FILE_ID_V1_SIZE. GetFileInformationByHandle's file index. */
     SXN_SYS_QUERY_FILE_ID = 0x105A,
+    /* No arguments. The calling thread's id: the pid for a process's main
+     * thread, the id SXN_SYS_THREAD_CREATE reported for the others.
+     * GetCurrentThreadId. Open to every subsystem; the runtime's locks
+     * know their owner by it where %fs is the program's own. */
+    SXN_SYS_THREAD_ID = 0x105B,
 };
 
 /* SXN_SYS_SET_OWNER: leave this id as it is. */

@@ -503,7 +503,10 @@ Where it differs from the plan:
   editing it relinked nothing.
 - **Native programs get no TLS from the runtime.** They link the same runtime
   but own their segment bases: `sx_tls_init` returns when `EI_OSABI` is
-  native, so errno stays global and the runtime's locks stay off there.
+  native, so errno stays global. The runtime's locks stayed off there too
+  until 2026-12-03, when Web Viewer's threads corrupted its heap: now
+  `sxn_thread_create` turns them on and they name their owner by
+  `sxn_thread_current_id` ([NATIVE_HEAP.md](../../userland/NATIVE_HEAP.md#threads)).
 - **Only the executable has TLS.** The loader refuses the TLS relocations, so
   a shared library with `__thread` does not load; dynamic TLS
   (`__tls_get_addr`) waits for a library that needs it.

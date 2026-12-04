@@ -52,6 +52,28 @@ and costs no descriptor), and unmapped on release. They sit apart from the
 allocator so that a program defining the same two functions strongly replaces
 only them, and the allocator stays one.
 
+## Threads
+
+The heap is shared by every thread of a process and guarded by one lock,
+`g_heap_lock` in `posix.c` (`sx_lock_acquire`, `runtime/pthread.c`). The lock
+costs nothing until the process creates its first thread: `pthread_create`
+and `sxn_thread_create` both set `sx_threads_started` before the thread
+starts, and from then on every `malloc` and `free` takes it. stdio's lock
+works the same way.
+
+The lock is recursive, so it records its owner. A POSIX program's threads
+have a TCB at `%fs` and the owner is its address. A native program's `%fs` and
+`%gs` are its own (Win32 keeps its TEB there, `sx_tls_init` leaves them
+alone), so there the owner is the kernel's thread id, `sxn_thread_current_id`:
+one system call per lock, paid only by a native program that has threads.
+
+Until 2026-12-03 only `pthread_create` turned the locks on. A native program's
+threads ran the allocator unguarded, and Web Viewer, whose picture threads
+download and decode while its UI thread styles a page, crashed now and then
+inside libcss on a computed style the heap had already handed back. The case
+in `nativetest` (`test_thread_heap`: four threads, each checking the blocks
+it filled before freeing them) failed in `sx_split_block` before the change.
+
 ## What a native program had before
 
 Every static program links `posix.c` -- native ones too: its call-free parts

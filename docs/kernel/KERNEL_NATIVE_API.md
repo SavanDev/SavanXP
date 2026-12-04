@@ -78,6 +78,8 @@ object/process factoring, not before.
 - Slice 32: `SXN_SPAWN_FLAG_DIRECTORY`, a child that starts in a directory.
 - Slice 34: `SXN_SYS_SET_FILE_MODE` and `SXN_SYS_QUERY_FILE_ID`, what the
   copy engine needs to copy from the SUN desktop.
+- Slice 35: `SXN_SYS_THREAD_ID`, the calling thread's id, which the
+  runtime's locks name their owner by in a native program.
 - Files (VFS-A step 1): `sx::open_file`, `read_file`, `write_file`,
   `seek_file`, `close_handle` in `kernel/sx_file.cpp`, with `sx::IoResult`;
   native dispatch and POSIX translation both call them
@@ -568,6 +570,12 @@ POSIX builds `pthread.h` on these calls and slices 24 and 25.
 - `SXN_SYS_THREAD_EXIT_CODE` (`0x1025`): rdi = thread handle, rsi =
   `int32_t*`. 0 with the code, `-EAGAIN` while the thread runs, `-EBADF` for
   a handle that is not a thread. `GetExitCodeThread`.
+- `SXN_SYS_THREAD_ID` (`0x105B`, slice 35): no arguments. The calling
+  thread's id: the pid for the main thread, the id `THREAD_CREATE` reported
+  for the others. `GetCurrentThreadId`. It reaches no storage, so it never
+  waits for the writeback queue. The runtime's locks name their owner by it
+  in a native program, whose `%fs` is its own
+  ([NATIVE_HEAP.md](../userland/NATIVE_HEAP.md#threads)).
 
 A thread is an `object::ThreadObject`: waitable, manual-reset, signaled once
 when the thread ends, whether by its own exit or with its process. The thread
@@ -582,7 +590,9 @@ spinning and its main thread blocked; a child whose main thread ends first and
 whose last thread ends the process with its code; `SXN_SYS_EXIT` from a
 second thread ending them all while the main one spins; and a view unmapped
 while a sibling reads it, which must fault the reader instead of letting it
-read on through a stale translation on another core.
+read on through a stale translation on another core. `test_thread_heap`
+checks `THREAD_ID` (the main thread's is the pid, each worker's the one its
+creation reported) while four workers share the heap.
 
 ## Slice 25: wait on an address
 

@@ -189,7 +189,8 @@ the Win32 API belongs to the planned Win32 subsystem, not to this table.
 | `ReadFile`/`WriteFile` on `\\.\PhysicalDriveN`, `IOCTL_DISK_UPDATE_PROPERTIES` | `sxn_storage_read`, `sxn_storage_write`, `sxn_storage_rescan` (system only) | done (slice 28) |
 | `SetVolumeMountPoint`, `DeleteVolumeMountPoint` | `sxn_storage_mount`, `sxn_storage_mount_flags` (`SXN_STORAGE_MOUNT_READ_ONLY`), `sxn_storage_unmount` (system only, under `/mnt`) | done (slice 28; read-only with SxFS V2-C, consumer Disk Management) |
 | `ShellExecute` with `runas` | `sxn_elevate` (`sxn/sxnelevate.h`), through the elevation broker | done |
-| `CreateThread`, `ExitThread`, `GetExitCodeThread` | `sxn_thread_create`, `sxn_thread_exit`, `sxn_thread_exit_code`; the stack is the caller's | done (slice 23); threads of one process run in parallel on several cores |
+| `CreateThread`, `ExitThread`, `GetExitCodeThread` | `sxn_thread_create`, `sxn_thread_exit`, `sxn_thread_exit_code`; the stack is the caller's | done (slice 23); threads of one process run in parallel on several cores, and the first one turns on the runtime's locks (`malloc`, stdio) |
+| `GetCurrentThreadId` | `sxn_thread_current_id` | done (slice 35); consumer: the runtime's locks ([NATIVE_HEAP.md](NATIVE_HEAP.md#threads)) |
 | `NtCurrentTeb` (the TEB at `%gs`), the TLS a `TlsAlloc` slot lives in | `sxn_set_thread_base` (`SXN_THREAD_BASE_GS`, or `_FS` for POSIX-style TLS) | done (slice 24) |
 | `WaitOnAddress`, `WakeByAddressSingle`/`All` (and what `CRITICAL_SECTION` and `SRWLOCK` sleep on) | `sxn_wait_address`, `sxn_wake_address` | done (slice 25); same-process only |
 | `CreateEvent`, `SetEvent`, `ResetEvent` | `sxn_event_*` | done |

@@ -965,6 +965,86 @@ static void test_thread_bases(void) {
     check(sxn_log("nativetest: thread bases done") == 0);
 }
 
+/* malloc from several threads at once (docs/userland/NATIVE_HEAP.md,
+ * "Threads"). Each thread keeps a ring of live blocks, fills each with its own
+ * byte and checks it before freeing it: a heap two threads walk at once hands
+ * one block out twice or writes a free block's header into a live one, which
+ * is what broke Web Viewer's computed styles. */
+#define SXN_HEAP_THREADS 4
+#define SXN_HEAP_ROUNDS 3000
+#define SXN_HEAP_RING 16
+
+static volatile uint32_t g_heap_errors[SXN_HEAP_THREADS];
+static volatile uint32_t g_heap_tids[SXN_HEAP_THREADS];
+
+static void heap_worker(void* argument) {
+    const long index = (long)argument;
+    const unsigned char fill = (unsigned char)(0x41 + index);
+    unsigned char* ring[SXN_HEAP_RING] = {0};
+    size_t sizes[SXN_HEAP_RING] = {0};
+    uint32_t seed = 0x9e3779b9u * (uint32_t)(index + 1);
+    uint32_t errors = 0;
+    long round;
+    long slot;
+
+    g_heap_tids[index] = sxn_thread_current_id();
+    for (round = 0; round < SXN_HEAP_ROUNDS; ++round) {
+        slot = round % SXN_HEAP_RING;
+        if (ring[slot] != 0) {
+            size_t at;
+
+            for (at = 0; at < sizes[slot]; ++at) {
+                if (ring[slot][at] != fill) {
+                    ++errors;
+                    break;
+                }
+            }
+            free(ring[slot]);
+        }
+        seed = seed * 1103515245u + 12345u;
+        sizes[slot] = 16u + (seed >> 16) % 1000u;
+        ring[slot] = (unsigned char*)malloc(sizes[slot]);
+        if (ring[slot] == 0) {
+            ++errors;
+            continue;
+        }
+        memset(ring[slot], fill, sizes[slot]);
+    }
+    for (slot = 0; slot < SXN_HEAP_RING; ++slot) {
+        free(ring[slot]);
+    }
+    g_heap_errors[index] = errors;
+    sxn_thread_exit(errors == 0 ? 0 : 1);
+}
+
+static void test_thread_heap(const struct sxn_native_info* info) {
+    int32_t handles[SXN_HEAP_THREADS];
+    uint32_t tids[SXN_HEAP_THREADS];
+    int32_t code = -1;
+    long index;
+
+    /* GetCurrentThreadId: the main thread's is the pid. */
+    check(sxn_thread_current_id() == info->pid);
+    for (index = 0; index < SXN_HEAP_THREADS; ++index) {
+        void* stack = thread_stack();
+
+        check(stack != 0);
+        g_heap_errors[index] = 0xffffffffu;
+        tids[index] = 0u;
+        handles[index] = (int32_t)sxn_thread_create(heap_worker, (void*)index, stack, &tids[index]);
+        check(handles[index] >= 0);
+    }
+    for (index = 0; index < SXN_HEAP_THREADS; ++index) {
+        check(sxn_wait_one(handles[index], 120000) == 0);
+        check(sxn_thread_exit_code(handles[index], &code) == 0 && code == 0);
+        check(g_heap_errors[index] == 0u);
+        /* Each thread read the id its creation reported. */
+        check(tids[index] != 0u && g_heap_tids[index] == tids[index]);
+        (void)sxn_close(handles[index]);
+    }
+    check(sxn_log("nativetest: threads share the heap") == 0);
+}
+
 /* Wait on an address (threads phase 4). Waiters parked on a word are
  * released by count, an address wait that times out or finds the word changed
  * comes straight back, and a three-state mutex built on the pair (the classic
@@ -5770,6 +5850,7 @@ int main(int argc, char** argv) {
     test_runtime_exit();
     test_threads(&info);
     test_thread_bases();
+    test_thread_heap(&info);
     test_address_waits();
     test_audio();
 

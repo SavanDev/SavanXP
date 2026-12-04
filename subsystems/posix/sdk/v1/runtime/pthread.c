@@ -60,13 +60,21 @@ static void sx_word_unlock(volatile uint32_t* word) {
     }
 }
 
+/* Who takes a lock: the TCB in %fs where the runtime gave threads TLS, the
+ * kernel's thread id in a native program, whose %fs and %gs are its own
+ * (sx_tls_init). That one is a system call, paid only once the program
+ * has a second thread. */
+static uintptr_t sx_lock_owner_self(void) {
+    return sx_tls_ready ? (uintptr_t)sx_tcb_self() : (uintptr_t)sxn_thread_current_id();
+}
+
 void sx_lock_acquire(struct sx_lock* lock) {
     uintptr_t self;
 
     if (!__atomic_load_n(&sx_threads_started, __ATOMIC_ACQUIRE)) {
         return;
     }
-    self = (uintptr_t)sx_tcb_self();
+    self = sx_lock_owner_self();
     if (__atomic_load_n(&lock->owner, __ATOMIC_RELAXED) == self) {
         lock->depth += 1u;
         return;

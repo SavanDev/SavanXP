@@ -1442,6 +1442,7 @@ bool native_call_avoids_storage(Process& proc, const SavedContext& context) {
         case SXN_SYS_WAIT_IO:
         case SXN_SYS_WAIT_ADDRESS:
         case SXN_SYS_WAKE_ADDRESS:
+        case SXN_SYS_THREAD_ID:
         case SXN_SYS_CLOCK:
         case SXN_SYS_SYSTEM_TIME:
         case SXN_SYS_GFX_INFO:
@@ -1513,6 +1514,7 @@ bool native_call_open_to_all_subsystems(uint64_t number) {
         case SXN_SYS_THREAD_CREATE:
         case SXN_SYS_THREAD_EXIT:
         case SXN_SYS_THREAD_EXIT_CODE:
+        case SXN_SYS_THREAD_ID:
         case SXN_SYS_SET_THREAD_BASE:
         case SXN_SYS_WAIT_ADDRESS:
         case SXN_SYS_WAKE_ADDRESS:
@@ -2157,6 +2159,9 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             context->rax = static_cast<uint64_t>(result);
             return context;
         }
+        case SXN_SYS_THREAD_ID:
+            context->rax = self->tid;
+            return context;
         case SXN_SYS_SET_THREAD_BASE:
             context->rax = static_cast<uint64_t>(
                 set_thread_base(*self, static_cast<uint32_t>(context->rdi), context->rsi));

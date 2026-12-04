@@ -565,6 +565,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **A SUN program's threads no longer share an unguarded heap: `sxn_thread_create` turns on the runtime's locks**,
+  which name their owner by the new `sxn_thread_current_id` (`SXN_SYS_THREAD_ID`, `GetCurrentThreadId`). Web Viewer
+  crashed now and then inside libcss while its picture threads ran. [Threads](docs/userland/NATIVE_HEAP.md#threads).
 - **`sh` no longer runs a command line longer than 255 characters cut short: it drops it with `sh: line too
   long`** (`sh -c` exits with 1), and the tail of a line past its input buffer no longer runs as a second command.
 - **A program copied from a FAT volume to SxFS can run.** FAT stores no permissions, so every file there reads as
