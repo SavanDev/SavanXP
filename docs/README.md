@@ -246,6 +246,7 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   fonts at run time over FreeType: the API, the v35 hinting and gasp smoothing,
   metrics as Windows reports them, the glyph cache, face matching and
   substitutes, where font files live, and the Win32 path through `winhost`.
+- [`SCREEN_CAPTURE.md`](desktop/SCREEN_CAPTURE.md) — capture the whole desktop or a rectangle and save it as BMP.
 - [`START_MENU.md`](desktop/START_MENU.md) — the Start menu: Programs and Settings
   cascades from progman's catalog, the cascade's timing and placement, why it is one
   level deep, the banner and its edition switch.

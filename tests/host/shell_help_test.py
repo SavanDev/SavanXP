@@ -24,6 +24,7 @@ NOT_COMMANDS = {
     "sh": "the shell itself",
     "audiod": "a daemon started by init",
     "compositord": "a desktop service",
+    "screencapture": "windowd passes it a private capture section before it opens Save As",
     "sessiond": "a desktop service",
     "elevationd": "a desktop service",
     "windowd": "a desktop service",

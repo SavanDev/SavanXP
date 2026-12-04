@@ -562,11 +562,11 @@ STARTMENU_STRIP_WIDTH = 24
 STARTMENU_MARGIN = 2
 # The NT 4 proportions of desktop_startmenu.c: 28px rows -- the Programs and
 # Settings entries -- and a footer of two etched separator lines, the gap
-# under them and two rows. The image always has a Settings group.
+# under them and three rows. The image always has a Settings group.
 STARTMENU_ROW_HEIGHT = 28
 STARTMENU_ENTRIES = 2
 STARTMENU_FOOTER_GAP = 5
-STARTMENU_FOOTER_HEIGHT = 2 + STARTMENU_FOOTER_GAP + 2 * STARTMENU_ROW_HEIGHT
+STARTMENU_FOOTER_HEIGHT = 2 + STARTMENU_FOOTER_GAP + 3 * STARTMENU_ROW_HEIGHT
 STARTMENU_HEIGHT = 2 * STARTMENU_MARGIN + STARTMENU_ENTRIES * STARTMENU_ROW_HEIGHT + STARTMENU_FOOTER_HEIGHT
 STARTMENU_PROGRAMS = 0
 STARTMENU_SETTINGS = 1
@@ -622,7 +622,7 @@ def startmenu_entry_point(image, entry):
 
 
 def startmenu_footer_point(image, action):
-    """The middle of Shut Down... (0) or Restart... (1)."""
+    """The middle of Shut Down... (0), Restart... (1) or Screen Capture (2)."""
     mx, my, mw, mh = startmenu_rect(image)
     footer_y = (my + STARTMENU_MARGIN + STARTMENU_ENTRIES * STARTMENU_ROW_HEIGHT + 2 + STARTMENU_FOOTER_GAP
                 + action * STARTMENU_ROW_HEIGHT)
@@ -3579,6 +3579,152 @@ def expect_shutdown_dialog_closed(image, before, dx, dy, label):
 
 
 
+def scenario_screen_capture(s):
+    """Drive all entry points and inspect the BMPs saved by the guest."""
+    left_colour = (211, 28, 102)
+    right_colour = (20, 169, 198)
+
+    def snip():
+        s.qmp.key("meta_l", True)
+        s.qmp.key("shift", True)
+        s.qmp.tap("s")
+        s.qmp.key("shift", False)
+        s.qmp.key("meta_l", False)
+
+    def button(down):
+        s.qmp.cmd("input-send-event", events=[
+            {"type": "btn", "data": {"down": down, "button": "left"}}])
+
+    def select(first, last, shot):
+        s.qmp.move_to(*first)
+        button(True)
+        time.sleep(0.3)
+        s.qmp.move_to(*last)
+        s.shot(shot)
+        button(False)
+
+    def choose_file(name, shot):
+        wait_for_text(s, shot, "Save in:", "capture Save As dialog", 25)
+        s.qmp.chord("ctrl", "a")
+        s.qmp.type_line(name)
+        s.qmp.tap("ret", pause=1)
+
+    def probe(name, samples):
+        args = " ".join("%d %d" % point for point in samples)
+        mark = s.serial_mark()
+        s.open_console()
+        s.qmp.type_line(f"capturetest --probe /users/user/{name}.bmp {args} >/dev/serial; exit")
+        s.qmp.tap("ret")
+        result = s.wait_serial(
+            r"^(?:BMP (\d+) (\d+)((?: [0-9a-f]{6})*)|Cannot open BMP .*?)\r?$",
+            mark, f"{name}.bmp is missing or invalid", timeout=45)
+        time.sleep(1)
+        if result[1] is None:
+            raise Failure(result[0])
+        return (int(result[1]), int(result[2])), result[3].split()
+
+    s.run("capturetest", wait=4)
+    image = s.shot("capture-pattern")
+    from PIL import Image, ImageChops
+
+    def colour_box(colour):
+        diff = ImageChops.difference(image, Image.new("RGB", image.size, colour))
+        bands = diff.split()
+        mask = ImageChops.lighter(ImageChops.lighter(bands[0], bands[1]), bands[2])
+        box = mask.point(lambda value: 255 if value == 0 else 0).getbbox()
+        if box is None:
+            raise Failure("capture test pattern did not draw")
+        return box
+
+    red = colour_box(left_colour)
+    blue = colour_box(right_colour)
+    y = (red[1] + red[3]) // 2
+    x = red[2]
+    first, last = (x - 23, y - 14), (x + 25, y + 18)
+
+    # Esc returns input to the focused app, even with a drag held.
+    snip()
+    s.qmp.move_to(*first)
+    button(True)
+    s.qmp.tap("esc")
+    button(False)
+    mark = s.serial_mark()
+    s.qmp.tap("x")
+    s.wait_serial(r"capturetest: focused", mark, "Esc did not return focus to the application")
+
+    mark = s.serial_mark()
+    s.run("capturetest --consent", wait=0)
+    snip()
+    s.wait_serial(r"windowd: consent prompt shown", mark, "elevation prompt did not open")
+    s.qmp.tap("print")
+    snip()
+    time.sleep(0.7)
+    s.qmp.tap("n")
+    s.wait_serial(r"capturetest: consent declined", mark, "the captured keys interfered with consent")
+    mark = s.serial_mark()
+    s.qmp.move_to(*first)
+    s.qmp.click()
+    s.qmp.tap("x")
+    s.wait_serial(r"capturetest: focused", mark, "consent did not dismiss the capture selector")
+
+    # Hold Print Screen through the dialog. The saved file is full size and
+    # the point under the mouse still has the original color.
+    pointer = (red[0] + 50, y)
+    s.qmp.move_to(*pointer)
+    s.qmp.key("print", True)
+    choose_file("/capture-denied.bmp", "capture-save-as")
+    failed, _ = wait_for_text(s, "capture-save-failed", "Save failed", "denied write leaves the capture open", 20)
+    retry = find_text(failed, (0, 0, *failed.size), "Save As...", TEXT, FACE)[0]
+    if retry is None:
+        raise Failure("capture offered no way to retry the save")
+    s.qmp.move_to(retry[0] + 12, retry[1] + 4)
+    s.qmp.click()
+    choose_file("/users/user/full.bmp", "capture-save-retry")
+    s.qmp.key("print", False)
+    expected = ["d31c66", "14a9c6"]
+    actual = probe("full", [pointer, (blue[0] + 30, y)])
+    if actual != (image.size, expected):
+        raise Failure(f"full capture differs from the pattern: {actual}")
+
+    # A reverse drag must save the same pixels in top-down order.
+    snip()
+    select(last, first, "capture-region")
+    choose_file("region.bmp", "capture-region-save")
+    dimensions, colours = probe("region", [(4, 4), (41, 4)])
+    if any(abs(got - want) > int(s.qmp.abs_pointer) for got, want in zip(dimensions, (49, 33))) or colours != expected:
+        raise Failure(f"unexpected rectangle: {dimensions} {colours}")
+
+    # The Start menu and the selection outline must be absent from the file.
+    x, y = start_button_center(image)
+    s.qmp.move_to(x, y)
+    s.qmp.click()
+    menu = wait_menu_open(s, "capture-start-menu")
+    x, y = startmenu_footer_point(menu, 2)
+    s.qmp.move_to(x, y)
+    s.qmp.click()
+    select((x - 14, y - 9), (x + 14, y + 9), "capture-from-menu")
+    choose_file("menu.bmp", "capture-menu-save")
+    dimensions, colours = probe("menu", [(9, 9)])
+    background = "%02x%02x%02x" % image.getpixel((x - 5, y))
+    if any(abs(got - want) > int(s.qmp.abs_pointer) for got, want in zip(dimensions, (29, 19))) or colours != [background]:
+        raise Failure(f"menu capture kept desktop chrome or lost its bounds: {dimensions} {colours}")
+
+    # The application can request composited fullscreen. Capture the live
+    # resolution first, then save in a regular desktop dialog.
+    s.qmp.move_to(red[0] + 50, (red[1] + red[3]) // 2)
+    s.qmp.click()
+    s.qmp.tap("f", pause=2)
+    fullscreen = s.shot("capture-fullscreen-pattern")
+    w, h = fullscreen.size
+    if fullscreen.getpixel((w // 4, h // 2)) != left_colour or fullscreen.getpixel((w * 3 // 4, h // 2)) != right_colour:
+        raise Failure("test pattern did not enter composited fullscreen")
+    s.qmp.tap("print")
+    choose_file("fullscreen.bmp", "capture-fullscreen-save")
+    actual = probe("fullscreen", [(w // 4, h // 2), (w * 3 // 4, h // 2)])
+    if actual != (fullscreen.size, expected):
+        raise Failure(f"fullscreen mode was lost before capture: {actual}")
+
+
 def scenario_startmenu(s):
     """Menu Inicio recortado: boton Start, lista plana y toggle.
 
@@ -6108,6 +6254,7 @@ SCENARIOS = {
     "resolution": scenario_resolution,
     "taskbar": scenario_taskbar,
     "startmenu": scenario_startmenu,
+    "screen-capture": scenario_screen_capture,
     "programsmenu": scenario_programsmenu,
     "wheel": scenario_wheel,
     "webview": scenario_webview,

@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Save screenshots of the desktop as BMP.** Press Print Screen to capture the whole screen,
+  or choose Screen Capture in Start or press Win+Shift+S to select a rectangle.
+
 - **The taskbar shows the current network state.** Click the network icon to
   see the IPv4 address and gateway when connected.
 

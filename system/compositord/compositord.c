@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "compositor_protocol.h"
@@ -81,6 +82,7 @@ struct compositor_state
     /* compositord's own mapping of the display section, which it composes
      * into. */
     uint32_t *display_view;
+    uint32_t *capture_pixels;
     /* The last present not yet on the screen (its timeline cookie), 0 when
      * none: composing waits for it, so a frame never changes under a transfer
      * in progress. */
@@ -1036,6 +1038,97 @@ static int compositor_commit(
     return result;
 }
 
+static void compositor_capture_clear(struct compositor_state *state)
+{
+    if (state->capture_pixels != 0)
+    {
+        scene_capture_overlay(0, sx_rect_make(0, 0, 0, 0));
+        free(state->capture_pixels);
+        state->capture_pixels = 0;
+    }
+}
+
+/* Each export is a private, tightly packed BGRX section. Only the WM gets
+ * its handle, and the scanout and the live client mappings stay here. */
+static int compositor_capture_export(struct compositor_state *state, int reply_fd,
+    struct sx_rect rect, struct savanxp_compositor_reply *reply)
+{
+    uint32_t pitch = (uint32_t)rect.width * sizeof(uint32_t);
+    long section = sxn_section_create((uint64_t)pitch * (uint32_t)rect.height,
+        SXN_SECTION_READ | SXN_SECTION_WRITE);
+    if (section < 0) return (int)section;
+    long view = sxn_map_view(section, SXN_SECTION_WRITE);
+    if (view < 0)
+    {
+        (void)sxn_close(section);
+        return (int)view;
+    }
+    unsigned char *destination = (unsigned char *)(uintptr_t)view;
+    for (int y = 0; y < rect.height; ++y)
+    {
+        const uint32_t *row = state->capture_pixels +
+            (size_t)(rect.y + y) * state->display_info.width + rect.x;
+        memcpy(destination + (size_t)y * pitch, row, pitch);
+    }
+    (void)sxn_unmap_view((uint64_t)view);
+    int result = (int)sxn_pipe_send_handle(reply_fd, section);
+    (void)sxn_close(section);
+    if (result < 0) return result;
+    reply->fb_info.width = (uint32_t)rect.width;
+    reply->fb_info.height = (uint32_t)rect.height;
+    reply->fb_info.pitch = pitch;
+    return 0;
+}
+
+static int compositor_capture(struct compositor_state *state, int reply_fd,
+    const struct savanxp_compositor_request *request, struct savanxp_compositor_reply *reply)
+{
+    int width = (int)state->display_info.width;
+    int height = (int)state->display_info.height;
+    const struct savanxp_compositor_rect *input = &request->capture_rect;
+    struct sx_rect rect = sx_rect_make(input->x, input->y, input->width, input->height);
+
+    if (request->type == SAVANXP_COMPOSITOR_MSG_CAPTURE_CANCEL)
+    {
+        compositor_capture_clear(state);
+        return 0;
+    }
+    if (request->type == SAVANXP_COMPOSITOR_MSG_CAPTURE_BEGIN ||
+        request->type == SAVANXP_COMPOSITOR_MSG_CAPTURE_SCREEN)
+    {
+        if (state->capture_pixels != 0) return -SAVANXP_EBUSY;
+        if (width <= 0 || height <= 0) return -SAVANXP_ENODEV;
+        state->capture_pixels = malloc((size_t)width * (size_t)height * sizeof(uint32_t));
+        if (state->capture_pixels == 0) return -SAVANXP_ENOMEM;
+        scene_consume_frames();
+        scene_capture(state->capture_pixels);
+        if (request->type == SAVANXP_COMPOSITOR_MSG_CAPTURE_BEGIN)
+        {
+            scene_capture_overlay(state->capture_pixels, sx_rect_make(0, 0, 0, 0));
+            return 0;
+        }
+        int result = compositor_capture_export(state, reply_fd, sx_rect_make(0, 0, width, height), reply);
+        free(state->capture_pixels);
+        state->capture_pixels = 0;
+        return result;
+    }
+    if (state->capture_pixels == 0) return -SAVANXP_EINVAL;
+    if (rect.x < 0 || rect.y < 0 || rect.width < 0 || rect.height < 0 ||
+        rect.x > width || rect.y > height || rect.width > width - rect.x || rect.height > height - rect.y)
+    {
+        return -SAVANXP_EINVAL;
+    }
+    if (request->type == SAVANXP_COMPOSITOR_MSG_CAPTURE_SELECT)
+    {
+        scene_capture_overlay(state->capture_pixels, rect);
+        return 0;
+    }
+    if (rect.width == 0 || rect.height == 0) return -SAVANXP_EINVAL;
+    int result = compositor_capture_export(state, reply_fd, rect, reply);
+    compositor_capture_clear(state);
+    return result;
+}
+
 static int handle_request(
     struct compositor_state *state,
     int request_fd,
@@ -1056,6 +1149,7 @@ static int handle_request(
     case SAVANXP_COMPOSITOR_MSG_GET_TIMELINE:
         return compositor_get_timeline(state, reply);
     case SAVANXP_COMPOSITOR_MSG_SET_MODE:
+        compositor_capture_clear(state);
         return compositor_set_mode(state, &request->fb_info, reply);
     case SAVANXP_COMPOSITOR_MSG_ATTACH:
         return compositor_attach(state, request_fd, request);
@@ -1064,7 +1158,14 @@ static int handle_request(
         return 0;
     case SAVANXP_COMPOSITOR_MSG_COMMIT:
         return compositor_commit(state, request, reply);
+    case SAVANXP_COMPOSITOR_MSG_CAPTURE_SCREEN:
+    case SAVANXP_COMPOSITOR_MSG_CAPTURE_BEGIN:
+    case SAVANXP_COMPOSITOR_MSG_CAPTURE_SELECT:
+    case SAVANXP_COMPOSITOR_MSG_CAPTURE_FINISH:
+    case SAVANXP_COMPOSITOR_MSG_CAPTURE_CANCEL:
+        return compositor_capture(state, reply_fd, request, reply);
     case SAVANXP_COMPOSITOR_MSG_SHUTDOWN:
+        compositor_capture_clear(state);
         return 0;
     default:
         return -SAVANXP_EINVAL;
@@ -1398,6 +1499,7 @@ int main(int argc, char **argv)
 
     /* The WM hung up or shut the session down: there is no other to serve
      * (no reconnection), so the display goes back to the kernel. */
+    compositor_capture_clear(&state);
     compositor_state_close(&state);
     if (effects_port >= 0) (void)sxn_close(effects_port);
     for (control_index = 0; control_index < 2; ++control_index) effects_close(&effects_clients[control_index]);

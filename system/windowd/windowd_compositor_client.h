@@ -2,6 +2,7 @@
 
 #include "libc.h"
 #include "compositor_protocol.h"
+#include "sxgfx/gfx2d.h"
 
 struct windowd_compositor_connection
 {
@@ -70,3 +71,9 @@ int windowd_compositor_set_mode(
     struct windowd_compositor_connection *connection,
     uint32_t width,
     uint32_t height);
+
+
+/* Export requests return the capture handle and geometry. Other requests
+ * return status only. */
+int windowd_compositor_capture(struct windowd_compositor_connection *connection, uint32_t action,
+    struct sx_rect rect, struct savanxp_fb_info *info);

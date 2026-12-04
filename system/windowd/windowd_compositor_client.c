@@ -540,3 +540,17 @@ int windowd_compositor_set_mode(
     connection->gpu_info = reply.gpu_info;
     return 0;
 }
+
+
+int windowd_compositor_capture(struct windowd_compositor_connection *connection, uint32_t action,
+    struct sx_rect rect, struct savanxp_fb_info *info)
+{
+    struct savanxp_compositor_request request = {0};
+    struct savanxp_compositor_reply reply;
+    request.type = action;
+    request.capture_rect = (struct savanxp_compositor_rect){rect.x, rect.y, rect.width, rect.height};
+    int result = compositor_rpc(connection, &request, &reply);
+    if (result < 0 || info == 0) return result;
+    *info = reply.fb_info;
+    return (int)sxn_pipe_receive_handle(connection->reply_fd);
+}

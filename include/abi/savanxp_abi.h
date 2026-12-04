@@ -1724,6 +1724,7 @@ enum savanxp_key_modifier {
      * keyboard's own repeat, not a press. Something that must act once per
      * press, as the elevation prompt does, ignores it. */
     SAVANXP_KEY_MOD_REPEAT = 1u << 7,
+    SAVANXP_KEY_MOD_SUPER = 1u << 8,
 };
 
 /* A key event. `ascii` keeps its old name but holds the character the key

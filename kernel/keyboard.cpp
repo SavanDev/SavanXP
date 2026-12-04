@@ -72,6 +72,10 @@ uint32_t current_modifiers() {
     if (keyboard_alt_gr_active()) {
         modifiers |= input::modifier_alt_gr;
     }
+    // Left and right Win are the extended positions 0x5b and 0x5c.
+    if (g_keys_down[0xdb] || g_keys_down[0xdc]) {
+        modifiers |= input::modifier_super;
+    }
     return modifiers;
 }
 

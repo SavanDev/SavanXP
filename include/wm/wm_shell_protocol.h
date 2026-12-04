@@ -139,6 +139,8 @@ enum savanxp_wm_shell_action {
     SAVANXP_WM_SHELL_MAXIMIZE = 5,
     SAVANXP_WM_SHELL_RESTORE = 6,
     SAVANXP_WM_SHELL_CLOSE = 7,
+    /* The trusted desktop closed the Start menu and requests a region capture. */
+    SAVANXP_WM_SHELL_CAPTURE = 8,
 };
 
 struct savanxp_wm_shell_request {

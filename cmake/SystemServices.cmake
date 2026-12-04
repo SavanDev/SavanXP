@@ -79,6 +79,9 @@ savanxp_system_service(NAME elevationd SOURCES elevationd.c)
 # Task Manager (docs/userland/SYSTEM_MONITORING.md): an application like the
 # console, and the first SUN program drawn with SXGUI (include/sxn/sxngui.h).
 savanxp_system_service(NAME taskmgr LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} SOURCES taskmgr.c)
+savanxp_system_service(NAME screencapture LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} SOURCES screencapture.c bmp.c)
+savanxp_program(NAME capturetest TEST NATIVE LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT}
+    SOURCES system/screencapture/capturetest.c)
 # tasklist: the windows on the desktop as text, for the console and the
 # scenarios (docs/desktop/WM_SUBSYSTEM.md#the-task-list-without-a-window).
 savanxp_system_service(NAME tasklist SOURCES tasklist.c)

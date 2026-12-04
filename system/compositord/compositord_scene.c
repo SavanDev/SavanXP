@@ -56,6 +56,8 @@ static struct savanxp_fb_info g_display_info;
 
 static struct sx_region g_damage;
 static uint32_t g_broken = 0;
+static const uint32_t *g_capture;
+static struct sx_rect g_selection;
 
 static int g_software_cursor = 0;
 static uint32_t g_effects = SXN_EFFECTS_ALL;
@@ -637,6 +639,127 @@ static int layer_live(const struct savanxp_compositor_layer *layer)
     return surface != 0 && layer_source_valid(layer, surface);
 }
 
+static void paint_layers(struct sx_painter *painter, const struct sx_region *damage,
+    uint32_t *pixels, uint32_t pitch)
+{
+    static struct sx_region visible;
+    uint32_t index;
+
+    for (index = 0; index < g_layer_count; ++index)
+    {
+        const struct savanxp_compositor_layer *layer = &g_scene.layers[index];
+        uint32_t front;
+
+        if (!layer_live(layer))
+        {
+            continue;
+        }
+        sx_region_copy(&visible, damage);
+        sx_region_intersect_rect(&visible, layer_visual_bounds(layer));
+        for (front = index + 1u; front < g_layer_count && !sx_region_is_empty(&visible); ++front)
+        {
+            const struct savanxp_compositor_layer *above = &g_scene.layers[front];
+
+            if ((above->flags & SAVANXP_COMPOSITOR_LAYER_OPAQUE) != 0 && layer_live(above))
+            {
+                sx_region_subtract_rect(&visible, rect_from(&above->dst));
+            }
+        }
+        if (sx_region_is_empty(&visible))
+        {
+            continue;
+        }
+        sx_painter_clear_clip(painter);
+        if (sx_painter_push_clip_region(painter, &visible))
+        {
+            if ((g_effects & SXN_EFFECTS_WINDOWS) && (layer->flags & SAVANXP_COMPOSITOR_LAYER_SHADOW)) {
+                static struct sx_region shadow_region;
+                struct sx_rect piece, frame = rect_from(&layer->dst);
+                size_t part;
+                sx_region_copy(&shadow_region, &visible);
+                sx_region_subtract_rect(&shadow_region, frame);
+                for (part = 0; sx_region_rect_at(&shadow_region, part, &piece); ++part) {
+                    int x, y;
+                    for (y = piece.y; y < piece.y + piece.height; ++y)
+                        for (x = piece.x; x < piece.x + piece.width; ++x) {
+                            unsigned a = window_shadow_alpha(frame, x, y), inv = 255 - a;
+                            uint32_t pixel = pixels[(size_t)y * (pitch / 4) + x];
+                            uint32_t rgb = (((((pixel >> 16) & 255) * inv + 127) / 255) << 16) |
+                                (((((pixel >> 8) & 255) * inv + 127) / 255) << 8) |
+                                (((pixel & 255) * inv + 127) / 255);
+                            /* shadow_region is already clipped to the display and damage. */
+                            pixels[(size_t)y * (pitch / 4) + x] = rgb;
+                        }
+                }
+            }
+            /* The visual bounds include the shadow; the surface does not. */
+            sx_painter_push_clip(painter, rect_from(&layer->dst));
+            paint_layer(painter, layer);
+            sx_painter_pop_clip(painter);
+            sx_painter_pop_clip(painter);
+        }
+    }
+}
+
+void scene_capture(uint32_t *pixels)
+{
+    static struct sx_region full;
+    struct savanxp_fb_info info = g_display_info;
+    struct sx_bitmap image;
+    struct sx_painter painter;
+
+    info.pitch = info.width * sizeof(*pixels);
+    sx_region_set_rect(&full, display_rect());
+    sx_bitmap_wrap(&image, pixels, &info, SX_PIXEL_FORMAT_BGRX8888);
+    sx_painter_init(&painter, &image);
+    sx_painter_fill_rect(&painter, display_rect(), 0);
+    paint_layers(&painter, &full, pixels, info.pitch);
+}
+
+void scene_capture_overlay(const uint32_t *pixels, struct sx_rect selection)
+{
+    if (pixels != g_capture)
+    {
+        sx_region_set_rect(&g_damage, display_rect());
+    }
+    else
+    {
+        sx_region_union_rect(&g_damage, g_selection);
+        sx_region_union_rect(&g_damage, selection);
+    }
+    g_capture = pixels;
+    g_selection = selection;
+}
+
+static void paint_capture(void)
+{
+    struct sx_rect part;
+    size_t index;
+    for (index = 0; sx_region_rect_at(&g_damage, index, &part); ++index)
+    {
+        for (int y = part.y; y < part.y + part.height; ++y)
+        {
+            uint32_t *row = g_display + (size_t)y * (g_display_info.pitch / 4);
+            const uint32_t *source = g_capture + (size_t)y * g_display_info.width;
+            for (int x = part.x; x < part.x + part.width; ++x)
+            {
+                uint32_t pixel = source[x];
+                if (!sx_rect_contains_point(g_selection, x, y))
+                {
+                    pixel = (pixel & 0x00fefefeu) >> 1;
+                }
+                else if (x == g_selection.x || y == g_selection.y ||
+                    x == g_selection.x + g_selection.width - 1 ||
+                    y == g_selection.y + g_selection.height - 1)
+                {
+                    pixel = 0x00ffffffu;
+                }
+                row[x] = pixel;
+            }
+        }
+    }
+}
+
 void scene_compose(struct sx_region *presented)
 {
     /* One compositor thread: keep the working sets off the stack. */
@@ -645,7 +768,6 @@ void scene_compose(struct sx_region *presented)
     struct sx_painter painter;
     struct sx_rect cursor_rect = sx_rect_make(0, 0, 0, 0);
     int draw_cursor = g_software_cursor && g_cursor.visible;
-    uint32_t index;
     uint32_t id;
 
     sx_region_intersect_rect(&g_damage, display_rect());
@@ -665,59 +787,13 @@ void scene_compose(struct sx_region *presented)
     sx_bitmap_wrap(&display, g_display, &g_display_info, SX_PIXEL_FORMAT_BGRX8888);
     sx_painter_init(&painter, &display);
 
-    for (index = 0; index < g_layer_count; ++index)
+    if (g_capture != 0)
     {
-        const struct savanxp_compositor_layer *layer = &g_scene.layers[index];
-        uint32_t front;
-
-        if (!layer_live(layer))
-        {
-            continue;
-        }
-        sx_region_copy(&visible, &g_damage);
-        sx_region_intersect_rect(&visible, layer_visual_bounds(layer));
-        for (front = index + 1u; front < g_layer_count && !sx_region_is_empty(&visible); ++front)
-        {
-            const struct savanxp_compositor_layer *above = &g_scene.layers[front];
-
-            if ((above->flags & SAVANXP_COMPOSITOR_LAYER_OPAQUE) != 0 && layer_live(above))
-            {
-                sx_region_subtract_rect(&visible, rect_from(&above->dst));
-            }
-        }
-        if (sx_region_is_empty(&visible))
-        {
-            continue;
-        }
-        sx_painter_clear_clip(&painter);
-        if (sx_painter_push_clip_region(&painter, &visible))
-        {
-            if ((g_effects & SXN_EFFECTS_WINDOWS) && (layer->flags & SAVANXP_COMPOSITOR_LAYER_SHADOW)) {
-                static struct sx_region shadow_region;
-                struct sx_rect piece, frame = rect_from(&layer->dst);
-                size_t part;
-                sx_region_copy(&shadow_region, &visible);
-                sx_region_subtract_rect(&shadow_region, frame);
-                for (part = 0; sx_region_rect_at(&shadow_region, part, &piece); ++part) {
-                    int x, y;
-                    for (y = piece.y; y < piece.y + piece.height; ++y)
-                        for (x = piece.x; x < piece.x + piece.width; ++x) {
-                            unsigned a = window_shadow_alpha(frame, x, y), inv = 255 - a;
-                            uint32_t pixel = g_display[(size_t)y * (g_display_info.pitch / 4) + x];
-                            uint32_t rgb = (((((pixel >> 16) & 255) * inv + 127) / 255) << 16) |
-                                (((((pixel >> 8) & 255) * inv + 127) / 255) << 8) |
-                                (((pixel & 255) * inv + 127) / 255);
-                            /* shadow_region is already clipped to the display and damage. */
-                            g_display[(size_t)y * (g_display_info.pitch / 4) + x] = rgb;
-                        }
-                }
-            }
-            /* The visual bounds include the shadow; the surface does not. */
-            sx_painter_push_clip(&painter, rect_from(&layer->dst));
-            paint_layer(&painter, layer);
-            sx_painter_pop_clip(&painter);
-            sx_painter_pop_clip(&painter);
-        }
+        paint_capture();
+    }
+    else
+    {
+        paint_layers(&painter, &g_damage, g_display, g_display_info.pitch);
     }
 
     /* The software cursor, above everything, after restoring damaged layers. */

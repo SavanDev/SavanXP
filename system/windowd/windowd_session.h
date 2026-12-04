@@ -81,6 +81,7 @@ struct windowd_client
      * user's window takes being that user or the system. */
     uint32_t uid;
     uint32_t euid;
+    uint32_t gid;
     int last_cursor_hint_shape;
     /* The WM's own state about the header requests. Kept here and never read
      * back from the header, where the client may write whatever it likes. */
@@ -209,6 +210,14 @@ struct windowd_session
     /* The session is ending (SAVANXP_WM_HELLO_END_SESSION): the write end of
      * the session manager's event pipe, owed one answer. -1 otherwise. */
     int end_session_fd;
+    uint32_t screenshot_pending;
+    uint32_t screenshot_keys;
+    int screenshot_selecting;
+    int screenshot_dragging;
+    int screenshot_drain_button;
+    int screenshot_x;
+    int screenshot_y;
+    long screenshot_pid;
     /* The cursor moved or changed shape since the last commit: compositord
      * draws it, so a commit has to tell it even with nothing else damaged. */
     int cursor_moved;

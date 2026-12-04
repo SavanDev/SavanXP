@@ -11,8 +11,8 @@
  * the taskbar (docs/desktop/START_MENU.md). At the top, above an etched
  * separator, the Start menu's own shortcuts when there are any
  * (start_shortcuts.h); then two cascading entries, Programs and Settings, and
- * below an etched separator Shut Down... and Restart..., which open the Shut
- * Down dialog (desktop_shutdown.c). Mouse only: it has no keyboard. It closes
+ * below an etched separator are Shut Down..., Restart... and Screen Capture.
+ * Mouse only: it has no keyboard. It closes
  * when a shortcut is opened, when a program is launched from its cascade,
  * when the Start button is clicked again, or on a press outside it (windowd
  * asks, the desktop closes it).
@@ -47,7 +47,7 @@
 #define STARTMENU_ICON_SIZE 16
 #define STARTMENU_ICON_GAP 6
 #define STARTMENU_STRIP_WIDTH 24
-#define STARTMENU_FOOTER_ROWS 2
+#define STARTMENU_FOOTER_ROWS 3
 /* Between the entries and the footer: the etched separator (2px) and the gap
  * under it, before the first footer row. */
 #define STARTMENU_FOOTER_GAP 5
@@ -75,6 +75,7 @@
 
 #define STARTMENU_ACTION_SHUTDOWN 0
 #define STARTMENU_ACTION_REBOOT 1
+#define STARTMENU_ACTION_CAPTURE 2
 
 /* The banner: the NT 4 gradient, black across the top and blue at the bottom.
  * The ramp is squared so the black holds most of the strip's height and the
@@ -297,10 +298,11 @@ static void startmenu_draw_asset(
     sx_painter_blit_bitmap(painter, &bitmap, x, y);
 }
 
-static const char *k_footer_labels[STARTMENU_FOOTER_ROWS] = {"Shut Down...", "Restart..."};
+static const char *k_footer_labels[STARTMENU_FOOTER_ROWS] = {"Shut Down...", "Restart...", "Screen Capture"};
 static const struct savanxp_embedded_bitmap_asset *const k_footer_icons[STARTMENU_FOOTER_ROWS] = {
     &k_shutdown_icon,
     &k_restart_icon,
+    &k_programs_icon,
 };
 
 /* The cascading entries shown this time, each a desktop_submenu source. */
@@ -318,7 +320,7 @@ static uint32_t g_last_buttons = 0;
 static int g_open_cascade = -1;
 static int g_pending_cascade = -1;
 static unsigned long g_cascade_due_ms = 0;
-/* The footer action chosen: its dialog opens once the menu has closed. */
+/* The selected footer action runs once the menu has closed. */
 static int g_pending_action = -1;
 /* The shortcuts shown this time, the one under the pointer, the one pressed,
  * and the one chosen: it opens once the menu has closed. */
@@ -399,7 +401,7 @@ static int shortcut_hit(int x, int y)
     return -1;
 }
 
-/* The rect of footer row `action` (0 = Shut Down, 1 = Restart): first the
+/* The rectangle of a footer row: first the
  * etched line, then the gap, then the rows. */
 static struct sx_rect footer_rect(int action)
 {
@@ -673,6 +675,12 @@ static void startmenu_close(void)
     {
         desktop_shutdown_dialog(DESKTOP_SHUTDOWN_RESTART);
     }
+    else if (action == STARTMENU_ACTION_CAPTURE)
+    {
+        struct savanxp_wm_shell_request request = {0};
+        request.action = SAVANXP_WM_SHELL_CAPTURE;
+        desktop_shell_request(&request);
+    }
     /* A shortcut opens the way the desktop opens one: a .exe through its
      * association, which is winhost. */
     if (g_pending_shortcut >= 0)
@@ -739,8 +747,7 @@ static uint32_t startmenu_pointer(struct desktop_surface *gfx, const struct sava
     {
         if (footer >= 0 && footer == g_pressed_footer)
         {
-            /* The question is the Shut Down dialog's, with this action
-             * already chosen. */
+            /* Finish the action after the menu has closed. */
             g_pending_action = footer;
             actions |= DESKTOP_ACTION_CLOSE;
         }

@@ -2,12 +2,14 @@
 #include "windowd_sys.h"
 
 #include "libc.h"
+#include <stdio.h>
 #include "sxn/sxn.h"
 #include "sxn/sxngui.h"
 #include "windowd_session.h"
 #include "windowd_presentation.h"
 #include "windowd_layout.h"
 #include "windowd_render.h"
+#include "capture_rect.h"
 
 #define WINDOWD_MAX_MOUSE_EVENTS_PER_FRAME 16
 #define WINDOWD_SURFACE_PAGE_SIZE 4096u
@@ -32,6 +34,7 @@ static int wm_handle_key(
     struct windowd_session *session,
     const struct savanxp_input_event *key_event,
     struct windowd_dirty_rect *dirty);
+static void screenshot_cancel(struct windowd_session *session);
 static int windowd_active_task_index(const struct windowd_session *session);
 static void resize_overlay_client_surface(
     struct windowd_session *session,
@@ -783,6 +786,7 @@ static int apply_display_mode(struct windowd_session *session, uint32_t width, u
     {
         return 0;
     }
+    screenshot_cancel(session);
     if (windowd_compositor_set_mode(&session->compositor, width, height) != 0)
     {
         return -1;
@@ -1999,6 +2003,7 @@ static void destroy_desktop(struct windowd_session *session, int terminate_clien
     {
         return;
     }
+    screenshot_cancel(session);
     for (index = WINDOWD_DESKTOP_WINDOW_COUNT - 1; index >= 1; --index)
     {
         destroy_client_instance(&session->desktop_windows[index], 0);
@@ -2266,7 +2271,8 @@ static int resolve_window_id(const struct windowd_session *session, uint32_t win
  * take Alt+Tab or Alt+F4 away from every application. */
 static int hotkey_reserved(uint32_t key, uint32_t modifiers)
 {
-    if (key == SAVANXP_KEY_F11)
+    if (key == SAVANXP_KEY_F11 || (key == SAVANXP_KEY_PRINT_SCREEN && modifiers == 0) ||
+        ((key == 's' || key == 'S') && modifiers == (SAVANXP_KEY_MOD_SUPER | SAVANXP_KEY_MOD_SHIFT)))
     {
         return 1;
     }
@@ -2283,12 +2289,12 @@ static void register_hotkey(struct windowd_session *session, uint32_t key, uint3
 {
     int index;
 
-    modifiers &= WINDOWD_HOTKEY_MODIFIERS;
     if (key == SAVANXP_KEY_NONE || hotkey_reserved(key, modifiers))
     {
         eprintf("windowd: hotkey %u/%u refused\n", (unsigned)key, (unsigned)modifiers);
         return;
     }
+    modifiers &= WINDOWD_HOTKEY_MODIFIERS;
     for (index = 0; index < session->hotkey_count; ++index)
     {
         if (session->hotkeys[index].key == key && session->hotkeys[index].modifiers == modifiers)
@@ -2407,6 +2413,11 @@ static void service_shell_requests(struct windowd_session *session, struct windo
         if (request.action == SAVANXP_WM_SHELL_REGISTER_HOTKEY)
         {
             register_hotkey(session, request.key, request.modifiers);
+            continue;
+        }
+        if (request.action == SAVANXP_WM_SHELL_CAPTURE)
+        {
+            session->screenshot_pending = SAVANXP_COMPOSITOR_MSG_CAPTURE_BEGIN;
             continue;
         }
         if (request.action == SAVANXP_WM_SHELL_TAKE_FOCUS)
@@ -2881,6 +2892,7 @@ static void admit_connection(
             refuse_connection(connection, -SAVANXP_EBUSY);
             return;
         }
+        screenshot_cancel(session);
         session->end_session_fd = connection->write_fd;
         connection->write_fd = -1;
         close_pending_connection(connection);
@@ -2978,6 +2990,7 @@ static void admit_connection(
     client->pid = connection->pid;
     client->uid = connection->identity.uid;
     client->euid = connection->identity.euid;
+    client->gid = connection->identity.gid;
     close_pending_connection(connection);
     if (!shell_role)
     {
@@ -4104,6 +4117,7 @@ static int set_display_mode(
     {
         return 0;
     }
+    screenshot_cancel(session);
     if (windowd_compositor_set_mode(&session->compositor, width, height) != 0 ||
         session->compositor.display_info.width != width ||
         session->compositor.display_info.height != height)
@@ -7068,10 +7082,169 @@ static void dirty_consent(struct windowd_session *session, struct windowd_dirty_
     windowd_dirty_rect_add(dirty, &session->gfx.info, box.x, box.y, box.width, box.height);
 }
 
+static void screenshot_cancel(struct windowd_session *session)
+{
+    session->screenshot_pending = 0;
+    if (session->screenshot_selecting)
+    {
+        (void)windowd_compositor_capture(&session->compositor, SAVANXP_COMPOSITOR_MSG_CAPTURE_CANCEL,
+            sx_rect_make(0, 0, 0, 0), 0);
+        session->screenshot_selecting = 0;
+        session->screenshot_drain_button |= session->screenshot_dragging;
+        session->screenshot_dragging = 0;
+        session->cursor_moved = 1;
+    }
+}
+
+static void screenshot_save(struct windowd_session *session, struct windowd_dirty_rect *dirty,
+    const struct savanxp_fb_info *info, int section)
+{
+    const struct windowd_client *desktop = &session->desktop_windows[0];
+    char program[] = "/system/screencapture.sxe";
+    char width[16], height[16];
+    char *argv[] = {program, width, height, 0};
+    struct sxn_spawn_request request;
+    struct sxn_identity user = {desktop->uid, desktop->uid, desktop->gid, 0};
+
+    if (section < 0)
+    {
+        eprintf("windowd: screen capture failed (%d)\n", section);
+        return;
+    }
+    if (desktop->pid <= 0 || desktop->uid == 0)
+    {
+        (void)sxn_close(section);
+        return;
+    }
+    if (session->fullscreen_slot >= 0)
+    {
+        exit_overlay_fullscreen(session, dirty);
+    }
+    snprintf(width, sizeof(width), "%u", (unsigned)info->width);
+    snprintf(height, sizeof(height), "%u", (unsigned)info->height);
+    sxn_spawn_request_init(&request, program, argv, 3);
+    request.handles[0] = section;
+    request.handle_count = 1;
+    session->screenshot_pid = sxn_spawn_ex_as(&request, &user);
+    (void)sxn_close(section);
+    if (session->screenshot_pid > 0)
+    {
+        queue_pending_reap(session->screenshot_pid);
+    }
+    else
+    {
+        eprintf("windowd: cannot start Screen Capture (%ld)\n", session->screenshot_pid);
+    }
+}
+
+static void screenshot_start(struct windowd_session *session, struct windowd_dirty_rect *dirty,
+    int cursor_x, int cursor_y)
+{
+    uint32_t action = session->screenshot_pending;
+    struct savanxp_fb_info info;
+    struct sx_rect empty = sx_rect_make(0, 0, 0, 0);
+    session->screenshot_pending = 0;
+    if (action == 0 || session->screenshot_selecting || session->consent.open ||
+        session->end_session_fd >= 0 || session->desktop_windows[0].pid <= 0 || session->desktop_windows[0].uid == 0 ||
+        session->drag.active || (session->screenshot_pid > 0 && windowd_process_alive(session->screenshot_pid)))
+    {
+        return;
+    }
+
+    /* The shell closes its popup before requesting a capture. Publish the
+     * resulting scene before taking the snapshot, along with pending damage. */
+    if (windowd_commit(session, cursor_x, cursor_y, dirty, 0) < 0 || session->desktop_windows[0].pid <= 0) return;
+    if (action == SAVANXP_COMPOSITOR_MSG_CAPTURE_SCREEN)
+    {
+        int section = windowd_compositor_capture(&session->compositor, action, empty, &info);
+        screenshot_save(session, dirty, &info, section);
+        return;
+    }
+    int result = windowd_compositor_capture(&session->compositor, action, empty, 0);
+    if (result < 0)
+    {
+        eprintf("windowd: cannot start screen selection (%d)\n", result);
+        return;
+    }
+    session->screenshot_selecting = 1;
+    switcher_close(session, dirty);
+    session->cursor_moved = 1;
+}
+
+static uint32_t screenshot_key_bit(uint32_t key)
+{
+    if (key == SAVANXP_KEY_PRINT_SCREEN) return 1u;
+    if (key == 's' || key == 'S') return 2u;
+    if (key == SAVANXP_KEY_ESC) return 4u;
+    return 0u;
+}
+
+static int screenshot_key(struct windowd_session *session, const struct savanxp_input_event *event)
+{
+    uint32_t bit = screenshot_key_bit(event->key);
+    uint32_t modifiers = event->modifiers & (WINDOWD_HOTKEY_MODIFIERS |
+        SAVANXP_KEY_MOD_ALT_GR | SAVANXP_KEY_MOD_SUPER);
+    if (event->type == SAVANXP_INPUT_EVENT_KEY_UP && (session->screenshot_keys & bit) != 0)
+    {
+        session->screenshot_keys &= ~bit;
+        return 1;
+    }
+    if (session->screenshot_selecting)
+    {
+        if (event->key == SAVANXP_KEY_ESC && event->type == SAVANXP_INPUT_EVENT_KEY_DOWN)
+        {
+            session->screenshot_keys |= bit;
+            screenshot_cancel(session);
+        }
+        return 1;
+    }
+    uint32_t action = 0;
+    if (bit == 1u && modifiers == 0) action = SAVANXP_COMPOSITOR_MSG_CAPTURE_SCREEN;
+    if (bit == 2u && modifiers == (SAVANXP_KEY_MOD_SUPER | SAVANXP_KEY_MOD_SHIFT))
+        action = SAVANXP_COMPOSITOR_MSG_CAPTURE_BEGIN;
+    if (action == 0 || event->type != SAVANXP_INPUT_EVENT_KEY_DOWN)
+        return (session->screenshot_keys & bit) != 0;
+
+    if ((session->screenshot_keys & bit) == 0 && (event->modifiers & SAVANXP_KEY_MOD_REPEAT) == 0)
+    {
+        session->screenshot_pending = action;
+        session->screenshot_keys |= bit;
+    }
+    return 1;
+}
+
+static void screenshot_pointer(struct windowd_session *session, struct windowd_dirty_rect *dirty,
+    int x, int y, int left, int was_left)
+{
+    if (left && !was_left)
+    {
+        session->screenshot_x = x;
+        session->screenshot_y = y;
+        session->screenshot_dragging = 1;
+    }
+    if (!session->screenshot_dragging) return;
+    struct sx_rect selection = screen_capture_rect(session->screenshot_x, session->screenshot_y, x, y);
+    if (left || selection.width == 0 || selection.height == 0)
+    {
+        if (!left) session->screenshot_dragging = 0;
+        int result = windowd_compositor_capture(&session->compositor, SAVANXP_COMPOSITOR_MSG_CAPTURE_SELECT,
+            selection, 0);
+        if (result < 0) screenshot_cancel(session);
+        return;
+    }
+    struct savanxp_fb_info info;
+    int section = windowd_compositor_capture(&session->compositor, SAVANXP_COMPOSITOR_MSG_CAPTURE_FINISH,
+        selection, &info);
+    session->screenshot_dragging = 0;
+    screenshot_cancel(session);
+    screenshot_save(session, dirty, &info, section);
+}
+
 static void consent_opened_or_closed(struct windowd_session *session, struct windowd_dirty_rect *dirty)
 {
     if (session->consent.open)
     {
+        screenshot_cancel(session);
         switcher_close(session, dirty);
         session->hotkey_held_key = 0;
     }
@@ -7577,6 +7750,22 @@ static void handle_pointer_event(
             session->cursor_moved = 1;
         }
         refresh_cursor_after_move(session, dirty, cursor_x, cursor_y, previous_cursor_x, previous_cursor_y);
+        if (left_pressed == 0) session->screenshot_drain_button = 0;
+        last_buttons = pressed_buttons;
+        goto done;
+    }
+    if (session->screenshot_drain_button)
+    {
+        session->screenshot_drain_button = left_pressed != 0;
+        refresh_cursor_after_move(session, dirty, cursor_x, cursor_y, previous_cursor_x, previous_cursor_y);
+        last_buttons = pressed_buttons;
+        goto done;
+    }
+    if (session->screenshot_selecting)
+    {
+        screenshot_pointer(session, dirty, cursor_x, cursor_y, left_pressed != 0, left_was_pressed != 0);
+        session->current_cursor_shape = SAVANXP_CURSOR_ARROW;
+        refresh_cursor_after_move(session, dirty, cursor_x, cursor_y, previous_cursor_x, previous_cursor_y);
         last_buttons = pressed_buttons;
         goto done;
     }
@@ -7968,10 +8157,16 @@ int main(int argc, char **argv)
                  * registered, then the focused application. */
                 if (windowd_consent_key(&session.consent, &key_event, uptime_ms(), &consent_changed))
                 {
+                    if (key_event.type == SAVANXP_INPUT_EVENT_KEY_UP)
+                        session.screenshot_keys &= ~screenshot_key_bit(key_event.key);
                     if (consent_changed)
                     {
                         dirty_consent(&session, &dirty);
                     }
+                    continue;
+                }
+                if (screenshot_key(&session, &key_event))
+                {
                     continue;
                 }
                 /* Escape cancels a drag, and goes nowhere else. */
@@ -8007,7 +8202,7 @@ int main(int argc, char **argv)
          * gets the cursor back at once, and the motion of a new capture starts
          * from its first event. */
         {
-            int captured = capture_client(&session) != 0;
+            int captured = !session.screenshot_selecting && !session.screenshot_drain_button && capture_client(&session) != 0;
             if (captured != session.pointer_captured)
             {
                 session.pointer_captured = captured;
@@ -8081,6 +8276,11 @@ int main(int argc, char **argv)
             service_client_cursor_hints(&session.overlay_clients[slot]);
         }
         service_client_starts(&session, &dirty);
+        if (session.screenshot_pending != 0)
+        {
+            drag_overlay_slot = -1;
+            screenshot_start(&session, &dirty, cursor_x, cursor_y);
+        }
         service_drag(&session, cursor_x, cursor_y, last_buttons);
         publish_desktop_pointer(&session, cursor_x, cursor_y, last_buttons);
 

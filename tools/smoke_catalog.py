@@ -930,6 +930,14 @@ SCENARIOS: dict[str, Scenario] = {
         480.0, "handoff: starting /bin/init", "taskbar", completion="host",
         ready_wait=45.0, host_action="visual", visual_scenario="imgview",
     ),
+    "screen-capture-smoke": _qemu_scenario(
+        "", "SCREEN CAPTURE SMOKE PASS", "SCREEN CAPTURE SMOKE FAIL",
+        "Save desktop, rectangle, Start menu and fullscreen captures as BMP and read their pixels",
+        480.0, "handoff: starting /bin/init", "taskbar", completion="host",
+        ready_wait=15.0, host_action="visual", visual_scenario="screen-capture",
+        remove_paths=("/users/user/full.bmp", "/users/user/region.bmp",
+                      "/users/user/menu.bmp", "/users/user/fullscreen.bmp"),
+    ),
     "wallpaper-smoke": _qemu_scenario(
         "", "WALLPAPER SMOKE PASS", "WALLPAPER SMOKE FAIL",
         "JPEG wallpaper list/Browse, reduced preview, invalid data and reboot persistence",

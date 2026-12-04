@@ -58,7 +58,7 @@ reports.
 `kernel/keyboard.cpp` decides what a key means. Keyboard drivers report
 **physical key positions as PC/AT scancode set 1** (`input::submit_scancode`:
 7-bit code, `extended` for the `0xE0` prefix, pressed or released). The core
-keeps the shift/ctrl/alt state and the Caps/Num/Scroll lock state, applies the
+keeps the Shift, Ctrl, Alt and Super (Win) state and the Caps/Num/Scroll lock state, applies the
 active layout (`SAVANXP_KEYBOARD_LAYOUT_EN`, `_ES_LA` or `_ES`), and emits the
 `SAVANXP_KEY_*` code, the text character and the modifier mask.
 

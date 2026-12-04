@@ -481,7 +481,8 @@ it to that client even when another window has focus.
 - A key typed with AltGr is never a hotkey: AltGr is Ctrl+Alt on many layouts,
   and AltGr plus a letter is a character being typed.
 - Combinations `windowd` keeps for itself cannot be registered: Alt+Tab,
-  Alt+F4, F11.
+  Alt+F4, F11, Print Screen and Win+Shift+S. The two capture shortcuts go
+  directly to [Screen Capture](SCREEN_CAPTURE.md).
 
 ## Shell dialogs and the keyboard
 

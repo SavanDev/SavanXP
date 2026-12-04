@@ -16,6 +16,7 @@
 namespace {
 
 int g_events = 0;
+input::KeyEvent g_last_event{};
 // The characters typed since reset_typed, with the key code of each.
 uint32_t g_typed[32];
 uint32_t g_typed_keys[32];
@@ -405,6 +406,7 @@ namespace input {
 
 void submit_key_event(const KeyEvent& event) {
     ++g_events;
+    g_last_event = event;
     if (event.pressed && event.character != 0 && g_typed_count < 32) {
         g_typed[g_typed_count] = event.character;
         g_typed_keys[g_typed_count] = event.key;
@@ -442,6 +444,24 @@ int main() {
     check(type_key(0x0d, none) == U'¿', "ES-LA: Caps Lock leaves the question mark key alone");
     input::submit_scancode(kCapsLock, false, true);
     input::submit_scancode(kCapsLock, false, false);
+
+    // The modifier follows the physical keys independently and is carried
+    // on ordinary key events without changing their generated text.
+    input::submit_scancode(0x5b, true, true);
+    input::submit_scancode(0x5c, true, true);
+    input::submit_scancode(0x5b, true, false);
+    check(g_last_event.key == SAVANXP_KEY_SUPER && (g_last_event.modifiers & input::modifier_super),
+        "releasing left Win while right Win is held keeps Super");
+    input::submit_scancode(kLeftShift, false, true);
+    input::submit_scancode(0x1f, false, true);
+    check(g_last_event.character == 'S' && (g_last_event.modifiers & input::modifier_super) &&
+        (g_last_event.modifiers & input::modifier_shift), "Win+Shift+S carries both modifiers");
+    input::submit_scancode(0x1f, false, true);
+    check((g_last_event.modifiers & input::modifier_repeat) != 0, "holding S reports repeat");
+    input::submit_scancode(0x1f, false, false);
+    input::submit_scancode(kLeftShift, false, false);
+    input::submit_scancode(0x5c, true, false);
+    check((g_last_event.modifiers & input::modifier_super) == 0, "releasing both Win keys clears Super");
 
     // Function keys past the old end of the tables still type nothing.
     check(type_key(0x57, none) == 0, "F11 types nothing");

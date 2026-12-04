@@ -37,7 +37,8 @@
  * so clients' frames reach compositord without the WM. v7: the INIT reply
  * carries the largest mode the display memory holds. v8: window shadow
  * eligibility on frame layers. */
-#define SAVANXP_COMPOSITOR_PROTOCOL_VERSION 8u
+/* v9 adds capture requests and their rectangle. */
+#define SAVANXP_COMPOSITOR_PROTOCOL_VERSION 9u
 
 #define SAVANXP_COMPOSITOR_PORT_NAME "compositord"
 #define SAVANXP_COMPOSITOR_PORT_PREFIX "wd-compositor-"
@@ -72,6 +73,11 @@ enum savanxp_compositor_message_type
      * surface, composes and presents. With SAVANXP_COMPOSITOR_COMMIT_WAIT the
      * reply waits until that frame is on the screen. */
     SAVANXP_COMPOSITOR_MSG_COMMIT = 12,
+    SAVANXP_COMPOSITOR_MSG_CAPTURE_SCREEN = 13,
+    SAVANXP_COMPOSITOR_MSG_CAPTURE_BEGIN = 14,
+    SAVANXP_COMPOSITOR_MSG_CAPTURE_SELECT = 15,
+    SAVANXP_COMPOSITOR_MSG_CAPTURE_FINISH = 16,
+    SAVANXP_COMPOSITOR_MSG_CAPTURE_CANCEL = 17,
 };
 
 /* Surface 1 is the WM's own: frames, switcher, fallback background, the size
@@ -158,6 +164,7 @@ struct savanxp_compositor_request
     uint32_t surface_id;
     struct savanxp_fb_info fb_info;
     struct savanxp_compositor_surface surface;
+    struct savanxp_compositor_rect capture_rect;
 };
 
 /*

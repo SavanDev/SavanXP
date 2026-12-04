@@ -48,6 +48,8 @@ int scene_has_damage(void);
  * `presented` (cleared in the scene). Surfaces whose frames it consumed are
  * marked composed. */
 void scene_compose(struct sx_region *presented);
+void scene_capture(uint32_t *pixels);
+void scene_capture_overlay(const uint32_t *pixels, struct sx_rect selection);
 /* The frames composed by the last scene_compose are on the screen. */
 void scene_retire(void);
 

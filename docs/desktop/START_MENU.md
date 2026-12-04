@@ -14,6 +14,7 @@ mouse only.
 |  |------------------|  | [] Calculator    |
 |  | [] Shut Down...  |  | ...              |
 |  | [] Restart...    |  +------------------+
+|  | [] Screen Capture|
 +--+------------------+
 ```
 
@@ -27,6 +28,7 @@ mouse only.
   header. The entry exists only while that group has something in it.
 - **Shut Down...** and **Restart...**: these open the Shut Down dialog
   (`desktop_shutdown.c`) with that option chosen.
+- **Screen Capture** closes the menu and starts a [rectangular capture](SCREEN_CAPTURE.md).
 
 The catalog is progman's (`progman_registry.h`), so the menu and Program
 Manager always agree. A program asks for a place with `category=` in its
