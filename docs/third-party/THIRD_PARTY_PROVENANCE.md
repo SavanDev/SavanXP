@@ -210,6 +210,17 @@ which is why both go into the registry.
   ([WEBVIEWER_ENGINE.md](../desktop/WEBVIEWER_ENGINE.md)); notices
   `assets/licenses/netsurf-*.notice`
 
+### QuickJS-ng
+
+- Origin: [QuickJS-ng v0.18.0](https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0).
+- Source archive: `quickjs-0.18.0.tar.gz` from the upstream tag, SHA-256
+  `28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd`.
+- License: MIT for the engine and Unicode License V3 for its Unicode tables.
+- Versioned: unmodified core sources, headers and license under `vendor/quickjs-ng/`.
+- Decision: `Adopt`. The core is linked into `/system/webview.sxe` and
+  the host engine test.
+- Image notice: `assets/licenses/quickjs-ng.notice`.
+
 ### FreeType
 
 - Origin: https://freetype.org, release `2.15.0`, from

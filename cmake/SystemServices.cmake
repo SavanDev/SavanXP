@@ -239,8 +239,8 @@ savanxp_program(NAME win32test TEST NATIVE SOURCES subsystems/win32/tests/win32t
 # registry drops it otherwise.
 if(SAVANXP_HAVE_OPENSSL)
     savanxp_system_service(NAME webview LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} libsximg libssl libcrypto netsurf_css netsurf_dom
-        netsurf_nsgif
-        SOURCES webview.c download.c favorites.c picture_gif.c engine/webengine_html.c engine/webengine.c engine/webengine_select.c
+        netsurf_nsgif quickjs_sun
+        SOURCES webview.c engine/webengine_script.c download.c favorites.c picture_gif.c engine/webengine_html.c engine/webengine.c engine/webengine_select.c
                 engine/webengine_box.c engine/webengine_layout.c engine/webengine_lines.c
                 engine/webengine_paint.c engine/webengine_table.c
         SHARED_SOURCES system/runtime/sxnhttp_tls.c)

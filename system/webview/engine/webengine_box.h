@@ -165,6 +165,7 @@ struct webengine_clip {
 struct webengine_box {
     enum webengine_box_type type;
     struct webengine_box *parent;
+    dom_node *element; /* retained for hit testing on script-enabled pages */
     struct webengine_box *first;
     struct webengine_box *last;
     struct webengine_box *next;

@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Script memory limit</title>
+<p id="memory">Before allocation</p>
+<script>
+const a = new ArrayBuffer(3 * 1024 * 1024);
+const b = new ArrayBuffer(3 * 1024 * 1024);
+const report = document.getElementById("memory");
+report.textContent = "Two buffers allocated";
+const c = new ArrayBuffer(3 * 1024 * 1024);
+report.textContent = a.byteLength + b.byteLength + c.byteLength;
+</script>

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -11,3 +12,7 @@
  * dom_node_unref it. NULL out of memory or on a parser error. */
 dom_document *webengine_parse_html(const uint8_t *data, size_t length, const char *charset,
                                    char *encoding, size_t encoding_capacity);
+
+/* Select HTML's scripting mode for constructs such as <noscript>. */
+dom_document *webengine_parse_html_mode(const uint8_t *data, size_t length, const char *charset,
+                                       char *encoding, size_t encoding_capacity, bool scripting);

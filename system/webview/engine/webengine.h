@@ -52,6 +52,7 @@ typedef struct webengine_sheet_source (*webengine_link_sheet)(void *user, dom_el
  * The caller's UA sheet must outlive the context. */
 struct webengine_styles {
     css_select_ctx *select;
+    bool scripting;
     css_stylesheet **sheets;
     size_t sheet_count;
     size_t sheet_capacity;

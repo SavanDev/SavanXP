@@ -15,7 +15,7 @@ const char webengine_ua_css[] =
     "html, address, blockquote, body, center, dd, dir, div, dl, dt, fieldset, form, h1, h2, h3,"
     " h4, h5, h6, hr, menu, ol, p, pre, ul, article, aside, details, figcaption, figure, footer,"
     " header, hgroup, main, nav, section, summary {display:block}"
-    "head, script, style, title, link, meta, base, template, noscript {display:none}"
+    "head, script, style, title, link, meta, base, template {display:none}"
     "li {display:list-item}"
     "table {display:table; border-spacing:2px; border-collapse:separate; text-indent:0}"
     "tr {display:table-row} thead {display:table-header-group}"
@@ -145,6 +145,7 @@ static void free_box(struct webengine_box *box) {
         }
         struct webengine_box *next = box->next != NULL ? box->next : box->parent;
         free(box->text);
+        dom_node_unref(box->element);
         free(box);
         box = next;
     }
@@ -567,6 +568,7 @@ static struct webengine_box *inline_target(struct builder *b) {
                 return NULL;
             }
             piece->link = frame->box->link;
+            piece->element = dom_node_ref(frame->box->element);
             piece->first_piece = false;
             append(parent, piece);
             frame->box = piece;
@@ -704,6 +706,8 @@ static void add_text_box(struct builder *b, const char *text, size_t length) {
     memcpy(box->text, text, length);
     box->text[length] = '\0';
     box->length = length;
+    if (b->styles != NULL && b->styles->scripting)
+        box->element = dom_node_ref(frame->node);
     box->link = frame->link;
     append_inline(b, box);
     if (b->failed) {
@@ -917,6 +921,14 @@ static uint8_t table_role(uint8_t display) {
     }
 }
 
+static struct webengine_box *element_box(struct builder *b, struct frame *frame,
+                                         enum webengine_box_type type, const char *name) {
+    struct webengine_box *box = new_box(b, type, frame->box_style, name);
+    if (box != NULL && b->styles->scripting)
+        box->element = dom_node_ref(frame->node);
+    return box;
+}
+
 /* Makes the element's boxes. True when its children are to be walked. */
 static bool enter_element(struct builder *b, struct frame *frame) {
     char name[12];
@@ -924,7 +936,7 @@ static bool enter_element(struct builder *b, struct frame *frame) {
     lower_name(frame->node, name, sizeof(name));
     frame->link = parent != NULL ? parent->link : -1;
     uint8_t display = css_computed_display(frame->style, parent == NULL);
-    if (display == CSS_DISPLAY_NONE) {
+    if (display == CSS_DISPLAY_NONE || (b->styles->scripting && strcmp(name, "noscript") == 0)) {
         return false;
     }
     frame->box_style = element_style(b, frame->style, parent != NULL ? parent->box_style : NULL);
@@ -947,14 +959,14 @@ static bool enter_element(struct builder *b, struct frame *frame) {
     }
     if (parent == NULL) {
         /* The root is a block whatever its display. */
-        frame->box = new_box(b, WEBENGINE_BOX_BLOCK, frame->box_style, name);
+        frame->box = element_box(b, frame, WEBENGINE_BOX_BLOCK, name);
         b->tree->root = frame->box;
         return frame->box != NULL;
     }
     /* <br> and <img> have no box of their own to hold content: what they
      * make goes into their parent's, from the parent's frame. */
     if (strcmp(name, "br") == 0) {
-        struct webengine_box *box = new_box(b, WEBENGINE_BOX_BREAK, frame->box_style, "br");
+        struct webengine_box *box = element_box(b, frame, WEBENGINE_BOX_BREAK, "br");
         if (box != NULL) {
             b->depth--;
             append_inline(b, box);
@@ -974,7 +986,7 @@ static bool enter_element(struct builder *b, struct frame *frame) {
         }
         if (inline_level) {
             /* An atom of its line, with nothing inside. */
-            struct webengine_box *box = new_box(b, WEBENGINE_BOX_IMAGE, frame->box_style, "img");
+            struct webengine_box *box = element_box(b, frame, WEBENGINE_BOX_IMAGE, "img");
             if (box == NULL) {
                 return false;
             }
@@ -993,7 +1005,7 @@ static bool enter_element(struct builder *b, struct frame *frame) {
     bool block = display != CSS_DISPLAY_INLINE && display != CSS_DISPLAY_INLINE_BLOCK &&
         display != CSS_DISPLAY_INLINE_FLEX && display != CSS_DISPLAY_INLINE_GRID;
     if (!block) {
-        struct webengine_box *box = new_box(b, WEBENGINE_BOX_INLINE, frame->box_style, name);
+        struct webengine_box *box = element_box(b, frame, WEBENGINE_BOX_INLINE, name);
         if (box != NULL) {
             box->link = frame->link;
             frame->box = box;
@@ -1004,7 +1016,7 @@ static bool enter_element(struct builder *b, struct frame *frame) {
         }
         return box != NULL;
     }
-    struct webengine_box *box = new_box(b, WEBENGINE_BOX_BLOCK, frame->box_style, name);
+    struct webengine_box *box = element_box(b, frame, WEBENGINE_BOX_BLOCK, name);
     if (box == NULL) {
         return false;
     }
@@ -1037,6 +1049,7 @@ static bool enter_element(struct builder *b, struct frame *frame) {
         struct webengine_box *container = inline_target(b);
         b->depth++;
         if (container == NULL) {
+            dom_node_unref(box->element);
             free(box);
             b->failed = true;
             return false;
@@ -1052,6 +1065,7 @@ static bool enter_element(struct builder *b, struct frame *frame) {
         struct webengine_box *container = table_part(b, block_target(b), box->table_role);
         b->depth++;
         if (container == NULL) {
+            dom_node_unref(box->element);
             free(box);
             b->failed = true;
             return false;

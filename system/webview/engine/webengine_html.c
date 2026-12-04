@@ -16,11 +16,11 @@ struct html_encoding {
  * charset> names another encoding than the one parsing started in; `found`
  * then holds it. */
 static dom_hubbub_error parse_once(const uint8_t *data, size_t length, const char *charset,
-                                   dom_document **document, struct html_encoding *found) {
+                                   bool scripting, dom_document **document, struct html_encoding *found) {
     dom_hubbub_parser_params params = {
         .enc = charset,
         .fix_enc = charset != NULL,
-        .enable_script = false,
+        .enable_script = scripting,
     };
     dom_hubbub_parser *parser = NULL;
     *document = NULL;
@@ -72,20 +72,20 @@ static bool has_utf8_text(const uint8_t *data, size_t length) {
     return non_ascii;
 }
 
-dom_document *webengine_parse_html(const uint8_t *data, size_t length, const char *charset,
-                                   char *encoding, size_t encoding_capacity) {
+dom_document *webengine_parse_html_mode(const uint8_t *data, size_t length, const char *charset,
+                                   char *encoding, size_t encoding_capacity, bool scripting) {
     struct html_encoding found;
     dom_document *document = NULL;
-    dom_hubbub_error error = parse_once(data, length, charset, &document, &found);
+    dom_hubbub_error error = parse_once(data, length, charset, scripting, &document, &found);
     /* HTML's "change the encoding": start again, once, in the encoding the
      * <meta> named, and keep to it. */
     if (error == DOM_HUBBUB_HUBBUB_ERR_ENCODINGCHANGE && charset == NULL) {
-        error = parse_once(data, length, found.name, &document, &found);
+        error = parse_once(data, length, found.name, scripting, &document, &found);
     } else if (error == DOM_HUBBUB_OK && charset == NULL && found.source == DOM_HUBBUB_ENCODING_SOURCE_DETECTED &&
                strcasecmp(found.name, "Windows-1252") == 0 &&
                (length < 3 || memcmp(data, "\xef\xbb\xbf", 3) != 0) && has_utf8_text(data, length)) {
         dom_node_unref(document);
-        error = parse_once(data, length, "UTF-8", &document, &found);
+        error = parse_once(data, length, "UTF-8", scripting, &document, &found);
     }
     if (error != DOM_HUBBUB_OK) {
         return NULL;
@@ -99,4 +99,9 @@ dom_document *webengine_parse_html(const uint8_t *data, size_t length, const cha
         encoding[found_length] = '\0';
     }
     return document;
+}
+
+dom_document *webengine_parse_html(const uint8_t *data, size_t length, const char *charset,
+                                  char *encoding, size_t encoding_capacity) {
+    return webengine_parse_html_mode(data, length, charset, encoding, encoding_capacity, false);
 }

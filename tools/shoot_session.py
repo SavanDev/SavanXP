@@ -4709,6 +4709,7 @@ def scenario_webview_http(s):
         webview_e5_floats(s, hostport)
         webview_e6_tables(s, hostport)
         webview_e6_images(s, hostport)
+        webview_e7_scripts(s, hostport)
         check_downloads_on_disk()
     finally:
         if tls is not None:
@@ -4854,18 +4855,87 @@ def webview_e6_images(s, hostport):
             raise Failure("%s: %d pixels painted, at least %d expected" % (what, found, least))
 
 
-def wait_for_text(s, name, text, label, timeout, colour=None, background=None):
+def webview_e7_scripts(s, hostport):
+    """Exercises script policy, callbacks and recovery in the actual SUN window."""
+    def focus_address():
+        bar = s.shot("webview-e7-address")
+        at = expect_text(bar, (0, 0, *bar.size), "Address", TEXT, FACE, "address field", solid_only=True)
+        s.qmp.move_to(at[0] + 110, at[1] + 4)
+        s.qmp.click()
+        s.qmp.chord("ctrl", "a")
+
+    def open_page(path):
+        focus_address()
+        type_http_url(s, hostport, path)
+        s.qmp.tap("ret")
+
+    def trust_command(text):
+        bar = s.shot("webview-e7-menu-bar")
+        at = expect_text(bar, (0, 0, *bar.size), "View", TEXT, FACE, "View menu", solid_only=True)
+        s.qmp.move_to(at[0] + 6, at[1] + 5)
+        s.qmp.click()
+        _, at = wait_for_text(s, "webview-e7-menu", text, "enabled origin trust command", 12)
+        s.qmp.move_to(at[0] + 10, at[1] + 6)
+        s.qmp.click()
+
+    open_page("/e7-script.html")
+    blocked, _ = wait_for_text(s, "webview-e7-blocked", "Scripting disabled",
+                               "untrusted origin shows noscript", 20, TEXT, FIELD)
+    expect_text(blocked, (0, 0, *blocked.size), "Before scripting", TEXT, FIELD,
+                "untrusted inline script stayed off", which="title", solid_only=True)
+
+    trust_command("Allow scripts from this origin")
+    loaded, at = wait_for_text(s, "webview-e7-timer", "Run click handler",
+                              "script page link", 20, LINK, FIELD)
+    loaded, _ = wait_for_text(s, "webview-e7-timer", "Timer fired", "interval callback", 20, TEXT, FIELD)
+    expect_text(loaded, (0, 0, *loaded.size), "Script loaded", TEXT, FIELD,
+                "DOMContentLoaded updated the DOM", which="title", solid_only=True)
+    if find_text(loaded, (0, 0, *loaded.size), "Scripting disabled", TEXT, FIELD, solid_only=True)[0] is not None:
+        raise Failure("a script-enabled page displayed noscript")
+    s.qmp.move_to(at[0] + 10, at[1] + 4)
+    s.qmp.click()
+    wait_for_text(s, "webview-e7-click", "Click handled", "click callback prevented navigation", 20, TEXT, FIELD)
+
+    open_page("/e7-memory.html")
+    capped, _ = wait_for_text(s, "webview-e7-memory", "A page script reported an error.",
+                              "the native engine rejected excess allocation", 20)
+    expect_text(capped, (0, 0, *capped.size), "Two buffers allocated", TEXT, FIELD,
+                "the native engine stopped before the third allocation", solid_only=True)
+
+    open_page("/e7-loop.html")
+    halted, _ = wait_for_text(s, "webview-e7-limit", "Script stopped: execution limit exceeded.",
+                              "loop interrupted on the SUN UI thread", 20)
+    expect_text(halted, (0, 0, *halted.size), "Document still visible", TEXT, FIELD,
+                "page rendered after interrupting the loop", which="title", solid_only=True)
+
+    open_page("/e7-script.html")
+    wait_for_text(s, "webview-e7-recovered", "Timer fired", "a new page runs scripts after the timeout", 20, TEXT, FIELD)
+    trust_command("Block scripts from this origin")
+    wait_for_text(s, "webview-e7-revoked", "Scripting disabled", "revocation reloads without scripts", 20, TEXT, FIELD)
+
+    s.open_console()
+    html = "<p>Before</p><script>document.body.textContent=730241859</script>"
+    s.qmp.type_line(f'echo "{html}" > /users/user/e7-local.html; exit')
+    s.qmp.tap("ret", pause=3.0)
+    focus_address()
+    s.qmp.type_line("file:///users/user/e7-local.html")
+    s.qmp.tap("ret")
+    wait_for_text(s, "webview-e7-local", "730241859",
+                  "local files run scripts without an origin grant", 20, TEXT, FIELD)
+
+
+def wait_for_text(s, name, text, label, timeout, colour=None, background=None, which="body"):
     """Shots until `text` is drawn (TEXT on FACE unless told), or fails."""
     deadline = time.time() + timeout
     while True:
         image = s.shot(name)
         origin = find_text(image, (0, 0, *image.size), text, colour or TEXT, background or FACE,
-                           solid_only=True)[0]
+                           which=which, solid_only=True)[0]
         if origin is not None:
             return image, origin
         if time.time() >= deadline:
             expect_text(image, (0, 0, *image.size), text, colour or TEXT, background or FACE, label,
-                        solid_only=True)
+                        which=which, solid_only=True)
         time.sleep(3.0)
 
 

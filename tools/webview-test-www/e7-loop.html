@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Script time limit</title>
+<h1 id="loop">Document still visible</h1>
+<script>
+setTimeout(() => { document.getElementById("loop").textContent = "Stale timer"; }, 0);
+while (true) {}
+</script>
+<script>document.getElementById("loop").textContent = "Never reached";</script>

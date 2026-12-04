@@ -1,8 +1,8 @@
 # Web Viewer's engine libraries
 
 NetSurf's MIT libraries are vendored, built and proven here. They read HTML
-into a DOM and compute CSS styles; Web Viewer's own layout, paint and,
-later, scripting go on top. This is stage E1 of
+into a DOM and compute CSS styles. Web Viewer's layout, paint and scripting
+build on those libraries. The adoption was stage E1 of
 [WEBVIEWER_ROADMAP.md](../roadmaps/open/WEBVIEWER_ROADMAP.md#e1--the-libraries-build).
 Since E2, Web Viewer walks the document libhubbub and libdom produce, and
 E3 computes its styles with libcss. Since E4 the engine makes the document's
@@ -572,6 +572,32 @@ and hit tests links on it backwards, topmost first.
   host under AddressSanitizer. Tables nested `n` deep cost the same way,
   each one walking its content for its columns: 300 of them take 0.2 s
   there, and a table of 3000 rows 0.6 s.
+
+## Scripting
+
+QuickJS-ng v0.18.0 is built as a static core archive for SUN and the host,
+with no shell, OS module or browser network API. Web Viewer creates a realm
+per committed script-enabled document and destroys it on navigation or window
+close. Source view preserves the page's realm and renders the original bytes.
+
+The JS bridge supports `document.getElementById`, `document.documentElement`,
+`document.body` and element `textContent`. It executes classic inline scripts
+in document order after parsing and stylesheet loading. External scripts,
+modules and inline event attributes are outside this subset. A page can
+register or remove `DOMContentLoaded`, `load` and bubbling `click` listeners
+on the applicable targets. Click listeners can cancel link navigation with
+`preventDefault()`. Function callbacks can be scheduled with `setTimeout`
+and `setInterval` and cancelled with the corresponding clear functions.
+Web Viewer rebuilds the styled box tree when callbacks change a page.
+
+Each load, click or timer turn shares a 200 ms monotonic budget. QuickJS
+interrupts execution at its polling points, including in loops. The bridge
+also limits each microtask drain to 256 jobs. The runtime allocator caps
+reserved memory at 8 MiB, QuickJS checks a 128 KiB stack limit, and the bridge
+caps DOM text mutations at a cumulative 2 MiB per page. Timers and listeners
+are bounded. Runtime work stays on the UI thread for local documents and
+explicitly trusted origins. The later E8 content process owns the isolation
+boundary for scripts from other origins.
 
 ## Tests
 

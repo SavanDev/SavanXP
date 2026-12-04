@@ -224,6 +224,19 @@ static int check_page(const char *html_path, const char *expect_path, css_styles
     return failures;
 }
 
+/* Plain text and View Source build boxes without a DOM or computed styles. */
+static int check_source_text(void) {
+    const char source[] = "<p>Source text</p>\n  second line";
+    struct webengine_tree *tree = webengine_tree_text(source, sizeof(source) - 1, 16, &k_fonts);
+    const struct webengine_box *text = tree != NULL ? tree->root->first : NULL;
+    int failed = text == NULL || text->type != WEBENGINE_BOX_TEXT || text->element != NULL ||
+                 text->length != sizeof(source) - 1 || memcmp(text->text, source, sizeof(source) - 1) != 0;
+    webengine_tree_free(tree);
+    if (failed)
+        fprintf(stderr, "FAIL: plain text boxes did not preserve source text\n");
+    return failed;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2 && !(argc >= 3 && argc <= 5 && strcmp(argv[1], "--print") == 0)) {
         fprintf(stderr, "usage: webengine-layout-test <corpus directory> | --print <page.html> [width [height]]\n");
@@ -249,6 +262,7 @@ int main(int argc, char **argv) {
         }
         free_lines(&got);
     } else {
+        failures += check_source_text();
         DIR *dir = opendir(argv[1]);
         unsigned pages = 0;
         struct dirent *entry;

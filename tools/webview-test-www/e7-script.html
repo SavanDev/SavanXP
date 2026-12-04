@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Script fixture</title>
+<h1 id="ready">Before scripting</h1>
+<p id="timer">Waiting for timer</p>
+<p id="clicked">Waiting for click</p>
+<p><a id="control" href="second.html">Run click handler</a></p>
+<noscript><p id="fallback">Scripting disabled</p></noscript>
+<script type="application/json">This is data, not JavaScript.</script>
+<script src="missing.js">throw new Error("Script with src ran inline");</script>
+<script>
+const get = id => document.getElementById(id);
+document.addEventListener("DOMContentLoaded", () => {
+    get("ready").textContent = "Script loaded";
+});
+window.addEventListener("load", () => {
+    const cancelled = setTimeout(() => { throw new Error("Cancelled timer ran"); }, 0);
+    clearTimeout(cancelled);
+    const interval = setInterval(() => {
+        clearInterval(interval);
+        Promise.resolve().then(() => { get("timer").textContent = "Timer fired"; });
+    }, 30);
+});
+get("control").addEventListener("click", event => {
+    event.preventDefault();
+    get("clicked").textContent = "Click handled";
+});
+</script>

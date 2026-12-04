@@ -1,14 +1,15 @@
 # Web Viewer: the native browser
 
-> **Status as of 2026-11-27: N1–N5, D1 and E1–E6 are implemented.** Web Viewer runs as
+> **Status as of 2026-12-04: N1–N5, D1 and E1–E7 are implemented.** Web Viewer runs as
 > `/system/webview.sxe`, resolves through SUN's `sxndns`, loads on a
 > per-window network worker through SUN's `sxnhttp`, opens validated
 > `https://`, and saves what it does not show in a download window of its
 > own. It reads HTML through libhubbub and libdom
 > ([WEBVIEWER_ENGINE.md](../../desktop/WEBVIEWER_ENGINE.md)) and builds its
 > boxes from the DOM using computed CSS and lays them out in the normal
-> flow, with floats, positioning, overflow, tables and images. The next
-> engine stage is E7.
+> flow, with floats, positioning, overflow, tables and images. It runs
+> inline scripts on local pages and explicitly trusted origins. The next
+> engine stage is E8.
 
 ## Direction
 
@@ -293,6 +294,13 @@ moving them out is a stage larger than this one.
 an event, render the result, and a script that loops forever is stopped
 without hanging the window. A page from an untrusted origin renders with its
 scripts off.
+
+**Implemented 2026-12-04.** QuickJS-ng runs in a per-page realm with
+limited execution time, memory and stack. The browser runs inline scripts
+on local files and on origins explicitly allowed in the View menu, with
+`noscript` fallback elsewhere. The corpus covers DOM updates at load, on
+a click and in a timer, plus a loop that is interrupted. See
+[WEBVIEWER.md](../../desktop/WEBVIEWER.md#scripting).
 
 ### E8 — the content process
 

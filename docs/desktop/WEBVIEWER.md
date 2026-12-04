@@ -315,6 +315,24 @@ Two overrides exist for tests: `webview --dns 10.0.2.2:5353` at launch, and
 system DNS. These settings stay out of history. Changing the server or mode
 empties the DNS cache.
 
+## Scripting
+
+Local HTML files can run inline JavaScript. Remote pages render with
+`<noscript>` content by default. To allow scripts for the current page's
+origin, choose **View > Allow scripts from this origin**. The grant covers
+the exact scheme, host and port for the life of this window. Web Viewer
+checks the final address after redirects. **View > Block scripts from this
+origin** revokes the grant and stops its queued callbacks. Both commands
+reload the page.
+
+Scripts run after parsing. A page can read the document and its elements,
+replace their text, and react to document readiness, page load, clicks
+and timers. View Source shows the original response. Each page has a
+separate JavaScript runtime with an execution budget, a memory limit and
+a stack limit. When a script exceeds the execution budget, the document
+remains available and the status bar reports the interruption.
+[Engine scripting contract](WEBVIEWER_ENGINE.md#scripting)
+
 ## What it is not (yet)
 
 Animated GIFs do not animate. `inline-block` and the other inline-level displays are laid out as inline
@@ -380,3 +398,7 @@ picture is still pending, whose pictures must be painted.
 The SUN socket contract is checked by `smoke native-network` and
 `smoke native-network-offline`, including pending ARP, cancellation,
 initialization without a NIC, route timeout and TCP refusal/reset/retry errors.
+
+The E7 host test `webengine-script-test` asserts DOM changes, listener and
+timer callbacks, memory limits, and interruption. The visual scenario
+checks the policy and rendered output in the SUN application.

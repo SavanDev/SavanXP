@@ -1,0 +1,8 @@
+name=QuickJS-ng
+license=MIT and Unicode-3.0 (Unicode data tables)
+origin=https://github.com/quickjs-ng/quickjs
+version=0.18.0
+used-in=Web Viewer /system/webview.sxe
+provenance=QuickJS-ng
+text=vendor/quickjs-ng/LICENSE
+text=assets/licenses/quickjs-ng-unicode.txt

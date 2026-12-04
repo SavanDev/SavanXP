@@ -241,6 +241,9 @@ changes not released yet; each released version has its own file in
   `overflow` clipping, tables with automatic layout and HTML's table attributes, and images in the layout (PNG, BMP,
   JPEG, GIF) loaded after the page, remote ones on picture threads of their own, replacing the paragraph renderer. Host test
   `webengine-layout-test` ([WEBVIEWER.md](docs/desktop/WEBVIEWER.md#layout-and-paint-e4-e5-e6)).
+- **Web Viewer runs JavaScript on local pages and origins allowed in the View menu.** Inline scripts can update
+  the page at load, on clicks and in timers. Scripts have execution and memory limits, and blocked pages show
+  their `<noscript>` content. [Scripting](docs/desktop/WEBVIEWER.md#scripting).
 - **Web Viewer has a Favorites menu:** Add to Favorites and Remove from Favorites for the page on screen, then a row
   per favorite, kept in the profile's `Settings/webview-favorites`. A new profile starts with Motherfucking Website and
   the Acid2 test. Host test `webview-favorites-test` ([WEBVIEWER.md](docs/desktop/WEBVIEWER.md#favorites)).
