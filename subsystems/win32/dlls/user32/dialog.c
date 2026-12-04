@@ -587,11 +587,6 @@ static LPCWSTR class_of(u32 ordinal) {
     }
 }
 
-static int mul_div(int a, int b, int c) {
-    const long long p = (long long)a * b;
-    return (int)(p >= 0 ? (p + c / 2) / c : -((-p + c / 2) / c));
-}
-
 /* The dialog base units of a font: the average width of the alphabet,
  * rounded as Windows does, and the height. */
 static void base_units(HFONT font, int *x, int *y) {
@@ -760,7 +755,7 @@ static HWND create_dialog(HINSTANCE instance, const unsigned char *data, u32 siz
     DWORD ex_style = h.ex_style;
     HFONT font = NULL;
     if (h.points != 0) {
-        font = CreateFontW(-mul_div(h.points, 96, 72), 0, 0, 0, h.weight != 0 ? h.weight : FW_NORMAL, h.italic, 0,
+        font = CreateFontW(-MulDiv(h.points, 96, 72), 0, 0, 0, h.weight != 0 ? h.weight : FW_NORMAL, h.italic, 0,
                            0, DEFAULT_CHARSET, 0, 0, 0, 0, h.face != 0 ? h.face : k_empty);
     }
     int bx;
@@ -795,10 +790,10 @@ static HWND create_dialog(HINSTANCE instance, const unsigned char *data, u32 siz
     if ((style & DS_CONTEXTHELP) != 0) {
         ex_style |= WS_EX_CONTEXTHELP;
     }
-    RECT r = {0, 0, mul_div(h.cx, bx, 4), mul_div(h.cy, by, 8)};
+    RECT r = {0, 0, MulDiv(h.cx, bx, 4), MulDiv(h.cy, by, 8)};
     AdjustWindowRect(&r, style & ~(DWORD)WS_VISIBLE, FALSE);
-    int x = mul_div(h.x, bx, 4);
-    int y = mul_div(h.y, by, 8);
+    int x = MulDiv(h.x, bx, 4);
+    int y = MulDiv(h.y, by, 8);
     if (owner != 0 && (style & WS_CHILD) == 0) {
         x += owner->client.left;
         y += owner->client.top;
@@ -842,8 +837,8 @@ static HWND create_dialog(HINSTANCE instance, const unsigned char *data, u32 siz
         }
         HWND control = CreateWindowExW(item.ex_style | WS_EX_NOPARENTNOTIFY, name,
                                        item.text != 0 ? item.text : k_empty, item.style | WS_CHILD,
-                                       mul_div(item.x, bx, 4), mul_div(item.y, by, 8), mul_div(item.cx, bx, 4),
-                                       mul_div(item.cy, by, 8), hwnd, (HMENU)(u32)item.id, instance, NULL);
+                                       MulDiv(item.x, bx, 4), MulDiv(item.y, by, 8), MulDiv(item.cx, bx, 4),
+                                       MulDiv(item.cy, by, 8), hwnd, (HMENU)(u32)item.id, instance, NULL);
         if (control != NULL && font != NULL) {
             send_handle(control, WM_SETFONT, (WPARAM)font, 0);
         }
@@ -1025,10 +1020,10 @@ BOOL WINAPI MapDialogRect(HWND hDlg, LPRECT lpRect) {
         bx = LOWORD(units);
         by = HIWORD(units);
     }
-    lpRect->left = mul_div(lpRect->left, bx, 4);
-    lpRect->right = mul_div(lpRect->right, bx, 4);
-    lpRect->top = mul_div(lpRect->top, by, 8);
-    lpRect->bottom = mul_div(lpRect->bottom, by, 8);
+    lpRect->left = MulDiv(lpRect->left, bx, 4);
+    lpRect->right = MulDiv(lpRect->right, bx, 4);
+    lpRect->top = MulDiv(lpRect->top, by, 8);
+    lpRect->bottom = MulDiv(lpRect->bottom, by, 8);
     return TRUE;
 }
 

@@ -572,6 +572,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **The Win32 DLLs and test programs link with Debian Clang/LLVM.** Dialog sizing
+  and the file-time fixture no longer require missing 64-bit CRT helpers.
+
 - **A SUN program's threads no longer share an unguarded heap: `sxn_thread_create` turns on the runtime's locks**,
   which name their owner by the new `sxn_thread_current_id` (`SXN_SYS_THREAD_ID`, `GetCurrentThreadId`). Web Viewer
   crashed now and then inside libcss while its picture threads ran. [Threads](docs/userland/NATIVE_HEAP.md#threads).
