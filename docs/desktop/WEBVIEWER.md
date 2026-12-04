@@ -72,12 +72,15 @@ The Favorites menu, after View, as Internet Explorer 5 had it
 
 `webview-favorites-test` checks the list and its text on the host; the
 `webview` scenario's Favorites steps (`webview_favorites` in
-`tools/shoot_session.py`) check the menu, adding, opening and removing on
-screen. They are off for now and checked by hand: under KVM the click on Add
-to Favorites sometimes leaves the menu open with nothing added (5 of 10 full
-runs on 2026-11-27, none of 10 runs cut after that step). When it works, the
-press reaches the window and the save takes about 165 ms; a failing run has
-not been caught with that logging, so the cause is open.
+`tools/shoot_session.py`) add, open and remove a favorite through the menu,
+and read the file back with `cat` to decide that adding and removing
+reached it, with `tasklist` beside it to tell a hung window from a lost
+click. They were off from 2026-11-27 to 2026-12-03 because under KVM the
+status bar sometimes had not changed 1.5 s after Add to Favorites. Reading
+the file showed the page had been saved: the click arrived and was handled
+late, not lost. The scenario now waits for the status bar for up to 30 s.
+Most runs show it in the first capture after the click. How long the slow
+runs take is not measured yet.
 
 ## Native frontend and I/O
 

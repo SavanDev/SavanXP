@@ -4151,10 +4151,7 @@ def scenario_webview(s):
     width, height = fwd.size
     expect_text(fwd, (0, 0, width, height), "Going further", TEXT, FIELD,
                 "volver adelante a about.html", which="title")
-    # The Favorites steps are off for now, by the maintainer's decision, and
-    # checked by hand: under KVM the click on Add to Favorites sometimes has
-    # no effect, cause still open (docs/desktop/WEBVIEWER.md#favorites).
-    # webview_favorites(s)
+    webview_favorites(s)
     scenario_webview_http(s)
 
 
@@ -4162,9 +4159,14 @@ def webview_favorites(s):
     """The Favorites menu (docs/desktop/WEBVIEWER.md#favorites), on about.html.
 
     A new profile lists the two default favorites. Add to Favorites puts the
-    page on screen in the list and says so; from another page its row opens
-    it again; Remove takes it out. The scenario ends where it started, on
-    about.html, for the HTTP steps that follow.
+    page on screen in the list; from another page its row opens it again;
+    Remove takes it out. The scenario ends where it started, on about.html,
+    for the HTTP steps that follow.
+
+    Whether a page was added or removed is the list's file, read back with
+    cat; the status bar's message is the drawing check. When the file did
+    not change, the same query's tasklist says whether Web Viewer was hung
+    or the click never reached it.
     """
     def open_favorites(name):
         image = s.shot(name + "-bar")
@@ -4180,14 +4182,40 @@ def webview_favorites(s):
         s.qmp.move_to(at[0] + 10, at[1] + 6)
         s.qmp.click()
 
+    def wait_status(text, name):
+        # How long the window takes to take the click, close the menu and
+        # say so: the save runs on its UI thread (sxn_write_file syncs the
+        # volume), so this is how long the window was busy.
+        clicked = time.time()
+        while True:
+            image = s.shot(name)
+            if find_text(image, (0, 0, *image.size), text, TEXT, FACE, solid_only=True)[0] is not None:
+                print("  favorites: '%s' after %.1f s" % (text, time.time() - clicked))
+                return image
+            if time.time() - clicked > 30:
+                return image
+            time.sleep(0.25)
+
+    def expect_saved(listed, action):
+        # The query's console takes the focus; its exit hands it back.
+        text = s.query("cd /users/user/Settings; cat webview-favorites; tasklist")
+        names = [line.split("\t", 1)[1] for line in text.split("\n") if "\t" in line]
+        if ("Going further" in names) == listed:
+            return
+        viewer = [words for title, words in parse_tasklist(text) if "Web Viewer" in title]
+        state = ("not in tasklist" if not viewer else
+                 "not responding" if "not-responding" in viewer[0] else "responding")
+        raise Failure("%s did not reach the favorites file (Web Viewer %s); the file lists %s"
+                      % (action, state, names))
+
     menu = open_favorites("webview-favorites-menu")
     expect_text(menu, (0, 0, *menu.size), "Motherfucking Website", TEXT, FACE,
                 "the first default favorite", solid_only=True)
     expect_text(menu, (0, 0, *menu.size), "The Acid2 Test", TEXT, FACE,
                 "the second default favorite", solid_only=True)
     choose(menu, "Add to Favorites", "Add to Favorites, enabled on a page")
-    time.sleep(1.5)
-    added = s.shot("webview-favorites-added")
+    added = wait_status("Added Going further to Favorites.", "webview-favorites-added")
+    expect_saved(True, "Add to Favorites")
     expect_text(added, (0, 0, *added.size), "Added Going further to Favorites.", TEXT, FACE,
                 "the status bar after adding", solid_only=True)
     s.qmp.chord("alt", "left")
@@ -4200,8 +4228,8 @@ def webview_favorites(s):
                 "the favorite opens its page", which="title")
     menu = open_favorites("webview-favorites-remove")
     choose(menu, "Remove from Favorites", "Remove, enabled on a favorite")
-    time.sleep(1.5)
-    removed = s.shot("webview-favorites-removed")
+    removed = wait_status("Removed Going further from Favorites.", "webview-favorites-removed")
+    expect_saved(False, "Remove from Favorites")
     expect_text(removed, (0, 0, *removed.size), "Removed Going further from Favorites.", TEXT, FACE,
                 "the status bar after removing", solid_only=True)
 
