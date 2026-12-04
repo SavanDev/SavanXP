@@ -11,8 +11,9 @@
  * the taskbar (docs/desktop/START_MENU.md). At the top, above an etched
  * separator, the Start menu's own shortcuts when there are any
  * (start_shortcuts.h); then two cascading entries, Programs and Settings, and
- * below an etched separator are Shut Down..., Restart... and Screen Capture.
- * Mouse only: it has no keyboard. It closes
+ * below an etched separator are the two power commands, Shut Down... and
+ * Restart...
+ * The menu is mouse only. It closes
  * when a shortcut is opened, when a program is launched from its cascade,
  * when the Start button is clicked again, or on a press outside it (windowd
  * asks, the desktop closes it).
@@ -29,8 +30,7 @@
  * clicked; resting on the other entry, or on the footer, switches or closes it
  * after the same delay, so a pointer crossing the menu on its way into the
  * cascade does not swap it. While the pointer is in the cascade its entry
- * stays lit. Settings is shown only when progman's catalog has a Settings
- * group.
+ * stays lit.
  *
  * The look is Windows NT 4.0's Start menu: a raised 2px frame, the vertical
  * banner black at the top and blue at the bottom with the system name and its
@@ -47,7 +47,7 @@
 #define STARTMENU_ICON_SIZE 16
 #define STARTMENU_ICON_GAP 6
 #define STARTMENU_STRIP_WIDTH 24
-#define STARTMENU_FOOTER_ROWS 3
+#define STARTMENU_FOOTER_ROWS 2
 /* Between the entries and the footer: the etched separator (2px) and the gap
  * under it, before the first footer row. */
 #define STARTMENU_FOOTER_GAP 5
@@ -75,7 +75,6 @@
 
 #define STARTMENU_ACTION_SHUTDOWN 0
 #define STARTMENU_ACTION_REBOOT 1
-#define STARTMENU_ACTION_CAPTURE 2
 
 /* The banner: the NT 4 gradient, black across the top and blue at the bottom.
  * The ramp is squared so the black holds most of the strip's height and the
@@ -298,11 +297,10 @@ static void startmenu_draw_asset(
     sx_painter_blit_bitmap(painter, &bitmap, x, y);
 }
 
-static const char *k_footer_labels[STARTMENU_FOOTER_ROWS] = {"Shut Down...", "Restart...", "Screen Capture"};
+static const char *k_footer_labels[STARTMENU_FOOTER_ROWS] = {"Shut Down...", "Restart..."};
 static const struct savanxp_embedded_bitmap_asset *const k_footer_icons[STARTMENU_FOOTER_ROWS] = {
     &k_shutdown_icon,
     &k_restart_icon,
-    &k_programs_icon,
 };
 
 /* The cascading entries shown this time, each a desktop_submenu source. */
@@ -674,12 +672,6 @@ static void startmenu_close(void)
     else if (action == STARTMENU_ACTION_REBOOT)
     {
         desktop_shutdown_dialog(DESKTOP_SHUTDOWN_RESTART);
-    }
-    else if (action == STARTMENU_ACTION_CAPTURE)
-    {
-        struct savanxp_wm_shell_request request = {0};
-        request.action = SAVANXP_WM_SHELL_CAPTURE;
-        desktop_shell_request(&request);
     }
     /* A shortcut opens the way the desktop opens one: a .exe through its
      * association, which is winhost. */

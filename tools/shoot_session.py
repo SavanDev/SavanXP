@@ -562,11 +562,11 @@ STARTMENU_STRIP_WIDTH = 24
 STARTMENU_MARGIN = 2
 # The NT 4 proportions of desktop_startmenu.c: 28px rows -- the Programs and
 # Settings entries -- and a footer of two etched separator lines, the gap
-# under them and three rows. The image always has a Settings group.
+# under them and two rows.
 STARTMENU_ROW_HEIGHT = 28
 STARTMENU_ENTRIES = 2
 STARTMENU_FOOTER_GAP = 5
-STARTMENU_FOOTER_HEIGHT = 2 + STARTMENU_FOOTER_GAP + 3 * STARTMENU_ROW_HEIGHT
+STARTMENU_FOOTER_HEIGHT = 2 + STARTMENU_FOOTER_GAP + 2 * STARTMENU_ROW_HEIGHT
 STARTMENU_HEIGHT = 2 * STARTMENU_MARGIN + STARTMENU_ENTRIES * STARTMENU_ROW_HEIGHT + STARTMENU_FOOTER_HEIGHT
 STARTMENU_PROGRAMS = 0
 STARTMENU_SETTINGS = 1
@@ -622,7 +622,7 @@ def startmenu_entry_point(image, entry):
 
 
 def startmenu_footer_point(image, action):
-    """The middle of Shut Down... (0), Restart... (1) or Screen Capture (2)."""
+    """The middle of Shut Down... (0) or Restart... (1)."""
     mx, my, mw, mh = startmenu_rect(image)
     footer_y = (my + STARTMENU_MARGIN + STARTMENU_ENTRIES * STARTMENU_ROW_HEIGHT + 2 + STARTMENU_FOOTER_GAP
                 + action * STARTMENU_ROW_HEIGHT)
@@ -3699,7 +3699,24 @@ def scenario_screen_capture(s):
     s.qmp.move_to(x, y)
     s.qmp.click()
     menu = wait_menu_open(s, "capture-start-menu")
-    x, y = startmenu_footer_point(menu, 2)
+    mx, my, mw, mh = startmenu_rect(menu)
+    if find_text(menu, (mx, my, mx + mw, my + mh), "Screen Capture", TEXT, FACE)[0] is not None:
+        raise Failure("Screen Capture still appears in Start's top-level menu")
+    s.qmp.move_to(*startmenu_entry_point(menu, STARTMENU_SETTINGS))
+    s.qmp.click()
+    deadline = time.monotonic() + 15
+    while True:
+        settings = s.shot("capture-settings-menu")
+        label = find_in_submenu(settings, "Screen Capture")
+        if label is not None:
+            break
+        if time.monotonic() >= deadline:
+            raise Failure("Settings did not list Screen Capture")
+        time.sleep(0.5)
+    icon = settings.crop((label[0] - 23, label[1] - 5, label[0] - 4, label[1] + 15))
+    if (0x21, 0x78, 0x9b) not in {colour for _, colour in icon.getcolors()}:
+        raise Failure("Screen Capture is missing its blue display icon")
+    x, y = label[0] + 15, label[1] + 4
     s.qmp.move_to(x, y)
     s.qmp.click()
     select((x - 14, y - 9), (x + 14, y + 9), "capture-from-menu")

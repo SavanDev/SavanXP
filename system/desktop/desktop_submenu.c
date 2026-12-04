@@ -12,7 +12,8 @@
  * The Start menu's cascade: the popup that opens to the right of Programs or
  * Settings (docs/desktop/START_MENU.md). One level only: Programs lists every
  * group of progman's catalog except Settings, each under a grey header with
- * its items; Settings lists the Settings group's items, with no header.
+ * its items. Settings lists Screen Capture and the Settings group's items
+ * without a header.
  *
  * It lives in the tray popups' window (window id 3): a process has four owned
  * windows and the desktop uses them all, and the tray popups never need to be
@@ -46,7 +47,7 @@
 #define SUBMENU_TEXT_PAD 18
 #define SUBMENU_MIN_WIDTH 140
 #define SUBMENU_MAX_WIDTH 320
-#define SUBMENU_MAX_ROWS (PROGMAN_MAX_GROUPS + PROGMAN_MAX_ITEMS)
+#define SUBMENU_MAX_ROWS (PROGMAN_MAX_GROUPS + PROGMAN_MAX_ITEMS + 1)
 /* The arrow strips of an overflowing list, and how fast resting on one
  * scrolls it: 8 pixels every 40 ms, a row in about a tenth of a second. */
 #define SUBMENU_SCROLL_STRIP_HEIGHT 12
@@ -58,6 +59,7 @@
 
 #define SUBMENU_ROW_HEADER 0
 #define SUBMENU_ROW_ITEM 1
+#define SUBMENU_ROW_CAPTURE 2
 
 /* The progman group whose items Settings lists; every other group is a
  * program group. */
@@ -86,8 +88,15 @@ static unsigned long g_next_scroll_ms = 0;
 static int g_hot_row = -1;
 static int g_pressed_row = -1;
 static uint32_t g_last_buttons = 0;
-/* A program was launched: closing the cascade closes the Start menu too. */
-static int g_launched = 0;
+/* A selection closes Start after the cascade has detached. */
+enum submenu_selection
+{
+    SUBMENU_SELECTION_NONE,
+    SUBMENU_SELECTION_PROGRAM,
+    SUBMENU_SELECTION_CAPTURE,
+};
+
+static enum submenu_selection g_selection;
 /* A right click on a program: the row pressed, and the program its context
  * menu is about, kept by path since the catalog may be rebuilt under it. */
 static int g_right_pressed_row = -1;
@@ -157,13 +166,17 @@ static int group_in_source(const struct progman_group *group, int source)
     return source == DESKTOP_SUBMENU_SETTINGS ? group_is_settings(group) : !group_is_settings(group);
 }
 
-/* The rows `source` shows: a header per group only in Programs. */
+/* Programs groups have headers. The capture command is part of Settings. */
 static int build_rows(int source, struct submenu_row *rows, int capacity)
 {
     int count = 0;
     int group;
     int item;
 
+    if (source == DESKTOP_SUBMENU_SETTINGS && capacity > 0)
+    {
+        rows[count++] = (struct submenu_row){SUBMENU_ROW_CAPTURE, -1, -1};
+    }
     for (group = 0; group < progman_group_count(); ++group)
     {
         const struct progman_group *info = progman_group_at(group);
@@ -240,6 +253,11 @@ static int row_top(int index)
     return top;
 }
 
+static const struct progman_item *row_program(const struct submenu_row *row)
+{
+    return row->kind == SUBMENU_ROW_ITEM ? progman_group_item_at(row->group, row->item) : 0;
+}
+
 static const char *row_label(const struct submenu_row *row)
 {
     if (row->kind == SUBMENU_ROW_HEADER)
@@ -248,12 +266,12 @@ static const char *row_label(const struct submenu_row *row)
 
         return (group != 0 && group->name[0] != '\0') ? group->name : "Programs";
     }
-    else
+    if (row->kind == SUBMENU_ROW_CAPTURE)
     {
-        const struct progman_item *item = progman_group_item_at(row->group, row->item);
-
-        return item != 0 ? item->name : "";
+        return "Screen Capture";
     }
+    const struct progman_item *item = row_program(row);
+    return item != 0 ? item->name : "";
 }
 
 /* The view is the whole inside of the frame: no banner, no footer. */
@@ -319,7 +337,7 @@ static int submenu_open(void)
     g_hot_row = -1;
     g_pressed_row = -1;
     g_last_buttons = 0;
-    g_launched = 0;
+    g_selection = SUBMENU_SELECTION_NONE;
     g_right_pressed_row = -1;
     return 0;
 }
@@ -371,16 +389,21 @@ static void program_command(int id)
 
 static void submenu_close(void)
 {
-    int launched = g_launched;
+    enum submenu_selection selection = g_selection;
 
-    g_launched = 0;
+    g_selection = SUBMENU_SELECTION_NONE;
     g_right_pressed_row = -1;
     /* The program's context menu goes with the cascade it is about. */
     desktop_close_context_menu();
     desktop_startmenu_submenu_closed();
-    if (launched)
+    if (selection != SUBMENU_SELECTION_NONE)
     {
         desktop_close_popups();
+    }
+    if (selection == SUBMENU_SELECTION_CAPTURE)
+    {
+        const struct savanxp_wm_shell_request request = {.action = SAVANXP_WM_SHELL_CAPTURE};
+        desktop_shell_request(&request);
     }
 }
 
@@ -428,7 +451,7 @@ static int item_hit(int x, int y)
 
         if (relative < height)
         {
-            return g_rows[index].kind == SUBMENU_ROW_ITEM ? index : -1;
+            return g_rows[index].kind == SUBMENU_ROW_HEADER ? -1 : index;
         }
         relative -= height;
     }
@@ -499,11 +522,16 @@ static uint32_t submenu_pointer(struct desktop_surface *gfx, const struct savanx
     {
         if (row >= 0 && row == g_pressed_row)
         {
-            const struct progman_item *item = progman_group_item_at(g_rows[row].group, g_rows[row].item);
+            const struct progman_item *item = row_program(&g_rows[row]);
 
-            if (item != 0 && desktop_launch(item->path, item->launch_flags) >= 0)
+            if (g_rows[row].kind == SUBMENU_ROW_CAPTURE)
             {
-                g_launched = 1;
+                g_selection = SUBMENU_SELECTION_CAPTURE;
+                actions |= DESKTOP_ACTION_CLOSE;
+            }
+            else if (item != 0 && desktop_launch(item->path, item->launch_flags) >= 0)
+            {
+                g_selection = SUBMENU_SELECTION_PROGRAM;
                 actions |= DESKTOP_ACTION_CLOSE;
             }
         }
@@ -519,7 +547,7 @@ static uint32_t submenu_pointer(struct desktop_surface *gfx, const struct savanx
         int origin_x;
         int origin_y;
         const struct progman_item *item =
-            (row >= 0 && row == g_right_pressed_row) ? progman_group_item_at(g_rows[row].group, g_rows[row].item) : 0;
+            (row >= 0 && row == g_right_pressed_row) ? row_program(&g_rows[row]) : 0;
 
         if (item != 0 && desktop_popup_origin(DESKTOP_POPUP_SUBMENU, &origin_x, &origin_y) == 0)
         {
@@ -613,6 +641,23 @@ static void draw_icon(struct sx_painter *painter, const struct desktop_embedded_
         (icon->width > SUBMENU_ICON_SIZE || icon->height > SUBMENU_ICON_SIZE) ? SX_SCALE_BILINEAR : SX_SCALE_NEAREST);
 }
 
+/* A miniature display with a white crop frame over its blue screen. */
+static void draw_capture_icon(struct sx_painter *painter, int x, int y)
+{
+    sx_painter_fill_rect(painter, sx_rect_make(x, y + 1, 16, 12), 0x243747u);
+    sx_painter_fill_rect(painter, sx_rect_make(x + 1, y + 2, 14, 10), 0x9cb8cbu);
+    sx_painter_fill_rect(painter, sx_rect_make(x + 2, y + 3, 12, 8), 0x21789bu);
+    sx_painter_fill_rect(painter, sx_rect_make(x + 6, y + 13, 4, 2), 0x5a6e7eu);
+    sx_painter_fill_rect(painter, sx_rect_make(x + 4, y + 15, 8, 1), 0x243747u);
+
+    sx_painter_hline(painter, x + 4, y + 4, 3, 0xffffffu);
+    sx_painter_hline(painter, x + 9, y + 4, 3, 0xffffffu);
+    sx_painter_hline(painter, x + 4, y + 9, 3, 0xffffffu);
+    sx_painter_hline(painter, x + 9, y + 9, 3, 0xffffffu);
+    sx_painter_fill_rect(painter, sx_rect_make(x + 4, y + 5, 1, 4), 0xffffffu);
+    sx_painter_fill_rect(painter, sx_rect_make(x + 11, y + 5, 1, 4), 0xffffffu);
+}
+
 static void draw_up_arrow(struct sx_painter *painter, struct sx_rect rect, uint32_t colour)
 {
     sxchrome_draw_arrow(painter, rect, SXCHROME_ARROW_UP, colour);
@@ -654,35 +699,38 @@ static void paint_row(struct sx_painter *painter, int index, struct sx_rect rect
     }
     else
     {
-        const struct progman_item *item = progman_group_item_at(row->group, row->item);
-        const struct desktop_embedded_bitmap *icon;
+        const struct progman_item *item = row_program(row);
         int selected = (index == g_hot_row);
-        int text_x = rect.x + SUBMENU_ICON_GAP + SUBMENU_ICON_SIZE + SUBMENU_ICON_GAP;
+        int icon_x = rect.x + SUBMENU_ICON_GAP;
+        int icon_y = rect.y + (rect.height - SUBMENU_ICON_SIZE) / 2;
+        int text_x = icon_x + SUBMENU_ICON_SIZE + SUBMENU_ICON_GAP;
 
-        if (item == 0)
-        {
-            return;
-        }
         sx_painter_fill_rect(painter, rect, selected ? SXGUI_COLOR_SELECT : SXGUI_COLOR_FACE);
-        /* The 16x16 drawing first, the size this menu shows; the large one is
-         * reduced only when the binary has no small icon. */
-        icon = progman_item_icon_small(item);
-        if (icon == 0)
+        if (row->kind == SUBMENU_ROW_CAPTURE)
         {
-            icon = progman_item_icon(item);
+            draw_capture_icon(painter, icon_x, icon_y);
         }
-        if (icon == 0)
+        else if (item != 0)
         {
-            icon = desktop_icon_small((enum desktop_icon_id)item->icon_id);
+            /* Prefer the native 16x16 drawing for this menu. */
+            const struct desktop_embedded_bitmap *icon = progman_item_icon_small(item);
+            if (icon == 0)
+            {
+                icon = progman_item_icon(item);
+            }
+            if (icon == 0)
+            {
+                icon = desktop_icon_small((enum desktop_icon_id)item->icon_id);
+            }
+            draw_icon(painter, icon, icon_x, icon_y);
         }
-        draw_icon(painter, icon, rect.x + SUBMENU_ICON_GAP, rect.y + (rect.height - SUBMENU_ICON_SIZE) / 2);
         if (sx_painter_push_clip(painter, sx_rect_make(text_x, rect.y, rect.x + rect.width - 2 - text_x, rect.height)))
         {
             sx_painter_draw_text(
                 painter,
                 text_x,
                 text_y,
-                item->name,
+                row_label(row),
                 selected ? SXGUI_COLOR_SELECT_TEXT : SXGUI_COLOR_TEXT);
             sx_painter_pop_clip(painter);
         }

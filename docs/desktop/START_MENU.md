@@ -14,7 +14,6 @@ mouse only.
 |  |------------------|  | [] Calculator    |
 |  | [] Shut Down...  |  | ...              |
 |  | [] Restart...    |  +------------------+
-|  | [] Screen Capture|
 +--+------------------+
 ```
 
@@ -24,20 +23,20 @@ mouse only.
   (see [Shortcuts](#shortcuts)).
 - **Programs ▸**: a cascade with every group of progman's catalog except
   Settings. Each group appears under a grey header, followed by its items.
-- **Settings ▸**: a cascade with the items of the `Settings` group and no
-  header. The entry exists only while that group has something in it.
+- **Settings ▸** lists **Screen Capture** alongside the applets in the
+  `Settings` group. Selecting Screen Capture closes both menus and starts a
+  [rectangular capture](SCREEN_CAPTURE.md).
 - **Shut Down...** and **Restart...**: these open the Shut Down dialog
   (`desktop_shutdown.c`) with that option chosen.
-- **Screen Capture** closes the menu and starts a [rectangular capture](SCREEN_CAPTURE.md).
 
-The catalog is progman's (`progman_registry.h`), so the menu and Program
-Manager always agree. A program asks for a place with `category=` in its
+Progman's catalog supplies the applets to both Start and Program Manager.
+A program asks for a place with `category=` in its
 `.sxres` ([SXE_FORMAT.md](../userland/SXE_FORMAT.md)). The control-panel
 applets (Display Properties, Mouse Properties, Sound, Add/Remove Programs,
 System Properties) declare `category=Settings`, the way Windows 95 kept its
 Control Panel out of Programs. Any other category is a Programs group. Moving
 a program between the two cascades is a change to its manifest, not to the
-menu.
+menu. Screen Capture is a built-in desktop command in Settings.
 
 ## Shortcuts
 

@@ -1,10 +1,10 @@
 # Screen Capture
 
 Press **Print Screen** to capture the whole graphical display. Press
-**Win+Shift+S** or choose **Screen Capture** in Start to drag a rectangle over
-a frozen image of the desktop. Release the left button to accept the region
-or press **Esc** to cancel. A drag with no area leaves the selector open for
-another attempt.
+**Win+Shift+S** or choose **Start → Settings → Screen Capture** to drag a
+rectangle over a frozen image of the desktop. Release the left button to
+accept the region or press **Esc** to cancel. A drag with no area leaves the
+selector open for another attempt.
 
 **Save Capture As** proposes a timestamped name in the user's profile.
 Choose a destination and save a 24-bit BMP. Cancel closes the capture tool.
@@ -14,8 +14,8 @@ it uses the resolution active when the capture began.
 
 ## Desktop integration
 
-`windowd` owns the capture hotkeys and selection input. Start closes its
-popup before the trusted desktop requests a region. `windowd` commits that
+`windowd` owns the capture hotkeys and selection input. Start closes both
+menus before the trusted desktop requests a region. `windowd` commits that
 scene before asking `compositord` to freeze it. An elevation prompt takes
 priority and dismisses any selector in progress. Leaving the session or
 changing the display mode also cancels selection.
