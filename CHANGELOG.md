@@ -578,6 +578,7 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **The Win32 DLLs and test programs link with Debian Clang/LLVM.**
 - **The Doom persistence check fails if the build removes or changes an installed file.**
   `tools/verify_doom_persistence.sh` checks the rebuilt image against the original hashes.
 

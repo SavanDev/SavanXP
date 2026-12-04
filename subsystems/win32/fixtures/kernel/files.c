@@ -419,7 +419,11 @@ static void times(void) {
             say(" back ");
             say_result(SystemTimeToFileTime(&t, &back));
             say(" ");
-            say_yes(quad(&back) == instants[i] - instants[i] % 10000ull);
+            /* 2^32 modulo 10000 is 7296; keep the remainder arithmetic in 32 bits. */
+            const DWORD hi = (DWORD)(instants[i] >> 32);
+            const DWORD lo = (DWORD)instants[i];
+            const DWORD remainder = ((hi % 10000u) * 7296u + lo % 10000u) % 10000u;
+            say_yes(quad(&back) == instants[i] - remainder);
         } else {
             say("failed");
             say_error();
