@@ -520,7 +520,7 @@ def main() -> int:
                     host_result.append((0, f"visual scenario {args.visual_scenario} passed "
                                            f"({len(paths)} screenshots)"))
                 else:
-                    paths = run_taskbar_actions(qmp_path, shots_dir, args.ready_wait)
+                    paths = run_taskbar_actions(qmp_path, shots_dir, args.ready_wait, log_path)
                     host_result.append((0, f"host taskbar assertions passed ({len(paths)} screenshots)"))
             except Exception as exc:  # host driver errors are smoke failures
                 host_result.append((1, f"host driver failed: {exc}"))

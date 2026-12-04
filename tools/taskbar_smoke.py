@@ -9,7 +9,7 @@ from pathlib import Path
 from PIL import Image
 
 from qmp_client import QmpClient
-from shoot_session import Qmp
+from shoot_session import Qmp, Session, audio_state, parse_tasklist
 
 
 class TaskbarSmokeError(RuntimeError):
@@ -233,7 +233,34 @@ def _run_from_console(client: QmpClient, output_dir: Path, command: str) -> None
     time.sleep(25.0)
 
 
-def run_taskbar_actions(qmp_path: Path, output_dir: Path, ready_wait: float) -> list[Path]:
+def _expect_system_state(qmp_path: Path, output_dir: Path, serial: Path) -> None:
+    """What the clicks did, asked of the system rather than read off pixels.
+
+    The taskbar's second click minimized Notepad and left Calculator on
+    screen; the volume popup's drag set the master to 50 and its speaker
+    muted it. One query reads both: tasklist from the WM, `volume` from the
+    kernel. Which window is ACTIVE stays with the buttons' bevels: the
+    query's own Command Prompt takes the focus while it asks.
+    """
+    session = Session(Qmp(qmp_path), output_dir, serial)
+    try:
+        master, _, lines = audio_state(session, "tasklist", streams_too=False)
+    finally:
+        session.qmp.sock.close()
+    tasks = {title: words for title, words in parse_tasklist("\n".join(lines))}
+    for title, minimized in (("Notepad", True), ("Calculator", False)):
+        if title not in tasks:
+            raise TaskbarSmokeError(f"tasklist has no {title} window: {sorted(tasks)}")
+        if ("minimized" in tasks[title]) != minimized:
+            raise TaskbarSmokeError(f"the active button's click left {title} "
+                                    f"{'not ' if minimized else ''}minimized")
+    if master["volume"] != 50:
+        raise TaskbarSmokeError(f"drag: the master volume is {master['volume']}, expected 50")
+    if not master["muted"]:
+        raise TaskbarSmokeError("mute: the master is not muted")
+
+
+def run_taskbar_actions(qmp_path: Path, output_dir: Path, ready_wait: float, serial: Path) -> list[Path]:
     output_dir.mkdir(parents=True, exist_ok=True)
     if ready_wait:
         time.sleep(ready_wait)
@@ -422,4 +449,5 @@ def run_taskbar_actions(qmp_path: Path, output_dir: Path, ready_wait: float) -> 
         # x=1200..1215, y=779..794.
         _expect_icon(ninth, VOLUME_MUTED_ICON, 1200, 779, "mute: taskbar glyph did not switch")
 
+    _expect_system_state(qmp_path, output_dir, serial)
     return screenshots

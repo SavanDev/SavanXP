@@ -198,6 +198,10 @@ say), and `Session.query` runs commands in a Command Prompt with their output
 on `/dev/serial` and returns it (`Session.ls` lists folders with it). `sh` reads
 a command line of 255 characters at most and drops the rest, so `query` refuses
 a longer one; a `cd` among its commands shortens the paths of the rest.
+`tasklist` in a query names every window, with its title and whether it is
+minimized or maximized (`parse_tasklist` reads its table); it cannot say which
+window was active, because the query's own Command Prompt has the focus while
+it asks.
 
 ## First boot
 

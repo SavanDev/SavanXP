@@ -26,8 +26,9 @@ changes not released yet; each released version has its own file in
   [The task list without a window](docs/desktop/WM_SUBSYSTEM.md#the-task-list-without-a-window).
 - **Visual scenarios ask the system instead of the screen: `Session.query` runs commands with their output on
   `/dev/serial` and `Session.wait_serial` waits for a program's log line.** `desktop-paste-smoke`,
-  `desktop-drag-smoke`, `volume-popup-offline`, `sound-smoke`, `sound-capture-smoke` and `audio-ports-offline`
-  decide by them. [Running in QEMU](docs/build/DEVELOPING.md#running-in-qemu).
+  `desktop-drag-smoke`, `image-assoc-smoke`, `mediaplayer-noport`, `taskbar-smoke`, `usb-mouse-smoke` and the four
+  audio smokes (`volume-popup-offline`, `sound-smoke`, `sound-capture-smoke`, `audio-ports-offline`) decide by them.
+  [Running in QEMU](docs/build/DEVELOPING.md#running-in-qemu).
 - **The desktop cuts, copies and pastes files: Cut, Copy and Paste in the icon and background menus, Ctrl+X, Ctrl+C,
   Ctrl+V, Paste on a folder's icon, the cut icon faded and a progress dialog with Cancel**, with Files' formats and
   copy engine, so either pastes what the other copied. [Cut, Copy and Paste](docs/desktop/DESKTOP_ICONS.md#cut-copy-and-paste).

@@ -265,6 +265,23 @@ class Qmp(object):
 STATS_LINE = re.compile(r"^[a-z0-9]+-stats: ")
 # The longest command line sh takes whole: its buffer is 256 bytes.
 SH_LINE_MAX = 255
+# A line of tasklist's table: "PID  STATUS  TITLE", the status being "-" or
+# words separated by commas (system/tasklist/tasklist.c).
+TASKLIST_LINE = re.compile(r"^(\d+) +(\S+) +(.*)$")
+
+
+def parse_tasklist(text):
+    """The windows in tasklist's output: [(title, set of status words)].
+
+    Other lines in the same answer (a header, another command's output) are
+    skipped."""
+    tasks = []
+    for line in text.split("\n"):
+        match = TASKLIST_LINE.match(line)
+        if match:
+            words = set() if match.group(2) == "-" else set(match.group(2).split(","))
+            tasks.append((match.group(3), words))
+    return tasks
 
 
 class Session(object):
@@ -1575,24 +1592,52 @@ def scenario_display(s):
 
 
 def scenario_image_assoc(s):
-    """Open/Edit from Files, real desktop images and document shortcuts."""
+    """Open/Edit from Files, real desktop images and document shortcuts.
+
+    The verdict is the WM's own list (tasklist): each action has to leave
+    the right program holding the right file, "<file> - Image Viewer" or
+    "<file> - Paint". The screen only finds what to click and counts the
+    taskbar's buttons, to know when a window came up. The windows stay
+    open, so one query per phase reads them all.
+    """
     area = (0, 0, 1280, 770)
     menu_point = [0, 0]
 
-    def expect_app(name, path, viewer):
+    def task_count(image):
+        # A button's top-left edge is white (raised) or grey (sunken); the
+        # bare strip is face grey.
+        count = 0
+        while True:
+            x, y, w, h = button_rect(image, count)
+            if image.getpixel((x, y)) not in (LIGHT, SHADOW):
+                return count
+            count += 1
+
+    def wait_tasks(count, label):
         deadline = time.time() + 35
         while True:
-            image = s.shot(name)
-            text = "Actual Size" if viewer else path + " | Pencil | undo 0"
-            if find_text(image, area, text, TEXT, FACE, solid_only=True)[0] is not None:
-                break
+            got = task_count(s.shot("assoc-tasks"))
+            if got == count:
+                return
             if time.time() >= deadline:
-                raise Failure("association did not open the expected program/document: " + text)
+                raise Failure("%s: the taskbar shows %d windows, expected %d" % (label, got, count))
             time.sleep(1)
-        if viewer:
-            expect_text(image, area, path.rsplit("/", 1)[-1], TEXT, FACE, "viewer opened the selected image")
-            expect_text(image, area, "16 x 16 pixels", TEXT, FACE, "viewer decoded the associated image")
-        return image
+
+    def click_task(index):
+        x, y, w, h = button_rect(s.shot("assoc-task-click"), index)
+        s.qmp.move_to(x + w // 2, y + h // 2)
+        s.qmp.click()
+        time.sleep(1.5)
+
+    def documents(text):
+        # Only the windows holding a file.
+        return sorted(title for title, _ in parse_tasklist(text)
+                      if title.endswith(" - Image Viewer") or title.endswith(" - Paint"))
+
+    def expect_documents(text, expected, label):
+        got = documents(text)
+        if got != sorted(expected):
+            raise Failure("%s: the open documents are %s, expected %s" % (label, got, sorted(expected)))
 
     def select_file(name, right=False):
         # Home selects "..", leaving every fixture name on the white field.
@@ -1618,35 +1663,39 @@ def scenario_image_assoc(s):
             raise Failure("the popup did not select its enabled " + label + " action")
         s.qmp.tap("ret", pause=2)
 
-    def close_app():
-        s.qmp.chord("alt", "f4")
-        time.sleep(1.5)
-
+    # Files is the first window; every document it opens adds one, and its
+    # own button brings it back on top for the next action.
     s.run("filesapp /imgview-test")
     files_choose_view(s, s.shot("assoc-files"), "Details")
-    for name in ("01-bitmap.BMP", "03-colour.JpEg"):
+    wait_tasks(1, "Files")
+    for count, name in enumerate(("01-bitmap.BMP", "03-colour.JpEg"), start=2):
         select_file(name)
         s.qmp.tap("ret", pause=2)
-        expect_app("assoc-files-open", "/imgview-test/" + name, True)
-        close_app()
+        wait_tasks(count, "Files opened " + name)
+        click_task(0)
     select_file("01-bitmap.BMP", right=True)
     menu_action("Edit", 2)
-    expect_app("assoc-files-edit", "/imgview-test/01-bitmap.BMP", False)
-    close_app()
+    wait_tasks(4, "Files edited 01-bitmap.BMP")
+    click_task(0)
     select_file("01-bitmap.BMP", right=True)
     menu_action("Send To Desktop", 3)
-    image = s.shot("assoc-shortcut-created")
-    expect_text(image, area, "Shortcut created on the desktop.", TEXT, FACE, "Send To Desktop created a document shortcut")
-    close_app()  # Files: leave the desktop's own menu visible to the test.
-    image = s.shot("assoc-files-closed")
-    if find_text(image, area, "Address", TEXT, FACE)[0] is not None:
-        raise Failure("Files stayed open before the desktop association checks")
 
     # Only the disposable run disk changes. Keep short names so the desktop
     # label itself remains a useful target independent of its assigned cell.
-    s.open_console()
-    s.qmp.type_line("cp /imgview-test/02-colour.png /users/user/Desktop/Assoc.png; mv /users/user/Desktop/01-bitmap.BMP.sxlnk /users/user/Desktop/AssocLink.sxlnk; exit")
-    s.qmp.tap("ret", pause=5)
+    # tasklist and ls in one answer: no tasklist line is a bare file name.
+    text = s.query("cd /users/user/Desktop; tasklist; ls; "
+                   "cp /imgview-test/02-colour.png Assoc.png; mv 01-bitmap.BMP.sxlnk AssocLink.sxlnk")
+    expect_documents(text,
+                     ["01-bitmap.BMP - Image Viewer", "03-colour.JpEg - Image Viewer", "01-bitmap.BMP - Paint"],
+                     "Files' Open and Edit")
+    if "01-bitmap.BMP.sxlnk" not in text.split("\n"):
+        raise Failure("Send To Desktop did not create /users/user/Desktop/01-bitmap.BMP.sxlnk")
+
+    # Four windows: the console's exit leaves Files on top, then the rest.
+    for _ in range(4):
+        s.qmp.chord("alt", "f4")
+        time.sleep(1.5)
+    wait_tasks(0, "closing Files and its documents")
 
     def desktop_icon(name, right=False):
         s.qmp.move_to(1100, 80)
@@ -1666,26 +1715,33 @@ def scenario_image_assoc(s):
             s.qmp.click("right")
         return origin
 
+    def opened(count, label):
+        # The new window is active: its own button minimizes it, and the
+        # desktop's icons are in reach again.
+        wait_tasks(count, label)
+        click_task(count - 1)
+
     desktop_icon("Assoc.png")
     for _ in range(2):
         s.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": True, "button": "left"}}])
         time.sleep(0.06)
         s.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": False, "button": "left"}}])
         time.sleep(0.1)
-    expect_app("assoc-desktop-double-click", "/users/user/Desktop/Assoc.png", True)
-    close_app()
+    opened(1, "double click on Assoc.png")
     desktop_icon("Assoc.png", right=True)
     menu_action("Edit", 2)
-    expect_app("assoc-desktop-edit", "/users/user/Desktop/Assoc.png", False)
-    close_app()
+    opened(2, "Edit on Assoc.png")
     desktop_icon("AssocLink", right=True)
     menu_action("Open", 1)
-    expect_app("assoc-shortcut-open", "/imgview-test/01-bitmap.BMP", True)
-    close_app()
+    opened(3, "Open on the AssocLink shortcut")
     desktop_icon("AssocLink", right=True)
     menu_action("Edit", 2)
-    expect_app("assoc-shortcut-edit", "/imgview-test/01-bitmap.BMP", False)
-    close_app()
+    opened(4, "Edit on the AssocLink shortcut")
+    # The shortcut's windows hold its target: 01-bitmap.BMP, not AssocLink.
+    expect_documents(s.query("tasklist"),
+                     ["Assoc.png - Image Viewer", "Assoc.png - Paint",
+                      "01-bitmap.BMP - Image Viewer", "01-bitmap.BMP - Paint"],
+                     "the desktop's Open and Edit")
 
 
 def scenario_imgview(s):
@@ -4970,39 +5026,32 @@ def scenario_mediaplayer_fullscreen(s):
 
 
 def scenario_mediaplayer_unavailable(s):
-    """El reproductor sin su motor: tiene que abrir una ventana y explicar.
+    """The player without its engine opens a window and says why.
 
-    Se lanza desde el lanzador, no ejecutandolo a mano, porque la mitad de lo que se
-    comprueba aqui es que la entrada exista y se pueda abrir: la posicion que usa
-    open_mediaplayer() es una afirmacion sobre el catalogo, y este escenario es lo
-    que la hace verdad.
-
-    Antes quitaba el binario del port y el aviso lo ponia el lanzador. Ya no hay
-    lanzador --el reproductor es un programa del arbol-- y lo que falta es la
-    LIBRERIA, asi que el aviso lo pone el propio reproductor desde run_window. Es el
-    mismo texto en el mismo sitio, y el escenario que lo cubre ahora es el que
-    verifica que el reproductor sobreviva a su motor faltante.
-
-    Se afirma el TEXTO de la ventana y no el rotulo de la barra de tareas. El rotulo
-    son 14 pixeles con la fuente actual y no detecta ni un cambio de fuente (esta
-    medido y escrito en scenario_taskbar); el aviso son dos lineas, y ademas es lo
-    unico que el reproductor pinta cuando no hay motor.
+    The verdict that it survived is the WM's list: the player's window is a
+    task and it is not hung (tasklist). What the window says is only on
+    screen, so its two lines are the drawing check; the same message on
+    stdout, without a window, is mediaplayer-nolib.
     """
     s.open_mediaplayer()
-    image = s.shot("mediaplayer-sin-motor")
+    text = s.query("tasklist")
+    players = [words for title, words in parse_tasklist(text) if title == "Media Player"]
+    if len(players) != 1:
+        raise Failure("tasklist does not list one Media Player window:\n" + text)
+    if "not-responding" in players[0]:
+        raise Failure("the player without its engine is not responding")
+    image = s.shot("mediaplayer-no-engine")
     area = (0, 0, image.width, image.height)
-    # El aviso se pinta en ROJO sobre el NEGRO del area de video, no en el color de
-    # texto del toolkit: es g.message, y mediaplayer.c lo dibuja con
-    # gfx_rgb(230, 120, 110) porque es un error (la misma pinta "Cannot open ...").
-    # Con TEXT/FIELD --que es lo que-pinaban los textos-- la busqueda da 0 de 335.
+    # The warning is g.message, painted red on the video area's black
+    # (gfx_rgb(230, 120, 110) in mediaplayer.c), not the toolkit's text colour.
     WARNING = (230, 120, 110)
     expect_text(
         image, area, "libffmpeg", WARNING, (0, 0, 0),
-        "el aviso nombra la libreria que falta",
+        "the warning names the missing library",
     )
     expect_text(
         image, area, "reproduccion", WARNING, (0, 0, 0),
-        "el aviso dice que no hay motor de reproduccion",
+        "the warning says there is no playback engine",
     )
 
 
