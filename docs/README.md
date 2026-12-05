@@ -7,6 +7,11 @@ together and why.
 Anything that has to stay true for the future of the OS lives here, not in a
 changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
 
+## Audits — `audits/`
+
+- [`AUDIT_REPORT.md`](audits/AUDIT_REPORT.md) — the independent integrity audit,
+  its findings, and the fixes and regression checks for file and image preservation.
+
 ## Build — `build/`
 
 - [`DEVELOPING.md`](build/DEVELOPING.md) — the developer guide that used to be
