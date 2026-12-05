@@ -578,6 +578,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **The Doom persistence check fails if the build removes or changes an installed file.**
+  `tools/verify_doom_persistence.sh` checks the rebuilt image against the original hashes.
+
 - **Web Viewer uses the system DNS for web addresses, including DNS from USB
   tethering.** Explicit overrides still work. Use `dns://auto` to clear one.
 

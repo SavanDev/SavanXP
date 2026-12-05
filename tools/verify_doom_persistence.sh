@@ -114,22 +114,18 @@ printf 'savegame payload\n' > "$DATA_STAGE/games/doom/savegames/regression.sav"
     --cli "$TEMP/tools/sxfs-cli" \
     --sectors "${SAVANXP_SXFS_SECTORS:-2097152}"
 
-EXTRACT="$TEMP/extracted"
-"$TEMP/tools/sxfs-cli" extract "$TEMP/disk.img" "$EXTRACT" >/dev/null
-for path in bin/doomgeneric games/doom/"$(basename -- "$WAD_PATH")" games/doom/default.cfg games/doom/doomgenericdoom.cfg games/doom/savegames/regression.sav; do
-    [[ -f "$EXTRACT/$path" ]] || { echo "verify-doom: missing $path after install" >&2; exit 1; }
-done
-before_doom=$(sha256sum "$EXTRACT/bin/doomgeneric" | cut -d' ' -f1)
-before_wad=$(sha256sum "$EXTRACT/games/doom/$(basename -- "$WAD_PATH")" | cut -d' ' -f1)
-before_cfg=$(sha256sum "$EXTRACT/games/doom/default.cfg" | cut -d' ' -f1)
-before_doom_cfg=$(sha256sum "$EXTRACT/games/doom/doomgenericdoom.cfg" | cut -d' ' -f1)
-before_save=$(sha256sum "$EXTRACT/games/doom/savegames/regression.sav" | cut -d' ' -f1)
+DOOM_PATHS=(
+    bin/doomgeneric
+    "games/doom/$(basename -- "$WAD_PATH")"
+    games/doom/default.cfg
+    games/doom/doomgenericdoom.cfg
+    games/doom/savegames/regression.sav
+)
+"$TEMP/tools/sxfs-cli" extract "$TEMP/disk.img" "$TEMP/before" >/dev/null
+(cd "$TEMP/before" && sha256sum -- "${DOOM_PATHS[@]}") > "$TEMP/doom.sha256"
 
 "$ROOT/build.sh" build --jobs "$JOBS"
-"$TEMP/tools/sxfs-cli" extract "$TEMP/disk.img" "$EXTRACT" >/dev/null
-[[ "$(sha256sum "$EXTRACT/bin/doomgeneric" | cut -d' ' -f1)" == "$before_doom" ]]
-[[ "$(sha256sum "$EXTRACT/games/doom/$(basename -- "$WAD_PATH")" | cut -d' ' -f1)" == "$before_wad" ]]
-[[ "$(sha256sum "$EXTRACT/games/doom/default.cfg" | cut -d' ' -f1)" == "$before_cfg" ]]
-[[ "$(sha256sum "$EXTRACT/games/doom/doomgenericdoom.cfg" | cut -d' ' -f1)" == "$before_doom_cfg" ]]
-[[ "$(sha256sum "$EXTRACT/games/doom/savegames/regression.sav" | cut -d' ' -f1)" == "$before_save" ]]
+# The extractor leaves files already in its destination alone.
+"$TEMP/tools/sxfs-cli" extract "$TEMP/disk.img" "$TEMP/after" >/dev/null
+(cd "$TEMP/after" && sha256sum --check "$TEMP/doom.sha256")
 echo "Doom persistence: PASS"
