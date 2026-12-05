@@ -193,6 +193,8 @@ without erasing it. It never writes the partition table, so the root keeps its
 GPT partition UUID. It works on the image file or on the whole USB drive, with
 the same rules as `prepare-disk`: whole disk, volumes unmounted, QEMU closed,
 `sudo` only when the device asks for it.
+For an image file it holds the same exclusive sidecar lock as QEMU and the
+image synchronizer through validation, writes and any rollback.
 
 ```bash
 ./build.sh update-disk --image build/savanxp-installed.img
@@ -424,6 +426,8 @@ extracts reachable data, removes build-produced files from the carryover copy,
 rebuilds a same-size staging image, validates it, and retries with a recovery
 copy available. A failed apply or replacement leaves the original image
 available; a failed apply must be treated as suspect before reuse.
+Image copies preserve sparse extents where supported. An I/O error or a short
+read stops the copy before it can become a candidate or a recovery image.
 
 The `sxfs-cli check` and `extract` paths reject invalid directory entries,
 aliases, cycles, and unreachable allocated inodes rather than dropping data.
@@ -440,5 +444,5 @@ The regression case is external data, not only the freshly generated rootfs:
   --wad ports/doomgeneric/wad/doom1.wad
 ```
 
-The check confirms that `/bin/doomgeneric` and the WAD remain present after
-a normal rebuild.
+The check hashes `/bin/doomgeneric`, the WAD, configurations and a save file
+from fresh extractions before and after a normal rebuild.

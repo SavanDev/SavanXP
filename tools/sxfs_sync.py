@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import os
 import pwd
@@ -11,7 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from block_device import claim, configured_sudo, device_identity, geometry, write_at
@@ -209,6 +210,17 @@ def recovery_path(image: Path) -> Path:
     return image.with_name(image.name + ".pre-compact")
 
 
+def copy_extent(reader, writer, offset: int, length: int) -> None:
+    reader.seek(offset)
+    writer.seek(offset)
+    while length > 0:
+        chunk = reader.read(min(length, TRANSFER_SIZE))
+        if not chunk:
+            raise OSError(errno.EIO, "unexpected end of image", reader.name)
+        writer.write(chunk)
+        length -= len(chunk)
+
+
 def copy_preserving_holes(source: Path, destination: Path) -> None:
     """Copy an image file keeping its holes.
 
@@ -218,39 +230,30 @@ def copy_preserving_holes(source: Path, destination: Path) -> None:
     would de-sparsify the image and every build after it would rewrite the whole
     tail. SEEK_DATA/SEEK_HOLE walk the extents instead of the bytes.
 
-    This is a plain byte copy otherwise, so it behaves the same for an image
-    with no holes at all.
+    Filesystems without extent queries fall back to a plain byte copy.
     """
-    size = source.stat().st_size
     with source.open("rb") as reader, destination.open("wb") as writer:
+        size = os.fstat(reader.fileno()).st_size
         offset = 0
         while offset < size:
             try:
-                reader.seek(offset, os.SEEK_DATA)
-            except OSError:
-                break  # no data left; the rest of the file is a hole
-            data_start = reader.tell()
-            try:
-                reader.seek(data_start, os.SEEK_HOLE)
-            except OSError:
+                try:
+                    data_start = reader.seek(offset, os.SEEK_DATA)
+                except OSError as error:
+                    if error.errno != errno.ENXIO:
+                        raise
+                    if os.fstat(reader.fileno()).st_size < size:
+                        raise OSError(errno.EIO, "image shrank during copy", source) from error
+                    break  # There is no data at or beyond this offset.
+                data_end = min(reader.seek(data_start, os.SEEK_HOLE), size)
+            except OSError as error:
+                if error.errno not in (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS):
+                    raise
+                copy_extent(reader, writer, offset, size - offset)
                 break
-            data_end = min(reader.tell(), size)
-            reader.seek(data_start)
-            # El destino tiene que saltar al MISMO offset. Sin este seek los datos
-            # se escriben en secuencia desde el principio y la copia sale
-            # corrupta en cuanto la imagen tiene un hueco en medio, que es
-            # exactamente lo que produce un volumen grande: borrar un archivo
-            # deja un hueco donde estaba, y el siguiente archivo vive mas
-            # adelante. Con los datos usados en un solo prefijo (imagen chica
-            # recien creada) el error no se ve, y por eso pasaban las pruebas.
-            writer.seek(data_start)
-            remaining = data_end - data_start
-            while remaining > 0:
-                chunk = reader.read(min(remaining, 1 << 20))
-                if not chunk:
-                    break
-                writer.write(chunk)
-                remaining -= len(chunk)
+            if not offset <= data_start < data_end:
+                raise OSError(errno.EIO, "invalid image extent", source)
+            copy_extent(reader, writer, data_start, data_end - data_start)
             offset = data_end
         writer.truncate(size)
         writer.flush()
@@ -264,9 +267,22 @@ def make_recovery_copy(image: Path) -> Path:
     # A hard link would be cheaper, but an older QEMU or external tool could
     # still write through the original path. A separate copy keeps the recovery
     # image independent even if another process has the disk open.
-    copy_preserving_holes(image, backup)
-    fsync_file(backup)
+    staging = make_sibling(image, f"{backup.name}-", ".img")
+    try:
+        copy_preserving_holes(image, staging)
+        os.replace(staging, backup)
+    finally:
+        staging.unlink(missing_ok=True)
     return backup
+
+
+@contextmanager
+def image_lock(image: Path):
+    """Take the exclusive sidecar lock used by image tools and QEMU."""
+    lock_path = image.with_name(image.name + ".lock")
+    with lock_path.open("a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield
 
 
 def restore_recovery(backup: Path, image: Path) -> bool:
@@ -663,9 +679,7 @@ def main() -> int:
         raise SystemExit(f"sxfs: --image requires a regular file: {image}")
 
     image.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = image.with_name(image.name + ".lock")
-    with lock_path.open("a+") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    with image_lock(image):
         return sync_image(args, image, source, cli)
 
 

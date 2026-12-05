@@ -109,14 +109,15 @@ def update(fd: int, capacity: int, target: Path, args: argparse.Namespace, recov
 
 
 def update_image(image: Path, args: argparse.Namespace, recovery: Path) -> int:
-    fd = os.open(image, os.O_RDWR | os.O_NOFOLLOW)
-    try:
-        status = os.fstat(fd)
-        if not stat.S_ISREG(status.st_mode):
-            raise ValueError(f"{image} is not a regular disk image file")
-        return update(fd, status.st_size, image, args, recovery)
-    finally:
-        os.close(fd)
+    with sxfs_sync.image_lock(image):
+        fd = os.open(image, os.O_RDWR | os.O_NOFOLLOW)
+        try:
+            status = os.fstat(fd)
+            if not stat.S_ISREG(status.st_mode):
+                raise ValueError(f"{image} is not a regular disk image file")
+            return update(fd, status.st_size, image, args, recovery)
+        finally:
+            os.close(fd)
 
 
 def update_device(device: Path, args: argparse.Namespace, recovery: Path) -> int:

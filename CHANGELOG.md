@@ -581,6 +581,11 @@ changes not released yet; each released version has its own file in
 - **The Doom persistence check fails if the build removes or changes an installed file.**
   `tools/verify_doom_persistence.sh` checks the rebuilt image against the original hashes.
 
+- **Disk image copies stop on I/O errors and short reads.** Failed copies
+  cannot become staging or recovery images.
+- **`update-disk --image` waits for exclusive access to the image.** It holds
+  the same lock as QEMU and the image synchronizer through the update.
+
 - **Web Viewer uses the system DNS for web addresses, including DNS from USB
   tethering.** Explicit overrides still work. Use `dns://auto` to clear one.
 

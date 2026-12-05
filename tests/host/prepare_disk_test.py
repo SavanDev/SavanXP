@@ -2,6 +2,8 @@
 """Check the install layout, in-place updates and offline SxFS updates using disposable files."""
 
 import argparse
+import errno
+import fcntl
 import os
 import struct
 import subprocess
@@ -19,6 +21,72 @@ sys.path.insert(0, str(ROOT / "tools"))
 import prepare_disk
 import sxfs_sync
 import update_disk
+
+
+def check_image_copy_errors(work: Path) -> None:
+    image = work / "source.img"
+    image.write_bytes(b"header".ljust(4096, b"\0") + b"payload".ljust(4096, b"\0"))
+    expected = image.read_bytes()
+    open_path = Path.open
+
+    for fault in ("extent query", "short read", "unsupported"):
+        with image.open("rb") as reader:
+            def seek(offset: int, whence: int = os.SEEK_SET) -> int:
+                if whence == os.SEEK_DATA:
+                    if offset and fault == "extent query":
+                        raise OSError(errno.EIO, "injected extent query error")
+                    return reader.seek(offset)
+                if whence == os.SEEK_HOLE:
+                    if fault == "unsupported":
+                        raise OSError(errno.EINVAL, "injected unsupported extent query")
+                    return reader.seek(offset + 4096)
+                return reader.seek(offset, whence)
+
+            def read(size: int) -> bytes:
+                return b"" if fault == "short read" and reader.tell() >= 4096 else reader.read(size)
+
+            wrapped = Mock(wraps=reader, name="source")
+            wrapped.name = reader.name
+            wrapped.seek.side_effect = seek
+            wrapped.read.side_effect = read
+
+            def open_with_fault(path, *args, **kwargs):
+                return nullcontext(wrapped) if path == image else open_path(path, *args, **kwargs)
+
+            with patch.object(Path, "open", open_with_fault):
+                try:
+                    backup = sxfs_sync.make_recovery_copy(image)
+                except OSError as error:
+                    assert fault != "unsupported" and error.errno == errno.EIO
+                else:
+                    assert fault == "unsupported", f"image copy ignored {fault}"
+                    assert backup.read_bytes() == expected
+                    backup.unlink()
+            assert image.read_bytes() == expected
+            assert not list(work.glob("source.img.pre-compact*"))
+
+
+def check_image_update_lock(work: Path) -> None:
+    image = work / "locked.img"
+    image.touch()
+    lock_path = image.with_suffix(".img.lock")
+    lock_path.touch()
+    args = SimpleNamespace()
+    recovery = work / "recovery"
+
+    def update(fd, capacity, target, update_args, recovery_path):
+        assert (capacity, target, update_args, recovery_path) == (0, image, args, recovery)
+        with lock_path.open("a+") as contender:
+            try:
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 0
+        raise AssertionError("image updater entered the transaction without holding the lock")
+
+    with patch.object(update_disk, "update", side_effect=update):
+        assert update_disk.update_image(image, args, recovery) == 0
+    with lock_path.open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def check_gpt(image: Path) -> str:
@@ -274,6 +342,8 @@ def main() -> int:
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="savanxp-install-test-") as temporary:
         work = Path(temporary)
+        check_image_copy_errors(work)
+        check_image_update_lock(work)
         check_device_elevation(work)
         check_update_elevation(work)
         check_port_elevation(work)
