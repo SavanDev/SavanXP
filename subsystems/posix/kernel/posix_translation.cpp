@@ -666,14 +666,14 @@ int truncate_path(process::Process& proc, const char* path, uint64_t size) {
     return 0;
 }
 
-int rename_path(process::Process& proc, const char* old_path, const char* new_path) {
+int rename_path(process::Process& proc, const char* old_path, const char* new_path, bool replace) {
     const vfs::Vnode* node = vfs::resolve(old_path);
     if (node == nullptr) {
         return sx::negative_error(SAVANXP_ENOENT);
     }
     // A held directory (an open handle, some process's current directory)
     // can be renamed: holders keep the vnode, and its path follows the move.
-    if (!vfs::rename(proc.credentials, old_path, new_path)) {
+    if (!vfs::rename(proc.credentials, old_path, new_path, replace)) {
         return sx::negative_error(static_cast<savanxp_error_code>(vfs::last_error()));
     }
     return 0;

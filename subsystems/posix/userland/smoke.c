@@ -338,6 +338,12 @@ static int validate_file_contract(void) {
         return 0;
     }
     savanxp_close((int)fd);
+    if (savanxp_rename_noreplace("/smoke/contract.tmp", "/smoke/contract.txt") != -SAVANXP_EEXIST ||
+        !validate_file_contains("/smoke/contract.txt", old_text) ||
+        !validate_file_contains("/smoke/contract.tmp", new_text)) {
+        puts_out("SMOKE FAIL rename without replacement\n");
+        return 0;
+    }
     dir = savanxp_open("/smoke");
     if (savanxp_rename("/smoke/contract.tmp", "/smoke/contract.txt") < 0 ||
         dir < 0 || savanxp_fsync((int)dir) < 0 || file_exists("/smoke/contract.tmp")) {

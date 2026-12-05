@@ -328,6 +328,11 @@ empty directory: `-ENOTEMPTY`, `-ENOTDIR`, `-EBUSY` while it is held.
 `winhost`'s files are the consumer (WIN32.md, "Files"); `nativetest` covers
 the contract.
 
+`sxn_rename_noreplace` moves a file or directory within its volume and syncs
+the result, like `sxn_rename_path`. It returns `-EEXIST` if another entry
+occupies the destination. The kernel checks the destination as part of the
+rename. Files and the desktop use it when moving an item.
+
 `sxn_query_path(path, &info)` says what is at a path (type, size, date, owner,
 permission bits) and needs only to reach it, as `stat`. `sxn_query_volume(handle,
 &volume)` says whether those bits are the file's own

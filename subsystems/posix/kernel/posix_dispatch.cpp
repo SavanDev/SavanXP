@@ -438,7 +438,8 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
             context->rax = static_cast<uint64_t>(truncate_path(caller, resolved, context->rsi));
             return context;
         }
-        case SAVANXP_SYS_RENAME: {
+        case SAVANXP_SYS_RENAME:
+        case SAVANXP_SYS_RENAME_NOREPLACE: {
             vfs::PathBuffer old_path;
             if (old_path == nullptr) {
                 context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_ENOMEM));
@@ -467,7 +468,8 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
                 context->rax = static_cast<uint64_t>(bad_path);
                 return context;
             }
-            context->rax = static_cast<uint64_t>(rename_path(caller, resolved_old, resolved_new));
+            const bool replace = context->rax == SAVANXP_SYS_RENAME;
+            context->rax = static_cast<uint64_t>(rename_path(caller, resolved_old, resolved_new, replace));
             return context;
         }
         case SAVANXP_SYS_IOCTL:

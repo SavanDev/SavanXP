@@ -29,7 +29,14 @@ The repair also prevents a non-truncating write open on an oversized memory-back
 - `./build.sh smoke smoke` produced `SMOKE PASS` and the guest runner exited 0. It logged the rejection of the aliased copy and validated the original file. An initial post-reboot Files launch stopped during staging while CTest was configuring the same build tree. The sequential `./build.sh smoke filesapp-smoke` rerun recorded `FILESAPP SMOKE copy checks done, 0 failed` and guest exit 0, matching the recovered pre-reboot serial result.
 - `./tools/verify_doom_persistence.sh --jobs 4` printed `Doom persistence: PASS` using an isolated image and the synthetic WAD. An independent extraction of the final image into a new directory matched all five pre-build SHA-256 digests. The executable digest was `9ff6655e2f05346cc5bd35af7c63bda04c45de0a0b7cbd6404fd46a5972c90aa` and the WAD digest was `3c46b55728f0b043fcff3e24f42f22a629c25d1e3eb4cc61cfb88070b4907c99`.
 
-**Separate follow-up.** In a same-volume move, `file_copy_begin` checks the destination and later calls ordinary `rename`. The VFS replacement branch in `kernel/vfs.cpp` can replace a destination created between those calls. This is a code-inspection finding. A deterministic same-volume concurrency test remains pending. Findings H3–H5 on image tooling also remain open.
+## Remediation of H3–H5 and same-volume moves
+
+| Finding | Repair and regression check |
+| --- | --- |
+| H3 | `5ead7350` hashes five installed Doom files before the build and compares them against a fresh extraction afterward. On a disposable image, deleting the executable produced an exit status of 0 with the old verifier and 1 with the new verifier. Deleting the WAD also produced 1 with the new verifier. The full rebuild with the shareware `doom1.wad` matched all five hashes. |
+| H4 | `d909209e` propagates extent query errors and premature EOF. It copies normally when extent queries are unsupported and publishes the recovery image only after copying succeeds. `prepare-disk-test` injects both errors and checks that the source stays intact and no incomplete recovery image remains. |
+| H5 | `d909209e` makes `update-disk --image` acquire the shared sidecar lock before opening the image for writing. `prepare-disk-test` checks that another handle cannot acquire that lock during the update and can acquire it afterward. |
+| Same-volume move | The copy engine's preflight used to be followed by a replacing rename. The engine now requests an atomic no-replace rename for a move without merge. `file-copy-error-test` creates the destination after preflight and checks that the conflict leaves both files intact. The SUN and POSIX guest tests exercise the kernel operation. |
 
 ## High severity
 

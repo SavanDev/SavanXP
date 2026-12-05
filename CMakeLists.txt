@@ -1503,7 +1503,7 @@ add_executable(savanxp-file-copy-error-test system/shell/file_copy.c subsystems/
     tests/host/file_copy_error_test.c)
 target_include_directories(savanxp-file-copy-error-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
 target_compile_options(savanxp-file-copy-error-test PRIVATE -UNDEBUG -idirafter "${CMAKE_SOURCE_DIR}/subsystems/posix/sdk/v1/include")
-target_link_options(savanxp-file-copy-error-test PRIVATE -Wl,--wrap=readdir -Wl,--wrap=rename)
+target_link_options(savanxp-file-copy-error-test PRIVATE -Wl,--wrap=readdir)
 add_test(NAME file-copy-error-test COMMAND savanxp-file-copy-error-test)
 
 # The formats and the paste's rules Files and the desktop share

@@ -389,7 +389,7 @@ int unlink_path(Process& proc, const char* path);
 int mkdir_path(Process& proc, const char* path, uint16_t permissions);
 int rmdir_path(Process& proc, const char* path);
 int truncate_path(Process& proc, const char* path, uint64_t size);
-int rename_path(Process& proc, const char* old_path, const char* new_path);
+int rename_path(Process& proc, const char* old_path, const char* new_path, bool replace = true);
 // access(2), with the real uid. 0 or a negative errno.
 int access_path(Process& proc, const char* path, uint32_t want);
 // SAVANXP_SYS_SET_IDENTITY: lowers the caller's credentials. 0 or -EPERM.

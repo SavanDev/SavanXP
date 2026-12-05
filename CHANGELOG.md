@@ -585,6 +585,8 @@ changes not released yet; each released version has its own file in
   cannot become staging or recovery images.
 - **`update-disk --image` waits for exclusive access to the image.** It holds
   the same lock as QEMU and the image synchronizer through the update.
+- **Moving an item on the same volume preserves a destination created during the move.**
+  Files and the desktop use `sxn_rename_noreplace`; POSIX has `savanxp_rename_noreplace` (SDK 2.0).
 
 - **Web Viewer uses the system DNS for web addresses, including DNS from USB
   tethering.** Explicit overrides still work. Use `dns://auto` to clear one.

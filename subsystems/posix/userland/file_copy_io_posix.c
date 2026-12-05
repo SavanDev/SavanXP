@@ -1,6 +1,7 @@
 #include "shell/file_copy_io.h"
 
 #include "shell/shell_io.h"
+#include <savanxp/libc.h>
 
 #include <dirent.h>
 #include <errno.h>
@@ -200,8 +201,10 @@ long file_copy_io_make_directory(const char *path, unsigned int mode)
     return mkdir(path, (mode_t)mode) == 0 ? 0 : -errno;
 }
 
-long file_copy_io_rename(const char *old_path, const char *new_path)
+long file_copy_io_rename(const char *old_path, const char *new_path, int replace)
 {
+    if (!replace)
+        return savanxp_rename_noreplace(old_path, new_path);
     return rename(old_path, new_path) == 0 ? 0 : -errno;
 }
 

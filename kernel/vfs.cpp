@@ -1692,7 +1692,7 @@ bool truncate(const cred::Credentials& who, const char* path, size_t size) {
     }
 }
 
-bool rename(const cred::Credentials& who, const char* old_path, const char* new_path) {
+bool rename(const cred::Credentials& who, const char* old_path, const char* new_path, bool replace) {
     g_last_error = SX_ENOENT;
     if (!g_ready || old_path == nullptr || new_path == nullptr ||
         *old_path == '\0' || *new_path == '\0' ||
@@ -1778,6 +1778,11 @@ bool rename(const cred::Credentials& who, const char* old_path, const char* new_
     const bool on_volume = volume_for_path(normalized_old, volume);
     if (on_volume && fs::read_only(volume.mount)) {
         g_last_error = kNoWriteOperation;
+        return false;
+    }
+
+    if (!replace && replaced_index >= 0) {
+        g_last_error = SX_EEXIST;
         return false;
     }
 

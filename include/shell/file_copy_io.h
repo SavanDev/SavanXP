@@ -96,7 +96,7 @@ long file_copy_io_close(long handle);
 /* A new directory with the bits `mode`. 0, or -errno (-EEXIST included). */
 long file_copy_io_make_directory(const char *path, unsigned int mode);
 /* Renames within a volume (-EXDEV across volumes). 0, or -errno. */
-long file_copy_io_rename(const char *old_path, const char *new_path);
+long file_copy_io_rename(const char *old_path, const char *new_path, int replace);
 /* Removes `path` (a file, or an empty directory) only while its revision
  * and the optional `witness`'s still match `revisions` (-EBUSY otherwise).
  * Both paths absolute. 0, or -errno. */

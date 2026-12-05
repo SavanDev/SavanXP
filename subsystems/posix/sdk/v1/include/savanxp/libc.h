@@ -59,6 +59,7 @@ long savanxp_fchmod(int fd, unsigned long permissions);
 long savanxp_rmdir(const char* path);
 long savanxp_truncate(const char* path, unsigned long size);
 long savanxp_rename(const char* old_path, const char* new_path);
+long savanxp_rename_noreplace(const char* old_path, const char* new_path);
 long savanxp_fcntl(int fd, unsigned long command, unsigned long value);
 long savanxp_ioctl(int fd, unsigned long request, unsigned long arg);
 long savanxp_poll(struct savanxp_pollfd* fds, unsigned long count, long timeout_ms);

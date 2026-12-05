@@ -320,7 +320,7 @@ int file_copy_begin(struct file_copy *op, const char *from, const char *to, unsi
 
     if ((flags & FILE_COPY_MOVE) != 0)
     {
-        result = file_copy_io_rename(from, to);
+        result = file_copy_io_rename(from, to, (flags & FILE_COPY_MERGE) != 0);
         if (result == 0)
         {
             op->renamed = 1;

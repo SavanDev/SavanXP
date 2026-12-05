@@ -173,7 +173,8 @@ and a URI with another host, another scheme or a `%00` is not taken.
   replaces.
 - A **move** (what was cut) keeps the name, and a name already taken in the
   folder is refused. Pasting into the folder it came from does nothing. On
-  one volume it is a `rename`; across volumes (`EXDEV`) it is a copy, and the
+  one volume `sxn_rename_noreplace` checks for a free name in the same operation
+  as the rename. Across volumes (`EXDEV`) it is a copy, and the
   originals are removed only once all of it has been copied, so nothing is
   ever in neither place. A finished move empties the clipboard, as Windows
   does: what was cut is no longer where the clipboard says.

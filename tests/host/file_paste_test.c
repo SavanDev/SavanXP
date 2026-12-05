@@ -20,6 +20,13 @@ long savanxp_file_revision(int fd)
     return -ENOSYS;
 }
 
+long savanxp_rename_noreplace(const char *old_path, const char *new_path)
+{
+    (void)old_path;
+    (void)new_path;
+    return -ENOSYS;
+}
+
 long savanxp_write_if_unchanged(int fd, const void *data, size_t size, uint64_t *revision)
 {
     (void)fd;

@@ -781,7 +781,7 @@ int native_make_directory(Thread& self, uint64_t user_path) {
     return made != 0 ? made : sync_volume_of(self, path);
 }
 
-int native_rename_path(Thread& self, uint64_t user_old, uint64_t user_new) {
+int native_rename_path(Thread& self, uint64_t user_old, uint64_t user_new, bool replace) {
     Process& proc = *self.process;
     vfs::PathBuffer old_path;
     vfs::PathBuffer new_path;
@@ -790,7 +790,7 @@ int native_rename_path(Thread& self, uint64_t user_old, uint64_t user_new) {
     if (status != sx::kStatusOk) {
         return sx::negative_error(status);
     }
-    const int renamed = process::rename_path(proc, old_path, new_path);
+    const int renamed = process::rename_path(proc, old_path, new_path, replace);
     return renamed != 0 ? renamed : sync_volume_of(self, new_path);
 }
 
@@ -2051,7 +2051,9 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             return context;
         }
         case SXN_SYS_RENAME_PATH:
-            return finish_native(*context, native_rename_path(*self, context->rdi, context->rsi));
+        case SXN_SYS_RENAME_NOREPLACE:
+            return finish_native(*context, native_rename_path(*self, context->rdi, context->rsi,
+                                                             context->rax == SXN_SYS_RENAME_PATH));
         case SXN_SYS_DELETE_PATH:
             return finish_native(*context, native_delete_path(*self, context->rdi));
         case SXN_SYS_DELETE_DIRECTORY:

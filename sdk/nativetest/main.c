@@ -2665,6 +2665,11 @@ static void test_file_listing(void) {
     check(sxn_make_directory("/no-such-native-parent/dir") == -SAVANXP_ENOENT);
     check(sxn_write_file("/users/native-dir-test/old", "old file", 8) == 0);
     check(sxn_write_file("/users/native-dir-test/new.tmp", "new", 3) == 0);
+    check(sxn_rename_noreplace("/users/native-dir-test/new.tmp", "/users/native-dir-test/old") == -SAVANXP_EEXIST);
+    check(sxn_query_path("/users/native-dir-test/old", &info) == 0 && info.size == 8u);
+    check(sxn_query_path("/users/native-dir-test/new.tmp", &info) == 0 && info.size == 3u);
+    check(sxn_rename_noreplace("/users/native-dir-test/new.tmp", "/users/native-dir-test/free") == 0);
+    check(sxn_rename_noreplace("/users/native-dir-test/free", "/users/native-dir-test/new.tmp") == 0);
     check(sxn_rename_path("/users/native-dir-test/new.tmp", "/users/native-dir-test/old") == 0);
     check(sxn_query_path("/users/native-dir-test/old", &info) == 0 && info.size == 3u);
     check(sxn_query_path("/users/native-dir-test/new.tmp", &info) == -SAVANXP_ENOENT);

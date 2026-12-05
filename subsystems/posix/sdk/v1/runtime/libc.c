@@ -191,6 +191,10 @@ long savanxp_rename(const char* old_path, const char* new_path) {
     return syscall2(SAVANXP_SYS_RENAME, (unsigned long)old_path, (unsigned long)new_path);
 }
 
+long savanxp_rename_noreplace(const char* old_path, const char* new_path) {
+    return syscall2(SAVANXP_SYS_RENAME_NOREPLACE, (unsigned long)old_path, (unsigned long)new_path);
+}
+
 long savanxp_fcntl(int fd, unsigned long command, unsigned long value) {
     return syscall3(SAVANXP_SYS_FCNTL, (unsigned long)fd, command, value);
 }

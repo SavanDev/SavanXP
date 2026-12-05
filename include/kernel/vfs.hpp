@@ -222,7 +222,7 @@ bool truncate(const cred::Credentials& who, const char* path, size_t size);
 // empty directory by a directory (EISDIR, ENOTDIR, ENOTEMPTY otherwise). On a
 // volume whose format cannot replace atomically, EEXIST. Across two volumes,
 // EXDEV.
-bool rename(const cred::Credentials& who, const char* old_path, const char* new_path);
+bool rename(const cred::Credentials& who, const char* old_path, const char* new_path, bool replace = true);
 // chmod: the owner or the system may set the permission bits (07777).
 bool chmod(const cred::Credentials& who, const char* path, uint16_t permissions);
 // chown: only the system gives a file away. kKeepId leaves that id as it is.

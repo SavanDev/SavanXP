@@ -80,6 +80,7 @@ What changed from 1.2 to 2.0 is listed in [`README.md`](README.md#breaking-chang
   `fork`, `kill`
 - descriptors: `pipe`, `dup`, `dup2`, `seek`, `fcntl`
 - filesystem: `unlink`, `mkdir`, `rmdir`, `truncate`, `rename`
+  and `savanxp_rename_noreplace` (raw `-EEXIST` if the destination is occupied)
 - utilities: `yield`, `sleep_ms`, `uptime_ms`, `clear_screen`, `proc_info`,
   `system_info`, `poll`, `select`, `raise`
 - real time: `realtime`, `set_realtime` (sets the RTC in UTC, years

@@ -551,6 +551,8 @@ enum sxn_syscall_number {
      * GetCurrentThreadId. Open to every subsystem; the runtime's locks
      * know their owner by it where %fs is the program's own. */
     SXN_SYS_THREAD_ID = 0x105B,
+    /* Like RENAME_PATH, but fails with -EEXIST if another entry occupies the destination. */
+    SXN_SYS_RENAME_NOREPLACE = 0x105C,
 };
 
 /* SXN_SYS_SET_OWNER: leave this id as it is. */

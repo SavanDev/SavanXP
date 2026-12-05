@@ -6,17 +6,18 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/fs.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
-/* Exercise a failed directory stream on the real engine. Revision checks
- * have their own guest tests. This single-threaded fixture changes no file
- * between the open and the injected error. */
+/* Exercise failures and destination conflicts on the copy engine. */
 static struct file_copy op;
 static int entries, injected, reported;
 static int fault_phase;
+static int occupy_destination;
 static const char *fault_directory = "src";
 
 struct dirent *__real_readdir(DIR *);
@@ -35,12 +36,12 @@ struct dirent *__wrap_readdir(DIR *directory)
     return entry;
 }
 
-int __wrap_rename(const char *from, const char *to)
+long savanxp_rename_noreplace(const char *from, const char *to)
 {
-    (void)from;
-    (void)to;
-    errno = EXDEV;
-    return -1;
+    if (!occupy_destination) return -EXDEV;
+    int fd = open(to, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    assert(fd >= 0 && write(fd, "d", 1) == 1 && close(fd) == 0);
+    return syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE) == 0 ? 0 : -errno;
 }
 
 long savanxp_file_revision(int fd)
@@ -146,6 +147,12 @@ int main(void)
     assert(file_copy_begin(&op, "src/a", "alias", FILE_COPY_MERGE | FILE_COPY_NO_COUNT) == 0);
     assert(link("src/a", "alias") == 0 && file_copy_step(&op) == -EINVAL);
     assert(matches("src/a", 'a') && matches("alias", 'a') && unlink("alias") == 0);
+
+    /* The destination is created after preflight, just before the rename. */
+    occupy_destination = 1;
+    assert(file_copy_begin(&op, "src/a", "late", FILE_COPY_MOVE) == -EEXIST);
+    assert(matches("src/a", 'a') && matches("late", 'd') && unlink("late") == 0);
+    occupy_destination = 0;
 
     for (int move = 0; move < 2; ++move)
     {

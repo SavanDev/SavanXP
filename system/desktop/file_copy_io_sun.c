@@ -286,9 +286,9 @@ long file_copy_io_make_directory(const char *path, unsigned int mode)
     return result;
 }
 
-long file_copy_io_rename(const char *old_path, const char *new_path)
+long file_copy_io_rename(const char *old_path, const char *new_path, int replace)
 {
-    return sxn_rename_path(old_path, new_path);
+    return replace ? sxn_rename_path(old_path, new_path) : sxn_rename_noreplace(old_path, new_path);
 }
 
 long file_copy_io_delete_if_unchanged(const char *path, const char *witness, const uint64_t revisions[2])

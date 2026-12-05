@@ -143,6 +143,8 @@ enum savanxp_syscall_number {
      * at base, up to the one it was mapped with; as SUN's
      * SXN_SYS_PROTECT_VIEW. 0, -EINVAL, -EACCES. */
     SAVANXP_SYS_PROTECT_VIEW = 79,
+    /* RENAME_NOREPLACE(old_path, new_path): fail with -EEXIST on a destination conflict. */
+    SAVANXP_SYS_RENAME_NOREPLACE = 80,
 };
 enum savanxp_identity_field {
     SAVANXP_IDENTITY_UID = 0,
