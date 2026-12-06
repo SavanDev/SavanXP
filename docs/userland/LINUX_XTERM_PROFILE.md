@@ -353,6 +353,35 @@ pinned xterm root installed. It echoes input until the window closes.
 This profile uses bounded raw duplex buffers with blocking and
 nonblocking I/O and hangups, Linux `select` on the existing descriptor
 poll path, and credential queries plus safe non-elevating ID reset.
-There is no canonical editing, termios, controlling-session ownership or
-terminal job control. The standalone xterm command still cannot
-create and exec its own Linux shell.
+At that checkpoint there was no canonical editing, termios or controlling
+session, and normal startup could not yet create a shell.
+
+## First interactive shell
+
+The original Alpine `XTerm(410)` launched the pinned BusyBox `/bin/sh`
+in QEMU without `-S` or a pre-opened terminal. Typing `echo shell works`
+returned `shell works` and a fresh prompt. `/bin/busybox uname` also
+ran as an external command and returned `Linux`. The binaries were not
+modified; they were staged in the guest tree for this test. The shell
+is Alpine BusyBox `1.37.0-r31` (x86-64, SHA-256
+`01a989eb4d1d04b0d146c790ac536abd88f374ec74a2e110c58910b840d42045`),
+installed as a regular file at both `/bin/sh` and `/bin/busybox` because
+the guest filesystem has no symlinks. Neither executable is built into
+or bundled by this change.
+
+With those binaries and the xterm runtime closure installed, launch from
+the native desktop with:
+
+```sh
+linux -e DISPLAY=:0 -e TERM=xterm -e SHELL=/bin/sh -e PATH=/bin:/usr/bin /usr/bin/xterm -ut
+```
+
+
+The Linux ABI can create pipes, duplicate descriptors, fork, exec a new
+Linux image with its argv and environment, and wait for child exit. Exec
+keeps the PID and closes `FD_CLOEXEC` descriptors only after loading the
+new image. A session leader can acquire a PTY slave and reopen it through
+`/dev/tty`. The PTY implements basic canonical input and echo, CR/NL
+conversion, and raw input for line editors. Termios and session names do not
+mean complete Linux job control: asynchronous terminal signals, stop/resume,
+and the full termios flag and timing matrix are still outside this gate.

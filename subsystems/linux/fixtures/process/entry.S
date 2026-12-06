@@ -1,0 +1,11 @@
+.section .text
+.globl _start
+_start:
+    mov %rsp,%rdi
+    and $-16,%rsp
+    call fixture_main
+    mov %rax,%rdi
+    mov $231,%rax
+    syscall
+    ud2
+.section .note.GNU-stack,"",@progbits

@@ -12,6 +12,12 @@ namespace pty {
 
 void initialize();
 bool is_device(const device::Device* driver);
+// Opened slave/session association. A hung-up or recycled pair is not a tty.
+bool claim_terminal(uint64_t state, uint32_t session, uint32_t group);
+bool controlling_path(uint32_t session, char path[12]);
+int foreground(uint64_t state, uint32_t session);
+int set_foreground(uint64_t state, uint32_t session, uint32_t group);
+uint32_t session_of(uint64_t state);
 bool readable(uint64_t state);
 bool writable(uint64_t state);
 bool hungup(uint64_t state);

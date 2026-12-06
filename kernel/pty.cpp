@@ -14,7 +14,11 @@ namespace {
 constexpr unsigned kPairs = 16;
 constexpr unsigned kBuffer = 8192;
 constexpr uint64_t kMaster = 1u << 8;
-static_assert(kPairs <= 100 && sizeof(savanxp_pty_size) == 8);
+static_assert(kPairs <= 100 && sizeof(savanxp_pty_size) == 8 && sizeof(savanxp_pty_mode) == 36);
+constexpr uint32_t kIcrnl = 0x100, kIgncr = 0x80, kInlcr = 0x40;
+constexpr uint32_t kOpost = 1, kOnlcr = 4;
+constexpr uint32_t kIcanon = 2, kEcho = 8, kEchoe = 16, kEchonl = 64;
+constexpr unsigned kErase = 2, kKill = 3, kEof = 4, kMin = 6, kEol = 11;
 
 // Under the kernel lock, like the device and VFS operations that call us.
 struct Queue { unsigned head, size; uint8_t bytes[kBuffer]; };
@@ -25,22 +29,29 @@ struct Pair {
     bool locked;
     savanxp_pty_size size;
     bool slave_seen;
+    uint32_t session, foreground_group;
+    savanxp_pty_mode mode;
+    unsigned committed;
+    bool line_end_without_bytes;
     Queue to_master, to_slave;
 };
 Pair g_pairs[kPairs] = {};
 device::Device g_slaves[kPairs] = {};
 
+void slave_path(unsigned i, char* path) {
+    strcpy(path, "/dev/pts/");
+    unsigned at = 9;
+    if (i >= 10) path[at++] = '0' + i / 10;
+    path[at++] = '0' + i % 10;
+    path[at] = 0;
+}
+
 int open_master(device::Device&, const cred::Credentials& who, uint64_t& state) {
     for (unsigned i = 0; i < kPairs; ++i) {
         Pair& pair = g_pairs[i];
         if (pair.master_open || pair.slave_opens != 0) continue;
-        char path[sizeof("/dev/pts/99")] = "/dev/pts/";
-        if (i >= 10) {
-            path[9] = static_cast<char>('0' + i / 10);
-            path[10] = static_cast<char>('0' + i % 10);
-        } else {
-            path[9] = static_cast<char>('0' + i);
-        }
+        char path[sizeof("/dev/pts/99")];
+        slave_path(i, path);
         if (vfs::open(cred::system(), path, 0, 0) != nullptr) continue;
         auto* const node = vfs::install_external_file(path, vfs::Backend::device, &g_slaves[i], 0, true);
         if (node == nullptr) return SX_ENOMEM;
@@ -51,6 +62,9 @@ int open_master(device::Device&, const cred::Credentials& who, uint64_t& state) 
         pair.locked = true;
         pair.size = {};
         pair.slave_seen = false;
+        pair.session = pair.foreground_group = 0;
+        pair.mode = {}; pair.mode.chars[kMin] = 1;
+        pair.committed = 0; pair.line_end_without_bytes = false;
         pair.to_master.head = pair.to_master.size = pair.to_slave.head = pair.to_slave.size = 0;
         state = kMaster | i;
         return 0;
@@ -77,7 +91,10 @@ void close_endpoint(uint64_t state) {
             pair.published = nullptr;
         }
     } else {
-        if (--pair.slave_opens == 0) pair.to_slave.size = pair.to_slave.head = 0;
+        if (--pair.slave_opens == 0) {
+            pair.to_slave.size = pair.to_slave.head = pair.committed = 0;
+            pair.line_end_without_bytes = false;
+        }
     }
 }
 
@@ -102,6 +119,25 @@ int endpoint_control(uint64_t& state, uint64_t request, uint64_t argument, uint3
             savanxp_pty_size size = {};
             if (!sx::copy_from_user(&size, argument, sizeof(size))) return -SX_EINVAL;
             pair.size = size;
+            return 0;
+        }
+        case PTY_IOC_GET_MODE:
+            return sx::copy_to_user(argument, &pair.mode, sizeof(pair.mode)) ? 0 : -SX_EINVAL;
+        case PTY_IOC_SET_MODE:
+        case PTY_IOC_SET_MODE_DRAIN:
+        case PTY_IOC_SET_MODE_FLUSH: {
+            savanxp_pty_mode mode{};
+            if (!sx::copy_from_user(&mode, argument, sizeof(mode))) return -SX_EINVAL;
+            if (mode.line != 0) return -SX_EINVAL;
+            // Bytes queued for the master are already processed at write.
+            if (request == PTY_IOC_SET_MODE_FLUSH) {
+                pair.to_slave.head = pair.to_slave.size = pair.committed = 0;
+                pair.line_end_without_bytes = false;
+            } else if ((mode.local ^ pair.mode.local) & kIcanon) {
+                pair.committed = pair.to_slave.size;
+                pair.line_end_without_bytes = false;
+            }
+            pair.mode = mode;
             return 0;
         }
         default:
@@ -142,10 +178,42 @@ bool is_device(const device::Device* driver) {
     return false;
 }
 
+bool claim_terminal(uint64_t state, uint32_t session, uint32_t group) {
+    Pair& pair = g_pairs[state & ~kMaster];
+    if (state & kMaster || !session || !pair.master_open || (pair.session && pair.session != session)) return false;
+    for (const auto& p : g_pairs) if (&p != &pair && p.master_open && p.session == session) return false;
+    if (!pair.session) {
+        pair.session = session; pair.foreground_group = group;
+        pair.mode = {0x500, kOpost | kOnlcr, 0xbf, 0x8a3b, 0, {3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26}};
+        pair.committed = pair.to_slave.size;
+    }
+    return true;
+}
+bool controlling_path(uint32_t session, char path[12]) {
+    if (session) for (unsigned i = 0; i < kPairs; ++i)
+        if (g_pairs[i].master_open && g_pairs[i].session == session) { slave_path(i, path); return true; }
+    return false;
+}
+uint32_t session_of(uint64_t state) {
+    const Pair& p = g_pairs[state & ~kMaster];
+    return p.master_open ? p.session : 0;
+}
+int foreground(uint64_t state, uint32_t session) {
+    if (!session_of(state) || (!(state & kMaster) && session_of(state) != session)) return -SX_ENOTTY;
+    return g_pairs[state & ~kMaster].foreground_group;
+}
+int set_foreground(uint64_t state, uint32_t session, uint32_t group) {
+    if (!session_of(state) || session_of(state) != session) return -SX_ENOTTY;
+    g_pairs[state & ~kMaster].foreground_group = group;
+    return 0;
+}
+
 bool readable(uint64_t state) {
     const Pair& pair = g_pairs[state & ~kMaster];
     if (state & kMaster) return pair.to_master.size || (!pair.slave_opens && pair.slave_seen);
-    return pair.to_slave.size || !pair.master_open;
+    if (!pair.master_open) return true;
+    if (pair.mode.local & kIcanon) return pair.committed || pair.line_end_without_bytes;
+    return pair.to_slave.size >= (pair.mode.chars[kMin] ? pair.mode.chars[kMin] : 1);
 }
 bool writable(uint64_t state) {
     const Pair& pair = g_pairs[state & ~kMaster];
@@ -157,6 +225,51 @@ bool hungup(uint64_t state) {
     return state & kMaster ? !pair.slave_opens && pair.slave_seen : !pair.master_open;
 }
 
+static void push(Queue& q, uint8_t byte) {
+    q.bytes[(q.head + q.size) % kBuffer] = byte;
+    ++q.size;
+}
+static bool newline_output(const Pair& pair, uint8_t ch) {
+    return ch == '\n' && (pair.mode.output & (kOpost | kOnlcr)) == (kOpost | kOnlcr);
+}
+static void output_byte(Pair& pair, uint8_t ch) {
+    if (newline_output(pair, ch)) push(pair.to_master, '\r');
+    push(pair.to_master, ch);
+}
+static bool input_byte(Pair& pair, uint8_t ch) {
+    if (ch == '\r') {
+        if (pair.mode.input & kIgncr) return true;
+        if (pair.mode.input & kIcrnl) ch = '\n';
+    } else if (ch == '\n' && (pair.mode.input & kInlcr)) ch = '\r';
+    const bool canonical = pair.mode.local & kIcanon;
+    if (canonical && ch && ch == pair.mode.chars[kEof]) {
+        if (pair.to_slave.size) pair.committed = pair.to_slave.size;
+        else pair.line_end_without_bytes = true;
+        return true;
+    }
+    if (canonical && ch && (ch == pair.mode.chars[kErase] || ch == pair.mode.chars[kKill])) {
+        const bool erase = ch == pair.mode.chars[kErase];
+        const unsigned pending = pair.to_slave.size - pair.committed;
+        if (erase && !pending) return true;
+        if ((pair.mode.local & (kEcho | kEchoe)) == (kEcho | kEchoe) && erase) {
+            if (pair.to_master.size + 3 > kBuffer) return false;
+            output_byte(pair, '\b'); output_byte(pair, ' '); output_byte(pair, '\b');
+        }
+        pair.to_slave.size -= erase ? 1 : pending;
+        return true;
+    }
+    const bool end = canonical && (ch == '\n' || (ch && ch == pair.mode.chars[kEol]));
+    if (pair.to_slave.size >= kBuffer) return false;
+    // Keep the final slot for a delimiter even on an overlong edited line.
+    if (canonical && !end && pair.to_slave.size + 1 == kBuffer && !pair.committed) return true;
+    const bool echo = (pair.mode.local & kEcho) || (ch == '\n' && (pair.mode.local & kEchonl));
+    if (echo && pair.to_master.size + (newline_output(pair, ch) ? 2 : 1) > kBuffer) return false;
+    push(pair.to_slave, ch);
+    if (end) pair.committed = pair.to_slave.size;
+    if (echo) output_byte(pair, ch);
+    return true;
+}
+
 static int transfer_bytes(process::Process& proc, const object::IoObject& file,
                           uint64_t buffer, size_t count, bool write) {
     if (!count) return 0;
@@ -164,7 +277,37 @@ static int transfer_bytes(process::Process& proc, const object::IoObject& file,
     Pair& pair = g_pairs[file.device_state & ~kMaster];
     Queue& q = write ? (master ? pair.to_slave : pair.to_master) : (master ? pair.to_master : pair.to_slave);
     if (write && (master ? !pair.slave_opens : !pair.master_open)) return -SX_EIO;
+    if (write && (master ? pair.mode.input || pair.mode.local : pair.mode.output & kOpost)) {
+        unsigned done = 0;
+        const unsigned cap = count < kBuffer ? count : kBuffer;
+        for (; done < cap; ++done) {
+            uint8_t byte = 0;
+            if (!process::read_from_process_memory(proc, &byte, buffer + done, 1))
+                return done ? static_cast<int>(done) : -SX_EINVAL;
+            if (master) {
+                if (!input_byte(pair, byte)) break;
+            } else {
+                if (q.size + (newline_output(pair, byte) ? 2 : 1) > kBuffer) break;
+                output_byte(pair, byte);
+            }
+        }
+        return done ? static_cast<int>(done) : -SX_EAGAIN;
+    }
     unsigned available = write ? kBuffer - q.size : q.size;
+    if (!write && !master && pair.master_open) {
+        if (pair.mode.local & kIcanon) {
+            if (!pair.committed && pair.line_end_without_bytes) { pair.line_end_without_bytes = false; return 0; }
+            available = pair.committed;
+            for (unsigned i = 0; i < available; ++i) {
+                const uint8_t ch = q.bytes[(q.head + i) % kBuffer];
+                if (ch == '\n' || (ch && ch == pair.mode.chars[kEol])) { available = i + 1; break; }
+            }
+        } else {
+            const size_t needed = pair.mode.chars[kMin] < count ? pair.mode.chars[kMin] : count;
+            if (q.size < needed && !(file.open_flags & process::open_nonblock)) return -SX_EAGAIN;
+            if (!needed && !available) return 0;
+        }
+    }
     if (!available) {
         if (!write && hungup(file.device_state)) return master ? -SX_EIO : 0;
         return -SX_EAGAIN;
@@ -182,7 +325,10 @@ static int transfer_bytes(process::Process& proc, const object::IoObject& file,
         copied += chunk;
     }
     if (write) q.size += copied;
-    else { q.size -= copied; q.head = (q.head + copied) % kBuffer; }
+    else {
+        q.size -= copied; q.head = (q.head + copied) % kBuffer;
+        if (!master) pair.committed -= copied < pair.committed ? copied : pair.committed;
+    }
     return copied ? static_cast<int>(copied) : -SX_EINVAL;
 }
 

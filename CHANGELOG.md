@@ -8,9 +8,13 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **xterm can start its own Linux shell.** SSL can fork and exec a child,
+  wire its descriptors, and attach it to a controlling pseudoterminal.
+  The first terminal mode supports interactive commands, not full job control.
+
 - **Raw pseudoterminal pairs transfer bytes in both directions.** Existing
   endpoints work with SUN, POSIX and Linux. Linux `select` can wait on them,
-  allowing xterm to display text from an attached PTY before shell support.
+  allowing xterm to display text from an attached PTY.
 
 - **Linux X11 clients can query window geometry and receive mouse buttons and drag motion.**
   The core server also accepts local passive button grabs, TrueColor
@@ -45,7 +49,7 @@ changes not released yet; each released version has its own file in
 
 - **Pseudoterminal pair allocation for SUN, POSIX and Linux.** Open the
   multiplexer, unlock the numbered slave and share window-size metadata.
-  Controlling sessions and terminal signals are not implemented yet.
+  Terminal signals are not implemented yet.
   [PTY allocation](docs/userland/LINUX_XTERM_PROFILE.md#pty-allocation-gate)
 
 - **The Linux X11 service recognizes the `nil2` icon font.** Clients can open,

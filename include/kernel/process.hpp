@@ -124,6 +124,7 @@ enum class WaitReason : uint8_t {
     writeback = 6,
     pty_read,
     pty_write,
+    linux_child,
 };
 
 struct HandleEntry {
@@ -336,7 +337,9 @@ bool write_to_process_memory(Process& proc, uint64_t user_address, const void* s
 bool copy_user_string(const Process& proc, uint64_t user_address, char* buffer, size_t capacity);
 void write_int_to_process_memory(Process& proc, uint64_t user_address, int value);
 sx_status image_failure_errno(ImageFailure failure);
-bool prepare_exec_image(Thread& self, const char* path, int argc, const char* const* argv, ImageFailure& failure);
+struct LinuxLaunch;
+bool prepare_exec_image(Thread& self, const char* path, int argc, const char* const* argv, ImageFailure& failure,
+                        const LinuxLaunch* linux_launch = nullptr);
 // A Linux program to start (SSL, docs/userland/LINUX.md): the guest path it
 // was asked for, which becomes AT_EXECFN, and its environment.
 struct LinuxLaunch {
@@ -372,7 +375,7 @@ bool has_runnable_non_idle();
 SavedContext* choose_next_context(SavedContext* current_context);
 int fcntl_fd(Thread& self, uint64_t fd, uint64_t command, uint64_t value);
 int poll_fds(Thread& self, uint64_t user_fds, size_t count, int timeout_ms);
-Process* fork_process(Thread& parent, const SavedContext& parent_context);
+Process* fork_process(Thread& parent, const SavedContext& parent_context, Thread** child_main = nullptr);
 int kill_process(Process& sender, int pid, int signal_number);
 int duplicate_fd(Process& proc, uint64_t oldfd);
 int duplicate_fd_to(Process& proc, uint64_t oldfd, uint64_t newfd);
@@ -445,7 +448,7 @@ int protect_view_address(Process& proc, uint64_t base_address, uint32_t flags);
 int wait_on_handle(Thread& self, uint64_t fd, int64_t timeout_ms);
 int wait_on_many_handles(Thread& self, uint64_t user_handles, size_t count, bool wait_all, int64_t timeout_ms);
 // Shared child-wait core behind both WAITPID paths (see kernel/process.cpp).
-int waitpid_child(Thread& self, int64_t waited_pid, uint64_t status_address);
+int waitpid_child(Thread& self, int64_t waited_pid, uint64_t status_address, bool nohang = false, bool linux_status = false);
 int sleep_via_timer(Thread& self, uint64_t milliseconds);
 bool copy_spawn_arguments(const Process& proc, const SavedContext& context, char* path, size_t path_capacity, SpawnArguments& arguments);
 // `count` strings from the user array at `user_array` into `strings`, which

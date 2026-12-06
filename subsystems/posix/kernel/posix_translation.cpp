@@ -329,64 +329,6 @@ int poll_fds(process::Thread& self, uint64_t user_fds, size_t count, int timeout
  * is touched once, on completion, to return the revents.
  */
 
-// fork copies the calling thread only: the child is a process with one
-// thread, resuming where the caller made the call (THREADS_ROADMAP.md).
-process::Process* fork_process(process::Thread& parent_thread, const process::SavedContext& parent_context) {
-    process::Process& parent = *parent_thread.process;
-    process::Process* child = detail::allocate_process_slot(false);
-    if (child == nullptr) {
-        return nullptr;
-    }
-
-    child->parent_pid = parent.pid;
-    // A fork acts as its parent did (USERS_AND_PERMISSIONS.md, "The token").
-    child->credentials = parent.credentials;
-    memcpy(child->name, parent.name, sizeof(child->name));
-    // fork hereda el estado privado, cwd incluido: lo copia el nucleo, que no
-    // sabe que hay un cwd dentro.
-    process::copy_subsystem_state(*child, parent);
-
-    if (!vm::clone_address_space(parent.address_space, child->address_space)) {
-        process::free_subsystem_state(*child);
-        detail::reset_process_slot(*child);
-        return nullptr;
-    }
-
-    process::Thread* const child_thread = detail::allocate_thread(*child);
-    if (child_thread == nullptr) {
-        detail::release_process_resources(*child);
-        detail::reset_process_slot(*child);
-        return nullptr;
-    }
-
-    // The child inherits the floating-point registers the way it inherits the
-    // integer ones. While the parent runs, its FPU lives in the registers and
-    // the saved area is stale (switch_to_thread only dumps it on a real
-    // switch), so it has to be dumped before it is copied.
-    if (this_cpu().current == &parent_thread) {
-        arch::fpu_save(parent_thread.fpu_state);
-    }
-    memcpy(child_thread->fpu_state, parent_thread.fpu_state, sizeof(child_thread->fpu_state));
-    // So do the segment bases and selectors: the child's thread-local storage
-    // is the parent's, at the same addresses of the copied address space.
-    process::thread_selectors(parent_thread, child_thread->selectors);
-    process::thread_bases(parent_thread, child_thread->fs_base, child_thread->gs_base);
-
-    if (!detail::inherit_all_handles(*child, parent)) {
-        detail::release_process_resources(*child);
-        detail::reset_process_slot(*child);
-        return nullptr;
-    }
-
-    auto* stack_top = reinterpret_cast<uint8_t*>(child_thread->kernel_stack_base + child_thread->kernel_stack_size);
-    auto* child_context = reinterpret_cast<process::SavedContext*>(stack_top - sizeof(process::SavedContext));
-    memcpy(child_context, &parent_context, sizeof(*child_context));
-    child_context->rax = 0;
-    child_thread->context = child_context;
-    detail::proc_log("proc: fork parent=%u child=%u\n", parent.pid, child->pid);
-    return child;
-}
-
 int kill_process(process::Process& sender, int pid, int signal_number) {
     const uint32_t flag = posix_signal_flag_for(signal_number);
     if (flag == posix_signal_none) {

@@ -26,6 +26,7 @@
 #include "abi/savanxp_native_abi.h"
 #include "arch/cpu.hpp"
 #include "kernel/elf.hpp"
+#include "kernel/heap.hpp"
 #include "kernel/pty.hpp"
 #include "kernel/device.hpp"
 #include "kernel/console.hpp"
@@ -104,6 +105,7 @@ struct ProcessState {
     uint16_t mask;
     char cwd[vfs::kMaxPathLength];
     bool descriptors_ready;
+    uint32_t session, pgroup;
     Descriptor descriptors[kMaxDescriptors];
     SignalAction alarm_action;
     uint64_t alarm_deadline_ms;
@@ -142,6 +144,12 @@ ProcessState* state_of(process::Process& proc) {
     return proc.subsystem_state_bytes == sizeof(ProcessState)
         ? reinterpret_cast<ProcessState*>(proc.subsystem_state)
         : nullptr;
+}
+
+ProcessState* session_of(process::Process& proc) {
+    auto* state = state_of(proc);
+    if (state && !state->session) state->session = state->pgroup = proc.pid;
+    return state;
 }
 
 ThreadState* thread_state_of(process::Thread& thread) {
@@ -434,6 +442,30 @@ int64_t linux_ioctl(process::Process& proc, const process::SavedContext* context
     if (file == nullptr || file->kind != process::HandleKind::device || !pty::is_device(file->device)) {
         return -abi::kENOTTY;
     }
+    const auto request = static_cast<uint32_t>(context->rsi);
+    if (request == abi::kTtySetControlling || request == abi::kTtyGetForeground || request == abi::kTtySetForeground) {
+        auto* state = session_of(proc);
+        if (!state) return -abi::kENOMEM;
+        if (request == abi::kTtySetControlling) {
+            if (context->rdx != 0 || state->session != proc.pid ||
+                !pty::claim_terminal(file->device_state, state->session, state->pgroup)) return -abi::kEPERM;
+            return 0;
+        }
+        if (request == abi::kTtyGetForeground) {
+            const int group = pty::foreground(file->device_state, state->session);
+            if (group < 0) return group;
+            return sx::copy_to_user(context->rdx, &group, sizeof(group)) ? 0 : -abi::kEFAULT;
+        }
+        int group = 0;
+        if (!sx::copy_from_user(&group, context->rdx, sizeof(group))) return -abi::kEFAULT;
+        if (group < 1) return -abi::kEINVAL;
+        auto* leader = process::find(group);
+        auto* target = leader ? session_of(*leader) : nullptr;
+        if (static_cast<uint32_t>(group) != state->pgroup &&
+            (!target || target->session != state->session || target->pgroup != static_cast<uint32_t>(group)))
+            return -abi::kEPERM;
+        return pty::set_foreground(file->device_state, state->session, group);
+    }
     uint64_t command;
     // Linux declares the ioctl command as unsigned int. musl's variadic
     // wrapper can sign-extend a command such as TIOCGPTN on x86-64.
@@ -442,11 +474,15 @@ int64_t linux_ioctl(process::Process& proc, const process::SavedContext* context
         case abi::kPtySetLock: command = PTY_IOC_SET_LOCK; break;
         case abi::kTtyGetSize: command = PTY_IOC_GET_SIZE; break;
         case abi::kTtySetSize: command = PTY_IOC_SET_SIZE; break;
+        case abi::kTtyGetMode: command = PTY_IOC_GET_MODE; break;
+        case abi::kTtySetMode: command = PTY_IOC_SET_MODE; break;
+        case abi::kTtySetModeDrain: command = PTY_IOC_SET_MODE_DRAIN; break;
+        case abi::kTtySetModeFlush: command = PTY_IOC_SET_MODE_FLUSH; break;
         default: return -abi::kENOTTY;
     }
-    const bool output = command == PTY_IOC_GET_NUMBER || command == PTY_IOC_GET_SIZE;
+    const bool output = command == PTY_IOC_GET_NUMBER || command == PTY_IOC_GET_SIZE || command == PTY_IOC_GET_MODE;
     const size_t count = command == PTY_IOC_GET_SIZE || command == PTY_IOC_SET_SIZE ?
-        sizeof(savanxp_pty_size) : sizeof(uint32_t);
+        sizeof(savanxp_pty_size) : command >= PTY_IOC_GET_MODE ? sizeof(savanxp_pty_mode) : sizeof(uint32_t);
     if (!sx::validate_user_range(context->rdx, count, output)) return -abi::kEFAULT;
     const int result = device::ioctl(file->device, file->device_state, command, context->rdx,
                                      proc.handles[handle].granted_access);
@@ -487,6 +523,49 @@ process::SavedContext* linux_read(process::Thread& self, process::SavedContext* 
     return context;
 }
 
+process::SavedContext* linux_readv(process::Thread& self, process::SavedContext* c) {
+    const uint64_t iov_count = c->rdx;
+    uint64_t descriptor = 0;
+    if (!read_handle_of(*self.process, c->rdi, descriptor)) {
+        set_result(c, -abi::kEBADF); return c;
+    }
+    if (iov_count > abi::kIovMax) { set_result(c, -abi::kEINVAL); return c; }
+    if (!iov_count) { set_result(c, 0); return c; }
+    auto* iov = static_cast<abi::Iovec*>(heap::allocate(iov_count * sizeof(abi::Iovec)));
+    if (!iov) { set_result(c, -abi::kENOMEM); return c; }
+    if (!sx::copy_from_user(iov, c->rsi, iov_count * sizeof(*iov))) {
+        heap::free(iov); set_result(c, -abi::kEFAULT); return c;
+    }
+    uint64_t budget = abi::kMaxRwCount;
+    for (unsigned i = 0; i < iov_count; ++i) {
+        if (iov[i].length > static_cast<uint64_t>(INT64_MAX)) {
+            heap::free(iov); set_result(c, -abi::kEINVAL); return c;
+        }
+        if (iov[i].length > budget) iov[i].length = budget;
+        if (iov[i].length && !sx::validate_user_range(iov[i].base, iov[i].length, true)) {
+            heap::free(iov); set_result(c, -abi::kEFAULT); return c;
+        }
+        budget -= iov[i].length;
+    }
+    int64_t total = 0;
+    for (unsigned i = 0; i < iov_count; ++i) {
+        if (!iov[i].length) continue;
+        if (total > 0 && !process::detail::poll_open_file(process::io_object_of(*self.process, descriptor), abi::kPollIn))
+            break;
+        const int result = process::native_read_handle(self, descriptor, iov[i].base, iov[i].length);
+        if (result == process::kBlockedResult) {
+            // If a first segment parks, return that segment's byte count.
+            heap::free(iov); return process::choose_next_context(c);
+        }
+        if (result < 0) { if (!total) total = result; break; }
+        total += result;
+        if (static_cast<uint64_t>(result) < iov[i].length) break;
+    }
+    heap::free(iov);
+    set_result(c, total);
+    return c;
+}
+
 int64_t vfs_failure();
 
 // Lift only these exact, normalized names out of the guest tree. In
@@ -504,7 +583,7 @@ const char* host_pty_path(const char* path) {
 
 // open(path, flags, mode): a regular file under the guest root. The access
 // mode, O_DIRECTORY, O_CREAT, O_TRUNC and O_CLOEXEC (kept for exec, L7) are honoured;
-// O_LARGEFILE is always true; PTY allocation does not assign a controlling tty.
+// O_LARGEFILE is always true; a session leader can acquire a PTY unless it asks for O_NOCTTY.
 // Any other flag is refused rather than half done: O_APPEND needs every
 // write at the end, not only the first.
 int64_t linux_open(process::Process& proc, const process::SavedContext* context) {
@@ -515,7 +594,7 @@ int64_t linux_open(process::Process& proc, const process::SavedContext* context)
     const uint64_t flags = context->rsi;
     const uint64_t honoured = abi::kOpenAccessMode | abi::kOpenCreate | abi::kOpenTruncate |
                               abi::kOpenLargeFile | abi::kOpenNoCtty | abi::kOpenCloseOnExec |
-                              abi::kOpenDirectory;
+                              abi::kOpenDirectory | abi::kOpenNonblock;
     if ((flags & ~honoured) != 0) {
         report_unsupported(proc, abi::kSysOpen, "open flag");
         return -abi::kEINVAL;
@@ -541,17 +620,17 @@ int64_t linux_open(process::Process& proc, const process::SavedContext* context)
         open_flags |= SAVANXP_OPEN_TRUNCATE;
     }
 
+    if (flags & abi::kOpenNonblock) open_flags |= SAVANXP_OPEN_NONBLOCK;
     vfs::PathBuffer host;
     const int64_t resolved = guest_path_from_user(proc, context->rdi, host);
     if (resolved != 0) {
         return resolved;
     }
-    if (strcmp(host, "/system/linux/dev/tty") == 0) {
-        // No controlling terminal exists in this profile yet. With one, this
-        // will resolve to the session's slave rather than a global console.
-        return -abi::kENXIO;
-    }
-    const char* const pty_path = host_pty_path(host);
+    char controlling[12];
+    const bool is_tty = strcmp(host, "/system/linux/dev/tty") == 0;
+    auto* session = session_of(proc);
+    if (is_tty && (!session || !pty::controlling_path(session->session, controlling))) return -abi::kENXIO;
+    const char* const pty_path = is_tty ? controlling : host_pty_path(host);
     const char* const path = pty_path != nullptr ? pty_path : static_cast<const char*>(host);
     if (pty_path != nullptr && (flags & (abi::kOpenCreate | abi::kOpenTruncate)) != 0) return -abi::kEINVAL;
     if ((flags & abi::kOpenDirectory) != 0) {
@@ -584,6 +663,9 @@ int64_t linux_open(process::Process& proc, const process::SavedContext* context)
         (void)sx::close_handle(proc, static_cast<uint64_t>(handle));
         return -abi::kEMFILE;
     }
+    if (session && session->session == proc.pid && !(flags & abi::kOpenNoCtty) &&
+        !is_tty && file->kind == process::HandleKind::device && pty::is_device(file->device))
+        (void)pty::claim_terminal(file->device_state, session->session, session->pgroup);
     return descriptor;
 }
 
@@ -859,10 +941,15 @@ int64_t linux_mkdir(process::Process& proc, const process::SavedContext* c) {
                : vfs_failure();
 }
 
+int64_t linux_dup(process::Process& proc, unsigned oldfd, int newfd, unsigned flags, unsigned minimum = 0);
 int64_t linux_fcntl(process::Process& proc, const process::SavedContext* c) {
     auto* d = descriptor_of(proc, c->rdi);
     if (!d) {
         return -abi::kEBADF;
+    }
+    if (c->rsi == 0 || c->rsi == 1030) { // F_DUPFD / F_DUPFD_CLOEXEC
+        if (c->rdx >= kMaxDescriptors) return -abi::kEINVAL;
+        return linux_dup(proc, c->rdi, -1, c->rsi == 1030 ? kDescriptorCloseOnExec : 0, c->rdx);
     }
     if (c->rsi == abi::kFcntlGetFd) {
         return d->flags & kDescriptorCloseOnExec ? abi::kFdCloseOnExec : 0;
@@ -1870,6 +1957,152 @@ void recheck_transport(process::Thread& thread, uint64_t now, bool deadlines) {
 
 #include "linux_alarm.inc"
 
+int64_t linux_pipe(process::Process& proc, uint64_t out, uint64_t flags) {
+    if (flags & ~(abi::kOpenCloseOnExec | abi::kOpenNonblock)) return -abi::kEINVAL;
+    if (!sx::validate_user_range(out, 2 * sizeof(int32_t), true)) return -abi::kEFAULT;
+    auto* state = descriptors_of(proc);
+    if (!state) return -abi::kENOMEM;
+    int fds[2] = {-1, -1};
+    for (unsigned i = 0, found = 0; i < kMaxDescriptors && found < 2; ++i)
+        if (!state->descriptors[i].handle_plus_one) fds[found++] = i;
+    if (fds[1] < 0) return -abi::kEMFILE;
+    object::IoObject *reader = nullptr, *writer = nullptr;
+    if (!process::detail::create_pipe_pair(reader, writer)) return -abi::kENOMEM;
+    if (flags & abi::kOpenNonblock) {
+        reader->open_flags |= process::open_nonblock;
+        writer->open_flags |= process::open_nonblock;
+    }
+    const int rd = process::install_io_object(proc, reader);
+    if (rd < 0) { process::detail::discard_io_object(writer); return rd; }
+    const int wr = process::install_io_object(proc, writer);
+    if (wr < 0) { (void)sx::close_handle(proc, rd); return wr; }
+    if (!sx::copy_to_user(out, fds, sizeof(fds))) {
+        (void)sx::close_handle(proc, rd); (void)sx::close_handle(proc, wr); return -abi::kEFAULT;
+    }
+    const uint32_t oflags = (flags & abi::kOpenCloseOnExec ? kDescriptorCloseOnExec : 0) |
+        (flags & abi::kOpenNonblock ? kDescriptorNonblock : 0);
+    state->descriptors[fds[0]] = {static_cast<uint32_t>(rd + 1), oflags, 0, 0, 0};
+    state->descriptors[fds[1]] = {static_cast<uint32_t>(wr + 1), oflags, 0, 0, 0};
+    return 0;
+}
+
+void close_descriptor(process::Process& proc, Descriptor& descriptor) {
+    const Descriptor previous = descriptor;
+    descriptor = {};
+    if (previous.read_handle_plus_one && previous.read_handle_plus_one != kNoSocketHandle &&
+        previous.read_handle_plus_one != previous.handle_plus_one)
+        (void)sx::close_handle(proc, previous.read_handle_plus_one - 1);
+    if (previous.handle_plus_one && previous.handle_plus_one != kNoSocketHandle)
+        (void)sx::close_handle(proc, previous.handle_plus_one - 1);
+}
+
+int64_t linux_dup(process::Process& proc, unsigned oldfd, int newfd, unsigned flags, unsigned minimum) {
+    auto* state = descriptors_of(proc);
+    if (!state || oldfd >= kMaxDescriptors || !state->descriptors[oldfd].handle_plus_one) return -abi::kEBADF;
+    if (newfd >= static_cast<int>(kMaxDescriptors)) return -abi::kEBADF;
+    if (newfd == static_cast<int>(oldfd)) return newfd;
+    if (newfd < 0) {
+        for (unsigned i = minimum; i < kMaxDescriptors; ++i)
+            if (!state->descriptors[i].handle_plus_one) { newfd = i; break; }
+        if (newfd < 0) return -abi::kEMFILE;
+    }
+    const Descriptor source = state->descriptors[oldfd];
+    Descriptor copy = source;
+    copy.flags = (source.flags & ~kDescriptorCloseOnExec) | flags;
+    for (unsigned end = 0; end < 2; ++end) {
+        const bool input = end != 0;
+        const uint32_t handle = input ? source.read_handle_plus_one : source.handle_plus_one;
+        if (!handle || handle == kNoSocketHandle) continue;
+        if (input && handle == source.handle_plus_one) { copy.read_handle_plus_one = copy.handle_plus_one; continue; }
+        const int dup = process::duplicate_fd(proc, handle - 1);
+        if (dup < 0) {
+            if (input && copy.handle_plus_one != kNoSocketHandle) (void)sx::close_handle(proc, copy.handle_plus_one - 1);
+            return dup;
+        }
+        (input ? copy.read_handle_plus_one : copy.handle_plus_one) = dup + 1;
+    }
+    close_descriptor(proc, state->descriptors[newfd]);
+    state->descriptors[newfd] = copy;
+    return newfd;
+}
+
+int copy_linux_vector(const process::Process& proc, uint64_t pointer, process::SpawnArguments& arguments) {
+    unsigned count = 0;
+    if (pointer > UINT64_MAX - process::kMaxSpawnArguments * sizeof(uint64_t)) return -abi::kEFAULT;
+    if (pointer) for (; count <= process::kMaxSpawnArguments; ++count) {
+        uint64_t item = 0;
+        if (!process::read_from_process_memory(proc, &item, pointer + count * sizeof(item), sizeof(item))) return -abi::kEFAULT;
+        if (!item) break;
+    }
+    if (count > process::kMaxSpawnArguments) return -abi::kE2BIG;
+    return process::copy_spawn_strings(proc, pointer, count, arguments) ? 0 : -abi::kE2BIG;
+}
+
+process::SavedContext* linux_execve(process::Thread& self, process::SavedContext* context) {
+    auto& proc = *self.process;
+    vfs::PathBuffer host;
+    const int64_t access = guest_path_from_user(proc, context->rdi, host);
+    if (access) { set_result(context, access); return context; }
+    vfs::PathBuffer guest;
+    if (guest == nullptr) { set_result(context, -abi::kENOMEM); return context; }
+    if (!process::copy_user_string(proc, context->rdi, guest, guest.capacity())) {
+        set_result(context, -abi::kEFAULT); return context;
+    }
+    auto* vectors = static_cast<process::SpawnArguments*>(heap::allocate(2 * sizeof(process::SpawnArguments)));
+    if (!vectors) { set_result(context, -abi::kENOMEM); return context; }
+    int result = copy_linux_vector(proc, context->rsi, vectors[0]);
+    if (!result) result = copy_linux_vector(proc, context->rdx, vectors[1]);
+    if (result) { heap::free(vectors); set_result(context, result); return context; }
+    process::LinuxLaunch launch{};
+    launch.envp = vectors[1].argv;
+    launch.envc = vectors[1].argc;
+    launch.execfn = guest;
+    const uint64_t signal_mask = thread_state_of(self) ? thread_state_of(self)->signal_mask : 0;
+    process::ImageFailure failure{};
+    const bool ready = process::prepare_exec_image(self, host, vectors[0].argc, vectors[0].argv, failure, &launch);
+    heap::free(vectors);
+    if (!ready) { set_result(context, -process::image_failure_errno(failure)); return context; }
+    if (auto* state = state_of(proc)) {
+        state->break_start = state->break_current = 0;
+        if (state->alarm_action.handler > 1) state->alarm_action = {};
+        for (auto& fd : state->descriptors)
+            if (fd.handle_plus_one && (fd.flags & kDescriptorCloseOnExec)) close_descriptor(proc, fd);
+    }
+    if (auto* thread = thread_state_of(self)) thread->signal_mask = signal_mask;
+    process::switch_to_thread(&self);
+    return self.context;
+}
+
+int64_t linux_session(process::Process& proc, const process::SavedContext& c) {
+    auto* self = session_of(proc);
+    if (!self) return -abi::kENOMEM;
+    if (c.rax == abi::kSysGetpgrp) return self->pgroup;
+    if (c.rax == abi::kSysSetsid) {
+        if (self->pgroup == proc.pid) return -abi::kEPERM;
+        self->session = self->pgroup = proc.pid;
+        return proc.pid;
+    }
+    const auto pid = static_cast<int32_t>(c.rdi);
+    if (pid < 0) return -abi::kEINVAL;
+    auto* target = pid ? process::find(pid) : &proc;
+    auto* state = target ? session_of(*target) : nullptr;
+    if (!state) return -3; // ESRCH
+    if (c.rax == abi::kSysGetpgid) return state->pgroup;
+    if (c.rax == abi::kSysGetsid) return state->session;
+    const auto pgid = static_cast<int32_t>(c.rsi);
+    if (pgid < 0) return -abi::kEINVAL;
+    if (target != &proc && target->parent_pid != proc.pid) return -3;
+    if (state->session != self->session || state->session == target->pid) return -abi::kEPERM;
+    const uint32_t group = pgid ? static_cast<uint32_t>(pgid) : target->pid;
+    if (group != target->pid && group != self->pgroup) {
+        auto* leader = process::find(group);
+        auto* other = leader ? session_of(*leader) : nullptr;
+        if (!other || other->session != self->session || other->pgroup != group) return -abi::kEPERM;
+    }
+    state->pgroup = group;
+    return 0;
+}
+
 process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
     process::Thread* const self = smp::this_cpu().current;
     if (self == nullptr) {
@@ -1880,6 +2113,62 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
     process::Process& proc = *self->process;
 
     switch (context->rax) {
+        case abi::kSysPipe:
+        case abi::kSysPipe2:
+            set_result(context, linux_pipe(proc, context->rdi, context->rax == abi::kSysPipe ? 0 : context->rsi));
+            return context;
+        case abi::kSysDup:
+        case abi::kSysDup2:
+            if (context->rax == abi::kSysDup2 && context->rsi >= kMaxDescriptors) set_result(context, -abi::kEBADF);
+            else set_result(context, linux_dup(proc, static_cast<uint32_t>(context->rdi),
+                context->rax == abi::kSysDup ? -1 : static_cast<int>(context->rsi), 0));
+            return context;
+        case abi::kSysFork: {
+            if (!session_of(proc)) { set_result(context, -abi::kENOMEM); return context; }
+            process::Thread* child_thread = nullptr;
+            auto* child = process::fork_process(*self, *context, &child_thread);
+            if (!child) { set_result(context, -abi::kENOMEM); return context; }
+            if (auto* state = state_of(*child)) {
+                state->alarm_pending = false;
+                state->alarm_deadline_ms = state->alarm_period_ms = 0;
+            }
+            if (child_thread) {
+                auto* parent_state = thread_state_of(*self);
+                if (auto* state = thread_state_of(*child_thread); state && parent_state) {
+                    state->signal_mask = parent_state->signal_mask;
+                    state->alarm_frame = parent_state->alarm_frame;
+                    state->alarm_saved_mask = parent_state->alarm_saved_mask;
+                    state->alarm_saved_context = parent_state->alarm_saved_context;
+                    memcpy(state->alarm_saved_fp, parent_state->alarm_saved_fp, sizeof(state->alarm_saved_fp));
+                }
+            }
+            set_result(context, child->pid);
+            return context;
+        }
+        case abi::kSysWait4: {
+            const int32_t pid = context->rdi;
+            if ((pid < 1 && pid != -1) || context->rdx > 1 || context->r10) {
+                set_result(context, -abi::kEINVAL); return context;
+            }
+            if (context->rsi && !sx::validate_user_range(context->rsi, sizeof(int), true)) {
+                set_result(context, -abi::kEFAULT); return context;
+            }
+            const int result = process::waitpid_child(*self, pid, context->rsi, context->rdx != 0, true);
+            if (result == process::kBlockedResult) return process::choose_next_context(context);
+            set_result(context, result); return context;
+        }
+        case abi::kSysExecve:
+            return linux_execve(*self, context);
+        case abi::kSysSetpgid:
+        case abi::kSysGetpgrp:
+        case abi::kSysSetsid:
+        case abi::kSysGetpgid:
+        case abi::kSysGetsid:
+            set_result(context, linux_session(proc, *context));
+            return context;
+        case abi::kSysGetppid:
+            set_result(context, proc.parent_pid);
+            return context;
         case abi::kSysRtSigaction:
             set_result(context, linux_sigaction(proc, *context));
             return context;
@@ -2000,6 +2289,8 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
             return context;
         case abi::kSysNanosleep:
             return linux_nanosleep(*self, context);
+        case abi::kSysReadv:
+            return linux_readv(*self, context);
         case abi::kSysWritev:
             return linux_writev(*self, context);
         case abi::kSysIoctl:

@@ -806,8 +806,9 @@ The calls a platform service needs to run without POSIX
   requests the POSIX side sends through `ioctl`. With `ptmx`, the PTY
   requests allocate a pair, expose its slave and share its window size;
   reads and writes carry raw bytes across the pair, including nonblocking
-  readiness and hangups. They do not yet provide a controlling terminal
-  or line discipline. The `SXN_SYS_GFX_*` block stays as the
+  readiness and hangups. The mode controls also carry basic canonical
+  editing, echo and newline translation. Linux session ownership belongs
+  to SSL rather than to the SUN descriptor. The `SXN_SYS_GFX_*` block stays as the
   whole-screen path for a simple program; a service driving the hardware uses
   the device.
 - `SXN_SYS_CLOCK` (`0x1016`): monotonic nanoseconds.

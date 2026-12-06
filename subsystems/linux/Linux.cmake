@@ -52,6 +52,12 @@ add_custom_command(OUTPUT "${SSL_OUT}/alarm"
     DEPENDS "${SSL_ROOT}/fixtures/alarm/alarm.c"
     COMMENT "Building the Linux fixture alarm"
     VERBATIM)
+add_custom_command(OUTPUT "${SSL_OUT}/process"
+    COMMAND "${CMAKE_C_COMPILER}" ${SSL_FREESTANDING} -o "${SSL_OUT}/process"
+            "${SSL_ROOT}/fixtures/process/entry.S" "${SSL_ROOT}/fixtures/process/process.c"
+    DEPENDS "${SSL_ROOT}/fixtures/process/entry.S" "${SSL_ROOT}/fixtures/process/process.c"
+    COMMENT "Building the Linux process/exec fixture"
+    VERBATIM)
 # Damaged copies of hello the kernel must refuse.
 set(SSL_DAMAGED "${SSL_OUT}/bad-header" "${SSL_OUT}/truncated" "${SSL_OUT}/other-machine")
 add_custom_command(OUTPUT ${SSL_DAMAGED}
@@ -121,7 +127,7 @@ endif()
 list(TRANSFORM SSL_MUSL_FIXTURES PREPEND "${SSL_OUT}/" OUTPUT_VARIABLE SSL_MUSL_FILES)
 
 add_custom_target(savanxp_linux_fixtures
-    DEPENDS "${SSL_OUT}/hello" "${SSL_OUT}/startup" "${SSL_OUT}/errors" "${SSL_OUT}/regions" "${SSL_OUT}/pty" "${SSL_OUT}/alarm" ${SSL_DAMAGED}
+    DEPENDS "${SSL_OUT}/hello" "${SSL_OUT}/startup" "${SSL_OUT}/errors" "${SSL_OUT}/regions" "${SSL_OUT}/pty" "${SSL_OUT}/alarm" "${SSL_OUT}/process" ${SSL_DAMAGED}
             ${SSL_MUSL_FILES} ${SSL_DYNAMIC_DAMAGED})
 
 add_test(NAME linux-fixture-hash-test
@@ -136,7 +142,7 @@ if(SAVANXP_INCLUDE_TEST_APPS)
         # Where the files fixture writes, as /work in the guest.
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${SAVANXP_DISKFS_ROOT}/system/linux/work"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${SSL_OUT}/hello" "${SSL_OUT}/startup" "${SSL_OUT}/errors" "${SSL_OUT}/regions" "${SSL_OUT}/pty" "${SSL_OUT}/alarm" ${SSL_DAMAGED}
+                "${SSL_OUT}/hello" "${SSL_OUT}/startup" "${SSL_OUT}/errors" "${SSL_OUT}/regions" "${SSL_OUT}/pty" "${SSL_OUT}/alarm" "${SSL_OUT}/process" ${SSL_DAMAGED}
                 ${SSL_MUSL_FILES} ${SSL_DYNAMIC_DAMAGED}
                 "${SSL_GUEST_FIXTURES}/"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -146,6 +152,7 @@ if(SAVANXP_INCLUDE_TEST_APPS)
                 "${SSL_EXPECTED}/regions.stdout" "${SSL_EXPECTED}/regions.status"
                 "${SSL_EXPECTED}/pty.stdout" "${SSL_EXPECTED}/pty.status"
                 "${SSL_EXPECTED}/alarm.stdout" "${SSL_EXPECTED}/alarm.status"
+                "${SSL_EXPECTED}/process.stdout" "${SSL_EXPECTED}/process.status"
                 "${SSL_EXPECTED}/args.stdout" "${SSL_EXPECTED}/args.status"
                 "${SSL_EXPECTED}/tls.stdout" "${SSL_EXPECTED}/tls.status"
                 "${SSL_EXPECTED}/heap.stdout" "${SSL_EXPECTED}/heap.status"

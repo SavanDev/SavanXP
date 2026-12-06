@@ -656,6 +656,8 @@ int main(int argc, char **argv) {
     run("pty", pty, 1);
     char *alarm[] = {"/fixtures/alarm"};
     run("alarm", alarm, 1);
+    char *process[] = {"/fixtures/process"};
+    run("process", process, 1);
 
     /* L2: anonymous memory at its edges, libc-free, then static musl
      * programs. */

@@ -584,7 +584,7 @@ process::Thread* create_idle_process() {
 // or the real parent waits forever for a pid that was reaped under it.
 process::Thread* find_waiting_parent_for(const process::Process& child) {
     for (process::Thread& thread : used_thread_slots()) {
-        if (thread.state != process::State::blocked_wait || thread.wait_reason != process::WaitReason::child) {
+        if (thread.state != process::State::blocked_wait || (thread.wait_reason != process::WaitReason::child && thread.wait_reason != process::WaitReason::linux_child)) {
             continue;
         }
         if (thread.process->pid != child.parent_pid) {
@@ -739,7 +739,8 @@ void wake_waiting_parent(process::Process& child) {
         return;
     }
 
-    write_int_to_process_memory(*parent->process, parent->wait_status_address, child.exit_code);
+    const int status = parent->wait_reason == process::WaitReason::linux_child ? (child.exit_code & 255) << 8 : child.exit_code;
+    write_int_to_process_memory(*parent->process, parent->wait_status_address, status);
     clear_wait_state(*parent);
     parent->context->rax = child.pid;
     parent->state = process::State::ready;
@@ -1955,12 +1956,72 @@ sx_status image_failure_errno(process::ImageFailure failure) {
     return SX_EIO;
 }
 
+// fork copies the calling thread only: the child is a process with one
+// thread, resuming where the caller made the call (THREADS_ROADMAP.md).
+process::Process* fork_process(process::Thread& parent_thread, const process::SavedContext& parent_context, Thread** child_main) {
+    process::Process& parent = *parent_thread.process;
+    process::Process* child = detail::allocate_process_slot(false);
+    if (child == nullptr) {
+        return nullptr;
+    }
+
+    child->parent_pid = parent.pid;
+    // A fork acts as its parent did (USERS_AND_PERMISSIONS.md, "The token").
+    child->credentials = parent.credentials;
+    memcpy(child->name, parent.name, sizeof(child->name));
+    // fork hereda el estado privado, cwd incluido: lo copia el nucleo, que no
+    // sabe que hay un cwd dentro.
+    process::copy_subsystem_state(*child, parent);
+
+    if (!vm::clone_address_space(parent.address_space, child->address_space)) {
+        process::free_subsystem_state(*child);
+        detail::reset_process_slot(*child);
+        return nullptr;
+    }
+
+    process::Thread* const child_thread = detail::allocate_thread(*child);
+    if (child_thread == nullptr) {
+        detail::release_process_resources(*child);
+        detail::reset_process_slot(*child);
+        return nullptr;
+    }
+
+    // The child inherits the floating-point registers the way it inherits the
+    // integer ones. While the parent runs, its FPU lives in the registers and
+    // the saved area is stale (switch_to_thread only dumps it on a real
+    // switch), so it has to be dumped before it is copied.
+    if (this_cpu().current == &parent_thread) {
+        arch::fpu_save(parent_thread.fpu_state);
+    }
+    memcpy(child_thread->fpu_state, parent_thread.fpu_state, sizeof(child_thread->fpu_state));
+    // So do the segment bases and selectors: the child's thread-local storage
+    // is the parent's, at the same addresses of the copied address space.
+    process::thread_selectors(parent_thread, child_thread->selectors);
+    process::thread_bases(parent_thread, child_thread->fs_base, child_thread->gs_base);
+
+    if (!detail::inherit_all_handles(*child, parent)) {
+        detail::release_process_resources(*child);
+        detail::reset_process_slot(*child);
+        return nullptr;
+    }
+
+    auto* stack_top = reinterpret_cast<uint8_t*>(child_thread->kernel_stack_base + child_thread->kernel_stack_size);
+    auto* child_context = reinterpret_cast<process::SavedContext*>(stack_top - sizeof(process::SavedContext));
+    memcpy(child_context, &parent_context, sizeof(*child_context));
+    child_context->rax = 0;
+    child_thread->context = child_context;
+    if (child_main) *child_main = child_thread;
+    detail::proc_log("proc: fork parent=%u child=%u\n", parent.pid, child->pid);
+    return child;
+}
+
 bool prepare_exec_image(
     process::Thread& self,
     const char* path,
     int argc,
     const char* const* argv,
-    process::ImageFailure& failure
+    process::ImageFailure& failure,
+    const process::LinuxLaunch* linux_launch
 ) {
     failure = process::ImageFailure::none;
     process::Process& proc = *self.process;
@@ -2009,7 +2070,20 @@ bool prepare_exec_image(
 
     elf::LoadResult load_result = {};
     elf::LoadFailure load_failure = elf::LoadFailure::none;
-    if (!elf::load_user_image(image_reader, &image_source, image_source.size, new_space, argc, argv, load_result, load_failure)) {
+    elf::LinuxStartup linux_startup = {};
+    if (linux_launch != nullptr) {
+        linux_startup.envp = linux_launch->envp;
+        linux_startup.envc = linux_launch->envc;
+        linux_startup.execfn = linux_launch->execfn;
+        linux_startup.uid = proc.credentials.uid;
+        linux_startup.euid = proc.credentials.euid;
+        linux_startup.gid = proc.credentials.gid;
+        linux_startup.egid = proc.credentials.gid;
+        linux_startup.interpreter_provider = &process::linux_interpreter_source;
+        linux_startup.interpreter_context = &proc.credentials;
+    }
+    if (!elf::load_user_image(image_reader, &image_source, image_source.size, new_space, argc, argv, load_result, load_failure,
+                              linux_launch != nullptr ? &linux_startup : nullptr)) {
         vm::destroy_address_space(new_space);
         failure = load_failure == elf::LoadFailure::out_of_memory ? process::ImageFailure::no_load_memory
             : load_failure == elf::LoadFailure::missing_interpreter ? process::ImageFailure::not_found
@@ -2024,9 +2098,8 @@ bool prepare_exec_image(
     proc.address_space = new_space;
     vm::destroy_address_space(old_space);
     // El exec reemplaza la imagen: el subsistema pasa a ser el del binario nuevo.
-    proc.subsystem_id = load_result.os_abi == elf::kOsAbiNative
-        ? subsystem::Id::native
-        : subsystem::Id::posix;
+    proc.subsystem_id = linux_launch != nullptr ? subsystem::Id::linux
+        : load_result.os_abi == elf::kOsAbiNative ? subsystem::Id::native : subsystem::Id::posix;
     // El exec puede cambiar de subsistema, asi que el estado privado se
     // revisa: si el tamano no cambio se conserva (exec no cambia el cwd de
     // POSIX), y si cambio llega a cero, que POSIX lee como "/".
@@ -2269,12 +2342,12 @@ void reap_process(process::Process& proc) {
 // zombie child, rejects an unrelated pid, or parks the caller until a child
 // appears. Returns the child pid (or negative errno), or kBlockedResult when
 // the caller was parked and the scheduler already picked the next context.
-int waitpid_child(process::Thread& self, int64_t waited, uint64_t status_address) {
+int waitpid_child(process::Thread& self, int64_t waited, uint64_t status_address, bool nohang, bool linux_status) {
     process::Process& proc = *self.process;
     const uint32_t waited_pid = waited == -1 ? process::kWaitAnyPid : static_cast<uint32_t>(waited);
     process::Process* child = find_zombie_child(proc.pid, waited_pid);
     if (child != nullptr) {
-        write_int_to_process_memory(proc, status_address, child->exit_code);
+        write_int_to_process_memory(proc, status_address, linux_status ? (child->exit_code & 255) << 8 : child->exit_code);
         const int pid = static_cast<int>(child->pid);
         reap_process(*child);
         return pid;
@@ -2287,8 +2360,9 @@ int waitpid_child(process::Thread& self, int64_t waited, uint64_t status_address
         return negative_error(SX_ECHILD);
     }
 
+    if (nohang) return 0;
     clear_wait_state(self);
-    self.wait_reason = process::WaitReason::child;
+    self.wait_reason = linux_status ? process::WaitReason::linux_child : process::WaitReason::child;
     self.waiting_for_pid = waited_pid;
     self.wait_status_address = status_address;
     self.state = process::State::blocked_wait;

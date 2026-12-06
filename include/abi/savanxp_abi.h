@@ -572,6 +572,16 @@ enum savanxp_pty_ioctl {
     PTY_IOC_SET_LOCK = SAVANXP_IOCTL(SAVANXP_IOCTL_GROUP_PTY, 2),
     PTY_IOC_GET_SIZE = SAVANXP_IOCTL(SAVANXP_IOCTL_GROUP_PTY, 3),
     PTY_IOC_SET_SIZE = SAVANXP_IOCTL(SAVANXP_IOCTL_GROUP_PTY, 4),
+    PTY_IOC_GET_MODE = SAVANXP_IOCTL(SAVANXP_IOCTL_GROUP_PTY, 5),
+    PTY_IOC_SET_MODE = SAVANXP_IOCTL(SAVANXP_IOCTL_GROUP_PTY, 6),
+    PTY_IOC_SET_MODE_DRAIN = SAVANXP_IOCTL(SAVANXP_IOCTL_GROUP_PTY, 7),
+    PTY_IOC_SET_MODE_FLUSH = SAVANXP_IOCTL(SAVANXP_IOCTL_GROUP_PTY, 8),
+};
+/* Core tty mode flags; the Linux bridge uses the matching termios layout.
+ * The local PTY has no hardware baud/flow control. */
+struct savanxp_pty_mode {
+    uint32_t input, output, control, local;
+    uint8_t line, chars[19];
 };
 struct savanxp_pty_size {
     uint16_t rows, columns, xpixel, ypixel;
