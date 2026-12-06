@@ -62,7 +62,7 @@ it mixes timing, RDSEED and RDRAND, brings virtio-rng up and waits up to
 | POSIX | `getrandom(buffer, length, flags)` (`<sys/random.h>`, `SAVANXP_SYS_GETRANDOM`) | a short read past 4096; `GRND_NONBLOCK` and `GRND_RANDOM` change nothing; `EAGAIN` unseeded whatever the flags |
 | POSIX | `getentropy(buffer, length)` (`<unistd.h>`) | up to 256 bytes, `EINVAL` past that |
 | POSIX | `random_status(&status)` (`savanxp/libc.h`, `SAVANXP_SYS_RANDOM_STATUS`) | the same `struct savanxp_random_status` as SUN's |
-| Linux (SSL) | `getrandom(2)` | up to 256 bytes per call; `EAGAIN` unseeded, except with `GRND_INSECURE`, which asks for the CPU's unvetted source and gets it |
+| Linux (SSLX) | `getrandom(2)` | up to 256 bytes per call; `EAGAIN` unseeded, except with `GRND_INSECURE`, which asks for the CPU's unvetted source and gets it |
 | ELF loader | `AT_RANDOM` | the generator's 16 bytes once seeded |
 
 Nothing blocks. Linux's `getrandom` without `GRND_NONBLOCK` waits for the

@@ -3,7 +3,7 @@
  * Each line names a case and prints a value: a result that is an error
  * number, or 1 and 0 for a property ("reads zero", "same address"). It
  * predicts nothing: the lines Linux prints for this file are the reference,
- * and SSL must print the same ones (subsystems/linux/profile/expected).
+ * and SSLX must print the same ones (subsystems/linux/profile/expected).
  *
  *   - a hole punched in a mapping whose pages were touched, and the kernel
  *     refusing to read from it;

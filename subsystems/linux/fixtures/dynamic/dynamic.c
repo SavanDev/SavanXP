@@ -19,7 +19,7 @@ int main(int argc, char **argv) {
         if (page == MAP_FAILED) return 98;
         page[0] = (char)0xc3;
         if (!strcmp(argv[1], "wx")) {
-            /* SSL's explicit W^X policy differs from Linux. */
+            /* SSLX's explicit W^X policy differs from Linux. */
             int status = mprotect(page, PAGE, PROT_READ | PROT_WRITE | PROT_EXEC);
             return status < 0 && errno == EACCES ? 0 : 97;
         }

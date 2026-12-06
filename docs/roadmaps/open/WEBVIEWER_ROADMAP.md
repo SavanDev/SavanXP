@@ -27,7 +27,7 @@ in this order:
    later, scripting on top.
 
 **The modern web is a compatibility goal, not Web Viewer's.** Pages that need
-a current engine are for an unmodified Firefox or Chromium running under SSL
+a current engine are for an unmodified Firefox or Chromium running under SSLX
 ([LINUX_SUBSYSTEM_ROADMAP.md](LINUX_SUBSYSTEM_ROADMAP.md#l7--later-profiles))
 or SSW ([WIN32_SUBSYSTEM_ROADMAP.md](WIN32_SUBSYSTEM_ROADMAP.md#w7--later-profiles)).
 That is a long road -- a modern browser is among the most demanding programs

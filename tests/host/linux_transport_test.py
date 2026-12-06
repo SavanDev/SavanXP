@@ -16,7 +16,7 @@ def main() -> int:
     if not args.fixture.exists():
         print("SKIP: pinned musl transport fixture is not installed")
         return 77
-    with tempfile.TemporaryDirectory(prefix="ssl-stream-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="sslx-stream-") as temporary:
         path = str(Path(temporary) / "X1")
         errors = []
         with socket.socket(socket.AF_UNIX) as listener:

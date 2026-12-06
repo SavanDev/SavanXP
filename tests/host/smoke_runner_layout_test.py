@@ -186,7 +186,7 @@ def main() -> int:
                   "wait_on_many_handles"):
         assert moved in posix_translation
         assert f"int {moved}(" not in process_cpp and f"Process* {moved}(" not in process_cpp
-    # POSIX sleep and fork became shared mechanisms when SSL needed them.
+    # POSIX sleep and fork became shared mechanisms when SSLX needed them.
     for shared in ("waitpid_child", "create_event_handle", "wait_on_handle",
                    "create_section_handle", "map_view_handle",
                    "create_process_internal", "clone_handles_for_spawn",

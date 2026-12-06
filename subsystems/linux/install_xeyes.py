@@ -32,7 +32,7 @@ def main():
         source = args.root / item['source']
         if not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest() != item['sha256']:
             parser.error(f"missing or unpinned runtime file: {source}")
-    with tempfile.TemporaryDirectory(prefix='ssl-xeyes-install-') as temp:
+    with tempfile.TemporaryDirectory(prefix='sslx-xeyes-install-') as temp:
         stage = Path(temp)
         for item in files:
             destination = stage / 'system/linux' / item['path']

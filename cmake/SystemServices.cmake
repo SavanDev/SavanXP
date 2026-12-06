@@ -219,7 +219,7 @@ target_include_directories(winhost PRIVATE
     "${CMAKE_SOURCE_DIR}/subsystems/win32/pe")
 target_link_libraries(winhost PRIVATE freetype_sun)
 
-# SSL's launcher (docs/userland/LINUX.md#the-launcher): `linux GUEST_PATH`
+# SSLX's launcher (docs/userland/LINUX.md#the-launcher): `linux GUEST_PATH`
 # starts a Linux program from the guest tree under /system/linux.
 savanxp_program(NAME linux NATIVE SOURCES subsystems/linux/launcher/linux.c)
 # The X11 server is a SUN program; its portable engine is shared by host tests.

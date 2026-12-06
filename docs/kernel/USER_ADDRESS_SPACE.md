@@ -26,7 +26,7 @@ between `kUserFloor` and the stack guard that is free; see
 ## Why the image base is `0x400000`
 
 The value dates from the first kernel with a user mode and was not written
-down at the time. Until SSL's L1 it was also the floor. These are the
+down at the time. Until SSLX's L1 it was also the floor. These are the
 properties it gives the system, and the code that now depends on them:
 
 1. **It is the x86-64 default for non-PIE executables.** GNU ld and lld link

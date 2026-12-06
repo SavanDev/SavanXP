@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# L0 of the Linux subsystem (SSL): rebuild the pinned profile and its
+# L0 of the Linux subsystem (SSLX): rebuild the pinned profile and its
 # reference outputs on a Linux build host.
 #
 #   profile.sh setup      fetch the pinned Alpine root and packages, by hash
@@ -18,7 +18,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
-work="${SSL_PROFILE_DIR:-$repo/build/linux-profile}"
+work="${SSLX_PROFILE_DIR:-$repo/build/linux-profile}"
 root="$work/root"
 out="$work/out"
 pkgs="$work/packages"
@@ -42,10 +42,10 @@ need() {
 guest() {
     mkdir -p "$xsock" "$out"
     local caps=(--cap-add CAP_SYS_CHROOT)
-    if [[ ${SSL_PROFILE_DAC:-0} == 1 ]]; then caps+=(--cap-add CAP_DAC_OVERRIDE); fi
+    if [[ ${SSLX_PROFILE_DAC:-0} == 1 ]]; then caps+=(--cap-add CAP_DAC_OVERRIDE); fi
     bwrap --bind "$root" / --proc /proc --dev /dev --tmpfs /tmp \
         --bind "$xsock" /tmp/.X11-unix --bind "$out" /out \
-        --unshare-user --uid "${SSL_PROFILE_UID:-0}" --gid "${SSL_PROFILE_UID:-0}" --unshare-net --unshare-uts --hostname savanxp \
+        --unshare-user --uid "${SSLX_PROFILE_UID:-0}" --gid "${SSLX_PROFILE_UID:-0}" --unshare-net --unshare-uts --hostname savanxp \
         "${caps[@]}" \
         --clearenv --setenv PATH /usr/sbin:/usr/bin:/sbin:/bin --setenv HOME /root \
         "$@"
@@ -170,9 +170,9 @@ cmd_trace() {
     trace_one bb-wc /bin/busybox.static wc /work/tree/a/f.txt
     trace_one bb-mkdir /bin/busybox.static mkdir -p /work/tree/new/deeper
     guest /bin/sh -c 'cd /; /bin/busybox.static pwd >/out/bb-pwd-root.stdout 2>/out/bb-pwd-root.stderr; echo $? >/out/bb-pwd-root.status'
-    SSL_PROFILE_DAC=1 guest /bin/sh -c 'rm -rf /work/l3-private /work/l3-mode /work/l3-transfer'
-    SSL_PROFILE_DAC=1 trace_one tools /fixtures/tools
-    SSL_PROFILE_UID=1000 trace_one tools-denied /fixtures/tools denied
+    SSLX_PROFILE_DAC=1 guest /bin/sh -c 'rm -rf /work/l3-private /work/l3-mode /work/l3-transfer'
+    SSLX_PROFILE_DAC=1 trace_one tools /fixtures/tools
+    SSLX_PROFILE_UID=1000 trace_one tools-denied /fixtures/tools denied
     trace_one bb-cat-missing /bin/busybox.static cat /work/tree/missing
 
     trace_one dynamic /fixtures/dynamic

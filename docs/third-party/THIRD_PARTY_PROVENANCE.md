@@ -675,7 +675,7 @@ in `docs/third-party/THIRD_PARTY_ADOPTION.md`.
   [IMAGE_FORMATS.md](../media/IMAGE_FORMATS.md#sequential-jpeg).
 - X Consortium's [X11R7.7 core protocol](https://www.x.org/releases/X11R7.7/doc/xproto/x11protocol.html):
   the wire encoding, resource errors, events and ellipse edge convention of
-  SSL's portable X11 engine. `Reference`: implemented here, with no X server
+  SSLX's portable X11 engine. `Reference`: implemented here, with no X server
   code copied and no third-party engine linked into `x11d`.
 - SerenityOS (BSD-2-Clause): `WindowServer` and `Compositor` for the
   compositor architecture, the dirty regions and the occlusion; `LibGfx`

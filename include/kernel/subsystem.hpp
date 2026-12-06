@@ -14,7 +14,7 @@ namespace subsystem {
 enum class Id : uint8_t {
     posix = 0,   // the default: matches the zeroed slot of allocate_process_slot
     native = 1,  // the native API, SUN
-    linux = 2,   // SSL, Linux binaries (docs/roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md)
+    linux = 2,   // SSLX, Linux binaries (docs/roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md)
     count
 };
 

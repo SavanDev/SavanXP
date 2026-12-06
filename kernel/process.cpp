@@ -2604,7 +2604,7 @@ object::TimerObject* ensure_sleep_timer(process::Thread& thread) {
 } // namespace
 
 // Moved here from the POSIX translation: any subsystem's sleep is a wait on
-// the thread's timer, and SSL's nanosleep is one.
+// the thread's timer, and SSLX's nanosleep is one.
 int sleep_via_timer(process::Thread& self, uint64_t milliseconds) {
     object::TimerObject* timer_object = ensure_sleep_timer(self);
     if (timer_object == nullptr) {

@@ -29,7 +29,7 @@ def main() -> int:
     selector = selectors.DefaultSelector()
     processes = []
     logs = {"server": b"", "client": b""}
-    with tempfile.TemporaryDirectory(prefix="ssl-x11-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="sslx-x11-") as temporary:
         try:
             server = subprocess.Popen([str(args.server)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
             processes.append(server)

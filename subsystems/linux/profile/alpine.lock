@@ -1,4 +1,4 @@
-# Pinned Alpine Linux v3.24 packages of the SSL L0 profile, x86_64.
+# Pinned Alpine Linux v3.24 packages of the SSLX L0 profile, x86_64.
 # Installed by profile.sh over alpine-minirootfs-3.24.4 (hash in profile.sh),
 # which already holds musl 1.2.6-r3 and busybox 1.37.0-r31.
 # Fields: name version repository sha256-of-the-.apk-file

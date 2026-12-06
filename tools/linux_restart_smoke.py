@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The host half of the linux-restart smoke scenario (tools/smoke_catalog.py).
 
-At "LINUX RESTART READY" the guest has run SSL's `files write` fixture and
+At "LINUX RESTART READY" the guest has run SSLX's `files write` fixture and
 synced the volume. This restarts the machine: QEMU runs with -no-reboot,
 which turns a reset into a stop, so the reboot action is set to reset first.
 The second boot runs linuxtest --restart again, which finds the file and

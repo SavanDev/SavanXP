@@ -1,5 +1,5 @@
 /*
- * linuxtest.sxe -- the linux-hello smoke scenario's runner (SSL's L1 and L2
+ * linuxtest.sxe -- the linux-hello smoke scenario's runner (SSLX's L1 and L2
  * gates, docs/userland/LINUX.md). A SUN parent that runs each Linux fixture
  * through the launcher, /system/linux.sxe, captures its standard output
  * through a pipe, and compares the bytes and the exit status with what Linux
@@ -368,7 +368,7 @@ static int tools(void) {
 }
 
 /* Platform policy assertions, separate from the byte-for-byte Linux cases.
- * SSL has no signal delivery yet: a protection #PF exits with 128 + 14. */
+ * SSLX has no signal delivery yet: a protection #PF exits with 128 + 14. */
 static void dynamic_policy(const char *mode, int wanted) {
     char *argv[] = {LAUNCHER, "/fixtures/dynamic", (char *)mode};
     struct sxn_spawn_request request;
@@ -384,7 +384,7 @@ static int dynamic(const char *mode) {
     struct sxn_spawn_subsystem linux_abi = {.subsystem = SXN_SUBSYSTEM_LINUX, .envc = 0, .envp = 0};
     if (same(mode, "nointerp")) {
         /* Linux execve refuses the original jq with ENOENT when PT_INTERP
-         * cannot be opened. There is no guest chroot wrapper in SSL. */
+         * cannot be opened. There is no guest chroot wrapper in SSLX. */
         refuse("a missing interpreter", "/usr/bin/jq", &linux_abi, -1, -SAVANXP_ENOENT);
         char *jq[] = {"/usr/bin/jq", "--version"};
         run("jq-missing-interp", jq, 2);
@@ -608,7 +608,7 @@ static int xterm_attached(void) {
         if (!window) (void)sxn_wait_one(pause, 20);
     }
     if (window) {
-        static const char banner[] = "\r\nSavanXP / SSL - PTY attached\r\nType to test the round trip. This is an echo fixture, not a shell.\r\n\r\n";
+        static const char banner[] = "\r\nSavanXP / SSLX - PTY attached\r\nType to test the round trip. This is an echo fixture, not a shell.\r\n\r\n";
         if (sxn_write(slave, banner, sizeof(banner) - 1) == sizeof(banner) - 1) {
             say("LINUX XTERM ATTACHED READY", "", "");
             out = 0;

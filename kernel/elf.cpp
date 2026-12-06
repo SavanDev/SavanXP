@@ -288,7 +288,7 @@ bool build_initial_stack(
     stack_pointer = user_sp;
     return true;
 }
-// The Linux auxiliary vector entries SSL passes (Linux's include/uapi/linux/
+// The Linux auxiliary vector entries SSLX passes (Linux's include/uapi/linux/
 // auxvec.h). There is no vDSO, so AT_SYSINFO_EHDR is absent and the C
 // library makes real system calls for the clocks.
 constexpr uint64_t kAtNull = 0;

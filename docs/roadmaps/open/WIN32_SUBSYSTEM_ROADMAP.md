@@ -721,7 +721,7 @@ here, OLE is kept to what start-up needs, and exceptions, a second thread,
 - PE32+ on the same host, where the gate becomes an ordinary call.
 
 **The long-term target: a modern browser** (decided 2026-11-21). The modern
-web is a compatibility goal, shared with SSL: an unmodified Firefox or
+web is a compatibility goal, shared with SSLX: an unmodified Firefox or
 Chromium for Windows running under SSW, with the native Web Viewer left to
 grow at its own pace ([WEBVIEWER_ROADMAP.md](WEBVIEWER_ROADMAP.md#direction)).
 It needs far more of Win32 and NT than any profile so far -- threads,

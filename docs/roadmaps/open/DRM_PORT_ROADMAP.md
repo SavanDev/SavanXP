@@ -104,6 +104,6 @@ taken from OpenBSD's tree at a pinned commit. It writes no code and turns
   driver that is not on the boot path.
 - **Which userland interface.** A SavanXP device of its own, or Linux's
   DRM ioctls so that a Mesa built for Linux could run under
-  [SSL](../../userland/LINUX.md).
+  [SSLX](../../userland/LINUX.md).
 - **Firmware policy.** Where vendor firmware lives in the image, whether the
   ISO carries it, and how its licenses are recorded next to the MIT tree.

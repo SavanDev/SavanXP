@@ -347,7 +347,7 @@ sx_status image_failure_errno(ImageFailure failure);
 struct LinuxLaunch;
 bool prepare_exec_image(Thread& self, const char* path, int argc, const char* const* argv, ImageFailure& failure,
                         const LinuxLaunch* linux_launch = nullptr);
-// A Linux program to start (SSL, docs/userland/LINUX.md): the guest path it
+// A Linux program to start (SSLX, docs/userland/LINUX.md): the guest path it
 // was asked for, which becomes AT_EXECFN, and its environment.
 struct LinuxLaunch {
     const char* execfn;
@@ -482,7 +482,7 @@ object::IoObject* io_object_of(Process& proc, uint64_t handle);
 // table with the access its open flags give: the handle, or a negative error
 // after discarding the object.
 int install_io_object(Process& proc, object::IoObject* file);
-// SSL's guest tree: `guest`, an absolute path a Linux program names, as the
+// SSLX's guest tree: `guest`, an absolute path a Linux program names, as the
 // path of the file under /system/linux. `..` never climbs above the guest
 // root. False for a relative or too long path.
 bool linux_interpreter_source(void* credentials, const char* guest,

@@ -77,7 +77,7 @@ struct InterpreterSource {
 };
 using InterpreterProvider = bool (*)(void*, const char*, InterpreterSource&, LoadFailure&);
 
-// The Linux start-up (SSL, docs/userland/LINUX.md). With it the image must
+// The Linux start-up (SSLX, docs/userland/LINUX.md). With it the image must
 // be a Linux x86-64 executable (EI_OSABI System V or GNU), and the process
 // starts as Linux's do: RSP at argc, then argv, envp and the auxiliary
 // vector, every other register zero. PT_INTERP is opened by the subsystem

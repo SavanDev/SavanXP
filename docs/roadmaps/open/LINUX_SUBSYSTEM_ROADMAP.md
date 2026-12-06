@@ -1,13 +1,13 @@
-# SSL, the Savan Subsystem for Linux — binary compatibility on Sx
+# SSLX, the Savan Subsystem for Linux — binary compatibility on Sx
 
 > **Status: L0, E1 and L1-L6 closed, with S1, S2a, S2b and P1 (2026-11-15):
 > static and dynamic musl programs run unchanged, including the pinned Alpine
 > `jq`, the Xlib fixture and the original Xeyes opened from Start and Files.**
-> The first application profile is closed; L7 lists separate future profiles,
-> and the next target is **xterm** ([L7](#l7--later-profiles)). What is
-> built is described in
+> **L7 progress (2026-12-06):** xterm 410 opens an interactive BusyBox
+> shell on the SavanXP desktop in QEMU. The remaining scope and test evidence
+> are tracked in [L7](#l7--later-profiles). What is built is described in
 > [LINUX.md](../../userland/LINUX.md). The subsystem is
-> named **SSL (Savan Subsystem for Linux)**, as the Win32 one is SSW. Its
+> named **SSLX (Savan Subsystem for Linux)**, as the Win32 one is SSW. Its
 > measured first profile is
 > [LINUX_XEYES_PROFILE.md](../../userland/LINUX_XEYES_PROFILE.md). The first
 > application goal is unchanged: an unmodified Linux x86-64 **Xeyes** whose
@@ -296,11 +296,10 @@ of it is committed.
 
 ### Signals, threads and what is absent
 
-`rt_sigaction` and `rt_sigprocmask` keep real state and return the previous
-values, but nothing is delivered: a fault or a `kill` ends the process, and
-the parent sees the Linux wait status for that signal. `clone` for threads
-and `futex` return `-ENOSYS`. Both are stated limits of the profiles up to
-L6, and no fixture before L7 may rely on them.
+Up to L6, signal actions and masks were stored without delivery to user
+handlers. L7 adds delivery and handler return for the xterm profile,
+including alarms and the signals used for terminal job control. Linux
+thread creation with `clone` and `futex` remain outside the supported scope.
 
 ### The X11 connection
 
@@ -613,7 +612,7 @@ results and the first profile's bounds are recorded in
 Not planned in detail. Each names its consumer and records its inventory
 first.
 
-**Next target: xterm** (chosen 2026-11-21). An unmodified Linux x86-64
+**First L7 target: xterm** (chosen 2026-11-21). An unmodified Linux x86-64
 `xterm` from the pinned Alpine release, running a shell in its window on the
 SavanXP desktop. It is the consumer that pulls several of the profiles below
 together, which is why it goes first: a terminal emulator forks and execs a
@@ -629,9 +628,10 @@ focus subscriptions and open its regular and bold terminal fonts. It now
 reads back `WM_NORMAL_HINTS`, and shows its terminal window on the native
 desktop. Normal startup forks and execs the Linux BusyBox shell on a
 controlling PTY and has passed interactive commands in QEMU. Basic job
-control, resize notifications and terminal hangup are implemented; the
-rest of the signal and terminal ABI is not. The work follows the same
-process as L0 for Xeyes:
+control, resize notifications and terminal hangup work on that path.
+In QEMU, keyboard input reached the BusyBox shell, `uname` returned
+`Linux`, and Ctrl+D at the prompt closed xterm. The work follows the
+same process as L0 for Xeyes:
 
 1. **Inventory.** Pin the package and its runtime closure, record its system
    calls, ioctls and X requests and extensions with the L0 tooling
@@ -651,19 +651,22 @@ inventory:
   shell's session. Pair allocation, slave locking and size metadata are
   implemented under the same SUN/POSIX objects, along with raw byte I/O.
   Controlling sessions, basic termios, job control, resize notifications,
-  and hangup are available; full termios and job-control semantics remain.
-- The shell profile and S3 signals below.
+  and hangup are available. Canonical Ctrl+D preserves read boundaries
+  and empty EOF records. Noncanonical VTIME supports both an empty-read
+  timeout and an inter-byte timeout. The Unix98 fixture in `linux-hello`
+  checks both behaviours against Linux and in QEMU. Full termios and
+  job-control semantics remain open.
+- Shell process creation and signals: `fork`, `execve`, pipes, descriptor
+  duplication and `wait4` support the xterm shell. SIGALRM covers masks,
+  pending state, handler return and interruption of sleep/poll. Terminal
+  signals cover foreground jobs, stop/continue, resize and hangup.
+  Editable signal frames and general syscall restart remain open.
 - Text in `x11d`: the recorded default uses core bitmap fonts (`fixed`
   and a bold XLFD match), now available with core ImageText. The cursor and
   icon faces are not terminal fonts. Xft over RENDER is outside this gate.
 
 The other profiles, each still waiting for a consumer of its own:
 
-- S3 and Linux signals: the first SIGALRM slice covers alarms, masks,
-  pending state, handler return and interruption of sleep/poll. Additional
-  signals, editable frames and broader interruption/restart are still open.
-- Process creation with a shell: `fork`, `execve`, wait status, pipes and
-  redirection in a pinned static shell running a script.
 - Threads: `clone`, `futex`, thread exit and robust lists, with a
   multithreaded consumer on several vCPUs.
 - glibc, static and dynamic. Its start-up asks for more than musl's, as the
@@ -675,7 +678,7 @@ The other profiles, each still waiting for a consumer of its own:
 
 **The long-term target: a modern browser** (decided 2026-11-21). The modern
 web is a compatibility goal: an unmodified Firefox or Chromium for Linux
-running under SSL, with the native Web Viewer left to grow at its own pace
+running under SSLX, with the native Web Viewer left to grow at its own pace
 ([WEBVIEWER_ROADMAP.md](WEBVIEWER_ROADMAP.md#direction)). It is not the next
 profile -- it needs most of the list above (threads, `futex`, `epoll`, shared
 memory, sockets, signals, glibc, a toolkit such as GTK over X with its

@@ -4,10 +4,10 @@ Memory a program asks for by address range, with an access and nothing
 behind it: what Linux's `mmap`, `munmap`, `mremap` and `brk` work on, and what
 `VirtualAlloc` will. It is S2a of the shared groundwork in the
 [Linux roadmap](../roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md#shared-sx-groundwork);
-the first consumer is SSL's L2 ([LINUX.md](../userland/LINUX.md)).
+the first consumer is SSLX's L2 ([LINUX.md](../userland/LINUX.md)).
 
 **Built: anonymous regions and their first-touch pages (S2a), plus range
-protection and eager private file snapshots (S2b).** SSL's L4 dynamic linker
+protection and eager private file snapshots (S2b).** SSLX's L4 dynamic linker
 is the first consumer of S2b. These mappings use regions, not section views.
 
 ## Why not section views
@@ -126,7 +126,7 @@ or unlinking the file does not invalidate it, and later file modifications
 are not reflected. Splitting and protection preserve the backing kind.
 A partially filled last file page is zero-padded; whole pages beyond EOF have
 no backing and cannot be faulted in as anonymous pages. A kernel user-copy
-from those pages fails; a user access takes the usual fatal page fault (SSL
+from those pages fails; a user access takes the usual fatal page fault (SSLX
 has no SIGBUS delivery before L7).
 
 A touched `PROT_NONE` page retains its physical page behind a supervisor-only
@@ -136,7 +136,7 @@ accounting recognize that marker. Protection changes flush this CPU's TLB.
 They currently refuse with `no_memory` if another CPU still holds the address
 space, rather than grant new access while old permissions may remain there.
 A threaded consumer will need a synchronous protection shootdown before that
-restriction can be lifted; SSL's current profiles have one thread.
+restriction can be lifted; SSLX's current profiles have one thread.
 
 Growing a private file mapping with `mremap` is refused: without a retained
 file identity, newly exposed file bytes cannot be supplied. Shrinking works.

@@ -111,7 +111,7 @@ int main(int argc, char **argv) {
         sxn_exit(127);
     }
 
-    // Files and Start explicitly select SSL for files inside its guest tree.
+    // Files and Start explicitly select SSLX for files inside its guest tree.
     // This spelling is a physical desktop path; the CLI's /usr/... spelling
     // remains a guest path with only the environment supplied by -e.
     if (!strncmp(argv[first], "/system/linux/", 14)) {

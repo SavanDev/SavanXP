@@ -56,7 +56,7 @@ int shortcut_is_shortcut_name(const char *name)
     return ends_with_nocase(name, SHORTCUT_EXTENSION);
 }
 
-/* A desktop file in the explicit Linux guest tree selects SSL. ELF alone
+/* A desktop file in the explicit Linux guest tree selects SSLX. ELF alone
  * cannot distinguish Linux from POSIX, so files elsewhere keep their normal
  * association. Reject path traversal before selecting this subsystem. */
 int shortcut_is_linux_program(const char *path)

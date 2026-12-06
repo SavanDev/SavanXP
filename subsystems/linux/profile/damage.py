@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make the images SSL must refuse, from a good Linux fixture.
+"""Make the images SSLX must refuse, from a good Linux fixture.
 
     damage.py GOOD OUT_DIR [--dynamic]
 

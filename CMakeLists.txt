@@ -314,7 +314,7 @@ file(GLOB SAVANXP_POSIX_KERNEL_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/subsystems/posix/kernel/*.cpp")
 list(SORT SAVANXP_POSIX_KERNEL_SOURCES)
 list(APPEND SAVANXP_KERNEL_SOURCES ${SAVANXP_POSIX_KERNEL_SOURCES})
-# SSL, the Linux subsystem's kernel half.
+# SSLX, the Linux subsystem's kernel half.
 file(GLOB SAVANXP_LINUX_KERNEL_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/subsystems/linux/kernel/*.cpp")
 list(SORT SAVANXP_LINUX_KERNEL_SOURCES)
@@ -758,7 +758,7 @@ add_custom_command(OUTPUT "${SAVANXP_SXE_STAMP}"
             --manifest-dir "${CMAKE_SOURCE_DIR}/system/sxbide"
             # The Win32 subsystem's host, whose sources live with the subsystem.
             --manifest-dir "${CMAKE_SOURCE_DIR}/subsystems/win32/host"
-            # SSL's X11 server, whose windows carry the Linux program icon.
+            # SSLX's X11 server, whose windows carry the Linux program icon.
             --manifest-dir "${CMAKE_SOURCE_DIR}/subsystems/linux/x11"
             ${SAVANXP_SXE_ARGUMENTS}
     COMMAND "${CMAKE_COMMAND}" -E touch "${SAVANXP_SXE_STAMP}"

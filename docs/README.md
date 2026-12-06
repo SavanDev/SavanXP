@@ -176,7 +176,7 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   and the MFC and RichEdit libraries it runs on, by hash; the import closure
   against what SSW exports; resources and control classes; a Wine trace by
   phase; and the Windows XP reference captures.
-- [`LINUX.md`](userland/LINUX.md) — SSL as built: `syscall` raises #UD with
+- [`LINUX.md`](userland/LINUX.md) — SSLX as built: `syscall` raises #UD with
   EFER.SCE clear, the #UD entry stub, trap dispatchers
   (`subsystem::register_trap_dispatcher`), the `linux` launcher and
   `SXN_SPAWN_FLAG_SUBSYSTEM`, the guest tree, the Linux start-up stack, the
@@ -184,7 +184,7 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   the SUN `x11d` server, local streams, global pointer snapshots, installed Xeyes
   with Start/Files launch and the Linux smoke gates.
 - [`LINUX_XEYES_PROFILE.md`](userland/LINUX_XEYES_PROFILE.md) — the
-  measured scope of SSL's first profile: Alpine's Xeyes and its 20-file musl
+  measured scope of SSLX's first profile: Alpine's Xeyes and its 20-file musl
   closure by hash, the L1-L5 fixtures and how they are built, the L6 resize
   repaint reference, the system call
   and X request matrices traced on Linux with every extension absent, what
@@ -399,7 +399,7 @@ all its phases have landed; the links to it move with it.
   of driver over one API: TKD in the kernel and IUD as an isolated process, what
   an IUD does and does not contain, the IOMMU phases that come first (M1-M5), the
   framework phases (F1-F5), what the common API must provide, and Wi-Fi last.
-- [`LINUX_SUBSYSTEM_ROADMAP.md`](roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md) — SSL,
+- [`LINUX_SUBSYSTEM_ROADMAP.md`](roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md) — SSLX,
   the Savan Subsystem for Linux: binary compatibility on Sx under `/system/linux`, for the first application
   goal, Xeyes: a translation layer in the kernel entered by trapping
   `syscall`, memory regions, a musl profile, a small X11 server (`x11d`), the
@@ -416,7 +416,7 @@ all its phases have landed; the links to it move with it.
   drop gain, and phases WP1-WP11.
 - [`WEBVIEWER_ROADMAP.md`](roadmaps/open/WEBVIEWER_ROADMAP.md) — Web Viewer, the native
   browser: its direction (downloads first, its own layout over NetSurf's MIT
-  libraries, the modern web left to SSL and SSW), the completed network stages
+  libraries, the modern web left to SSLX and SSW), the completed network stages
   N1–N5 with their checkpoints, and the stages D1 and E1–E8.
 - [`FAT_ROADMAP.md`](roadmaps/open/FAT_ROADMAP.md) — the planned FAT driver: FatFs adopted
   under `vendor/`, how it maps onto `fs::Driver`, why the root stays SxFS, the
@@ -430,7 +430,7 @@ all its phases have landed; the links to it move with it.
   acceptance gates, with historical performance measurements.
 - [`XASH3D_ROADMAP.md`](roadmaps/open/XASH3D_ROADMAP.md) — porting Xash3D FWGS: what the
   engine needs from the platform, why it is a native port rather than the Linux
-  build under SSL, and the order that makes it pay for `dlopen` and SxGL.
+  build under SSLX, and the order that makes it pay for `dlopen` and SxGL.
 - [`VIRGL_ROADMAP.md`](roadmaps/open/VIRGL_ROADMAP.md) — a hardware backend for SxGL:
   virgl in `virtio_gpu`, per-process 3D ioctls on `/dev/gpu0`, an in-tree virgl
   encoder, readback into the window surface, and the `--gl` QEMU machine.

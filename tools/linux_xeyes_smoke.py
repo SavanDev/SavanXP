@@ -27,7 +27,7 @@ def reference(i: int) -> Image.Image:
 
 
 def verify_image(image: Path, cli: Path) -> bool:
-    with tempfile.TemporaryDirectory(prefix='ssl-xeyes-verify-') as temp:
+    with tempfile.TemporaryDirectory(prefix='sslx-xeyes-verify-') as temp:
         owners = Path(temp) / 'ownership.tsv'
         subprocess.run([str(cli), 'extract', str(image), temp, str(owners)], check=True, stdout=subprocess.DEVNULL)
         modes = {parts[1]: int(parts[4], 8) & 0o777 for line in owners.read_text().splitlines() if len(parts := line.split('\t')) == 5 and parts[0] == 'owner'}

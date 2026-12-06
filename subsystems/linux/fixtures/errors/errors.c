@@ -1,7 +1,7 @@
 /* L1 fixture "errors": the failures of the first calls, libc-free.
  *
  * Each line names a case and says whether the result was the one Linux
- * gives; the same file prints the same lines on Linux and on SSL.
+ * gives; the same file prints the same lines on Linux and on SSLX.
  *   - write from an address that is not mapped: -EFAULT;
  *   - write of zero bytes from such an address: 0, nothing is read;
  *   - write to a descriptor that is not open: -EBADF;
@@ -50,7 +50,7 @@ static void say(const char *what, int ok)
 
 __attribute__((force_align_arg_pointer, noreturn)) void _start(void)
 {
-    /* The first page is never mapped, on Linux or on SSL. */
+    /* The first page is never mapped, on Linux or on SSLX. */
     const long unmapped = 0x1000;
 
     say("write from an unmapped address is -EFAULT", sys3(1, 1, unmapped, 8) == -14);

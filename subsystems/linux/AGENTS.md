@@ -1,11 +1,11 @@
 # Working in `subsystems/linux/`
 
 The root [`AGENTS.md`](../../AGENTS.md) applies; this adds what is particular
-to SSL, the Linux subsystem.
+to SSLX, the Linux subsystem.
 
 ## Read first
 
-- [`LINUX.md`](../../docs/userland/LINUX.md): SSL as built, the profiles and
+- [`LINUX.md`](../../docs/userland/LINUX.md): SSLX as built, the profiles and
   the smoke gates.
 - [`LINUX_XEYES_PROFILE.md`](../../docs/userland/LINUX_XEYES_PROFILE.md): the
   measured scope of the Xeyes profile and its fixtures.

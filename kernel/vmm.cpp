@@ -1705,7 +1705,7 @@ RegionStatus protect_regions(VmSpace& space, uint64_t address, uint64_t size, ui
     const uint64_t end = address + size;
     if (!region::covers(regions_of(space), address, end)) return RegionStatus::not_mapped;
     // No permission transition may race another CPU still using old access.
-    // SSL is single-threaded today; a future threaded consumer needs a
+    // SSLX is single-threaded today; a future threaded consumer needs a
     // synchronous protection shootdown before this restriction can be lifted.
     if (loaded_on_another_core(space)) return RegionStatus::no_memory;
     if (!reserve_regions(space, 2) || !region::protect(*space.regions, address, end, access))

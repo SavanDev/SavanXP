@@ -2,7 +2,7 @@
 
 > **Status: reference inventory recorded (2026-11-14), with the L6 resize
 > reference added on 2026-11-15.** This is
-> L0 of [SSL](../roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md), the Savan
+> L0 of [SSLX](../roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md), the Savan
 > Subsystem for Linux: the measured scope of its first profile. A system call
 > or an X request that is not in this document is not written.
 
@@ -252,7 +252,7 @@ except in the two `chroot` runs, where BusyBox's `chroot` executes `jq`.
 
 **One call is missing from every trace and is required: `clock_gettime`.**
 On Linux, musl reads the clocks through the vDSO, so `clock` and `time()`
-made no system call. SSL offers no vDSO (`AT_SYSINFO_EHDR` is absent), and
+made no system call. SSLX offers no vDSO (`AT_SYSINFO_EHDR` is absent), and
 the same fixture will then issue `clock_gettime` for `CLOCK_REALTIME` and
 `CLOCK_MONOTONIC`. It belongs to L2.
 

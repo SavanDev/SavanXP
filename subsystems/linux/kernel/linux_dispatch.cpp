@@ -1,11 +1,11 @@
 /*
- * SSL, the Savan Subsystem for Linux: the kernel half's entry points.
+ * SSLX, the Savan Subsystem for Linux: the kernel half's entry points.
  *
  * A Linux program enters through the `syscall` instruction, which raises #UD
  * because EFER.SCE is clear; the kernel completes the instruction and calls
  * dispatch_linux_syscall, registered as this subsystem's trap dispatcher
  * (docs/roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md, E1). The software interrupt
- * `int 0x80` is the 32-bit Linux ABI, which SSL does not offer: it gets
+ * `int 0x80` is the 32-bit Linux ABI, which SSLX does not offer: it gets
  * -ENOSYS and nothing else.
  *
  * Implemented: write, exit and exit_group (L1); memory through the anonymous
@@ -46,7 +46,7 @@
 #include "linux_abi.hpp"
 #include "shared/version.h"
 
-namespace ssl {
+namespace sslx {
 namespace {
 
 constexpr uint64_t kPage = 4096;
@@ -92,7 +92,7 @@ constexpr uint64_t kForcedUnblocked = (1ull << (9 - 1)) | (1ull << (19 - 1));
 constexpr uint64_t kSaRestorer = 0x04000000u;
 constexpr uint64_t kSaRestart = 0x10000000u;
 
-// The per-process state the kernel reserves for SSL and never reads.
+// The per-process state the kernel reserves for SSLX and never reads.
 struct ProcessState {
     // One bit per system call number already reported as unimplemented.
     uint64_t reported[abi::kSyscallLimit / 64];
@@ -208,7 +208,7 @@ void report_unimplemented(process::Process& proc, uint64_t number) {
                     static_cast<unsigned long long>(number));
 }
 
-// A call SSL has, asked for something it does not offer: `what` names it.
+// A call SSLX has, asked for something it does not offer: `what` names it.
 // Logged once per call number per process; the caller returns the error.
 void report_unsupported(process::Process& proc, uint64_t number, const char* what) {
     ProcessState* const state = state_of(proc);
@@ -293,7 +293,7 @@ int64_t allocate_descriptor(ProcessState& state, uint64_t handle, uint32_t flags
     return -1;
 }
 
-// Path state belongs to SSL, not to the neutral process.
+// Path state belongs to SSLX, not to the neutral process.
 ProcessState* paths_of(process::Process& proc) {
     ProcessState* state = state_of(proc);
     if (state != nullptr && !state->paths_ready) {
@@ -1621,7 +1621,7 @@ int64_t linux_uname(const process::SavedContext* c) {
     char names[6][65] = {};
     strcpy(names[0], "Linux");
     strcpy(names[1], "savanxp");
-    strcpy(names[2], SAVANXP_VERSION_STRING "-ssl");
+    strcpy(names[2], SAVANXP_VERSION_STRING "-sslx");
     strcpy(names[3], "Savan Subsystem for Linux");
     strcpy(names[4], "x86_64");
     strcpy(names[5], "(none)");
@@ -1732,7 +1732,7 @@ int finish_select(process::Thread& self, ThreadState& state, uint64_t now) {
         if ((p.events & abi::kPollOut) && (p.revents & (abi::kPollOut | abi::kPollErr))) {
             result[1][p.fd / 64] |= bit; ++ready;
         }
-        // The existing SSL transport has no out-of-band data (POLLPRI).
+        // The existing SSLX transport has no out-of-band data (POLLPRI).
     }
     for (unsigned i = 0; i < 3; ++i)
         if (state.select_sets[i] && state.select_bytes &&
@@ -2278,7 +2278,7 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
         }
         case abi::kSysSetgid:
             // The shared token has just one group; reaffirm it, but do not
-            // change group membership through SSL.
+            // change group membership through SSLX.
             set_result(context, static_cast<uint32_t>(context->rdi) == proc.credentials.gid ? 0 : -abi::kEPERM);
             return context;
         case abi::kSysUmask: {
@@ -2358,7 +2358,7 @@ process::SavedContext* dispatch_linux_int80(process::SavedContext* context) {
 }
 
 } // namespace
-} // namespace ssl
+} // namespace sslx
 
 namespace process {
 
@@ -2440,15 +2440,15 @@ bool linux_interpreter_source(void* credentials, const char* guest, elf::Interpr
 }
 
 void initialize_linux_subsystem() {
-    subsystem::register_wait_recheck(subsystem::Id::linux, &ssl::recheck_transport);
-    subsystem::register_user_events(subsystem::Id::linux, &ssl::tick_signals, &ssl::resume_for_signal);
-    subsystem::register_child_events(subsystem::Id::linux, &ssl::linux_child_event);
-    pty::register_terminal_events(&ssl::linux_terminal_signal, &ssl::linux_background_terminal, &ssl::linux_terminal_hangup);
-    subsystem::register_process_state_hooks(subsystem::Id::linux, &ssl::linux_signals_copied, nullptr);
-    subsystem::register_process_state_size(subsystem::Id::linux, sizeof(ssl::ProcessState));
-    subsystem::register_thread_state_size(subsystem::Id::linux, sizeof(ssl::ThreadState));
-    subsystem::register_dispatcher(subsystem::Id::linux, &ssl::dispatch_linux_int80);
-    subsystem::register_trap_dispatcher(subsystem::Id::linux, &ssl::dispatch_linux_syscall);
+    subsystem::register_wait_recheck(subsystem::Id::linux, &sslx::recheck_transport);
+    subsystem::register_user_events(subsystem::Id::linux, &sslx::tick_signals, &sslx::resume_for_signal);
+    subsystem::register_child_events(subsystem::Id::linux, &sslx::linux_child_event);
+    pty::register_terminal_events(&sslx::linux_terminal_signal, &sslx::linux_background_terminal, &sslx::linux_terminal_hangup);
+    subsystem::register_process_state_hooks(subsystem::Id::linux, &sslx::linux_signals_copied, nullptr);
+    subsystem::register_process_state_size(subsystem::Id::linux, sizeof(sslx::ProcessState));
+    subsystem::register_thread_state_size(subsystem::Id::linux, sizeof(sslx::ThreadState));
+    subsystem::register_dispatcher(subsystem::Id::linux, &sslx::dispatch_linux_int80);
+    subsystem::register_trap_dispatcher(subsystem::Id::linux, &sslx::dispatch_linux_syscall);
 }
 
 } // namespace process

@@ -1,4 +1,4 @@
-/* The same libc-free Unix98 and termios probe runs on Linux and SSL. */
+/* The same libc-free Unix98 and termios probe runs on Linux and SSLX. */
 #include <stdint.h>
 
 static long call(long n, long a, long b, long c) {
@@ -103,7 +103,7 @@ static unsigned check(void) {
     if (control(master, 0x5414, &wanted) || control(slave, 0x5413, &found)) return 7;
     if (found.row != 31 || found.col != 92 || found.xp != 644 || found.yp != 403) return 8;
     // The default Linux slave accepts input through its canonical line
-    // discipline, while SSL is raw. A complete line works on both.
+    // discipline, while SSLX is raw. A complete line works on both.
     char chars[4] = {0};
     struct { int64_t seconds, micros; } timeout = {0, 0};
     uint64_t set = UINT64_C(1) << master;

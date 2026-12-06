@@ -1,4 +1,4 @@
-# SSL: the Savan Subsystem for Linux, as built
+# SSLX: the Savan Subsystem for Linux, as built
 
 What exists of the Linux subsystem and how it works. The plan, the paths
 rejected and the phases still ahead are in the
@@ -149,17 +149,17 @@ registers, for `subsystem::Id::linux`:
 | Registration | What it does today |
 | --- | --- |
 | Trap dispatcher, `dispatch_linux_syscall` | The calls below. Every other number returns `-ENOSYS` (Linux's 38) and is logged once per process: `linux: pid=N unimplemented syscall M` |
-| Ordinary dispatcher, `dispatch_linux_int80` | `int 0x80` is the 32-bit Linux ABI, which SSL does not offer: always `-ENOSYS` |
+| Ordinary dispatcher, `dispatch_linux_int80` | `int 0x80` is the 32-bit Linux ABI, which SSLX does not offer: always `-ENOSYS` |
 | Per-process state | Two bitmaps of the numbers already reported, as unimplemented and as asked for something unsupported (512 bits each); the program break; the descriptor table; the working directory and creation mask |
 | Per-thread state | `set_tid_address`'s pointer, copied poll entries and pending `sendfile` or vector-receive waits |
 | Wait-recheck hook | Evaluates poll readiness and deadlines, and retries parked `sendfile` or vector receives when their pipes become ready or close |
 
-A call SSL has, asked for a variant it does not offer (a shared mapping, an explicit `sendfile` offset, an `arch_prctl` code other than
+A call SSLX has, asked for a variant it does not offer (a shared mapping, an explicit `sendfile` offset, an `arch_prctl` code other than
 `ARCH_SET_FS`), fails with its Linux error and is logged once per call per process:
 `linux: pid=N syscall M: unsupported WHAT`.
 
 Linux numbers and error values are written in `linux_abi.hpp` from the Linux
-ABI, under `ssl::abi`. Nothing there comes from the POSIX SDK.
+ABI, under `sslx::abi`. Nothing there comes from the POSIX SDK.
 
 ### Descriptors and paths
 
@@ -172,7 +172,7 @@ gave.
 
 Every path resolves under `/system/linux` through `process::linux_guest_path`,
 `..` never above it. The working directory starts at `/`; `chdir` changes it
-in SSL state and relative paths resolve from it. The creation mask starts at
+in SSLX state and relative paths resolve from it. The creation mask starts at
 0022. Files are the VFS's (`sx::open_file`,
 `vfs::open`, `vfs::unlink`) with the process's credentials, so SavanXP's
 permission checks apply underneath. The test image has `/system/linux/work`,
@@ -284,7 +284,7 @@ L0 is checked by SHA-256 before staging, and `linuxtest --tools` compares
 exit codes. Standard error is captured too, including `cat` on a missing
 path. No shell is part of this profile. The prepared tree and listing flags
 avoid unstable inode, timestamp, owner and ordering fields; no output is
-normalized. `pwd` has its own Linux reference taken at `/`, SSL's initial
+normalized. `pwd` has its own Linux reference taken at `/`, SSLX's initial
 working directory, rather than L0's `/work`.
 
 The static musl `tools` fixture checks relative paths, root confinement,
@@ -328,7 +328,7 @@ compares musl's entire output and status with Linux's pinned failure reference.
 `ENOENT`, no leaked process, the launcher's 127 exit status, and the same
 `No such file or directory` error description as Linux. Only that case removes
 the diagnostic wrapper prefix: the Linux reference uses BusyBox `chroot`,
-whereas SSL uses the SUN launcher. No musl diagnostic is normalized.
+whereas SSLX uses the SUN launcher. No musl diagnostic is normalized.
 
 All guest runtime files are test-app staging inputs, validated by SHA-256.
 They are not SavanXP shared libraries. Explicit file-map offsets are page
@@ -348,10 +348,10 @@ preserves externally installed Linux programs and resources.
 
 ### Stream ABI
 
-A socket is an SSL descriptor with a write handle and a read handle from
+A socket is an SSLX descriptor with a write handle and a read handle from
 `process::connect_port`, the neutral mechanism also used by SUN. Ordinary
 file descriptors still name one handle. The descriptor reserves its number
-before connection and closes both handles on close or process exit. SSL does
+before connection and closes both handles on close or process exit. SSLX does
 not call the native or POSIX dispatchers.
 
 | Call | L5 forms |
@@ -361,11 +361,11 @@ not call the native or POSIX dispatchers.
 | `getpeername` (52) | The connected Unix address, with Linux's truncated-output and actual-length convention |
 | `getsockopt` (55) | `SOL_SOCKET`: `SO_SNDBUF` reports the actual 8192-byte output pipe, `SO_TYPE` is stream, `SO_ERROR` is 0 for this synchronous connection; other options are refused |
 | `fcntl` (72) | Adds `F_GETFL` and `F_SETFL` for `O_NONBLOCK`, keeping descriptor-local `FD_CLOEXEC` separate; both socket pipes follow nonblocking mode |
-| `poll` (7) | Up to 256 copied `pollfd` entries, read/write readiness, hangup, errors, invalid and negative descriptors, and finite/infinite waits; parked calls are rechecked by SSL's wait hook |
+| `poll` (7) | Up to 256 copied `pollfd` entries, read/write readiness, hangup, errors, invalid and negative descriptors, and finite/infinite waits; parked calls are rechecked by SSLX's wait hook |
 | `recvmsg` (47), `recvfrom` (45) | Stream bytes with flags 0 or `MSG_DONTWAIT`, short reads, EOF and `EAGAIN`; vectors are validated before consuming input. No ancillary messages are supplied. A blocking vector read retries after the input pipe wakes |
 | `shutdown` (48) | Read, write or both halves; closing the write pipe supplies EOF to the server |
 | `access` (21) | Guest-root paths with the VFS's search and requested permission checks |
-| `uname` (63) | Linux `utsname` layout: `Linux`, host `savanxp`, the SavanXP version with `-ssl`, and machine `x86_64` |
+| `uname` (63) | Linux `utsname` layout: `Linux`, host `savanxp`, the SavanXP version with `-sslx`, and machine `x86_64` |
 
 `read`, `write` and `writev` use the corresponding socket pipe. The send
 buffer is bounded, so libxcb may try `setsockopt` (54) to enlarge it; that
@@ -386,7 +386,7 @@ and releases its port 500 ms after the last worker exits; its initial idle
 grace is five seconds. A launcher never terminates another client's service.
 
 The ports are ordinary user ports because a SUN launcher must also work as
-an ordinary user. SSL accepts a listener owned by the same effective uid or
+an ordinary user. SSLX accepts a listener owned by the same effective uid or
 by the system; another user's listener is `EACCES`. X authorization data is
 not supported. This is a local desktop profile, not a network X server.
 
@@ -423,11 +423,12 @@ the native title and close handling still follow `WM_NAME` and
 `WM_PROTOCOLS`. The synthetic root has no published properties and cannot
 be written. This is isolated storage, not a shared, multi-client X server.
 
-The first visible xterm uses its upstream `-S` attached mode with a real
-PTY. The endpoint supports raw byte transport, readiness and hangup; there
-is no terminal line discipline or job control. SSL `select` shares its
+xterm supports both upstream `-S` attached mode with a raw PTY and normal
+startup with a BusyBox shell on a controlling PTY. The terminal path handles
+basic canonical editing and EOF records, noncanonical VMIN/VTIME, foreground
+job control, resize notifications and hangup. SSLX `select` shares its
 readiness evaluator and wait path with `poll`. See the
-[xterm profile](LINUX_XTERM_PROFILE.md#first-on-screen-window).
+[xterm profile](LINUX_XTERM_PROFILE.md#first-interactive-shell).
 
 The desktop adapter supports one mapped top-level window per X client,
 with up to eight workers including launch leases. A second top-level is
@@ -499,7 +500,7 @@ build, including `--no-test-apps`, retains the installed runtime and resources.
 The full third-party notices are installed alongside it under `/system/licenses`.
 
 The Start shortcut points to `/system/linux/usr/bin/xeyes` itself; Files
-opens that same ELF on a double click. The shell deliberately selects SSL
+opens that same ELF on a double click. The shell deliberately selects SSLX
 for ELF64 x86-64 executables within the reserved `/system/linux/` tree and
 rejects dot components. An ELF elsewhere keeps its normal association: an
 ELF header cannot distinguish Linux from POSIX. SUN's `linux.sxe` receives

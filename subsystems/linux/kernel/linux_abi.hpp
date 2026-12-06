@@ -5,14 +5,14 @@
 #include "abi/savanxp_abi.h"
 
 /*
- * The Linux x86-64 ABI as SSL needs it: numbers, error values and layouts,
+ * The Linux x86-64 ABI as SSLX needs it: numbers, error values and layouts,
  * written here from the documented ABI (arch/x86/entry/syscalls/syscall_64.tbl
  * and include/uapi in the Linux tree). Nothing in this header comes from the
  * POSIX SDK: a Linux value and a SavanXP value with the same name are
  * different things, even when the number is the same.
  */
 
-namespace ssl::abi {
+namespace sslx::abi {
 
 // System call numbers.
 constexpr uint64_t kSysRead = 0;
@@ -286,6 +286,6 @@ static_assert(SX_EPERM == 1 && SX_ENOENT == 2 && SX_EINTR == 4 && SX_EIO == 5 &&
               SX_EPIPE == 32 && SX_EDEADLK == 35 && SX_ENAMETOOLONG == 36 && SX_ENOLCK == 37 &&
               SX_ENOSYS == 38 && SX_ENOTEMPTY == 39 &&
               SX_ECONNRESET == 104 && SX_ETIMEDOUT == 110 && SX_ECONNREFUSED == 111,
-              "the kernel's error numbers must stay Linux's for SSL to pass them through");
+              "the kernel's error numbers must stay Linux's for SSLX to pass them through");
 
-} // namespace ssl::abi
+} // namespace sslx::abi

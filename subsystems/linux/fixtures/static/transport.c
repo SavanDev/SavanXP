@@ -1,4 +1,4 @@
-/* L5's real Unix-stream contract, unchanged on Linux and SSL. The native
+/* L5's real Unix-stream contract, unchanged on Linux and SSLX. The native
  * parent and the host fixture server send the same eight bytes, then wait
  * for write shutdown before sending the final byte and orderly EOF. */
 #include <errno.h>

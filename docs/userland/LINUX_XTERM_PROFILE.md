@@ -1,11 +1,9 @@
 # Linux profile: xterm on musl
 
-> **Status (2026-12-06): Alpine reference opens an interactive shell.
-> The unchanged binary now gets through the controlling-TTY probe and
-> allocates a PTY on SavanXP. It creates its startup cursors, uploads its
-> icon and installs its opaque-stipple GC. It stops at the first
-> `CreateWindow` event subscription.**
-> This is L7 of the [Savan Subsystem for Linux roadmap](../roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md).
+> **Status (2026-12-06):** Alpine xterm 410 opens a BusyBox shell on the
+> SavanXP desktop in QEMU. The interactive check runs a command from the
+> keyboard and closes the terminal with Ctrl+D at the prompt.
+> This is L7 of the [SSLX roadmap](../roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md).
 
 The target is the original Alpine x86-64 xterm, not a port. It should open a
 window on the SavanXP desktop and run an interactive Alpine shell in it.
@@ -115,7 +113,7 @@ a special case to xterm. The kernel will own a bounded pool. Opening
 `/dev/ptmx` publishes one locked `/dev/pts/N` node for the opener only;
 opening the slave is possible after unlocking it through the master. The
 last master close removes the name; the index is not reused while an old
-slave is still open. SUN and POSIX use the same device objects; SSL maps
+slave is still open. SUN and POSIX use the same device objects; SSLX maps
 only the PTY paths and translates the measured Linux ioctl numbers to
 the common operations. See the [Linux devpts documentation](https://docs.kernel.org/filesystems/devpts.html).
 
@@ -126,14 +124,14 @@ separate gates; metadata support must not be mistaken for any of those.
 
 The common allocation gate passes in QEMU: the SUN checks cover duplicate
 master lifetime, independent pairs and index recycling after the old slave
-closes. The same libc-free Linux fixture ran on Linux and on SSL: it opens
+closes. The same libc-free Linux fixture ran on Linux and on SSLX: it opens
 two distinct pairs, checks the slave lock and a bad ioctl pointer, unlocks a
 slave, compares window sizes across the pair and verifies name retirement.
 
 The unchanged xterm still exits *before* its first `/dev/ptmx` open.
 In Alpine, `open("/dev/tty")` normally returns `ENXIO`, which xterm
 accepts. But xterm calls `alarm(0)` and restores the `SIGALRM` handler
-before checking that failure. In SSL the relevant `setitimer` and
+before checking that failure. In SSLX the relevant `setitimer` and
 `rt_sigaction` calls are not implemented and leave `ENOSYS` instead.
 Forcing `setitimer` alone to return `ENOSYS` under strace in the Alpine
 reference reproduced the identical error 14. The next prerequisite is
@@ -149,7 +147,7 @@ suite was not green in this environment.
 
 ## SIGALRM gate
 
-Provide real-time interval timers and one-argument SIGALRM handlers in SSL
+Provide real-time interval timers and one-argument SIGALRM handlers in SSLX
 before retrying the original binary. The scheduler supplies neutral timer
 and user-resume hooks; the Linux subsystem owns the interval, signal mask,
 disposition, and x86-64 stack frame. The first gate must arm, read and cancel
@@ -163,7 +161,7 @@ periodic expiry), `alarm`, the Linux signal mask, and SIGALRM delivery and
 return. It wakes `poll` and `nanosleep`; other blocked operations, more
 signals, alternate stacks and editable ucontexts are not implemented.
 Return restores the interrupted kernel-saved context and FPU state.
-The same libc-free test passes on Linux and on SSL, including masked
+The same libc-free test passes on Linux and on SSLX, including masked
 pending delivery, cancellation, periodic delivery while running in user
 mode and return of the interrupted SSE register contents.
 
@@ -333,7 +331,7 @@ X11 synchronous device freezing, confinement or custom cursor overrides.
 
 With its original startup arguments the Alpine binary advanced through
 terminal realization and icon setup. It then failed while preparing its
-shell: SSL does not yet provide Linux pipe/fork/exec and terminal session
+shell: SSLX does not yet provide Linux pipe/fork/exec and terminal session
 support for that launch path.
 
 
@@ -393,7 +391,7 @@ inter-byte timeout once bytes arrive.
 The same xterm and BusyBox shell support foreground jobs, Ctrl+Z, `bg`,
 `fg`, Ctrl+C and normal shell exit. The PTY sends INTR, QUIT and SUSP
 to the foreground group when ISIG is enabled; background reads stop
-their group and do not take input from the prompt. SSL `wait4` can report
+their group and do not take input from the prompt. SSLX `wait4` can report
 stopped, continued and signaled children. Stop and continue reports do
 not reap a child.
 

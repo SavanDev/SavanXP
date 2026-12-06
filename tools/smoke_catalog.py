@@ -1156,7 +1156,7 @@ SCENARIOS: dict[str, Scenario] = {
         "WIN32 HELLO FAIL",
         "PE32 fixtures through winhost, byte for byte against Windows XP",
     ),
-    # SSL's L1 gate (docs/userland/LINUX.md): a SUN parent runs the Linux
+    # SSLX's L1 gate (docs/userland/LINUX.md): a SUN parent runs the Linux
     # fixtures through the launcher and compares output and exit status with
     # what Linux gave for the same files, then checks the images it must
     # refuse. The startup fixture makes two million trapped calls, which is
@@ -1168,7 +1168,7 @@ SCENARIOS: dict[str, Scenario] = {
         "Linux fixtures through the launcher, byte for byte against Linux",
         300.0,
     ),
-    # SSL's L2 gate for a file kept across a restart: the first boot writes it
+    # SSLX's L2 gate for a file kept across a restart: the first boot writes it
     # with the files fixture and syncs, the host resets the machine at the
     # ready token, and the second boot reads it back and removes it.
     "linux-xeyes": _qemu_scenario(

@@ -64,18 +64,18 @@ means adding SavanXP to `public/build.h` and to the HLSDK's library-naming files
 
 ## Why a native port and not the Linux build
 
-[SSL](LINUX_SUBSYSTEM_ROADMAP.md) runs unmodified Linux programs, and upstream
+[SSLX](LINUX_SUBSYSTEM_ROADMAP.md) runs unmodified Linux programs, and upstream
 ships a Linux build with an fbdev/evdev/ALSA backend and an SDL one. Running that
-build under SSL is **deliberately not the path**, and would not be even once SSL
+build under SSLX is **deliberately not the path**, and would not be even once SSLX
 loads dynamic ELFs (today it runs static musl programs only).
 
 The point of this port is to exercise the system's own stack end to end, with a
 real engine as the consumer: `dlopen` and its scopes in the SavanXP loader, the
 window and present path, `audiod`, and above all **SxGL** — `ref_gl` is the first
 consumer of SxGL that was not written for it, and the first one loaded as a
-plugin. Through SSL the game would draw through Linux's interfaces instead, and
-none of those pieces would be tested. A Linux Xash3D under SSL can be a test of
-SSL some day; it is not a substitute for this port.
+plugin. Through SSLX the game would draw through Linux's interfaces instead, and
+none of those pieces would be tested. A Linux Xash3D under SSLX can be a test of
+SSLX some day; it is not a substitute for this port.
 
 ## The order
 
@@ -243,5 +243,5 @@ upstream's SDL backend and delete its own.
   unbuilt — the piece of this work that outlives the game.
 - **Do not add SDL "for the port".** It does not need it, and threads, which
   SDL was waiting for, are not a reason either.
-- **Do not run upstream's Linux build under SSL instead.** See
+- **Do not run upstream's Linux build under SSLX instead.** See
   [Why a native port](#why-a-native-port-and-not-the-linux-build).

@@ -331,7 +331,7 @@ parent changes directory around the spawn and the child inherits it.
   current directory. Win32 takes its directory from the image's path. A
   Linux program, started through `/system/linux.sxe`, does not receive the
   directory. That last one is a gap: the launcher would have to pass it on
-  and SSL would need a hook to keep it.
+  and SSLX would need a hook to keep it.
 - `sxn_spawn_ex_in(request, directory)` in `sxn.h` sets the flag. It passes 0
   in rsi and rdx, so it does not combine with an identity or a subsystem
   block.
@@ -808,7 +808,7 @@ The calls a platform service needs to run without POSIX
   reads and writes carry raw bytes across the pair, including nonblocking
   readiness and hangups. The mode controls also carry basic canonical
   editing, echo and newline translation. Linux session ownership belongs
-  to SSL rather than to the SUN descriptor. The `SXN_SYS_GFX_*` block stays as the
+  to SSLX rather than to the SUN descriptor. The `SXN_SYS_GFX_*` block stays as the
   whole-screen path for a simple program; a service driving the hardware uses
   the device.
 - `SXN_SYS_CLOCK` (`0x1016`): monotonic nanoseconds.

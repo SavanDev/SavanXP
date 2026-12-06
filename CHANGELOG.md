@@ -8,7 +8,7 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
-- **xterm can start its own Linux shell.** SSL can fork and exec a child,
+- **xterm can start its own Linux shell.** SSLX can fork and exec a child,
   wire its descriptors, and attach it to a controlling pseudoterminal.
   Basic job control, resize notifications, and terminal hangup work in xterm.
   The PTY preserves Ctrl+D boundaries and supports timed noncanonical reads.
@@ -504,6 +504,9 @@ changes not released yet; each released version has its own file in
   and its dead keys; the selector lists it, the taskbar shows `ES`.** [Layouts](docs/kernel/INPUT.md#layouts).
 
 ### Changed
+
+- **The Savan Subsystem for Linux is now called SSLX.** Linux `uname -r`
+  uses `-sslx`, and the reference profile uses `SSLX_PROFILE_*` variables.
 
 - **`volume list` and `volume set` work without a NIC through `audiod`'s native port; `list` shows mute, peaks and
   process, and `volume` the input's gain, mute and peaks.** POSIX gains `sx_audio_server_snapshot`,
