@@ -2,6 +2,7 @@
  * Only the measured Linux desktop profiles are implemented.
  * Malformed requests never reach a host callback or a drawing primitive. */
 #include "x11.h"
+#include <stdlib.h>
 #include <string.h>
 
 static uint16_t u16(const unsigned char* p) { return (uint16_t)(p[0] | p[1] << 8); }
@@ -15,9 +16,10 @@ enum {
     SX11_ENTER_MASK = 1u << 4,
     SX11_LEAVE_MASK = 1u << 5,
     SX11_FOCUS_MASK = 1u << 21,
+    SX11_PROPERTY_MASK = 1u << 22,
 };
 static const uint32_t supported_events = SX11_KEY_PRESS_MASK | SX11_KEY_RELEASE_MASK |
-    SX11_ENTER_MASK | SX11_LEAVE_MASK | SX11_FOCUS_MASK | (1u << 15) | (1u << 17) | (1u << 22);
+    SX11_ENTER_MASK | SX11_LEAVE_MASK | SX11_FOCUS_MASK | (1u << 15) | (1u << 17) | SX11_PROPERTY_MASK;
 static unsigned bits(uint32_t value) { return __builtin_popcount(value); }
 static int send_bytes(struct sx11_client* c, const void* p, size_t n) {
     if (!c->ops.send || c->ops.send(c->host, p, n)) { c->failed = 1; return -1; }
@@ -469,6 +471,57 @@ static int map_window(struct sx11_client* c, struct sx11_window* w) {
     expose_tree(c, w); present_tree(c, w); return 0;
 }
 
+static struct sx11_property* find_property(struct sx11_client* c, uint32_t window_id, uint32_t name) {
+    for (unsigned i = 0; i < SX11_MAX_PROPERTIES; ++i)
+        if (c->properties[i].window == window_id && c->properties[i].name == name) return &c->properties[i];
+    return 0;
+}
+
+static void free_property(struct sx11_property* prop) {
+    free(prop->data);
+    memset(prop, 0, sizeof(*prop));
+}
+
+static void property_notify(struct sx11_client* c, struct sx11_window* w, uint32_t name, int deleted) {
+    if (!(w->event_mask & SX11_PROPERTY_MASK)) return;
+    unsigned char r[32] = {0};
+    w32(r + 4, w->id); w32(r + 8, name);
+    if (c->ops.clock_ms) w32(r + 12, c->ops.clock_ms(c->host));
+    r[16] = deleted;
+    event(c, r, 28);
+}
+
+// Only these two properties affect SUN presentation. Other properties are
+// opaque data, including WM_NORMAL_HINTS; the client interprets those hints.
+static void sync_window_property(struct sx11_client* c, struct sx11_window* w, uint32_t name,
+                                 const struct sx11_property* prop) {
+    if (name == 39) { // WM_NAME
+        char title[sizeof(w->title)] = {0};
+        if (prop && prop->format == 8 && prop->type == 31 && prop->size) {
+            const size_t length = prop->size < sizeof(title) ? prop->size : sizeof(title) - 1;
+            memcpy(title, prop->data, length);
+        }
+        if (strcmp(w->title, title)) {
+            strcpy(w->title, title);
+            if (w->mapped && c->ops.present) c->ops.present(c->host, w);
+        }
+    } else if (name == atom(c, (const unsigned char*)"WM_PROTOCOLS", 12, 0)) {
+        w->delete_protocol = 0;
+        const uint32_t deletion = atom(c, (const unsigned char*)"WM_DELETE_WINDOW", 16, 0);
+        if (prop && prop->format == 32 && prop->type == 4 && deletion) {
+            for (size_t i = 0; i < prop->size; i += 4)
+                if (u32(prop->data + i) == deletion) { w->delete_protocol = 1; break; }
+        }
+    }
+}
+
+static void delete_property(struct sx11_client* c, struct sx11_window* w, struct sx11_property* prop) {
+    const uint32_t name = prop->name;
+    free_property(prop);
+    sync_window_property(c, w, name, 0);
+    property_notify(c, w, name, 1);
+}
+
 static void destroy_window(struct sx11_client* c, struct sx11_window* w) {
     if (!w) return;
     for (unsigned i = 0; i < SX11_MAX_WINDOWS; ++i)
@@ -481,6 +534,8 @@ static void destroy_window(struct sx11_client* c, struct sx11_window* w) {
     }
     if (c->pointer_window == w->id) c->pointer_window = 0;
     if (c->focus_window == w->id) c->focus_window = 0;
+    for (unsigned i = 0; i < SX11_MAX_PROPERTIES; ++i)
+        if (c->properties[i].window == w->id) free_property(&c->properties[i]);
     set_window_cursor(c, w, 0);
     sx_bitmap_destroy(&w->bitmap); memset(w, 0, sizeof(*w));
 }
@@ -545,11 +600,51 @@ static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
         w32(r + 4, padded(length) / 4); w16(r + 8, length); reply(c, r);
         return c->failed ? -1 : send_bytes(c, bytes, padded(length));
     }
-    case 20: // GetProperty: only absent root RESOURCE_MANAGER is in L5.
+    case 20: { // GetProperty. The synthetic root has no published properties.
         LENGTH(24);
         if (id != SX11_ROOT && !w) return error(c, 3, id, op);
-        if (u32(p + 8) != 23 || id != SX11_ROOT) return error(c, 17, u32(p + 8), op);
-        reply(c, r); break;
+        if (p[1] > 1) return error(c, 2, p[1], op);
+        const uint32_t name = u32(p + 8), type = u32(p + 12);
+        if (!valid_atom(c, name)) return error(c, 5, name, op);
+        if (type && !valid_atom(c, type)) return error(c, 5, type, op);
+        struct sx11_property* prop = w ? find_property(c, id, name) : 0;
+        if (!prop) { reply(c, r); break; }
+        r[1] = prop->format; w32(r + 8, prop->type);
+        if (type && type != prop->type) {
+            w32(r + 12, prop->size); reply(c, r); break;
+        }
+        const uint32_t offset_words = u32(p + 16), length_words = u32(p + 20);
+        if (offset_words > prop->size / 4) return error(c, 2, offset_words, op);
+        const size_t start = (size_t)offset_words * 4;
+        const size_t remaining = prop->size - start;
+        const size_t length = (uint64_t)length_words * 4 < remaining ? (size_t)length_words * 4 : remaining;
+        const size_t bytes_after = remaining - length;
+        w32(r + 4, padded(length) / 4); w32(r + 12, bytes_after); w32(r + 16, length / (prop->format / 8));
+        reply(c, r);
+        const unsigned char pad[3] = {0};
+        if (c->failed || (length && send_bytes(c, prop->data + start, length))) return -1;
+        if (padded(length) != length && send_bytes(c, pad, padded(length) - length)) return -1;
+        if (p[1] && !bytes_after) delete_property(c, w, prop);
+        break;
+    }
+    case 19: { // DeleteProperty
+        LENGTH(12); if (id == SX11_ROOT) return error(c, 10, id, op); WINDOW();
+        const uint32_t name = u32(p + 8);
+        if (!valid_atom(c, name)) return error(c, 5, name, op);
+        struct sx11_property* prop = find_property(c, id, name);
+        if (prop) delete_property(c, w, prop);
+        break;
+    }
+    case 21: { // ListProperties
+        LENGTH(8); if (id != SX11_ROOT && !w) return error(c, 3, id, op);
+        unsigned char names[4 * SX11_MAX_PROPERTIES];
+        unsigned count = 0;
+        if (w) for (unsigned i = 0; i < SX11_MAX_PROPERTIES; ++i)
+            if (c->properties[i].window == id) w32(names + 4 * count++, c->properties[i].name);
+        w32(r + 4, count); w16(r + 8, count); reply(c, r);
+        if (!c->failed && count) return send_bytes(c, names, 4 * count);
+        break;
+    }
     case 1: { // CreateWindow
         MINIMUM(32); const uint32_t mask = u32(p + 28); LENGTH(32 + 4 * bits(mask));
         if (!valid_id(c, id)) return error(c, 14, id, op);
@@ -599,36 +694,40 @@ static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
         w->event_mask = events;
         break;
     }
-    case 18: { // ChangeProperty: title and WM_PROTOCOLS drive the host window.
-        MINIMUM(24); WINDOW();
-        const unsigned format = p[16];
+    case 18: { // ChangeProperty
+        MINIMUM(24); if (id == SX11_ROOT) return error(c, 10, id, op); WINDOW();
+        const unsigned format = p[16], mode = p[1];
         if (format != 8 && format != 16 && format != 32) return error(c, 2, format, op);
+        if (mode > 2) return error(c, 2, mode, op);
         const uint64_t bytes = (uint64_t)u32(p + 20) * (format / 8);
         if (bytes > SX11_MAX_REQUEST - 24) return error(c, 16, 0, op);
         LENGTH(24 + padded(bytes));
-        if (p[1]) return error(c, 2, p[1], op); // Replace only in the profile.
-        const uint32_t property = u32(p + 8);
-        if (!valid_atom(c, property)) return error(c, 5, property, op);
-        if (!valid_atom(c, u32(p + 12))) return error(c, 5, u32(p + 12), op);
-        if (property == 39 && format == 8 && u32(p + 12) == 31) {
-            size_t len = bytes < sizeof(w->title) - 1 ? bytes : sizeof(w->title) - 1;
-            memcpy(w->title, p + 24, len); w->title[len] = 0;
-            if (w->mapped && c->ops.present) c->ops.present(c->host, w);
-        } else if (property == atom(c, (const unsigned char*)"WM_PROTOCOLS", 12, 0) &&
-            format == 32 && u32(p + 12) == 4) {
-            w->delete_protocol = 0;
-            const uint32_t deletion = atom(c, (const unsigned char*)"WM_DELETE_WINDOW", 16, 0);
-            for (size_t i = 0; i < bytes; i += 4) if (deletion && u32(p + 24 + i) == deletion) w->delete_protocol = 1;
-        } else if (property != 37 && property != 34 && property != 36 && property != 40 &&
-            property != 35 && property != 67 &&
-            property != atom(c, (const unsigned char*)"WM_LOCALE_NAME", 14, 0) &&
-            property != atom(c, (const unsigned char*)"WM_CLIENT_LEADER", 16, 0))
-            return error(c, 17, property, op);
-        // These bounded profile properties are hints; no shell client reads
-        // them back. Titles/protocols above are the ones the desktop consumes.
-        if (w->event_mask & (1u << 22)) {
-            w32(r + 4, id); w32(r + 8, property); event(c, r, 28);
+        const uint32_t name = u32(p + 8), type = u32(p + 12);
+        if (!valid_atom(c, name)) return error(c, 5, name, op);
+        if (!valid_atom(c, type)) return error(c, 5, type, op);
+        struct sx11_property* prop = find_property(c, id, name);
+        size_t keep = 0;
+        if (prop && mode) {
+            if (prop->format != format || prop->type != type) return error(c, 8, 0, op);
+            keep = prop->size;
         }
+        if (keep + bytes > SX11_MAX_PROPERTY_BYTES) return error(c, 11, 0, op);
+        if (!prop) {
+            for (unsigned i = 0; i < SX11_MAX_PROPERTIES; ++i)
+                if (!c->properties[i].window) { prop = &c->properties[i]; break; }
+            if (!prop) return error(c, 11, 0, op);
+        }
+        // Build the complete value before replacing the old one, so a failed
+        // allocation or incompatible append leaves all visible state intact.
+        const size_t size = keep + bytes;
+        unsigned char* data = size ? malloc(size) : 0;
+        if (size && !data) return error(c, 11, 0, op);
+        if (keep) memcpy(data + (mode == 1 ? bytes : 0), prop->data, keep);
+        if (bytes) memcpy(data + (mode == 2 ? keep : 0), p + 24, bytes);
+        free(prop->data);
+        *prop = (struct sx11_property){.window = id, .name = name, .type = type, .size = size, .format = format, .data = data};
+        sync_window_property(c, w, name, prop);
+        property_notify(c, w, name, 0);
         break;
     }
     case 45: { // OpenFont

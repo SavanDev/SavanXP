@@ -295,3 +295,27 @@ currently recognizes that hint on write but does not retain it for reading.
 The terminal-widget window path also needs pointer button/motion selection
 and window attribute/geometry queries; the original xterm still does not
 draw a window. Shell and PTY byte I/O are separate gates.
+
+
+## Window property gate
+
+The worker stores properties on the windows that own them. It keeps the
+atom, type, format and exact value through reads and changes, with up to
+64 values of 4 KiB each. A window destroy releases the values. The
+synthetic root currently has no properties and is read-only. Only
+`WM_NAME` and `WM_PROTOCOLS` change how the native window presents or
+closes; timing and interpretation of size hints remain with the X client.
+
+Host protocol tests check the 72-byte `WM_NORMAL_HINTS` round trip, type
+mismatches, partial reads and offsets, delete-on-final-read, list, append
+and prepend, notifications, property isolation and allocation limits. A
+separate Linux X11 probe in QEMU also read the 72-byte hint back exactly.
+
+The original Alpine xterm in QEMU passed request 69 (`GetProperty`
+for `WM_NORMAL_HINTS`), the following property writes, and the root
+property probes. The trace's first new refusal is request 74: the real
+484×316 terminal child asked for mask `0x42a50f`. Its `ButtonPress`,
+`ButtonRelease`, `Button1Motion`, `Button3Motion` and `ButtonMotion`
+bits still lack event delivery. The following `GetWindowAttributes`
+and `GetGeometry` requests are also unimplemented; the client reports
+the former at sequence 77. No mapped xterm window yet.

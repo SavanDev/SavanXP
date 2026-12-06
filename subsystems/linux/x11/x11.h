@@ -8,6 +8,8 @@
 
 #define SX11_MAX_REQUEST 65536u
 #define SX11_MAX_WINDOWS 16
+#define SX11_MAX_PROPERTIES 64
+#define SX11_MAX_PROPERTY_BYTES 4096u
 #define SX11_MAX_GCS 32
 #define SX11_MAX_PIXMAPS 8
 /* The Xt startup and core font properties share this per-client budget. */
@@ -37,6 +39,12 @@ struct sx11_gc {
     uint8_t fill_style, font_face;
     struct sx11_pixmap* stipple;
 };
+struct sx11_property {
+    uint32_t window, name, type;
+    size_t size;
+    uint8_t format;
+    unsigned char* data;
+};
 struct sx11_atom { char name[128]; uint32_t id; };
 struct sx11_font { uint32_t id; uint8_t face; };
 struct sx11_cursor {
@@ -52,6 +60,7 @@ struct sx11_ops {
     void (*destroy)(void*, struct sx11_window*);
     void (*present)(void*, struct sx11_window*);
     int (*pointer)(void*, struct sx11_window*, int*, int*, int*, int*, unsigned*);
+    uint32_t (*clock_ms)(void*);
 };
 struct sx11_client {
     struct sx11_ops ops;
@@ -66,6 +75,7 @@ struct sx11_client {
     struct sx11_window windows[SX11_MAX_WINDOWS];
     struct sx11_gc gcs[SX11_MAX_GCS];
     struct sx11_pixmap pixmaps[SX11_MAX_PIXMAPS];
+    struct sx11_property properties[SX11_MAX_PROPERTIES];
     struct sx11_atom atoms[SX11_MAX_ATOMS];
     struct sx11_font fonts[SX11_MAX_FONTS];
     struct sx11_cursor cursors[SX11_MAX_CURSORS];

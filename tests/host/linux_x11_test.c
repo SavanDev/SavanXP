@@ -15,7 +15,8 @@ static void destroy(void* h, struct sx11_window* w) { (void)h; (void)w; ++destro
 static void present(void* h, struct sx11_window* w) { (void)h; (void)w; ++presents; }
 static void w16(unsigned char* p, unsigned v) { p[0] = v; p[1] = v >> 8; }
 static void w32(unsigned char* p, unsigned v) { w16(p, v); w16(p + 2, v >> 16); }
-static struct sx11_ops ops = {send_output, map, destroy, present, 0};
+static uint32_t clock_ms(void* h) { (void)h; return 12345; }
+static struct sx11_ops ops = {send_output, map, destroy, present, 0, clock_ms};
 static void start(struct sx11_client* c) {
     sx11_init(c, &ops, 0, 640, 480); used = 0;
     unsigned char setup[12] = {'l', 0, 11};
@@ -143,10 +144,103 @@ static void test_fixed_font(struct sx11_client* c) {
     sx11_destroy(c);
     maps = destroys = presents = 0;
 }
+static void change_property(struct sx11_client* c, unsigned window, unsigned name, unsigned type,
+                            unsigned format, unsigned mode, const unsigned char* data, unsigned length) {
+    unsigned char q[24 + SX11_MAX_PROPERTY_BYTES + 4] = {18, mode};
+    CHECK(length <= sizeof(q) - 24 && length % (format / 8) == 0);
+    const unsigned n = 24 + ((length + 3) & ~3u);
+    w16(q + 2, n / 4); w32(q + 4, window); w32(q + 8, name); w32(q + 12, type);
+    q[16] = format; w32(q + 20, length / (format / 8));
+    if (length) memcpy(q + 24, data, length);
+    used = 0; CHECK(!sx11_feed(c, q, n));
+}
+static void get_property(struct sx11_client* c, unsigned win, unsigned name, unsigned type,
+                         unsigned offset, unsigned length, unsigned remove) {
+    unsigned char q[24] = {20, remove, 6};
+    w32(q + 4, win); w32(q + 8, name); w32(q + 12, type); w32(q + 16, offset); w32(q + 20, length);
+    used = 0; CHECK(!sx11_feed(c, q, sizeof(q)));
+}
+static void test_properties(struct sx11_client* c) {
+    enum { hints = 40, hints_type = 41, title = 39, str = 31, w = 0x200001, w2 = 0x200002 };
+    unsigned char q[40], sizes[72] = {0};
+    start(c); create(q, w); w32(q + 36, 1u << 22);
+    CHECK(!sx11_feed(c, q, sizeof(q)) && !used);
+    create(q, w2); w32(q + 8, w); w32(q + 36, 0); // isolated child properties
+    CHECK(!sx11_feed(c, q, sizeof(q)) && !used);
+    get_property(c, SX11_ROOT, hints, 0, 0xffffffff, 4, 1);
+    CHECK(used == 32 && output[0] == 1 && output[1] == 0 && wire32(output + 8) == 0);
+    get_property(c, w, hints, 0xdeadbeef, 0, 4, 0);
+    CHECK(used == 32 && output[1] == 5);
+
+    for (unsigned i = 0; i < sizeof(sizes) / 4; ++i) w32(sizes + 4*i, 0xabcdef00 + i);
+    change_property(c, w, hints, hints_type, 32, 0, sizes, sizeof(sizes));
+    CHECK(used == 32 && output[0] == 28 && wire32(output + 4) == w && wire32(output + 8) == hints);
+    CHECK(wire32(output + 12) == 12345 && output[16] == 0);
+    get_property(c, w2, hints, 0, 0, 100, 0);
+    CHECK(used == 32 && output[1] == 0);
+    get_property(c, w, hints, str, 0xffffffff, 2, 1);
+    CHECK(used == 32 && output[1] == 32 && wire32(output + 8) == hints_type && wire32(output + 12) == 72);
+    get_property(c, w, hints, hints_type, 0, 0xffffffff, 0);
+    CHECK(used == 104 && wire32(output + 4) == 18 && wire32(output + 16) == 18 && !memcmp(output + 32, sizes, 72));
+    get_property(c, w, hints, 0, 10, 2, 1);
+    CHECK(used == 40 && wire32(output + 12) == 24 && wire32(output + 16) == 2 && !memcmp(output + 32, sizes + 40, 8));
+    get_property(c, w, hints, 0, 0xffffffff, 0xffffffff, 0);
+    CHECK(used == 32 && output[1] == 2);
+    get_property(c, w, hints, 0, 17, 1, 1);
+    CHECK(used == 68 && !memcmp(output + 32, sizes + 68, 4) && output[36] == 28 && output[52] == 1);
+    get_property(c, w, hints, 0, 0, 100, 0);
+    CHECK(used == 32 && output[1] == 0);
+
+    change_property(c, w, title, str, 8, 2, (const unsigned char*)"CD", 2);
+    change_property(c, w, title, str, 8, 1, (const unsigned char*)"AB", 2);
+    change_property(c, w, title, str, 8, 2, (const unsigned char*)"EFG", 3);
+    CHECK(!strcmp(c->windows[0].title, "ABCDEFG"));
+    change_property(c, w, title, hints_type, 32, 2, sizes, 4);
+    CHECK(used == 32 && output[1] == 8 && !strcmp(c->windows[0].title, "ABCDEFG"));
+    get_property(c, w, title, str, 1, 10, 0);
+    CHECK(used == 36 && wire32(output + 16) == 3 && !memcmp(output + 32, "EFG\0", 4));
+    unsigned char list[8] = {21, 0, 2}; w32(list + 4, w);
+    used = 0; CHECK(!sx11_feed(c, list, sizeof(list)) && used == 36 && wire16(output + 8) == 1 && wire32(output + 32) == title);
+    unsigned char del[12] = {19, 0, 3}; w32(del + 4, w); w32(del + 8, title);
+    used = 0; CHECK(!sx11_feed(c, del, sizeof(del)) && used == 32 && output[16] == 1 && !c->windows[0].title[0]);
+    used = 0; CHECK(!sx11_feed(c, del, sizeof(del)) && !used);
+    change_property(c, w, hints, hints_type, 16, 0, sizes, 6);
+    get_property(c, w, hints, 0, 1, 1, 0);
+    CHECK(used == 36 && output[1] == 16 && wire32(output + 16) == 1 && !memcmp(output + 32, sizes + 4, 2));
+    change_property(c, w, hints, hints_type, 32, 0, 0, 0);
+    get_property(c, w, hints, 0, 0, 0, 0);
+    CHECK(used == 32 && output[1] == 32 && wire32(output + 8) == hints_type && !wire32(output + 16));
+
+    unsigned char big[SX11_MAX_PROPERTY_BYTES + 1] = {0x5a};
+    change_property(c, w2, title, str, 8, 0, big, sizeof(big) - 1);
+    CHECK(!used);
+    change_property(c, w2, title, str, 8, 2, big, 1);
+    CHECK(used == 32 && output[1] == 11);
+    get_property(c, w2, title, 0, 0, 1, 0);
+    CHECK(used == 36 && wire32(output + 12) == SX11_MAX_PROPERTY_BYTES - 4 && output[32] == 0x5a);
+
+    // Destroying a parent releases properties of both windows, even when the
+    // same XID subsequently names a different window.
+    unsigned char destroy_req[8] = {4, 0, 2}; w32(destroy_req + 4, w);
+    used = 0; CHECK(!sx11_feed(c, destroy_req, sizeof(destroy_req)) && !used);
+    for (unsigned i = 0; i < SX11_MAX_PROPERTIES; ++i)
+        CHECK(!c->properties[i].window && !c->properties[i].data);
+    create(q, w); w32(q + 36, 0);
+    CHECK(!sx11_feed(c, q, sizeof(q)) && !used);
+    for (unsigned i = 1; i <= SX11_MAX_PROPERTIES; ++i) {
+        change_property(c, w, i, str, 8, 0, big, 1); CHECK(!used);
+    }
+    change_property(c, w, SX11_MAX_PROPERTIES + 1, str, 8, 0, big, 1);
+    CHECK(used == 32 && output[1] == 11);
+    sx11_destroy(c);
+    for (unsigned i = 0; i < SX11_MAX_PROPERTIES; ++i) CHECK(!c->properties[i].data);
+    maps = destroys = presents = 0;
+}
 int main(void) {
     struct sx11_client* c = malloc(sizeof(*c)); CHECK(c);
     test_input(c);
     test_fixed_font(c);
+    test_properties(c);
     unsigned char p[40];
     for (unsigned split = 0; split <= 40; ++split) {
         start(c); create(p, 0x200001);
@@ -403,5 +497,5 @@ int main(void) {
     CHECK(frame[14 * 22 + 14] == 0xffffff && frame[15 * 22 + 15] == 0);
     CHECK(frame[19 * 22 + 19] == 0 && frame[20 * 22] == 0xdeadbeef && frame[19 * 22 + 20] == 0xdeadbeef);
     sx11_destroy(c); CHECK(!c->windows[0].id && !c->windows[1].id);
-    free(c); puts("X11 PROTOCOL PASS: framing, IDs, drawing, fonts, input, resize and teardown"); return 0;
+    free(c); puts("X11 PROTOCOL PASS: framing, IDs, drawing, fonts, input, properties, resize and teardown"); return 0;
 }

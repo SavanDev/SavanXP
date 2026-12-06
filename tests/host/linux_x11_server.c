@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 #include "../../subsystems/linux/x11/x11.h"
 struct host { int socket, x, y; struct sx11_client client; };
@@ -45,6 +46,12 @@ static void screenshot(struct host* h, const char* path) {
     }
     free(pixels); fclose(file); puts("SHOT"); fflush(stdout);
 }
+static uint32_t clock_ms(void* opaque) {
+    (void)opaque;
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) return 0;
+    return (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     setvbuf(stdin, 0, _IONBF, 0);
@@ -55,7 +62,7 @@ int main(void) {
     printf("PORT %u\n", ntohs(address.sin_port)); fflush(stdout);
     struct host* h = calloc(1, sizeof(*h)); if (!h) return 2;
     h->x = 75; h->y = 50; h->socket = accept(listener, 0, 0); close(listener); if (h->socket < 0) return 2;
-    const struct sx11_ops ops = {output, map, destroy, 0, pointer}; sx11_init(&h->client, &ops, h, 640, 480);
+    const struct sx11_ops ops = {output, map, destroy, 0, pointer, clock_ms}; sx11_init(&h->client, &ops, h, 640, 480);
     int result = 0;
     for (;;) {
         struct pollfd fds[2] = {{h->socket, POLLIN, 0}, {STDIN_FILENO, POLLIN, 0}};

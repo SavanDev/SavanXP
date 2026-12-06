@@ -149,6 +149,7 @@ static void paint(struct desktop* d) {
     long sequence = sxnwm_submit_full(&d->wm);
     if (sequence > 0) d->dirty = 0;
 }
+static uint32_t clock_ms(void* opaque) { (void)opaque; return sxn_clock_ns() / 1000000ull; }
 static int worker(void) {
     unsigned char bytes[4096];
     // A probe that closes without an X setup never gets a window.
@@ -172,7 +173,7 @@ static int worker(void) {
         if (sxn_clock_ns() >= deadline) { free(d); return 1; }
         (void)sxn_wait_one(d->wm.wake_fd, 1);
     }
-    const struct sx11_ops ops = {send_reply, map_window, destroy_window, present, pointer};
+    const struct sx11_ops ops = {send_reply, map_window, destroy_window, present, pointer, clock_ms};
     sx11_init(&d->protocol, &ops, d, snapshot.width, snapshot.height);
     int result = sx11_feed(&d->protocol, bytes, n);
     (void)sxn_set_nonblocking(0, 1);

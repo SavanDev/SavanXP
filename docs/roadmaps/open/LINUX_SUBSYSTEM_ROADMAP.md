@@ -626,8 +626,10 @@ shell. On SavanXP the binary now passes the initial alarm probe,
 allocates a PTY, creates its X11 startup cursors, and creates the opaque
 stipple GC. It can now create its initial X window with key, pointer and
 focus subscriptions and open its regular and bold terminal fonts. It now
-reaches `GetProperty(WM_NORMAL_HINTS)`, before its terminal widget can be
-mapped. The work follows the same process as L0 for Xeyes:
+reads back `WM_NORMAL_HINTS`. Its terminal widget request is now rejected
+for pointer button and drag-motion subscriptions; the widget also queries
+its attributes and geometry before it can be mapped. The work follows the
+same process as L0 for Xeyes:
 
 1. **Inventory.** Pin the package and its runtime closure, record its system
    calls, ioctls and X requests and extensions with the L0 tooling

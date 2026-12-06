@@ -8,6 +8,10 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Linux X11 clients can read back and delete window properties.** This
+  includes `WM_NORMAL_HINTS`, which Xt reads when sizing a terminal window.
+  [xterm profile](docs/userland/LINUX_XTERM_PROFILE.md#window-property-gate)
+
 - **Linux X11 clients can draw text in the regular and bold 6×13 terminal fonts.**
   The `fixed` alias and core font queries use the original X.Org glyphs.
   [xterm profile](docs/userland/LINUX_XTERM_PROFILE.md#terminal-font-gate)

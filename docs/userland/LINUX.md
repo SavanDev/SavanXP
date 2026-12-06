@@ -417,6 +417,12 @@ core fonts, their metrics and names, GC font selection, and window
 `ImageText8`/`ImageText16` for that single-byte character set. See the
 [xterm profile](LINUX_XTERM_PROFILE.md#terminal-font-gate).
 
+X11 windows retain up to 64 properties per worker, with a 4 KiB limit per
+value. Clients can replace, append, prepend, read, list and delete them;
+the native title and close handling still follow `WM_NAME` and
+`WM_PROTOCOLS`. The synthetic root has no published properties and cannot
+be written. This is isolated storage, not a shared, multi-client X server.
+
 The desktop adapter supports one mapped top-level window per X client,
 with up to eight workers including launch leases. A second top-level is
 refused with `BadAlloc`. Mapped descendants are composed and clipped within
