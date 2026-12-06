@@ -382,7 +382,11 @@ Linux image with its argv and environment, and wait for child exit. Exec
 keeps the PID and closes `FD_CLOEXEC` descriptors only after loading the
 new image. A session leader can acquire a PTY slave and reopen it through
 `/dev/tty`. The PTY implements basic canonical input and echo, CR/NL
-conversion, and raw input for line editors.
+conversion, and raw input for line editors. In canonical mode Ctrl+D ends the
+current read record, including an empty record if entered at the start of a
+line. Noncanonical blocking reads honor VMIN and VTIME: a zero minimum
+permits a read timeout without input, while a positive minimum starts an
+inter-byte timeout once bytes arrive.
 
 ## Job control, resize and hangup
 

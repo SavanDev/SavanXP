@@ -21,10 +21,12 @@ constexpr uint32_t kIsig = 1, kIcanon = 2, kEcho = 8, kEchoe = 16, kEchonl = 64;
 constexpr uint32_t kNoflsh = 0x80, kTostop = 0x100, kEchoctl = 0x200;
 constexpr unsigned kIntr = 0, kQuit = 1, kSusp = 10;
 constexpr unsigned kSignalInterrupt = 2, kSignalQuit = 3, kSignalSuspend = 20, kSignalWinch = 28;
-constexpr unsigned kErase = 2, kKill = 3, kEof = 4, kMin = 6, kEol = 11;
+constexpr unsigned kErase = 2, kKill = 3, kEof = 4, kTime = 5, kMin = 6, kEol = 11;
 
 // Under the kernel lock, like the device and VFS operations that call us.
 struct Queue { unsigned head, size; uint8_t bytes[kBuffer]; };
+// End marks a final data byte. An empty EOF occupies a slot without data.
+enum class InputMark : uint8_t { none, end, eof };
 struct Pair {
     vfs::Vnode* published;
     uint32_t slave_opens;
@@ -35,7 +37,8 @@ struct Pair {
     uint32_t session, foreground_group;
     savanxp_pty_mode mode;
     unsigned committed;
-    bool line_end_without_bytes;
+    InputMark input_marks[kBuffer];
+    uint64_t last_input_ms;
     Queue to_master, to_slave;
 };
 Pair g_pairs[kPairs] = {};
@@ -70,7 +73,8 @@ int open_master(device::Device&, const cred::Credentials& who, uint64_t& state) 
         pair.slave_seen = false;
         pair.session = pair.foreground_group = 0;
         pair.mode = {}; pair.mode.chars[kMin] = 1;
-        pair.committed = 0; pair.line_end_without_bytes = false;
+        pair.committed = 0;
+        pair.last_input_ms = 0;
         pair.to_master.head = pair.to_master.size = pair.to_slave.head = pair.to_slave.size = 0;
         state = kMaster | i;
         return 0;
@@ -88,6 +92,13 @@ int open_slave(device::Device& driver, const cred::Credentials&, uint64_t& state
     return 0;
 }
 
+void commit_input(Pair& pair) {
+    const Queue& q = pair.to_slave;
+    if (q.size > pair.committed)
+        pair.input_marks[(q.head + q.size - 1) % kBuffer] = InputMark::end;
+    pair.committed = q.size;
+}
+
 void close_endpoint(uint64_t state) {
     Pair& pair = g_pairs[state & ~kMaster];
     if ((state & kMaster) != 0) {
@@ -101,13 +112,13 @@ void close_endpoint(uint64_t state) {
         if (pair.session) {
             if (g_terminal_hangup) g_terminal_hangup(pair.session, pair.foreground_group);
             pair.to_slave.head = pair.to_slave.size = pair.committed = 0;
-            pair.line_end_without_bytes = false;
+        } else if (pair.mode.local & kIcanon) {
+            commit_input(pair);
         }
         pair.session = pair.foreground_group = 0;
     } else {
         if (--pair.slave_opens == 0) {
             pair.to_slave.size = pair.to_slave.head = pair.committed = 0;
-            pair.line_end_without_bytes = false;
         }
     }
 }
@@ -149,10 +160,19 @@ int endpoint_control(uint64_t& state, uint64_t request, uint64_t argument, uint3
             // Bytes queued for the master are already processed at write.
             if (request == PTY_IOC_SET_MODE_FLUSH) {
                 pair.to_slave.head = pair.to_slave.size = pair.committed = 0;
-                pair.line_end_without_bytes = false;
             } else if ((mode.local ^ pair.mode.local) & kIcanon) {
-                pair.committed = pair.to_slave.size;
-                pair.line_end_without_bytes = false;
+                Queue& q = pair.to_slave;
+                unsigned kept = 0;
+                for (unsigned i = 0; i < q.size; ++i) {
+                    const unsigned from = (q.head + i) % kBuffer;
+                    if (pair.input_marks[from] == InputMark::eof) continue;
+                    const unsigned to = (q.head + kept++) % kBuffer;
+                    q.bytes[to] = q.bytes[from];
+                    pair.input_marks[to] = InputMark::none;
+                }
+                q.size = kept;
+                pair.committed = 0;
+                if (mode.local & kIcanon) commit_input(pair);
             }
             pair.mode = mode;
             return 0;
@@ -208,7 +228,7 @@ bool claim_terminal(uint64_t state, uint32_t session, uint32_t group) {
     if (!pair.session) {
         pair.session = session; pair.foreground_group = group;
         pair.mode = {0x500, kOpost | kOnlcr, 0xbf, 0x8a3b, 0, {3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26}};
-        pair.committed = pair.to_slave.size;
+        commit_input(pair);
     }
     return true;
 }
@@ -235,8 +255,9 @@ bool readable(uint64_t state) {
     const Pair& pair = g_pairs[state & ~kMaster];
     if (state & kMaster) return pair.to_master.size || (!pair.slave_opens && pair.slave_seen);
     if (!pair.master_open) return true;
-    if (pair.mode.local & kIcanon) return pair.committed || pair.line_end_without_bytes;
-    return pair.to_slave.size >= (pair.mode.chars[kMin] ? pair.mode.chars[kMin] : 1);
+    if (pair.mode.local & kIcanon) return pair.committed != 0;
+    const unsigned minimum = pair.mode.chars[kTime] ? 1 : pair.mode.chars[kMin];
+    return pair.to_slave.size >= (minimum ? minimum : 1);
 }
 bool writable(uint64_t state) {
     const Pair& pair = g_pairs[state & ~kMaster];
@@ -251,6 +272,11 @@ bool hungup(uint64_t state) {
 static void push(Queue& q, uint8_t byte) {
     q.bytes[(q.head + q.size) % kBuffer] = byte;
     ++q.size;
+}
+static void push_input(Pair& pair, uint8_t byte, InputMark mark) {
+    Queue& q = pair.to_slave;
+    pair.input_marks[(q.head + q.size) % kBuffer] = mark;
+    push(q, byte);
 }
 static bool newline_output(const Pair& pair, uint8_t ch) {
     return ch == '\n' && (pair.mode.output & (kOpost | kOnlcr)) == (kOpost | kOnlcr);
@@ -271,7 +297,6 @@ static bool input_byte(Pair& pair, uint8_t ch) {
             if (!(pair.mode.local & kNoflsh)) {
                 pair.to_master.head = pair.to_master.size = 0;
                 pair.to_slave.head = pair.to_slave.size = pair.committed = 0;
-                pair.line_end_without_bytes = false;
             }
             if ((pair.mode.local & kEcho) && pair.to_master.size + 2 <= kBuffer) {
                 if ((pair.mode.local & kEchoctl) && ch < 32) { output_byte(pair, '^'); ch += '@'; }
@@ -283,8 +308,14 @@ static bool input_byte(Pair& pair, uint8_t ch) {
     }
     const bool canonical = pair.mode.local & kIcanon;
     if (canonical && ch && ch == pair.mode.chars[kEof]) {
-        if (pair.to_slave.size) pair.committed = pair.to_slave.size;
-        else pair.line_end_without_bytes = true;
+        Queue& q = pair.to_slave;
+        if (q.size > pair.committed) {
+            commit_input(pair);
+        } else {
+            if (q.size == kBuffer) return false;
+            push_input(pair, 0, InputMark::eof);
+            pair.committed = q.size;
+        }
         return true;
     }
     if (canonical && ch && (ch == pair.mode.chars[kErase] || ch == pair.mode.chars[kKill])) {
@@ -304,14 +335,14 @@ static bool input_byte(Pair& pair, uint8_t ch) {
     if (canonical && !end && pair.to_slave.size + 1 == kBuffer && !pair.committed) return true;
     const bool echo = (pair.mode.local & kEcho) || (ch == '\n' && (pair.mode.local & kEchonl));
     if (echo && pair.to_master.size + (newline_output(pair, ch) ? 2 : 1) > kBuffer) return false;
-    push(pair.to_slave, ch);
+    push_input(pair, ch, end ? InputMark::end : InputMark::none);
     if (end) pair.committed = pair.to_slave.size;
     if (echo) output_byte(pair, ch);
     return true;
 }
 
 static int transfer_bytes(process::Process& proc, const object::IoObject& file,
-                          uint64_t buffer, size_t count, bool write) {
+                          uint64_t buffer, size_t count, bool write, bool timed_out = false) {
     if (!count) return 0;
     const bool master = (file.device_state & kMaster) != 0;
     Pair& pair = g_pairs[file.device_state & ~kMaster];
@@ -330,7 +361,9 @@ static int transfer_bytes(process::Process& proc, const object::IoObject& file,
             if (!process::read_from_process_memory(proc, &byte, buffer + done, 1))
                 return done ? static_cast<int>(done) : -SX_EINVAL;
             if (master) {
+                const unsigned queued = q.size;
                 if (!input_byte(pair, byte)) break;
+                if (q.size > queued) pair.last_input_ms = process::current_uptime_ms();
             } else {
                 if (q.size + (newline_output(pair, byte) ? 2 : 1) > kBuffer) break;
                 output_byte(pair, byte);
@@ -339,18 +372,27 @@ static int transfer_bytes(process::Process& proc, const object::IoObject& file,
         return done ? static_cast<int>(done) : -SX_EAGAIN;
     }
     unsigned available = write ? kBuffer - q.size : q.size;
-    if (!write && !master && pair.master_open) {
+    if (!write && !master) {
         if (pair.mode.local & kIcanon) {
-            if (!pair.committed && pair.line_end_without_bytes) { pair.line_end_without_bytes = false; return 0; }
             available = pair.committed;
-            for (unsigned i = 0; i < available; ++i) {
-                const uint8_t ch = q.bytes[(q.head + i) % kBuffer];
-                if (ch == '\n' || (ch && ch == pair.mode.chars[kEol])) { available = i + 1; break; }
+            if (available && pair.input_marks[q.head] == InputMark::eof) {
+                q.head = (q.head + 1) % kBuffer;
+                --q.size;
+                --pair.committed;
+                return 0;
             }
-        } else {
+            for (unsigned i = 0; i < available; ++i) {
+                if (pair.input_marks[(q.head + i) % kBuffer] == InputMark::end) {
+                    available = i + 1;
+                    break;
+                }
+            }
+        } else if (pair.master_open) {
             const size_t needed = pair.mode.chars[kMin] < count ? pair.mode.chars[kMin] : count;
-            if (q.size < needed && !(file.open_flags & process::open_nonblock)) return -SX_EAGAIN;
-            if (!needed && !available) return 0;
+            const bool timed = pair.mode.chars[kTime] != 0;
+            if (!available && (timed_out || (!needed && !timed))) return 0;
+            if (!(file.open_flags & process::open_nonblock) && !timed_out &&
+                (q.size < needed || (!needed && timed && !available))) return -SX_EAGAIN;
         }
     }
     if (!available) {
@@ -369,8 +411,13 @@ static int transfer_bytes(process::Process& proc, const object::IoObject& file,
         if (!ok) break;
         copied += chunk;
     }
-    if (write) q.size += copied;
-    else {
+    if (write) {
+        if (master && copied) {
+            for (unsigned i = 0; i < copied; ++i) pair.input_marks[(first + i) % kBuffer] = InputMark::none;
+            pair.last_input_ms = process::current_uptime_ms();
+        }
+        q.size += copied;
+    } else {
         q.size -= copied; q.head = (q.head + copied) % kBuffer;
         if (!master) pair.committed -= copied < pair.committed ? copied : pair.committed;
     }
@@ -392,6 +439,10 @@ int transfer(process::Thread& self, uint64_t fd, object::IoObject& file,
     object::retain(&file.header);
     self.blocked_read_buffer = buffer;
     self.blocked_read_capacity = count;
+    const Pair& pair = g_pairs[file.device_state & ~kMaster];
+    if (!write && !(file.device_state & kMaster) && !(pair.mode.local & kIcanon) &&
+        (!pair.mode.chars[kMin] || pair.to_slave.size) && pair.mode.chars[kTime])
+        self.wake_deadline_ms = process::current_uptime_ms() + 100u * pair.mode.chars[kTime];
     self.state = process::State::blocked_wait;
     return process::kBlockedResult;
 }
@@ -403,9 +454,25 @@ void recheck(process::Thread& thread) {
     const bool write = thread.wait_reason == process::WaitReason::pty_write;
     const auto access = write ? object::access_write : object::access_read;
     auto* file = process::detail::fd_to_io_object(*thread.process, fd, access);
-    const int result = file && &file->header == thread.waited_objects[0] &&
-        file->kind == process::HandleKind::device && is_device(file->device) ?
-        transfer_bytes(*thread.process, *file, thread.blocked_read_buffer, thread.blocked_read_capacity, write) : -SX_EBADF;
+    int result = -SX_EBADF;
+    if (file && &file->header == thread.waited_objects[0] &&
+        file->kind == process::HandleKind::device && is_device(file->device)) {
+        const Pair& pair = g_pairs[file->device_state & ~kMaster];
+        const auto now = process::current_uptime_ms();
+        auto& deadline = thread.wake_deadline_ms;
+        if (!write && !(file->device_state & kMaster) && !(pair.mode.local & kIcanon) &&
+            pair.mode.chars[kTime]) {
+            const unsigned interval = 100u * pair.mode.chars[kTime];
+            if (pair.mode.chars[kMin]) {
+                // Inter-byte timing starts with input and restarts on arrival.
+                const auto arrival_deadline = pair.last_input_ms + interval;
+                if (!pair.to_slave.size) deadline = 0;
+                else if (arrival_deadline > deadline) deadline = arrival_deadline;
+            } else if (!deadline) deadline = now + interval;
+        } else deadline = 0;
+        result = transfer_bytes(*thread.process, *file, thread.blocked_read_buffer,
+                                thread.blocked_read_capacity, write, deadline && now >= deadline);
+    }
     if (result == -SX_EAGAIN) return;
     thread.blocked_read_buffer = thread.blocked_read_capacity = 0;
     process::detail::complete_blocked_wait(thread, result);
