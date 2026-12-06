@@ -498,6 +498,13 @@ clients continue to work; a new client talking to an older server receives
 
 SUN's `sxnwm_query_pointer` and POSIX's `gfx_query_pointer` return the same
 snapshot. A bounded read returns `EAGAIN` if publication is in progress.
+
+`savanxp_wm_query_pointer_state` can also read the caller's own surface flags
+under the same sequence. `KEY_FOCUS` says which surface receives ordinary
+keyboard input; `POINTER_HIT` says that this surface's client area is the
+topmost hit, excluding covered or disabled windows and native chrome.
+A snapshot may coalesce transitions between reads; it does not expose keys
+or the identities of other windows.
 `x11d` is the first consumer: `QueryPointer` works outside its window and
 converts desktop coordinates through the supplied origin. `nativetest`
 asserts the snapshot and refusal contract, and `linux-xclient` proves the

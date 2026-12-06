@@ -1392,6 +1392,9 @@ enum savanxp_input_event_type {
  * .flags). El WM lo prende y despues senala el evento de wake. */
 #define SAVANXP_GPU_CLIENT_SURFACE_FLAG_SHUTDOWN 0x00000001u
 #define SAVANXP_GPU_CLIENT_SURFACE_FLAG_FULLSCREEN 0x00000002u
+/* Own-window input routing, published with the desktop pointer sequence. */
+#define SAVANXP_GPU_CLIENT_SURFACE_FLAG_KEY_FOCUS 0x00000004u
+#define SAVANXP_GPU_CLIENT_SURFACE_FLAG_POINTER_HIT 0x00000008u
 
 /*
  * Client requests to the WM, inside the surface header (since v4). They used

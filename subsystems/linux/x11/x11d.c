@@ -48,12 +48,7 @@ static int map_window(void* opaque, struct sx11_window* w) {
         (void)sxn_wait_one(d->wm.wake_fd, 10);
     }
     strcpy(d->title, w->title);
-    struct savanxp_wm_desktop_pointer pointer = {0};
     d->pointer_x = d->pointer_y = -1;
-    if (sxnwm_query_pointer(&d->wm, &pointer) == 0) {
-        d->pointer_x = pointer.x - pointer.origin_x;
-        d->pointer_y = pointer.y - pointer.origin_y;
-    }
     d->cursor_hint = UINT32_MAX;
     d->mapped = w->id; w->host = d; d->dirty = 1; return 0;
 }
@@ -70,6 +65,44 @@ static void present(void* opaque, struct sx11_window* w) {
         d->dirty = 1;
     }
 }
+static uint16_t x11_buttons(uint32_t buttons) {
+    return (buttons & SAVANXP_MOUSE_BUTTON_LEFT ? 1u << 8 : 0) |
+           (buttons & SAVANXP_MOUSE_BUTTON_MIDDLE ? 1u << 9 : 0) |
+           (buttons & SAVANXP_MOUSE_BUTTON_RIGHT ? 1u << 10 : 0);
+}
+
+static uint8_t x11_modifiers(uint32_t mods) {
+    return (mods & SAVANXP_KEY_MOD_SHIFT ? 1 : 0) |
+           (mods & SAVANXP_KEY_MOD_CAPS_LOCK ? 2 : 0) |
+           (mods & SAVANXP_KEY_MOD_CTRL ? 4 : 0) |
+           (mods & SAVANXP_KEY_MOD_ALT ? 8 : 0) |
+           (mods & SAVANXP_KEY_MOD_NUM_LOCK ? 16 : 0) |
+           (mods & SAVANXP_KEY_MOD_SUPER ? 64 : 0) |
+           (mods & SAVANXP_KEY_MOD_ALT_GR ? 128 : 0);
+}
+
+static uint8_t x11_keycode(uint32_t key) {
+    if (key >= SAVANXP_KEY_UP && key <= SAVANXP_KEY_ALT_GR)
+        return SX11_SPECIAL_KEYCODE + key - SAVANXP_KEY_UP;
+    switch (key) {
+    case SAVANXP_KEY_BACKSPACE: case SAVANXP_KEY_TAB: case SAVANXP_KEY_ENTER: case SAVANXP_KEY_ESC:
+        return key;
+    default: return sx11_ascii_keycode(key);
+    }
+}
+
+static int update_input(struct desktop* d) {
+    if (!d->mapped) return 0;
+    struct savanxp_wm_desktop_pointer p;
+    uint32_t flags;
+    if (savanxp_wm_query_pointer_state(d->wm.header, &p, &flags)) return 0;
+    const int hit = (flags & SAVANXP_GPU_CLIENT_SURFACE_FLAG_POINTER_HIT) != 0;
+    d->pointer_x = hit ? p.x - p.origin_x : -1;
+    d->pointer_y = hit ? p.y - p.origin_y : -1;
+    return sx11_input_snapshot(&d->protocol, d->mapped, p.x, p.y, p.origin_x, p.origin_y,
+        hit, flags & SAVANXP_GPU_CLIENT_SURFACE_FLAG_KEY_FOCUS, x11_buttons(p.buttons), sxn_clock_ns() / 1000000ull);
+}
+
 static int pointer(void* opaque, struct sx11_window* w, int* rx, int* ry, int* wx, int* wy, unsigned* mask) {
     struct desktop* d = opaque;
     struct savanxp_wm_desktop_pointer p;
@@ -84,9 +117,7 @@ static int pointer(void* opaque, struct sx11_window* w, int* rx, int* ry, int* w
         for (unsigned i = 0; i < SX11_MAX_WINDOWS; ++i) if (d->protocol.windows[i].id == ancestor->parent) { parent = &d->protocol.windows[i]; break; }
         ancestor = parent;
     }
-    *mask = (p.buttons & SAVANXP_MOUSE_BUTTON_LEFT ? 1u << 8 : 0) |
-        (p.buttons & SAVANXP_MOUSE_BUTTON_MIDDLE ? 1u << 9 : 0) |
-        (p.buttons & SAVANXP_MOUSE_BUTTON_RIGHT ? 1u << 10 : 0);
+    *mask = x11_buttons(p.buttons) | (d->protocol.input_state & 0xff);
     return 0;
 }
 // Let native cursor themes draw the role while the pointer is over this
@@ -155,17 +186,21 @@ static int worker(void) {
             d->dirty = 1;
         }
         if (d->mapped && sxnwm_close_requested(&d->wm) && sx11_close_window(&d->protocol, d->mapped)) break;
+        if ((result = update_input(d)) != 0) break;
         struct savanxp_wm_event event;
-        while (sxnwm_poll_input(&d->wm, &event) == 0) {
-            if (event.window_id == 0 && event.kind == SAVANXP_WM_EVENT_POINTER) {
-                d->pointer_x = event.payload.pointer.x;
-                d->pointer_y = event.payload.pointer.y;
-            }
+        while (sxnwm_poll_input(&d->wm, &event) == 0 && !result) {
+            if (event.window_id != 0 || event.kind != SAVANXP_WM_EVENT_KEY) continue;
+            const struct savanxp_input_event* key = &event.payload.key;
+            if (key->type != SAVANXP_INPUT_EVENT_KEY_DOWN && key->type != SAVANXP_INPUT_EVENT_KEY_UP) continue;
+            result = sx11_key(&d->protocol, x11_keycode(key->key), key->type == SAVANXP_INPUT_EVENT_KEY_DOWN,
+                x11_modifiers(key->modifiers), sxn_clock_ns() / 1000000ull);
         }
+        if (result) break;
         while ((n = sxn_read(0, bytes, sizeof(bytes))) > 0)
             if ((result = sx11_feed(&d->protocol, bytes, n)) != 0) break;
         if (!n) { result = sx11_finish(&d->protocol); break; }
         if (n < 0 && n != -SAVANXP_EAGAIN) { result = -1; break; }
+        if ((result = update_input(d)) != 0) break;
         update_cursor(d);
         paint(d);
         const int32_t handles[2] = {0, d->wm.wake_fd};

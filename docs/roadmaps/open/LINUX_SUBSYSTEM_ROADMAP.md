@@ -620,8 +620,14 @@ together, which is why it goes first: a terminal emulator forks and execs a
 shell, talks to it through a pseudo-terminal, and lives on signals
 (`SIGCHLD` when the shell ends, `SIGWINCH` when the window is resized). On
 the X side it draws text, so `x11d` meets core fonts or Xft/RENDER, where
-Xeyes drew only shapes. None of that is measured yet. The work starts the way
-L0 did for Xeyes:
+Xeyes drew only shapes. The [first xterm guest probe](../../userland/LINUX_XTERM_PROFILE.md)
+resolves the ELF dependencies. The Alpine reference traces an interactive
+shell. On SavanXP the binary now passes the initial alarm probe,
+allocates a PTY, creates its X11 startup cursors, and creates the opaque
+stipple GC. It can now create its initial X window with key, pointer and
+focus subscriptions. The first terminal font request, `OpenFont("fixed")`,
+is the measured blocker before it can draw the window. The work follows
+the same process as L0 for Xeyes:
 
 1. **Inventory.** Pin the package and its runtime closure, record its system
    calls, ioctls and X requests and extensions with the L0 tooling
@@ -638,17 +644,19 @@ inventory:
 
 - Pseudo-terminals: a master and slave pair, `/dev/ptmx` and `/dev/pts`,
   the termios and window-size ioctls, and a controlling terminal for the
-  shell's session. SavanXP has no pty today; SUN and POSIX get the same
-  objects underneath, per the parity rule.
+  shell's session. Pair allocation, slave locking and size metadata are
+  implemented under the same SUN/POSIX objects; byte I/O, termios,
+  controlling sessions and resize signals remain.
 - The shell profile and S3 signals below.
-- Text in `x11d`: the font path xterm takes (core `OpenFont`/`ImageText8`
-  with a bundled bitmap font, or Xft over RENDER), whichever the inventory
-  shows its default start-up uses.
+- Text in `x11d`: the recorded default uses core bitmap fonts (`fixed`
+  and a bold XLFD match). The cursor and icon faces are not terminal fonts.
+  Xft over RENDER is outside this gate.
 
 The other profiles, each still waiting for a consumer of its own:
 
-- S3 and Linux signals: masks, pending state, frames, `rt_sigreturn`,
-  interruption and restart.
+- S3 and Linux signals: the first SIGALRM slice covers alarms, masks,
+  pending state, handler return and interruption of sleep/poll. Additional
+  signals, editable frames and broader interruption/restart are still open.
 - Process creation with a shell: `fork`, `execve`, wait status, pipes and
   redirection in a pinned static shell running a script.
 - Threads: `clone`, `futex`, thread exit and robust lists, with a

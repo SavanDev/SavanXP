@@ -7445,7 +7445,7 @@ static void refresh_cursor_after_move(
 /* Publish independently of focus and hit-testing. The snapshot contains no
  * key state and is available to every client admitted to this session. */
 static void publish_client_pointer(struct windowd_client* client,
-    int x, int y, uint32_t buttons, uint32_t width, uint32_t height) {
+    int x, int y, uint32_t buttons, uint32_t width, uint32_t height, int focused, int hit) {
     if (!client->header || client->pid <= 0) return;
     struct savanxp_wm_desktop_pointer* out = &client->header->desktop_pointer;
     const struct sx_rect area = windowd_client_surface_rect(client);
@@ -7456,16 +7456,30 @@ static void publish_client_pointer(struct windowd_client* client,
     out->origin_x = area.x; out->origin_y = area.y;
     out->buttons = buttons;
     out->width = width; out->height = height;
+    const uint32_t focus_flag = SAVANXP_GPU_CLIENT_SURFACE_FLAG_KEY_FOCUS;
+    const uint32_t hit_flag = SAVANXP_GPU_CLIENT_SURFACE_FLAG_POINTER_HIT;
+    client->header->flags = (client->header->flags & ~(focus_flag | hit_flag)) |
+        (focused ? focus_flag : 0) |
+        (hit && x >= area.x && y >= area.y && x - area.x < area.width && y - area.y < area.height ? hit_flag : 0);
     __asm__ volatile("" ::: "memory");
     out->sequence = sequence + 1u;
     client->header->reserved1 = SAVANXP_WM_DESKTOP_POINTER_MAGIC;
 }
 
 static void publish_desktop_pointer(struct windowd_session* session, int x, int y, uint32_t buttons) {
-    for (int i = 0; i < WINDOWD_MAX_OVERLAY_CLIENTS; ++i)
-        publish_client_pointer(&session->overlay_clients[i], x, y, buttons, session->gfx.info.width, session->gfx.info.height);
-    for (int i = 0; i < WINDOWD_DESKTOP_WINDOW_COUNT; ++i)
-        publish_client_pointer(&session->desktop_windows[i], x, y, buttons, session->gfx.info.width, session->gfx.info.height);
+    const struct windowd_client* focus = session->consent.open ? 0 : keyboard_client(session);
+    const struct windowd_client* hit = session->consent.open ? 0 : top_client_at_point(session, x, y);
+    if (focus && overlay_client_disabled(session, focus)) focus = 0;
+    if (hit && overlay_client_disabled(session, hit)) hit = 0;
+    const uint32_t width = session->gfx.info.width, height = session->gfx.info.height;
+    for (int i = 0; i < WINDOWD_MAX_OVERLAY_CLIENTS; ++i) {
+        struct windowd_client* client = &session->overlay_clients[i];
+        publish_client_pointer(client, x, y, buttons, width, height, client == focus, client == hit);
+    }
+    for (int i = 0; i < WINDOWD_DESKTOP_WINDOW_COUNT; ++i) {
+        struct windowd_client* client = &session->desktop_windows[i];
+        publish_client_pointer(client, x, y, buttons, width, height, client == focus, client == hit);
+    }
 }
 
 /* ---- Drag and drop (docs/desktop/DRAG_AND_DROP.md) ------------------------ */

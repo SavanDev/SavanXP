@@ -245,3 +245,26 @@ Verification: the build, the license and X11 host tests, and the X11
 ASan/UBSan run (without leak checking) passed. Linux hello and restart
 passed in QEMU. The original Xeyes passed its four runs across two boots,
 including the pixel, pointer, resize and close comparisons.
+
+## Input events gate
+
+Xt's first window (request 45, mask `0x620032`) can now select key releases,
+pointer crossings and focus changes. The SUN bridge reads the desktop's
+per-surface hit and focus state and translates key records only from that
+window's native input ring. The core sends key presses/releases, crossing
+events between mapped descendants with local and root coordinates, and
+focus transitions for the native top-level window. Its matching core key and
+modifier mapping covers basic ASCII and named navigation keys, not full
+keyboard layouts, Unicode composition, XKB, grabs or arbitrary X focus
+assignment. Crossing and focus use windowd snapshots, not every intermediate
+event between two samples. The host protocol test verifies the wire fields,
+child crossing and key propagation. An independent X11 stream probe in QEMU
+received both focus and pointer transitions, plus a press and release from
+the USB keyboard. The original Xeyes passed the four-window reboot smoke.
+
+With the unchanged Alpine binary in SavanXP, request 45 succeeded and xterm
+reached `OpenFont("fixed")` (request 58). The current icon/cursor font slice
+does not include that terminal face, and startup ends with "unable to locate
+a suitable font." The `chown` errors printed afterward are on cleanup; PTY
+transport and shell/session support remain separate gates. No xterm window
+is drawn yet.

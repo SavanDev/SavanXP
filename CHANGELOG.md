@@ -8,6 +8,10 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Linux X11 clients can receive key, pointer crossing and focus events.**
+  Key presses and releases use a basic core keymap. The desktop controls input
+  routing. [xterm profile](docs/userland/LINUX_XTERM_PROFILE.md#input-events-gate)
+
 - **Linux X11 clients can fill shapes with a one-bit stipple.** The graphics
   context keeps the pattern alive and supports opaque or transparent zeros.
   The atom table also has room for the measured Xt startup names.

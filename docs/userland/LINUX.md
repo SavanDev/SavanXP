@@ -397,7 +397,7 @@ host TCP adapter. It accepts little-endian X11 protocol 11 clients, bounded
 64 KiB requests and fragmented streams. Invalid lengths, resource IDs,
 capacity and unsupported requests produce core X errors; an unresynchronizable
 or truncated stream fails the connection. There are 16 window slots, 32 GCs
-and 32 dynamic atoms per connection. Every extension is reported absent.
+and 128 dynamic atoms per connection. Every extension is reported absent.
 
 L5 implements `CreateWindow`, `ChangeWindowAttributes`, `MapWindow`,
 `DestroyWindow`, `InternAtom`, the root's absent `RESOURCE_MANAGER` query,
@@ -408,6 +408,11 @@ ellipse primitive has a different convention and is unchanged. Resize sends
 `ConfigureNotify` followed by `Expose`; the fixture repaints at its new size.
 The caption's close request sends `WM_DELETE_WINDOW`; without that protocol
 the connection ends. Disconnect frees the connection's windows and bitmaps.
+
+The xterm input slice adds core key presses/releases, enter/leave and
+focus transitions from the native desktop, and a basic key/modifier map.
+It is limited to mapped windows hosted by that worker, not a general
+X11 input server. See the [xterm profile](LINUX_XTERM_PROFILE.md#input-events-gate).
 
 The desktop adapter supports one mapped top-level window per X client,
 with up to eight workers including launch leases. A second top-level is

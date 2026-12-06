@@ -66,9 +66,9 @@
 
 /* Bounded snapshot read: retry on a later event-loop pass if publication is
  * in progress. Older servers have no tail and return ENOSYS. */
-static inline long savanxp_wm_query_pointer(
+static inline long savanxp_wm_query_pointer_state(
     const struct savanxp_gpu_client_surface_header* header,
-    struct savanxp_wm_desktop_pointer* out) {
+    struct savanxp_wm_desktop_pointer* out, uint32_t* flags) {
     if (!header || !out) return -SAVANXP_EINVAL;
     if (header->reserved1 != SAVANXP_WM_DESKTOP_POINTER_MAGIC) return -SAVANXP_ENOSYS;
     const volatile struct savanxp_wm_desktop_pointer* source = &header->desktop_pointer;
@@ -81,8 +81,15 @@ static inline long savanxp_wm_query_pointer(
         out->origin_x = source->origin_x; out->origin_y = source->origin_y;
         out->buttons = source->buttons;
         out->width = source->width; out->height = source->height;
+        if (flags) *flags = *(const volatile uint32_t*)&header->flags;
         __asm__ volatile("" ::: "memory");
         if (sequence == source->sequence) return 0;
     }
     return -SAVANXP_EAGAIN;
+}
+
+static inline long savanxp_wm_query_pointer(
+    const struct savanxp_gpu_client_surface_header* header,
+    struct savanxp_wm_desktop_pointer* out) {
+    return savanxp_wm_query_pointer_state(header, out, 0);
 }

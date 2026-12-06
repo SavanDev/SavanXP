@@ -9,7 +9,15 @@ static uint32_t u32(const unsigned char* p) { return (uint32_t)u16(p) | (uint32_
 static void w16(unsigned char* p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
 static void w32(unsigned char* p, uint32_t v) { w16(p, v); w16(p + 2, v >> 16); }
 static size_t padded(size_t n) { return (n + 3) & ~(size_t)3; }
-static const uint32_t supported_events = (1u << 15) | (1u << 17) | (1u << 22);
+enum {
+    SX11_KEY_PRESS_MASK = 1u << 0,
+    SX11_KEY_RELEASE_MASK = 1u << 1,
+    SX11_ENTER_MASK = 1u << 4,
+    SX11_LEAVE_MASK = 1u << 5,
+    SX11_FOCUS_MASK = 1u << 21,
+};
+static const uint32_t supported_events = SX11_KEY_PRESS_MASK | SX11_KEY_RELEASE_MASK |
+    SX11_ENTER_MASK | SX11_LEAVE_MASK | SX11_FOCUS_MASK | (1u << 15) | (1u << 17) | (1u << 22);
 static unsigned bits(uint32_t value) { return __builtin_popcount(value); }
 static int send_bytes(struct sx11_client* c, const void* p, size_t n) {
     if (!c->ops.send || c->ops.send(c->host, p, n)) { c->failed = 1; return -1; }
@@ -23,9 +31,17 @@ static int error(struct sx11_client* c, uint8_t code, uint32_t value, uint8_t op
     r[1] = code; w16(r + 2, c->sequence); w32(r + 4, value); r[10] = op;
     return send_bytes(c, r, sizeof(r));
 }
+static unsigned window_slot(const struct sx11_client* c, uint32_t id) {
+    for (unsigned i = 0; i < SX11_MAX_WINDOWS; ++i) if (id && c->windows[i].id == id) return i;
+    return SX11_MAX_WINDOWS;
+}
 static struct sx11_window* window(struct sx11_client* c, uint32_t id) {
-    for (unsigned i = 0; i < SX11_MAX_WINDOWS; ++i) if (id && c->windows[i].id == id) return &c->windows[i];
-    return 0;
+    const unsigned i = window_slot(c, id);
+    return i < SX11_MAX_WINDOWS ? &c->windows[i] : 0;
+}
+static const struct sx11_window* input_window(const struct sx11_client* c, uint32_t id) {
+    const unsigned i = window_slot(c, id);
+    return i < SX11_MAX_WINDOWS ? &c->windows[i] : 0;
 }
 static struct sx11_gc* gc(struct sx11_client* c, uint32_t id) {
     for (unsigned i = 0; i < SX11_MAX_GCS; ++i) if (id && c->gcs[i].id == id) return &c->gcs[i];
@@ -257,7 +273,7 @@ static int setup(struct sx11_client* c) {
     r[0] = 1; w16(r + 2, 11); w16(r + 6, (sizeof(r) - 8) / 4);
     w32(r + 8, 1); w32(r + 12, 0x200000); w32(r + 16, 0x1fffff);
     w16(r + 24, 8); w16(r + 26, SX11_MAX_REQUEST / 4);
-    r[28] = 1; r[29] = 2; r[32] = 32; r[33] = 32; r[34] = 8; r[35] = 255;
+    r[28] = 1; r[29] = 2; r[32] = 32; r[33] = 32; r[34] = SX11_FIRST_KEYCODE; r[35] = SX11_LAST_KEYCODE;
     memcpy(r + 40, "SavanXP ", 8);
     r[48] = 24; r[49] = 32; r[50] = 32;
     r[56] = 1; r[57] = 1; r[58] = 32;
@@ -381,11 +397,48 @@ static void destroy_window(struct sx11_client* c, struct sx11_window* w) {
         if (w->mapped) event(c, r, 18);
         event(c, r, 17);
     }
+    if (c->pointer_window == w->id) c->pointer_window = 0;
+    if (c->focus_window == w->id) c->focus_window = 0;
     set_window_cursor(c, w, 0);
     sx_bitmap_destroy(&w->bitmap); memset(w, 0, sizeof(*w));
 }
-static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
+/* Portable core keymap: ASCII and the SUN bridge's contiguous named keys.
+ * Physical layout groups and composed Unicode need a later profile. */
+static const char shifted_from[] = "\x60" "1234567890-=[]\\;',./";
+static const char shifted_to[]   = "~!@#$%^&*()_+{}|:\"<>?";
+_Static_assert(sizeof(shifted_from) == sizeof(shifted_to), "ASCII keymap pairs");
+static const uint8_t modifier_keys[8] = {132, 135, 133, 134, 156, 0, 158, 160};
+uint8_t sx11_ascii_keycode(uint32_t character) {
+    if (character < 32 || character > 126) return 0;
+    if (character >= 'A' && character <= 'Z') return character + 'a' - 'A';
+    const char* shifted = strchr(shifted_to, character);
+    return shifted ? shifted_from[shifted - shifted_to] : character;
+}
+static uint32_t keysym(uint8_t code, int shifted) {
+    static const uint16_t special[] = {
+        0xff52, 0xff54, 0xff51, 0xff53, // arrows
+        0xffe1, 0xffe3, 0xffe9, 0xffe5, // Shift, Control, Alt, Caps Lock
+        0xff50, 0xff57, 0xff55, 0xff56, 0xff63, 0xffff, // navigation
+        0xffbe, 0xffbf, 0xffc0, 0xffc1, 0xffc2, 0xffc3,
+        0xffc4, 0xffc5, 0xffc6, 0xffc7, 0xffc8, 0xffc9, // F1-F12
+        0xff61, 0xff13, 0xff7f, 0xff14, 0xffeb, 0xff67, 0xfe03,
+    };
+    switch (code) {
+    case 8: return 0xff08;
+    case 9: return shifted ? 0xfe20 : 0xff09;
+    case 13: return 0xff0d;
+    case 27: return 0xff1b;
+    }
+    if (code >= SX11_SPECIAL_KEYCODE && code - SX11_SPECIAL_KEYCODE < sizeof(special) / sizeof(special[0]))
+        return special[code - SX11_SPECIAL_KEYCODE];
+    if (sx11_ascii_keycode(code) != code || code == 0) return 0;
+    if (!shifted) return code;
+    if (code >= 'a' && code <= 'z') return code - ('a' - 'A');
+    const char* from = strchr(shifted_from, code);
+    return from ? (uint8_t)shifted_to[from - shifted_from] : code;
+}
 
+static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
     const uint8_t op = p[0]; const uint32_t id = n >= 8 ? u32(p + 4) : 0;
     unsigned char r[32] = {0}; struct sx11_window* w = window(c, id);
 #define LENGTH(x) do { if (n != (x)) return error(c, 16, 0, op); } while (0)
@@ -676,7 +729,24 @@ static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
         r[1] = 1; w32(r + 8, SX11_ROOT); w16(r + 16, rx); w16(r + 18, ry);
         w16(r + 20, wx); w16(r + 22, wy); w16(r + 24, mask); reply(c, r); break;
     }
-    case 43: LENGTH(4); r[1] = 0; w32(r + 8, SX11_ROOT); reply(c, r); break;
+    case 43: LENGTH(4); w32(r + 8, c->focus_window); reply(c, r); break;
+    case 101: { // GetKeyboardMapping
+        LENGTH(8); const unsigned first = p[4], count = p[5];
+        if (first < SX11_FIRST_KEYCODE || !count || first + count > SX11_LAST_KEYCODE + 1)
+            return error(c, 2, first < SX11_FIRST_KEYCODE ? first : count, op);
+        unsigned char syms[256 * 8];
+        for (unsigned i = 0; i < count; ++i) {
+            w32(syms + 8 * i, keysym(first + i, 0));
+            w32(syms + 8 * i + 4, keysym(first + i, 1));
+        }
+        r[1] = 2; w32(r + 4, count * 2); reply(c, r);
+        if (!c->failed) send_bytes(c, syms, count * 8);
+        break;
+    }
+    case 119: // GetModifierMapping
+        LENGTH(4); r[1] = 1; w32(r + 4, 2); reply(c, r);
+        if (!c->failed) send_bytes(c, modifier_keys, sizeof(modifier_keys));
+        break;
     case 127: break; // NoOperation is defined to have arbitrary padding.
     default: return error(c, 1, 0, op);
     }
@@ -767,14 +837,9 @@ static void composite(struct sx11_client* c, struct sx11_window* w, uint32_t* pi
     for (unsigned i = 0; i < SX11_MAX_WINDOWS; ++i) if (c->windows[i].id && c->windows[i].parent == w->id)
         composite(c, &c->windows[i], pixels, stride, ox + c->windows[i].x, oy + c->windows[i].y, left, top, right, bottom);
 }
-const struct sx11_cursor* sx11_cursor_at(const struct sx11_client* c, uint32_t id, int x, int y) {
-    const struct sx11_window* w = 0;
-    for (unsigned i = 0; i < SX11_MAX_WINDOWS; ++i)
-        if (id && c->windows[i].id == id) { w = &c->windows[i]; break; }
+static const struct sx11_window* hit_window(const struct sx11_client* c, const struct sx11_window* w, int x, int y) {
     if (!w || !w->mapped || x < 0 || y < 0 || x >= w->width || y >= w->height) return 0;
-    const struct sx11_cursor* selected = 0;
-    while (w) {
-        if (w->cursor_slot) selected = &c->cursors[w->cursor_slot - 1];
+    for (;;) {
         const struct sx11_window* child = 0;
         for (unsigned i = SX11_MAX_WINDOWS; i > 0; --i) {
             const struct sx11_window* candidate = &c->windows[i - 1];
@@ -782,10 +847,121 @@ const struct sx11_cursor* sx11_cursor_at(const struct sx11_client* c, uint32_t i
                 x >= candidate->x && y >= candidate->y && x - candidate->x < candidate->width &&
                 y - candidate->y < candidate->height) { child = candidate; break; }
         }
-        if (child) { x -= child->x; y -= child->y; }
-        w = child;
+        if (!child) return w;
+        x -= child->x; y -= child->y; w = child;
     }
-    return selected;
+}
+
+const struct sx11_cursor* sx11_cursor_at(const struct sx11_client* c, uint32_t id, int x, int y) {
+    for (const struct sx11_window* w = hit_window(c, input_window(c, id), x, y); w; w = input_window(c, w->parent))
+        if (w->cursor_slot) return &c->cursors[w->cursor_slot - 1];
+    return 0;
+}
+
+/* The chains are deepest first. Find their common tail for core X11
+ * Ancestor/Inferior and Nonlinear crossings, without notifying that tail. */
+static unsigned input_path(const struct sx11_client* c, const struct sx11_window* w,
+                           const struct sx11_window* path[SX11_MAX_WINDOWS]) {
+    unsigned n = 0;
+    for (; w; w = input_window(c, w->parent)) path[n++] = w;
+    return n;
+}
+
+static void pointer_fields(const struct sx11_client* c, unsigned char r[32], const struct sx11_window* w,
+                           uint32_t child, uint32_t time) {
+    int x = c->pointer_root_x - c->surface_x, y = c->pointer_root_y - c->surface_y;
+    for (const struct sx11_window* parent = w; parent->parent != SX11_ROOT; parent = input_window(c, parent->parent)) {
+        x -= parent->x; y -= parent->y;
+    }
+    w32(r + 4, time); w32(r + 8, SX11_ROOT); w32(r + 12, w->id); w32(r + 16, child);
+    w16(r + 20, c->pointer_root_x); w16(r + 22, c->pointer_root_y);
+    w16(r + 24, x); w16(r + 26, y); w16(r + 28, c->input_state);
+}
+
+static void crossing(struct sx11_client* c, const struct sx11_window* w, const struct sx11_window* hit,
+                     int enter, uint8_t detail, uint32_t time) {
+    if (!(w->event_mask & (enter ? SX11_ENTER_MASK : SX11_LEAVE_MASK))) return;
+    uint32_t child = 0;
+    for (const struct sx11_window* p = hit; p; p = input_window(c, p->parent))
+        if (p->parent == w->id) { child = p->id; break; }
+    unsigned char r[32] = {0}; r[1] = detail;
+    pointer_fields(c, r, w, child, time);
+    r[31] = 2; // same-screen, mode Normal
+    for (const struct sx11_window* p = w; p; p = input_window(c, p->parent))
+        if (p->id == c->focus_window) { r[31] |= 1; break; }
+    event(c, r, enter ? 7 : 8);
+}
+
+static void focus_event(struct sx11_client* c, const struct sx11_window* w, int in) {
+    if (!w || !(w->event_mask & SX11_FOCUS_MASK)) return;
+    unsigned char r[32] = {0}; r[1] = 3; // Nonlinear, Normal
+    w32(r + 4, w->id); event(c, r, in ? 9 : 10);
+}
+
+int sx11_input_snapshot(struct sx11_client* c, uint32_t top, int root_x, int root_y,
+    int surface_x, int surface_y, int hit, int focused, uint16_t buttons, uint32_t time) {
+    const struct sx11_window* w = input_window(c, top);
+    if (w && (!w->mapped || w->parent != SX11_ROOT)) w = 0;
+    c->pointer_root_x = root_x; c->pointer_root_y = root_y;
+    c->surface_x = surface_x; c->surface_y = surface_y;
+    c->input_state = (c->input_state & 0xff) | (buttons & 0x1f00);
+    const uint32_t focus = w && focused ? w->id : 0;
+    if (c->focus_window != focus) {
+        focus_event(c, input_window(c, c->focus_window), 0);
+        c->focus_window = focus;
+        c->input_state &= 0xff00;
+        focus_event(c, input_window(c, focus), 1);
+    }
+    const struct sx11_window* old = input_window(c, c->pointer_window);
+    const struct sx11_window* next = hit ? hit_window(c, w, root_x - surface_x, root_y - surface_y) : 0;
+    if (old != next) {
+        const struct sx11_window *from[SX11_MAX_WINDOWS], *to[SX11_MAX_WINDOWS];
+        unsigned a = input_path(c, old, from), b = input_path(c, next, to);
+        while (a && b && from[a - 1] == to[b - 1]) { --a; --b; }
+        if (old && next && !a) { // old is an ancestor of next
+            crossing(c, old, next, 0, 2, time); // Inferior
+            for (unsigned i = b; i > 1; --i) crossing(c, to[i - 1], next, 1, 1, time);
+            crossing(c, next, next, 1, 0, time); // Ancestor
+        } else if (old && next && !b) {
+            crossing(c, old, next, 0, 0, time);
+            for (unsigned i = 1; i < a; ++i) crossing(c, from[i], next, 0, 1, time);
+            crossing(c, next, next, 1, 2, time);
+        } else {
+            for (unsigned i = 0; i < a; ++i) crossing(c, from[i], next, 0, i ? 4 : 3, time);
+            for (unsigned i = b; i > 0; --i) crossing(c, to[i - 1], next, 1, i == 1 ? 3 : 4, time);
+        }
+    }
+    c->pointer_window = next ? next->id : 0;
+    return c->failed ? -1 : 0;
+}
+
+int sx11_key(struct sx11_client* c, uint8_t keycode, int down, uint8_t modifiers, uint32_t time) {
+    const struct sx11_window* focus = input_window(c, c->focus_window);
+    if (!focus || keycode < SX11_FIRST_KEYCODE) return 0;
+    const uint8_t before = c->input_state;
+    c->input_state = (c->input_state & 0xff00) | modifiers;
+    const struct sx11_window* target = input_window(c, c->pointer_window);
+    const struct sx11_window* p = target;
+    while (p && p != focus) p = input_window(c, p->parent);
+    if (!p) target = focus;
+    uint32_t child = 0;
+    for (p = target; p; p = input_window(c, p->parent)) {
+        if (p->event_mask & (down ? SX11_KEY_PRESS_MASK : SX11_KEY_RELEASE_MASK)) {
+            unsigned char r[32] = {0}; r[1] = keycode; r[30] = 1;
+            pointer_fields(c, r, p, child, time);
+            // Native key modifiers are the state after the transition. For
+            // a modifier's own event retain its previous state on the wire.
+            uint8_t modifier_bit = 0;
+            for (unsigned i = 0; i < sizeof(modifier_keys); ++i)
+                if (keycode == modifier_keys[i]) modifier_bit = 1u << i;
+            r[28] = (modifiers & ~modifier_bit) | (before & modifier_bit);
+            event(c, r, down ? 2 : 3);
+            break;
+        }
+        if (p == focus) break;
+        child = p->id;
+    }
+    return c->failed ? -1 : 0;
 }
 
 void sx11_composite(struct sx11_client* c, uint32_t id, uint32_t* pixels, unsigned stride, unsigned width, unsigned height) {

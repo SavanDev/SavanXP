@@ -27,8 +27,52 @@ static void create(unsigned char p[40], unsigned id) {
     w16(p + 16, 200); w16(p + 18, 150); w32(p + 28, 2 | (1u << 11)); w32(p + 32, 0xffffff);
     w32(p + 36, (1u << 15) | (1u << 17));
 }
+static void test_input(struct sx11_client* c) {
+    const unsigned top = 0x200001, child = 0x200002;
+    const unsigned mask = 0x620032; // Xt's startup mask
+    unsigned char p[40], map_req[8] = {8, 0, 2};
+    start(c); create(p, top); w32(p + 36, mask);
+    CHECK(!sx11_feed(c, p, sizeof(p)) && !used);
+    create(p, child); w32(p + 8, top); w16(p + 12, 20); w16(p + 14, 10);
+    w16(p + 16, 60); w16(p + 18, 30); w32(p + 36, 0x31);
+    CHECK(!sx11_feed(c, p, sizeof(p)) && !used);
+    w32(map_req + 4, top); CHECK(!sx11_feed(c, map_req, sizeof(map_req)));
+    w32(map_req + 4, child); CHECK(!sx11_feed(c, map_req, sizeof(map_req)));
+    CHECK(used == 32); used = 0;
+    CHECK(!sx11_input_snapshot(c, top, 101, 101, 100, 100, 1, 1, 0x100, 42));
+    CHECK(used == 64 && output[0] == 9 && output[4] == 1 && output[32] == 7);
+    CHECK(output[34] == 4 && output[36] == 42 && output[52] == 101);
+    CHECK(output[56] == 1 && output[61] == 1 && output[63] == 3);
+    used = 0;
+    CHECK(!sx11_input_snapshot(c, top, 123, 114, 100, 100, 1, 1, 0, 43));
+    CHECK(used == 64 && output[0] == 8 && output[1] == 2 && output[16] == 2);
+    CHECK(output[32] == 7 && output[33] == 0 && output[44] == 2);
+    CHECK(output[56] == 3 && output[58] == 4);
+    used = 0;
+    CHECK(!sx11_input_snapshot(c, top, 123, 114, 100, 100, 1, 1, 0, 44) && !used);
+    const uint8_t a = sx11_ascii_keycode('A');
+    CHECK(a == 'a' && sx11_ascii_keycode('!') == '1' && sx11_ascii_keycode(0xf1) == 0);
+    CHECK(!sx11_key(c, a, 1, 1, 45));
+    CHECK(used == 32 && output[0] == 2 && output[1] == 'a' && output[12] == 2 && output[28] == 1 && output[30] == 1);
+    CHECK(!sx11_key(c, a, 0, 1, 46));
+    CHECK(used == 64 && output[32] == 3 && output[44] == 1 && output[48] == 2); // propagates
+    used = 0;
+    CHECK(!sx11_input_snapshot(c, top, 123, 114, 100, 100, 0, 0, 0, 47)); // another native window occludes us
+    CHECK(used == 96 && output[0] == 10 && output[32] == 8 && output[64] == 8);
+    CHECK(!sx11_key(c, a, 0, 0, 48) && used == 96); // not focused
+    unsigned char mapping[8] = {101, 0, 2, 0, 'a', 1};
+    used = 0; CHECK(!sx11_feed(c, mapping, sizeof(mapping)));
+    CHECK(used == 40 && output[1] == 2 && output[32] == 'a' && output[36] == 'A');
+    mapping[4] = 255; mapping[5] = 2; used = 0;
+    CHECK(!sx11_feed(c, mapping, sizeof(mapping)) && used == 32 && output[1] == 2);
+    unsigned char modifiers[4] = {119, 0, 1, 0}; used = 0;
+    CHECK(!sx11_feed(c, modifiers, sizeof(modifiers)) && used == 40 && output[32] == 132 && output[34] == 133);
+    sx11_destroy(c);
+    maps = destroys = presents = 0;
+}
 int main(void) {
     struct sx11_client* c = malloc(sizeof(*c)); CHECK(c);
+    test_input(c);
     unsigned char p[40];
     for (unsigned split = 0; split <= 40; ++split) {
         start(c); create(p, 0x200001);
@@ -79,7 +123,7 @@ int main(void) {
     used = 0; w32(title + 8, 0); CHECK(!sx11_feed(c, title, 32)); CHECK(output[1] == 5);
     used = 0; w32(title + 8, 0xdeadbeef); CHECK(!sx11_feed(c, title, 32)); CHECK(output[1] == 5);
     sx11_destroy(c);
-    start(c); create(p, 0x200001); w32(p + 36, 1); CHECK(!sx11_feed(c, p, 40));
+    start(c); create(p, 0x200001); w32(p + 36, 4); CHECK(!sx11_feed(c, p, 40));
     CHECK(used == 32 && output[1] == 2 && !c->windows[0].id); sx11_destroy(c);
     // xterm opens the actual icon font by name, not an arbitrary fallback.
     start(c);

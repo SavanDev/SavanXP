@@ -152,7 +152,8 @@ Who takes it:
   only: its line is bytes and its font is indexed by byte. A character
   beyond ASCII is dropped there.
 - `sxnwidgets.h`'s field takes ASCII only: its 5x7 font has nothing else.
-- The X11 server has no keyboard input yet.
+- **X11** delivers core key presses and releases for ASCII and named keys.
+  Its initial fixed map does not carry all layout groups or composed Unicode.
 
 ### Dead keys
 
