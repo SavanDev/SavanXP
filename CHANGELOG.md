@@ -10,7 +10,7 @@ changes not released yet; each released version has its own file in
 
 - **xterm can start its own Linux shell.** SSL can fork and exec a child,
   wire its descriptors, and attach it to a controlling pseudoterminal.
-  The first terminal mode supports interactive commands, not full job control.
+  Basic job control, resize notifications, and terminal hangup work in xterm.
 
 - **Raw pseudoterminal pairs transfer bytes in both directions.** Existing
   endpoints work with SUN, POSIX and Linux. Linux `select` can wait on them,

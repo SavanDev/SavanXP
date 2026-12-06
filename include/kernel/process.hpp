@@ -154,6 +154,9 @@ struct Process {
     // and the last one to stop finishes it. exit_code holds the code from
     // the moment this is set; the first request wins.
     bool exit_requested;
+    uint8_t exit_signal;
+    uint8_t stop_signal;
+    uint16_t child_event; // Unconsumed stop or continue status.
     int exit_code;
         // Thread slots the process owns, ended ones not yet released included.
     // Live threads are counted by walking the table (live_thread_count).
@@ -201,6 +204,7 @@ struct Thread {
     uint8_t wait_all;
     uint16_t wait_reserved;
     uint32_t waiting_for_pid;
+    uint8_t child_wait_events;
     uint64_t wait_status_address;
     // The word an address wait parks on, and the order it parked in: a wake
     // releases the oldest waiters first.
@@ -263,6 +267,9 @@ uint32_t current_pid();
 // nullptr only for a slot with no thread at all.
 Thread* primary_thread(const Process& proc);
 Process* find(uint32_t pid);
+void visit_processes(void (*visitor)(Process&, void*), void* data);
+void set_process_stopped(Process& proc, uint8_t signal);
+[[noreturn]] void terminate_current_by_signal(uint8_t signal);
 bool copy_from_user(void* destination, uint64_t user_address, size_t count);
 bool copy_to_user(uint64_t user_address, const void* source, size_t count);
 bool validate_user_range(uint64_t user_address, size_t count, bool require_write);
@@ -448,7 +455,7 @@ int protect_view_address(Process& proc, uint64_t base_address, uint32_t flags);
 int wait_on_handle(Thread& self, uint64_t fd, int64_t timeout_ms);
 int wait_on_many_handles(Thread& self, uint64_t user_handles, size_t count, bool wait_all, int64_t timeout_ms);
 // Shared child-wait core behind both WAITPID paths (see kernel/process.cpp).
-int waitpid_child(Thread& self, int64_t waited_pid, uint64_t status_address, bool nohang = false, bool linux_status = false);
+int waitpid_child(Thread& self, int64_t waited_pid, uint64_t status_address, bool nohang = false, bool linux_status = false, uint8_t events = 0);
 int sleep_via_timer(Thread& self, uint64_t milliseconds);
 bool copy_spawn_arguments(const Process& proc, const SavedContext& context, char* path, size_t path_capacity, SpawnArguments& arguments);
 // `count` strings from the user array at `user_array` into `strings`, which

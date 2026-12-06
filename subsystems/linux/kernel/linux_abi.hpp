@@ -68,6 +68,7 @@ constexpr uint64_t kSysSetitimer = 38;
 constexpr uint64_t kSysSendfile = 40;
 constexpr uint64_t kSysExit = 60;
 constexpr uint64_t kSysWait4 = 61;
+constexpr uint64_t kSysKill = 62;
 constexpr uint64_t kSysFcntl = 72;
 constexpr uint64_t kSysGetcwd = 79;
 constexpr uint64_t kSysChdir = 80;

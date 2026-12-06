@@ -81,7 +81,13 @@ struct Itimerval { Timeval interval, value; };
 static_assert(sizeof(SignalAction) == 32 && sizeof(Itimerval) == 32);
 
 constexpr uint64_t kSigAlrm = 14;
-constexpr uint64_t kAlrmBit = 1ull << (kSigAlrm - 1);
+constexpr unsigned kSigHup = 1, kSigInt = 2, kSigQuit = 3, kSigKill = 9, kSigPipe = 13;
+constexpr unsigned kSigTerm = 15, kSigChld = 17, kSigCont = 18, kSigStop = 19;
+constexpr unsigned kSigTstp = 20, kSigTtin = 21, kSigTtou = 22, kSigWinch = 28;
+constexpr uint64_t signal_bit(unsigned sig) { return 1ull << (sig - 1); }
+constexpr uint64_t kStopBits = signal_bit(kSigStop) | signal_bit(kSigTstp) |
+                               signal_bit(kSigTtin) | signal_bit(kSigTtou);
+constexpr uint64_t kSaNoCldStop = 1;
 constexpr uint64_t kForcedUnblocked = (1ull << (9 - 1)) | (1ull << (19 - 1));
 constexpr uint64_t kSaRestorer = 0x04000000u;
 constexpr uint64_t kSaRestart = 0x10000000u;
@@ -107,10 +113,10 @@ struct ProcessState {
     bool descriptors_ready;
     uint32_t session, pgroup;
     Descriptor descriptors[kMaxDescriptors];
-    SignalAction alarm_action;
+    SignalAction actions[kSigWinch + 1];
+    uint64_t signals_pending;
     uint64_t alarm_deadline_ms;
     uint64_t alarm_period_ms;
-    bool alarm_pending;
 };
 
 // The per-thread state, made on first use.
@@ -133,15 +139,16 @@ struct ThreadState {
     uint32_t poll_count;
     abi::Pollfd poll_entries[kMaxDescriptors];
     uint64_t signal_mask;
-    uint64_t alarm_frame;
-    uint64_t alarm_saved_mask;
+    uint64_t signal_frame;
+    uint64_t signal_saved_mask;
     uint64_t sleep_remainder;
-    process::SavedContext alarm_saved_context;
-    uint8_t alarm_saved_fp[arch::kFpuStateSize];
+    process::SavedContext signal_saved_context;
+    uint8_t signal_saved_fp[arch::kFpuStateSize];
 };
 
 ProcessState* state_of(process::Process& proc) {
-    return proc.subsystem_state_bytes == sizeof(ProcessState)
+    return proc.subsystem_id == subsystem::Id::linux &&
+        proc.subsystem_state_owner == subsystem::Id::linux && proc.subsystem_state_bytes == sizeof(ProcessState)
         ? reinterpret_cast<ProcessState*>(proc.subsystem_state)
         : nullptr;
 }
@@ -169,6 +176,19 @@ bool first_time(uint64_t* bits, uint64_t number) {
     word |= bit;
     return true;
 }
+
+bool session_has_group(uint32_t session, uint32_t group) {
+    struct Search { uint32_t session, group; bool found; };
+    Search search{session, group, false};
+    process::visit_processes([](process::Process& proc, void* arg) {
+        auto& target = *static_cast<Search*>(arg);
+        const auto* state = state_of(proc);
+        if (state && proc.life == process::Lifecycle::alive &&
+            state->session == target.session && state->pgroup == target.group) target.found = true;
+    }, &search);
+    return search.found;
+}
+int linux_background_terminal(process::Process&, uint32_t, uint32_t, bool);
 
 void report_unimplemented(process::Process& proc, uint64_t number) {
     ProcessState* const state = state_of(proc);
@@ -459,11 +479,12 @@ int64_t linux_ioctl(process::Process& proc, const process::SavedContext* context
         int group = 0;
         if (!sx::copy_from_user(&group, context->rdx, sizeof(group))) return -abi::kEFAULT;
         if (group < 1) return -abi::kEINVAL;
-        auto* leader = process::find(group);
-        auto* target = leader ? session_of(*leader) : nullptr;
-        if (static_cast<uint32_t>(group) != state->pgroup &&
-            (!target || target->session != state->session || target->pgroup != static_cast<uint32_t>(group)))
-            return -abi::kEPERM;
+        if (!session_has_group(state->session, group)) return -abi::kEPERM;
+        const int foreground = pty::foreground(file->device_state, state->session);
+        if (foreground > 0) {
+            const int access = linux_background_terminal(proc, state->session, foreground, true);
+            if (access) return access == -abi::kEAGAIN ? -abi::kEINTR : access;
+        }
         return pty::set_foreground(file->device_state, state->session, group);
     }
     uint64_t command;
@@ -1955,7 +1976,7 @@ void recheck_transport(process::Thread& thread, uint64_t now, bool deadlines) {
     }
 }
 
-#include "linux_alarm.inc"
+#include "linux_signals.inc"
 
 int64_t linux_pipe(process::Process& proc, uint64_t out, uint64_t flags) {
     if (flags & ~(abi::kOpenCloseOnExec | abi::kOpenNonblock)) return -abi::kEINVAL;
@@ -2064,7 +2085,7 @@ process::SavedContext* linux_execve(process::Thread& self, process::SavedContext
     if (!ready) { set_result(context, -process::image_failure_errno(failure)); return context; }
     if (auto* state = state_of(proc)) {
         state->break_start = state->break_current = 0;
-        if (state->alarm_action.handler > 1) state->alarm_action = {};
+        for (auto& action : state->actions) if (action.handler > 1) action = {};
         for (auto& fd : state->descriptors)
             if (fd.handle_plus_one && (fd.flags & kDescriptorCloseOnExec)) close_descriptor(proc, fd);
     }
@@ -2094,11 +2115,7 @@ int64_t linux_session(process::Process& proc, const process::SavedContext& c) {
     if (target != &proc && target->parent_pid != proc.pid) return -3;
     if (state->session != self->session || state->session == target->pid) return -abi::kEPERM;
     const uint32_t group = pgid ? static_cast<uint32_t>(pgid) : target->pid;
-    if (group != target->pid && group != self->pgroup) {
-        auto* leader = process::find(group);
-        auto* other = leader ? session_of(*leader) : nullptr;
-        if (!other || other->session != self->session || other->pgroup != group) return -abi::kEPERM;
-    }
+    if (group != target->pid && !session_has_group(self->session, group)) return -abi::kEPERM;
     state->pgroup = group;
     return 0;
 }
@@ -2128,32 +2145,31 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
             process::Thread* child_thread = nullptr;
             auto* child = process::fork_process(*self, *context, &child_thread);
             if (!child) { set_result(context, -abi::kENOMEM); return context; }
-            if (auto* state = state_of(*child)) {
-                state->alarm_pending = false;
-                state->alarm_deadline_ms = state->alarm_period_ms = 0;
-            }
             if (child_thread) {
                 auto* parent_state = thread_state_of(*self);
                 if (auto* state = thread_state_of(*child_thread); state && parent_state) {
                     state->signal_mask = parent_state->signal_mask;
-                    state->alarm_frame = parent_state->alarm_frame;
-                    state->alarm_saved_mask = parent_state->alarm_saved_mask;
-                    state->alarm_saved_context = parent_state->alarm_saved_context;
-                    memcpy(state->alarm_saved_fp, parent_state->alarm_saved_fp, sizeof(state->alarm_saved_fp));
+                    state->signal_frame = parent_state->signal_frame;
+                    state->signal_saved_mask = parent_state->signal_saved_mask;
+                    state->signal_saved_context = parent_state->signal_saved_context;
+                    memcpy(state->signal_saved_fp, parent_state->signal_saved_fp, sizeof(state->signal_saved_fp));
                 }
             }
             set_result(context, child->pid);
             return context;
         }
+        case abi::kSysKill:
+            set_result(context, linux_kill(proc, static_cast<int32_t>(context->rdi), static_cast<int32_t>(context->rsi)));
+            return context;
         case abi::kSysWait4: {
             const int32_t pid = context->rdi;
-            if ((pid < 1 && pid != -1) || context->rdx > 1 || context->r10) {
+            if ((pid < 1 && pid != -1) || (context->rdx & ~11ull) || context->r10) {
                 set_result(context, -abi::kEINVAL); return context;
             }
             if (context->rsi && !sx::validate_user_range(context->rsi, sizeof(int), true)) {
                 set_result(context, -abi::kEFAULT); return context;
             }
-            const int result = process::waitpid_child(*self, pid, context->rsi, context->rdx != 0, true);
+            const int result = process::waitpid_child(*self, pid, context->rsi, context->rdx & 1, true, context->rdx & 10);
             if (result == process::kBlockedResult) return process::choose_next_context(context);
             set_result(context, result); return context;
         }
@@ -2425,8 +2441,10 @@ bool linux_interpreter_source(void* credentials, const char* guest, elf::Interpr
 
 void initialize_linux_subsystem() {
     subsystem::register_wait_recheck(subsystem::Id::linux, &ssl::recheck_transport);
-    subsystem::register_user_events(subsystem::Id::linux, &ssl::tick_alarm, &ssl::resume_for_alarm);
-    subsystem::register_process_state_hooks(subsystem::Id::linux, &ssl::linux_alarm_copied, nullptr);
+    subsystem::register_user_events(subsystem::Id::linux, &ssl::tick_signals, &ssl::resume_for_signal);
+    subsystem::register_child_events(subsystem::Id::linux, &ssl::linux_child_event);
+    pty::register_terminal_events(&ssl::linux_terminal_signal, &ssl::linux_background_terminal, &ssl::linux_terminal_hangup);
+    subsystem::register_process_state_hooks(subsystem::Id::linux, &ssl::linux_signals_copied, nullptr);
     subsystem::register_process_state_size(subsystem::Id::linux, sizeof(ssl::ProcessState));
     subsystem::register_thread_state_size(subsystem::Id::linux, sizeof(ssl::ThreadState));
     subsystem::register_dispatcher(subsystem::Id::linux, &ssl::dispatch_linux_int80);

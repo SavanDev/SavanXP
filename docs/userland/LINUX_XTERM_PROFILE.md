@@ -382,6 +382,34 @@ Linux image with its argv and environment, and wait for child exit. Exec
 keeps the PID and closes `FD_CLOEXEC` descriptors only after loading the
 new image. A session leader can acquire a PTY slave and reopen it through
 `/dev/tty`. The PTY implements basic canonical input and echo, CR/NL
-conversion, and raw input for line editors. Termios and session names do not
-mean complete Linux job control: asynchronous terminal signals, stop/resume,
-and the full termios flag and timing matrix are still outside this gate.
+conversion, and raw input for line editors.
+
+## Job control, resize and hangup
+
+The same xterm and BusyBox shell support foreground jobs, Ctrl+Z, `bg`,
+`fg`, Ctrl+C and normal shell exit. The PTY sends INTR, QUIT and SUSP
+to the foreground group when ISIG is enabled; background reads stop
+their group and do not take input from the prompt. SSL `wait4` can report
+stopped, continued and signaled children. Stop and continue reports do
+not reap a child.
+
+Changing the PTY dimensions publishes the new size before delivering
+SIGWINCH to the foreground group; setting the same size again is a
+no-op. The process fixture asserts both cases and exposes an observer
+mode for a visible xterm test. In QEMU, maximizing the real xterm window
+changed the observer's TIOCGWINSZ result from 24x80 to 59x211; it read
+the new dimensions after receiving SIGWINCH.
+[Linux window-size ABI](https://man7.org/linux/man-pages/man2/TIOCGWINSZ.2const.html)
+
+Closing the last master descriptor detaches the terminal and signals
+the session leader and foreground group with SIGHUP and SIGCONT.
+The scope is the attached session, not every process, and the normal
+signal dispositions still apply. The process fixture checks that a
+default SIGHUP ends a job even if it is waiting on a pipe. An ignored
+or blocked SIGHUP is not a forced kill. Clicking xterm's native close
+button in QEMU exited xterm with status 0, and the shell and its active
+observer process both ended.
+
+This is not the full Linux signal or termios ABI. Orphaned background
+group rules, negative `wait4` group selectors, siginfo, nested handlers
+and general syscall restart are still open.

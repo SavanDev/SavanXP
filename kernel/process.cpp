@@ -582,12 +582,12 @@ process::Thread* create_idle_process() {
 // child satisfies. Only the parent: a waitpid(-1) somewhere else (init and
 // sessiond sit in one all the time) must not take a child that is not theirs,
 // or the real parent waits forever for a pid that was reaped under it.
-process::Thread* find_waiting_parent_for(const process::Process& child) {
+process::Thread* find_waiting_parent_for(const process::Process& child, uint8_t event = 0) {
     for (process::Thread& thread : used_thread_slots()) {
         if (thread.state != process::State::blocked_wait || (thread.wait_reason != process::WaitReason::child && thread.wait_reason != process::WaitReason::linux_child)) {
             continue;
         }
-        if (thread.process->pid != child.parent_pid) {
+        if (thread.process->pid != child.parent_pid || (event && !(thread.child_wait_events & event))) {
             continue;
         }
         if (thread.waiting_for_pid == process::kWaitAnyPid || thread.waiting_for_pid == child.pid) {
@@ -647,7 +647,7 @@ bool runnable_here(const process::Thread& thread) {
     if (in_kernel && thread.cpu != this_cpu().index) {
         return false;
     }
-    return in_kernel || (!thread.process->exit_requested && !thread.end_requested);
+    return in_kernel || (!thread.process->exit_requested && !thread.end_requested && !thread.process->stop_signal);
 }
 
 process::Thread* pick_next_runnable() {
@@ -730,6 +730,15 @@ size_t pipe_copy_out(process::Process& proc, process::Pipe& pipe, uint64_t user_
 
 
 
+int linux_exit_status(const process::Process& child) {
+    return child.exit_signal ? child.exit_signal : (child.exit_code & 255) << 8;
+}
+
+void announce_child_event(process::Process& child, bool exited) {
+    if (auto* parent = process::find(child.parent_pid); parent && parent->life == process::Lifecycle::alive)
+        subsystem::notify_child_event(*parent, exited);
+}
+
 void wake_waiting_parent(process::Process& child) {
     process::Thread* parent = find_waiting_parent_for(child);
     if (parent == nullptr) {
@@ -739,7 +748,7 @@ void wake_waiting_parent(process::Process& child) {
         return;
     }
 
-    const int status = parent->wait_reason == process::WaitReason::linux_child ? (child.exit_code & 255) << 8 : child.exit_code;
+    const int status = parent->wait_reason == process::WaitReason::linux_child ? linux_exit_status(child) : child.exit_code;
     write_int_to_process_memory(*parent->process, parent->wait_status_address, status);
     clear_wait_state(*parent);
     parent->context->rax = child.pid;
@@ -1041,26 +1050,6 @@ void wake_blocked_socket_readers(uint64_t current_tick) {
         complete_blocked_read(thread, result);
     }
 }
-
-
-/*
- * Aviso al padre de que su hijo termino (rebanada D de aislamiento).
- *
- * Antes esto marcaba los bits de senal pendiente del proceso con SIGCHLD y
- * nada mas: ningun camino del kernel los leia, no hay entrega de senales a
- * userland (no hay sigaction ni frame de senal), asi que eran estado muerto
- * que solo servia para nombrar senales POSIX en el kernel. Lo que de verdad
- * despierta a un padre esperando a su hijo es wake_waiting_parent(), que es
- * neutro y se queda.
- *
- * El aviso de que un hijo termino, para el que espera, sigue siendo
- * waitpid -- que el subsistema nativo tambien usa (SXN_SYS_WAITPID).
- */
-void note_child_exited(process::Process& child) {
-    (void)child;
-}
-
-
 
 
 } // namespace
@@ -1532,7 +1521,6 @@ void terminate_process(process::Process& proc, int exit_code) {
 
     const uint32_t exiting_pid = proc.pid;
     process::detail::proc_log("proc: terminate pid=%u status=%d\n", proc.pid, exit_code);
-    note_child_exited(proc);
     release_all_handles(proc);
     /* A clean exit releases the GPU via the device close handler in the owner's
        own context; a kill runs that handler in the killer's context, where the
@@ -1564,6 +1552,7 @@ void terminate_process(process::Process& proc, int exit_code) {
             wake_waiters_for_object(&thread.object->header);
         }
     }
+    announce_child_event(proc, true);
     wake_waiting_parent(proc);
     reparent_orphaned_children(exiting_pid);
 }
@@ -1857,6 +1846,7 @@ void clear_wait_state(process::Thread& thread) {
     thread.wait_all = 0;
     thread.wait_reserved = 0;
     thread.waiting_for_pid = 0;
+    thread.child_wait_events = 0;
     thread.wait_status_address = 0;
     thread.wait_address = 0;
     thread.wait_ticket = 0;
@@ -2342,12 +2332,12 @@ void reap_process(process::Process& proc) {
 // zombie child, rejects an unrelated pid, or parks the caller until a child
 // appears. Returns the child pid (or negative errno), or kBlockedResult when
 // the caller was parked and the scheduler already picked the next context.
-int waitpid_child(process::Thread& self, int64_t waited, uint64_t status_address, bool nohang, bool linux_status) {
+int waitpid_child(process::Thread& self, int64_t waited, uint64_t status_address, bool nohang, bool linux_status, uint8_t events) {
     process::Process& proc = *self.process;
     const uint32_t waited_pid = waited == -1 ? process::kWaitAnyPid : static_cast<uint32_t>(waited);
     process::Process* child = find_zombie_child(proc.pid, waited_pid);
     if (child != nullptr) {
-        write_int_to_process_memory(proc, status_address, linux_status ? (child->exit_code & 255) << 8 : child->exit_code);
+        write_int_to_process_memory(proc, status_address, linux_status ? linux_exit_status(*child) : child->exit_code);
         const int pid = static_cast<int>(child->pid);
         reap_process(*child);
         return pid;
@@ -2360,10 +2350,22 @@ int waitpid_child(process::Thread& self, int64_t waited, uint64_t status_address
         return negative_error(SX_ECHILD);
     }
 
+    if (events) {
+        for (auto& candidate : g_processes) {
+            if (candidate.life != process::Lifecycle::alive || candidate.parent_pid != proc.pid ||
+                (waited_pid != process::kWaitAnyPid && candidate.pid != waited_pid) || !candidate.child_event) continue;
+            const uint8_t event = candidate.child_event == 0xffff ? 8 : 2;
+            if (!(events & event)) continue;
+            write_int_to_process_memory(proc, status_address, candidate.child_event);
+            candidate.child_event = 0;
+            return candidate.pid;
+        }
+    }
     if (nohang) return 0;
     clear_wait_state(self);
     self.wait_reason = linux_status ? process::WaitReason::linux_child : process::WaitReason::child;
     self.waiting_for_pid = waited_pid;
+    self.child_wait_events = events;
     self.wait_status_address = status_address;
     self.state = process::State::blocked_wait;
     return process::kBlockedResult;
@@ -2990,6 +2992,35 @@ Process* create_user_process(const char* path, int argc, const char* const* argv
     arch::resume_context(next, this_cpu().current->process->address_space.pml4_physical);
 }
 
+void visit_processes(void (*visitor)(Process&, void*), void* data) {
+    for (auto& proc : g_processes)
+        if (!proc.idle && proc.life != Lifecycle::unused) visitor(proc, data);
+}
+
+void set_process_stopped(Process& proc, uint8_t signal) {
+    if (proc.life != Lifecycle::alive || proc.exit_requested || bool(proc.stop_signal) == bool(signal)) return;
+    proc.stop_signal = signal;
+    proc.child_event = signal ? (static_cast<uint16_t>(signal) << 8) | 0x7f : 0xffff;
+    if (auto* parent = find_waiting_parent_for(proc, signal ? 2 : 8)) {
+        write_int_to_process_memory(*parent->process, parent->wait_status_address, proc.child_event);
+        proc.child_event = 0;
+        detail::complete_blocked_wait(*parent, proc.pid);
+    }
+    announce_child_event(proc, false);
+    for (auto& thread : used_thread_slots()) {
+        if (thread.process != &proc) continue;
+        if (signal && thread.state == State::running && &thread != this_cpu().current) smp::kick(thread.cpu);
+        if (!signal && thread.state == State::ready) note_woken(thread);
+    }
+}
+
+[[noreturn]] void terminate_current_by_signal(uint8_t signal) {
+    auto* proc = current();
+    if (proc && !proc->exit_requested) proc->exit_signal = signal;
+    terminate_current(128 + signal);
+    __builtin_unreachable();
+}
+
 void terminate_current(int exit_code) {
     Thread* const self = this_cpu().current;
     Process* const proc = self != nullptr ? self->process : nullptr;
@@ -3418,10 +3449,12 @@ bool handle_avoids_storage(Process& proc, uint64_t handle) {
 }
 
 static SavedContext* prepare_user_return(SavedContext* context) {
-    Thread* const thread = this_cpu().current;
-    if (thread != nullptr && thread->state == State::running && context != nullptr &&
-        (context->cs & 3u) == 3u) {
-        subsystem::prepare_user_resume(*thread, *context);
+    while (Thread* thread = this_cpu().current) {
+        if (!context || thread->state != State::running || (context->cs & 3u) != 3u) break;
+        if (!thread->process->stop_signal) subsystem::prepare_user_resume(*thread, *context);
+        if (!thread->process->stop_signal) break;
+        thread->state = State::ready;
+        context = choose_next_context(context);
     }
     return context;
 }
@@ -3652,7 +3685,7 @@ SavedContext* handle_reschedule_ipi(SavedContext* context) {
         this_cpu().current->state = State::ready;
         return choose_next_context(context);
     }
-    return context;
+    return prepare_user_return(context);
 }
 
 void notify_tty_line_ready() {

@@ -628,9 +628,10 @@ stipple GC. It can now create its initial X window with key, pointer and
 focus subscriptions and open its regular and bold terminal fonts. It now
 reads back `WM_NORMAL_HINTS`, and shows its terminal window on the native
 desktop. Normal startup forks and execs the Linux BusyBox shell on a
-controlling PTY and has passed an interactive command in QEMU. Terminal
-signals and complete job control are still pending. The work follows the same process
-as L0 for Xeyes:
+controlling PTY and has passed interactive commands in QEMU. Basic job
+control, resize notifications and terminal hangup are implemented; the
+rest of the signal and terminal ABI is not. The work follows the same
+process as L0 for Xeyes:
 
 1. **Inventory.** Pin the package and its runtime closure, record its system
    calls, ioctls and X requests and extensions with the L0 tooling
@@ -649,8 +650,8 @@ inventory:
   the termios and window-size ioctls, and a controlling terminal for the
   shell's session. Pair allocation, slave locking and size metadata are
   implemented under the same SUN/POSIX objects, along with raw byte I/O.
-  Controlling sessions and basic termios are available; resize signals and
-  full job control remain.
+  Controlling sessions, basic termios, job control, resize notifications,
+  and hangup are available; full termios and job-control semantics remain.
 - The shell profile and S3 signals below.
 - Text in `x11d`: the recorded default uses core bitmap fonts (`fixed`
   and a bold XLFD match), now available with core ImageText. The cursor and

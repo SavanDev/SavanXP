@@ -17,7 +17,10 @@ constexpr uint64_t kMaster = 1u << 8;
 static_assert(kPairs <= 100 && sizeof(savanxp_pty_size) == 8 && sizeof(savanxp_pty_mode) == 36);
 constexpr uint32_t kIcrnl = 0x100, kIgncr = 0x80, kInlcr = 0x40;
 constexpr uint32_t kOpost = 1, kOnlcr = 4;
-constexpr uint32_t kIcanon = 2, kEcho = 8, kEchoe = 16, kEchonl = 64;
+constexpr uint32_t kIsig = 1, kIcanon = 2, kEcho = 8, kEchoe = 16, kEchonl = 64;
+constexpr uint32_t kNoflsh = 0x80, kTostop = 0x100, kEchoctl = 0x200;
+constexpr unsigned kIntr = 0, kQuit = 1, kSusp = 10;
+constexpr unsigned kSignalInterrupt = 2, kSignalQuit = 3, kSignalSuspend = 20, kSignalWinch = 28;
 constexpr unsigned kErase = 2, kKill = 3, kEof = 4, kMin = 6, kEol = 11;
 
 // Under the kernel lock, like the device and VFS operations that call us.
@@ -36,6 +39,9 @@ struct Pair {
     Queue to_master, to_slave;
 };
 Pair g_pairs[kPairs] = {};
+pty::TerminalSignal g_terminal_signal = nullptr;
+pty::TerminalAccess g_terminal_access = nullptr;
+pty::TerminalHangup g_terminal_hangup = nullptr;
 device::Device g_slaves[kPairs] = {};
 
 void slave_path(unsigned i, char* path) {
@@ -90,6 +96,10 @@ void close_endpoint(uint64_t state) {
             vfs::unpublish_device(*pair.published);
             pair.published = nullptr;
         }
+        if (pair.session && g_terminal_hangup) g_terminal_hangup(pair.session, pair.foreground_group);
+        pair.session = pair.foreground_group = 0;
+        pair.to_slave.head = pair.to_slave.size = pair.committed = 0;
+        pair.line_end_without_bytes = false;
     } else {
         if (--pair.slave_opens == 0) {
             pair.to_slave.size = pair.to_slave.head = pair.committed = 0;
@@ -118,7 +128,10 @@ int endpoint_control(uint64_t& state, uint64_t request, uint64_t argument, uint3
         case PTY_IOC_SET_SIZE: {
             savanxp_pty_size size = {};
             if (!sx::copy_from_user(&size, argument, sizeof(size))) return -SX_EINVAL;
+            if (memcmp(&pair.size, &size, sizeof(size)) == 0) return 0;
             pair.size = size;
+            if (pair.master_open && pair.session && pair.foreground_group && g_terminal_signal)
+                g_terminal_signal(pair.session, pair.foreground_group, kSignalWinch);
             return 0;
         }
         case PTY_IOC_GET_MODE:
@@ -169,6 +182,12 @@ void initialize() {
     }
     if (vfs::ensure_directory("/dev/pts") != nullptr)
         (void)device::register_node("/dev/ptmx", &g_master, true);
+}
+
+void register_terminal_events(TerminalSignal signal, TerminalAccess access, TerminalHangup hangup) {
+    g_terminal_signal = signal;
+    g_terminal_access = access;
+    g_terminal_hangup = hangup;
 }
 
 bool is_device(const device::Device* driver) {
@@ -241,6 +260,23 @@ static bool input_byte(Pair& pair, uint8_t ch) {
         if (pair.mode.input & kIgncr) return true;
         if (pair.mode.input & kIcrnl) ch = '\n';
     } else if (ch == '\n' && (pair.mode.input & kInlcr)) ch = '\r';
+    if (ch && (pair.mode.local & kIsig) && pair.session && pair.foreground_group && g_terminal_signal) {
+        const unsigned sig = ch == pair.mode.chars[kIntr] ? kSignalInterrupt :
+            ch == pair.mode.chars[kQuit] ? kSignalQuit : ch == pair.mode.chars[kSusp] ? kSignalSuspend : 0;
+        if (sig) {
+            if (!(pair.mode.local & kNoflsh)) {
+                pair.to_master.head = pair.to_master.size = 0;
+                pair.to_slave.head = pair.to_slave.size = pair.committed = 0;
+                pair.line_end_without_bytes = false;
+            }
+            if ((pair.mode.local & kEcho) && pair.to_master.size + 2 <= kBuffer) {
+                if ((pair.mode.local & kEchoctl) && ch < 32) { output_byte(pair, '^'); ch += '@'; }
+                output_byte(pair, ch);
+            }
+            g_terminal_signal(pair.session, pair.foreground_group, sig);
+            return true;
+        }
+    }
     const bool canonical = pair.mode.local & kIcanon;
     if (canonical && ch && ch == pair.mode.chars[kEof]) {
         if (pair.to_slave.size) pair.committed = pair.to_slave.size;
@@ -275,6 +311,11 @@ static int transfer_bytes(process::Process& proc, const object::IoObject& file,
     if (!count) return 0;
     const bool master = (file.device_state & kMaster) != 0;
     Pair& pair = g_pairs[file.device_state & ~kMaster];
+    if (!master && pair.master_open && pair.session && g_terminal_access &&
+        (!write || (pair.mode.local & kTostop))) {
+        const int access = g_terminal_access(proc, pair.session, pair.foreground_group, write);
+        if (access) return access;
+    }
     Queue& q = write ? (master ? pair.to_slave : pair.to_master) : (master ? pair.to_master : pair.to_slave);
     if (write && (master ? !pair.slave_opens : !pair.master_open)) return -SX_EIO;
     if (write && (master ? pair.mode.input || pair.mode.local : pair.mode.output & kOpost)) {
@@ -352,6 +393,8 @@ int transfer(process::Thread& self, uint64_t fd, object::IoObject& file,
 }
 
 void recheck(process::Thread& thread) {
+    // A stopped job must not consume bytes while the shell retakes the terminal.
+    if (thread.process->stop_signal) return;
     const auto fd = thread.wait_ticket;
     const bool write = thread.wait_reason == process::WaitReason::pty_write;
     const auto access = write ? object::access_write : object::access_read;

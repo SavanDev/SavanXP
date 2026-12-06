@@ -6,11 +6,15 @@
 namespace device { struct Device; }
 
 namespace object { struct IoObject; }
-namespace process { struct Thread; }
+namespace process { struct Process; struct Thread; }
 
 namespace pty {
 
 void initialize();
+using TerminalSignal = void (*)(uint32_t session, uint32_t group, unsigned signal);
+using TerminalAccess = int (*)(process::Process&, uint32_t session, uint32_t foreground, bool write);
+using TerminalHangup = void (*)(uint32_t session, uint32_t foreground);
+void register_terminal_events(TerminalSignal signal, TerminalAccess access, TerminalHangup hangup);
 bool is_device(const device::Device* driver);
 // Opened slave/session association. A hung-up or recycled pair is not a tty.
 bool claim_terminal(uint64_t state, uint32_t session, uint32_t group);
