@@ -1,4 +1,5 @@
 #include "kernel/process.hpp"
+#include "kernel/pty.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -845,36 +846,28 @@ int native_open_device(Process& proc, uint64_t user_name, uint32_t access) {
         (access & ~(SXN_DEVICE_READ | SXN_DEVICE_WRITE)) != 0 || access == 0) {
         return sx::negative_error(SX_EINVAL);
     }
-    for (length = 0; name[length] != '\0'; ++length) {
-        const char c = name[length];
-        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
-            return sx::negative_error(SX_EINVAL);
+    if (pty::is_slave_name(name)) {
+        strcpy(path + 5, name);
+    } else {
+        for (length = 0; name[length] != '\0'; ++length) {
+            const char c = name[length];
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
+                return sx::negative_error(SX_EINVAL);
+            }
+            path[5 + length] = c;
         }
-        path[5 + length] = c;
     }
 
     const uint32_t open_flags =
         ((access & SXN_DEVICE_READ) != 0 ? SAVANXP_OPEN_READ : 0u) |
         ((access & SXN_DEVICE_WRITE) != 0 ? SAVANXP_OPEN_WRITE : 0u);
-    vfs::Vnode* node = vfs::open(proc.credentials, path, open_flags, 0);
-    if (node == nullptr && vfs::last_error() == SX_EACCES) {
-        return sx::negative_error(SX_EACCES);
-    }
-    if (node == nullptr || node->backend != vfs::Backend::device) {
+    object::IoObject* file = nullptr;
+    const sx_status opened = sx::open_file(proc.credentials, path, open_flags, 0, sx::open_accept_device, file);
+    if (opened != sx::kStatusOk) return sx::negative_error(opened == SX_EISDIR ? SX_ENOENT : opened);
+    if (file->kind != HandleKind::device) {
+        detail::discard_io_object(file);
         return sx::negative_error(SX_ENOENT);
     }
-
-    object::IoObject* file = detail::allocate_io_object();
-    if (file == nullptr) {
-        return sx::negative_error(SX_ENOMEM);
-    }
-    file->kind = HandleKind::device;
-    file->open_flags =
-        ((access & SXN_DEVICE_READ) != 0 ? open_read : 0u) |
-        ((access & SXN_DEVICE_WRITE) != 0 ? open_write : 0u);
-    file->node = node;
-    file->device = static_cast<device::Device*>(node->data);
-    file->header.destroy = detail::destroy_io_object;
     const int handle = detail::allocate_fd(
         proc, &file->header, detail::object_access_for_open_flags(file->open_flags), object::handle_none);
     if (handle < 0) {

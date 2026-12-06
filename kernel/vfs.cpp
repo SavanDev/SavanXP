@@ -1403,6 +1403,12 @@ Vnode* install_external_file(const char* path, Backend backend, void* data, size
     return &node;
 }
 
+void unpublish_device(Vnode& node) {
+    if (node.backend != Backend::device || node.unlinked) return;
+    if (node_is_held(node)) node.unlinked = true;
+    else retire_node(node);
+}
+
 Vnode* install_volume_file(const char* path, const fs::Driver& driver, void* data, size_t size, bool writable) {
     Vnode* node = install_external_file(path, Backend::volume, data, size, writable);
     if (node != nullptr) {

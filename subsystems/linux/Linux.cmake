@@ -40,6 +40,18 @@ add_custom_command(OUTPUT "${SSL_OUT}/regions"
     DEPENDS "${SSL_ROOT}/fixtures/regions/regions.c"
     COMMENT "Building the Linux fixture regions"
     VERBATIM)
+add_custom_command(OUTPUT "${SSL_OUT}/pty"
+    COMMAND "${CMAKE_C_COMPILER}" ${SSL_FREESTANDING} -o "${SSL_OUT}/pty"
+            "${SSL_ROOT}/fixtures/pty/pty.c"
+    DEPENDS "${SSL_ROOT}/fixtures/pty/pty.c"
+    COMMENT "Building the Linux fixture pty"
+    VERBATIM)
+add_custom_command(OUTPUT "${SSL_OUT}/alarm"
+    COMMAND "${CMAKE_C_COMPILER}" ${SSL_FREESTANDING} -o "${SSL_OUT}/alarm"
+            "${SSL_ROOT}/fixtures/alarm/alarm.c"
+    DEPENDS "${SSL_ROOT}/fixtures/alarm/alarm.c"
+    COMMENT "Building the Linux fixture alarm"
+    VERBATIM)
 # Damaged copies of hello the kernel must refuse.
 set(SSL_DAMAGED "${SSL_OUT}/bad-header" "${SSL_OUT}/truncated" "${SSL_OUT}/other-machine")
 add_custom_command(OUTPUT ${SSL_DAMAGED}
@@ -109,7 +121,7 @@ endif()
 list(TRANSFORM SSL_MUSL_FIXTURES PREPEND "${SSL_OUT}/" OUTPUT_VARIABLE SSL_MUSL_FILES)
 
 add_custom_target(savanxp_linux_fixtures
-    DEPENDS "${SSL_OUT}/hello" "${SSL_OUT}/startup" "${SSL_OUT}/errors" "${SSL_OUT}/regions" ${SSL_DAMAGED}
+    DEPENDS "${SSL_OUT}/hello" "${SSL_OUT}/startup" "${SSL_OUT}/errors" "${SSL_OUT}/regions" "${SSL_OUT}/pty" "${SSL_OUT}/alarm" ${SSL_DAMAGED}
             ${SSL_MUSL_FILES} ${SSL_DYNAMIC_DAMAGED})
 
 add_test(NAME linux-fixture-hash-test
@@ -124,7 +136,7 @@ if(SAVANXP_INCLUDE_TEST_APPS)
         # Where the files fixture writes, as /work in the guest.
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${SAVANXP_DISKFS_ROOT}/system/linux/work"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${SSL_OUT}/hello" "${SSL_OUT}/startup" "${SSL_OUT}/errors" "${SSL_OUT}/regions" ${SSL_DAMAGED}
+                "${SSL_OUT}/hello" "${SSL_OUT}/startup" "${SSL_OUT}/errors" "${SSL_OUT}/regions" "${SSL_OUT}/pty" "${SSL_OUT}/alarm" ${SSL_DAMAGED}
                 ${SSL_MUSL_FILES} ${SSL_DYNAMIC_DAMAGED}
                 "${SSL_GUEST_FIXTURES}/"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -132,6 +144,8 @@ if(SAVANXP_INCLUDE_TEST_APPS)
                 "${SSL_EXPECTED}/startup.stdout" "${SSL_EXPECTED}/startup.status"
                 "${SSL_EXPECTED}/errors.stdout" "${SSL_EXPECTED}/errors.status"
                 "${SSL_EXPECTED}/regions.stdout" "${SSL_EXPECTED}/regions.status"
+                "${SSL_EXPECTED}/pty.stdout" "${SSL_EXPECTED}/pty.status"
+                "${SSL_EXPECTED}/alarm.stdout" "${SSL_EXPECTED}/alarm.status"
                 "${SSL_EXPECTED}/args.stdout" "${SSL_EXPECTED}/args.status"
                 "${SSL_EXPECTED}/tls.stdout" "${SSL_EXPECTED}/tls.status"
                 "${SSL_EXPECTED}/heap.stdout" "${SSL_EXPECTED}/heap.status"

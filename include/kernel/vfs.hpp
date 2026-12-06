@@ -170,6 +170,8 @@ Vnode* open(const cred::Credentials& who, const char* path, uint32_t flags, uint
 Vnode* ensure_directory(const char* path);
 Vnode* mkdir(const cred::Credentials& who, const char* path, uint16_t permissions);
 Vnode* install_external_file(const char* path, Backend backend, void* data, size_t size, bool writable);
+// Trusted device publishers only. Held opens survive the disappearance of the name.
+void unpublish_device(Vnode& node);
 // What a filesystem driver calls from attach/create_file to publish a file.
 // `data` is the driver's own record; the VFS does not read it.
 // Releases the subtree rooted at the directory `path` -- a volume's mount

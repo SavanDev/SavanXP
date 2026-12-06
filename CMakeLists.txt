@@ -256,6 +256,7 @@ set(SAVANXP_KERNEL_SOURCES
     kernel/input.cpp
     kernel/keyboard.cpp
     kernel/tty.cpp
+    kernel/pty.cpp
     kernel/ui.cpp
     kernel/virtio_pci.cpp
     kernel/virtio_gpu.cpp

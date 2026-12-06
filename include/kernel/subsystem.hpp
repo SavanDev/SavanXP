@@ -90,6 +90,14 @@ using WaitRecheck = void (*)(process::Thread& thread, uint64_t now_ms, bool hono
 void register_wait_recheck(Id id, WaitRecheck fn);
 void recheck_parked_thread(process::Thread& thread, uint64_t now_ms, bool honour_deadline);
 
+// Optional user events. The BSP services deadlines under the scheduler lock;
+// the current CPU prepares its own live user-mode context before returning.
+using ThreadTick = void (*)(process::Thread&, uint64_t now_ms);
+using UserResume = void (*)(process::Thread&, process::SavedContext&);
+void register_user_events(Id id, ThreadTick tick, UserResume resume);
+void tick_thread(process::Thread& thread, uint64_t now_ms);
+void prepare_user_resume(process::Thread& thread, process::SavedContext& context);
+
 // The calls that may run while a read waits for its disk without the kernel
 // lock (block::waiting_unlocked()). Every other call is parked at the door,
 // before it has done anything, and starts again once the read is over: one

@@ -26,6 +26,8 @@
 #include "abi/savanxp_native_abi.h"
 #include "arch/cpu.hpp"
 #include "kernel/elf.hpp"
+#include "kernel/pty.hpp"
+#include "kernel/device.hpp"
 #include "kernel/console.hpp"
 #include "kernel/process.hpp"
 #include "kernel/random.hpp"
@@ -69,6 +71,20 @@ struct Descriptor {
     uint8_t shutdown;
 };
 
+// Linux x86-64 syscall layout, not the libc sigaction structure.
+struct SignalAction {
+    uint64_t handler, flags, restorer, mask;
+};
+struct Timeval { int64_t sec, usec; };
+struct Itimerval { Timeval interval, value; };
+static_assert(sizeof(SignalAction) == 32 && sizeof(Itimerval) == 32);
+
+constexpr uint64_t kSigAlrm = 14;
+constexpr uint64_t kAlrmBit = 1ull << (kSigAlrm - 1);
+constexpr uint64_t kForcedUnblocked = (1ull << (9 - 1)) | (1ull << (19 - 1));
+constexpr uint64_t kSaRestorer = 0x04000000u;
+constexpr uint64_t kSaRestart = 0x10000000u;
+
 // The per-process state the kernel reserves for SSL and never reads.
 struct ProcessState {
     // One bit per system call number already reported as unimplemented.
@@ -89,6 +105,10 @@ struct ProcessState {
     char cwd[vfs::kMaxPathLength];
     bool descriptors_ready;
     Descriptor descriptors[kMaxDescriptors];
+    SignalAction alarm_action;
+    uint64_t alarm_deadline_ms;
+    uint64_t alarm_period_ms;
+    bool alarm_pending;
 };
 
 // The per-thread state, made on first use.
@@ -106,6 +126,12 @@ struct ThreadState {
     uint64_t poll_address;
     uint32_t poll_count;
     abi::Pollfd poll_entries[kMaxDescriptors];
+    uint64_t signal_mask;
+    uint64_t alarm_frame;
+    uint64_t alarm_saved_mask;
+    uint64_t sleep_remainder;
+    process::SavedContext alarm_saved_context;
+    uint8_t alarm_saved_fp[arch::kFpuStateSize];
 };
 
 ProcessState* state_of(process::Process& proc) {
@@ -394,11 +420,33 @@ process::SavedContext* linux_writev(process::Thread& self, process::SavedContext
     return context;
 }
 
-// ioctl(fd, request, argument). No descriptor is a terminal yet: each answers
-// -ENOTTY, which is what Linux says of a file or a pipe for TCGETS and
-// TIOCGWINSZ, the two requests musl's stdio and isatty make.
+// Only PTY controls are forwarded to the device model. An inherited native
+// device or a regular file must not become controllable through Linux ioctl.
 int64_t linux_ioctl(process::Process& proc, const process::SavedContext* context) {
-    return descriptor_of(proc, context->rdi) ? -abi::kENOTTY : -abi::kEBADF;
+    uint64_t handle = 0;
+    if (!descriptor_of(proc, context->rdi)) return -abi::kEBADF;
+    if (!handle_of(proc, context->rdi, handle)) return -abi::kENOTTY;
+    auto* file = process::io_object_of(proc, handle);
+    if (file == nullptr || file->kind != process::HandleKind::device || !pty::is_device(file->device)) {
+        return -abi::kENOTTY;
+    }
+    uint64_t command;
+    // Linux declares the ioctl command as unsigned int. musl's variadic
+    // wrapper can sign-extend a command such as TIOCGPTN on x86-64.
+    switch (static_cast<uint32_t>(context->rsi)) {
+        case abi::kPtyGetNumber: command = PTY_IOC_GET_NUMBER; break;
+        case abi::kPtySetLock: command = PTY_IOC_SET_LOCK; break;
+        case abi::kTtyGetSize: command = PTY_IOC_GET_SIZE; break;
+        case abi::kTtySetSize: command = PTY_IOC_SET_SIZE; break;
+        default: return -abi::kENOTTY;
+    }
+    const bool output = command == PTY_IOC_GET_NUMBER || command == PTY_IOC_GET_SIZE;
+    const size_t count = command == PTY_IOC_GET_SIZE || command == PTY_IOC_SET_SIZE ?
+        sizeof(savanxp_pty_size) : sizeof(uint32_t);
+    if (!sx::validate_user_range(context->rdx, count, output)) return -abi::kEFAULT;
+    const int result = device::ioctl(file->device, file->device_state, command, context->rdx,
+                                     proc.handles[handle].granted_access);
+    return result == -SX_EINVAL ? -abi::kEFAULT : result;
 }
 
 // read(fd, buffer, count).
@@ -437,9 +485,22 @@ process::SavedContext* linux_read(process::Thread& self, process::SavedContext* 
 
 int64_t vfs_failure();
 
+// Lift only these exact, normalized names out of the guest tree. In
+// particular /dev/gpu0, other native devices, and arbitrary /dev paths stay
+// under /system/linux rather than reaching the system device namespace.
+const char* host_pty_path(const char* path) {
+    constexpr char prefix[] = "/system/linux/dev/";
+    if (strncmp(path, prefix, sizeof(prefix) - 1) != 0) return nullptr;
+    const char* name = path + sizeof(prefix) - 1;
+    if (strcmp(name, "ptmx") == 0 || strcmp(name, "pts") == 0 || pty::is_slave_name(name)) {
+        return path + sizeof("/system/linux") - 1;
+    }
+    return nullptr;
+}
+
 // open(path, flags, mode): a regular file under the guest root. The access
 // mode, O_DIRECTORY, O_CREAT, O_TRUNC and O_CLOEXEC (kept for exec, L7) are honoured;
-// O_LARGEFILE is always true here and O_NOCTTY has no terminal to refuse.
+// O_LARGEFILE is always true; PTY allocation does not assign a controlling tty.
 // Any other flag is refused rather than half done: O_APPEND needs every
 // write at the end, not only the first.
 int64_t linux_open(process::Process& proc, const process::SavedContext* context) {
@@ -481,8 +542,16 @@ int64_t linux_open(process::Process& proc, const process::SavedContext* context)
     if (resolved != 0) {
         return resolved;
     }
+    if (strcmp(host, "/system/linux/dev/tty") == 0) {
+        // No controlling terminal exists in this profile yet. With one, this
+        // will resolve to the session's slave rather than a global console.
+        return -abi::kENXIO;
+    }
+    const char* const pty_path = host_pty_path(host);
+    const char* const path = pty_path != nullptr ? pty_path : static_cast<const char*>(host);
+    if (pty_path != nullptr && (flags & (abi::kOpenCreate | abi::kOpenTruncate)) != 0) return -abi::kEINVAL;
     if ((flags & abi::kOpenDirectory) != 0) {
-        const vfs::Vnode* node = vfs::open(proc.credentials, host, 0, 0);
+        const vfs::Vnode* node = vfs::open(proc.credentials, path, 0, 0);
         if (node == nullptr) {
             return vfs_failure();
         }
@@ -492,9 +561,9 @@ int64_t linux_open(process::Process& proc, const process::SavedContext* context)
     }
     object::IoObject* file = nullptr;
     const sx_status opened = sx::open_file(
-        proc.credentials, host, open_flags,
+        proc.credentials, path, open_flags,
         static_cast<uint16_t>(context->rdx & vfs::kModePermissions & ~paths_of(proc)->mask),
-        sx::open_accept_directory, file);
+        sx::open_accept_directory | (pty_path != nullptr ? sx::open_accept_device : 0u), file);
     if (opened != sx::kStatusOk) {
         return -static_cast<int64_t>(opened);
     }
@@ -634,7 +703,8 @@ int64_t linux_fstat(process::Process& proc, const process::SavedContext* context
         return -abi::kEBADF;
     }
     abi::Stat value;
-    if (file->kind == process::HandleKind::vnode && file->node != nullptr) {
+    if (file->node != nullptr && (file->kind == process::HandleKind::vnode ||
+        (file->kind == process::HandleKind::device && pty::is_device(file->device)))) {
         stat_of_node(*file->node, value);
     } else {
         // A pipe, a socket or a device the process was handed: its type and
@@ -658,7 +728,8 @@ int64_t linux_stat(process::Process& proc, const process::SavedContext* context)
         return resolved;
     }
     // A query open: reaching the node is the whole check, as for stat.
-    const vfs::Vnode* node = vfs::open(proc.credentials, host, 0, 0);
+    const char* const pty_path = host_pty_path(host);
+    const vfs::Vnode* node = vfs::open(proc.credentials, pty_path != nullptr ? pty_path : static_cast<const char*>(host), 0, 0);
     if (node == nullptr) {
         return vfs_failure();
     }
@@ -970,8 +1041,14 @@ process::SavedContext* linux_nanosleep(process::Thread& self, process::SavedCont
     const uint64_t seconds = static_cast<uint64_t>(request.seconds < kLongestSeconds ? request.seconds : kLongestSeconds);
     const uint64_t milliseconds =
         seconds * 1000u + (static_cast<uint64_t>(request.nanoseconds) + 999999u) / 1000000u + 1u;
+    auto* state = thread_state_of(self);
+    if (state == nullptr) {
+        set_result(context, -abi::kENOMEM);
+        return context;
+    }
     const int result = process::sleep_via_timer(self, milliseconds);
     if (result == process::kBlockedResult) {
+        state->sleep_remainder = context->rsi;
         return process::choose_next_context(context);
     }
     set_result(context, result);
@@ -1694,6 +1771,8 @@ void recheck_transport(process::Thread& thread, uint64_t now, bool deadlines) {
     }
 }
 
+#include "linux_alarm.inc"
+
 process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
     process::Thread* const self = smp::this_cpu().current;
     if (self == nullptr) {
@@ -1704,6 +1783,19 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
     process::Process& proc = *self->process;
 
     switch (context->rax) {
+        case abi::kSysRtSigaction:
+            set_result(context, linux_sigaction(proc, *context));
+            return context;
+        case abi::kSysRtSigprocmask:
+            set_result(context, linux_sigprocmask(*self, *context));
+            return context;
+        case abi::kSysRtSigreturn:
+            return linux_sigreturn(*self, context);
+        case abi::kSysGetitimer:
+        case abi::kSysSetitimer:
+        case abi::kSysAlarm:
+            set_result(context, linux_itimer(proc, *context));
+            return context;
         case abi::kSysSocket:
             set_result(context, linux_socket(proc, context));
             return context;
@@ -1919,6 +2011,8 @@ bool linux_interpreter_source(void* credentials, const char* guest, elf::Interpr
 
 void initialize_linux_subsystem() {
     subsystem::register_wait_recheck(subsystem::Id::linux, &ssl::recheck_transport);
+    subsystem::register_user_events(subsystem::Id::linux, &ssl::tick_alarm, &ssl::resume_for_alarm);
+    subsystem::register_process_state_hooks(subsystem::Id::linux, &ssl::linux_alarm_copied, nullptr);
     subsystem::register_process_state_size(subsystem::Id::linux, sizeof(ssl::ProcessState));
     subsystem::register_thread_state_size(subsystem::Id::linux, sizeof(ssl::ThreadState));
     subsystem::register_dispatcher(subsystem::Id::linux, &ssl::dispatch_linux_int80);

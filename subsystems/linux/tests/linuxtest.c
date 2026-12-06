@@ -585,6 +585,10 @@ int main(int argc, char **argv) {
     run("startup", startup, 7);
     char *errors[] = {"/fixtures/errors"};
     run("errors", errors, 1);
+    char *pty[] = {"/fixtures/pty"};
+    run("pty", pty, 1);
+    char *alarm[] = {"/fixtures/alarm"};
+    run("alarm", alarm, 1);
 
     /* L2: anonymous memory at its edges, libc-free, then static musl
      * programs. */

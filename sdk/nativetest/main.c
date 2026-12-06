@@ -4816,6 +4816,62 @@ static void run_power(void) {
     sxn_exit(g_failures ? 1 : 0);
 }
 
+static void test_pty_allocation(void) {
+    const unsigned access = SXN_DEVICE_READ | SXN_DEVICE_WRITE;
+    const long master = sxn_open_device("ptmx", access);
+    const long other = sxn_open_device("ptmx", access);
+    check(master >= 0 && other >= 0);
+    if (master < 0 || other < 0) {
+        if (master >= 0) sxn_close(master);
+        if (other >= 0) sxn_close(other);
+        return;
+    }
+    uint32_t index = 0, other_index = 0;
+    check(sxn_device_control(master, PTY_IOC_GET_NUMBER, (unsigned long)&index) == 0);
+    check(sxn_device_control(other, PTY_IOC_GET_NUMBER, (unsigned long)&other_index) == 0);
+    check(other_index != index);
+    check(sxn_device_control(master, PTY_IOC_GET_NUMBER, 16) == -SAVANXP_EINVAL);
+    char name[20];
+    snprintf(name, sizeof(name), "pts/%u", index);
+    check(sxn_open_device(name, access) == -SAVANXP_EIO);
+    check(sxn_open_device("pts/../ptmx", access) == -SAVANXP_EINVAL);
+    int32_t unlock = 0;
+    check(sxn_device_control(master, PTY_IOC_SET_LOCK, (unsigned long)&unlock) == 0);
+    const long slave = sxn_open_device(name, access);
+    const long alias = sxn_duplicate(master);
+    check(slave >= 0 && alias >= 0);
+    if (slave >= 0 && alias >= 0) {
+        struct savanxp_pty_size desired = {24, 80, 480, 312}, actual = {0};
+        check(sxn_device_control(slave, PTY_IOC_SET_SIZE, (unsigned long)&desired) == 0);
+        check(sxn_close(master) == 0);
+        check(sxn_device_control(alias, PTY_IOC_GET_SIZE, (unsigned long)&actual) == 0);
+        check(actual.rows == 24 && actual.columns == 80 && actual.xpixel == 480 && actual.ypixel == 312);
+        const long reopened = sxn_open_device(name, access);
+        check(reopened >= 0);
+        if (reopened >= 0) sxn_close(reopened);
+        check(sxn_close(alias) == 0);
+        check(sxn_open_device(name, access) == -SAVANXP_ENOENT);
+        const long third = sxn_open_device("ptmx", access);
+        uint32_t third_index = index;
+        check(third >= 0 && sxn_device_control(third, PTY_IOC_GET_NUMBER, (unsigned long)&third_index) == 0);
+        check(third_index != index);
+        if (third >= 0) check(sxn_close(third) == 0);
+        check(sxn_close(slave) == 0);
+        const long again = sxn_open_device("ptmx", access);
+        third_index = other_index;
+        check(again >= 0 && sxn_device_control(again, PTY_IOC_GET_NUMBER, (unsigned long)&third_index) == 0);
+        check(third_index == index);
+        if (again >= 0) check(sxn_close(again) == 0);
+    } else {
+        if (slave >= 0) sxn_close(slave);
+        if (alias >= 0) sxn_close(alias);
+        sxn_close(master);
+    }
+    check(sxn_close(other) == 0);
+    const long wrong = sxn_open_device("pts/00", access);
+    check(wrong == -SAVANXP_EINVAL);
+}
+
 int main(int argc, char** argv) {
     struct sxn_native_info info;
     struct sxn_native_info raw;
@@ -4823,6 +4879,11 @@ int main(int argc, char** argv) {
     long section_handle;
     long base;
 
+    if (argc > 1 && streq(argv[1], "pty-allocation")) {
+        test_pty_allocation();
+        sxn_log(g_failures ? "NATIVE PTY FAIL" : "NATIVE PTY PASS");
+        sxn_exit(g_failures ? 1 : 0);
+    }
     if (argc > 1 && streq(argv[1], "random-unseeded")) {
         test_random_unseeded();
         sxn_log(g_failures ? "NATIVE RANDOM UNSEEDED FAIL" : "NATIVE RANDOM UNSEEDED PASS");
@@ -5855,6 +5916,7 @@ int main(int argc, char** argv) {
 
     test_files();
     test_file_locks();
+    test_pty_allocation();
     test_random();
     test_clock_status();
     test_libc_platform();

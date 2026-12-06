@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "kernel/credentials.hpp"
+
 namespace device {
 
 struct Device {
@@ -22,6 +24,10 @@ struct Device {
     // Some request reaches a disk (/dev/power syncs the volumes): its calls
     // wait while a read owns storage (process::handle_avoids_storage).
     bool reaches_storage = false;
+    // Optional lifecycle for stateful opens. The close hook is called once
+    // per successful open, including a failed handle installation, not per dup.
+    int (*open_state)(Device& device, const cred::Credentials& who, uint64_t& state) = nullptr;
+    void (*close_state)(uint64_t state) = nullptr;
 };
 
 void initialize();

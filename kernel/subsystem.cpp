@@ -11,6 +11,8 @@ size_t g_state_size[static_cast<size_t>(Id::count)] = {};
 size_t g_thread_state_size[static_cast<size_t>(Id::count)] = {};
 WaitRecheck g_wait_recheck[static_cast<size_t>(Id::count)] = {};
 StorageFree g_storage_free[static_cast<size_t>(Id::count)] = {};
+ThreadTick g_thread_tick[static_cast<size_t>(Id::count)] = {};
+UserResume g_user_resume[static_cast<size_t>(Id::count)] = {};
 StateHook g_state_copied[static_cast<size_t>(Id::count)] = {};
 StateHook g_state_released[static_cast<size_t>(Id::count)] = {};
 StartDirectory g_start_directory[static_cast<size_t>(Id::count)] = {};
@@ -40,6 +42,8 @@ void reset() {
         g_state_copied[index] = nullptr;
         g_state_released[index] = nullptr;
         g_start_directory[index] = nullptr;
+        g_thread_tick[index] = nullptr;
+        g_user_resume[index] = nullptr;
     }
 }
 
@@ -157,6 +161,26 @@ void recheck_parked_thread(process::Thread& thread, uint64_t now_ms, bool honour
     if (hook != nullptr) {
         hook(thread, now_ms, honour_deadline);
     }
+}
+
+void register_user_events(Id id, ThreadTick tick, UserResume resume) {
+    const auto index = static_cast<size_t>(id);
+    if (index < static_cast<size_t>(Id::count)) {
+        g_thread_tick[index] = tick;
+        g_user_resume[index] = resume;
+    }
+}
+
+void tick_thread(process::Thread& thread, uint64_t now_ms) {
+    const auto index = static_cast<size_t>(thread.process->subsystem_id);
+    if (index < static_cast<size_t>(Id::count) && g_thread_tick[index] != nullptr)
+        g_thread_tick[index](thread, now_ms);
+}
+
+void prepare_user_resume(process::Thread& thread, process::SavedContext& context) {
+    const auto index = static_cast<size_t>(thread.process->subsystem_id);
+    if (index < static_cast<size_t>(Id::count) && g_user_resume[index] != nullptr)
+        g_user_resume[index](thread, context);
 }
 
 void register_storage_free(Id id, StorageFree fn) {

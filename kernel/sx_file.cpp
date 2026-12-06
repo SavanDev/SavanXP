@@ -4,6 +4,7 @@
 // a third subsystem does not copy it a third time.
 
 #include "kernel/sx.hpp"
+#include "kernel/device.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -80,7 +81,18 @@ sx_status open_file(const cred::Credentials& who, const char* path, uint32_t fla
             vfs::open_cursor(file->cursor, *node);
         }
     }
-    file->device = is_device ? static_cast<device::Device*>(node->data) : nullptr;
+    if (is_device) {
+        auto* driver = static_cast<device::Device*>(node->data);
+        if (driver != nullptr && driver->open_state != nullptr) {
+            const int error = driver->open_state(*driver, who, file->device_state);
+            if (error != 0) {
+                process::detail::discard_io_object(file);
+                return static_cast<sx_status>(error);
+            }
+            vfs::retain(*node);
+        }
+        file->device = driver;
+    }
     file->header.destroy = process::detail::destroy_io_object;
     if ((flags & SAVANXP_OPEN_APPEND) != 0 && node->type == vfs::NodeType::file) {
         file->offset = node->size;

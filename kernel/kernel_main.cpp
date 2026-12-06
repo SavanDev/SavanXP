@@ -53,6 +53,7 @@
 #include "kernel/sxfs.hpp"
 #include "kernel/timer.hpp"
 #include "kernel/tty.hpp"
+#include "kernel/pty.hpp"
 #include "kernel/uacpi_glue.hpp"
 #include "kernel/ui.hpp"
 #include "kernel/vfs.hpp"
@@ -316,6 +317,7 @@ namespace
     boot_screen::show("Loading userland");
     vfs::initialize(boot_info.initramfs_address, static_cast<size_t>(boot_info.initramfs_size));
     device::initialize();
+    pty::initialize();
     boot_screen::show("Preparing display");
     // Elegir el backend de display: cada driver se registra y bind_best corre
     // sus probes por prioridad, quedandose con el primero que reclame el

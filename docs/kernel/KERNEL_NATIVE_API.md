@@ -801,9 +801,11 @@ The calls a platform service needs to run without POSIX
   printing on the rescue system's console, is its consumer; reading the
   console is not there yet.
 - `SXN_SYS_OPEN_DEVICE`, `SXN_SYS_DEVICE_CONTROL` (`0x1014`, `0x1015`): a
-  device by bare name (`gpu0`, `input0`, `serial`; letters and digits only, so
-  the call cannot reach outside `/dev`), then the same control requests the
-  POSIX side sends through `ioctl`. The `SXN_SYS_GFX_*` block stays as the
+  device by bare name (`gpu0`, `input0`, `serial`, or a numbered `pts/N`
+  slave, with no other slash or traversal allowed), then the same control
+  requests the POSIX side sends through `ioctl`. With `ptmx`, the PTY
+  requests allocate a pair, expose its slave and share its window size;
+  they do not yet provide a controlling terminal or data transfer. The `SXN_SYS_GFX_*` block stays as the
   whole-screen path for a simple program; a service driving the hardware uses
   the device.
 - `SXN_SYS_CLOCK` (`0x1016`): monotonic nanoseconds.

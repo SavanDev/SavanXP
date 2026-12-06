@@ -8,6 +8,16 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Linux real-time interval alarms can call a SIGALRM handler.** The first
+  signal slice supports arming and cancelling the alarm, masking it, and
+  returning to the interrupted program. It also fixes sign-extended PTY
+  ioctl requests from musl. [xterm profile](docs/userland/LINUX_XTERM_PROFILE.md#sigalrm-gate)
+
+- **Pseudoterminal pair allocation for SUN, POSIX and Linux.** Open the
+  multiplexer, unlock the numbered slave and share window-size metadata.
+  Byte transport, controlling sessions and signals are not implemented yet.
+  [PTY allocation](docs/userland/LINUX_XTERM_PROFILE.md#pty-allocation-gate)
+
 - **Save screenshots of the desktop as BMP.** Press Print Screen to capture the whole screen,
   or select a rectangle with Win+Shift+S or the Screen Capture icon under Start → Settings.
 

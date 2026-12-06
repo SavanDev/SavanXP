@@ -561,6 +561,20 @@ enum savanxp_ioctl_group {
     SAVANXP_IOCTL_GROUP_POWER = 0x1006,
     SAVANXP_IOCTL_GROUP_CLIPBOARD = 0x1007,
     SAVANXP_IOCTL_GROUP_INPUT = 0x1008,
+    SAVANXP_IOCTL_GROUP_PTY = 0x1009,
+};
+
+/* PTY allocation/size via the same device-control entry point on SUN and
+ * POSIX. GET_NUMBER writes a uint32_t; SET_LOCK reads an int32_t (0 unlocks).
+ * GET_SIZE and SET_SIZE transfer this eight-byte record on either endpoint. */
+enum savanxp_pty_ioctl {
+    PTY_IOC_GET_NUMBER = SAVANXP_IOCTL(SAVANXP_IOCTL_GROUP_PTY, 1),
+    PTY_IOC_SET_LOCK = SAVANXP_IOCTL(SAVANXP_IOCTL_GROUP_PTY, 2),
+    PTY_IOC_GET_SIZE = SAVANXP_IOCTL(SAVANXP_IOCTL_GROUP_PTY, 3),
+    PTY_IOC_SET_SIZE = SAVANXP_IOCTL(SAVANXP_IOCTL_GROUP_PTY, 4),
+};
+struct savanxp_pty_size {
+    uint16_t rows, columns, xpixel, ypixel;
 };
 
 /* The layouts the keyboard core applies (docs/kernel/INPUT.md). ES_LA is

@@ -189,6 +189,8 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   repaint reference, the system call
   and X request matrices traced on Linux with every extension absent, what
   each call meets in the kernel today, and the reference outputs.
+- [`LINUX_XTERM_PROFILE.md`](userland/LINUX_XTERM_PROFILE.md) — L7's pinned
+  Alpine xterm, measured dependencies, PTY and SIGALRM gates, and current blockers.
 - [`NATIVE_APPS.md`](userland/NATIVE_APPS.md) — how to write a SUN program:
   headers, connecting a window, manifests, and the worked examples.
 - [`NIGHTWOOD.md`](userland/NIGHTWOOD.md) — Nightwood, the forest game: the first game

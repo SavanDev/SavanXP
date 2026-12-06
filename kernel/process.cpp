@@ -748,6 +748,10 @@ void wake_waiting_parent(process::Process& child) {
 
 void wake_sleepers(uint64_t current_tick) {
     for (process::Thread& thread : used_thread_slots()) {
+        if (thread.state != process::State::unused && thread.state != process::State::zombie &&
+            thread.process != nullptr && thread.process->life == process::Lifecycle::alive) {
+            subsystem::tick_thread(thread, current_tick);
+        }
         if (thread.state != process::State::sleeping || thread.wake_deadline_ms > current_tick) {
             continue;
         }
@@ -1310,6 +1314,11 @@ void discard_io_object(object::IoObject*& file_ptr) {
     process_assert(file_ptr->header.refcount == 0, "process: discard referenced io object");
     // A file object never installed still holds its node (sx::open_file).
     vfs::Vnode* released = file_ptr->kind == process::HandleKind::vnode ? file_ptr->node : nullptr;
+    if (file_ptr->kind == process::HandleKind::device && file_ptr->device != nullptr &&
+        file_ptr->device->open_state != nullptr) {
+        released = file_ptr->node;
+        if (file_ptr->device->close_state != nullptr) file_ptr->device->close_state(file_ptr->device_state);
+    }
     vfs::close_cursor(file_ptr->cursor);
     memset(file_ptr, 0, sizeof(*file_ptr));
     if (released != nullptr) {
@@ -1617,6 +1626,7 @@ void destroy_io_object(object::Header* header) {
         file_lock::open_file_destroyed(*file);
     }
 
+    vfs::Vnode* released = file->kind == process::HandleKind::vnode ? file->node : nullptr;
     if (file->kind == process::HandleKind::pipe && file->pipe != nullptr) {
         if ((file->open_flags & process::open_read) != 0) {
             process_assert(file->pipe->reader_refs != 0, "process: pipe reader underflow");
@@ -1632,12 +1642,16 @@ void destroy_io_object(object::Header* header) {
     } else if (file->kind == process::HandleKind::device && file->device != nullptr) {
         const uint32_t access = ((file->open_flags & process::open_read) ? object::access_read : 0u) |
             ((file->open_flags & process::open_write) ? object::access_write : 0u);
-        device::close(file->device,access);
+        if (file->device->open_state != nullptr) {
+            released = file->node;
+            if (file->device->close_state != nullptr) file->device->close_state(file->device_state);
+        } else {
+            device::close(file->device, access);
+        }
     } else if (file->kind == process::HandleKind::socket && file->socket != nullptr) {
         net::close_socket(file->socket);
     }
 
-    vfs::Vnode* released = file->kind == process::HandleKind::vnode ? file->node : nullptr;
     vfs::close_cursor(file->cursor);
     memset(file, 0, sizeof(*file));
     // After the handle is gone: the last close of an unlinked file is what
@@ -3321,6 +3335,15 @@ bool handle_avoids_storage(Process& proc, uint64_t handle) {
     }
 }
 
+static SavedContext* prepare_user_return(SavedContext* context) {
+    Thread* const thread = this_cpu().current;
+    if (thread != nullptr && thread->state == State::running && context != nullptr &&
+        (context->cs & 3u) == 3u) {
+        subsystem::prepare_user_resume(*thread, *context);
+    }
+    return context;
+}
+
 SavedContext* handle_syscall(SavedContext* context) {
     // The system call ABI is defined for 64-bit callers only. From 32-bit code
     // the upper halves of the registers are undefined, so none of them is
@@ -3344,7 +3367,7 @@ SavedContext* handle_syscall(SavedContext* context) {
         // VFS-C). Not while a read owns storage: its lookup may be one.
         vfs::trim_if_low();
     }
-    return finish_user_call(caller, subsystem::dispatch(id, context));
+    return prepare_user_return(finish_user_call(caller, subsystem::dispatch(id, context)));
 }
 
 SavedContext* handle_invalid_opcode(SavedContext* context) {
@@ -3376,7 +3399,7 @@ SavedContext* handle_invalid_opcode(SavedContext* context) {
                 storage_safe_point();
                 vfs::trim_if_low();
             }
-            return finish_user_call(caller, trap(context));
+            return prepare_user_return(finish_user_call(caller, trap(context)));
         }
     }
     // The line the ordinary exception path prints, without CR2, which only a
@@ -3445,7 +3468,7 @@ SavedContext* finish_user_call(Thread* caller, SavedContext* result) {
 
 } // namespace
 
-SavedContext* handle_timer_tick(SavedContext* context) {
+static SavedContext* schedule_timer_tick(SavedContext* context) {
     if (this_cpu().current == nullptr) {
         return context;
     }
@@ -3522,6 +3545,10 @@ SavedContext* handle_timer_tick(SavedContext* context) {
 
     this_cpu().current->state = State::ready;
     return choose_next_context(context);
+}
+
+SavedContext* handle_timer_tick(SavedContext* context) {
+    return prepare_user_return(schedule_timer_tick(context));
 }
 
 SavedContext* handle_reschedule_ipi(SavedContext* context) {
