@@ -1,0 +1,8 @@
+name=X.Org cursor bitmap font
+license=Unencumbered glyphs (upstream COPYING)
+origin=https://www.x.org/releases/individual/font/font-cursor-misc-1.0.4.tar.xz
+version=font-cursor-misc 1.0.4
+provenance=X.Org cursor bitmap font
+used-in=Bitmap glyphs and masks compiled into /system/x11d.sxe
+note=The published BDF is retained under vendor/x11-cursor; the portable X11 service uses a generated bitmap table.
+text=vendor/x11-cursor/COPYING

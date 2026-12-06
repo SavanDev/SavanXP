@@ -81,6 +81,163 @@ int main(void) {
     sx11_destroy(c);
     start(c); create(p, 0x200001); w32(p + 36, 1); CHECK(!sx11_feed(c, p, 40));
     CHECK(used == 32 && output[1] == 2 && !c->windows[0].id); sx11_destroy(c);
+    // xterm opens the actual icon font by name, not an arbitrary fallback.
+    start(c);
+    unsigned char open_font[20] = {45, 0, 5}; w32(open_font + 4, 0x200001);
+    w16(open_font + 8, 6); memcpy(open_font + 12, "bogus!", 6);
+    CHECK(!sx11_feed(c, open_font, sizeof(open_font))); CHECK(used == 32 && output[1] == 15);
+    used = 0; open_font[2] = 4; w16(open_font + 8, 5);
+    CHECK(!sx11_feed(c, open_font, 16)); CHECK(used == 32 && output[1] == 16);
+    used = 0; w16(open_font + 8, 4); memcpy(open_font + 12, "NiL2", 4);
+    CHECK(!sx11_feed(c, open_font, 16) && !used);
+    create(p, 0x200001);
+    CHECK(!sx11_feed(c, p, sizeof(p))); CHECK(used == 32 && output[1] == 14);
+    unsigned char font_id[8] = {47, 0, 2}; w32(font_id + 4, 0x200001);
+    used = 0; CHECK(!sx11_feed(c, font_id, sizeof(font_id)));
+    CHECK(used == 3300 && output[0] == 1 && output[2] == 5);
+    CHECK(output[10] == 1 && output[12] == 1 && output[14] == 2);
+    CHECK(output[42] == 255 && output[46] == 21 && output[52] == 2);
+    CHECK(output[56] == 0 && output[57] == 1);
+    CHECK(output[60 + 21 * 8 + 12 * 127 + 4] == 1);
+    CHECK(output[60 + 21 * 8 + 12 * 128 + 4] == 0);
+    CHECK(output[60 + 21 * 8 + 12 * 160 + 4] == 1);
+    used = 0; font_id[0] = 46; CHECK(!sx11_feed(c, font_id, sizeof(font_id)) && !used);
+    font_id[0] = 47; CHECK(!sx11_feed(c, font_id, sizeof(font_id)));
+    CHECK(used == 32 && output[1] == 7);
+    used = 0; CHECK(!sx11_feed(c, p, sizeof(p)) && !used);
+    sx11_destroy(c);
+    // Real source/mask glyphs, window inheritance and ID lifetime.
+    start(c);
+    unsigned char face[20] = {45, 0, 5}; w32(face + 4, 0x200001);
+    w16(face + 8, 6); memcpy(face + 12, "cursor", 6);
+    CHECK(!sx11_feed(c, face, sizeof(face)) && !used);
+    unsigned char glyph[32] = {94, 0, 8}; w32(glyph + 4, 0x200002);
+    w32(glyph + 8, 0x200001); w32(glyph + 12, 0x200001);
+    w16(glyph + 16, 154); w16(glyph + 18, 153);
+    CHECK(!sx11_feed(c, glyph, sizeof(glyph)) && used == 32 && output[1] == 2);
+    used = 0; w16(glyph + 16, 152); w16(glyph + 20, 0x1222); w16(glyph + 30, 0xfffe);
+    CHECK(!sx11_feed(c, glyph, sizeof(glyph)) && !used);
+    struct sx11_cursor* caret = &c->cursors[0];
+    CHECK(caret->id == 0x200002 && caret->glyph == 152 && caret->foreground[0] == 0x1222 && caret->background[2] == 0xfffe);
+    CHECK(caret->width == 9 && caret->height == 16 && caret->hotspot_x == 4 && caret->hotspot_y == 8);
+    unsigned black = 0, white = 0;
+    for (unsigned y = 0; y < caret->height; ++y) {
+        CHECK(!(caret->source[y] & ~caret->mask[y]));
+        black |= caret->source[y]; white |= caret->mask[y] & ~caret->source[y];
+    }
+    CHECK(black && white);
+    create(p, 0x200003);
+    CHECK(!sx11_feed(c, p, sizeof(p)));
+    unsigned char attach_cursor[16] = {2, 0, 4}; w32(attach_cursor + 4, 0x200003);
+    w32(attach_cursor + 8, 1u << 14); w32(attach_cursor + 12, 0x200002);
+    CHECK(!sx11_feed(c, attach_cursor, sizeof(attach_cursor)) && caret->refs == 1);
+    unsigned char map_req[8] = {8, 0, 2}; w32(map_req + 4, 0x200003);
+    CHECK(!sx11_feed(c, map_req, sizeof(map_req)));
+    CHECK(sx11_cursor_at(c, 0x200003, 12, 10) == caret && !sx11_cursor_at(c, 0x200003, -1, 30));
+    unsigned char recolour[20] = {96, 0, 5}; w32(recolour + 4, 0x200002); w16(recolour + 8, 0xbeef);
+    CHECK(!sx11_feed(c, recolour, sizeof(recolour)) && caret->foreground[0] == 0xbeef);
+    unsigned char free_req[8] = {95, 0, 2}; w32(free_req + 4, 0x200002);
+    CHECK(!sx11_feed(c, free_req, sizeof(free_req)) && !caret->id && caret->refs == 1);
+    CHECK(sx11_cursor_at(c, 0x200003, 12, 10) == caret);
+    // A freed cursor ID can name another object, not the older window reference.
+    w16(glyph + 16, 116); w16(glyph + 18, 117);
+    CHECK(!sx11_feed(c, glyph, sizeof(glyph)) && c->cursors[1].id == 0x200002);
+    CHECK(sx11_cursor_at(c, 0x200003, 12, 10)->glyph == 152);
+    create(p, 0x200004); w32(p + 8, 0x200003); w16(p + 12, 30); w16(p + 14, 20);
+    w16(p + 16, 50); w16(p + 18, 40);
+    CHECK(!sx11_feed(c, p, sizeof(p)));
+    w32(map_req + 4, 0x200004); CHECK(!sx11_feed(c, map_req, sizeof(map_req)));
+    CHECK(sx11_cursor_at(c, 0x200003, 40, 30) == caret); // Inherits.
+    w32(attach_cursor + 4, 0x200004); CHECK(!sx11_feed(c, attach_cursor, sizeof(attach_cursor)));
+    CHECK(sx11_cursor_at(c, 0x200003, 40, 30)->glyph == 116);
+    CHECK(sx11_cursor_at(c, 0x200003, 12, 10) == caret);
+    w32(attach_cursor + 4, 0x200003); w32(attach_cursor + 12, 0);
+    CHECK(!sx11_feed(c, attach_cursor, sizeof(attach_cursor)) && !caret->refs);
+    CHECK(!sx11_cursor_at(c, 0x200003, 12, 10));
+    sx11_destroy(c);
+    // xterm uploads its monochrome icon as an XYBitmap. Its bits are
+    // interpreted through GC foreground/background, unlike XYPixmap.
+    start(c);
+    unsigned char icon[16] = {53, 1, 4}; w32(icon + 4, 0x200001);
+    w32(icon + 8, SX11_ROOT); w16(icon + 12, 2); w16(icon + 14, 1);
+    CHECK(!sx11_feed(c, icon, sizeof(icon)));
+    unsigned char icon_gc[24] = {55, 0, 6}; w32(icon_gc + 4, 0x200002);
+    w32(icon_gc + 8, 0x200001); w32(icon_gc + 12, 12); w32(icon_gc + 20, 1);
+    CHECK(!sx11_feed(c, icon_gc, sizeof(icon_gc)));
+    unsigned char icon_image[28] = {72, 0, 7}; w32(icon_image + 4, 0x200001);
+    w32(icon_image + 8, 0x200002); w16(icon_image + 12, 2); w16(icon_image + 14, 1);
+    icon_image[21] = 1; icon_image[24] = 1;
+    CHECK(!sx11_feed(c, icon_image, sizeof(icon_image)) && !used);
+    CHECK(c->pixmaps[0].bitmap.pixels[0] == 0 && c->pixmaps[0].bitmap.pixels[1] == 1);
+    icon_image[1] = 1;
+    CHECK(!sx11_feed(c, icon_image, sizeof(icon_image)) && !used);
+    CHECK(c->pixmaps[0].bitmap.pixels[0] == 1 && c->pixmaps[0].bitmap.pixels[1] == 0);
+    sx11_destroy(c);
+    // The X11 GC keeps its stipple alive independently of the pixmap's XID.
+    // Negative drawing coordinates clip the shape, not the pattern's phase.
+    start(c); create(p, 0x200003); CHECK(!sx11_feed(c, p, sizeof(p)));
+    w16(icon + 14, 2);
+    CHECK(!sx11_feed(c, icon, sizeof(icon)) && !sx11_feed(c, icon_gc, sizeof(icon_gc)));
+    unsigned char pattern[32] = {72, 1, 8}; w32(pattern + 4, 0x200001);
+    w32(pattern + 8, 0x200002); w16(pattern + 12, 2); w16(pattern + 14, 2);
+    pattern[21] = 1; pattern[24] = 1; pattern[28] = 2;
+    CHECK(!sx11_feed(c, pattern, sizeof(pattern)) && !used);
+    unsigned char stipple_gc[40] = {55, 0, 10}; w32(stipple_gc + 4, 0x200004);
+    w32(stipple_gc + 8, 0x200003); w32(stipple_gc + 12, 0x390c);
+    w32(stipple_gc + 16, 0x123456); w32(stipple_gc + 20, 0xa1b2c3);
+    w32(stipple_gc + 24, 3); w32(stipple_gc + 28, 0x200001);
+    w32(stipple_gc + 32, 1); w32(stipple_gc + 36, (uint32_t)-1);
+    CHECK(!sx11_feed(c, stipple_gc, sizeof(stipple_gc)) && !used);
+    CHECK(c->pixmaps[0].refs == 1 && c->gcs[1].stipple == &c->pixmaps[0]);
+    unsigned char free_pixmap[8] = {54, 0, 2}; w32(free_pixmap + 4, 0x200001);
+    CHECK(!sx11_feed(c, free_pixmap, sizeof(free_pixmap)) && !used);
+    CHECK(!c->pixmaps[0].id && c->pixmaps[0].bitmap.pixels);
+    CHECK(!sx11_feed(c, icon, sizeof(icon)) && c->pixmaps[1].id == 0x200001);
+    unsigned char pattern_rect[20] = {70, 0, 5}; w32(pattern_rect + 4, 0x200003);
+    w32(pattern_rect + 8, 0x200004); w16(pattern_rect + 12, (unsigned)-1);
+    w16(pattern_rect + 14, (unsigned)-1); w16(pattern_rect + 16, 5); w16(pattern_rect + 18, 4);
+    CHECK(!sx11_feed(c, pattern_rect, sizeof(pattern_rect)) && !used);
+    const uint32_t* pixels = c->windows[0].bitmap.pixels;
+    const unsigned pitch = c->windows[0].bitmap.info.pitch / 4;
+    CHECK((pixels[0] & 0xffffffu) == 0x123456 && (pixels[1] & 0xffffffu) == 0xa1b2c3);
+    CHECK((pixels[pitch] & 0xffffffu) == 0xa1b2c3 && (pixels[pitch + 1] & 0xffffffu) == 0x123456);
+    CHECK((pixels[4] & 0xffffffu) == 0xffffff);
+    unsigned char change[20] = {56, 0, 5}; w32(change + 4, 0x200004);
+    w32(change + 8, 4 | (1u << 11)); w32(change + 12, 0x2468ac); w32(change + 16, 0x200100);
+    CHECK(!sx11_feed(c, change, sizeof(change)) && used == 32 && output[1] == 4);
+    CHECK(c->gcs[1].foreground == 0x123456 && c->pixmaps[0].refs == 1);
+    used = 0; change[2] = 4; w32(change + 8, 1u << 8); w32(change + 12, 2);
+    CHECK(!sx11_feed(c, change, 16) && !used);
+    unsigned char pattern_arc[24] = {71, 0, 6}; w32(pattern_arc + 4, 0x200003); w32(pattern_arc + 8, 0x200004);
+    w16(pattern_arc + 12, 10); w16(pattern_arc + 14, 10);
+    w16(pattern_arc + 16, 6); w16(pattern_arc + 18, 6); w16(pattern_arc + 22, 360 * 64);
+    CHECK(!sx11_feed(c, pattern_arc, sizeof(pattern_arc)));
+    CHECK((pixels[12 * pitch + 12] & 0xffffffu) == 0x123456);
+    CHECK((pixels[12 * pitch + 13] & 0xffffffu) == 0xffffff); // Zero bit is transparent.
+    CHECK((pixels[10 * pitch + 10] & 0xffffffu) == 0xffffff); // Outside ellipse.
+    w32(change + 8, 1u << 11); w32(change + 12, 0x200001);
+    CHECK(!sx11_feed(c, change, 16) && !used);
+    CHECK(!c->pixmaps[0].bitmap.pixels && c->pixmaps[1].refs == 1);
+    unsigned char free_gc[8] = {60, 0, 2}; w32(free_gc + 4, 0x200004);
+    CHECK(!sx11_feed(c, free_pixmap, sizeof(free_pixmap)) && c->pixmaps[1].bitmap.pixels);
+    CHECK(!sx11_feed(c, free_gc, sizeof(free_gc)) && !c->pixmaps[1].bitmap.pixels);
+    sx11_destroy(c);
+    // Xt's atom burst and the font properties share the same table.
+    // Existing names remain resolvable at capacity; new ones fail cleanly.
+    start(c);
+    unsigned char intern[12] = {16, 0, 3, 0, 4};
+    memcpy(intern + 8, "a000", 4);
+    for (unsigned i = 0; i < SX11_MAX_ATOMS; ++i) {
+        intern[9] = '0' + i / 100; intern[10] = '0' + i / 10 % 10; intern[11] = '0' + i % 10;
+        used = 0;
+        CHECK(!sx11_feed(c, intern, sizeof(intern)) && used == 32 && output[0] == 1);
+        CHECK(output[8] == 69 + i);
+    }
+    used = 0; intern[8] = 'b';
+    CHECK(!sx11_feed(c, intern, sizeof(intern)) && output[0] == 0 && output[1] == 11);
+    memcpy(intern + 8, "a000", 4); intern[1] = 1; used = 0;
+    CHECK(!sx11_feed(c, intern, sizeof(intern)) && output[0] == 1 && output[8] == 69);
+    sx11_destroy(c);
     // Sequence numbers on the wire wrap at 16 bits.
     start(c);
     unsigned char noop[4] = {127, 0, 1, 0};

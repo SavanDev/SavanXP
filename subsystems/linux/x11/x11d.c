@@ -15,7 +15,8 @@ struct desktop {
     struct sx11_client protocol;
     uint32_t mapped;
     char title[128];
-    int dirty;
+    int dirty, pointer_x, pointer_y;
+    uint32_t cursor_hint;
 };
 static int send_reply(void* opaque, const void* bytes, size_t count) {
     (void)opaque;
@@ -47,6 +48,13 @@ static int map_window(void* opaque, struct sx11_window* w) {
         (void)sxn_wait_one(d->wm.wake_fd, 10);
     }
     strcpy(d->title, w->title);
+    struct savanxp_wm_desktop_pointer pointer = {0};
+    d->pointer_x = d->pointer_y = -1;
+    if (sxnwm_query_pointer(&d->wm, &pointer) == 0) {
+        d->pointer_x = pointer.x - pointer.origin_x;
+        d->pointer_y = pointer.y - pointer.origin_y;
+    }
+    d->cursor_hint = UINT32_MAX;
     d->mapped = w->id; w->host = d; d->dirty = 1; return 0;
 }
 static void destroy_window(void* opaque, struct sx11_window* w) {
@@ -81,6 +89,26 @@ static int pointer(void* opaque, struct sx11_window* w, int* rx, int* ry, int* w
         (p.buttons & SAVANXP_MOUSE_BUTTON_RIGHT ? 1u << 10 : 0);
     return 0;
 }
+// Let native cursor themes draw the role while the pointer is over this
+// window; x11d retains actual X11 bitmaps, hotspots and colours internally.
+static uint32_t native_cursor(unsigned glyph) {
+    switch (glyph) {
+    case 52: return SAVANXP_CURSOR_MOVE;          // fleur
+    case 58: case 60: return SAVANXP_CURSOR_LINK; // hand1, hand2
+    case 108: return SAVANXP_CURSOR_RESIZE_H;     // sb_h_double_arrow
+    case 116: return SAVANXP_CURSOR_RESIZE_V;     // sb_v_double_arrow
+    case 150: return SAVANXP_CURSOR_WAIT;         // watch
+    case 152: return SAVANXP_CURSOR_TEXT;         // xterm
+    default: return SAVANXP_CURSOR_ARROW;
+    }
+}
+static void update_cursor(struct desktop* d) {
+    if (!d->mapped) return;
+    const struct sx11_cursor* shape = sx11_cursor_at(&d->protocol, d->mapped, d->pointer_x, d->pointer_y);
+    const uint32_t hint = shape ? native_cursor(shape->glyph) : SAVANXP_CURSOR_ARROW;
+    if (hint != d->cursor_hint && sxnwm_set_cursor_shape(&d->wm, hint) == 0) d->cursor_hint = hint;
+}
+
 static void paint(struct desktop* d) {
     if (!d->dirty || !d->mapped || !sxnwm_idle(&d->wm)) return;
     struct sx11_window* w = 0;
@@ -128,11 +156,17 @@ static int worker(void) {
         }
         if (d->mapped && sxnwm_close_requested(&d->wm) && sx11_close_window(&d->protocol, d->mapped)) break;
         struct savanxp_wm_event event;
-        while (sxnwm_poll_input(&d->wm, &event) == 0) { /* Xclient polls the pointer. */ }
+        while (sxnwm_poll_input(&d->wm, &event) == 0) {
+            if (event.window_id == 0 && event.kind == SAVANXP_WM_EVENT_POINTER) {
+                d->pointer_x = event.payload.pointer.x;
+                d->pointer_y = event.payload.pointer.y;
+            }
+        }
         while ((n = sxn_read(0, bytes, sizeof(bytes))) > 0)
             if ((result = sx11_feed(&d->protocol, bytes, n)) != 0) break;
         if (!n) { result = sx11_finish(&d->protocol); break; }
         if (n < 0 && n != -SAVANXP_EAGAIN) { result = -1; break; }
+        update_cursor(d);
         paint(d);
         const int32_t handles[2] = {0, d->wm.wake_fd};
         (void)sxn_wait_many(handles, 2, 10);

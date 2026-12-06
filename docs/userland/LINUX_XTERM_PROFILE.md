@@ -86,6 +86,27 @@ An interactive SavanXP smoke must check visible command output, shell
 response to a resize, clean close when the shell exits, and resource
 recovery across relaunch. The version probe alone is not that smoke.
 
+## Font work: initial slice
+
+The three font roles in the reference are separate: an icon-label font,
+a cursor font and terminal text. None should silently resolve to another.
+
+The initial implementation adds bounded font IDs and `OpenFont`,
+`QueryFont` and `CloseFont` for `nil2`. The metrics come from
+[X.Org font-misc-misc 1.1.3](https://www.x.org/releases/individual/font/font-misc-misc-1.1.3.tar.xz),
+whose COPYING dedicates the font material to the public domain. This
+slice uses the installed PCF's metrics and properties, not X.Org server
+code or a substitute face. The Alpine `nil2.pcf.gz` reference has SHA-256
+`fbb117cc84c0fda12fda80f6233776eff8f655a90edadbe979fb798786dc1e44`. The host protocol test checks matching,
+unknown names, malformed requests, ID ownership and reclamation, and
+the returned character bounds.
+
+Retesting the unchanged binary on SavanXP reached requests 8 and 9
+without an X error. It then stopped with `Error 14, errno 38` and
+`Reason: spawn: open() failed on /dev/tty`. The corresponding Linux
+reference takes the Unix98 PTY path and can continue. The allocation work
+below distinguishes the normal no-controlling-TTY result from the fatal
+failure that xterm reports under the same label.
 
 ## PTY allocation gate
 
@@ -159,3 +180,68 @@ Verification for the alarm slice: build/shared-library check, native/system
 smokes, Linux hello (including the new alarm fixture), Linux restart, and
 the host X11 protocol test passed on this run. The guest tests were run
 under QEMU/TCG over serial.
+
+## Cursor-font gate
+
+The post-PTY guest trace reaches six successive glyph cursors from the
+`cursor` font: 116/117, 108/109, 114/115, 106/107, 110/111 and 112/113.
+Each odd glyph is the mask for the preceding scrollbar shape. The
+Alpine reference subsequently asks for 152/153 (the text pointer).
+Use the X.Org glyph and mask data, with origins aligned at the hotspot.
+Keep cursor resources alive if a window retains one after `FreeCursor`.
+The native window manager has themed cursor roles, not an app-supplied
+bitmap interface; the adapter maps the X11 shape to the nearest role.
+
+The implementation derived the 154 glyphs from the pinned upstream BDF
+(see `vendor/x11-cursor/` for the source and notice). The portable engine
+keeps the foreground/background, source pixels, mask and hotspot, and
+retains cursor resources until all attached windows release them. It
+resolves inheritance into mapped children. The desktop uses themed roles
+for display; arbitrary X recoloring is retained in the engine but does
+not recolor the native theme.
+
+The same unchanged xterm passed its six startup cursor requests. Its
+next request was the 2x2 monochrome `XYBitmap` icon upload. This is now
+supported on depth-one pixmaps with GC foreground/background selection.
+The failure at that stage was request 21, `CreateGC` with value-mask
+`0x908`: a background color, `FillOpaqueStippled` and a stipple pixmap.
+No usable xterm window appeared. Treat the stipple as a live GC resource;
+ignoring the mask just to get closer to the next request would give
+incorrect pixels.
+
+Verification: build/shared-library and license-notice checks passed.
+The portable X11 test passed with ASan/UBSan (leak checking unavailable
+on this host). Linux hello and restart smokes passed over serial. Xeyes
+matched the reference pixels and passed pointer movement, resize, close,
+relaunch and restart in QEMU using QMP over stdio.
+
+## Stipple gate
+
+Install the measured fill style and one-bit pixmap in the GC. Let the
+pattern repeat from the drawable-local tile/stipple origin; one bits use
+the foreground and zero bits use the background in opaque mode. Keep the
+pixmap alive after its XID is freed until the last GC releases it. Verify
+the pixels and resource lifetime independently, then retry unchanged xterm.
+
+The engine applies opaque and transparent stipples to rectangles and
+full ellipses. The host test checks colors, negative origins, clipping,
+transparent zero bits, invalid updates without partial mutation,
+and pixmap lifetime across `FreePixmap` and reuse of the same XID.
+
+xterm passed request 21 with the new implementation. It briefly exhausted
+the previous 32-entry atom budget during Xt startup (request 33,
+`InternAtom`). A bounded 128-entry table covers both the font-property and
+Xt name sets. The protocol test checks lookup and clean failure at its
+limit.
+
+The unchanged binary then sent request 45: `CreateWindow` with
+attributes `0x281a`, a 1x1 starting geometry and event mask `0x620032`.
+The engine rejects the mask with `BadValue`; the missing event bits are
+`KeyRelease`, `EnterWindow`, `LeaveWindow`, and `FocusChange`.
+Install real X11 input/focus dispatch rather than accepting those bits
+and never delivering their events. No xterm window was mapped on this run.
+
+Verification: the build, the license and X11 host tests, and the X11
+ASan/UBSan run (without leak checking) passed. Linux hello and restart
+passed in QEMU. The original Xeyes passed its four runs across two boots,
+including the pixel, pointer, resize and close comparisons.

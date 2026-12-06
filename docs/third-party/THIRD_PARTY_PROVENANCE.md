@@ -491,6 +491,16 @@ musl from `https://musl.libc.org/releases/`, and util-linux (libuuid) from
 
 ## Content and assets in the image
 
+### X.Org cursor bitmap font
+
+- Origin: [X.Org font-cursor-misc 1.0.4](https://www.x.org/releases/individual/font/font-cursor-misc-1.0.4.tar.xz)
+- Pinned file: `cursor.bdf`, SHA-256 `308e987d461e1458860e179467924566d7a0e1c4c7046d8abe0cb86271e6ca53`.
+- Versioned: yes, unchanged BDF and COPYING under `vendor/x11-cursor/`.
+- License reviewed: the upstream COPYING describes the glyphs as
+  unencumbered. The image carries that notice.
+- Distributed form: the generated glyph table in `/system/x11d.sxe`, for
+  source and mask bitmaps in the Linux X11 compatibility profile.
+
 ### Freedoom
 
 - Origin: https://freedoom.github.io
