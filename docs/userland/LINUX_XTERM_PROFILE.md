@@ -403,6 +403,9 @@ the new dimensions after receiving SIGWINCH.
 
 Closing the last master descriptor detaches the terminal and signals
 the session leader and foreground group with SIGHUP and SIGCONT.
+Closing a controlling PTY discards unread slave input. A raw PTY
+without a controlling session still lets the slave drain its queued
+input before EOF, including through the native device API.
 The scope is the attached session, not every process, and the normal
 signal dispositions still apply. The process fixture checks that a
 default SIGHUP ends a job even if it is waiting on a pipe. An ignored

@@ -96,10 +96,14 @@ void close_endpoint(uint64_t state) {
             vfs::unpublish_device(*pair.published);
             pair.published = nullptr;
         }
-        if (pair.session && g_terminal_hangup) g_terminal_hangup(pair.session, pair.foreground_group);
+        // Only the Linux subsystem claims controlling PTYs. Raw endpoints
+        // must still let the slave drain its queued input before EOF.
+        if (pair.session) {
+            if (g_terminal_hangup) g_terminal_hangup(pair.session, pair.foreground_group);
+            pair.to_slave.head = pair.to_slave.size = pair.committed = 0;
+            pair.line_end_without_bytes = false;
+        }
         pair.session = pair.foreground_group = 0;
-        pair.to_slave.head = pair.to_slave.size = pair.committed = 0;
-        pair.line_end_without_bytes = false;
     } else {
         if (--pair.slave_opens == 0) {
             pair.to_slave.size = pair.to_slave.head = pair.committed = 0;
