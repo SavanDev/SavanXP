@@ -1,0 +1,8 @@
+name=X.Org 6x13 terminal bitmap fonts
+license=Public Domain (upstream COPYING)
+origin=https://www.x.org/releases/individual/font/font-misc-misc-1.1.3.tar.xz
+version=font-misc-misc 1.1.3 (Alpine 1.1.3-r1)
+provenance=X.Org 6x13 terminal bitmap fonts
+used-in=Regular and bold terminal glyphs compiled into /system/x11d.sxe
+note=The unchanged Latin-1 PCFs and their hashes are retained under vendor/x11-fixed and in the table generator.
+text=vendor/x11-fixed/COPYING

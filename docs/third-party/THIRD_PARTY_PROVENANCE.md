@@ -501,6 +501,17 @@ musl from `https://musl.libc.org/releases/`, and util-linux (libuuid) from
 - Distributed form: the generated glyph table in `/system/x11d.sxe`, for
   source and mask bitmaps in the Linux X11 compatibility profile.
 
+### X.Org 6x13 terminal bitmap fonts
+
+- Origin: [X.Org font-misc-misc 1.1.3](https://www.x.org/releases/individual/font/font-misc-misc-1.1.3.tar.xz).
+- Versioned: the regular and bold ISO8859-1 PCFs from Alpine
+  `font-misc-misc-1.1.3-r1`, upstream COPYING, and source provenance in
+  `vendor/x11-fixed/`. The generator pins both file hashes.
+- License reviewed: public domain, from upstream COPYING and the font metadata.
+- Decision: adopt only these two bitmap faces, not a runtime PCF parser.
+- Distributed in: precomputed glyphs and metrics compiled into `/system/x11d.sxe`,
+  with the notice `assets/licenses/x11-fixed-font.notice`.
+
 ### Freedoom
 
 - Origin: https://freedoom.github.io

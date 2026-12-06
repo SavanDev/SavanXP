@@ -625,9 +625,9 @@ resolves the ELF dependencies. The Alpine reference traces an interactive
 shell. On SavanXP the binary now passes the initial alarm probe,
 allocates a PTY, creates its X11 startup cursors, and creates the opaque
 stipple GC. It can now create its initial X window with key, pointer and
-focus subscriptions. The first terminal font request, `OpenFont("fixed")`,
-is the measured blocker before it can draw the window. The work follows
-the same process as L0 for Xeyes:
+focus subscriptions and open its regular and bold terminal fonts. It now
+reaches `GetProperty(WM_NORMAL_HINTS)`, before its terminal widget can be
+mapped. The work follows the same process as L0 for Xeyes:
 
 1. **Inventory.** Pin the package and its runtime closure, record its system
    calls, ioctls and X requests and extensions with the L0 tooling
@@ -649,8 +649,8 @@ inventory:
   controlling sessions and resize signals remain.
 - The shell profile and S3 signals below.
 - Text in `x11d`: the recorded default uses core bitmap fonts (`fixed`
-  and a bold XLFD match). The cursor and icon faces are not terminal fonts.
-  Xft over RENDER is outside this gate.
+  and a bold XLFD match), now available with core ImageText. The cursor and
+  icon faces are not terminal fonts. Xft over RENDER is outside this gate.
 
 The other profiles, each still waiting for a consumer of its own:
 

@@ -70,9 +70,83 @@ static void test_input(struct sx11_client* c) {
     sx11_destroy(c);
     maps = destroys = presents = 0;
 }
+static unsigned wire16(const unsigned char* p) { return p[0] | p[1] << 8; }
+static unsigned wire32(const unsigned char* p) { return wire16(p) | wire16(p + 2) << 16u; }
+static void open_font(struct sx11_client* c, unsigned fid, const char* name) {
+    unsigned char req[100] = {45};
+    const size_t n = strlen(name), len = 12 + ((n + 3) & ~(size_t)3);
+    CHECK(len <= sizeof(req)); w16(req + 2, len / 4); w32(req + 4, fid); w16(req + 8, n);
+    memcpy(req + 12, name, n);
+    used = 0; CHECK(!sx11_feed(c, req, len));
+}
+static void test_fixed_font(struct sx11_client* c) {
+    const unsigned win = 0x200001, normal = 0x200002, bold = 0x200003, g = 0x200004;
+    const char normal_name[] = "-Misc-Fixed-Medium-R-SemiCondensed--13-120-75-75-C-60-ISO8859-1";
+    const char bold_name[] = "-Misc-Fixed-Bold-R-SemiCondensed--13-120-75-75-C-60-ISO8859-1";
+    const char* names[] = {normal_name, bold_name};
+    start(c);
+    unsigned char p[40]; create(p, win); CHECK(!sx11_feed(c, p, sizeof(p)));
+    open_font(c, normal, "FiXeD"); CHECK(!used);
+    open_font(c, bold, "-Misc-Fixed-bold-R-*-*-13-120-75-75-C-60-ISO8859-1"); CHECK(!used);
+    open_font(c, g, "-Misc-Fixed-Medium-R-*-*-13-120-75-75-C-60-ISO10646-1");
+    CHECK(used == 32 && output[1] == 15);
+    unsigned char id_req[8] = {47, 0, 2};
+    for (unsigned i = 0; i < 2; ++i) {
+        used = 0; w32(id_req + 4, normal + i);
+        CHECK(!sx11_feed(c, id_req, sizeof(id_req)));
+        CHECK(used == (i ? 3308 : 3316) && output[0] == 1 && wire32(output + 4) * 4 + 32 == used);
+        CHECK(wire16(output + 42) == 255 && wire16(output + 52) == 11 && wire16(output + 54) == 2);
+        uint32_t name_atom = 0;
+        for (unsigned j = 0; j < wire16(output + 46); ++j)
+            if (wire32(output + 60 + 8*j) == 18) name_atom = wire32(output + 64 + 8*j);
+        CHECK(name_atom > 68);
+        unsigned char name_req[8] = {17, 0, 2}; w32(name_req + 4, name_atom);
+        used = 0; CHECK(!sx11_feed(c, name_req, sizeof(name_req)));
+        const unsigned len = wire16(output + 8);
+        CHECK(len == strlen(names[i]) && !memcmp(output + 32, names[i], len));
+        w32(name_req + 4, 0x12345678); used = 0;
+        CHECK(!sx11_feed(c, name_req, sizeof(name_req)) && used == 32 && output[1] == 5);
+    }
+    unsigned char gc_req[28] = {55, 0, 7};
+    w32(gc_req + 4, g); w32(gc_req + 8, win); w32(gc_req + 12, 12 | (1u << 14));
+    w32(gc_req + 16, 0x123456); w32(gc_req + 20, 0xf0f1f2); w32(gc_req + 24, bold);
+    used = 0; CHECK(!sx11_feed(c, gc_req, sizeof(gc_req)) && !used);
+    id_req[0] = 46; w32(id_req + 4, bold); CHECK(!sx11_feed(c, id_req, sizeof(id_req)) && !used);
+    open_font(c, bold, "fixed"); CHECK(!used); // Reused ID must not change the GC's bold face.
+    id_req[0] = 47; w32(id_req + 4, g);
+    CHECK(!sx11_feed(c, id_req, sizeof(id_req)) && used == 3308);
+    unsigned char update[16] = {56, 0, 4}; w32(update + 4, g); w32(update + 8, 1u << 14);
+    w32(update + 12, 0x20000f); used = 0;
+    CHECK(!sx11_feed(c, update, sizeof(update)) && used == 32 && output[1] == 7);
+
+    unsigned char draw[20] = {76, 2, 5}; w32(draw + 4, win); w32(draw + 8, g);
+    w16(draw + 12, 3); w16(draw + 14, 15); draw[16] = 'A'; draw[17] = ' ';
+    used = 0; CHECK(!sx11_feed(c, draw, sizeof(draw)) && !used);
+    const struct sx_bitmap* bmp = &c->windows[0].bitmap;
+    const unsigned stride = bmp->info.pitch / 4;
+    static const uint8_t bold_a[13] = {0, 0, 12, 30, 51, 51, 51, 63, 51, 51, 51, 0, 0};
+    for (unsigned y = 0; y < 13; ++y) {
+        const uint32_t* row = bmp->pixels + (4 + y) * stride;
+        CHECK((row[2] & 0xffffff) == 0xffffff && (row[15] & 0xffffff) == 0xffffff);
+        for (unsigned x = 0; x < 12; ++x)
+            CHECK((row[3 + x] & 0xffffff) ==
+                   (x < 6 && (bold_a[y] & (32u >> x)) ? 0x123456 : 0xf0f1f2));
+    }
+    // 16-bit ImageText uses CHAR2B; an unmapped code falls back to char 0.
+    w32(update + 12, normal); CHECK(!sx11_feed(c, update, sizeof(update)) && !used);
+    draw[0] = 77; draw[1] = 2; w16(draw + 12, -2); w16(draw + 14, 11);
+    draw[16] = 0; draw[17] = 'A'; draw[18] = 0x01; draw[19] = 0;
+    CHECK(!sx11_feed(c, draw, sizeof(draw)) && !used);
+    CHECK((bmp->pixels[2 * stride] & 0xffffff) == 0x123456); // normal A row 2, col 2
+    CHECK((bmp->pixels[2 * stride + 4] & 0xffffff) == 0x123456); // char 0 row 2, col 0
+    draw[1] = 3; CHECK(!sx11_feed(c, draw, sizeof(draw)) && used == 32 && output[1] == 16);
+    sx11_destroy(c);
+    maps = destroys = presents = 0;
+}
 int main(void) {
     struct sx11_client* c = malloc(sizeof(*c)); CHECK(c);
     test_input(c);
+    test_fixed_font(c);
     unsigned char p[40];
     for (unsigned split = 0; split <= 40; ++split) {
         start(c); create(p, 0x200001);
@@ -329,5 +403,5 @@ int main(void) {
     CHECK(frame[14 * 22 + 14] == 0xffffff && frame[15 * 22 + 15] == 0);
     CHECK(frame[19 * 22 + 19] == 0 && frame[20 * 22] == 0xdeadbeef && frame[19 * 22 + 20] == 0xdeadbeef);
     sx11_destroy(c); CHECK(!c->windows[0].id && !c->windows[1].id);
-    free(c); puts("X11 PROTOCOL PASS: fragments, truncation, lengths, IDs, pixmaps, child clipping, resize and teardown"); return 0;
+    free(c); puts("X11 PROTOCOL PASS: framing, IDs, drawing, fonts, input, resize and teardown"); return 0;
 }

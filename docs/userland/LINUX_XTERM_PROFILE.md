@@ -268,3 +268,30 @@ does not include that terminal face, and startup ends with "unable to locate
 a suitable font." The `chown` errors printed afterward are on cleanup; PTY
 transport and shell/session support remain separate gates. No xterm window
 is drawn yet.
+
+
+## Terminal font gate
+
+The alias `fixed` opens the regular X.Org 6×13 Latin-1 PCF; Xt's bold
+wildcard matches the corresponding bold face. Both fonts were taken
+unchanged from Alpine's `font-misc-misc-1.1.3-r1`, with upstream public
+domain COPYING. A table generator records the original glyphs, ink metrics
+and font properties. No PCF parser runs in x11d.
+
+`GetAtomName` resolves the canonical font names, and a GC selects the
+immutable face independently of the lifetime of the originating font ID.
+Window `ImageText8` and `ImageText16` paint opaque six-pixel cells at the
+given baseline, using the defined replacement glyph outside this character
+set. The two-byte wire operation does not imply Unicode font support.
+Host tests check font queries, GC lifetime, clipping and fallback; a
+separate Linux X11 probe in QEMU matched the regular and bold PCFs pixel
+for pixel on the native desktop.
+
+In QEMU the unchanged xterm passed requests 58–64 (both face loads, queries,
+names and the font-bearing graphics context), then made its text cursor.
+It first received `BadImplementation` at request 69:
+`GetProperty(WM_NORMAL_HINTS, WM_SIZE_HINTS)` on the shell window. The port
+currently recognizes that hint on write but does not retain it for reading.
+The terminal-widget window path also needs pointer button/motion selection
+and window attribute/geometry queries; the original xterm still does not
+draw a window. Shell and PTY byte I/O are separate gates.

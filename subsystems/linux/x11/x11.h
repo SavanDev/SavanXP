@@ -34,7 +34,7 @@ struct sx11_pixmap { uint32_t id; uint16_t width, height, refs; struct sx_bitmap
 struct sx11_gc {
     uint32_t id, foreground, background, depth;
     int16_t stipple_x, stipple_y;
-    uint8_t fill_style;
+    uint8_t fill_style, font_face;
     struct sx11_pixmap* stipple;
 };
 struct sx11_atom { char name[128]; uint32_t id; };

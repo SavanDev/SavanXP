@@ -8,6 +8,10 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Linux X11 clients can draw text in the regular and bold 6×13 terminal fonts.**
+  The `fixed` alias and core font queries use the original X.Org glyphs.
+  [xterm profile](docs/userland/LINUX_XTERM_PROFILE.md#terminal-font-gate)
+
 - **Linux X11 clients can receive key, pointer crossing and focus events.**
   Key presses and releases use a basic core keymap. The desktop controls input
   routing. [xterm profile](docs/userland/LINUX_XTERM_PROFILE.md#input-events-gate)
@@ -33,7 +37,7 @@ changes not released yet; each released version has its own file in
   [PTY allocation](docs/userland/LINUX_XTERM_PROFILE.md#pty-allocation-gate)
 
 - **The Linux X11 service recognizes the `nil2` icon font.** Clients can open,
-  query and close the face; xterm's terminal text and shell are not yet supported.
+  query and close this separate icon-label face.
   [xterm profile](docs/userland/LINUX_XTERM_PROFILE.md)
 
 - **Save screenshots of the desktop as BMP.** Press Print Screen to capture the whole screen,

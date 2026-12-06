@@ -412,7 +412,10 @@ the connection ends. Disconnect frees the connection's windows and bitmaps.
 The xterm input slice adds core key presses/releases, enter/leave and
 focus transitions from the native desktop, and a basic key/modifier map.
 It is limited to mapped windows hosted by that worker, not a general
-X11 input server. See the [xterm profile](LINUX_XTERM_PROFILE.md#input-events-gate).
+X11 input server. The terminal-font slice adds regular and bold X.Org 6×13
+core fonts, their metrics and names, GC font selection, and window
+`ImageText8`/`ImageText16` for that single-byte character set. See the
+[xterm profile](LINUX_XTERM_PROFILE.md#terminal-font-gate).
 
 The desktop adapter supports one mapped top-level window per X client,
 with up to eight workers including launch leases. A second top-level is

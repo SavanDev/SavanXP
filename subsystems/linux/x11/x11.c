@@ -51,6 +51,8 @@ static struct sx11_pixmap* pixmap(struct sx11_client* c, uint32_t id) {
     for (unsigned i = 0; i < SX11_MAX_PIXMAPS; ++i) if (id && c->pixmaps[i].id == id) return &c->pixmaps[i];
     return 0;
 }
+enum { FONT_NIL = 1, FONT_CURSOR, FONT_FIXED, FONT_FIXED_BOLD };
+static struct sx11_font* font(struct sx11_client* c, uint32_t id);
 enum { FILL_SOLID = 0, FILL_TILED = 1, FILL_STIPPLED = 2, FILL_OPAQUE_STIPPLED = 3 };
 static void retire_pixmap(struct sx11_pixmap* pm) {
     if (pm->id || pm->refs) return;
@@ -67,7 +69,7 @@ static void release_stipple(struct sx11_gc* g) {
 static uint8_t set_gc_values(struct sx11_client* c, struct sx11_gc* g, uint32_t mask,
                              const unsigned char* values, uint32_t* bad) {
     const uint32_t supported = (1u << 2) | (1u << 3) | (1u << 8) | (1u << 11) |
-                               (1u << 12) | (1u << 13) | (1u << 16);
+                               (1u << 12) | (1u << 13) | (1u << 14) | (1u << 16);
     if (mask & ~supported) { *bad = mask; return 2; }
     struct sx11_gc next = *g;
     for (unsigned bit = 0; bit <= 16; ++bit) if (mask & (1u << bit)) {
@@ -86,6 +88,14 @@ static uint8_t set_gc_values(struct sx11_client* c, struct sx11_gc* g, uint32_t 
             break;
         case 12: next.stipple_x = (int16_t)value; break;
         case 13: next.stipple_y = (int16_t)value; break;
+        case 14: {
+            struct sx11_font* f = font(c, value);
+            if (!f) { *bad = value; return 7; }
+            // The face is immutable and lives for the server's lifetime, even
+            // after its original resource ID is freed or reused.
+            next.font_face = f->face;
+            break;
+        }
         case 16:
             // This profile has no copy requests that emit GraphicsExposure.
             if (value > 1) { *bad = value; return 2; }
@@ -104,7 +114,6 @@ static int valid_atom(struct sx11_client* c, uint32_t id) {
     for (unsigned i = 0; i < SX11_MAX_ATOMS; ++i) if (id && c->atoms[i].id == id) return 1;
     return 0;
 }
-enum { FONT_NIL = 1, FONT_CURSOR };
 static struct sx11_font* font(struct sx11_client* c, uint32_t id) {
     for (unsigned i = 0; i < SX11_MAX_FONTS; ++i)
         if (id && c->fonts[i].id == id) return &c->fonts[i];
@@ -124,15 +133,29 @@ static void set_window_cursor(struct sx11_client* c, struct sx11_window* w, stru
     w->cursor_slot = shape ? (uint8_t)(shape - c->cursors + 1) : 0;
     if (shape) ++shape->refs;
 }
+/* X11 core predefined atoms, indexed by their protocol IDs. */
+static const char* const predefined_atoms[] = {
+    0, "PRIMARY", "SECONDARY", "ARC", "ATOM", "BITMAP", "CARDINAL", "COLORMAP", "CURSOR",
+    "CUT_BUFFER0", "CUT_BUFFER1", "CUT_BUFFER2", "CUT_BUFFER3",
+    "CUT_BUFFER4", "CUT_BUFFER5", "CUT_BUFFER6", "CUT_BUFFER7",
+    "DRAWABLE", "FONT", "INTEGER", "PIXMAP", "POINT", "RECTANGLE", "RESOURCE_MANAGER",
+    "RGB_COLOR_MAP", "RGB_BEST_MAP", "RGB_BLUE_MAP", "RGB_DEFAULT_MAP", "RGB_GRAY_MAP", "RGB_GREEN_MAP", "RGB_RED_MAP",
+    "STRING", "VISUALID", "WINDOW", "WM_COMMAND", "WM_HINTS", "WM_CLIENT_MACHINE",
+    "WM_ICON_NAME", "WM_ICON_SIZE", "WM_NAME", "WM_NORMAL_HINTS", "WM_SIZE_HINTS", "WM_ZOOM_HINTS",
+    "MIN_SPACE", "NORM_SPACE", "MAX_SPACE", "END_SPACE", "SUPERSCRIPT_X", "SUPERSCRIPT_Y",
+    "SUBSCRIPT_X", "SUBSCRIPT_Y", "UNDERLINE_POSITION", "UNDERLINE_THICKNESS", "STRIKEOUT_ASCENT", "STRIKEOUT_DESCENT",
+    "ITALIC_ANGLE", "X_HEIGHT", "QUAD_WIDTH", "WEIGHT", "POINT_SIZE", "RESOLUTION",
+    "COPYRIGHT", "NOTICE", "FONT_NAME", "FAMILY_NAME", "FULL_NAME", "CAP_HEIGHT", "WM_CLASS", "WM_TRANSIENT_FOR",
+};
+_Static_assert(sizeof(predefined_atoms) / sizeof(*predefined_atoms) == 69, "X11 predefined atoms");
+static const char* atom_name(const struct sx11_client* c, uint32_t id) {
+    if (id < 69) return predefined_atoms[id];
+    const unsigned slot = id - 69;
+    return slot < SX11_MAX_ATOMS && c->atoms[slot].id == id ? c->atoms[slot].name : 0;
+}
 static uint32_t atom(struct sx11_client* c, const unsigned char* name, size_t length, int create) {
-    static const struct { const char* name; uint32_t id; } predefined[] = {
-        {"ATOM", 4}, {"STRING", 31}, {"WM_NAME", 39}, {"WM_ICON_NAME", 37},
-        {"RESOURCE_MANAGER", 23}, {"WM_CLASS", 67}, {"WM_NORMAL_HINTS", 40}, {"WM_HINTS", 35},
-        {"FONT", 18}, {"COPYRIGHT", 61}, {"UNDERLINE_POSITION", 51}, {"X_HEIGHT", 56}, {"QUAD_WIDTH", 57},
-        {"WEIGHT", 58}, {"POINT_SIZE", 59}, {"RESOLUTION", 60}, {"FAMILY_NAME", 64}
-    };
-    for (unsigned i = 0; i < sizeof(predefined) / sizeof(predefined[0]); ++i)
-        if (strlen(predefined[i].name) == length && !memcmp(name, predefined[i].name, length)) return predefined[i].id;
+    for (unsigned i = 1; i < 69; ++i)
+        if (strlen(predefined_atoms[i]) == length && !memcmp(name, predefined_atoms[i], length)) return i;
     for (unsigned i = 0; i < SX11_MAX_ATOMS; ++i)
         if (c->atoms[i].id && strlen(c->atoms[i].name) == length && !memcmp(name, c->atoms[i].name, length)) return c->atoms[i].id;
     if (create && length < sizeof(c->atoms[0].name)) for (unsigned i = 0; i < SX11_MAX_ATOMS; ++i) if (!c->atoms[i].id) {
@@ -149,8 +172,10 @@ static int font_name_matches(const unsigned char* pattern, size_t length, const 
     while (name[j]) {
         unsigned ch = i < length ? pattern[i] : 0;
         if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+        unsigned target = (unsigned char)name[j];
+        if (target >= 'A' && target <= 'Z') target += 'a' - 'A';
         if (ch == '*' && i < length) { star = ++i; retry = j; }
-        else if (i < length && (ch == '?' || ch == (unsigned char)name[j])) { ++i; ++j; }
+        else if (i < length && (ch == '?' || ch == target)) { ++i; ++j; }
         else if (star) { i = star; j = ++retry; }
         else return 0;
     }
@@ -266,6 +291,63 @@ static void expose(struct sx11_client* c, struct sx11_window* w) {
     unsigned char r[32] = {0}; w32(r + 4, w->id); w16(r + 12, w->width); w16(r + 14, w->height);
     event(c, r, 12);
 }
+enum { FIXED_WIDTH = 6, FIXED_ASCENT = 11, FIXED_DESCENT = 2, FIXED_ROWS = FIXED_ASCENT + FIXED_DESCENT };
+struct sx11_font_prop { const char* name; const char* token; uint32_t number; };
+struct sx11_fixed_glyph { int8_t ink[5]; uint8_t rows[FIXED_ROWS], present; };
+struct sx11_fixed_face {
+    const char* xlfd;
+    int16_t min_ink[5], max_ink[5];
+    const struct sx11_font_prop* props;
+    unsigned num_props;
+    const struct sx11_fixed_glyph* glyphs;
+};
+#include "fixed_font.inc"
+
+static const struct sx11_fixed_face* fixed_face(unsigned face) {
+    return face == FONT_FIXED ? &fixed_normal : face == FONT_FIXED_BOLD ? &fixed_bold : 0;
+}
+
+static int query_fixed_font(struct sx11_client* c, const struct sx11_fixed_face* f) {
+    enum { header = 60, glyph_count = 256, max_props = 24 };
+    unsigned char r[header + 8 * max_props + 12 * glyph_count] = {0};
+    const unsigned glyph_start = header + 8 * f->num_props;
+    const unsigned length = glyph_start + 12 * glyph_count;
+    r[0] = 1; w16(r + 2, c->sequence); w32(r + 4, (length - 32) / 4);
+    cursor_metrics(r + 8, f->min_ink); cursor_metrics(r + 24, f->max_ink);
+    w16(r + 42, glyph_count - 1);
+    w16(r + 46, f->num_props);
+    w16(r + 52, FIXED_ASCENT); w16(r + 54, FIXED_DESCENT); w32(r + 56, glyph_count);
+    for (unsigned i = 0; i < f->num_props; ++i) {
+        const struct sx11_font_prop* prop = &f->props[i];
+        const uint32_t name = atom(c, (const unsigned char*)prop->name, strlen(prop->name), 1);
+        const uint32_t value = prop->token ?
+            atom(c, (const unsigned char*)prop->token, strlen(prop->token), 1) : prop->number;
+        if (!name || (prop->token && !value)) return error(c, 11, 0, 47);
+        w32(r + header + 8 * i, name); w32(r + header + 8 * i + 4, value);
+    }
+    for (unsigned ch = 0; ch < glyph_count; ++ch) if (f->glyphs[ch].present)
+        for (unsigned j = 0; j < 5; ++j) w16(r + glyph_start + 12 * ch + 2 * j, f->glyphs[ch].ink[j]);
+    return send_bytes(c, r, length);
+}
+
+static void image_text(struct sx_painter* painter, const struct sx11_fixed_face* f, const struct sx11_gc* g,
+                       int x, int baseline, const unsigned char* text, unsigned count, unsigned stride) {
+    const int top = baseline - FIXED_ASCENT;
+    // ImageText is always opaque GXcopy, independent of the GC fill style.
+    sx_painter_fill_rect(painter, sx_rect_make(x, top, count * FIXED_WIDTH, FIXED_ROWS), g->background);
+    for (unsigned i = 0; i < count; ++i, x += FIXED_WIDTH, text += stride) {
+        const unsigned code = stride == 1 ? text[0] : ((unsigned)text[0] << 8) | text[1];
+        const struct sx11_fixed_glyph* glyph = &f->glyphs[0];
+        if (code < 256 && f->glyphs[code].present) glyph = &f->glyphs[code];
+        for (unsigned row = 0; row < FIXED_ROWS; ++row) {
+            const unsigned mask = glyph->rows[row];
+            for (unsigned col = 0; col < FIXED_WIDTH; ++col)
+                if (mask & (1u << (FIXED_WIDTH - 1 - col)))
+                    sx_painter_hline(painter, x + col, top + row, 1, g->foreground);
+        }
+    }
+}
+
 static int setup(struct sx11_client* c) {
     const unsigned char* p = c->input;
     if (p[0] != 'l' || u16(p + 2) != 11 || u16(p + 4) || u16(p + 6) || u16(p + 8)) return -1;
@@ -454,6 +536,15 @@ static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
         if (!a && !p[1]) return error(c, 11, 0, op);
         w32(r + 8, a); reply(c, r); break;
     }
+    case 17: { // GetAtomName
+        LENGTH(8); const char* name = atom_name(c, id);
+        if (!name) return error(c, 5, id, op);
+        const size_t length = strlen(name);
+        unsigned char bytes[sizeof(c->atoms[0].name)] = {0};
+        memcpy(bytes, name, length);
+        w32(r + 4, padded(length) / 4); w16(r + 8, length); reply(c, r);
+        return c->failed ? -1 : send_bytes(c, bytes, padded(length));
+    }
     case 20: // GetProperty: only absent root RESOURCE_MANAGER is in L5.
         LENGTH(24);
         if (id != SX11_ROOT && !w) return error(c, 3, id, op);
@@ -548,6 +639,10 @@ static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
             face = FONT_NIL;
         else if (font_name_matches(p + 12, length, "cursor"))
             face = FONT_CURSOR;
+        else if (font_name_matches(p + 12, length, "fixed") || font_name_matches(p + 12, length, fixed_normal.xlfd))
+            face = FONT_FIXED;
+        else if (font_name_matches(p + 12, length, fixed_bold.xlfd))
+            face = FONT_FIXED_BOLD;
         else return error(c, 15, 0, op);
         for (unsigned i = 0; i < SX11_MAX_FONTS; ++i)
             if (!c->fonts[i].id) { c->fonts[i].id = id; c->fonts[i].face = face; return 0; }
@@ -558,10 +653,14 @@ static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
         if (!f) return error(c, 7, id, op);
         memset(f, 0, sizeof(*f)); break;
     }
-    case 47: { // QueryFont (the GC font slot belongs to the later text slice).
-        LENGTH(8); struct sx11_font* f = font(c, id);
-        if (!f) return error(c, 7, id, op);
-        return f->face == FONT_CURSOR ? query_cursor_font(c) : query_nil_font(c);
+    case 47: { // QueryFont accepts either a font resource or the font of a GC.
+        LENGTH(8); const struct sx11_font* f = font(c, id);
+        const struct sx11_gc* g = gc(c, id);
+        if (!f && !g) return error(c, 7, id, op);
+        const unsigned face = f ? f->face : g->font_face;
+        const struct sx11_fixed_face* fixed = fixed_face(face);
+        if (fixed) return query_fixed_font(c, fixed);
+        return face == FONT_CURSOR ? query_cursor_font(c) : query_nil_font(c);
     }
     case 94: { // CreateGlyphCursor
         LENGTH(32);
@@ -605,7 +704,7 @@ static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
         struct sx11_gc* g = 0;
         for (unsigned i = 0; i < SX11_MAX_GCS; ++i) if (!c->gcs[i].id) { g = &c->gcs[i]; break; }
         if (!g) return error(c, 11, 0, op);
-        struct sx11_gc next = {.id = id, .background = 1, .depth = is_pixmap ? 1u : 24u};
+        struct sx11_gc next = {.id = id, .background = 1, .depth = is_pixmap ? 1u : 24u, .font_face = FONT_FIXED};
         uint32_t bad = 0;
         const uint8_t why = set_gc_values(c, &next, mask, p + 16, &bad);
         if (why) return error(c, why, bad, op);
@@ -695,6 +794,18 @@ static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
             if (send_bytes(c, rgb, sizeof(rgb))) return -1;
         }
         break;
+    }
+    case 76: case 77: { // ImageText8/16 on a window, using the selected core face.
+        const unsigned count = p[1], stride = op == 76 ? 1 : 2;
+        LENGTH(16 + padded(count * stride));
+        WINDOW(); const struct sx11_gc* g = gc(c, u32(p + 8));
+        if (!g) return error(c, 13, u32(p + 8), op);
+        if (g->depth != 24) return error(c, 8, w->id, op);
+        const struct sx11_fixed_face* fixed = fixed_face(g->font_face);
+        if (!fixed) return error(c, 17, 0, op);
+        struct sx_painter painter; sx_painter_init(&painter, &w->bitmap);
+        image_text(&painter, fixed, g, (int16_t)u16(p + 12), (int16_t)u16(p + 14), p + 16, count, stride);
+        present_tree(c, w); break;
     }
     case 61: { // ClearArea; zero width/height extends to the drawable edge.
         LENGTH(16); WINDOW(); if (p[1] > 1) return error(c, 2, p[1], op);
