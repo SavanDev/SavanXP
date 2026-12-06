@@ -178,7 +178,7 @@ def main() -> int:
     assert "smp::this_cpu()" in posix_dispatch
     # Slice 13: POSIX-only bodies live in subsystems/posix, shared cores stay.
     posix_translation = (root / "subsystems" / "posix" / "kernel" / "posix_translation.cpp").read_text(encoding="utf-8")
-    for moved in ("fcntl_fd", "poll_fds", "fork_process", "kill_process",
+    for moved in ("fcntl_fd", "poll_fds", "kill_process",
                   "duplicate_fd", "open_node", "create_socket_fd", "seek_fd",
                   "unlink_path", "stat_path", "readdir_node", "ioctl_handle",
                   "read_handle", "write_handle", "create_pipe",
@@ -186,11 +186,11 @@ def main() -> int:
                   "wait_on_many_handles"):
         assert moved in posix_translation
         assert f"int {moved}(" not in process_cpp and f"Process* {moved}(" not in process_cpp
-    # sleep_via_timer was POSIX's alone until SSL's nanosleep used it too.
+    # POSIX sleep and fork became shared mechanisms when SSL needed them.
     for shared in ("waitpid_child", "create_event_handle", "wait_on_handle",
                    "create_section_handle", "map_view_handle",
                    "create_process_internal", "clone_handles_for_spawn",
-                   "sleep_via_timer"):
+                   "sleep_via_timer", "fork_process"):
         assert shared in process_cpp
     assert (root / "include" / "kernel" / "process_detail.hpp").is_file()
     assert "posix_translation" in (root / "include" / "kernel" / "process.hpp").read_text(encoding="utf-8")
