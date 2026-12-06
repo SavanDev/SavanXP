@@ -818,15 +818,24 @@ static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
         struct sx11_font* m = font(c, mask);
         if (!s) return error(c, 7, source, op);
         if (mask && !m) return error(c, 7, mask, op);
-        if (s->face != FONT_CURSOR || (m && m->face != FONT_CURSOR)) return error(c, 17, 0, op);
         const unsigned glyph = u16(p + 16), mask_glyph = u16(p + 18);
-        if (glyph >= CURSOR_GLYPHS) return error(c, 2, glyph, op);
-        if (mask && mask_glyph >= CURSOR_GLYPHS) return error(c, 2, mask_glyph, op);
+        const int nil_mask = s->face == FONT_NIL && m && m->face == FONT_NIL && mask_glyph == ' ';
+        if (!nil_mask && (s->face != FONT_CURSOR || (m && m->face != FONT_CURSOR))) return error(c, 17, 0, op);
+        if (nil_mask ? glyph > 255 || (glyph >= 128 && glyph < 160) : glyph >= CURSOR_GLYPHS)
+            return error(c, 2, glyph, op);
+        if (!nil_mask && mask && mask_glyph >= CURSOR_GLYPHS) return error(c, 2, mask_glyph, op);
         struct sx11_cursor* shape = 0;
         for (unsigned i = 0; i < SX11_MAX_CURSORS; ++i)
             if (!c->cursors[i].id && !c->cursors[i].refs) { shape = &c->cursors[i]; break; }
         if (!shape) return error(c, 11, 0, op);
-        if (make_glyph_cursor(shape, glyph, mask_glyph, mask != 0)) return error(c, 2, mask ? mask_glyph : glyph, op);
+        if (nil_mask) {
+            // nil2's space is a 1x2 all-zero glyph. No pixels survive the
+            // mask whatever the selected source glyph looks like.
+            memset(shape, 0, sizeof(*shape));
+            shape->width = 1; shape->height = 2; shape->hotspot_y = 2; shape->glyph = UINT8_MAX;
+        } else if (make_glyph_cursor(shape, glyph, mask_glyph, mask != 0)) {
+            return error(c, 2, mask ? mask_glyph : glyph, op);
+        }
         cursor_colours(shape, p + 20);
         shape->id = id;
         break;

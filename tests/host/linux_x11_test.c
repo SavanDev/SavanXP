@@ -376,6 +376,12 @@ int main(void) {
     CHECK(output[60 + 21 * 8 + 12 * 127 + 4] == 1);
     CHECK(output[60 + 21 * 8 + 12 * 128 + 4] == 0);
     CHECK(output[60 + 21 * 8 + 12 * 160 + 4] == 1);
+    unsigned char hidden[32] = {94, 0, 8};
+    w32(hidden + 4, 0x200005); w32(hidden + 8, 0x200001); w32(hidden + 12, 0x200001);
+    w16(hidden + 16, 'X'); w16(hidden + 18, ' ');
+    used = 0; CHECK(!sx11_feed(c, hidden, sizeof(hidden)) && !used);
+    CHECK(c->cursors[0].id == 0x200005 && c->cursors[0].width == 1 && c->cursors[0].height == 2);
+    CHECK(!c->cursors[0].mask[0] && !c->cursors[0].mask[1]);
     used = 0; font_id[0] = 46; CHECK(!sx11_feed(c, font_id, sizeof(font_id)) && !used);
     font_id[0] = 47; CHECK(!sx11_feed(c, font_id, sizeof(font_id)));
     CHECK(used == 32 && output[1] == 7);
@@ -540,7 +546,7 @@ int main(void) {
     CHECK(c->pixmaps[0].bitmap.pixels[0] == 1 && c->pixmaps[0].bitmap.pixels[1] == 0);
     used = 0; w16(put + 2, 7); CHECK(!sx11_feed(c, put, 28)); CHECK(output[1] == 16);
     CHECK(c->pixmaps[0].bitmap.pixels[0] == 1);
-    used = 0; w16(put + 2, 8); put[1] = 2; CHECK(!sx11_feed(c, put, 32)); CHECK(output[1] == 8);
+    used = 0; w16(put + 2, 8); put[1] = 2; put[21] = 24; CHECK(!sx11_feed(c, put, 32)); CHECK(output[1] == 8);
     used = 0; create(p, 0x200010); CHECK(!sx11_feed(c, p, 40)); CHECK(output[1] == 14);
     unsigned char fp[8] = {54, 0, 2}; w32(fp + 4, 0x200010); CHECK(!sx11_feed(c, fp, 8));
     CHECK(!c->pixmaps[0].id); used = 0; CHECK(!sx11_feed(c, fp, 8)); CHECK(output[1] == 4);
