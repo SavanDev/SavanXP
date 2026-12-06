@@ -9,6 +9,7 @@
 #include "kernel/block.hpp"
 #include "kernel/console.hpp"
 #include "kernel/device.hpp"
+#include "kernel/pty.hpp"
 #include "kernel/display.hpp"
 #include "kernel/file_lock.hpp"
 #include "kernel/heap.hpp"
@@ -78,6 +79,7 @@ int native_read(Thread& self, uint64_t handle, uint64_t user_buffer, size_t coun
         return net::read_socket(file->socket, user_buffer, count, true);
     }
     if (file->kind == HandleKind::device) {
+        if (pty::is_device(file->device)) return pty::transfer(self, handle, *file, user_buffer, count, false);
         return device::read(file->device, user_buffer, count);
     }
     if (file->kind == HandleKind::vnode) {
@@ -118,6 +120,7 @@ int native_write(Thread& self, uint64_t handle, uint64_t user_buffer, size_t cou
         return net::write_socket(file->socket, user_buffer, count, true);
     }
     if (file->kind == HandleKind::device) {
+        if (pty::is_device(file->device)) return pty::transfer(self, handle, *file, user_buffer, count, true, may_block);
         return device::write(file->device, user_buffer, count);
     }
     if (file->kind == HandleKind::vnode) {

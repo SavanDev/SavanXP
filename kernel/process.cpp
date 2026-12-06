@@ -24,6 +24,7 @@
 #include "kernel/pci.hpp"
 #include "kernel/pcspeaker.hpp"
 #include "kernel/power.hpp"
+#include "kernel/pty.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/rtc.hpp"
 #include "kernel/smp.hpp"
@@ -856,7 +857,8 @@ bool open_file_can_read(const object::IoObject& file) {
         case process::HandleKind::pipe:
             return file.pipe != nullptr && (file.pipe->size != 0 || file.pipe->writer_refs == 0);
         case process::HandleKind::device:
-            return device::can_read(file.device, file.device_state);
+            return pty::is_device(file.device) ? (file.open_flags & process::open_read) && pty::readable(file.device_state) :
+                device::can_read(file.device, file.device_state);
         case process::HandleKind::socket:
             return net::socket_can_read(file.socket);
         default:
@@ -873,7 +875,7 @@ bool open_file_can_write(const object::IoObject& file) {
         case process::HandleKind::pipe:
             return file.pipe != nullptr && file.pipe->reader_refs != 0 && file.pipe->size < process::detail::kPipeCapacity;
         case process::HandleKind::device:
-            return true;
+            return !pty::is_device(file.device) || ((file.open_flags & process::open_write) && pty::writable(file.device_state));
         case process::HandleKind::socket:
             return net::socket_can_write(file.socket);
         default:
@@ -887,6 +889,8 @@ bool open_file_has_hangup(const object::IoObject& file) {
             return file.pipe != nullptr && (file.pipe->reader_refs == 0 || file.pipe->writer_refs == 0);
         case process::HandleKind::socket:
             return net::socket_has_hangup(file.socket);
+        case process::HandleKind::device:
+            return pty::is_device(file.device) && pty::hungup(file.device_state);
         default:
             return false;
     }
@@ -917,6 +921,10 @@ void recheck_parked_threads(uint64_t current_tick, bool honour_deadline) {
         // waits for belongs to the layer that parked it (slice C). It used to
         // say wait_reason == poll and re-evaluate the descriptors right here.
         if (thread.state != process::State::blocked_wait) {
+            continue;
+        }
+        if (thread.wait_reason == process::WaitReason::pty_read || thread.wait_reason == process::WaitReason::pty_write) {
+            pty::recheck(thread);
             continue;
         }
         // Only a wake or its deadline ends an address wait, only a grant a

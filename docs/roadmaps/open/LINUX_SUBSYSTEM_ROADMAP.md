@@ -626,10 +626,10 @@ shell. On SavanXP the binary now passes the initial alarm probe,
 allocates a PTY, creates its X11 startup cursors, and creates the opaque
 stipple GC. It can now create its initial X window with key, pointer and
 focus subscriptions and open its regular and bold terminal fonts. It now
-reads back `WM_NORMAL_HINTS`. Its terminal widget request is now rejected
-for pointer button and drag-motion subscriptions; the widget also queries
-its attributes and geometry before it can be mapped. The work follows the
-same process as L0 for Xeyes:
+reads back `WM_NORMAL_HINTS`, and shows its terminal window on the native
+desktop in `-S` attached mode with raw PTY I/O. Normal startup cannot
+yet create and exec its own Linux shell. The work follows the same process
+as L0 for Xeyes:
 
 1. **Inventory.** Pin the package and its runtime closure, record its system
    calls, ioctls and X requests and extensions with the L0 tooling
@@ -647,8 +647,8 @@ inventory:
 - Pseudo-terminals: a master and slave pair, `/dev/ptmx` and `/dev/pts`,
   the termios and window-size ioctls, and a controlling terminal for the
   shell's session. Pair allocation, slave locking and size metadata are
-  implemented under the same SUN/POSIX objects; byte I/O, termios,
-  controlling sessions and resize signals remain.
+  implemented under the same SUN/POSIX objects, along with raw byte I/O.
+  Termios, controlling sessions and resize signals remain.
 - The shell profile and S3 signals below.
 - Text in `x11d`: the recorded default uses core bitmap fonts (`fixed`
   and a bold XLFD match), now available with core ImageText. The cursor and

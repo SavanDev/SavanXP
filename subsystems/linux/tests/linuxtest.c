@@ -570,7 +570,74 @@ static int xeyes(void) {
     say("LINUX XEYES PASS", "", ""); return 0;
 }
 
+/* Manual window gate: attach the unmodified Alpine xterm to a real PTY.
+ * This demonstrates the graphical and byte-I/O paths, not fork/exec or job control. */
+static int xterm_attached(void) {
+    const unsigned access = SXN_DEVICE_READ | SXN_DEVICE_WRITE;
+    const long master = sxn_open_device("ptmx", access);
+    if (master < 0) return 1;
+    long slave = -1, pause = -1, child = -1;
+    int out = 1;
+    uint32_t index = 0;
+    int32_t unlock = 0;
+    if (sxn_device_control(master, PTY_IOC_GET_NUMBER, (uint64_t)(uintptr_t)&index) ||
+        sxn_device_control(master, PTY_IOC_SET_LOCK, (uint64_t)(uintptr_t)&unlock) || index > 99) goto done;
+    char name[12] = "pts/";
+    unsigned at = 4;
+    if (index >= 10) name[at++] = '0' + index / 10;
+    name[at++] = '0' + index % 10; name[at] = 0;
+    char option[12] = "-S";
+    join(option + 2, sizeof(option) - 2, name + 4, "0");
+    slave = sxn_open_device(name, access);
+    pause = sxn_event_create(0);
+    if (slave < 0 || pause < 0 || sxn_set_nonblocking(slave, 1)) goto done;
+    char* args[] = {LAUNCHER, "-e", "DISPLAY=:0", "-e", "TERM=xterm", "/usr/bin/xterm", option, "-ut", "-title", "xterm on SavanXP"};
+    struct sxn_spawn_request req;
+    sxn_spawn_request_init(&req, LAUNCHER, args, sizeof(args) / sizeof(*args));
+    req.std_handles[0] = master;
+    child = sxn_spawn_ex(&req);
+    if (child <= 0) goto done;
+    (void)sxn_close(master);
+    uint64_t until = sxn_clock_ns() + 10000000000ull;
+    int window = 0;
+    while (sxn_clock_ns() < until && !window) {
+        char ch;
+        while (sxn_read(slave, &ch, 1) == 1) if (ch == '\n') { window = 1; break; }
+        struct sxn_process_query info;
+        if (sxn_process_query(child, &info) == 0 && info.state == SXN_PROCESS_ENDED) break;
+        if (!window) (void)sxn_wait_one(pause, 20);
+    }
+    if (window) {
+        static const char banner[] = "\r\nSavanXP / SSL - PTY attached\r\nType to test the round trip. This is an echo fixture, not a shell.\r\n\r\n";
+        if (sxn_write(slave, banner, sizeof(banner) - 1) == sizeof(banner) - 1) {
+            say("LINUX XTERM ATTACHED READY", "", "");
+            out = 0;
+            for (;;) {
+                char bytes[96];
+                const long n = sxn_read(slave, bytes, sizeof(bytes));
+                if (n > 0) (void)sxn_write(slave, bytes, n);
+                else if (n == 0) break;
+                else if (n != -SAVANXP_EAGAIN) { out = 1; break; }
+                else (void)sxn_wait_one(pause, 20);
+            }
+        }
+    }
+done:
+    if (slave >= 0) (void)sxn_close(slave);
+    if (child <= 0) (void)sxn_close(master);
+    else {
+        struct sxn_process_query info;
+        if (sxn_process_query(child, &info) == 0 && info.state == SXN_PROCESS_ENDED) {
+            int status;
+            if (sxn_waitpid(child, &status) != child || status) out = 1;
+        }
+    }
+    if (pause >= 0) (void)sxn_close(pause);
+    return out;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && same(argv[1], "--xterm-attached")) return xterm_attached();
     if (argc > 1 && same(argv[1], "--xeyes")) return xeyes();
     if (argc > 1 && same(argv[1], "--xclient")) return xclient(0);
     if (argc > 1 && same(argv[1], "--dynamic")) return dynamic(argc > 2 ? argv[2] : "normal");

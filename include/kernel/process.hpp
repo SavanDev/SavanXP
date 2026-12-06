@@ -122,6 +122,8 @@ enum class WaitReason : uint8_t {
     // A native call whose change is made and waits for the writeback queue to
     // carry it to the disk; wait_ticket is the frontier it waits for.
     writeback = 6,
+    pty_read,
+    pty_write,
 };
 
 struct HandleEntry {

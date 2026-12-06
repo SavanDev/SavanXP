@@ -8,6 +8,7 @@
 #include "kernel/block.hpp"
 #include "kernel/console.hpp"
 #include "kernel/device.hpp"
+#include "kernel/pty.hpp"
 #include "kernel/display.hpp"
 #include "kernel/elf.hpp"
 #include "kernel/file_lock.hpp"
@@ -955,6 +956,7 @@ int read_handle(process::Thread& self, uint64_t fd, uint64_t user_buffer, size_t
             return result;
         }
         case process::HandleKind::device:
+            if (pty::is_device(file->device)) return pty::transfer(self, fd, *file, user_buffer, count, false);
             return device::read(file->device, user_buffer, count);
         case process::HandleKind::socket: {
             // Siempre se intenta sin bloquear y, si no hay nada, se estaciona el
@@ -1065,6 +1067,7 @@ int write_handle(process::Thread& self, uint64_t fd, uint64_t user_buffer, size_
             return process::kBlockedResult;
         }
         case process::HandleKind::device:
+            if (pty::is_device(file->device)) return pty::transfer(self, fd, *file, user_buffer, count, true);
             return device::write(file->device, user_buffer, count);
         case process::HandleKind::socket: {
             const HeldObject held(file);

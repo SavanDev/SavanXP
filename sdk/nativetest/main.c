@@ -4849,8 +4849,16 @@ static void test_pty_allocation(void) {
         const long reopened = sxn_open_device(name, access);
         check(reopened >= 0);
         if (reopened >= 0) sxn_close(reopened);
+        char bytes[5] = {0};
+        check(sxn_set_nonblocking(alias, 1) == 0);
+        check(sxn_read(alias, bytes, 1) == -SAVANXP_EAGAIN);
+        check(sxn_write(slave, "hello", 5) == 5);
+        check(sxn_read(alias, bytes, 5) == 5 && memcmp(bytes, "hello", 5) == 0);
+        check(sxn_write(alias, "last", 4) == 4);
         check(sxn_close(alias) == 0);
         check(sxn_open_device(name, access) == -SAVANXP_ENOENT);
+        check(sxn_read(slave, bytes, 5) == 4 && memcmp(bytes, "last", 4) == 0);
+        check(sxn_read(slave, bytes, 5) == 0);
         const long third = sxn_open_device("ptmx", access);
         uint32_t third_index = index;
         check(third >= 0 && sxn_device_control(third, PTY_IOC_GET_NUMBER, (unsigned long)&third_index) == 0);

@@ -423,6 +423,12 @@ the native title and close handling still follow `WM_NAME` and
 `WM_PROTOCOLS`. The synthetic root has no published properties and cannot
 be written. This is isolated storage, not a shared, multi-client X server.
 
+The first visible xterm uses its upstream `-S` attached mode with a real
+PTY. The endpoint supports raw byte transport, readiness and hangup; there
+is no terminal line discipline or job control. SSL `select` shares its
+readiness evaluator and wait path with `poll`. See the
+[xterm profile](LINUX_XTERM_PROFILE.md#first-on-screen-window).
+
 The desktop adapter supports one mapped top-level window per X client,
 with up to eight workers including launch leases. A second top-level is
 refused with `BadAlloc`. Mapped descendants are composed and clipped within

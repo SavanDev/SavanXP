@@ -335,3 +335,24 @@ With its original startup arguments the Alpine binary advanced through
 terminal realization and icon setup. It then failed while preparing its
 shell: SSL does not yet provide Linux pipe/fork/exec and terminal session
 support for that launch path.
+
+
+## First on-screen window
+
+The unmodified `XTerm(410)` ran in QEMU on the SavanXP desktop with
+its upstream `-S<pty-number>/0` attached mode. A SUN test peer opened
+the Unix98 master/slave pair, passed the master as Linux fd 0, waited for
+xterm's window-ID response from the slave, and sent text through the
+slave. The window painted that text using the core X.Org terminal font. A USB
+keyboard event also reached the test peer through xterm and the PTY.
+This is a real xterm window and a real kernel PTY, not a shell yet.
+
+The SUN terminal peer in `/system/linuxtest.sxe --xterm-attached`
+can reproduce the attached mode on a running SavanXP desktop with the
+pinned xterm root installed. It echoes input until the window closes.
+This profile uses bounded raw duplex buffers with blocking and
+nonblocking I/O and hangups, Linux `select` on the existing descriptor
+poll path, and credential queries plus safe non-elevating ID reset.
+There is no canonical editing, termios, controlling-session ownership or
+terminal job control. The standalone xterm command still cannot
+create and exec its own Linux shell.

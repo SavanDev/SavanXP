@@ -1,5 +1,5 @@
-/* The same libc-free Unix98 probe runs on Linux and on SSL. No byte
- * transfer or controlling-terminal setup is claimed by this fixture. */
+/* The same libc-free Unix98 probe runs on Linux and SSL. Check output
+ * in both directions without depending on canonical line discipline. */
 #include <stdint.h>
 
 static long call(long n, long a, long b, long c) {
@@ -45,6 +45,18 @@ static unsigned check(void) {
     if (slave < 0) return 6;
     if (control(master, 0x5414, &wanted) || control(slave, 0x5413, &found)) return 7;
     if (found.row != 31 || found.col != 92 || found.xp != 644 || found.yp != 403) return 8;
+    // The default Linux slave accepts input through its canonical line
+    // discipline, while SSL is raw. A complete line works on both.
+    char chars[4] = {0};
+    struct { int64_t seconds, micros; } timeout = {0, 0};
+    uint64_t set = UINT64_C(1) << master;
+    long sel;
+    register uint64_t* except __asm__("r10") = 0;
+    register void* tv __asm__("r8") = &timeout;
+    __asm__ volatile("syscall" : "=a"(sel) : "a"(23L), "D"(master + 1), "S"(&set), "d"(0), "r"(except), "r"(tv) : "rcx","r11","memory");
+    if (sel != 0 || set) return 10;
+    if (call(1, slave, (long)"A", 1) != 1 || call(0, master, (long)chars, 1) != 1 || chars[0] != 'A') return 11;
+    if (call(1, master, (long)"B\n", 2) != 2 || call(0, slave, (long)chars, 2) != 2 || chars[0] != 'B' || chars[1] != '\n') return 12;
     close_file(master);
     if (open_file(path) != -2) return 9; // unlink the slave name, not the open handle
     close_file(slave);

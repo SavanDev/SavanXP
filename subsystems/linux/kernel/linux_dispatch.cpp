@@ -124,6 +124,10 @@ struct ThreadState {
     uint64_t receive_syscall;
     bool poll_active;
     uint64_t poll_address;
+    bool select_active;
+    uint32_t select_bytes;
+    uint64_t select_sets[3];
+    uint64_t select_timeout, select_deadline;
     uint32_t poll_count;
     abi::Pollfd poll_entries[kMaxDescriptors];
     uint64_t signal_mask;
@@ -1585,6 +1589,7 @@ process::SavedContext* linux_poll(process::Thread& self, process::SavedContext* 
         set_result(c, -abi::kEINVAL);
         return c;
     }
+    state->select_active = false;
     state->poll_count = c->rsi;
     state->poll_address = c->rdi;
     const size_t bytes = state->poll_count * sizeof(abi::Pollfd);
@@ -1602,6 +1607,95 @@ process::SavedContext* linux_poll(process::Thread& self, process::SavedContext* 
     process::clear_wait_state(self);
     state->poll_active = true;
     self.wake_deadline_ms = timeout > 0 ? process::current_uptime_ms() + timeout : 0;
+    self.state = process::State::blocked_wait;
+    return process::choose_next_context(c);
+}
+
+int finish_select(process::Thread& self, ThreadState& state, uint64_t now) {
+    uint64_t result[3][kMaxDescriptors / 64] = {};
+    int ready = 0;
+    for (unsigned i = 0; i < state.poll_count; ++i) {
+        const auto& p = state.poll_entries[i];
+        if (p.revents & abi::kPollNval) return -abi::kEBADF;
+        const uint64_t bit = UINT64_C(1) << (p.fd % 64);
+        if ((p.events & abi::kPollIn) && (p.revents & (abi::kPollIn | abi::kPollErr | abi::kPollHup))) {
+            result[0][p.fd / 64] |= bit; ++ready;
+        }
+        if ((p.events & abi::kPollOut) && (p.revents & (abi::kPollOut | abi::kPollErr))) {
+            result[1][p.fd / 64] |= bit; ++ready;
+        }
+        // The existing SSL transport has no out-of-band data (POLLPRI).
+    }
+    for (unsigned i = 0; i < 3; ++i)
+        if (state.select_sets[i] && state.select_bytes &&
+            !process::write_to_process_memory(*self.process, state.select_sets[i], result[i], state.select_bytes))
+            return -abi::kEFAULT;
+    if (state.select_timeout) {
+        const uint64_t ms = state.select_deadline > now ? state.select_deadline - now : 0;
+        const abi::Timeval value{static_cast<int64_t>(ms / 1000), static_cast<int64_t>((ms % 1000) * 1000)};
+        if (!process::write_to_process_memory(*self.process, state.select_timeout, &value, sizeof(value)))
+            return -abi::kEFAULT;
+    }
+    return ready;
+}
+
+bool select_ready(const ThreadState& state) {
+    for (unsigned i = 0; i < state.poll_count; ++i) {
+        const auto& p = state.poll_entries[i];
+        if ((p.revents & abi::kPollNval) ||
+            ((p.events & abi::kPollIn) && (p.revents & (abi::kPollIn | abi::kPollErr | abi::kPollHup))) ||
+            ((p.events & abi::kPollOut) && (p.revents & (abi::kPollOut | abi::kPollErr)))) return true;
+    }
+    return false;
+}
+
+process::SavedContext* linux_select(process::Thread& self, process::SavedContext* c) {
+    auto* state = thread_state_of(self);
+    if (!state) { set_result(c, -abi::kENOMEM); return c; }
+    if (c->rdi > kMaxDescriptors) { set_result(c, -abi::kEINVAL); return c; }
+    const unsigned nfds = c->rdi;
+    const unsigned bytes = ((nfds + 63) / 64) * sizeof(uint64_t);
+    const uint64_t addresses[3] = {c->rsi, c->rdx, c->r10};
+    uint64_t sets[3][kMaxDescriptors / 64] = {};
+    for (unsigned i = 0; i < 3; ++i) {
+        if (addresses[i] && bytes && (!sx::validate_user_range(addresses[i], bytes, true) ||
+                !sx::copy_from_user(sets[i], addresses[i], bytes))) {
+            set_result(c, -abi::kEFAULT); return c;
+        }
+        state->select_sets[i] = addresses[i];
+    }
+    const uint64_t now = process::current_uptime_ms();
+    uint64_t deadline = 0;
+    if (c->r8) {
+        abi::Timeval t{};
+        if (!sx::validate_user_range(c->r8, sizeof(t), true) || !sx::copy_from_user(&t, c->r8, sizeof(t))) {
+            set_result(c, -abi::kEFAULT); return c;
+        }
+        if (t.seconds < 0 || t.microseconds < 0 || t.microseconds >= 1000000) {
+            set_result(c, -abi::kEINVAL); return c;
+        }
+        deadline = static_cast<uint64_t>(t.seconds) > (UINT64_MAX - now - 1000) / 1000
+            ? UINT64_MAX : now + static_cast<uint64_t>(t.seconds) * 1000 + (t.microseconds + 999) / 1000;
+    }
+    state->select_bytes = bytes;
+    state->select_timeout = c->r8;
+    state->select_deadline = deadline;
+    state->poll_count = 0;
+    for (unsigned fd = 0; fd < nfds; ++fd) {
+        const uint64_t mask = UINT64_C(1) << (fd % 64);
+        const unsigned word = fd / 64;
+        const bool read = sets[0][word] & mask, write = sets[1][word] & mask, except = sets[2][word] & mask;
+        if (!read && !write && !except) continue;
+        state->poll_entries[state->poll_count++] = {
+            static_cast<int32_t>(fd), static_cast<int16_t>((read ? abi::kPollIn : 0) | (write ? abi::kPollOut : 0)), 0};
+    }
+    (void)evaluate_poll(self, *state);
+    if (select_ready(*state) || (c->r8 && deadline <= now)) {
+        set_result(c, finish_select(self, *state, now)); return c;
+    }
+    process::clear_wait_state(self);
+    state->poll_active = state->select_active = true;
+    self.wake_deadline_ms = deadline;
     self.state = process::State::blocked_wait;
     return process::choose_next_context(c);
 }
@@ -1752,12 +1846,15 @@ void recheck_transport(process::Thread& thread, uint64_t now, bool deadlines) {
     }
     if (state->poll_active) {
         const int ready = evaluate_poll(thread, *state);
-        if (!ready && !(deadlines && thread.wake_deadline_ms && thread.wake_deadline_ms <= now)) {
+        if (!(state->select_active ? select_ready(*state) : ready != 0) &&
+            !(deadlines && thread.wake_deadline_ms && thread.wake_deadline_ms <= now)) {
             return;
         }
         state->poll_active = false;
-        process::detail::complete_blocked_wait(thread,
-                                               commit_poll(thread, *state) ? ready : -abi::kEFAULT);
+        const int result = state->select_active ? finish_select(thread, *state, process::current_uptime_ms()) :
+            commit_poll(thread, *state) ? ready : -abi::kEFAULT;
+        state->select_active = false;
+        process::detail::complete_blocked_wait(thread, result);
     } else if (state->receive_wait) {
         auto* input = process::io_object_of(*thread.process, state->receive_handle);
         if (input && !process::detail::poll_open_file(input, abi::kPollIn)) {
@@ -1819,6 +1916,8 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
             return context;
         case abi::kSysPoll:
             return linux_poll(*self, context);
+        case abi::kSysSelect:
+            return linux_select(*self, context);
         case abi::kSysRecvfrom:
             return linux_receive(*self, context, false);
         case abi::kSysRecvmsg:
@@ -1850,8 +1949,32 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
         case abi::kSysFcntl:
             set_result(context, linux_fcntl(proc, context));
             return context;
+        case abi::kSysGetpid:
+            set_result(context, proc.pid);
+            return context;
         case abi::kSysGetuid:
             set_result(context, proc.credentials.uid);
+            return context;
+        case abi::kSysGeteuid:
+            set_result(context, proc.credentials.euid);
+            return context;
+        case abi::kSysGetgid:
+        case abi::kSysGetegid:
+            set_result(context, proc.credentials.gid);
+            return context;
+        case abi::kSysSetuid: {
+            const auto uid = static_cast<uint32_t>(context->rdi);
+            // No way to gain permissions. Keep the shared kernel's real
+            // identity intact; an elevated caller may drop to its real UID.
+            if (uid != proc.credentials.uid) { set_result(context, -abi::kEPERM); return context; }
+            proc.credentials.euid = uid;
+            set_result(context, 0);
+            return context;
+        }
+        case abi::kSysSetgid:
+            // The shared token has just one group; reaffirm it, but do not
+            // change group membership through SSL.
+            set_result(context, static_cast<uint32_t>(context->rdi) == proc.credentials.gid ? 0 : -abi::kEPERM);
             return context;
         case abi::kSysUmask: {
             auto* state = paths_of(proc);
