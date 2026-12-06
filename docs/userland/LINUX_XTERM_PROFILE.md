@@ -319,3 +319,19 @@ property probes. The trace's first new refusal is request 74: the real
 bits still lack event delivery. The following `GetWindowAttributes`
 and `GetGeometry` requests are also unimplemented; the client reports
 the former at sequence 77. No mapped xterm window yet.
+
+
+## Widget realization gate
+
+The terminal widget can query its attributes and geometry, select button
+and drag-motion events, and install bounded asynchronous local button grabs.
+The adapter consumes native pointer records as well as hit-test snapshots.
+The service also supports the fixed TrueColor colormap, packed depth-24 and
+depth-one images, changing window backgrounds, and solid core polylines.
+A passive grab does not capture another native process's pointer or provide
+X11 synchronous device freezing, confinement or custom cursor overrides.
+
+With its original startup arguments the Alpine binary advanced through
+terminal realization and icon setup. It then failed while preparing its
+shell: SSL does not yet provide Linux pipe/fork/exec and terminal session
+support for that launch path.

@@ -13,13 +13,21 @@ static size_t padded(size_t n) { return (n + 3) & ~(size_t)3; }
 enum {
     SX11_KEY_PRESS_MASK = 1u << 0,
     SX11_KEY_RELEASE_MASK = 1u << 1,
+    SX11_BUTTON_PRESS_MASK = 1u << 2,
+    SX11_BUTTON_RELEASE_MASK = 1u << 3,
+    SX11_POINTER_MOTION_MASK = 1u << 6,
+    SX11_BUTTON_MOTION_MASK = 1u << 13,
+    SX11_BUTTON_MOTIONS = 31u << 8,
     SX11_ENTER_MASK = 1u << 4,
     SX11_LEAVE_MASK = 1u << 5,
     SX11_FOCUS_MASK = 1u << 21,
     SX11_PROPERTY_MASK = 1u << 22,
+    SX11_GRAB_EVENTS = SX11_BUTTON_PRESS_MASK | SX11_BUTTON_RELEASE_MASK | SX11_ENTER_MASK | SX11_LEAVE_MASK |
+        SX11_POINTER_MOTION_MASK | SX11_BUTTON_MOTION_MASK | SX11_BUTTON_MOTIONS,
 };
 static const uint32_t supported_events = SX11_KEY_PRESS_MASK | SX11_KEY_RELEASE_MASK |
-    SX11_ENTER_MASK | SX11_LEAVE_MASK | SX11_FOCUS_MASK | (1u << 15) | (1u << 17) | SX11_PROPERTY_MASK;
+    SX11_BUTTON_PRESS_MASK | SX11_BUTTON_RELEASE_MASK | SX11_POINTER_MOTION_MASK |
+    SX11_BUTTON_MOTION_MASK | SX11_BUTTON_MOTIONS | SX11_ENTER_MASK | SX11_LEAVE_MASK | SX11_FOCUS_MASK | (1u << 15) | (1u << 17) | SX11_PROPERTY_MASK;
 static unsigned bits(uint32_t value) { return __builtin_popcount(value); }
 static int send_bytes(struct sx11_client* c, const void* p, size_t n) {
     if (!c->ops.send || c->ops.send(c->host, p, n)) { c->failed = 1; return -1; }
@@ -87,6 +95,7 @@ static uint8_t set_gc_values(struct sx11_client* c, struct sx11_gc* g, uint32_t 
         case 11:
             next.stipple = pixmap(c, value);
             if (!next.stipple) { *bad = value; return 4; }
+            if (next.stipple->depth != 1) return 8;
             break;
         case 12: next.stipple_x = (int16_t)value; break;
         case 13: next.stipple_y = (int16_t)value; break;
@@ -533,6 +542,10 @@ static void destroy_window(struct sx11_client* c, struct sx11_window* w) {
         event(c, r, 17);
     }
     if (c->pointer_window == w->id) c->pointer_window = 0;
+    if (c->pointer_press_window == w->id) c->pointer_press_window = 0;
+    if (c->active_grab.window == w->id) c->active_grab.window = 0;
+    for (unsigned i = 0; i < SX11_MAX_BUTTON_GRABS; ++i)
+        if (c->button_grabs[i].window == w->id) c->button_grabs[i].window = 0;
     if (c->focus_window == w->id) c->focus_window = 0;
     for (unsigned i = 0; i < SX11_MAX_PROPERTIES; ++i)
         if (c->properties[i].window == w->id) free_property(&c->properties[i]);
@@ -645,6 +658,29 @@ static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
         if (!c->failed && count) return send_bytes(c, names, 4 * count);
         break;
     }
+    case 3: { // GetWindowAttributes
+        LENGTH(8);
+        if (id != SX11_ROOT && !w) return error(c, 3, id, op);
+        w32(r + 4, 3); w32(r + 8, 0x102); w16(r + 12, 1); // TrueColor InputOutput
+        r[14] = w ? w->bit_gravity : 0; r[15] = 1; // default NorthWest window gravity
+        w32(r + 16, UINT32_MAX); r[25] = 1;
+        r[26] = !w || viewable(c, w) ? 2 : w->mapped ? 1 : 0;
+        w32(r + 28, 0x101);
+        unsigned char tail[12] = {0};
+        if (w) { w32(tail, w->event_mask); w32(tail + 4, w->event_mask); }
+        reply(c, r);
+        return c->failed ? -1 : send_bytes(c, tail, sizeof(tail));
+    }
+    case 14: { // GetGeometry
+        LENGTH(8);
+        const struct sx11_pixmap* pm = pixmap(c, id);
+        if (id != SX11_ROOT && !w && !pm) return error(c, 9, id, op);
+        r[1] = pm ? pm->depth : 24; w32(r + 8, SX11_ROOT);
+        if (w) { w16(r + 12, w->x); w16(r + 14, w->y); w16(r + 20, w->border); }
+        w16(r + 16, w ? w->width : pm ? pm->width : c->screen_width);
+        w16(r + 18, w ? w->height : pm ? pm->height : c->screen_height);
+        reply(c, r); break;
+    }
     case 1: { // CreateWindow
         MINIMUM(32); const uint32_t mask = u32(p + 28); LENGTH(32 + 4 * bits(mask));
         if (!valid_id(c, id)) return error(c, 14, id, op);
@@ -664,6 +700,10 @@ static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
             if (bit == 0 && u32(p + offset)) { memset(w, 0, sizeof(*w)); return error(c, 8, 0, op); }
             if (bit == 13 && u32(p + offset) != 0x101) { memset(w, 0, sizeof(*w)); return error(c, 12, u32(p + offset), op); }
             if (bit == 1) { w->background = u32(p + offset); w->background_defined = 1; }
+            if (bit == 4) {
+                if (u32(p + offset) > 10) { memset(w, 0, sizeof(*w)); return error(c, 2, u32(p + offset), op); }
+                w->bit_gravity = u32(p + offset);
+            }
             if (bit == 11) w->event_mask = u32(p + offset);
             if (bit == 14 && u32(p + offset) && !(shape = cursor(c, u32(p + offset)))) {
                 memset(w, 0, sizeof(*w)); return error(c, 6, u32(p + offset), op);
@@ -682,16 +722,25 @@ static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
     case 2: { // ChangeWindowAttributes
         MINIMUM(12); WINDOW(); const uint32_t mask = u32(p + 8); LENGTH(12 + 4 * bits(mask));
         const uint32_t event_bit = 1u << 11, cursor_bit = 1u << 14;
-        if (mask & ~(event_bit | cursor_bit)) return error(c, 2, mask, op);
-        const uint32_t events = mask & event_bit ? u32(p + 12) : w->event_mask;
-        if (events & ~supported_events) return error(c, 2, events, op);
-        if (mask & cursor_bit) {
-            const uint32_t cid = u32(p + 12 + (mask & event_bit ? 4 : 0));
-            struct sx11_cursor* shape = cursor(c, cid);
-            if (cid && !shape) return error(c, 6, cid, op);
-            set_window_cursor(c, w, shape);
+        if (mask & ~(3u | event_bit | cursor_bit)) return error(c, 2, mask, op);
+        uint32_t events = w->event_mask, background = w->background;
+        int defined = w->background_defined;
+        struct sx11_cursor* shape = 0;
+        unsigned offset = 12;
+        for (unsigned bit = 0; bit <= 14; ++bit) if (mask & (1u << bit)) {
+            const uint32_t value = u32(p + offset); offset += 4;
+            if (bit == 0) {
+                if (value != 0) return error(c, 8, value, op);
+                defined = 0;
+            } else if (bit == 1) {
+                background = value; defined = 1;
+            } else if (bit == 11) {
+                if (value & ~supported_events) return error(c, 2, value, op);
+                events = value;
+            } else if (value && !(shape = cursor(c, value))) return error(c, 6, value, op);
         }
-        w->event_mask = events;
+        if (mask & cursor_bit) set_window_cursor(c, w, shape);
+        w->event_mask = events; w->background = background; w->background_defined = defined;
         break;
     }
     case 18: { // ChangeProperty
@@ -798,12 +847,12 @@ static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
         MINIMUM(16); const uint32_t mask = u32(p + 12); LENGTH(16 + 4 * bits(mask));
         if (!valid_id(c, id)) return error(c, 14, id, op);
         const uint32_t drawable = u32(p + 8);
-        const int is_pixmap = pixmap(c, drawable) != 0;
-        if (drawable != SX11_ROOT && !window(c, drawable) && !is_pixmap) return error(c, 9, drawable, op);
+        const struct sx11_pixmap* drawing_pixmap = pixmap(c, drawable);
+        if (drawable != SX11_ROOT && !window(c, drawable) && !drawing_pixmap) return error(c, 9, drawable, op);
         struct sx11_gc* g = 0;
         for (unsigned i = 0; i < SX11_MAX_GCS; ++i) if (!c->gcs[i].id) { g = &c->gcs[i]; break; }
         if (!g) return error(c, 11, 0, op);
-        struct sx11_gc next = {.id = id, .background = 1, .depth = is_pixmap ? 1u : 24u, .font_face = FONT_FIXED};
+        struct sx11_gc next = {.id = id, .background = 1, .depth = drawing_pixmap ? drawing_pixmap->depth : 24u, .font_face = FONT_FIXED};
         uint32_t bad = 0;
         const uint8_t why = set_gc_values(c, &next, mask, p + 16, &bad);
         if (why) return error(c, why, bad, op);
@@ -846,43 +895,72 @@ static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
         if (sx11_resize(c, id, width, height)) return error(c, 11, 0, op);
         w->x = x; w->y = y; present_tree(c, w); break;
     }
-    case 53: { // CreatePixmap: depth-one bitmaps, including icon and stipple sources.
+    case 53: { // CreatePixmap: monochrome masks and TrueColor surfaces.
         LENGTH(16); if (!valid_id(c, id)) return error(c, 14, id, op);
         if (u32(p + 8) != SX11_ROOT && !window(c, u32(p + 8)) && !pixmap(c, u32(p + 8))) return error(c, 9, u32(p + 8), op);
         const unsigned width = u16(p + 12), height = u16(p + 14);
-        if (p[1] != 1) return error(c, 2, p[1], op);
+        if (p[1] != 1 && p[1] != 24) return error(c, 2, p[1], op);
         if (!width || !height || width > 512 || height > 512) return error(c, 2, 0, op);
         struct sx11_pixmap* pm = 0;
         for (unsigned i = 0; i < SX11_MAX_PIXMAPS; ++i)
             if (!c->pixmaps[i].id && !c->pixmaps[i].refs) { pm = &c->pixmaps[i]; break; }
         if (!pm || !sx_bitmap_create(&pm->bitmap, width, height, SX_PIXEL_FORMAT_BGRA8888)) return error(c, 11, 0, op);
-        pm->id = id; pm->width = width; pm->height = height; break;
+        pm->id = id; pm->width = width; pm->height = height; pm->depth = p[1]; break;
     }
     case 54: { // FreePixmap
         LENGTH(8); struct sx11_pixmap* pm = pixmap(c, id);
         if (!pm) return error(c, 4, id, op);
         pm->id = 0; retire_pixmap(pm); break;
     }
-    case 72: { // PutImage: 1-bit XYBitmap/XYPixmap, LSB-first, 32-bit scanline pad.
-        MINIMUM(24); struct sx11_pixmap* pm = pixmap(c, id);
-        if (!pm) return error(c, 9, id, op);
-        struct sx11_gc* g = gc(c, u32(p + 8));
+    case 72: { // XYBitmap, depth-one XYPixmap and packed ZPixmap.
+        MINIMUM(24);
+        struct sx11_pixmap* pm = pixmap(c, id);
+        if (!pm && !w) return error(c, 9, id, op);
+        const struct sx11_gc* g = gc(c, u32(p + 8));
         if (!g) return error(c, 13, u32(p + 8), op);
-        if (p[1] > 1 || p[21] != 1 || g->depth != 1) return error(c, 8, 0, op);
-        const unsigned width = u16(p + 12), height = u16(p + 14), pad = p[20];
-        if (pad >= 32) return error(c, 2, pad, op);
-        const size_t stride = ((size_t)width + pad + 31) / 32 * 4;
+        const unsigned depth = pm ? pm->depth : 24, format = p[1], pad = p[20];
+        if (format > 2 || pad >= 32 || (format == 2 && pad)) return error(c, 2, format > 2 ? format : pad, op);
+        if (g->depth != depth || (format == 0 ? p[21] != 1 : p[21] != depth))
+            return error(c, 8, 0, op);
+        if (format == 1 && depth != 1) return error(c, 17, 0, op);
+        const unsigned width = u16(p + 12), height = u16(p + 14);
+        const int packed = format == 2 && depth == 24;
+        const size_t stride = packed ? (size_t)width * 4 : ((size_t)width + pad + 31) / 32 * 4;
         if (height && stride > (SX11_MAX_REQUEST - 24) / height) return error(c, 16, 0, op);
         LENGTH(24 + stride * height);
+        if (!width || !height) break;
+        struct sx_bitmap* target = pm ? &pm->bitmap : &w->bitmap;
         const int x = (int16_t)u16(p + 16), y = (int16_t)u16(p + 18);
-        for (unsigned row = 0; row < height; ++row) for (unsigned col = 0; col < width; ++col) {
-            if (x + (int)col < 0 || y + (int)row < 0 || x + col >= pm->width || y + row >= pm->height) continue;
-            const unsigned bit = (p[24 + row * stride + (col + pad) / 8] >> ((col + pad) % 8)) & 1u;
-            const uint32_t pixel = p[1] == 0 ? (bit ? g->foreground : g->background) : bit;
-            pm->bitmap.pixels[(y + row) * (pm->bitmap.info.pitch / 4) + x + col] = pixel & 1u;
+        const int first_x = x < 0 ? -x : 0, first_y = y < 0 ? -y : 0;
+        const int right = x + (int)width > (int)target->info.width ? (int)target->info.width - x : (int)width;
+        const int bottom = y + (int)height > (int)target->info.height ? (int)target->info.height - y : (int)height;
+        for (int row = first_y; row < bottom; ++row) for (int col = first_x; col < right; ++col) {
+            const unsigned char* source = p + 24 + row * stride;
+            uint32_t pixel;
+            if (packed) pixel = u32(source + 4 * col);
+            else {
+                const unsigned bit = (source[(col + pad) / 8] >> ((col + pad) % 8)) & 1u;
+                pixel = format == 0 ? (bit ? g->foreground : g->background) : bit;
+            }
+            target->pixels[(y + row) * (target->info.pitch / 4) + x + col] =
+                depth == 1 ? pixel & 1u : 0xff000000 | (pixel & 0xffffff);
         }
+        if (w) present_tree(c, w);
         break;
     }
+    case 84: { // AllocColor on the fixed 8:8:8 TrueColor colormap.
+        LENGTH(16); if (id != 0x101) return error(c, 12, id, op);
+        uint32_t pixel = 0;
+        for (unsigned i = 0; i < 3; ++i) {
+            const unsigned channel = u16(p + 8 + i * 2) >> 8;
+            w16(r + 8 + i * 2, channel * 257);
+            pixel = (pixel << 8) | channel;
+        }
+        w32(r + 16, pixel); reply(c, r); break;
+    }
+    case 88: // FreeColors: TrueColor entries are fixed and never allocated.
+        MINIMUM(12); if (id != 0x101) return error(c, 12, id, op);
+        break;
     case 91: { // QueryColors on the TrueColor default colormap.
         MINIMUM(8); if (id != 0x101) return error(c, 12, id, op);
         const unsigned count = (n - 8) / 4;
@@ -917,6 +995,27 @@ static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
         present_tree(c, w); break;
     }
     case 4: LENGTH(8); WINDOW(); destroy_window(c, w); break;
+    case 65: { // PolyLine, zero-width solid GXcopy.
+        MINIMUM(12); WINDOW();
+        const struct sx11_gc* g = gc(c, u32(p + 8));
+        if (!g) return error(c, 13, u32(p + 8), op);
+        if (g->depth != 24) return error(c, 8, 0, op);
+        if (p[1] > 1) return error(c, 2, p[1], op);
+        if ((n - 12) % 4) return error(c, 16, 0, op);
+        if (n == 12) break;
+        struct sx_painter painter; sx_painter_init(&painter, &w->bitmap);
+        int x = (int16_t)u16(p + 12), y = (int16_t)u16(p + 14);
+        if (n == 16) sx_painter_hline(&painter, x, y, 1, g->foreground);
+        for (size_t i = 16; i < n; i += 4) {
+            const int nx = (int16_t)u16(p + i) + (p[1] ? x : 0);
+            const int ny = (int16_t)u16(p + i + 2) + (p[1] ? y : 0);
+            if ((x >= 0 || nx >= 0) && (y >= 0 || ny >= 0) &&
+                (x < w->width || nx < w->width) && (y < w->height || ny < w->height))
+                sx_painter_draw_line(&painter, x, y, nx, ny, g->foreground);
+            x = nx; y = ny;
+        }
+        present_tree(c, w); break;
+    }
     case 70: case 71: { // Filled rectangles and full ellipses.
         MINIMUM(12); WINDOW(); struct sx11_gc* g = gc(c, u32(p + 8));
         if (!g) return error(c, 13, u32(p + 8), op);
@@ -931,6 +1030,39 @@ static int request(struct sx11_client* c, const unsigned char* p, size_t n) {
             else fill_arc(&painter, rect, g);
         }
         present_tree(c, w); break;
+    }
+    case 28: { // GrabButton: local asynchronous passive grabs, no confinement.
+        LENGTH(24); WINDOW();
+        const uint16_t selected = u16(p + 8), modifiers = u16(p + 22);
+        const unsigned button = p[20];
+        const uint32_t confine = u32(p + 12), shape = u32(p + 16);
+        if (p[1] > 1 || p[10] > 1 || p[11] > 1 || button > 5 ||
+            (modifiers > 0xff && modifiers != 0x8000) || (selected & ~SX11_GRAB_EVENTS))
+            return error(c, 2, selected, op);
+        if (confine && !window(c, confine) && confine != SX11_ROOT) return error(c, 3, confine, op);
+        if (shape && !cursor(c, shape)) return error(c, 6, shape, op);
+        if (!p[10] || !p[11] || confine || shape) return error(c, 17, 0, op);
+        struct sx11_button_grab* free_slot = 0;
+        for (unsigned i = 0; i < SX11_MAX_BUTTON_GRABS; ++i) {
+            struct sx11_button_grab* grab = &c->button_grabs[i];
+            if (grab->window == id && grab->button == button && grab->modifiers == modifiers) {
+                free_slot = grab; break;
+            }
+            if (!grab->window && !free_slot) free_slot = grab;
+        }
+        if (!free_slot) return error(c, 11, 0, op);
+        *free_slot = (struct sx11_button_grab){id, selected, modifiers, button, p[1]};
+        break;
+    }
+    case 29: { // UngrabButton removes the passive registration, not an active grab.
+        LENGTH(12); WINDOW(); const uint16_t modifiers = u16(p + 8);
+        if (p[1] > 5 || (modifiers > 0xff && modifiers != 0x8000)) return error(c, 2, modifiers, op);
+        for (unsigned i = 0; i < SX11_MAX_BUTTON_GRABS; ++i) {
+            struct sx11_button_grab* grab = &c->button_grabs[i];
+            if (grab->window == id && (!p[1] || grab->button == p[1]) &&
+                (modifiers == 0x8000 || grab->modifiers == modifiers)) grab->window = 0;
+        }
+        break;
     }
     case 38: { // QueryPointer
         LENGTH(8); if (id != SX11_ROOT && !w) return error(c, 3, id, op);
@@ -1108,13 +1240,73 @@ static void focus_event(struct sx11_client* c, const struct sx11_window* w, int 
     w32(r + 4, w->id); event(c, r, in ? 9 : 10);
 }
 
+static void send_pointer_device_event(struct sx11_client* c, const struct sx11_window* w, uint32_t child,
+                                      uint8_t type, uint8_t detail, uint32_t time) {
+    unsigned char r[32] = {0}; r[1] = detail; r[30] = 1;
+    pointer_fields(c, r, w, child, time);
+    event(c, r, type);
+}
+static void pointer_device_event(struct sx11_client* c, const struct sx11_window* target,
+                                 uint8_t type, uint8_t detail, uint32_t select, uint32_t time) {
+    const struct sx11_button_grab* grab = &c->active_grab;
+    uint32_t child = 0;
+    if (!grab->window || grab->owner_events) {
+        for (const struct sx11_window* w = target; w; w = input_window(c, w->parent)) {
+            if (w->event_mask & select) {
+                send_pointer_device_event(c, w, child, type, detail, time);
+                return;
+            }
+            child = w->id;
+        }
+    }
+    const struct sx11_window* captured = input_window(c, grab->window);
+    if (captured && (grab->mask & select)) {
+        child = 0;
+        for (const struct sx11_window* w = target; w; w = input_window(c, w->parent))
+            if (w->parent == captured->id) { child = w->id; break; }
+        send_pointer_device_event(c, captured, child, type, detail, time);
+    }
+}
+static void pointer_button(struct sx11_client* c, const struct sx11_window* hit,
+                           unsigned button, int down, uint32_t time) {
+    const unsigned bit = 1u << (7 + button);
+    // A drag remains local to the client whose window took the press.
+    if (down && hit && !(c->input_state & 0x1f00)) {
+        c->pointer_press_window = hit->id;
+        for (const struct sx11_window* w = hit; w; w = input_window(c, w->parent))
+            for (unsigned i = 0; i < SX11_MAX_BUTTON_GRABS; ++i) {
+                const struct sx11_button_grab* g = &c->button_grabs[i];
+                if (g->window == w->id && (!g->button || g->button == button) &&
+                    (g->modifiers == 0x8000 || g->modifiers == (c->input_state & 0xff))) {
+                    c->active_grab = *g; break;
+                }
+            }
+    }
+    const struct sx11_window* target = input_window(c, c->pointer_press_window);
+    if (!target) target = hit;
+    pointer_device_event(c, target, down ? 4 : 5, button,
+        down ? SX11_BUTTON_PRESS_MASK : SX11_BUTTON_RELEASE_MASK, time);
+    if (down) c->input_state |= bit;
+    else c->input_state &= ~bit;
+    if (!(c->input_state & 0x1f00)) { c->pointer_press_window = 0; c->active_grab.window = 0; }
+}
+void sx11_pointer_wheel(struct sx11_client* c, int ticks, uint32_t time) {
+    const int button = ticks > 0 ? 4 : 5;
+    const unsigned count = ticks > 32 || ticks < -32 ? 32 : ticks > 0 ? ticks : -ticks;
+    const struct sx11_window* hit = input_window(c, c->pointer_window);
+    for (unsigned i = 0; i < count && !c->failed; ++i) {
+        pointer_button(c, hit, button, 1, time);
+        pointer_button(c, hit, button, 0, time);
+    }
+}
+
 int sx11_input_snapshot(struct sx11_client* c, uint32_t top, int root_x, int root_y,
     int surface_x, int surface_y, int hit, int focused, uint16_t buttons, uint32_t time) {
     const struct sx11_window* w = input_window(c, top);
     if (w && (!w->mapped || w->parent != SX11_ROOT)) w = 0;
+    const int moved = root_x != c->pointer_root_x || root_y != c->pointer_root_y;
     c->pointer_root_x = root_x; c->pointer_root_y = root_y;
     c->surface_x = surface_x; c->surface_y = surface_y;
-    c->input_state = (c->input_state & 0xff) | (buttons & 0x1f00);
     const uint32_t focus = w && focused ? w->id : 0;
     if (c->focus_window != focus) {
         focus_event(c, input_window(c, c->focus_window), 0);
@@ -1125,6 +1317,8 @@ int sx11_input_snapshot(struct sx11_client* c, uint32_t top, int root_x, int roo
     const struct sx11_window* old = input_window(c, c->pointer_window);
     const struct sx11_window* next = hit ? hit_window(c, w, root_x - surface_x, root_y - surface_y) : 0;
     if (old != next) {
+        const uint16_t before = c->input_state;
+        c->input_state = (before & 0xff) | (buttons & 0x700);
         const struct sx11_window *from[SX11_MAX_WINDOWS], *to[SX11_MAX_WINDOWS];
         unsigned a = input_path(c, old, from), b = input_path(c, next, to);
         while (a && b && from[a - 1] == to[b - 1]) { --a; --b; }
@@ -1140,8 +1334,20 @@ int sx11_input_snapshot(struct sx11_client* c, uint32_t top, int root_x, int roo
             for (unsigned i = 0; i < a; ++i) crossing(c, from[i], next, 0, i ? 4 : 3, time);
             for (unsigned i = b; i > 0; --i) crossing(c, to[i - 1], next, 1, i == 1 ? 3 : 4, time);
         }
+        c->input_state = before;
     }
     c->pointer_window = next ? next->id : 0;
+    if (moved && old == next) {
+        const struct sx11_window* grab = input_window(c, c->pointer_press_window);
+        const unsigned held = c->input_state & 0x1f00;
+        pointer_device_event(c, grab ? grab : next, 6, 0,
+            SX11_POINTER_MOTION_MASK | (held ? SX11_BUTTON_MOTION_MASK | held : 0), time);
+    }
+    const unsigned changed = (buttons ^ c->input_state) & 0x700;
+    for (unsigned i = 0; i < 3; ++i) {
+        const unsigned bit = 1u << (8 + i);
+        if (changed & bit) pointer_button(c, next, i + 1, (buttons & bit) != 0, time);
+    }
     return c->failed ? -1 : 0;
 }
 

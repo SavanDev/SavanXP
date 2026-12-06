@@ -8,6 +8,10 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Linux X11 clients can query window geometry and receive mouse buttons and drag motion.**
+  The core server also accepts local passive button grabs, TrueColor
+  allocations, packed icon uploads, and solid polylines.
+
 - **Linux X11 clients can read back and delete window properties.** This
   includes `WM_NORMAL_HINTS`, which Xt reads when sizing a terminal window.
   [xterm profile](docs/userland/LINUX_XTERM_PROFILE.md#window-property-gate)

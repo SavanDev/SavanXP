@@ -11,6 +11,7 @@
 #define SX11_MAX_PROPERTIES 64
 #define SX11_MAX_PROPERTY_BYTES 4096u
 #define SX11_MAX_GCS 32
+#define SX11_MAX_BUTTON_GRABS 128
 #define SX11_MAX_PIXMAPS 8
 /* The Xt startup and core font properties share this per-client budget. */
 #define SX11_MAX_ATOMS 128
@@ -27,18 +28,20 @@ struct sx11_window {
     int16_t x, y;
     uint16_t width, height, border;
     int mapped, delete_protocol, close_sent, background_defined;
+    uint8_t bit_gravity;
     uint8_t cursor_slot; /* pool index plus one; zero inherits the parent */
     char title[128];
     struct sx_bitmap bitmap;
     void* host;
 };
-struct sx11_pixmap { uint32_t id; uint16_t width, height, refs; struct sx_bitmap bitmap; };
+struct sx11_pixmap { uint32_t id; uint16_t width, height, refs; uint8_t depth; struct sx_bitmap bitmap; };
 struct sx11_gc {
     uint32_t id, foreground, background, depth;
     int16_t stipple_x, stipple_y;
     uint8_t fill_style, font_face;
     struct sx11_pixmap* stipple;
 };
+struct sx11_button_grab { uint32_t window; uint16_t mask, modifiers; uint8_t button, owner_events; };
 struct sx11_property {
     uint32_t window, name, type;
     size_t size;
@@ -67,12 +70,13 @@ struct sx11_client {
     void* host;
     uint16_t screen_width, screen_height, sequence;
     int setup, failed;
-    uint32_t pointer_window, focus_window;
+    uint32_t pointer_window, focus_window, pointer_press_window;
     int pointer_root_x, pointer_root_y, surface_x, surface_y;
     uint16_t input_state;
     size_t used;
     unsigned char input[SX11_MAX_REQUEST];
     struct sx11_window windows[SX11_MAX_WINDOWS];
+    struct sx11_button_grab active_grab, button_grabs[SX11_MAX_BUTTON_GRABS];
     struct sx11_gc gcs[SX11_MAX_GCS];
     struct sx11_pixmap pixmaps[SX11_MAX_PIXMAPS];
     struct sx11_property properties[SX11_MAX_PROPERTIES];
@@ -92,6 +96,7 @@ int sx11_close_window(struct sx11_client*, uint32_t);
  * The bridge owns native focus and routes keys only from the window manager. */
 int sx11_input_snapshot(struct sx11_client*, uint32_t top, int root_x, int root_y,
     int surface_x, int surface_y, int hit, int focused, uint16_t buttons, uint32_t time);
+void sx11_pointer_wheel(struct sx11_client*, int ticks, uint32_t time);
 uint8_t sx11_ascii_keycode(uint32_t character);
 int sx11_key(struct sx11_client*, uint8_t keycode, int down, uint8_t modifiers, uint32_t time);
 

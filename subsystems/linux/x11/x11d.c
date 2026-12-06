@@ -91,12 +91,18 @@ static uint8_t x11_keycode(uint32_t key) {
     }
 }
 
-static int update_input(struct desktop* d) {
+static int update_input(struct desktop* d, const struct savanxp_gui_pointer_event* record) {
     if (!d->mapped) return 0;
     struct savanxp_wm_desktop_pointer p;
     uint32_t flags;
     if (savanxp_wm_query_pointer_state(d->wm.header, &p, &flags)) return 0;
-    const int hit = (flags & SAVANXP_GPU_CLIENT_SURFACE_FLAG_POINTER_HIT) != 0;
+    int hit = (flags & SAVANXP_GPU_CLIENT_SURFACE_FLAG_POINTER_HIT) != 0;
+    if (record) {
+        p.x = record->x + p.origin_x; p.y = record->y + p.origin_y;
+        p.buttons = record->buttons;
+        hit = record->x >= 0 && record->y >= 0 && (unsigned)record->x < d->wm.width &&
+            (unsigned)record->y < d->wm.height;
+    }
     d->pointer_x = hit ? p.x - p.origin_x : -1;
     d->pointer_y = hit ? p.y - p.origin_y : -1;
     return sx11_input_snapshot(&d->protocol, d->mapped, p.x, p.y, p.origin_x, p.origin_y,
@@ -187,10 +193,15 @@ static int worker(void) {
             d->dirty = 1;
         }
         if (d->mapped && sxnwm_close_requested(&d->wm) && sx11_close_window(&d->protocol, d->mapped)) break;
-        if ((result = update_input(d)) != 0) break;
         struct savanxp_wm_event event;
         while (sxnwm_poll_input(&d->wm, &event) == 0 && !result) {
-            if (event.window_id != 0 || event.kind != SAVANXP_WM_EVENT_KEY) continue;
+            if (event.window_id != 0) continue;
+            if (event.kind == SAVANXP_WM_EVENT_POINTER) {
+                result = update_input(d, &event.payload.pointer);
+                if (!result && d->mapped) sx11_pointer_wheel(&d->protocol, event.payload.pointer.wheel, clock_ms(d));
+                continue;
+            }
+            if (event.kind != SAVANXP_WM_EVENT_KEY) continue;
             const struct savanxp_input_event* key = &event.payload.key;
             if (key->type != SAVANXP_INPUT_EVENT_KEY_DOWN && key->type != SAVANXP_INPUT_EVENT_KEY_UP) continue;
             result = sx11_key(&d->protocol, x11_keycode(key->key), key->type == SAVANXP_INPUT_EVENT_KEY_DOWN,
@@ -201,7 +212,7 @@ static int worker(void) {
             if ((result = sx11_feed(&d->protocol, bytes, n)) != 0) break;
         if (!n) { result = sx11_finish(&d->protocol); break; }
         if (n < 0 && n != -SAVANXP_EAGAIN) { result = -1; break; }
-        if ((result = update_input(d)) != 0) break;
+        if ((result = update_input(d, 0)) != 0) break;
         update_cursor(d);
         paint(d);
         const int32_t handles[2] = {0, d->wm.wake_fd};

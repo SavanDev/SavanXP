@@ -236,11 +236,74 @@ static void test_properties(struct sx11_client* c) {
     for (unsigned i = 0; i < SX11_MAX_PROPERTIES; ++i) CHECK(!c->properties[i].data);
     maps = destroys = presents = 0;
 }
+static void test_widget_and_colors(struct sx11_client* c) {
+    const unsigned top = 0x200001, child = 0x200002;
+    unsigned char req[40], id[8] = {3, 0, 2};
+    start(c); create(req, top); w32(req + 36, 0);
+    CHECK(!sx11_feed(c, req, sizeof(req)));
+    create(req, child); w32(req + 8, top); w16(req + 12, 20); w16(req + 14, 10);
+    w16(req + 16, 60); w16(req + 18, 30); w16(req + 20, 1);
+    w32(req + 36, 0x42a50f);
+    CHECK(!sx11_feed(c, req, sizeof(req)) && !used);
+    w32(id + 4, child); CHECK(!sx11_feed(c, id, sizeof(id)));
+    CHECK(used == 44 && output[26] == 0 && wire32(output + 36) == 0x42a50f);
+    id[0] = 14; used = 0; CHECK(!sx11_feed(c, id, sizeof(id)));
+    CHECK(used == 32 && output[1] == 24 && wire32(output + 8) == SX11_ROOT);
+    CHECK(wire16(output + 12) == 20 && wire16(output + 14) == 10 && wire16(output + 16) == 60);
+    CHECK(wire16(output + 18) == 30 && wire16(output + 20) == 1);
+    id[0] = 8; used = 0; CHECK(!sx11_feed(c, id, sizeof(id)));
+    id[0] = 3; used = 0; CHECK(!sx11_feed(c, id, sizeof(id)) && output[26] == 1); // parent not mapped
+    used = 0; id[0] = 8; w32(id + 4, top); CHECK(!sx11_feed(c, id, sizeof(id)));
+    CHECK(!sx11_input_snapshot(c, top, 124, 114, 100, 100, 1, 0, 0, 20));
+    used = 0;
+    CHECK(!sx11_input_snapshot(c, top, 124, 114, 100, 100, 1, 0, 0x100, 21));
+    CHECK(used == 32 && output[0] == 4 && output[1] == 1 && wire32(output + 12) == child && wire16(output + 28) == 0);
+    CHECK(!sx11_input_snapshot(c, top, 126, 115, 100, 100, 1, 0, 0x100, 22));
+    CHECK(used == 64 && output[32] == 6 && wire16(output + 56) == 6 && wire16(output + 60) == 0x100);
+    CHECK(!sx11_input_snapshot(c, top, 126, 115, 100, 100, 1, 0, 0, 23));
+    CHECK(used == 96 && output[64] == 5 && output[65] == 1 && wire16(output + 92) == 0x100);
+    sx11_pointer_wheel(c, -1, 24);
+    CHECK(used == 160 && output[96] == 4 && output[97] == 5 && output[128] == 5 && wire16(output + 156) == 0x1000);
+
+    unsigned char color[16] = {84, 0, 4};
+    w32(color + 4, 0x101); w16(color + 8, 0x12ff); w16(color + 10, 0xab00); w16(color + 12, 0x0040);
+    used = 0; CHECK(!sx11_feed(c, color, sizeof(color)));
+    CHECK(used == 32 && wire16(output + 8) == 0x1212 && wire16(output + 10) == 0xabab && wire16(output + 12) == 0);
+    CHECK(wire32(output + 16) == 0x12ab00);
+
+    unsigned char grab[24] = {28, 0, 6}; w32(grab + 4, top);
+    w16(grab + 8, 12); grab[10] = grab[11] = 1; grab[20] = 1; w16(grab + 22, 0x8000);
+    used = 0; CHECK(!sx11_feed(c, grab, sizeof(grab)) && !used);
+    CHECK(!sx11_input_snapshot(c, top, 126, 115, 100, 100, 1, 0, 0x100, 25));
+    CHECK(used == 32 && output[0] == 4 && wire32(output + 12) == top && wire32(output + 16) == child);
+    CHECK(!sx11_input_snapshot(c, top, 126, 115, 100, 100, 1, 0, 0, 26));
+    CHECK(used == 64 && output[32] == 5 && wire32(output + 44) == top);
+
+    unsigned char pm[16] = {53, 24, 4}; const unsigned pic = 0x200003, gc = 0x200004;
+    w32(pm + 4, pic); w32(pm + 8, top); w16(pm + 12, 2); w16(pm + 14, 2);
+    used = 0; CHECK(!sx11_feed(c, pm, sizeof(pm)) && !used);
+    unsigned char cg[16] = {55, 0, 4}; w32(cg + 4, gc); w32(cg + 8, pic);
+    CHECK(!sx11_feed(c, cg, sizeof(cg)) && !used);
+    unsigned char put[32] = {72, 2, 8}; w32(put + 4, pic); w32(put + 8, gc);
+    w16(put + 12, 2); w16(put + 14, 1); w16(put + 16, -1); put[21] = 24;
+    w32(put + 24, 0x123456); w32(put + 28, 0xaabbcc);
+    CHECK(!sx11_feed(c, put, sizeof(put)) && !used);
+    CHECK(c->pixmaps[0].bitmap.pixels[0] == 0xffaabbcc);
+    unsigned char line[24] = {65, 1, 6}; w32(line + 4, top); w32(line + 8, gc);
+    w16(line + 12, 1); w16(line + 14, 1); w16(line + 16, 4); w16(line + 22, 2);
+    CHECK(!sx11_feed(c, line, sizeof(line)) && !used);
+    const struct sx_bitmap* bitmap = &c->windows[0].bitmap;
+    CHECK((bitmap->pixels[1 + bitmap->info.pitch / 4] & 0xffffff) == 0);
+    CHECK((bitmap->pixels[5 + 3 * bitmap->info.pitch / 4] & 0xffffff) == 0);
+    sx11_destroy(c);
+    maps = destroys = presents = 0;
+}
 int main(void) {
     struct sx11_client* c = malloc(sizeof(*c)); CHECK(c);
     test_input(c);
     test_fixed_font(c);
     test_properties(c);
+    test_widget_and_colors(c);
     unsigned char p[40];
     for (unsigned split = 0; split <= 40; ++split) {
         start(c); create(p, 0x200001);
@@ -291,7 +354,7 @@ int main(void) {
     used = 0; w32(title + 8, 0); CHECK(!sx11_feed(c, title, 32)); CHECK(output[1] == 5);
     used = 0; w32(title + 8, 0xdeadbeef); CHECK(!sx11_feed(c, title, 32)); CHECK(output[1] == 5);
     sx11_destroy(c);
-    start(c); create(p, 0x200001); w32(p + 36, 4); CHECK(!sx11_feed(c, p, 40));
+    start(c); create(p, 0x200001); w32(p + 36, 1u << 14); CHECK(!sx11_feed(c, p, 40));
     CHECK(used == 32 && output[1] == 2 && !c->windows[0].id); sx11_destroy(c);
     // xterm opens the actual icon font by name, not an arbitrary fallback.
     start(c);
