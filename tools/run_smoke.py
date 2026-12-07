@@ -330,6 +330,14 @@ def main() -> int:
                     reset_audio_preferences(args.sxfs_cli.resolve(),run_disk)
             except RuntimeError as error:
                 raise SystemExit(f"smoke: {error}")
+            if args.scenario == "tz-smoke":
+                stage = log_dir / f"{run_tag}.timezone"
+                config = stage / "system/time.cfg"
+                config.parent.mkdir(parents=True, exist_ok=True)
+                config.write_text("tz=EST5EDT,M3.2.0,M11.1.0\nrtc=local\nrtc_offset=-18000\n")
+                subprocess.run([sys.executable, str(Path(__file__).with_name("sxfs_sync.py")),
+                                "--image", str(run_disk), "--source", str(stage),
+                                "--cli", str(args.sxfs_cli.resolve())], check=True)
             if args.visual_scenario == "wallpaperjpeg":
                 from wallpaper_fixture import install_fixtures
                 install_fixtures(args.sxfs_cli.resolve(), run_disk, log_dir / f"{run_tag}.wallpapers")
@@ -447,6 +455,8 @@ def main() -> int:
         usb_host=args.usb_host,
         iommu=args.iommu,
     )
+    if args.scenario == "tz-smoke":
+        qemu_args[qemu_args.index("-rtc") + 1] = "base=2026-07-01T12:00:00"
     qemu_args[0] = qemu
 
     qemu_environment = os.environ.copy()

@@ -1213,6 +1213,11 @@ SCENARIOS: dict[str, Scenario] = {
         qmp_callback="tools/linux_restart_smoke.py",
         remove_paths=("/system/linux/work/l2-files.dat", "/system/linux/work/restart-marker"),
     ),
+    "tz-smoke": _qemu_scenario(
+        "nativetz", "TZ SMOKE PASS", "TZ SMOKE FAIL",
+        "Boot with a local RTC left on standard time and verify UTC and the persisted summer offset",
+        prepare=("./tools/build-user.sh --source sdk/nativetest --name nativetest --native",),
+    ),
     "power-smoke": _qemu_scenario(
         "nativepower",
         "NATIVE POWER PASS",

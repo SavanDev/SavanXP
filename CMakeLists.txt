@@ -1087,7 +1087,7 @@ add_test(NAME sxnhttp-message-test COMMAND savanxp-sxnhttp-message-test)
 add_executable(savanxp-tzrule-test system/runtime/tzrule.c
     tests/host/tzrule_test.c)
 target_include_directories(savanxp-tzrule-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
-target_compile_options(savanxp-tzrule-test PRIVATE -O1 -Wall -Wextra -Werror)
+target_compile_options(savanxp-tzrule-test PRIVATE -UNDEBUG -O1 -Wall -Wextra -Werror)
 add_test(NAME tzrule-test COMMAND savanxp-tzrule-test)
 
 # Web Viewer's engine libraries (docs/desktop/WEBVIEWER_ENGINE.md): NetSurf's

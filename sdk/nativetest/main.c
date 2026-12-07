@@ -276,10 +276,14 @@ static void test_timezone(void) {
     check(sxn_timezone_get((struct sxn_timezone*)1) == -SAVANXP_EINVAL);
     check(sxn_timezone_set((const struct sxn_timezone*)1) == -SAVANXP_EINVAL);
 
+    /* A rule the parser refuses (month 13) changes nothing. */
     memset(&next, 0, sizeof(next));
-    strcpy(next.tz, "EST5EDT,M3.2.0,M11.1.0");
+    strcpy(next.tz, "EST5EDT,M13.2.0,M11.1.0");
     next.rtc_mode = SXN_RTC_MODE_UTC;
     check(sxn_timezone_set(&next) == -SAVANXP_EINVAL);
+    memset(&current, 0, sizeof(current));
+    check(sxn_timezone_get(&current) == 0);
+    check(strcmp(current.tz, saved.tz) == 0);
 
     strcpy(next.tz, "UTC0");
     next.rtc_mode = 99u;
@@ -296,6 +300,15 @@ static void test_timezone(void) {
         check(strcmp(current.tz, "<-03>3") == 0);
         check(current.rtc_mode == SXN_RTC_MODE_UTC);
         check(current.offset_sec == -10800);
+
+        /* A zone with DST rules is accepted; its offset is one of its two. */
+        strcpy(next.tz, "EST5EDT,M3.2.0,M11.1.0");
+        next.rtc_mode = SXN_RTC_MODE_UTC;
+        check(sxn_timezone_set(&next) == 0);
+        memset(&current, 0, sizeof(current));
+        check(sxn_timezone_get(&current) == 0);
+        check(strcmp(current.tz, "EST5EDT,M3.2.0,M11.1.0") == 0);
+        check(current.offset_sec == -18000 || current.offset_sec == -14400);
 
         utc_before = sxn_system_time();
         strcpy(next.tz, "CET-1");
@@ -4948,6 +4961,19 @@ int main(int argc, char** argv) {
     long section_handle;
     long base;
 
+    if (argc > 1 && streq(argv[1], "timezone-boot")) {
+        const char expected[] = "tz=EST5EDT,M3.2.0,M11.1.0\nrtc=local\nrtc_offset=-14400\n";
+        char config[sizeof(expected)] = {0};
+        const long file = sxn_open_file("/system/time.cfg", SXN_FILE_READ);
+        check(file >= 0 && sxn_read(file, config, sizeof(config)) == sizeof(expected) - 1);
+        check(strcmp(config, expected) == 0);
+        if (file >= 0) sxn_close(file);
+        const uint64_t now = sxn_system_time();
+        /* The chip started at noon EST (17:00 UTC) on July 1, 2026. */
+        check(now >= 1782925200 && now < 1782925200 + 180);
+        sxn_log(g_failures ? "TZ SMOKE FAIL" : "TZ SMOKE PASS");
+        return g_failures ? 1 : 0;
+    }
     if (argc > 1 && streq(argv[1], "pty-allocation")) {
         test_pty_allocation();
         sxn_log(g_failures ? "NATIVE PTY FAIL" : "NATIVE PTY PASS");
