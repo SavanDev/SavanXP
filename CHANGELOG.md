@@ -8,6 +8,12 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Win32 local time, `GetTimeZoneInformation`, and `RealTimeIsUniversal` (`T6`).**
+  Wired `GetLocalTime`, `FileTimeToLocalFileTime`, `LocalFileTimeToFileTime`,
+  and `GetTimeZoneInformation` to the active `TZ` rule, and exposed
+  `HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation\RealTimeIsUniversal`
+  as a read-only DWORD derived from the RTC mode.
+
 - **FAT timestamps in local time (`T5`).** `get_fattime()` and
   `fat_disk::epoch_seconds()` convert through the active system time zone
   offset so FAT volumes interoperate with Windows while keeping SavanXP

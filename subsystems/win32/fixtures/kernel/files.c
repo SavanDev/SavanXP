@@ -472,6 +472,11 @@ static void times(void) {
     const long long seen = (long long)(quad(&here_file) - quad(&utc_file));
     line("GetLocalTime agrees with FileTimeToLocalFileTime");
     say_yes(seen - bias > -20000000ll && seen - bias < 20000000ll);
+    TIME_ZONE_INFORMATION tzi;
+    const DWORD tz_id = GetTimeZoneInformation(&tzi);
+    line("GetTimeZoneInformation agrees with bias");
+    say_yes(tz_id != TIME_ZONE_ID_INVALID && tzi.StandardName[0] != 0 &&
+            (long long)tzi.Bias * 600000000ll == -bias);
 }
 
 void __stdcall start(void) {

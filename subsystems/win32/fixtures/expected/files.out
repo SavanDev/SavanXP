@@ -102,4 +102,5 @@ SystemTimeToFileTime: 2001-8-24 23:59:59.1000 day 6 -> failed error 87
 SystemTimeToFileTime: 2100-3-1 0:0:0.0 day 5 -> 0x022f9fc0 0x3dc34000
 FileTimeToLocalFileTime and back: ok ok yes
 GetLocalTime agrees with FileTimeToLocalFileTime: yes
+GetTimeZoneInformation agrees with bias: yes
 left behind: invalid error 2

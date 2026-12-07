@@ -4,6 +4,7 @@
 #include "services.h"
 
 #include "sxw_abi.h"
+#include "shared/tzrule.h"
 
 #define SXW_MAX_STRING 256u   /* bytes of a name the guest passes, with its NUL */
 #define SXW_MAX_ADDED 32u     /* modules one LoadLibrary may report */
@@ -355,7 +356,7 @@ uint32_t sxw_service(sxw_services *s, uint32_t thread, uint32_t guest_esp) {
                                                            5, 0, 1, 8, 1, 6, 2, 2, 2, 3, 1, 1, 2,
                                                            5, 4, 4, 5, 1, 2, 1, 2, 3, 4, 2, 1, 5,
                                                            1, 3, 2, 2, 5, 4, 5, 1, 1, 0, 2, 1, 3,
-                                                           4, 3, 3, 2, 3, 4, 2, 1, 4, 5, 2};
+                                                           4, 3, 3, 2, 3, 4, 2, 1, 4, 5, 2, 1};
     if (service >= sizeof(argument_count)) {
         write_text(s, "win32: unknown service\n");
         end_process(s, SXW_STATUS_INVALID_SYSTEM_SERVICE);
@@ -402,6 +403,45 @@ uint32_t sxw_service(sxw_services *s, uint32_t thread, uint32_t guest_esp) {
         return 0;
     case SXW_SVC_TIME:
         return guest_time(s);
+    case SXW_SVC_TIMEZONE: {
+        if (!sxw_guest_range(p, a[0], sizeof(sxw_timezone_info))) {
+            return SXW_FAILED;
+        }
+        char tz_buf[SXW_TZ_CAPACITY];
+        int rtc_is_utc = 1;
+        if (s->timezone == 0 || s->timezone(s->context, tz_buf, sizeof(tz_buf), &rtc_is_utc) != 0) {
+            tz_buf[0] = 'U';
+            tz_buf[1] = 'T';
+            tz_buf[2] = 'C';
+            tz_buf[3] = '0';
+            tz_buf[4] = 0;
+        }
+        struct tzrule rule;
+        if (tzrule_parse(tz_buf, &rule) != 0) {
+            tz_buf[0] = 'U';
+            tz_buf[1] = 'T';
+            tz_buf[2] = 'C';
+            tz_buf[3] = '0';
+            tz_buf[4] = 0;
+            (void)tzrule_parse(tz_buf, &rule);
+        }
+        sxw_timezone_info *out = (sxw_timezone_info *)(uintptr_t)a[0];
+        uint8_t *raw = (uint8_t *)out;
+        for (size_t i = 0; i < sizeof(*out); ++i) {
+            raw[i] = 0;
+        }
+        out->bias_minutes = -(rule.std_offset_sec / 60);
+        out->standard_bias = 0;
+        out->daylight_bias = 0;
+        out->has_dst = rule.has_dst ? 1u : 0u;
+        for (size_t i = 0; i + 1u < sizeof(out->tz) && tz_buf[i] != 0; ++i) {
+            out->tz[i] = tz_buf[i];
+        }
+        for (size_t i = 0; i + 1u < sizeof(out->std_abbr) && rule.std_abbr[i] != 0; ++i) {
+            out->std_abbr[i] = rule.std_abbr[i];
+        }
+        return 0u;
+    }
     case SXW_SVC_ALLOCATE: {
         uint32_t base = 0;
         return sxw_allocate_region(p, a[0], &base) == 0 ? base : 0u;

@@ -69,6 +69,7 @@ EXPORTS
     GetThreadPriority
     GetTickCount
     GetTimeFormatW
+    GetTimeZoneInformation
     GetUserDefaultLCID
     GetVersion
     GetVersionExA

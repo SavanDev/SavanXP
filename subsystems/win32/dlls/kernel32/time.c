@@ -1,9 +1,6 @@
 /*
- * time.c -- kernel32's calendar: SYSTEMTIME and FILETIME, and local time.
- *
- * Local time is UTC: SavanXP has no time zone yet (TIMEZONE_ROADMAP.md, T6
- * is Win32's), so GetLocalTime answers what GetSystemTime does and the
- * local file-time conversions change nothing.
+ * time.c -- kernel32's calendar: SYSTEMTIME, FILETIME, local time, and
+ * time zone information.
  */
 #define SXW_BUILDING_KERNEL32
 #include <windows.h>
@@ -13,8 +10,26 @@
 typedef unsigned int u32;
 typedef unsigned long long u64;
 
+__declspec(dllimport) u32 WINAPI SxwService(u32 service, const u32 *arguments);
+
 static void set_last_error(DWORD error) {
     __asm__ volatile("movl %0, %%fs:%c1" : : "r"(error), "i"(SXW_TEB_LAST_ERROR) : "memory");
+}
+
+static int query_timezone(sxw_timezone_info *out) {
+    const u32 args[1] = {(u32)out};
+    return SxwService(SXW_SVC_TIMEZONE, args) == 0u ? 0 : -1;
+}
+
+static void ascii_to_utf16(const char *src, WCHAR *dst, u32 capacity) {
+    u32 i = 0;
+    while (i + 1u < capacity && src[i] != '\0') {
+        dst[i] = (WCHAR)(unsigned char)src[i];
+        ++i;
+    }
+    if (capacity > 0u) {
+        dst[i] = 0;
+    }
 }
 
 /* Unsigned 64 by 32 division without the C runtime's __aulldiv. */
@@ -113,15 +128,65 @@ void WINAPI GetSystemTime(LPSYSTEMTIME lpSystemTime) {
 }
 
 void WINAPI GetLocalTime(LPSYSTEMTIME lpSystemTime) {
-    GetSystemTime(lpSystemTime);
+    FILETIME now;
+    FILETIME local;
+    GetSystemTimeAsFileTime(&now);
+    FileTimeToLocalFileTime(&now, &local);
+    FileTimeToSystemTime(&local, lpSystemTime);
 }
 
 BOOL WINAPI FileTimeToLocalFileTime(const FILETIME *lpFileTime, LPFILETIME lpLocalFileTime) {
-    *lpLocalFileTime = *lpFileTime;
+    if (lpFileTime == NULL || lpLocalFileTime == NULL) {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    sxw_timezone_info info;
+    long long bias_minutes = 0;
+    if (query_timezone(&info) == 0) {
+        bias_minutes = (long long)info.bias_minutes;
+    }
+    const u64 utc = ((u64)lpFileTime->dwHighDateTime << 32) | lpFileTime->dwLowDateTime;
+    const u64 local = (u64)((long long)utc - bias_minutes * 600000000ll);
+    lpLocalFileTime->dwLowDateTime = (DWORD)local;
+    lpLocalFileTime->dwHighDateTime = (DWORD)(local >> 32);
     return TRUE;
 }
 
 BOOL WINAPI LocalFileTimeToFileTime(const FILETIME *lpLocalFileTime, LPFILETIME lpFileTime) {
-    *lpFileTime = *lpLocalFileTime;
+    if (lpLocalFileTime == NULL || lpFileTime == NULL) {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    sxw_timezone_info info;
+    long long bias_minutes = 0;
+    if (query_timezone(&info) == 0) {
+        bias_minutes = (long long)info.bias_minutes;
+    }
+    const u64 local = ((u64)lpLocalFileTime->dwHighDateTime << 32) | lpLocalFileTime->dwLowDateTime;
+    const u64 utc = (u64)((long long)local + bias_minutes * 600000000ll);
+    lpFileTime->dwLowDateTime = (DWORD)utc;
+    lpFileTime->dwHighDateTime = (DWORD)(utc >> 32);
     return TRUE;
+}
+
+DWORD WINAPI GetTimeZoneInformation(LPTIME_ZONE_INFORMATION lpTimeZoneInformation) {
+    if (lpTimeZoneInformation == NULL) {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return TIME_ZONE_ID_INVALID;
+    }
+    sxw_timezone_info info;
+    if (query_timezone(&info) != 0) {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return TIME_ZONE_ID_INVALID;
+    }
+    unsigned char *raw = (unsigned char *)lpTimeZoneInformation;
+    for (u32 i = 0; i < sizeof(*lpTimeZoneInformation); ++i) {
+        raw[i] = 0;
+    }
+    lpTimeZoneInformation->Bias = (LONG)info.bias_minutes;
+    lpTimeZoneInformation->StandardBias = (LONG)info.standard_bias;
+    lpTimeZoneInformation->DaylightBias = (LONG)info.daylight_bias;
+    ascii_to_utf16(info.std_abbr, lpTimeZoneInformation->StandardName, 32u);
+    ascii_to_utf16(info.dst_abbr, lpTimeZoneInformation->DaylightName, 32u);
+    return info.has_dst ? TIME_ZONE_ID_STANDARD : TIME_ZONE_ID_UNKNOWN;
 }

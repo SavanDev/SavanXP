@@ -423,7 +423,8 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_HOST_SYSTEM_PROCESSOR MATCH
         "${SAVANXP_WIN32_ROOT}/loader/fonts.c"
         "${SAVANXP_WIN32_ROOT}/loader/registry.c"
         "${SAVANXP_WIN32_ROOT}/pe/pe.c"
-        "${CMAKE_SOURCE_DIR}/system/font/sxfont.c")
+        "${CMAKE_SOURCE_DIR}/system/font/sxfont.c"
+        "${CMAKE_SOURCE_DIR}/system/runtime/tzrule.c")
     target_include_directories(savanxp-win32-harness PRIVATE
         "${SAVANXP_WIN32_ROOT}/include" "${SAVANXP_WIN32_ROOT}/pe" "${SAVANXP_WIN32_ROOT}/loader")
     # sxfont/font.h and sxgfx/pixels.h, after the host's own headers: the

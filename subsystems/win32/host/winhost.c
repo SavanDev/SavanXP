@@ -385,6 +385,26 @@ static long write_stream(void *context, int stream, const void *buffer, uint32_t
 static const char *g_registry_path = DEFAULT_REGISTRY;
 static sxw_registry g_registry;
 
+static int host_timezone(void *context, char *tz_out, size_t capacity, int *rtc_is_utc_out) {
+    (void)context;
+    struct sxn_timezone tz;
+    if (sxn_timezone_get(&tz) != 0) {
+        return -1;
+    }
+    size_t i = 0;
+    while (i + 1u < capacity && i < sizeof(tz.tz) && tz.tz[i] != 0) {
+        tz_out[i] = tz.tz[i];
+        ++i;
+    }
+    if (capacity > 0u) {
+        tz_out[i] = 0;
+    }
+    if (rtc_is_utc_out != 0) {
+        *rtc_is_utc_out = tz.rtc_mode == SXN_RTC_MODE_UTC;
+    }
+    return 0;
+}
+
 static uint64_t now_seconds(void *context) {
     (void)context;
     return sxn_system_time();
@@ -1208,6 +1228,7 @@ static sxw_services g_services = {
     .process = &g_process,
     .write = write_stream,
     .now = now_seconds,
+    .timezone = host_timezone,
     .save_registry = save_registry_file,
     .registry = &g_registry,
     .windows = &g_window_platform,
@@ -1440,6 +1461,12 @@ int main(int argc, char **argv) {
         sxn_exit(2);
     }
     load_registry();
+    {
+        struct sxn_timezone tz;
+        if (sxn_timezone_get(&tz) == 0) {
+            sxw_reg_set_rtc_mode(&g_registry, tz.rtc_mode == SXN_RTC_MODE_UTC);
+        }
+    }
     uint32_t slash = 0;
     for (uint32_t i = 0; exe[i] != 0; ++i) {
         if (exe[i] == '/') {

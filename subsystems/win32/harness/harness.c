@@ -66,6 +66,7 @@
 #include "loader.h"
 #include "services.h"
 #include "sxw_abi.h"
+#include "shared/tzrule.h"
 
 #define TRAMPOLINE 0x7ffe0000u
 #define TRAMPOLINE_BACK32 0x00u
@@ -105,6 +106,9 @@ static const char *g_dll_dir;
 static char g_exe_dir[4096];
 static uint64_t g_live_bytes;
 static int g_open_files;
+static char g_tz[SXW_TZ_CAPACITY] = "UTC0";
+static int g_rtc_is_utc = 1;
+static int g_tz_explicit;
 
 /* ---- Platform ----------------------------------------------------------- */
 
@@ -231,6 +235,15 @@ static long write_stream(void *context, int stream, const void *buffer, uint32_t
 
 static const char *g_registry_path;
 static sxw_registry g_registry;
+
+static int host_timezone(void *context, char *tz_out, size_t capacity, int *rtc_is_utc_out) {
+    (void)context;
+    snprintf(tz_out, capacity, "%s", g_tz);
+    if (rtc_is_utc_out != NULL) {
+        *rtc_is_utc_out = g_rtc_is_utc;
+    }
+    return 0;
+}
 
 static uint64_t now_seconds(void *context) {
     (void)context;
@@ -1074,6 +1087,7 @@ static sxw_services g_services = {
     .process = &g_process,
     .write = write_stream,
     .now = now_seconds,
+    .timezone = host_timezone,
     .registry = &g_registry,
     .windows = &g_window_platform,
     .files = &g_file_platform,
@@ -1259,7 +1273,7 @@ static const char *const k_default_font_dirs[] = {SXW_HARNESS_FONT_DIRS, 0};
 
 static void usage(void) {
     fprintf(stderr, "usage: win32-harness [--dlls DIR] [--registry FILE] [--clipboard FILE] [--time SECONDS] "
-                    "[--input SCRIPT] [--fonts DIR]... program.exe [arguments...]\n");
+                    "[--input SCRIPT] [--fonts DIR]... [--tz SPEC] [--rtc utc|local] program.exe [arguments...]\n");
     exit(2);
 }
 
@@ -1310,6 +1324,18 @@ int main(int argc, char **argv) {
             g_script_path = argv[++i];
         } else if (strcmp(argv[i], "--fonts") == 0 && i + 1 < argc && g_font_dir_count < 4) {
             g_font_dirs[g_font_dir_count++] = argv[++i];
+        } else if (strcmp(argv[i], "--tz") == 0 && i + 1 < argc) {
+            snprintf(g_tz, sizeof(g_tz), "%s", argv[++i]);
+            g_tz_explicit = 1;
+        } else if (strcmp(argv[i], "--rtc") == 0 && i + 1 < argc) {
+            const char *mode = argv[++i];
+            if (strcmp(mode, "utc") == 0) {
+                g_rtc_is_utc = 1;
+            } else if (strcmp(mode, "local") == 0) {
+                g_rtc_is_utc = 0;
+            } else {
+                usage();
+            }
         } else if (argv[i][0] != '-') {
             exe = argv[i];
             join_arguments(argv + i + 1, argc - i - 1, tail, sizeof(tail));
@@ -1323,7 +1349,15 @@ int main(int argc, char **argv) {
         usage();
     }
     g_services.font_directories = g_font_dir_count > 0 ? g_font_dirs : k_default_font_dirs;
+    if (!g_tz_explicit) {
+        const char *env_tz = getenv("TZ");
+        struct tzrule env_rule;
+        if (env_tz != NULL && tzrule_parse(env_tz, &env_rule) == 0) {
+            snprintf(g_tz, sizeof(g_tz), "%s", env_tz);
+        }
+    }
     load_registry();
+    sxw_reg_set_rtc_mode(&g_registry, g_rtc_is_utc);
     clock_gettime(CLOCK_MONOTONIC, &g_started);
     if (g_script_path != NULL && (g_script = fopen(g_script_path, "r")) == NULL) {
         fprintf(stderr, "win32: cannot read %s\n", g_script_path);

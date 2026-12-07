@@ -245,6 +245,8 @@ typedef struct sxw_services {
     long (*write)(void *context, int stream, const void *buffer, uint32_t length);
     /* Seconds since 1970 UTC. */
     uint64_t (*now)(void *context);
+    /* Active POSIX TZ string and RTC mode (NULL -> "UTC0", 1). */
+    int (*timezone)(void *context, char *tz_out, size_t capacity, int *rtc_is_utc_out);
     /* Replaces the registry file with text. 0, or nonzero on failure. NULL
      * keeps the registry in memory only. */
     int (*save_registry)(void *context, const char *text, size_t length);

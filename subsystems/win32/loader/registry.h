@@ -65,9 +65,11 @@ typedef struct sxw_registry {
     /* Open handles: key index + 1, or one of the predefined roots' markers. */
     uint32_t handles[SXW_REG_MAX_HANDLES];
     int dirty; /* changed since the last serialize */
+    int real_time_is_universal; /* HKLM\...\TimeZoneInformation\RealTimeIsUniversal */
 } sxw_registry;
 
 void sxw_reg_init(sxw_registry *reg);
+void sxw_reg_set_rtc_mode(sxw_registry *reg, int real_time_is_universal);
 
 /* Loads a file's contents. 0, or -1 for a malformed file (the store is then
  * left empty, and the next change replaces the file). */

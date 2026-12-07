@@ -9,7 +9,12 @@
 #include "sxw_abi.h"
 
 #define HANDLE_BASE 0x100u
-#define ROOT_EMPTY 0x10000u /* a slot holding HKCR or HKLM: no keys under it */
+#define ROOT_HKCR 0x10000u
+#define ROOT_HKLM 0x10001u
+#define HKLM_RO_SYSTEM 0x10002u
+#define HKLM_RO_CCS 0x10003u
+#define HKLM_RO_CONTROL 0x10004u
+#define HKLM_RO_TZI 0x10005u
 #define HEADER "SavanXP registry 1"
 
 static char fold(char c) {
@@ -44,6 +49,11 @@ void sxw_reg_init(sxw_registry *reg) {
         p[i] = 0;
     }
     reg->keys[0].used = 1; /* the root, path "" */
+    reg->real_time_is_universal = 1;
+}
+
+void sxw_reg_set_rtc_mode(sxw_registry *reg, int real_time_is_universal) {
+    reg->real_time_is_universal = real_time_is_universal ? 1 : 0;
 }
 
 /* ---- Keys ------------------------------------------------------------------ */
@@ -110,8 +120,11 @@ static int key_of(const sxw_registry *reg, uint32_t hkey) {
     if (hkey == SXW_HKEY_CURRENT_USER) {
         return 0;
     }
-    if (hkey == SXW_HKEY_CLASSES_ROOT || hkey == SXW_HKEY_LOCAL_MACHINE) {
-        return (int)ROOT_EMPTY;
+    if (hkey == SXW_HKEY_CLASSES_ROOT) {
+        return (int)ROOT_HKCR;
+    }
+    if (hkey == SXW_HKEY_LOCAL_MACHINE) {
+        return (int)ROOT_HKLM;
     }
     if (hkey < HANDLE_BASE || (hkey - HANDLE_BASE) % 4u != 0u ||
         (hkey - HANDLE_BASE) / 4u >= SXW_REG_MAX_HANDLES) {
@@ -121,7 +134,7 @@ static int key_of(const sxw_registry *reg, uint32_t hkey) {
     if (slot == 0u) {
         return -1;
     }
-    return slot == ROOT_EMPTY ? (int)ROOT_EMPTY : (int)(slot - 1u);
+    return slot >= ROOT_HKCR ? (int)slot : (int)(slot - 1u);
 }
 
 static uint32_t new_handle(sxw_registry *reg, uint32_t slot_value, uint32_t *result) {
@@ -142,14 +155,51 @@ uint32_t sxw_reg_open(sxw_registry *reg, uint32_t hkey, const char *subkey, int 
         return SXW_ERROR_INVALID_HANDLE;
     }
     const int empty_subkey = subkey == 0 || subkey[0] == 0;
-    if (parent == (int)ROOT_EMPTY) {
+    if (parent == (int)ROOT_HKCR) {
         if (empty_subkey) {
             if (disposition != 0) {
                 *disposition = SXW_REG_OPENED_EXISTING_KEY;
             }
-            return new_handle(reg, ROOT_EMPTY, result);
+            return new_handle(reg, ROOT_HKCR, result);
         }
         return create ? SXW_ERROR_ACCESS_DENIED : SXW_ERROR_FILE_NOT_FOUND;
+    }
+    if (parent >= (int)ROOT_HKLM) {
+        const char *base_path = "";
+        if (parent == (int)HKLM_RO_SYSTEM) {
+            base_path = "system";
+        } else if (parent == (int)HKLM_RO_CCS) {
+            base_path = "system\\currentcontrolset";
+        } else if (parent == (int)HKLM_RO_CONTROL) {
+            base_path = "system\\currentcontrolset\\control";
+        } else if (parent == (int)HKLM_RO_TZI) {
+            base_path = "system\\currentcontrolset\\control\\timezoneinformation";
+        }
+        char hklm_path[SXW_REG_MAX_PATH];
+        if (join_path(base_path, empty_subkey ? "" : subkey, hklm_path) != 0) {
+            return SXW_ERROR_INVALID_PARAMETER;
+        }
+        if (create) {
+            return SXW_ERROR_ACCESS_DENIED;
+        }
+        uint32_t slot = 0u;
+        if (same(hklm_path, "")) {
+            slot = ROOT_HKLM;
+        } else if (same(hklm_path, "system")) {
+            slot = HKLM_RO_SYSTEM;
+        } else if (same(hklm_path, "system\\currentcontrolset")) {
+            slot = HKLM_RO_CCS;
+        } else if (same(hklm_path, "system\\currentcontrolset\\control")) {
+            slot = HKLM_RO_CONTROL;
+        } else if (same(hklm_path, "system\\currentcontrolset\\control\\timezoneinformation")) {
+            slot = HKLM_RO_TZI;
+        } else {
+            return SXW_ERROR_FILE_NOT_FOUND;
+        }
+        if (disposition != 0) {
+            *disposition = SXW_REG_OPENED_EXISTING_KEY;
+        }
+        return new_handle(reg, slot, result);
     }
     char path[SXW_REG_MAX_PATH];
     if (join_path(reg->keys[parent].path, empty_subkey ? "" : subkey, path) != 0) {
@@ -216,7 +266,30 @@ uint32_t sxw_reg_query(const sxw_registry *reg, uint32_t hkey, const char *name,
     if (key < 0) {
         return SXW_ERROR_INVALID_HANDLE;
     }
-    if (key == (int)ROOT_EMPTY) {
+    if (key == (int)HKLM_RO_TZI) {
+        if (!same(name != 0 ? name : "", "RealTimeIsUniversal")) {
+            return SXW_ERROR_FILE_NOT_FOUND;
+        }
+        if (type != 0) {
+            *type = SXW_REG_DWORD;
+        }
+        if (size_out != 0) {
+            *size_out = 4u;
+        }
+        if (data == 0) {
+            return SXW_ERROR_SUCCESS;
+        }
+        if (capacity < 4u) {
+            return SXW_ERROR_MORE_DATA;
+        }
+        uint32_t val = reg->real_time_is_universal ? 1u : 0u;
+        data[0] = (uint8_t)val;
+        data[1] = (uint8_t)(val >> 8);
+        data[2] = (uint8_t)(val >> 16);
+        data[3] = (uint8_t)(val >> 24);
+        return SXW_ERROR_SUCCESS;
+    }
+    if (key >= (int)ROOT_HKCR) {
         return SXW_ERROR_FILE_NOT_FOUND;
     }
     int index = find_value(reg, key, name != 0 ? name : "");
@@ -321,7 +394,7 @@ uint32_t sxw_reg_set(sxw_registry *reg, uint32_t hkey, const char *name, uint32_
     if (key < 0) {
         return SXW_ERROR_INVALID_HANDLE;
     }
-    if (key == (int)ROOT_EMPTY) {
+    if (key >= (int)ROOT_HKCR) {
         return SXW_ERROR_ACCESS_DENIED;
     }
     if (size > SXW_REG_DATA_BYTES || (size != 0u && data == 0)) {

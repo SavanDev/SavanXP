@@ -10,7 +10,7 @@
 #ifndef SAVANXP_WIN32_SXW_ABI_H
 #define SAVANXP_WIN32_SXW_ABI_H
 
-#define SXW_ABI_VERSION 11u
+#define SXW_ABI_VERSION 12u
 
 /* ---- Thread environment block (32-bit layout, the fields we fill) ------- */
 
@@ -288,7 +288,22 @@
 /* (index, out sxw_font_face_entry) -> 0, or SXW_FAILED past the last: the
  * host's faces, a family's styles together, regular first. */
 #define SXW_SVC_FONT_FACE 62u
-#define SXW_SVC_COUNT 63u
+/* (out sxw_timezone_info) -> 0, or SXW_FAILED: active POSIX timezone rule. */
+#define SXW_SVC_TIMEZONE 63u
+#define SXW_SVC_COUNT 64u
+
+#define SXW_TZ_CAPACITY 64u
+#define SXW_TZ_ABBR_CAPACITY 16u
+
+typedef struct sxw_timezone_info {
+    int bias_minutes;          /* UTC = local + bias (POSIX -std_offset / 60) */
+    int standard_bias;         /* 0 unless DST model overrides */
+    int daylight_bias;         /* 0 for fixed-offset zones */
+    unsigned int has_dst;      /* 0 for fixed-offset zones */
+    char tz[SXW_TZ_CAPACITY];  /* POSIX TZ string, NUL-terminated */
+    char std_abbr[SXW_TZ_ABBR_CAPACITY];
+    char dst_abbr[SXW_TZ_ABBR_CAPACITY];
+} sxw_timezone_info;
 
 #define SXW_FONT_FACE_UNITS 32u /* LOGFONT's lfFaceName */
 #define SXW_FONT_FULL_UNITS 64u /* ENUMLOGFONTEX's elfFullName */

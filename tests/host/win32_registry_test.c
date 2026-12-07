@@ -171,10 +171,58 @@ static void test_file(void) {
           "CRLF line ends and the default value");
 }
 
+
+static void test_hklm_timezone(void) {
+    printf("hklm timezone\n");
+    sxw_reg_init(&g_reg);
+    uint32_t tzi = 0;
+    uint32_t disp = 0;
+    check(sxw_reg_open(&g_reg, SXW_HKEY_LOCAL_MACHINE,
+                       "SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation", 0, &tzi, &disp) ==
+              SXW_ERROR_SUCCESS &&
+              disp == SXW_REG_OPENED_EXISTING_KEY,
+          "opening HKLM TimeZoneInformation");
+    uint32_t type = 0;
+    uint32_t size = 0;
+    uint8_t data[8] = {0};
+    check(sxw_reg_query(&g_reg, tzi, "RealTimeIsUniversal", &type, 0, 0, &size) == SXW_ERROR_SUCCESS &&
+              type == SXW_REG_DWORD && size == 4u,
+          "RealTimeIsUniversal size query");
+    check(sxw_reg_query(&g_reg, tzi, "realtimeisuniversal", &type, data, 3, &size) == SXW_ERROR_MORE_DATA &&
+              size == 4u,
+          "RealTimeIsUniversal short buffer");
+    check(sxw_reg_query(&g_reg, tzi, "RealTimeIsUniversal", &type, data, 4, &size) == SXW_ERROR_SUCCESS &&
+              data[0] == 1u && data[1] == 0u && data[2] == 0u && data[3] == 0u,
+          "RealTimeIsUniversal defaults to 1 (utc)");
+    sxw_reg_set_rtc_mode(&g_reg, 0);
+    check(sxw_reg_query(&g_reg, tzi, "RealTimeIsUniversal", &type, data, 4, &size) == SXW_ERROR_SUCCESS &&
+              data[0] == 0u && data[1] == 0u && data[2] == 0u && data[3] == 0u,
+          "RealTimeIsUniversal reflects local mode (0)");
+    uint32_t step = 0;
+    check(sxw_reg_open(&g_reg, SXW_HKEY_LOCAL_MACHINE, "system", 0, &step, 0) == SXW_ERROR_SUCCESS &&
+              sxw_reg_open(&g_reg, step, "CurrentControlSet\\Control", 0, &step, 0) == SXW_ERROR_SUCCESS &&
+              sxw_reg_open(&g_reg, step, "TimeZoneInformation", 0, &step, 0) == SXW_ERROR_SUCCESS &&
+              sxw_reg_query(&g_reg, step, "RealTimeIsUniversal", &type, data, 4, &size) == SXW_ERROR_SUCCESS,
+          "opening HKLM TimeZoneInformation step by step");
+    const uint8_t one[4] = {1, 0, 0, 0};
+    check(sxw_reg_set(&g_reg, tzi, "RealTimeIsUniversal", SXW_REG_DWORD, one, 4) == SXW_ERROR_ACCESS_DENIED,
+          "HKLM TimeZoneInformation is read-only");
+    uint32_t bad = 0;
+    check(sxw_reg_open(&g_reg, SXW_HKEY_LOCAL_MACHINE,
+                       "SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation", 1, &bad, 0) ==
+              SXW_ERROR_ACCESS_DENIED,
+          "cannot create under HKLM TimeZoneInformation");
+    size_t length = 0;
+    check(sxw_reg_serialize(&g_reg, g_text, sizeof(g_text), &length) == 0 &&
+              strstr(g_text, "TimeZoneInformation") == 0,
+          "HKLM TimeZoneInformation is not serialized");
+}
+
 int main(void) {
     test_keys();
     test_values();
     test_file();
+    test_hklm_timezone();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
