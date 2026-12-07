@@ -609,8 +609,8 @@ results and the first profile's bounds are recorded in
 
 ### L7 — later profiles
 
-Not planned in detail. Each names its consumer and records its inventory
-first.
+Each profile names its consumer, records its inventory and defines a test
+before adding compatibility code.
 
 **First L7 target: xterm** (chosen 2026-11-21). An unmodified Linux x86-64
 `xterm` from the pinned Alpine release, running a shell in its window on the
@@ -665,6 +665,31 @@ inventory:
   and a bold XLFD match), now available with core ImageText. The cursor and
   icon faces are not terminal fonts. Xft over RENDER is outside this gate.
 
+**Next L7 target: BusyBox wget over IPv4.** From the pinned Alpine xterm
+shell, run the unchanged BusyBox applet against a QEMU-hosted HTTP fixture
+at a numeric IP. Test the command's exit status, compare the downloaded
+file byte for byte, and repeat to check descriptor cleanup. Use the
+existing kernel network core through the Linux dispatcher, not the POSIX
+or SUN syscall ABI. This gate does not require public Internet access,
+DNS, TLS, IPv6 or server sockets.
+
+Follow-up consumers, in order:
+
+1. **DNS:** the same applet downloads from a fixture by hostname. Check
+   both a resolved name and a negative answer with a controlled DNS fixture.
+2. **HTTPS:** download the same bytes over TLS with a controlled certificate
+   chain and verify that an untrusted certificate fails. Do not disable
+   certificate checks to pass the gate.
+3. **Python and yt-dlp:** first run a pinned Alpine Python and fetch a
+   controlled HTTPS resource. Then run unchanged yt-dlp against a controlled
+   media fixture; test an owned public video separately from the repeatable
+   compatibility gate.
+
+The native Web Viewer advances separately at
+[E8](WEBVIEWER_ROADMAP.md#e8--the-content-process): isolate content per window,
+then prove a content crash leaves the chrome open and Reload recovers it.
+Working network clients in SSLX do not change the Web Viewer's script policy.
+
 The other profiles, each still waiting for a consumer of its own:
 
 - Threads: `clone`, `futex`, thread exit and robust lists, with a
@@ -674,7 +699,7 @@ The other profiles, each still waiting for a consumer of its own:
 - X extensions by consumer: SHAPE, RENDER, XInput 2, `BIG-REQUESTS`.
 - The fast `syscall` entry, when a measurement shows the trap is the cost.
 - Copy-on-write `fork`, shared file mappings, `/proc` beyond one entry,
-  `epoll`, network sockets.
+  `epoll`, and networking beyond the client profiles above.
 
 **The long-term target: a modern browser** (decided 2026-11-21). The modern
 web is a compatibility goal: an unmodified Firefox or Chromium for Linux
