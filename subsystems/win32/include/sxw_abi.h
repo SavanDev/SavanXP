@@ -290,7 +290,8 @@
 #define SXW_SVC_FONT_FACE 62u
 /* (out sxw_timezone_info) -> 0, or SXW_FAILED: active POSIX timezone rule. */
 #define SXW_SVC_TIMEZONE 63u
-#define SXW_SVC_COUNT 64u
+#define SXW_SVC_TIMEZONE_DATES 64u
+#define SXW_SVC_COUNT 65u
 
 #define SXW_TZ_CAPACITY 64u
 #define SXW_TZ_ABBR_CAPACITY 16u
@@ -304,6 +305,15 @@ typedef struct sxw_timezone_info {
     char std_abbr[SXW_TZ_ABBR_CAPACITY];
     char dst_abbr[SXW_TZ_ABBR_CAPACITY];
 } sxw_timezone_info;
+
+/* Same word order as SYSTEMTIME. Year zero describes a recurring date. */
+typedef struct sxw_transition_date {
+    unsigned short year, month, weekday, day, hour, minute, second, millis;
+} sxw_transition_date;
+typedef struct sxw_timezone_dates {
+    sxw_timezone_info info;
+    sxw_transition_date standard, daylight;
+} sxw_timezone_dates;
 
 #define SXW_FONT_FACE_UNITS 32u /* LOGFONT's lfFaceName */
 #define SXW_FONT_FULL_UNITS 64u /* ENUMLOGFONTEX's elfFullName */

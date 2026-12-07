@@ -69,6 +69,7 @@ typedef struct sxw_registry {
 } sxw_registry;
 
 void sxw_reg_init(sxw_registry *reg);
+int sxw_reg_is_rtc_value(const sxw_registry *reg, uint32_t hkey, const char *name);
 void sxw_reg_set_rtc_mode(sxw_registry *reg, int real_time_is_universal);
 
 /* Loads a file's contents. 0, or -1 for a malformed file (the store is then

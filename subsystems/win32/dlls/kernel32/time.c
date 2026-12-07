@@ -175,14 +175,19 @@ DWORD WINAPI GetTimeZoneInformation(LPTIME_ZONE_INFORMATION lpTimeZoneInformatio
         return TIME_ZONE_ID_INVALID;
     }
     sxw_timezone_info info;
-    if (query_timezone(&info) != 0) {
+    sxw_timezone_dates dates;
+    const u32 args[] = {(u32)&dates};
+    if (SxwService(SXW_SVC_TIMEZONE_DATES, args) != 0u) {
         set_last_error(ERROR_INVALID_PARAMETER);
         return TIME_ZONE_ID_INVALID;
     }
+    info = dates.info;
     unsigned char *raw = (unsigned char *)lpTimeZoneInformation;
     for (u32 i = 0; i < sizeof(*lpTimeZoneInformation); ++i) {
         raw[i] = 0;
     }
+    __builtin_memcpy(&lpTimeZoneInformation->StandardDate, &dates.standard, sizeof(SYSTEMTIME));
+    __builtin_memcpy(&lpTimeZoneInformation->DaylightDate, &dates.daylight, sizeof(SYSTEMTIME));
     lpTimeZoneInformation->Bias = (LONG)info.bias_minutes;
     lpTimeZoneInformation->StandardBias = (LONG)info.standard_bias;
     lpTimeZoneInformation->DaylightBias = (LONG)info.daylight_bias;

@@ -18,7 +18,7 @@ changes not released yet; each released version has its own file in
   Wired `GetLocalTime`, `FileTimeToLocalFileTime`, `LocalFileTimeToFileTime`,
   and `GetTimeZoneInformation` to the active `TZ` rule, and exposed
   `HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation\RealTimeIsUniversal`
-  as a read-only DWORD derived from the RTC mode.
+  as a live read-only DWORD. Win32 reports transition dates for DST zones.
 
 - **FAT timestamps in local time (`T5`).** `get_fattime()` and
   `fat_disk::epoch_seconds()` convert through the active system time zone

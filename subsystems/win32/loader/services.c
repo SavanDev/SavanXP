@@ -9,6 +9,28 @@
 #define SXW_MAX_STRING 256u   /* bytes of a name the guest passes, with its NUL */
 #define SXW_MAX_ADDED 32u     /* modules one LoadLibrary may report */
 
+static void transition_date(sxw_transition_date *out, const struct tzrule_transition *tr, int32_t year) {
+    if (tr->kind == TZRULE_TRANS_MWD && tr->time_sec >= 0 && tr->time_sec < 86400) {
+        out->month = tr->month;
+        out->day = tr->week;
+        out->weekday = tr->weekday;
+        out->hour = tr->time_sec / 3600;
+        out->minute = tr->time_sec / 60 % 60;
+        out->second = tr->time_sec % 60;
+    } else {
+        uint32_t month, day, weekday, hour, minute, second;
+        tzrule_epoch_to_civil(tzrule_transition_utc(year, tr, 0), &year, &month, &day,
+                              &hour, &minute, &second, &weekday);
+        out->year = year;
+        out->month = month;
+        out->day = day;
+        out->weekday = weekday;
+        out->hour = hour;
+        out->minute = minute;
+        out->second = second;
+    }
+}
+
 int sxw_guest_range(const sxw_process *process, uint32_t address, uint32_t length) {
     for (uint32_t i = 0; i < process->region_count; ++i) {
         const sxw_region *r = &process->regions[i];
@@ -217,6 +239,13 @@ static uint32_t registry_service(sxw_services *s, uint32_t service, const uint32
         if (a[3] != 0u && !sxw_guest_range(p, a[3], capacity)) {
             return SXW_ERROR_INVALID_PARAMETER;
         }
+        if (sxw_reg_is_rtc_value(s->registry, a[0], name) && s->timezone) {
+            char tz[SXW_TZ_CAPACITY];
+            int utc;
+            if (s->timezone(s->context, tz, sizeof(tz), &utc) != 0)
+                return SXW_ERROR_INVALID_PARAMETER;
+            sxw_reg_set_rtc_mode(s->registry, utc);
+        }
         uint32_t error = sxw_reg_query(s->registry, a[0], name, &type,
                                        a[3] != 0u ? (uint8_t *)(uintptr_t)a[3] : 0, capacity, &size);
         if (error == SXW_ERROR_SUCCESS || error == SXW_ERROR_MORE_DATA) {
@@ -356,7 +385,7 @@ uint32_t sxw_service(sxw_services *s, uint32_t thread, uint32_t guest_esp) {
                                                            5, 0, 1, 8, 1, 6, 2, 2, 2, 3, 1, 1, 2,
                                                            5, 4, 4, 5, 1, 2, 1, 2, 3, 4, 2, 1, 5,
                                                            1, 3, 2, 2, 5, 4, 5, 1, 1, 0, 2, 1, 3,
-                                                           4, 3, 3, 2, 3, 4, 2, 1, 4, 5, 2, 1};
+                                                           4, 3, 3, 2, 3, 4, 2, 1, 4, 5, 2, 1, 1};
     if (service >= sizeof(argument_count)) {
         write_text(s, "win32: unknown service\n");
         end_process(s, SXW_STATUS_INVALID_SYSTEM_SERVICE);
@@ -403,8 +432,10 @@ uint32_t sxw_service(sxw_services *s, uint32_t thread, uint32_t guest_esp) {
         return 0;
     case SXW_SVC_TIME:
         return guest_time(s);
-    case SXW_SVC_TIMEZONE: {
-        if (!sxw_guest_range(p, a[0], sizeof(sxw_timezone_info))) {
+    case SXW_SVC_TIMEZONE:
+    case SXW_SVC_TIMEZONE_DATES: {
+        const size_t size = service == SXW_SVC_TIMEZONE_DATES ? sizeof(sxw_timezone_dates) : sizeof(sxw_timezone_info);
+        if (!sxw_guest_range(p, a[0], size)) {
             return SXW_FAILED;
         }
         char tz_buf[SXW_TZ_CAPACITY];
@@ -427,11 +458,19 @@ uint32_t sxw_service(sxw_services *s, uint32_t thread, uint32_t guest_esp) {
         }
         sxw_timezone_info *out = (sxw_timezone_info *)(uintptr_t)a[0];
         uint8_t *raw = (uint8_t *)out;
-        for (size_t i = 0; i < sizeof(*out); ++i) {
+        for (size_t i = 0; i < size; ++i) {
             raw[i] = 0;
         }
         bool in_dst = false;
-        (void)tzrule_offset_at(&rule, (int64_t)guest_time(s), &in_dst, 0);
+        const int64_t now = guest_time(s);
+        int32_t offset = tzrule_offset_at(&rule, now, &in_dst, 0);
+        if (rule.has_dst && service == SXW_SVC_TIMEZONE_DATES) {
+            sxw_timezone_dates *dates = (sxw_timezone_dates *)out;
+            int32_t year;
+            tzrule_epoch_to_civil(now + offset, &year, 0, 0, 0, 0, 0, 0);
+            transition_date(&dates->standard, &rule.dst_end, year);
+            transition_date(&dates->daylight, &rule.dst_start, year);
+        }
         out->bias_minutes = -(rule.std_offset_sec / 60);
         out->standard_bias = 0;
         out->daylight_bias = rule.has_dst ? (rule.std_offset_sec - rule.dst_offset_sec) / 60 : 0;

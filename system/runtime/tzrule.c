@@ -234,7 +234,7 @@ static int parse_transition(const char** cursor, struct tzrule_transition* out) 
     return 0;
 }
 
-static int64_t transition_utc(int32_t year, const struct tzrule_transition* tr,
+int64_t tzrule_transition_utc(int32_t year, const struct tzrule_transition* tr,
                               int32_t active_offset_sec) {
     int64_t day_epoch = 0;
     if (tr->kind == TZRULE_TRANS_MWD) {
@@ -344,13 +344,13 @@ int32_t tzrule_offset_at(const struct tzrule* rule, int64_t utc_sec,
     tzrule_epoch_to_civil(utc_sec, &y, NULL, NULL, NULL, NULL, NULL, NULL);
 
     const bool southern =
-        transition_utc(y, &rule->dst_start, rule->std_offset_sec) >
-        transition_utc(y, &rule->dst_end, rule->dst_offset_sec);
+        tzrule_transition_utc(y, &rule->dst_start, rule->std_offset_sec) >
+        tzrule_transition_utc(y, &rule->dst_end, rule->dst_offset_sec);
 
     bool in_dst = false;
     for (int32_t k = y - 1; k <= y + 1; ++k) {
-        const int64_t s = transition_utc(k, &rule->dst_start, rule->std_offset_sec);
-        const int64_t e = transition_utc(southern ? k + 1 : k, &rule->dst_end, rule->dst_offset_sec);
+        const int64_t s = tzrule_transition_utc(k, &rule->dst_start, rule->std_offset_sec);
+        const int64_t e = tzrule_transition_utc(southern ? k + 1 : k, &rule->dst_end, rule->dst_offset_sec);
         if (utc_sec >= s && utc_sec < e) {
             in_dst = true;
             break;

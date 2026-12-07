@@ -260,6 +260,10 @@ static int find_value(const sxw_registry *reg, int key, const char *name) {
     return -1;
 }
 
+int sxw_reg_is_rtc_value(const sxw_registry *reg, uint32_t hkey, const char *name) {
+    return key_of(reg, hkey) == (int)HKLM_RO_TZI && name && same(name, "RealTimeIsUniversal");
+}
+
 uint32_t sxw_reg_query(const sxw_registry *reg, uint32_t hkey, const char *name, uint32_t *type,
                        uint8_t *data, uint32_t capacity, uint32_t *size_out) {
     int key = key_of(reg, hkey);

@@ -54,6 +54,9 @@ int tzrule_local_to_utc(const struct tzrule* rule, int64_t local_naive_sec,
                         int is_dst_hint, int64_t* utc_sec_out,
                         int32_t* offset_out, bool* is_dst_out);
 
+int64_t tzrule_transition_utc(int32_t year, const struct tzrule_transition* transition,
+                              int32_t active_offset_sec);
+
 /* Civil calendar <-> seconds since 1970-01-01 00:00:00.
  * `month` is 1..12, `day` is 1..31, `weekday` is 0..6 (0 = Sunday). */
 int64_t tzrule_days_from_civil(int32_t year, uint32_t month, uint32_t day);
