@@ -97,9 +97,19 @@ being written and stores that as the new `rtc_offset`.
 - **Changing the zone in `local` mode rewrites the chip** so UTC does not move.
   Windows does the same. Changing it in `utc` mode only changes what is shown.
 - **Switching the mode rewrites the chip** in the new interpretation.
-- **Order: chip first, file second.** A power cut between the two leaves the
-  date off by the difference in offsets, and `date` or `ntpsync` fixes it. The
-  window is accepted, because closing it would need a journal for a single value.
+- **Order: file first, chip second.** Writing the file stamps its `mtime`
+  through `epoch_seconds()`, which must still find the chip on the offset the
+  kernel has in memory; a chip that fails to take the new value puts the old
+  file back. A power cut between the two leaves the date off by the
+  difference in offsets, and `date` or `ntpsync` fixes it. The window is
+  accepted, because closing it would need a journal for a single value.
+- **A DST transition is rewritten at a safe point, never from
+  `epoch_seconds()`.** The filesystems read the clock halfway through a
+  metadata change (SxFS stamps `mtime` after taking its metadata snapshot),
+  so a write to `/system/time.cfg` from there would nest inside theirs.
+  `epoch_seconds()` only marks the rewrite due; `rtc::run_deferred()` does it
+  from `storage_safe_point()` (the start of a system call, or the tick), and
+  retries a failed one a minute later.
 - **The writable range** (`rtc::valid_time`, years 2000..2099) applies to
   what the chip holds, so in `local` mode the UTC limits move by the offset.
 

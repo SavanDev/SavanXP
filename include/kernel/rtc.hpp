@@ -67,6 +67,12 @@ int set_timezone(const savanxp_timezone& value);
 // Drop the cached epoch_seconds() anchor so the next read queries the chip.
 void drop_epoch_cache();
 
+// In local mode with a DST zone, the chip rewrite and /system/time.cfg update
+// for a transition that epoch_seconds() noticed. epoch_seconds() only marks
+// it due, because the filesystems read the clock halfway through a metadata
+// change; process.cpp calls this from storage_safe_point(), where nothing is.
+void run_deferred();
+
 // Offset east of UTC (in seconds) at `utc_seconds`, and local->UTC conversion
 // for callers that store local civil stamps (FAT).
 int32_t timezone_offset_at(uint64_t utc_seconds);

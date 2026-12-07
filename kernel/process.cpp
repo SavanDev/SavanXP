@@ -3422,6 +3422,7 @@ SavedContext* park_for_storage(Thread& self, SavedContext* context) {
 // runs now.
 void storage_safe_point() {
     vfs::release_deferred();
+    rtc::run_deferred();
     power::run_deferred();
 }
 

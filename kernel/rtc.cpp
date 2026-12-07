@@ -180,6 +180,13 @@ tzrule g_rule = {.std_abbr = "UTC"};
 uint32_t g_rtc_mode = SAVANXP_RTC_MODE_UTC;
 int32_t g_rtc_offset = 0;
 bool g_syncing_rtc = false;
+// A DST transition crossed in local mode, waiting for rtc::run_deferred():
+// epoch_seconds() is called by the filesystems in the middle of a metadata
+// change, so it must never write the chip or /system/time.cfg itself.
+bool g_rtc_sync_pending = false;
+// After a failed rewrite (read-only root, chip stuck), when to try again.
+uint64_t g_rtc_sync_retry_ms = 0;
+constexpr uint64_t kRtcSyncRetryMs = 60000;
 
 bool valid_calendar_fields(const savanxp_realtime& value) {
     if (value.month == 0 || value.month > 12) {
@@ -404,20 +411,23 @@ int write_time_config(const char* tz, uint32_t rtc_mode, int32_t rtc_offset) {
     }
 
     const size_t mount = fs::owner_of(kTimeConfigPath);
-    if (mount != fs::kInvalidMount) {
-        (void)fs::sync(mount);
+    if (mount == fs::kInvalidMount || !fs::sync(mount)) {
+        return sx::negative_error(SX_EIO);
     }
     return 0;
 }
 
 
-void sync_local_rtc_for_utc(int64_t utc_sec) {
+// Moves the chip to the offset in force at `utc_sec` and records it. False
+// only when a rewrite was due and failed. Runs where no filesystem change is
+// half done: at boot and from run_deferred(), never from epoch_seconds().
+bool sync_local_rtc_for_utc(int64_t utc_sec) {
     if (g_syncing_rtc || g_rtc_mode != SAVANXP_RTC_MODE_LOCAL || !g_rule.has_dst) {
-        return;
+        return true;
     }
     const int32_t desired_offset = tzrule_offset_at(&g_rule, utc_sec, nullptr, nullptr);
     if (desired_offset == g_rtc_offset) {
-        return;
+        return true;
     }
     g_syncing_rtc = true;
     int32_t y = 0;
@@ -431,11 +441,20 @@ void sync_local_rtc_for_utc(int64_t utc_sec) {
     new_chip.minute = static_cast<uint8_t>(mm);
     new_chip.second = static_cast<uint8_t>(ss);
     new_chip.valid = y >= 1970 ? 1 : 0;
-    if (valid_chip_time(new_chip) && write_raw_time(new_chip)) {
-        g_rtc_offset = desired_offset;
-        (void)write_time_config(g_tz, g_rtc_mode, g_rtc_offset);
+    bool synced = false;
+    if (valid_chip_time(new_chip)) {
+        // Persist first. A storage failure must leave the chip on its old
+        // offset so the transition can be retried.
+        if (write_time_config(g_tz, g_rtc_mode, desired_offset) == 0 &&
+            write_raw_time(new_chip)) {
+            g_rtc_offset = desired_offset;
+            synced = true;
+        } else {
+            (void)write_time_config(g_tz, g_rtc_mode, g_rtc_offset);
+        }
     }
     g_syncing_rtc = false;
+    return synced;
 }
 
 } // namespace
@@ -494,13 +513,27 @@ uint64_t epoch_seconds() {
         g_epoch_known = true;
     }
     const uint64_t now_sec = g_epoch_base + (timer::monotonic_ms() - g_epoch_base_ms) / 1000u;
-    if (g_rtc_mode == SAVANXP_RTC_MODE_LOCAL && g_rule.has_dst && !g_syncing_rtc) {
+    // A transition only marks the rewrite as due; run_deferred() does it.
+    if (g_rtc_mode == SAVANXP_RTC_MODE_LOCAL && g_rule.has_dst && !g_syncing_rtc &&
+        !g_rtc_sync_pending) {
         const int32_t desired_offset = tzrule_offset_at(&g_rule, static_cast<int64_t>(now_sec), nullptr, nullptr);
         if (desired_offset != g_rtc_offset) {
-            sync_local_rtc_for_utc(static_cast<int64_t>(now_sec));
+            g_rtc_sync_pending = true;
         }
     }
     return now_sec;
+}
+
+void run_deferred() {
+    if (!g_rtc_sync_pending || timer::monotonic_ms() < g_rtc_sync_retry_ms) {
+        return;
+    }
+    g_rtc_sync_pending = false;
+    const uint64_t now = epoch_seconds();
+    if (now != 0 && !sync_local_rtc_for_utc(static_cast<int64_t>(now))) {
+        g_rtc_sync_pending = true;
+        g_rtc_sync_retry_ms = timer::monotonic_ms() + kRtcSyncRetryMs;
+    }
 }
 
 uint64_t epoch_ns() {
@@ -593,7 +626,7 @@ void initialize_timezone(bool disk_mounted) {
             const int64_t utc_sec = tzrule_civil_to_epoch(
                 utc_now.year, utc_now.month, utc_now.day,
                 utc_now.hour, utc_now.minute, utc_now.second);
-            sync_local_rtc_for_utc(utc_sec);
+            (void)sync_local_rtc_for_utc(utc_sec);
         }
         console::printf("time: warning: local RTC mode with DST zone %s may conflict with other OSes\n",
                         g_tz);
@@ -647,29 +680,28 @@ int set_timezone(const savanxp_timezone& value) {
         }
     }
 
-    savanxp_realtime old_chip = {};
     savanxp_realtime new_chip = {};
     const bool chip_changes = new_rtc_offset != g_rtc_offset;
     if (chip_changes) {
         if (!have_utc && !read_time(&utc_now)) {
             return sx::negative_error(SX_EIO);
         }
-        old_chip = shift_realtime(utc_now, g_rtc_offset);
         new_chip = shift_realtime(utc_now, new_rtc_offset);
         if (!valid_chip_time(new_chip)) {
             return sx::negative_error(SX_EINVAL);
         }
-        if (!write_raw_time(new_chip)) {
-            return sx::negative_error(SX_EIO);
-        }
     }
 
+    // File first, chip second, as for a DST transition: writing the file
+    // stamps its mtime through epoch_seconds(), which must still find the
+    // chip on the offset g_rtc_offset describes.
     const int cfg_status = write_time_config(value.tz, value.rtc_mode, new_rtc_offset);
     if (cfg_status != 0) {
-        if (chip_changes) {
-            (void)write_raw_time(old_chip);
-        }
         return cfg_status;
+    }
+    if (chip_changes && !write_raw_time(new_chip)) {
+        (void)write_time_config(g_tz, g_rtc_mode, g_rtc_offset);
+        return sx::negative_error(SX_EIO);
     }
 
     strcpy(g_tz, value.tz);
@@ -677,6 +709,7 @@ int set_timezone(const savanxp_timezone& value) {
     g_rtc_mode = value.rtc_mode;
     g_rtc_offset = new_rtc_offset;
     g_epoch_known = false;
+    g_rtc_sync_pending = false;
     return 0;
 }
 
