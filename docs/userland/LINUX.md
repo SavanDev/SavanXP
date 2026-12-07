@@ -672,3 +672,46 @@ parent verifies the UDP source ports can be rebound after exit; the existing
 checks cover the HTTP socket and terminal cleanup. The resolver config and
 output exist only on the disposable smoke disk. DNS over an external NIC
 was not part of this deterministic test.
+
+### HTTPS with GNU Wget and OpenSSL
+
+The HTTPS consumer is Alpine x86-64 GNU Wget `1.25.0-r3`, built with OpenSSL
+in the [Alpine package recipe](https://github.com/alpinelinux/aports/blob/3.24-stable/main/wget/APKBUILD).
+This is a separate executable, not BusyBox's HTTPS code. The manifest pins
+the unchanged Wget ELF, libssl, libcrypto and their library closure. The
+pinned xterm profile supplies musl and zlib. OpenSSL does the TLS negotiation
+and trust decisions in the Linux process; it uses SSLX's filesystem, seeded
+`getrandom`, DNS datagrams, TCP sockets and `select`. It does not call SUN
+HTTP or TLS services.
+
+On a build host with Python/Pillow and OpenSSL 3.4 or newer for the **host**
+certificate fixture:
+
+```sh
+./build.sh build
+subsystems/linux/profile/profile.sh setup-wget-https
+python3 tools/linux_xterm_profile.py --https --root build/linux-wget-https-profile/root
+./build.sh smoke linux-wget-https
+```
+
+The scenario launches a fresh pinned xterm for each case. This keeps the TLS
+gate separate from an xterm scroll limitation: a long session can ask x11d
+for the still-unimplemented CopyArea request. The existing loopback TLS fixture presents a leaf under an unknown CA, a
+trusted chain for the wrong name, and a trusted chain for the requested name.
+The first two commands must return Wget's certificate error (status 5) and
+leave no body. The valid command must return zero and save the exact
+64-byte response from `/blob.sha256`. The guest also verifies that the UDP
+resolver port can be rebound and no TCP socket remains attached after
+each command. Alpine Linux provides the reference results for all three
+cases (0, 5 and 5 in valid / unknown CA / wrong hostname order).
+
+Only the fixture's public root is copied to the disposable smoke disk.
+`--ca-certificate` selects this trust anchor; certificate and hostname
+checks remain enabled. No private keys go into the guest, no system trust
+store is changed, and the case does not contact the public Internet. The
+optional binaries are not included in a normal system build or ISO.
+
+The minimal guest reports that it cannot open an HSTS store, and GNU Wget
+logs the unimplemented `clock_getres` probe. The explicit HTTPS URLs and
+certificate checks still work as above; persisted HSTS policy and automatic
+HTTP upgrade are not tested here.

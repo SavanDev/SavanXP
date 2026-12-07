@@ -4,6 +4,7 @@
 #
 #   profile.sh setup      fetch the pinned Alpine root and packages, by hash
 #   profile.sh setup-xterm  prepare a separate pinned Alpine xterm test root
+#   profile.sh setup-wget-https  prepare xterm plus the pinned GNU Wget TLS client
 #   profile.sh fixtures   build the fixtures and print their hashes
 #   profile.sh trace      run every fixture and Xeyes under strace, with the
 #                         X requests recorded, into build/linux-profile/out
@@ -21,12 +22,18 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
 profile=linux-profile
-lock="$here/alpine.lock"
+locks=("$here/alpine.lock")
+xterm_args=()
 work="${SSLX_PROFILE_DIR:-$repo/build/$profile}"
 if [[ ${1:-} == setup-xterm ]]; then
     profile=linux-xterm-profile
-    lock="$here/xterm.lock"
+    locks=("$here/xterm.lock")
     work="${SSLX_XTERM_PROFILE_DIR:-$repo/build/$profile}"
+elif [[ ${1:-} == setup-wget-https ]]; then
+    profile=linux-wget-https-profile
+    locks=("$here/xterm.lock" "$here/wget-https.lock")
+    xterm_args=(--https)
+    work="${SSLX_WGET_HTTPS_PROFILE_DIR:-$repo/build/$profile}"
 fi
 root="$work/root"
 out="$work/out"
@@ -61,14 +68,14 @@ guest() {
 
 cmd_setup() {
     need curl sha256sum tar
-    if [[ $profile == linux-xterm-profile ]]; then need python3; else need bwrap; fi
+    if [[ $profile != linux-profile ]]; then need python3; else need bwrap; fi
     mkdir -p "$work" "$pkgs"
     if [ ! -f "$work/$rootfs" ]; then
         curl -fsSL -o "$work/$rootfs.part" "$mirror/$branch/releases/x86_64/$rootfs"
         mv "$work/$rootfs.part" "$work/$rootfs"
     fi
     echo "$rootfs_sha256  $work/$rootfs" | sha256sum -c --quiet
-    if [[ $profile != linux-xterm-profile ]]; then
+    if [[ $profile == linux-profile ]]; then
         rm -rf "$root"
         mkdir -p "$root"
         tar -xzf "$work/$rootfs" -C "$root"
@@ -88,10 +95,10 @@ cmd_setup() {
         echo "$sha  $pkgs/$file" | sha256sum -c --quiet
         list+=("/packages/$file")
         archives+=("$pkgs/$file")
-    done < "$lock"
-    if [[ $profile == linux-xterm-profile ]]; then
-        python3 "$repo/tools/linux_xterm_profile.py" --root "$root" --archives "$work/$rootfs" "${archives[@]}"
-        echo "profile.sh: xterm test files ready at $root"
+    done < <(cat "${locks[@]}")
+    if [[ $profile != linux-profile ]]; then
+        python3 "$repo/tools/linux_xterm_profile.py" --root "$root" "${xterm_args[@]}" --archives "$work/$rootfs" "${archives[@]}"
+        echo "profile.sh: $profile test files ready at $root"
         return
     fi
     bwrap --bind "$root" / --ro-bind "$pkgs" /packages --proc /proc --dev /dev \
@@ -279,7 +286,7 @@ trace_x11() {
 }
 
 case "${1:-}" in
-    setup|setup-xterm) cmd_setup ;;
+    setup|setup-xterm|setup-wget-https) cmd_setup ;;
     fixtures) cmd_fixtures ;;
     trace) cmd_trace ;;
     all) cmd_setup; cmd_fixtures; cmd_trace ;;

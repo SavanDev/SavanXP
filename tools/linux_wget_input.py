@@ -34,6 +34,27 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(BODY[513:])
 
 
+def https_commands(socket: Path, out_dir: Path, log: Path, port: int) -> None:
+    with QmpClient(socket, timeout=8) as qmp:
+        screen = Screen(qmp)
+        for case, name in enumerate(("rogue", "wrongname", "good"), 1):
+            wait_serial(log, f"LINUX WGET HTTPS READY {case}", 25)
+            focus_terminal(qmp, screen)
+            base = "/tmp/sx-https"
+            type_command(qmp, f"/usr/bin/wget --no-config --no-proxy -t 1 "
+                         f"--ca-certificate=/etc/sslx-smoke-ca.pem -O {base}-body-{case} "
+                         f"https://{name}.tls.savanxp:{port}/blob.sha256 "
+                         f"2>{base}-log-{case}; r=$?; /bin/busybox cat {base}-log-{case}; echo $r >{base}-status-{case}")
+            try:
+                wait_serial(log, f"LINUX WGET HTTPS CASE {case}", 35)
+            finally:
+                width, height, rgb = screen.grab()
+                Image.frombytes("RGB", (width, height), rgb).save(out_dir / f"https-{case}.png")
+            qmp.chord("ctrl", "d")
+            wait_serial(log, f"LINUX WGET HTTPS CLEAN {case}", 20)
+    print("linux-wget-https: chain rejection, hostname rejection and verified download passed", flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", type=Path, required=True)
@@ -41,6 +62,9 @@ def main() -> int:
     args = parser.parse_args()
     log = Path(os.environ["SAVANXP_SMOKE_SERIAL_LOG"])
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    if tls_port := int(os.environ.get("SAVANXP_SMOKE_TLS_PORT", "0")):
+        https_commands(args.socket, args.out_dir, log, tls_port)
+        return 0
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         dns = b"LINUX WGET DNS READY 1" in log.read_bytes()
         label = "LINUX WGET DNS" if dns else "LINUX WGET"

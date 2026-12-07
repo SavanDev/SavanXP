@@ -463,7 +463,7 @@ static int transport(void) {
     return ok;
 }
 
-enum x_program { XCLIENT, XEYES, XTERM, XWGET, XWGET_DNS };
+enum x_program { XCLIENT, XEYES, XTERM, XWGET, XWGET_DNS, XWGET_HTTPS };
 static const char *const xterm_markers[] = {
     GUEST "/tmp/sx-xterm-a", GUEST "/tmp/sx-xterm-b",
 };
@@ -480,6 +480,7 @@ static long attached_tcp_sockets(void) {
 struct wget_dns_fixture {
     long socket;
     unsigned answered, missing;
+    int https;
     uint16_t positive_port, negative_port;
 };
 
@@ -501,10 +502,19 @@ static int poll_wget_dns(struct wget_dns_fixture *fixture) {
     if (n < 17 || wire[2] & 0xf8 || wire[4] || wire[5] != 1) return 0;
     static const char positive[] = "\004wget\004sslx\004test";
     static const char negative[] = "\007missing\004sslx\004test";
-    const int known = dns_name_is(wire + 12, n - 12, positive, sizeof(positive));
+    unsigned name_bytes = dns_name_is(wire + 12, n - 12, positive, sizeof(positive)) ? sizeof(positive) : 0;
+    if (fixture->https) {
+        static const char good[] = "\004good\003tls\007savanxp";
+        static const char rogue[] = "\005rogue\003tls\007savanxp";
+        static const char wrong[] = "\011wrongname\003tls\007savanxp";
+        if (dns_name_is(wire + 12, n - 12, good, sizeof(good))) name_bytes = sizeof(good);
+        if (dns_name_is(wire + 12, n - 12, rogue, sizeof(rogue))) name_bytes = sizeof(rogue);
+        if (dns_name_is(wire + 12, n - 12, wrong, sizeof(wrong))) name_bytes = sizeof(wrong);
+    }
+    const int known = name_bytes != 0;
     const int missing = dns_name_is(wire + 12, n - 12, negative, sizeof(negative));
     if (!known && !missing) return 0;
-    unsigned end = 12 + (known ? sizeof(positive) : sizeof(negative));
+    unsigned end = 12 + (known ? name_bytes : sizeof(negative));
     if (end + 4 > (unsigned)n || wire[end] || wire[end + 2] || wire[end + 3] != 1 ||
         (wire[end + 1] != 1 && wire[end + 1] != 28)) return 0;
     const int answer = known && wire[end + 1] == 1;
@@ -539,12 +549,41 @@ static int udp_port_released(uint16_t port) {
     return result;
 }
 
+/* GNU Wget returns 5 for a certificate verification error. Both failed
+ * handshakes must leave no body (Wget can open an empty -O file up front).
+ * The final case checks the TLS fixture's /blob.sha256 response byte for byte. */
+static int https_case(unsigned test, long tcp_before, const struct wget_dns_fixture *fixture) {
+    char status_path[] = GUEST "/tmp/sx-https-status-1";
+    char body_path[] = GUEST "/tmp/sx-https-body-1";
+    char log_path[] = GUEST "/tmp/sx-https-log-1";
+    status_path[sizeof(status_path) - 2] += test;
+    body_path[sizeof(body_path) - 2] += test;
+    log_path[sizeof(log_path) - 2] += test;
+    char status[8] = {0};
+    if (read_file(status_path, status, sizeof(status) - 1) < 2) return 0;
+    static const char body[] = "f4e02bc61ce34e24b0f2a4694d067f1fda7f93345d149513ae9a3e66354f85d4";
+    char got[sizeof(body) + 1] = {0};
+    const long size = read_file(body_path, got, sizeof(got) - 1);
+    const int expected = test < 2 ? same(status, "5\n") && size <= 0 :
+        same(status, "0\n") && size == (long)sizeof(body) - 1 && same(got, body);
+    if (!expected || !fixture->answered || !udp_port_released(fixture->positive_port) ||
+        attached_tcp_sockets() != tcp_before) {
+        char diagnostic[512] = {0};
+        (void)read_file(log_path, diagnostic, sizeof(diagnostic) - 1);
+        say("LINUX WGET HTTPS FAIL unexpected exit, body or socket lifetime: ", status, "");
+        say("linux-wget HTTPS: ", diagnostic, "");
+        return -1;
+    }
+    return 1;
+}
+
 static int xclient(enum x_program mode, unsigned attempt_no) {
     const int eyes = mode == XEYES;
-    const int dns = mode == XWGET_DNS;
+    const int https = mode == XWGET_HTTPS;
+    const int dns = mode == XWGET_DNS || https;
     const int wget = mode == XWGET || dns;
     const int term = mode == XTERM || wget;
-    const char *cycle_label = attempt_no == 0 ? "1" : "2";
+    const char *cycle_label = attempt_no == 0 ? "1" : attempt_no == 1 ? "2" : "3";
     if (mode == XCLIENT && !transport()) { say("LINUX XCLIENT FAIL transport", "", ""); return 1; }
     const long pause = sxn_event_create(0);
     long compositor = start_service("/system/compositord.sxe");
@@ -578,6 +617,7 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
     int32_t output[2];
     if (sxn_pipe_create(output)) { say("LINUX XCLIENT FAIL capture pipe", "", ""); return 1; }
     struct wget_dns_fixture fixture = {0};
+    fixture.https = https;
     if (dns) {
         const struct sxn_ipv4_endpoint here = {0, 53, 0};
         static const char resolver[] = "nameserver 10.0.2.15\noptions timeout:1 attempts:2\n";
@@ -600,19 +640,28 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
     (void)sxn_set_nonblocking(output[0], 1);
     static int cycle;
     if (eyes) { ++cycle; say("LINUX XEYES READY ", cycle == 1 ? "1" : "2", ""); }
-    if (term) say(dns ? "LINUX WGET DNS READY " : wget ? "LINUX WGET READY " : "LINUX XTERM READY ", cycle_label, "");
+    if (https) say("LINUX WGET HTTPS READY ", cycle_label, "");
+    else if (term) say(dns ? "LINUX WGET DNS READY " : wget ? "LINUX WGET READY " : "LINUX XTERM READY ", cycle_label, "");
     char line[256]; unsigned used = 0;
     int mapped = 0, exposed = 0, resized = 0, redrawn = 0, deleted = 0, closed = 0;
     int command_ran = 0, observing = 0, resized_terminal = 0;
-    const uint64_t deadline = sxn_clock_ns() + 90000000000ull;
+    const uint64_t deadline = sxn_clock_ns() + (https ? 170000000000ull : 90000000000ull);
     int negative_checked = 0;
     for (;;) {
         if (dns && !poll_wget_dns(&fixture)) {
-            say("LINUX WGET DNS FAIL UDP fixture", "", "");
+            say(https ? "LINUX WGET HTTPS FAIL DNS fixture" : "LINUX WGET DNS FAIL UDP fixture", "", "");
             ++g_failures;
             break;
         }
-        if (dns && !negative_checked) {
+        if (https && !command_ran) {
+            const int result = https_case(attempt_no, tcp_before, &fixture);
+            if (result < 0) { ++g_failures; break; }
+            if (result > 0) {
+                say("LINUX WGET HTTPS CASE ", cycle_label, "");
+                command_ran = 1;
+            }
+        }
+        if (dns && !https && !negative_checked) {
             char value[8] = {0};
             const long n = read_file(GUEST "/tmp/sx-wget-negative", value, sizeof(value) - 1);
             if (n >= 2) {
@@ -628,7 +677,7 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
                 say("LINUX WGET DNS NXDOMAIN", "", "");
             }
         }
-        if (wget && !command_ran) {
+        if (wget && !https && !command_ran) {
             const char* status_path = attempt_no ? GUEST "/tmp/sx-wget-status-b" : GUEST "/tmp/sx-wget-status-a";
             const char* body_path = attempt_no ? GUEST "/tmp/sx-wget-b" : GUEST "/tmp/sx-wget-a";
             char status_text[8] = {0};
@@ -734,7 +783,8 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
     (void)sxn_waitpid(wm, &status); (void)sxn_waitpid(compositor, &status); (void)sxn_close(pause);
     if (dns) {
         (void)sxn_close(fixture.socket);
-        say(g_failures ? "LINUX WGET DNS FAIL cycle " : "LINUX WGET DNS CLEAN ", cycle_label, "");
+        if (https) say(g_failures ? "LINUX WGET HTTPS FAIL " : "LINUX WGET HTTPS CLEAN ", cycle_label, "");
+        else say(g_failures ? "LINUX WGET DNS FAIL cycle " : "LINUX WGET DNS CLEAN ", cycle_label, "");
     } else if (wget) say(g_failures ? "LINUX WGET FAIL cycle " : "LINUX WGET CLEAN ", cycle_label, "");
     else if (term) say(g_failures ? "LINUX XTERM FAIL cycle " : "LINUX XTERM CLEAN ", cycle_label, "");
     else if (!eyes) say(g_failures ? "LINUX XCLIENT FAIL" : "LINUX XCLIENT PASS", "", "");
@@ -826,6 +876,11 @@ int main(int argc, char **argv) {
     if (argc > 1 && same(argv[1], "--xterm-attached")) return xterm_attached();
     if (argc > 1 && same(argv[1], "--xeyes")) return xeyes();
     if (argc > 1 && same(argv[1], "--xclient")) return xclient(XCLIENT, 0);
+    if (argc > 1 && same(argv[1], "--wget-https")) {
+        for (unsigned i = 0; i < 3; ++i) if (xclient(XWGET_HTTPS, i)) return 1;
+        say("LINUX WGET HTTPS PASS", "", "");
+        return 0;
+    }
     if (argc > 1 && same(argv[1], "--wget-dns")) {
         if (xclient(XWGET_DNS, 0)) return 1;
         say("LINUX WGET DNS PASS", "", "");

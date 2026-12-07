@@ -678,15 +678,15 @@ sockets.
 the body, while an absent name returns NXDOMAIN without creating a file.
 See [the resolver test](../../userland/LINUX.md#dns-from-the-same-busybox-applet).
 
-Follow-up consumers, in order:
+**HTTPS gate:** pinned Alpine GNU Wget uses OpenSSL from xterm. A trusted
+chain with a matching hostname downloads an exact body; an unknown issuer
+and a wrong hostname are rejected. The [HTTPS scenario](../../userland/LINUX.md#https-with-gnu-wget-and-openssl)
+uses a test-only CA, with certificate verification left on.
 
-1. **HTTPS:** download the same bytes over TLS with a controlled certificate
-   chain and verify that an untrusted certificate fails. Do not disable
-   certificate checks to pass the gate.
-2. **Python and yt-dlp:** first run a pinned Alpine Python and fetch a
-   controlled HTTPS resource. Then run unchanged yt-dlp against a controlled
-   media fixture; test an owned public video separately from the repeatable
-   compatibility gate.
+**Next: Python and yt-dlp.** First run a pinned Alpine Python and fetch a
+controlled HTTPS resource. Then run unchanged yt-dlp against a controlled
+media fixture; test an owned public video separately from the repeatable
+compatibility gate.
 
 The native Web Viewer advances separately at
 [E8](WEBVIEWER_ROADMAP.md#e8--the-content-process): isolate content per window,

@@ -1196,6 +1196,16 @@ SCENARIOS: dict[str, Scenario] = {
                       "/system/linux/tmp/sx-wget-missing", "/system/linux/tmp/sx-wget-negative"),
         usb=True, no_ps2=True, usb_pointer="tablet",
     ),
+    "linux-wget-https": _qemu_scenario(
+        "linuxwgethttps", "LINUX WGET HTTPS PASS", "LINUX WGET HTTPS FAIL",
+        "Pinned GNU Wget from xterm: TLS trust, hostname verification and exact HTTPS body", 300.0,
+        ready="LINUX WGET HTTPS READY 1", qmp_callback="tools/linux_wget_input.py",
+        remove_paths=("/system/linux/etc/resolv.conf", "/system/linux/etc/hosts",
+                      "/system/linux/etc/sslx-smoke-ca.pem",
+                      *(f"/system/linux/tmp/sx-https-{kind}-{case}"
+                        for kind in ("status", "body", "log") for case in (1, 2, 3))),
+        usb=True, no_ps2=True, usb_pointer="tablet",
+    ),
     "linux-xeyes": _qemu_scenario(
         "linuxxeyes", "LINUX XEYES PASS", "LINUX XEYES FAIL",
         "Pinned Xeyes: Linux pixels, pointer path, resize, relaunch, restart and resource recovery (requires installed runtime)", 300.0,

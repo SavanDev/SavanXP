@@ -1,0 +1,46 @@
+{
+  "files": [
+    {
+      "source": "usr/lib/libcrypto.so.3",
+      "path": "usr/lib/libcrypto.so.3",
+      "sha256": "aafc347fdec4462d6162b962b30d82f07f84ecd1e771bac783be8d89a940b11d",
+      "mode": 493,
+      "archive": "libcrypto3-3.5.10-r0.apk"
+    },
+    {
+      "source": "usr/lib/libidn2.so.0.4.0",
+      "path": "usr/lib/libidn2.so.0",
+      "sha256": "9e6121c48274280c4258f1b3da895c5e63266639cd7ff611e9a562311e210263",
+      "mode": 493,
+      "archive": "libidn2-2.3.8-r0.apk"
+    },
+    {
+      "source": "usr/lib/libssl.so.3",
+      "path": "usr/lib/libssl.so.3",
+      "sha256": "8209a47c8a56c45ff5499e34b4e4a583520eb920ed3da76650bd3185ffe1b31c",
+      "mode": 493,
+      "archive": "libssl3-3.5.10-r0.apk"
+    },
+    {
+      "source": "usr/lib/libunistring.so.5.2.1",
+      "path": "usr/lib/libunistring.so.5",
+      "sha256": "62fe5110253cb5ba3a1673e33097b0bca9903b5e016ed50aca4977bd9b905009",
+      "mode": 493,
+      "archive": "libunistring-1.4.2-r0.apk"
+    },
+    {
+      "source": "usr/lib/libpcre2-8.so.0.16.1",
+      "path": "usr/lib/libpcre2-8.so.0",
+      "sha256": "496ce2b43e3910e8c232105fa04cf1b47df8860f9ec90e75dde05303c2fc69be",
+      "mode": 493,
+      "archive": "pcre2-10.49-r0.apk"
+    },
+    {
+      "source": "usr/bin/wget",
+      "path": "usr/bin/wget",
+      "sha256": "20612e83aa8c85c83c9a2463dc73494549443f79e5d346ac157fdc55f2455214",
+      "mode": 493,
+      "archive": "wget-1.25.0-r3.apk"
+    }
+  ]
+}

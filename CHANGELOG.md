@@ -8,9 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
-- **Alpine BusyBox wget downloads over HTTP from xterm in SSLX by IPv4 address or DNS name.**
-  `linux-wget` and `linux-wget-dns` check exact bytes and an unknown name.
-  [Setup and scope](docs/userland/LINUX.md#l7-ipv4-http-from-xterm)
+- **Alpine wget downloads from xterm in SSLX over HTTP and verified HTTPS.**
+  BusyBox covers HTTP by IPv4 or DNS; GNU Wget checks the TLS chain and hostname.
+  [HTTPS smoke and setup](docs/userland/LINUX.md#https-with-gnu-wget-and-openssl)
 
 - **The interactive xterm smoke tests two BusyBox shell launches in QEMU.**
   It checks keyboard command output, Ctrl+D, SIGWINCH, native close and resource recovery.

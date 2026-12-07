@@ -4,9 +4,9 @@
 At start it makes a throwaway PKI with the host's `openssl` command (found on
 PATH, or $SAVANXP_HOST_OPENSSL; 3.4 or newer, for -not_before/-not_after): a
 test root, an intermediate under it, and one server certificate per case.
-The root is the only thing the guest trusts, and it never reaches an image:
-the HTTP fixture serves it at /tls-root.pem and the test hands it to
-sxnhttp in memory (sxnhttp_request.trust_pem).
+The test root is the only extra trust source. SUN tests fetch it from
+/tls-root.pem and pass it to sxnhttp in memory (sxnhttp_request.trust_pem).
+The SSLX smoke installs only the public root on its disposable image.
 
 One port; the certificate is chosen by the SNI name, every name resolving to
 the host through tools/dns_fixture.py (*.tls.savanxp):
@@ -188,6 +188,11 @@ class TlsFixture:
         threading.Thread(target=self._serve, args=(self.server, self.default), daemon=True).start()
         threading.Thread(target=self._serve, args=(self.old_server, self.old), daemon=True).start()
         return self
+
+    def close(self) -> None:
+        self.server.close()
+        self.old_server.close()
+        self.pki.close()
 
     def _serve(self, server: socket.socket, context: ssl.SSLContext) -> None:
         while True:
