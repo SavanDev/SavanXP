@@ -2035,6 +2035,36 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
         case SXN_SYS_CLOCK_STATUS:
             context->rax = static_cast<uint64_t>(native_clock_status(context->rdi));
             return context;
+        case SXN_SYS_TIMEZONE_GET: {
+            static_assert(sizeof(sxn_timezone) == sizeof(savanxp_timezone), "timezone struct mismatch");
+            if (!sx::validate_user_range(context->rdi, sizeof(sxn_timezone), true)) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SX_EINVAL));
+                return context;
+            }
+            savanxp_timezone tz = {};
+            rtc::get_timezone(tz);
+            context->rax = sx::copy_to_user(context->rdi, &tz, sizeof(tz))
+                ? 0u
+                : static_cast<uint64_t>(sx::negative_error(SX_EINVAL));
+            return context;
+        }
+        case SXN_SYS_TIMEZONE_SET: {
+            if (!sx::validate_user_range(context->rdi, sizeof(sxn_timezone), false)) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SX_EINVAL));
+                return context;
+            }
+            savanxp_timezone tz = {};
+            if (!sx::copy_from_user(&tz, context->rdi, sizeof(tz))) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SX_EINVAL));
+                return context;
+            }
+            if (!cred::acts_as_system(caller->credentials)) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SX_EPERM));
+                return context;
+            }
+            context->rax = static_cast<uint64_t>(rtc::set_timezone(tz));
+            return context;
+        }
         case SXN_SYS_MAKE_DIRECTORY:
             return finish_native(*context, native_make_directory(*self, context->rdi));
         case SXN_SYS_QUERY_IDENTITY: {

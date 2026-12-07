@@ -893,6 +893,34 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
             context->rax = 0;
             return context;
         }
+        case SAVANXP_SYS_TIMEZONE_GET: {
+            if (!vm::is_user_range_accessible(caller.address_space, context->rdi, sizeof(savanxp_timezone), true)) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_EINVAL));
+                return context;
+            }
+            savanxp_timezone tz = {};
+            rtc::get_timezone(tz);
+            if (!write_to_process_memory(caller, context->rdi, &tz, sizeof(tz))) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_EIO));
+                return context;
+            }
+            context->rax = 0;
+            return context;
+        }
+        case SAVANXP_SYS_TIMEZONE_SET: {
+            savanxp_timezone tz = {};
+            if (!vm::is_user_range_accessible(caller.address_space, context->rdi, sizeof(tz), false) ||
+                !read_from_process_memory(caller, &tz, context->rdi, sizeof(tz))) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_EINVAL));
+                return context;
+            }
+            if (!cred::acts_as_system(caller.credentials)) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_EPERM));
+                return context;
+            }
+            context->rax = static_cast<uint64_t>(rtc::set_timezone(tz));
+            return context;
+        }
         case SAVANXP_SYS_FCNTL: {
             // F_SETLKW parks the thread until the range is granted.
             const int result = fcntl_fd(self, context->rdi, context->rsi, context->rdx);

@@ -8,6 +8,11 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Kernel time zone and RTC mode support (`T1`).** Added the freestanding
+  `tzrule` parser for fixed-offset POSIX `TZ` strings, `/system/time.cfg`
+  persistence, `local` CMOS RTC mode, and `SXN_SYS_TIMEZONE_*` /
+  `SAVANXP_SYS_TIMEZONE_*` syscalls (`sxn_timezone_get`, `sxn_timezone_set`).
+
 - **xterm can start its own Linux shell.** SSLX can fork and exec a child,
   wire its descriptors, and attach it to a controlling pseudoterminal.
   Basic job control, resize notifications, and terminal hangup work in xterm.

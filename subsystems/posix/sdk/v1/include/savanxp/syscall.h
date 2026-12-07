@@ -145,6 +145,8 @@ enum savanxp_syscall_number {
     SAVANXP_SYS_PROTECT_VIEW = 79,
     /* RENAME_NOREPLACE(old_path, new_path): fail with -EEXIST on a destination conflict. */
     SAVANXP_SYS_RENAME_NOREPLACE = 80,
+    SAVANXP_SYS_TIMEZONE_GET = 81,
+    SAVANXP_SYS_TIMEZONE_SET = 82,
 };
 enum savanxp_identity_field {
     SAVANXP_IDENTITY_UID = 0,

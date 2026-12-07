@@ -30,6 +30,7 @@
 #include "kernel/iommu.hpp"
 #include "kernel/net.hpp"
 #include "kernel/random.hpp"
+#include "kernel/rtc.hpp"
 #include "kernel/nvme.hpp"
 #include "kernel/nic.hpp"
 #include "kernel/panic.hpp"
@@ -490,6 +491,7 @@ namespace
     // attach is separate from mount because the metadata is read before vfs::
     // is ready to receive vnodes.
     const bool disk_mounted = fs::attach(root_mount);
+    rtc::initialize_timezone(disk_mounted);
     // Installed systems use the EFI partition on the selected system disk.
     if (disk_mounted) {
         (void)storage::mount_boot_volume(system_disk);

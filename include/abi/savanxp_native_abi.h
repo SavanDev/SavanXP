@@ -553,6 +553,13 @@ enum sxn_syscall_number {
     SXN_SYS_THREAD_ID = 0x105B,
     /* Like RENAME_PATH, but fails with -EEXIST if another entry occupies the destination. */
     SXN_SYS_RENAME_NOREPLACE = 0x105C,
+    /* Read the system POSIX TZ string, RTC mode, and current UTC offset into
+     * struct sxn_timezone*. Returns 0 or -EINVAL. */
+    SXN_SYS_TIMEZONE_GET = 0x105D,
+    /* Set the system POSIX TZ string and/or RTC mode from struct sxn_timezone*.
+     * The system only (-EPERM). Rewrites the RTC chip in local mode and
+     * persists /system/time.cfg before returning. */
+    SXN_SYS_TIMEZONE_SET = 0x105E,
 };
 
 /* SXN_SYS_SET_OWNER: leave this id as it is. */
@@ -1063,6 +1070,16 @@ struct sxn_gfx_present {
     uint32_t width;
     uint32_t height;
     uint32_t reserved0;
+};
+
+/* System time zone and RTC mode (SXN_SYS_TIMEZONE_GET / SXN_SYS_TIMEZONE_SET). */
+#define SXN_TZ_CAPACITY 64u
+#define SXN_RTC_MODE_UTC 0u
+#define SXN_RTC_MODE_LOCAL 1u
+struct sxn_timezone {
+    char tz[SXN_TZ_CAPACITY];
+    uint32_t rtc_mode;
+    int32_t offset_sec;
 };
 
 /* IPv4 is represented as 0xAABBCCDD and port in host byte order. */

@@ -511,6 +511,14 @@ long clock_status(struct savanxp_clock_status* status) {
     return syscall1(SAVANXP_SYS_CLOCK_STATUS, (unsigned long)status);
 }
 
+long timezone_get(struct savanxp_timezone* tz) {
+    return syscall1(SAVANXP_SYS_TIMEZONE_GET, (unsigned long)tz);
+}
+
+long timezone_set(const struct savanxp_timezone* tz) {
+    return syscall1(SAVANXP_SYS_TIMEZONE_SET, (unsigned long)tz);
+}
+
 long storage_snapshot(unsigned long index, struct savanxp_storage_device* device) {
     return syscall3(SAVANXP_SYS_STORAGE_SNAPSHOT, index, (unsigned long)device, sizeof(*device));
 }

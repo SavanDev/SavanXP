@@ -3,8 +3,14 @@
 #include <stdint.h>
 
 #include "arch/x86/io.hpp"
+#include "kernel/console.hpp"
+#include "kernel/credentials.hpp"
+#include "kernel/fs.hpp"
 #include "kernel/string.hpp"
+#include "kernel/sx.hpp"
 #include "kernel/timer.hpp"
+#include "kernel/vfs.hpp"
+#include "shared/tzrule.h"
 
 namespace {
 
@@ -22,6 +28,8 @@ constexpr uint8_t kRegisterMonth = 0x08;
 constexpr uint8_t kRegisterYear = 0x09;
 constexpr uint8_t kRegisterStatusA = 0x0a;
 constexpr uint8_t kRegisterStatusB = 0x0b;
+
+constexpr const char* kTimeConfigPath = "/system/time.cfg";
 
 struct RtcRaw {
     uint8_t second;
@@ -81,18 +89,10 @@ uint8_t days_in_month(uint16_t year, uint8_t month) {
     }
 }
 
-// Dia de la semana 1..7 (1 = domingo, como lo espera el CMOS) por el algoritmo
-// de dias-desde-lo-civil: 1970-01-01 fue jueves.
+// CMOS weekday 1..7 (1 = Sunday) from civil date.
 uint8_t weekday_for(uint16_t year, uint8_t month, uint8_t day) {
-    int y = static_cast<int>(year);
-    unsigned m = month;
-    y -= m <= 2 ? 1 : 0;
-    const int era = (y >= 0 ? y : y - 399) / 400;
-    const unsigned yoe = static_cast<unsigned>(y - era * 400);
-    const unsigned doy = (153u * (m + (m > 2 ? -3 : 9)) + 2u) / 5u + day - 1u;
-    const unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
-    const int days = era * 146097 + static_cast<int>(doe) - 719468;
-    int dow = (days + 4) % 7;
+    const int64_t days = tzrule_days_from_civil(year, month, day);
+    int dow = static_cast<int>((days + 4) % 7);
     if (dow < 0) {
         dow += 7;
     }
@@ -174,25 +174,51 @@ uint64_t g_epoch_base_ns = 0;
 // Someone set the date since boot (civil_status).
 bool g_set_since_boot = false;
 
-// Days since 1970-01-01 of a civil date (Howard Hinnant's days_from_civil).
-int64_t days_from_civil(int64_t year, uint32_t month, uint32_t day) {
-    year -= month <= 2 ? 1 : 0;
-    const int64_t era = (year >= 0 ? year : year - 399) / 400;
-    const uint32_t year_of_era = static_cast<uint32_t>(year - era * 400);
-    const uint32_t day_of_year = (153u * (month + (month > 2 ? static_cast<uint32_t>(-3) : 9u)) + 2u) / 5u + day - 1u;
-    const uint32_t day_of_era = year_of_era * 365u + year_of_era / 4u - year_of_era / 100u + day_of_year;
-    return era * 146097 + static_cast<int64_t>(day_of_era) - 719468;
-}
+// System time zone and CMOS RTC mode (owned by the kernel).
+char g_tz[SAVANXP_TZ_CAPACITY] = "UTC0";
+tzrule g_rule = {"UTC", 0, false};
+uint32_t g_rtc_mode = SAVANXP_RTC_MODE_UTC;
+int32_t g_rtc_offset = 0;
 
-} // namespace
-
-namespace rtc {
-
-bool read_time(savanxp_realtime* value) {
-    if (value == nullptr) {
+bool valid_calendar_fields(const savanxp_realtime& value) {
+    if (value.month == 0 || value.month > 12) {
         return false;
     }
+    if (value.day == 0 || value.day > days_in_month(value.year, value.month)) {
+        return false;
+    }
+    if (value.hour > 23 || value.minute > 59 || value.second > 59) {
+        return false;
+    }
+    return true;
+}
 
+bool valid_chip_time(const savanxp_realtime& chip) {
+    return chip.year >= 2000u && chip.year <= 2099u && valid_calendar_fields(chip);
+}
+
+savanxp_realtime shift_realtime(const savanxp_realtime& base, int32_t offset_sec) {
+    if (offset_sec == 0) {
+        return base;
+    }
+    const int64_t base_epoch = tzrule_civil_to_epoch(
+        base.year, base.month, base.day, base.hour, base.minute, base.second);
+    const int64_t shifted = base_epoch + static_cast<int64_t>(offset_sec);
+    int32_t y = 0;
+    uint32_t m = 0, d = 0, hh = 0, mm = 0, ss = 0;
+    tzrule_epoch_to_civil(shifted, &y, &m, &d, &hh, &mm, &ss, nullptr);
+    savanxp_realtime out = {};
+    out.year = static_cast<uint16_t>(y);
+    out.month = static_cast<uint8_t>(m);
+    out.day = static_cast<uint8_t>(d);
+    out.hour = static_cast<uint8_t>(hh);
+    out.minute = static_cast<uint8_t>(mm);
+    out.second = static_cast<uint8_t>(ss);
+    out.valid = y >= 1970 ? 1 : 0;
+    return out;
+}
+
+bool read_raw_time(savanxp_realtime& value) {
     RtcRaw first = {};
     RtcRaw second = {};
 
@@ -209,41 +235,21 @@ bool read_time(savanxp_realtime* value) {
         if (!same_raw(first, second)) {
             continue;
         }
-        return convert_raw(second, *value);
+        return convert_raw(second, value);
     }
 
-    memset(value, 0, sizeof(*value));
+    memset(&value, 0, sizeof(value));
     return false;
 }
 
-bool valid_time(const savanxp_realtime& value) {
-    if (value.year < 2000u || value.year > 2099u) {
-        return false;
-    }
-    if (value.month == 0 || value.month > 12) {
-        return false;
-    }
-    if (value.day == 0 || value.day > days_in_month(value.year, value.month)) {
-        return false;
-    }
-    if (value.hour > 23 || value.minute > 59 || value.second > 59) {
-        return false;
-    }
-    return true;
-}
-
-bool write_time(const savanxp_realtime& value) {
-    uint8_t hour;
-    uint8_t pm;
-
-    if (!valid_time(value)) {
+bool write_raw_time(const savanxp_realtime& value) {
+    if (!valid_chip_time(value)) {
         return false;
     }
     // The next epoch_seconds() reads the new date.
     g_epoch_known = false;
 
-    // Esperar a que termine un ciclo en curso: escribir encima de el se
-    // pierde. Acotado para que un chip atascado falle en vez de colgar.
+    // Wait for any in-progress CMOS update cycle to finish before writing.
     for (uint32_t attempt = 0; attempt < 1000000u; ++attempt) {
         if (!update_in_progress()) {
             break;
@@ -257,10 +263,10 @@ bool write_time(const savanxp_realtime& value) {
     const bool binary_mode = (status_b & 0x04u) != 0;
     const bool hour_24 = (status_b & 0x02u) != 0;
 
-    hour = value.hour;
-    pm = 0;
+    uint8_t hour = value.hour;
+    uint8_t pm = 0;
     if (!hour_24) {
-        // Inversa de convert_raw: 0 es 12 AM, 12 es 12 PM.
+        // Inverse of convert_raw: 0 is 12 AM, 12 is 12 PM.
         if (hour == 0) {
             hour = 12;
         } else if (hour == 12) {
@@ -271,14 +277,13 @@ bool write_time(const savanxp_realtime& value) {
         }
     }
     if (!binary_mode) {
-        // El bit PM no es BCD: se codifica la hora y se le suma despues.
+        // The PM bit is not BCD: encode the hour first, then set PM.
         hour = static_cast<uint8_t>(binary_to_bcd(hour) | pm);
     } else {
         hour = static_cast<uint8_t>(hour | pm);
     }
 
-    // Congelar las actualizaciones (bit SET) para que los siete registros
-    // queden de la misma marca; al limpiar vuelve a correr.
+    // Freeze updates (SET bit) so all seven registers stay consistent.
     write_register(kRegisterStatusB, static_cast<uint8_t>(status_b | 0x80u));
     if (binary_mode) {
         write_register(kRegisterSeconds, value.second);
@@ -302,13 +307,158 @@ bool write_time(const savanxp_realtime& value) {
     return true;
 }
 
+bool parse_signed_i32(const char* text, int32_t& out) {
+    if (text == nullptr || text[0] == '\0') {
+        return false;
+    }
+    size_t i = 0;
+    bool neg = false;
+    if (text[i] == '-') {
+        neg = true;
+        i++;
+    } else if (text[i] == '+') {
+        i++;
+    }
+    if (text[i] == '\0') {
+        return false;
+    }
+    int64_t val = 0;
+    for (; text[i] != '\0'; ++i) {
+        if (text[i] < '0' || text[i] > '9') {
+            return false;
+        }
+        val = val * 10 + (text[i] - '0');
+        if (val > 86400) {
+            return false;
+        }
+    }
+    out = static_cast<int32_t>(neg ? -val : val);
+    return true;
+}
+
+size_t format_i32(int32_t value, char* out, size_t cap) {
+    char rev[16] = {};
+    size_t n = 0;
+    size_t pos = 0;
+    uint32_t mag = 0;
+    if (value < 0) {
+        if (pos + 1u >= cap) {
+            return 0;
+        }
+        out[pos++] = '-';
+        mag = static_cast<uint32_t>(-static_cast<int64_t>(value));
+    } else {
+        mag = static_cast<uint32_t>(value);
+    }
+    if (mag == 0) {
+        rev[n++] = '0';
+    } else {
+        while (mag > 0 && n < sizeof(rev)) {
+            rev[n++] = static_cast<char>('0' + (mag % 10u));
+            mag /= 10u;
+        }
+    }
+    while (n > 0 && pos + 1u < cap) {
+        out[pos++] = rev[--n];
+    }
+    out[pos] = '\0';
+    return pos;
+}
+
+size_t append_str(char* dst, size_t pos, size_t cap, const char* src) {
+    while (*src != '\0' && pos + 1u < cap) {
+        dst[pos++] = *src++;
+    }
+    dst[pos] = '\0';
+    return pos;
+}
+
+int write_time_config(const char* tz, uint32_t rtc_mode, int32_t rtc_offset) {
+    vfs::Vnode* existing = vfs::open(cred::system(), kTimeConfigPath, 0, 0);
+    if (existing != nullptr && existing->type != vfs::NodeType::file) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    vfs::Vnode* node = vfs::open(cred::system(), kTimeConfigPath,
+                                 SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE, 0644);
+    if (node == nullptr) {
+        const int err = vfs::last_error();
+        return sx::negative_error(static_cast<sx_status>(err != 0 ? err : SX_EIO));
+    }
+
+    char buf[160] = {};
+    size_t pos = 0;
+    pos = append_str(buf, pos, sizeof(buf), "tz=");
+    pos = append_str(buf, pos, sizeof(buf), tz);
+    pos = append_str(buf, pos, sizeof(buf), "\nrtc=");
+    pos = append_str(buf, pos, sizeof(buf), rtc_mode == SAVANXP_RTC_MODE_LOCAL ? "local" : "utc");
+    pos = append_str(buf, pos, sizeof(buf), "\nrtc_offset=");
+    char off_buf[16] = {};
+    format_i32(rtc_offset, off_buf, sizeof(off_buf));
+    pos = append_str(buf, pos, sizeof(buf), off_buf);
+    pos = append_str(buf, pos, sizeof(buf), "\n");
+
+    if (vfs::write(*node, 0, buf, pos, true) != pos) {
+        const int err = vfs::last_error();
+        return sx::negative_error(static_cast<sx_status>(err != 0 ? err : SX_EIO));
+    }
+
+    const size_t mount = fs::owner_of(kTimeConfigPath);
+    if (mount != fs::kInvalidMount) {
+        (void)fs::sync(mount);
+    }
+    return 0;
+}
+
+} // namespace
+
+namespace rtc {
+
+bool read_time(savanxp_realtime* value) {
+    if (value == nullptr) {
+        return false;
+    }
+    savanxp_realtime chip = {};
+    if (!read_raw_time(chip)) {
+        memset(value, 0, sizeof(*value));
+        return false;
+    }
+    if (g_rtc_offset != 0) {
+        *value = shift_realtime(chip, -g_rtc_offset);
+    } else {
+        *value = chip;
+    }
+    return true;
+}
+
+bool valid_time(const savanxp_realtime& value) {
+    if (!valid_calendar_fields(value)) {
+        return false;
+    }
+    if (g_rtc_offset == 0) {
+        return value.year >= 2000u && value.year <= 2099u;
+    }
+    const savanxp_realtime chip = shift_realtime(value, g_rtc_offset);
+    return valid_chip_time(chip);
+}
+
+bool write_time(const savanxp_realtime& value) {
+    if (!valid_time(value)) {
+        return false;
+    }
+    const savanxp_realtime chip = g_rtc_offset != 0 ? shift_realtime(value, g_rtc_offset) : value;
+    return write_raw_time(chip);
+}
+
 uint64_t epoch_seconds() {
     if (!g_epoch_known) {
         savanxp_realtime now = {};
         if (!read_time(&now) || now.valid == 0) {
             return 0;
         }
-        const int64_t days = days_from_civil(now.year, now.month, now.day);
+        const int64_t days = tzrule_days_from_civil(now.year, now.month, now.day);
+        if (days < 0) {
+            return 0;
+        }
         g_epoch_base = static_cast<uint64_t>(days) * 86400u + now.hour * 3600u + now.minute * 60u + now.second;
         g_epoch_base_ms = timer::monotonic_ms();
         g_epoch_base_ns = timer::monotonic_ns();
@@ -332,6 +482,147 @@ void civil_status(CivilStatus& out) {
                  : out.now >= kCivilCeiling ? kCivilAfterCeiling
                                             : kCivilOk;
     out.valid = out.reason == kCivilOk;
+}
+
+void initialize_timezone(bool disk_mounted) {
+    strcpy(g_tz, "UTC0");
+    (void)tzrule_parse("UTC0", &g_rule);
+    g_rtc_mode = SAVANXP_RTC_MODE_UTC;
+    g_rtc_offset = 0;
+
+    if (disk_mounted) {
+        vfs::Vnode* node = vfs::open(cred::system(), kTimeConfigPath, 0, 0);
+        if (node != nullptr && node->type == vfs::NodeType::file) {
+            char buf[256] = {};
+            const size_t n = vfs::read(*node, 0, buf, sizeof(buf) - 1);
+            buf[n] = '\0';
+
+            char parsed_tz[SAVANXP_TZ_CAPACITY] = "UTC0";
+            tzrule parsed_rule = g_rule;
+            uint32_t parsed_mode = SAVANXP_RTC_MODE_UTC;
+            int32_t parsed_offset = 0;
+            bool have_offset = false;
+
+            size_t line_start = 0;
+            while (line_start < n) {
+                size_t line_end = line_start;
+                while (line_end < n && buf[line_end] != '\n' && buf[line_end] != '\r') {
+                    line_end++;
+                }
+                buf[line_end] = '\0';
+                const char* line = &buf[line_start];
+
+                if (strncmp(line, "tz=", 3) == 0) {
+                    const char* val = line + 3;
+                    tzrule candidate = {};
+                    if (tzrule_parse(val, &candidate) == 0) {
+                        strcpy(parsed_tz, val);
+                        parsed_rule = candidate;
+                    }
+                } else if (strncmp(line, "rtc=", 4) == 0) {
+                    const char* val = line + 4;
+                    if (strcmp(val, "local") == 0) {
+                        parsed_mode = SAVANXP_RTC_MODE_LOCAL;
+                    } else if (strcmp(val, "utc") == 0) {
+                        parsed_mode = SAVANXP_RTC_MODE_UTC;
+                    }
+                } else if (strncmp(line, "rtc_offset=", 11) == 0) {
+                    int32_t off = 0;
+                    if (parse_signed_i32(line + 11, off)) {
+                        parsed_offset = off;
+                        have_offset = true;
+                    }
+                }
+
+                line_start = line_end + 1;
+                while (line_start < n && (buf[line_start] == '\n' || buf[line_start] == '\r')) {
+                    line_start++;
+                }
+            }
+
+            strcpy(g_tz, parsed_tz);
+            g_rule = parsed_rule;
+            g_rtc_mode = parsed_mode;
+            if (g_rtc_mode == SAVANXP_RTC_MODE_LOCAL) {
+                g_rtc_offset = have_offset ? parsed_offset : g_rule.std_offset_sec;
+            } else {
+                g_rtc_offset = 0;
+            }
+        }
+    }
+
+    g_epoch_known = false;
+    console::printf("time: zone %s, rtc %s\n",
+                    g_tz, g_rtc_mode == SAVANXP_RTC_MODE_LOCAL ? "local" : "utc");
+}
+
+void get_timezone(savanxp_timezone& out) {
+    memset(&out, 0, sizeof(out));
+    strcpy(out.tz, g_tz);
+    out.rtc_mode = g_rtc_mode;
+    out.offset_sec = g_rule.std_offset_sec;
+}
+
+int set_timezone(const savanxp_timezone& value) {
+    if (value.rtc_mode != SAVANXP_RTC_MODE_UTC && value.rtc_mode != SAVANXP_RTC_MODE_LOCAL) {
+        return sx::negative_error(SX_EINVAL);
+    }
+
+    bool nul_found = false;
+    for (size_t i = 0; i < SAVANXP_TZ_CAPACITY; ++i) {
+        if (value.tz[i] == '\0') {
+            nul_found = true;
+            break;
+        }
+    }
+    if (!nul_found) {
+        return sx::negative_error(SX_EINVAL);
+    }
+
+    tzrule new_rule = {};
+    if (tzrule_parse(value.tz, &new_rule) != 0) {
+        return sx::negative_error(SX_EINVAL);
+    }
+
+    const int32_t new_rtc_offset =
+        value.rtc_mode == SAVANXP_RTC_MODE_LOCAL ? new_rule.std_offset_sec : 0;
+
+    savanxp_realtime old_chip = {};
+    savanxp_realtime new_chip = {};
+    const bool chip_changes = new_rtc_offset != g_rtc_offset;
+    if (chip_changes) {
+        savanxp_realtime utc_now = {};
+        if (!read_time(&utc_now)) {
+            return sx::negative_error(SX_EIO);
+        }
+        old_chip = shift_realtime(utc_now, g_rtc_offset);
+        new_chip = shift_realtime(utc_now, new_rtc_offset);
+        if (!valid_chip_time(new_chip)) {
+            return sx::negative_error(SX_EINVAL);
+        }
+        if (!write_raw_time(new_chip)) {
+            return sx::negative_error(SX_EIO);
+        }
+    }
+
+    const int cfg_status = write_time_config(value.tz, value.rtc_mode, new_rtc_offset);
+    if (cfg_status != 0) {
+        if (chip_changes) {
+            (void)write_raw_time(old_chip);
+        }
+        return cfg_status;
+    }
+
+    strcpy(g_tz, value.tz);
+    g_rule = new_rule;
+    g_rtc_mode = value.rtc_mode;
+    g_rtc_offset = new_rtc_offset;
+    g_epoch_known = false;
+    return 0;
+}
+
+void drop_epoch_cache() {
+    g_epoch_known = false;
 }
 
 } // namespace rtc

@@ -52,4 +52,19 @@ struct CivilStatus {
 };
 void civil_status(CivilStatus& out);
 
+// Load /system/time.cfg (if present) after fs::attach, drop the epoch cache,
+// and log the active zone and RTC mode.
+void initialize_timezone(bool disk_mounted);
+
+// Return the active POSIX TZ string, RTC mode, and current offset east of UTC.
+void get_timezone(savanxp_timezone& out);
+
+// Validate and apply a new zone and/or RTC mode. Rewrites the CMOS chip if
+// the RTC offset changes, persists /system/time.cfg, and drops the epoch cache.
+// Returns 0 on success or a negative SX_* error code.
+int set_timezone(const savanxp_timezone& value);
+
+// Drop the cached epoch_seconds() anchor so the next read queries the chip.
+void drop_epoch_cache();
+
 } // namespace rtc

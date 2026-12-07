@@ -408,6 +408,18 @@ struct savanxp_clock_status {
 #define SAVANXP_CLOCK_BEFORE_FLOOR 2u
 #define SAVANXP_CLOCK_AFTER_CEILING 3u
 
+/* SAVANXP_SYS_TIMEZONE_GET / SAVANXP_SYS_TIMEZONE_SET: system POSIX TZ
+ * string and hardware RTC mode (docs/roadmaps/open/TIMEZONE_ROADMAP.md).
+ * Same layout as SUN's struct sxn_timezone. */
+#define SAVANXP_TZ_CAPACITY 64u
+#define SAVANXP_RTC_MODE_UTC 0u
+#define SAVANXP_RTC_MODE_LOCAL 1u
+struct savanxp_timezone {
+    char tz[SAVANXP_TZ_CAPACITY];
+    uint32_t rtc_mode;  /* SAVANXP_RTC_MODE_UTC or SAVANXP_RTC_MODE_LOCAL */
+    int32_t offset_sec; /* Current offset east of UTC in seconds (ignored on set). */
+};
+
 /* SAVANXP_SYS_STORAGE_SNAPSHOT: one storage device (a disk, a partition, the
  * LiveCD's memory volume), what is on it and where it is mounted. The same
  * layout as SUN's struct sxn_storage_device; grows at the end only
