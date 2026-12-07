@@ -44,8 +44,14 @@ int desktop_realtime(struct savanxp_realtime *out)
     struct tm broken;
 
     memset(out, 0, sizeof(*out));
-    /* 0 is the kernel's "the machine never gave a date". */
-    if (seconds == 0 || gmtime_r(&stamp, &broken) == 0)
+    /* 0 is the kernel's "the machine never gave a date". Refresh the active
+     * zone so taskbar and calendar follow live tz changes. */
+    if (seconds == 0)
+    {
+        return -1;
+    }
+    tzset();
+    if (localtime_r(&stamp, &broken) == 0)
     {
         return -1;
     }
