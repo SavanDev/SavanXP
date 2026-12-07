@@ -621,6 +621,7 @@ savanxp_program(NAME pthreadtest TEST SOURCES subsystems/posix/userland/pthreadt
 savanxp_program(NAME polltest TEST SOURCES subsystems/posix/userland/polltest.c)
 savanxp_program(NAME clocktest TEST SOURCES subsystems/posix/userland/clocktest.c)
 savanxp_program(NAME date SOURCES subsystems/posix/userland/date.c)
+savanxp_program(NAME tz NATIVE SOURCES system/tz/tz.c)
 savanxp_program(NAME datetest TEST SOURCES subsystems/posix/userland/datetest.c)
 savanxp_program(NAME ntpsync SOURCES
     subsystems/posix/userland/ntpsync.c

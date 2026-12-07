@@ -261,6 +261,67 @@ static void test_clock_status(void) {
     check(sxn_log("nativetest: the date can be believed") == 0);
 }
 
+static void test_timezone(void) {
+    struct sxn_timezone saved;
+    struct sxn_timezone next;
+    struct sxn_timezone current;
+    uint64_t utc_before = 0;
+    uint64_t utc_after = 0;
+    long rc = 0;
+
+    memset(&saved, 0xA5, sizeof(saved));
+    check(sxn_timezone_get(&saved) == 0);
+    check(saved.tz[0] != '\0');
+    check(saved.rtc_mode == SXN_RTC_MODE_UTC || saved.rtc_mode == SXN_RTC_MODE_LOCAL);
+    check(sxn_timezone_get((struct sxn_timezone*)1) == -SAVANXP_EINVAL);
+    check(sxn_timezone_set((const struct sxn_timezone*)1) == -SAVANXP_EINVAL);
+
+    memset(&next, 0, sizeof(next));
+    strcpy(next.tz, "EST5EDT,M3.2.0,M11.1.0");
+    next.rtc_mode = SXN_RTC_MODE_UTC;
+    check(sxn_timezone_set(&next) == -SAVANXP_EINVAL);
+
+    strcpy(next.tz, "UTC0");
+    next.rtc_mode = 99u;
+    check(sxn_timezone_set(&next) == -SAVANXP_EINVAL);
+
+    /* Switch zone and mode if /system is writable, verifying UTC continuity,
+     * then restore the original configuration. */
+    strcpy(next.tz, "<-03>3");
+    next.rtc_mode = SXN_RTC_MODE_UTC;
+    rc = sxn_timezone_set(&next);
+    if (rc == 0) {
+        memset(&current, 0, sizeof(current));
+        check(sxn_timezone_get(&current) == 0);
+        check(strcmp(current.tz, "<-03>3") == 0);
+        check(current.rtc_mode == SXN_RTC_MODE_UTC);
+        check(current.offset_sec == -10800);
+
+        utc_before = sxn_system_time();
+        strcpy(next.tz, "CET-1");
+        next.rtc_mode = SXN_RTC_MODE_LOCAL;
+        check(sxn_timezone_set(&next) == 0);
+        utc_after = sxn_system_time();
+        check(utc_after >= utc_before && utc_after - utc_before < 5u);
+
+        memset(&current, 0, sizeof(current));
+        check(sxn_timezone_get(&current) == 0);
+        check(strcmp(current.tz, "CET-1") == 0);
+        check(current.rtc_mode == SXN_RTC_MODE_LOCAL);
+        check(current.offset_sec == 3600);
+
+        check(sxn_timezone_set(&saved) == 0);
+        memset(&current, 0, sizeof(current));
+        check(sxn_timezone_get(&current) == 0);
+        check(strcmp(current.tz, saved.tz) == 0);
+        check(current.rtc_mode == saved.rtc_mode);
+    } else {
+        check(rc == -SAVANXP_EROFS || rc == -SAVANXP_EACCES);
+    }
+
+    check(sxn_log("nativetest: timezone get and set") == 0);
+}
+
 /* The C library's clocks, sleep, randomness and identity in a native
  * program: the runtime's hooks (system/runtime/sxn_runtime.c) put them on
  * the native calls, where POSIX's calls would be ENOSYS. */
@@ -5927,6 +5988,7 @@ int main(int argc, char** argv) {
     test_pty_allocation();
     test_random();
     test_clock_status();
+    test_timezone();
     test_libc_platform();
     test_clipboard();
     test_clipboard_calls();

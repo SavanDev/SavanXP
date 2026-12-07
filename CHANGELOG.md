@@ -8,6 +8,11 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **SUN `/bin/tz` utility and `nativetest` timezone assertions (`T3`).**
+  Added `/bin/tz` as a native SUN program to inspect the active zone, RTC mode,
+  and local/UTC times or update them with `tz <TZ>` / `tz --rtc utc|local`,
+  along with `sxn_timezone_get` / `sxn_timezone_set` checks in `nativetest`.
+
 - **POSIX local time and `/bin/date -u` (`T2`).** Wired `localtime(_r)`,
   `mktime`, `tzset`, `tzname`, `timezone`/`daylight`, `tm_gmtoff`/`tm_zone`,
   `strftime` `%z`/`%Z`, `TZ` environment overrides, and `gettimeofday`
