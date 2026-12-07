@@ -665,13 +665,14 @@ inventory:
   and a bold XLFD match), now available with core ImageText. The cursor and
   icon faces are not terminal fonts. Xft over RENDER is outside this gate.
 
-**Next L7 target: BusyBox wget over IPv4.** From the pinned Alpine xterm
-shell, run the unchanged BusyBox applet against a QEMU-hosted HTTP fixture
-at a numeric IP. Test the command's exit status, compare the downloaded
-file byte for byte, and repeat to check descriptor cleanup. Use the
-existing kernel network core through the Linux dispatcher, not the POSIX
-or SUN syscall ABI. This gate does not require public Internet access,
-DNS, TLS, IPv6 or server sockets.
+**First networking gate: BusyBox wget over IPv4.** The unchanged applet
+downloads from a QEMU-hosted HTTP fixture at a numeric IP in the pinned
+Alpine xterm shell. `linux-wget` checks the exit status, exact body, and
+terminal cleanup across two launches. The Linux dispatcher translates
+directly to the existing kernel network core, not to POSIX or SUN syscalls.
+See [scope and setup](../../userland/LINUX.md#l7-ipv4-http-from-xterm).
+This gate does not require public Internet access, DNS, TLS, IPv6 or server
+sockets.
 
 Follow-up consumers, in order:
 

@@ -463,14 +463,24 @@ static int transport(void) {
     return ok;
 }
 
-enum x_program { XCLIENT, XEYES, XTERM };
+enum x_program { XCLIENT, XEYES, XTERM, XWGET };
 static const char *const xterm_markers[] = {
     GUEST "/tmp/sx-xterm-a", GUEST "/tmp/sx-xterm-b",
 };
 
+static long attached_tcp_sockets(void) {
+    const long net = sxn_open_device("net0", SXN_DEVICE_READ);
+    if (net < 0) return net;
+    struct savanxp_net_tcp_lifetimes life = {0};
+    const long result = sxn_device_control(net, NET_IOC_GET_TCP_LIFETIMES, (unsigned long)&life);
+    (void)sxn_close(net);
+    return result < 0 ? result : (long)life.attached;
+}
+
 static int xclient(enum x_program mode, unsigned attempt_no) {
     const int eyes = mode == XEYES;
-    const int term = mode == XTERM;
+    const int wget = mode == XWGET;
+    const int term = mode == XTERM || wget;
     const char *cycle_label = attempt_no == 0 ? "1" : "2";
     if (mode == XCLIENT && !transport()) { say("LINUX XCLIENT FAIL transport", "", ""); return 1; }
     const long pause = sxn_event_create(0);
@@ -492,6 +502,11 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
     if (!started || compositor <= 0) { say("LINUX XCLIENT FAIL desktop startup", "", ""); return 1; }
     (void)sxn_wait_one(pause, 500);
     const int before = live_processes();
+    const long tcp_before = wget ? attached_tcp_sockets() : 0;
+    if (tcp_before < 0) {
+        say("LINUX WGET FAIL TCP diagnostics", "", "");
+        return 1;
+    }
     const uint64_t memory = settled_free_memory();
     struct savanxp_system_info resources_before = {0};
     if (sxn_system_info(&resources_before)) ++g_failures;
@@ -511,13 +526,39 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
     (void)sxn_set_nonblocking(output[0], 1);
     static int cycle;
     if (eyes) { ++cycle; say("LINUX XEYES READY ", cycle == 1 ? "1" : "2", ""); }
-    if (term) say("LINUX XTERM READY ", cycle_label, "");
+    if (term) say(wget ? "LINUX WGET READY " : "LINUX XTERM READY ", cycle_label, "");
     char line[256]; unsigned used = 0;
     int mapped = 0, exposed = 0, resized = 0, redrawn = 0, deleted = 0, closed = 0;
     int command_ran = 0, observing = 0, resized_terminal = 0;
     const uint64_t deadline = sxn_clock_ns() + 90000000000ull;
     for (;;) {
-        if (term && !command_ran) {
+        if (wget && !command_ran) {
+            const char* status_path = attempt_no ? GUEST "/tmp/sx-wget-status-b" : GUEST "/tmp/sx-wget-status-a";
+            const char* body_path = attempt_no ? GUEST "/tmp/sx-wget-b" : GUEST "/tmp/sx-wget-a";
+            char status_text[8] = {0};
+            const long status_size = read_file(status_path, status_text, sizeof(status_text) - 1);
+            if (status_size >= 2) {
+                // The host sends two fragments of a known binary pattern.
+                char body[3073];
+                const long size = read_file(body_path, body, sizeof(body));
+                int good = same(status_text, "0\n") && size == 3072;
+                for (long i = 0; good && i < size; ++i)
+                    if ((unsigned char)body[i] != (unsigned char)(i * 17 + 3)) good = 0;
+                if (!good) {
+                    say("LINUX WGET FAIL exit or body: ", status_text, "");
+                    ++g_failures;
+                    break;
+                }
+                if (attached_tcp_sockets() != tcp_before) {
+                    say("LINUX WGET FAIL attached TCP socket after exit", "", "");
+                    ++g_failures;
+                    break;
+                }
+                command_ran = 1;
+                say("LINUX WGET BODY ", cycle_label, "");
+            }
+        }
+        if (term && !wget && !command_ran) {
             char result[16] = {0};
             const long length = read_file(xterm_markers[attempt_no], result, sizeof(result));
             if (length == 6 && same(result, "Linux\n")) {
@@ -525,7 +566,7 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
                 say("LINUX XTERM COMMAND ", cycle_label, "");
             }
         }
-        if (term && attempt_no == 1 && command_ran && !resized_terminal) {
+        if (term && !wget && attempt_no == 1 && command_ran && !resized_terminal) {
             // The Linux observer first writes its two process IDs. It only
             // appends a window size after SIGWINCH and a changed TIOCGWINSZ.
             unsigned char result[17];
@@ -565,7 +606,7 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
     if (sxn_process_query(child, &child_query) == 0 && child_query.state != SXN_PROCESS_ENDED && g_failures)
         (void)sxn_terminate(child, 1);
     int status = -1; (void)sxn_waitpid(child, &status);
-    if (status || (term ? (!command_ran || (attempt_no == 1 && !resized_terminal)) : used != 0) ||
+    if (status || (term ? (!command_ran || (!wget && attempt_no == 1 && !resized_terminal)) : used != 0) ||
         (mode == XCLIENT && (mapped != 1 || !exposed || resized != 1 || !redrawn || deleted != 1 || closed != 1)))
         ++g_failures;
     // The worker releases its window on exit, the service reaps it, and the
@@ -590,7 +631,8 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
     say(clean ? "linux-xclient: process, port, sections and desktop handles returned" : "linux-xclient: FAIL leaked resources", "", "");
     (void)sxn_terminate(wm, 0); (void)sxn_terminate(compositor, 0);
     (void)sxn_waitpid(wm, &status); (void)sxn_waitpid(compositor, &status); (void)sxn_close(pause);
-    if (term) say(g_failures ? "LINUX XTERM FAIL cycle " : "LINUX XTERM CLEAN ", cycle_label, "");
+    if (wget) say(g_failures ? "LINUX WGET FAIL cycle " : "LINUX WGET CLEAN ", cycle_label, "");
+    else if (term) say(g_failures ? "LINUX XTERM FAIL cycle " : "LINUX XTERM CLEAN ", cycle_label, "");
     else if (!eyes) say(g_failures ? "LINUX XCLIENT FAIL" : "LINUX XCLIENT PASS", "", "");
     else say(g_failures ? "LINUX XEYES FAIL resources or exit status" : "linux-xeyes: cycle clean", "", "");
     return g_failures != 0;
@@ -680,6 +722,11 @@ int main(int argc, char **argv) {
     if (argc > 1 && same(argv[1], "--xterm-attached")) return xterm_attached();
     if (argc > 1 && same(argv[1], "--xeyes")) return xeyes();
     if (argc > 1 && same(argv[1], "--xclient")) return xclient(XCLIENT, 0);
+    if (argc > 1 && same(argv[1], "--wget")) {
+        if (xclient(XWGET, 0) || xclient(XWGET, 1)) return 1;
+        say("LINUX WGET PASS", "", "");
+        return 0;
+    }
     if (argc > 1 && same(argv[1], "--xterm")) {
         if (xclient(XTERM, 0) || xclient(XTERM, 1)) {
             say("LINUX XTERM FAIL", "", "");

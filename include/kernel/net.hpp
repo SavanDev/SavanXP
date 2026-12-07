@@ -23,6 +23,7 @@ int create_socket(uint32_t domain, uint32_t type, uint32_t protocol, Socket*& ou
 void close_socket(Socket* socket);
 int bind_socket(Socket* socket, uint64_t user_address);
 int connect_socket(Socket* socket, uint64_t user_address, uint32_t timeout_ms, bool nonblocking = false);
+int connect_ipv4(Socket* socket, uint32_t ipv4, uint16_t port, uint32_t timeout_ms, bool nonblocking);
 int socket_status(const Socket* socket);
 int sendto_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t user_address, bool nonblocking);
 int recvfrom_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t user_address, uint32_t timeout_ms, bool nonblocking);

@@ -2108,15 +2108,21 @@ int connect_socket(Socket* socket, uint64_t user_address, uint32_t timeout_ms, b
     if (user_address == 0 || !process::validate_user_range(user_address, sizeof(savanxp_sockaddr_in), false)) {
         return negative_error(SX_EINVAL);
     }
-    if (!socket->asynchronous && !bring_up()) {
-        return negative_error(nic::present() ? SX_EIO : SX_ENODEV);
-    }
-
     savanxp_sockaddr_in address = {};
     if (!process::copy_from_user(&address, user_address, sizeof(address))) {
         return negative_error(SX_EINVAL);
     }
-    if (address.ipv4 == 0 || address.port == 0) {
+    return connect_ipv4(socket, address.ipv4, address.port, timeout_ms, nonblocking);
+}
+
+int connect_ipv4(Socket* socket, uint32_t ipv4, uint16_t port, uint32_t timeout_ms, bool nonblocking) {
+    if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_STREAM || socket->protocol != SAVANXP_IPPROTO_TCP) {
+        return negative_error(SX_EBADF);
+    }
+    if (!socket->asynchronous && !bring_up()) {
+        return negative_error(nic::present() ? SX_EIO : SX_ENODEV);
+    }
+    if (ipv4 == 0 || port == 0) {
         return negative_error(SX_EINVAL);
     }
     if (socket->connected || socket->tcp_state == net::TcpState::syn_sent) {
@@ -2133,8 +2139,8 @@ int connect_socket(Socket* socket, uint64_t user_address, uint32_t timeout_ms, b
     socket->tx_route_wait = false;
     socket->route_pending = false;
     socket->route_error = 0;
-    socket->remote_ip = address.ipv4;
-    socket->remote_port = address.port;
+    socket->remote_ip = ipv4;
+    socket->remote_port = port;
     socket->initial_sequence =
         0x53580000u + socket->local_port + static_cast<uint32_t>(monotonic_ms() * 250u);
     socket->send_unacked = socket->initial_sequence;

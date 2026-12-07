@@ -8,6 +8,10 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **The Alpine BusyBox wget can download over HTTP from xterm in SSLX.**
+  The first profile uses a numeric IPv4 address; `./build.sh smoke linux-wget`
+  checks both downloads byte for byte. [Scope](docs/userland/LINUX.md#l7-ipv4-http-from-xterm)
+
 - **The interactive xterm smoke tests two BusyBox shell launches in QEMU.**
   It checks keyboard command output, Ctrl+D, SIGWINCH, native close and resource recovery.
   [Setup](docs/userland/LINUX_XTERM_PROFILE.md#running-the-interactive-smoke)

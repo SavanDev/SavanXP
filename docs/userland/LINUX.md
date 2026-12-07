@@ -185,7 +185,7 @@ permission checks apply underneath. The test image has `/system/linux/work`,
 | `read` (0) | On an open descriptor, through the native read (`process::native_read_handle`): a pipe with nothing in it parks the thread. An unwritable buffer is `-EFAULT`; a descriptor open for writing only is `-EBADF` |
 | `write` (1) | On an open descriptor, `-EBADF` otherwise. An unreadable buffer is `-EFAULT`; zero bytes is 0 whatever the buffer. The write is the native one (`process::native_write_handle`), so a full pipe parks the thread and the reader's progress finishes the call |
 | `open` (2) | A regular file or read-only directory, with the access mode, `O_CREAT` (with the process umask applied) and `O_TRUNC`; `O_CLOEXEC` is kept, `O_LARGEFILE` is always true and `O_NOCTTY` has no terminal to refuse. Any other flag is refused: `O_APPEND` needs every write at the end, not only the first, directories open read-only, and `O_DIRECTORY` requires one. The lowest free descriptor; `-EMFILE` when the table or the kernel's is full |
-| `close` (3) | Frees the descriptor and closes its handle, or both handles for a socket |
+| `close` (3) | Frees the descriptor and closes its handle, or both handles for an X11 local stream |
 | `stat` (4), `fstat` (5) | Linux's `struct stat`: the type, the permission bits and owner SavanXP records, the size, 512-byte blocks, the modification time for all three times, and a node number (`vfs::node_number`) for `st_ino`. A pipe, socket or device handed to the process gives its type alone |
 | `lseek` (8) | `SEEK_SET`, `SEEK_CUR` and `SEEK_END` on a file; `-ESPIPE` on a pipe, socket or device; before 0 is `-EINVAL` |
 | `lstat` (6) | As `stat`: the VFS has no symbolic links |
@@ -610,3 +610,38 @@ sandbox; missing-runtime skip (77), missing-Alpine configure/helper build and
 the isolated deterministic Doom persistence check also pass. Exact commands,
 exit codes, corrections and retained log locations are in the verification
 commit. General Linux profiles remain L7 work, outside this closed Xeyes goal.
+
+## L7: IPv4 HTTP from xterm
+
+The first networking consumer is the unmodified Alpine 3.24.4 x86-64
+BusyBox `wget` from the [pinned xterm runtime](LINUX_XTERM_PROFILE.md#running-the-interactive-smoke).
+Before the IPv4 slice, this command exited with status 1 because SSLX
+rejected `socket(AF_INET, SOCK_STREAM, 0)`. The same applet now opens an
+outbound TCP connection to a numeric IPv4 address. The Linux descriptor
+owns a single bidirectional kernel I/O handle; it does not go through the
+SUN or POSIX syscall ABI. A blocking connect, read or write parks the
+Linux thread while the existing network heartbeat makes progress. An Alpine reference trace of
+the same applet and command measured `socket`, `connect`, `writev` for the
+request, `read`/`readv` for the response, `fcntl` toggling nonblocking reads,
+and `close`. DNS was not used in either run.
+
+After staging the xterm profile, run:
+
+```sh
+./build.sh smoke linux-wget
+```
+
+QEMU maps the host's loopback HTTP fixture to guest address `10.0.2.2`.
+The scenario types the actual `wget -O` command in two successive xterm
+windows. A SUN test parent verifies both exit statuses and all 3072
+bytes, then checks process, desktop handle and section counts after each
+terminal closes. It also verifies no TCP socket remains attached to a
+process after each download (normal protocol closing and TIME_WAIT are
+allowed). No services or downloads from the public Internet are involved. A missing xterm runtime skips the scenario; a partial or
+altered installation fails its runtime check.
+
+This is the blocking numeric-IPv4 TCP client slice, not Linux networking
+parity: IPv6, UDP/DNS, TLS, nonblocking connect, listening sockets and
+general socket options are not covered. BusyBox's final `ftruncate` is
+not implemented; a fresh `wget -O` file matches exactly, but resuming
+partial downloads is not part of this gate.

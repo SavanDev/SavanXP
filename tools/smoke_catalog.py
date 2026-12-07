@@ -1179,6 +1179,14 @@ SCENARIOS: dict[str, Scenario] = {
                       "/system/linux/work/xterm-terminal-observer"),
         usb=True, no_ps2=True, usb_pointer="tablet",
     ),
+    "linux-wget": _qemu_scenario(
+        "linuxwget", "LINUX WGET PASS", "LINUX WGET FAIL",
+        "Pinned BusyBox wget from xterm: IPv4 HTTP downloads and terminal cleanup", 210.0,
+        ready="LINUX WGET READY 1", qmp_callback="tools/linux_wget_input.py",
+        remove_paths=("/system/linux/tmp/sx-wget-a", "/system/linux/tmp/sx-wget-b",
+                      "/system/linux/tmp/sx-wget-status-a", "/system/linux/tmp/sx-wget-status-b"),
+        usb=True, no_ps2=True, usb_pointer="tablet",
+    ),
     "linux-xeyes": _qemu_scenario(
         "linuxxeyes", "LINUX XEYES PASS", "LINUX XEYES FAIL",
         "Pinned Xeyes: Linux pixels, pointer path, resize, relaunch, restart and resource recovery (requires installed runtime)", 300.0,

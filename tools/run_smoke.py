@@ -310,14 +310,14 @@ def main() -> int:
         if not verify_image(source_disk, args.sxfs_cli.resolve()):
             print("smoke: linux-xeyes: skipped: pinned guest tree is not installed", flush=True)
             return 77
-    if args.scenario == "linux-xterm":
+    if args.scenario in ("linux-xterm", "linux-wget"):
         from linux_xterm_profile import verify_image as verify_xterm_image
         try:
             has_xterm = verify_xterm_image(source_disk, args.sxfs_cli.resolve())
         except ValueError as error:
             raise SystemExit(str(error)) from error
         if not has_xterm:
-            print("smoke: linux-xterm: skipped: pinned xterm test runtime is not installed", flush=True)
+            print(f"smoke: {args.scenario}: skipped: pinned xterm test runtime is not installed", flush=True)
             return 77
     # Smoke guests are allowed to create and remove files. Never let their
     # writes reach the persistent image; use a validated disposable sibling.

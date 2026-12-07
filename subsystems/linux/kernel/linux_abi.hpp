@@ -147,6 +147,7 @@ constexpr int64_t kEAFNOSUPPORT = 97;
 constexpr int64_t kEISCONN = 106;
 constexpr int64_t kENOTCONN = 107;
 constexpr int64_t kECONNREFUSED = 111;
+constexpr int64_t kEALREADY = 114;
 
 // The most one read or write moves (MAX_RW_COUNT): a page short of 2 GiB.
 constexpr uint64_t kMaxRwCount = 0x7ffff000;
@@ -203,6 +204,9 @@ constexpr uint8_t kDirentTypeRegular = 8;
 // Sockets (include/linux/socket.h, include/linux/net.h,
 // include/uapi/asm-generic/socket.h, include/uapi/linux/un.h).
 constexpr uint64_t kAfUnix = 1;
+constexpr uint64_t kAfInet = 2;
+constexpr uint64_t kIpProtoTcp = 6;
+constexpr uint64_t kSockaddrInSize = 16;
 constexpr uint64_t kSockStream = 1;
 constexpr uint64_t kSockNonblock = 04000;
 constexpr uint64_t kSockCloseOnExec = 02000000;
