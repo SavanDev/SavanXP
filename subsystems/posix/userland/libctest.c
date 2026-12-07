@@ -487,8 +487,64 @@ static void test_time(void) {
         check(now > 1735689600L, "time() devuelve epoca real, no uptime");
     }
 
-    check(mktime(&fields) == stamp, "mktime coincide con timegm");
-    check(localtime(&stamp) != 0, "localtime");
+    {
+        const char* saved_tz = getenv("TZ");
+        char saved_buf[64] = {};
+        int had_tz = 0;
+        if (saved_tz != 0) {
+            snprintf(saved_buf, sizeof(saved_buf), "%s", saved_tz);
+            had_tz = 1;
+        }
+
+        check(setenv("TZ", "UTC0", 1) == 0, "setenv TZ=UTC0");
+        tzset();
+        check(mktime(&fields) == stamp, "mktime matches timegm in UTC0");
+        check(localtime(&stamp) != 0, "localtime");
+
+        /* Negative offset: <-03>3 (UTC-3). */
+        check(setenv("TZ", "<-03>3", 1) == 0, "setenv TZ=<-03>3");
+        tzset();
+        check(timezone == 10800L, "timezone for <-03>3");
+        check(daylight == 0, "daylight for <-03>3");
+        check(strcmp(tzname[0], "-03") == 0, "tzname[0] for <-03>3");
+        {
+            struct tm local = {};
+            struct timeval tv = {};
+            struct timezone tz = {};
+            check(localtime_r(&stamp, &local) != 0, "localtime_r <-03>3");
+            check(local.tm_hour == 11 && local.tm_min == 30 && local.tm_mday == 3,
+                  "localtime_r hour in <-03>3");
+            check(local.tm_gmtoff == -10800L, "tm_gmtoff in <-03>3");
+            check(local.tm_zone != 0 && strcmp(local.tm_zone, "-03") == 0, "tm_zone in <-03>3");
+            check(strftime(text, sizeof(text), "%z %Z", &local) == 9, "strftime %z %Z <-03>3");
+            check(strcmp(text, "-0300 -03") == 0, "strftime %z %Z text <-03>3");
+            check(mktime(&local) == stamp, "mktime(localtime(t)) == t in <-03>3");
+            check(gettimeofday(&tv, &tz) == 0 && tz.tz_minuteswest == 180 && tz.tz_dsttime == 0,
+                  "gettimeofday timezone in <-03>3");
+        }
+
+        /* Positive offset: CET-1 (UTC+1). */
+        check(setenv("TZ", "CET-1", 1) == 0, "setenv TZ=CET-1");
+        tzset();
+        check(timezone == -3600L, "timezone for CET-1");
+        check(strcmp(tzname[0], "CET") == 0, "tzname[0] for CET-1");
+        {
+            struct tm local = {};
+            check(localtime_r(&stamp, &local) != 0, "localtime_r CET-1");
+            check(local.tm_hour == 15 && local.tm_min == 30, "localtime_r hour in CET-1");
+            check(local.tm_gmtoff == 3600L, "tm_gmtoff in CET-1");
+            check(strftime(text, sizeof(text), "%z %Z", &local) == 9, "strftime %z %Z CET-1");
+            check(strcmp(text, "+0100 CET") == 0, "strftime %z %Z text CET-1");
+            check(mktime(&local) == stamp, "mktime(localtime(t)) == t in CET-1");
+        }
+
+        if (had_tz) {
+            (void)setenv("TZ", saved_buf, 1);
+        } else {
+            (void)unsetenv("TZ");
+        }
+        tzset();
+    }
 }
 
 /* Punto flotante. El arbol se compila con SSE2, asi que un port encuentra el

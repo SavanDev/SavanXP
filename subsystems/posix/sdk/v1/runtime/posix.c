@@ -12,6 +12,7 @@
 #include <termios.h>
 
 #include "sx_thread.h"
+#include "shared/tzrule.h"
 
 #define EOF (-1)
 #define O_RDONLY 0x0000
@@ -149,6 +150,13 @@ struct tm {
     int tm_wday;
     int tm_yday;
     int tm_isdst;
+    long tm_gmtoff;
+    const char* tm_zone;
+};
+
+struct timezone {
+    int tz_minuteswest;
+    int tz_dsttime;
 };
 
 typedef struct { int quot; int rem; } div_t;
@@ -1894,9 +1902,15 @@ int sx_abs(int value) {
     return value < 0 ? -value : value;
 }
 
+static char g_tz_env[TZRULE_TZ_MAX] = "";
+static int g_tz_env_set = 0;
+
 char* sx_getenv(const char* name) {
     if (name == 0) {
         return 0;
+    }
+    if (strcmp(name, "TZ") == 0) {
+        return g_tz_env_set ? g_tz_env : 0;
     }
     if (strcmp(name, "PATH") == 0) {
         return g_path_env;
@@ -1906,6 +1920,57 @@ char* sx_getenv(const char* name) {
     }
     if (strcmp(name, "HOME") == 0) {
         return (char*)savanxp_profile_dir();
+    }
+    return 0;
+}
+
+int sx_setenv(const char* name, const char* value, int overwrite) {
+    size_t i = 0;
+    if (name == 0 || name[0] == 0 || value == 0) {
+        errno = SAVANXP_EINVAL;
+        return -1;
+    }
+    for (i = 0; name[i] != 0; ++i) {
+        if (name[i] == '=') {
+            errno = SAVANXP_EINVAL;
+            return -1;
+        }
+    }
+    if (strcmp(name, "TZ") == 0) {
+        if (g_tz_env_set && !overwrite) {
+            return 0;
+        }
+        for (i = 0; i + 1 < sizeof(g_tz_env) && value[i] != 0; ++i) {
+            g_tz_env[i] = value[i];
+        }
+        if (value[i] != 0) {
+            errno = SAVANXP_EINVAL;
+            return -1;
+        }
+        g_tz_env[i] = 0;
+        g_tz_env_set = 1;
+        return 0;
+    }
+    errno = SAVANXP_EINVAL;
+    return -1;
+}
+
+int sx_unsetenv(const char* name) {
+    size_t i = 0;
+    if (name == 0 || name[0] == 0) {
+        errno = SAVANXP_EINVAL;
+        return -1;
+    }
+    for (i = 0; name[i] != 0; ++i) {
+        if (name[i] == '=') {
+            errno = SAVANXP_EINVAL;
+            return -1;
+        }
+    }
+    if (strcmp(name, "TZ") == 0) {
+        g_tz_env[0] = 0;
+        g_tz_env_set = 0;
+        return 0;
     }
     return 0;
 }
@@ -4448,6 +4513,69 @@ static long sx_floor_div(long numerator, long denominator) {
     return quotient;
 }
 
+static char g_tz_std_abbr[TZRULE_ABBR_MAX] = "UTC";
+static char g_tz_dst_abbr[TZRULE_ABBR_MAX] = "UTC";
+static char g_tz_source[TZRULE_TZ_MAX] = "";
+static struct tzrule g_tz_rule = {"UTC", 0, 0};
+static int g_tz_initialized = 0;
+static int g_tz_from_kernel = 0;
+
+char* tzname[2] = {g_tz_std_abbr, g_tz_dst_abbr};
+long timezone = 0;
+int daylight = 0;
+
+static void sx_apply_tz_string(const char* tz_str) {
+    struct tzrule parsed;
+    size_t i = 0;
+    if (tz_str == 0 || tzrule_parse(tz_str, &parsed) != 0) {
+        (void)tzrule_parse("UTC0", &parsed);
+    }
+    g_tz_rule = parsed;
+    for (i = 0; i + 1 < sizeof(g_tz_std_abbr) && g_tz_rule.std_abbr[i] != 0; ++i) {
+        g_tz_std_abbr[i] = g_tz_rule.std_abbr[i];
+        g_tz_dst_abbr[i] = g_tz_rule.std_abbr[i];
+    }
+    g_tz_std_abbr[i] = 0;
+    g_tz_dst_abbr[i] = 0;
+    tzname[0] = g_tz_std_abbr;
+    tzname[1] = g_tz_dst_abbr;
+    timezone = -(long)g_tz_rule.std_offset_sec;
+    daylight = g_tz_rule.has_dst ? 1 : 0;
+}
+
+static void sx_tzset_internal(int force_kernel_refresh) {
+    const char* env_tz = sx_getenv("TZ");
+    if (env_tz != 0 && env_tz[0] != 0) {
+        if (!g_tz_initialized || g_tz_from_kernel || strcmp(env_tz, g_tz_source) != 0) {
+            size_t i = 0;
+            for (; i + 1 < sizeof(g_tz_source) && env_tz[i] != 0; ++i) {
+                g_tz_source[i] = env_tz[i];
+            }
+            g_tz_source[i] = 0;
+            g_tz_from_kernel = 0;
+            g_tz_initialized = 1;
+            sx_apply_tz_string(env_tz);
+        }
+        return;
+    }
+
+    if (!g_tz_initialized || !g_tz_from_kernel || force_kernel_refresh) {
+        struct savanxp_timezone ktz = {0};
+        if (timezone_get(&ktz) == 0 && ktz.tz[0] != 0) {
+            sx_apply_tz_string(ktz.tz);
+        } else {
+            sx_apply_tz_string("UTC0");
+        }
+        g_tz_source[0] = 0;
+        g_tz_from_kernel = 1;
+        g_tz_initialized = 1;
+    }
+}
+
+void sx_tzset(void) {
+    sx_tzset_internal(1);
+}
+
 struct tm* sx_gmtime_r(const time_t* value, struct tm* result) {
     long seconds = 0;
     long days = 0;
@@ -4471,10 +4599,12 @@ struct tm* sx_gmtime_r(const time_t* value, struct tm* result) {
     result->tm_mday = day;
     result->tm_mon = month - 1;
     result->tm_year = year - 1900;
-    /* 1970-01-01 fue jueves. */
+    /* 1970-01-01 was Thursday. */
     result->tm_wday = (int)(((days % 7) + 11) % 7);
     result->tm_yday = (int)(days - sx_days_from_civil(year, 1, 1));
     result->tm_isdst = 0;
+    result->tm_gmtoff = 0;
+    result->tm_zone = "UTC";
     return result;
 }
 
@@ -4484,34 +4614,76 @@ struct tm* sx_gmtime(const time_t* value) {
 }
 
 struct tm* sx_localtime_r(const time_t* value, struct tm* result) {
-    return sx_gmtime_r(value, result);
+    bool is_dst = false;
+    const char* abbr = 0;
+    int32_t offset = 0;
+    time_t shifted = 0;
+
+    if (value == 0 || result == 0) {
+        errno = SAVANXP_EINVAL;
+        return 0;
+    }
+    sx_tzset_internal(0);
+    offset = tzrule_offset_at(&g_tz_rule, (int64_t)*value, &is_dst, &abbr);
+    shifted = (time_t)((int64_t)*value + (int64_t)offset);
+    if (sx_gmtime_r(&shifted, result) == 0) {
+        return 0;
+    }
+    result->tm_isdst = is_dst ? 1 : 0;
+    result->tm_gmtoff = (long)offset;
+    result->tm_zone = is_dst ? g_tz_dst_abbr : g_tz_std_abbr;
+    return result;
 }
 
 struct tm* sx_localtime(const time_t* value) {
-    return sx_gmtime(value);
+    static struct tm shared;
+    return sx_localtime_r(value, &shared);
+}
+
+static long sx_tm_naive_seconds(const struct tm* value) {
+    long year = (long)value->tm_year + 1900L;
+    long mon = (long)value->tm_mon;
+    long year_adj = sx_floor_div(mon, 12L);
+    long days = 0;
+    year += year_adj;
+    mon -= year_adj * 12L;
+    days = sx_days_from_civil(year, mon + 1L, 1L) + ((long)value->tm_mday - 1L);
+    return days * SX_SECONDS_PER_DAY +
+           (long)value->tm_hour * 3600L + (long)value->tm_min * 60L + (long)value->tm_sec;
 }
 
 time_t sx_timegm(struct tm* value) {
-    long days = 0;
-    long seconds = 0;
     if (value == 0) {
         errno = SAVANXP_EINVAL;
         return (time_t)-1;
     }
-    days = sx_days_from_civil((long)value->tm_year + 1900, (long)value->tm_mon + 1,
-                              (long)value->tm_mday);
-    seconds = days * SX_SECONDS_PER_DAY +
-              (long)value->tm_hour * 3600 + (long)value->tm_min * 60 + (long)value->tm_sec;
-    /* mktime/timegm normalizan los campos de salida ademas de convertir. */
     {
-        const time_t stamp = (time_t)seconds;
+        const time_t stamp = (time_t)sx_tm_naive_seconds(value);
         (void)sx_gmtime_r(&stamp, value);
         return stamp;
     }
 }
 
 time_t sx_mktime(struct tm* value) {
-    return sx_timegm(value);
+    int64_t local_naive = 0;
+    int64_t utc_sec = 0;
+    int32_t offset = 0;
+    bool is_dst = false;
+    time_t stamp = 0;
+
+    if (value == 0) {
+        errno = SAVANXP_EINVAL;
+        return (time_t)-1;
+    }
+    sx_tzset_internal(0);
+    local_naive = (int64_t)sx_tm_naive_seconds(value);
+    if (tzrule_local_to_utc(&g_tz_rule, local_naive, value->tm_isdst, &utc_sec, &offset, &is_dst) != 0) {
+        errno = SAVANXP_EINVAL;
+        return (time_t)-1;
+    }
+    stamp = (time_t)utc_sec;
+    (void)sx_localtime_r(&stamp, value);
+    return stamp;
 }
 
 static size_t sx_append_text(char* buffer, size_t capacity, size_t used, const char* text) {
@@ -4591,11 +4763,21 @@ size_t sx_strftime(char* buffer, size_t capacity, const char* format, const stru
                 used = sx_append_text(buffer, capacity, used, value->tm_hour < 12 ? "AM" : "PM");
                 break;
             case 'Z':
-                used = sx_append_text(buffer, capacity, used, "UTC");
+                used = sx_append_text(buffer, capacity, used,
+                                      value->tm_zone != 0 ? value->tm_zone : "UTC");
                 break;
-            case 'z':
-                used = sx_append_text(buffer, capacity, used, "+0000");
+            case 'z': {
+                long off = value->tm_gmtoff;
+                char sign = off < 0 ? '-' : '+';
+                unsigned long mag = (unsigned long)(off < 0 ? -off : off);
+                long hh = (long)(mag / 3600UL);
+                long mm = (long)((mag % 3600UL) / 60UL);
+                char sign_str[2] = {sign, 0};
+                used = sx_append_text(buffer, capacity, used, sign_str);
+                used = sx_append_number(buffer, capacity, used, hh, 2, '0');
+                used = sx_append_number(buffer, capacity, used, mm, 2, '0');
                 break;
+            }
             case 'n':
                 used = sx_append_text(buffer, capacity, used, "\n");
                 break;
@@ -4757,7 +4939,6 @@ int sx_nanosleep(const struct timespec* request, struct timespec* remaining) {
 int sx_gettimeofday(struct timeval* value, void* timezone_ptr) {
     struct timespec now;
 
-    (void)timezone_ptr;
     if (value == 0) {
         errno = SAVANXP_EINVAL;
         return -1;
@@ -4765,6 +4946,12 @@ int sx_gettimeofday(struct timeval* value, void* timezone_ptr) {
     (void)sx_clock_gettime(SX_CLOCK_REALTIME, &now);
     value->tv_sec = (long)now.tv_sec;
     value->tv_usec = now.tv_nsec / 1000L;
+    if (timezone_ptr != 0) {
+        struct timezone* tz = (struct timezone*)timezone_ptr;
+        sx_tzset_internal(0);
+        tz->tz_minuteswest = -(int)(g_tz_rule.std_offset_sec / 60);
+        tz->tz_dsttime = 0;
+    }
     return 0;
 }
 
@@ -5689,6 +5876,8 @@ __attribute__((weak, alias("sx_atoi"))) int atoi(const char* text);
 __attribute__((weak, alias("sx_atof"))) double atof(const char* text);
 __attribute__((weak, alias("sx_abs"))) int abs(int value);
 __attribute__((weak, alias("sx_getenv"))) char* getenv(const char* name);
+__attribute__((weak, alias("sx_setenv"))) int setenv(const char* name, const char* value, int overwrite);
+__attribute__((weak, alias("sx_unsetenv"))) int unsetenv(const char* name);
 __attribute__((weak, alias("sx_system"))) int system(const char* command);
 __attribute__((weak, alias("sx_abort"))) void abort(void);
 __attribute__((weak, alias("sx_strtol"))) long strtol(const char* text, char** endptr, int base);
@@ -5826,6 +6015,7 @@ __attribute__((weak, alias("sx_vsprintf"))) int vsprintf(char* buffer, const cha
 __attribute__((weak, alias("sx_perror"))) void perror(const char* prefix);
 __attribute__((weak, alias("sx_fseeko"))) int fseeko(FILE* stream, off_t offset, int whence);
 __attribute__((weak, alias("sx_ftello"))) off_t ftello(FILE* stream);
+__attribute__((weak, alias("sx_tzset"))) void tzset(void);
 __attribute__((weak, alias("sx_gmtime_r"))) struct tm* gmtime_r(const time_t* value, struct tm* result);
 __attribute__((weak, alias("sx_gmtime"))) struct tm* gmtime(const time_t* value);
 __attribute__((weak, alias("sx_localtime_r"))) struct tm* localtime_r(const time_t* value, struct tm* result);

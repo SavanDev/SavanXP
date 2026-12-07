@@ -5,5 +5,10 @@
  * second definition here broke every program that included both. */
 #include "sys/select.h"
 
+struct timezone {
+    int tz_minuteswest;
+    int tz_dsttime;
+};
+
 int gettimeofday(struct timeval* value, void* timezone_ptr);
 

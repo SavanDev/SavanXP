@@ -31,10 +31,15 @@ struct tm {
     int tm_wday;  /* 0 = domingo */
     int tm_yday;  /* 0-365 */
     int tm_isdst;
+    long tm_gmtoff;
+    const char* tm_zone;
 };
 
-/* No hay base de datos de zonas horarias: localtime es gmtime y mktime es
- * timegm. Todo lo que sale de aca es UTC, que es lo que el RTC entrega. */
+void tzset(void);
+extern char* tzname[2];
+extern long timezone;
+extern int daylight;
+
 struct tm* gmtime_r(const time_t* value, struct tm* result);
 struct tm* gmtime(const time_t* value);
 struct tm* localtime_r(const time_t* value, struct tm* result);

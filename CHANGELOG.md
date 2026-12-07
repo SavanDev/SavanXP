@@ -8,6 +8,11 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **POSIX local time and `/bin/date -u` (`T2`).** Wired `localtime(_r)`,
+  `mktime`, `tzset`, `tzname`, `timezone`/`daylight`, `tm_gmtoff`/`tm_zone`,
+  `strftime` `%z`/`%Z`, `TZ` environment overrides, and `gettimeofday`
+  timezone output to `tzrule`; `/bin/date` now displays local time by default.
+
 - **Kernel time zone and RTC mode support (`T1`).** Added the freestanding
   `tzrule` parser for fixed-offset POSIX `TZ` strings, `/system/time.cfg`
   persistence, `local` CMOS RTC mode, and `SXN_SYS_TIMEZONE_*` /

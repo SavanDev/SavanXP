@@ -1,8 +1,7 @@
 #include "libc.h"
+#include <time.h>
 
-/* Hora del sistema en UTC, que es lo que el RTC entrega (ver time.h: no hay
- * zonas horarias y localtime es gmtime). Sin argumentos la muestra; con seis
- * la fija. Es la configuracion manual que acompana al reloj de la taskbar. */
+/* Print local time (or UTC with -u); six arguments set the RTC in UTC. */
 
 static int parse_uint(const char *text, unsigned int *value)
 {
@@ -28,13 +27,38 @@ static int parse_uint(const char *text, unsigned int *value)
 
 static void print_realtime(const struct savanxp_realtime *now)
 {
-    printf("%04u-%02u-%02u %02u:%02u:%02u\n",
+    printf("%04u-%02u-%02u %02u:%02u:%02u UTC\n",
            (unsigned int)now->year,
            (unsigned int)now->month,
            (unsigned int)now->day,
            (unsigned int)now->hour,
            (unsigned int)now->minute,
            (unsigned int)now->second);
+}
+
+static int print_formatted_time(int utc)
+{
+    time_t now = 0;
+    struct tm fields = {0};
+    char text[64] = {0};
+
+    if (time(&now) == (time_t)-1)
+    {
+        eprintf("date: realtime clock unavailable\n");
+        return 1;
+    }
+    if ((utc ? gmtime_r(&now, &fields) : localtime_r(&now, &fields)) == 0)
+    {
+        eprintf("date: failed to format time\n");
+        return 1;
+    }
+    if (strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S %Z", &fields) == 0)
+    {
+        eprintf("date: failed to format time\n");
+        return 1;
+    }
+    printf("%s\n", text);
+    return 0;
 }
 
 int main(int argc, char **argv)
@@ -44,15 +68,11 @@ int main(int argc, char **argv)
 
     if (argc == 1)
     {
-        memset(&now, 0, sizeof(now));
-        status = realtime(&now);
-        if (status != 0 || now.valid == 0)
-        {
-            eprintf("date: sin reloj de tiempo real (%s)\n", result_error_string(status));
-            return 1;
-        }
-        print_realtime(&now);
-        return 0;
+        return print_formatted_time(0);
+    }
+    if (argc == 2 && strcmp(argv[1], "-u") == 0)
+    {
+        return print_formatted_time(1);
     }
     if (argc == 7)
     {
@@ -63,7 +83,7 @@ int main(int argc, char **argv)
         {
             if (!parse_uint(argv[index + 1], &fields[index]))
             {
-                puts_fd(2, "usage: date [YYYY MM DD HH MM SS] (UTC)\n");
+                puts_fd(2, "usage: date [-u | YYYY MM DD HH MM SS]\n");
                 return 1;
             }
         }
@@ -74,24 +94,22 @@ int main(int argc, char **argv)
         now.hour = (uint8_t)fields[3];
         now.minute = (uint8_t)fields[4];
         now.second = (uint8_t)fields[5];
-        /* El kernel valida el rango (anio 2000..2099, dia existente en su
-         * mes): -EINVAL es fecha mala, -EIO es el chip atascado. */
         status = set_realtime(&now);
         if (status != 0)
         {
-            eprintf("date: no se pudo fijar (%s)\n", result_error_string(status));
+            eprintf("date: failed to set (%s)\n", result_error_string(status));
             return 1;
         }
         memset(&now, 0, sizeof(now));
         status = realtime(&now);
         if (status != 0 || now.valid == 0)
         {
-            eprintf("date: se fijo pero no se pudo releer (%s)\n", result_error_string(status));
+            eprintf("date: set but failed to read back (%s)\n", result_error_string(status));
             return 1;
         }
         print_realtime(&now);
         return 0;
     }
-    puts_fd(2, "usage: date [YYYY MM DD HH MM SS] (UTC)\n");
+    puts_fd(2, "usage: date [-u | YYYY MM DD HH MM SS]\n");
     return 1;
 }

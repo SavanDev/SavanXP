@@ -18,6 +18,8 @@ int atoi(const char* text);
 double atof(const char* text);
 int abs(int value);
 char* getenv(const char* name);
+int setenv(const char* name, const char* value, int overwrite);
+int unsetenv(const char* name);
 int system(const char* command);
 void abort(void);
 void exit(int code) __attribute__((noreturn));
