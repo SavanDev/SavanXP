@@ -85,6 +85,18 @@ def stop_process(process: subprocess.Popen[bytes], monitor_path: Path) -> None:
         process.wait()
 
 
+# Scenarios that boot with a /system/time.cfg and the RTC chip set to a
+# given value (docs/roadmaps/open/TIMEZONE_ROADMAP.md): the file's text and
+# QEMU's -rtc base, which is what the chip holds, local time in local mode.
+TIMEZONE_SCENARIOS = {
+    # Left on EST in July: the boot corrects it to EDT.
+    "tz-smoke": ("tz=EST5EDT,M3.2.0,M11.1.0\nrtc=local\nrtc_offset=-18000\n",
+                 "2026-07-01T12:00:00"),
+    # Five minutes before spring forward: crossed while the system runs.
+    "tz-transition-smoke": ("tz=EST5EDT,M3.2.0,M11.1.0\nrtc=local\nrtc_offset=-18000\n",
+                            "2026-03-08T01:55:00"),
+}
+
 ANSI_ESCAPE = re.compile(r"\x1b(\[[0-9;?=]*[ -/]*[@-~]|[@-Z\\-_])")
 
 
@@ -330,11 +342,11 @@ def main() -> int:
                     reset_audio_preferences(args.sxfs_cli.resolve(),run_disk)
             except RuntimeError as error:
                 raise SystemExit(f"smoke: {error}")
-            if args.scenario == "tz-smoke":
+            if args.scenario in TIMEZONE_SCENARIOS:
                 stage = log_dir / f"{run_tag}.timezone"
                 config = stage / "system/time.cfg"
                 config.parent.mkdir(parents=True, exist_ok=True)
-                config.write_text("tz=EST5EDT,M3.2.0,M11.1.0\nrtc=local\nrtc_offset=-18000\n")
+                config.write_text(TIMEZONE_SCENARIOS[args.scenario][0])
                 subprocess.run([sys.executable, str(Path(__file__).with_name("sxfs_sync.py")),
                                 "--image", str(run_disk), "--source", str(stage),
                                 "--cli", str(args.sxfs_cli.resolve())], check=True)
@@ -455,8 +467,8 @@ def main() -> int:
         usb_host=args.usb_host,
         iommu=args.iommu,
     )
-    if args.scenario == "tz-smoke":
-        qemu_args[qemu_args.index("-rtc") + 1] = "base=2026-07-01T12:00:00"
+    if args.scenario in TIMEZONE_SCENARIOS:
+        qemu_args[qemu_args.index("-rtc") + 1] = "base=" + TIMEZONE_SCENARIOS[args.scenario][1]
     qemu_args[0] = qemu
 
     qemu_environment = os.environ.copy()

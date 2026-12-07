@@ -4974,6 +4974,53 @@ int main(int argc, char** argv) {
         sxn_log(g_failures ? "TZ SMOKE FAIL" : "TZ SMOKE PASS");
         return g_failures ? 1 : 0;
     }
+    if (argc > 1 && streq(argv[1], "timezone-transition")) {
+        /* The chip starts at 01:55 EST on 8 March 2026, local mode with the
+         * EST offset recorded: nothing to correct at boot. Spring forward is
+         * 02:00 EST, 07:00 UTC, crossed while the system runs, so the chip
+         * and the file can only move through rtc::run_deferred(). */
+        const uint64_t transition = 1772953200u;
+        const char expected[] = "tz=EST5EDT,M3.2.0,M11.1.0\nrtc=local\nrtc_offset=-14400\n";
+        char config[sizeof(expected) + 8];
+        struct sxn_timezone tz;
+        struct timespec nap = {1, 0};
+        const uint64_t start = sxn_system_time();
+        uint64_t before = start;
+        uint64_t after = 0;
+        int moved = 0;
+
+        check(start != 0 && start < transition);
+        if (start != 0 && start < transition) {
+            while (before < transition + 2u && before < start + 600u) {
+                (void)nanosleep(&nap, 0);
+                before = sxn_system_time();
+            }
+            check(before >= transition + 2u);
+            /* A transition marks the rewrite due; the next safe point does
+             * it, so the file holds the new offset within a few ticks. */
+            for (int attempt = 0; attempt < 30 && !moved; ++attempt) {
+                const long file = sxn_open_file("/system/time.cfg", SXN_FILE_READ);
+                memset(config, 0, sizeof(config));
+                if (file >= 0) {
+                    const long got = sxn_read(file, config, sizeof(config) - 1);
+                    sxn_close(file);
+                    moved = got == (long)(sizeof(expected) - 1) && strcmp(config, expected) == 0;
+                }
+                if (!moved) {
+                    (void)nanosleep(&nap, 0);
+                }
+            }
+            check(moved);
+            /* The rewrite drops the epoch cache, so this read comes from the
+             * chip: it only stays continuous if chip and offset moved together. */
+            after = sxn_system_time();
+            check(after >= before && after - before < 40u);
+            memset(&tz, 0, sizeof(tz));
+            check(sxn_timezone_get(&tz) == 0 && tz.offset_sec == -14400);
+        }
+        sxn_log(g_failures ? "TZ TRANSITION FAIL" : "TZ TRANSITION PASS");
+        return g_failures ? 1 : 0;
+    }
     if (argc > 1 && streq(argv[1], "pty-allocation")) {
         test_pty_allocation();
         sxn_log(g_failures ? "NATIVE PTY FAIL" : "NATIVE PTY PASS");

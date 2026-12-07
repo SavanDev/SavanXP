@@ -203,7 +203,9 @@ it true.
   when `rtc_offset` no longer matches the offset now in force, then updates the file.
 - **Gate:** host tests across both transitions of a northern and a southern
   zone. `tz-smoke` checks a transition crossed while "off" by setting
-  `rtc_offset` stale and checking the boot correction. The boot log warns
+  `rtc_offset` stale and checking the boot correction; `tz-transition-smoke`
+  boots five minutes before spring forward and checks that the running
+  system moves the chip and the file without a jump in UTC. The boot log warns
   when `local` mode is used with a DST zone (gotcha 2).
 
 ### Later, not phased

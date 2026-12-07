@@ -306,6 +306,7 @@ static int run_automation_spec(const char* spec) {
     const char* nativedevices_argv[] = {"/bin/nativetest.sxe", "audio-devices", 0};
     const char* nativepreferences_argv[] = {"/bin/nativetest.sxe", "audio-preferences", 0};
     const char* nativetz_argv[] = {"/bin/nativetest.sxe", "timezone-boot", 0};
+    const char* nativetztransition_argv[] = {"/bin/nativetest.sxe", "timezone-transition", 0};
     const char* nativepower_argv[] = {"/bin/nativetest.sxe", "power", 0};
     const char* nativerandom_argv[] = {"/bin/nativetest.sxe", "random-unseeded", 0};
     const char* nightwood_argv[] = {"/system/nightwood.sxe", "--selftest", 0};
@@ -558,6 +559,10 @@ static int run_automation_spec(const char* spec) {
         } else if (strcmp(spec, "nativetz") == 0) {
             path = nativetz_argv[0];
             argv = nativetz_argv;
+            argc = 2;
+        } else if (strcmp(spec, "nativetztransition") == 0) {
+            path = nativetztransition_argv[0];
+            argv = nativetztransition_argv;
             argc = 2;
         } else if (strcmp(spec, "nativepower") == 0) {
             /* Data written before the power button survives it: the host

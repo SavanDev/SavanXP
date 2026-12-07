@@ -1218,6 +1218,12 @@ SCENARIOS: dict[str, Scenario] = {
         "Boot with a local RTC left on standard time and verify UTC and the persisted summer offset",
         prepare=("./tools/build-user.sh --source sdk/nativetest --name nativetest --native",),
     ),
+    "tz-transition-smoke": _qemu_scenario(
+        "nativetztransition", "TZ TRANSITION PASS", "TZ TRANSITION FAIL",
+        "Cross spring forward in local RTC mode while running; the chip and time.cfg move without a jump",
+        timeout=600.0,
+        prepare=("./tools/build-user.sh --source sdk/nativetest --name nativetest --native",),
+    ),
     "power-smoke": _qemu_scenario(
         "nativepower",
         "NATIVE POWER PASS",
