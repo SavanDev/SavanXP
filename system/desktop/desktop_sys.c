@@ -5,7 +5,8 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
+#include <stdbool.h>
+#include "shared/tzrule.h"
 
 /* What the desktop's modules ask of the system themselves (desktop.h). */
 
@@ -40,27 +41,35 @@ void desktop_log(const char *format, ...)
 int desktop_realtime(struct savanxp_realtime *out)
 {
     uint64_t seconds = sxn_system_time();
-    time_t stamp = (time_t)seconds;
-    struct tm broken;
+    struct sxn_timezone ktz;
+    struct tzrule rule;
+    bool is_dst = false;
+    const char *abbr = "UTC";
+    int32_t offset_sec = 0;
+    int32_t year = 0;
+    uint32_t month = 0, day = 0, hour = 0, minute = 0, second = 0;
 
     memset(out, 0, sizeof(*out));
-    /* 0 is the kernel's "the machine never gave a date". Refresh the active
-     * zone so taskbar and calendar follow live tz changes. */
+    /* 0 is the kernel's "the machine never gave a date". Query the native
+     * timezone directly so taskbar and calendar follow live tz changes. */
     if (seconds == 0)
     {
         return -1;
     }
-    tzset();
-    if (localtime_r(&stamp, &broken) == 0)
+    memset(&ktz, 0, sizeof(ktz));
+    if (sxn_timezone_get(&ktz) != 0 || ktz.tz[0] == '\0' || tzrule_parse(ktz.tz, &rule) != 0)
     {
-        return -1;
+        (void)tzrule_parse("UTC0", &rule);
     }
-    out->year = (uint16_t)(broken.tm_year + 1900);
-    out->month = (uint8_t)(broken.tm_mon + 1);
-    out->day = (uint8_t)broken.tm_mday;
-    out->hour = (uint8_t)broken.tm_hour;
-    out->minute = (uint8_t)broken.tm_min;
-    out->second = (uint8_t)broken.tm_sec;
+    offset_sec = tzrule_offset_at(&rule, (int64_t)seconds, &is_dst, &abbr);
+    tzrule_epoch_to_civil((int64_t)seconds + (int64_t)offset_sec,
+                          &year, &month, &day, &hour, &minute, &second, 0);
+    out->year = (uint16_t)year;
+    out->month = (uint8_t)month;
+    out->day = (uint8_t)day;
+    out->hour = (uint8_t)hour;
+    out->minute = (uint8_t)minute;
+    out->second = (uint8_t)second;
     out->valid = 1;
     return 0;
 }

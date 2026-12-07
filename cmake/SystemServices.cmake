@@ -176,6 +176,9 @@ savanxp_system_service(NAME devmgmt LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLK
 # Sound control panel: SUN consumer of audiod's native control port.
 savanxp_system_service(NAME sound LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} SOURCES sound.c)
 
+# Date and Time control panel: SUN GUI for POSIX TZ and CMOS RTC mode.
+savanxp_system_service(NAME timedate LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} SOURCES timedate.c)
+
 # SxGL Diagnostic Tool (docs/desktop/SXGL_DIAG.md): the machine, the display
 # and both SxGL backends, with a 3D test of each.
 savanxp_system_service(NAME sxgldiag LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} SOURCES sxgldiag.c)

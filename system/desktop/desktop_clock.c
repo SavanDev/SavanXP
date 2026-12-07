@@ -11,7 +11,7 @@
  */
 
 #define CLOCKPOPUP_WIDTH 178
-#define CLOCKPOPUP_HEIGHT 180
+#define CLOCKPOPUP_HEIGHT 208
 #define CLOCKPOPUP_MARGIN 4
 #define CLOCKPOPUP_HEADER_HEIGHT 22
 #define CLOCKPOPUP_DOW_HEIGHT 16
@@ -19,6 +19,10 @@
 #define CLOCKPOPUP_CELL_HEIGHT 18
 #define CLOCKPOPUP_WEEKS 6
 #define CLOCKPOPUP_FOOTER_HEIGHT 18
+#define CLOCKPOPUP_BTN_X 8
+#define CLOCKPOPUP_BTN_Y 182
+#define CLOCKPOPUP_BTN_W (CLOCKPOPUP_WIDTH - 16)
+#define CLOCKPOPUP_BTN_H 20
 #define CLOCKPOPUP_POLL_FRAMES 30
 
 static const char *k_month_names[12] = {
@@ -204,7 +208,7 @@ static void popup_paint(struct desktop_surface *gfx, int year, int month, int da
 
     footer = sx_rect_make(
         CLOCKPOPUP_MARGIN,
-        CLOCKPOPUP_HEIGHT - CLOCKPOPUP_MARGIN - CLOCKPOPUP_FOOTER_HEIGHT,
+        CLOCKPOPUP_BTN_Y - 4 - CLOCKPOPUP_FOOTER_HEIGHT,
         CLOCKPOPUP_WIDTH - (CLOCKPOPUP_MARGIN * 2),
         CLOCKPOPUP_FOOTER_HEIGHT);
     popup_draw_text_centered(&painter, footer, time_text, SXGUI_COLOR_TEXT);
@@ -217,12 +221,28 @@ static long g_stamp = -1;
 static char g_time_text[9] = "--:--:--";
 static int g_have_date = 0;
 static unsigned int g_poll_countdown = 0;
+static int g_btn_hot = 0;
+static int g_btn_pressed = 0;
+static uint32_t g_prev_buttons = 0;
+
+static struct sx_rect clock_btn_rect(void)
+{
+    return sx_rect_make(CLOCKPOPUP_BTN_X, CLOCKPOPUP_BTN_Y, CLOCKPOPUP_BTN_W, CLOCKPOPUP_BTN_H);
+}
+
+static int clock_in_rect(struct sx_rect r, int x, int y)
+{
+    return x >= r.x && x < (r.x + r.width) && y >= r.y && y < (r.y + r.height);
+}
 
 static int clock_open(void)
 {
     g_stamp = -1;
     g_have_date = 0;
     g_poll_countdown = 0;
+    g_btn_hot = 0;
+    g_btn_pressed = 0;
+    g_prev_buttons = 0;
     memcpy(g_time_text, "--:--:--", sizeof(g_time_text));
     return 0;
 }
@@ -231,12 +251,37 @@ static void clock_close(void)
 {
 }
 
-/* Display only: the pointer does nothing. */
 static uint32_t clock_pointer(struct desktop_surface *gfx, const struct savanxp_gui_pointer_event *pointer)
 {
+    struct sx_rect btn = clock_btn_rect();
+    int inside = clock_in_rect(btn, pointer->x, pointer->y);
+    uint32_t down = pointer->buttons & ~g_prev_buttons;
+    uint32_t up = ~pointer->buttons & g_prev_buttons;
+    uint32_t actions = DESKTOP_ACTION_NONE;
+
     (void)gfx;
-    (void)pointer;
-    return DESKTOP_ACTION_NONE;
+    g_prev_buttons = pointer->buttons;
+    if (inside != g_btn_hot)
+    {
+        g_btn_hot = inside;
+        actions |= DESKTOP_ACTION_REPAINT;
+    }
+    if ((down & SAVANXP_MOUSE_BUTTON_LEFT) != 0 && inside)
+    {
+        g_btn_pressed = 1;
+        actions |= DESKTOP_ACTION_REPAINT;
+    }
+    if ((up & SAVANXP_MOUSE_BUTTON_LEFT) != 0)
+    {
+        int fire = g_btn_pressed && inside;
+        g_btn_pressed = 0;
+        actions |= DESKTOP_ACTION_REPAINT;
+        if (fire && desktop_launch("/system/timedate.sxe", SAVANXP_DESKTOP_LAUNCH_FLAG_NONE) >= 0)
+        {
+            return DESKTOP_ACTION_CLOSE;
+        }
+    }
+    return actions;
 }
 
 static uint32_t clock_tick(void)
@@ -308,7 +353,19 @@ static uint32_t clock_tick(void)
 
 static void clock_paint(struct desktop_surface *gfx)
 {
+    struct sx_bitmap bitmap;
+    struct sx_painter painter;
+    struct sx_rect btn = clock_btn_rect();
+
     popup_paint(gfx, g_year, g_month, g_day, g_time_text, g_have_date);
+    sx_bitmap_wrap(&bitmap, gfx->pixels, &gfx->info, SX_PIXEL_FORMAT_BGRX8888);
+    sx_painter_init(&painter, &bitmap);
+    sx_painter_fill_rect(&painter, sx_rect_make(CLOCKPOPUP_MARGIN, CLOCKPOPUP_BTN_Y - 3,
+        CLOCKPOPUP_WIDTH - (CLOCKPOPUP_MARGIN * 2), 1), SXGUI_COLOR_SHADOW);
+    sx_painter_fill_rect(&painter, btn, g_btn_pressed ? SXGUI_COLOR_SELECT : SXGUI_COLOR_FACE);
+    desktop_bevel(&painter, btn, g_btn_pressed ? 1 : 0);
+    popup_draw_text_centered(&painter, btn, "Date and Time...",
+        g_btn_pressed ? SXGUI_COLOR_SELECT_TEXT : SXGUI_COLOR_TEXT);
 }
 
 const struct desktop_popup_ops desktop_clock_ops = {

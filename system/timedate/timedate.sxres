@@ -1,0 +1,10 @@
+# Date and Time control panel, a SUN program.
+name=Date and Time
+description=View system date and time, configure POSIX time zone and CMOS RTC mode
+version=system
+vendor=SavanXP
+subsystem=native
+window_flags=fixed_size
+accent=000080
+icon_file=../../assets/desktop/icons/16x16/app-gears.png,../../assets/desktop/icons/32x32/app-gears.png
+category=Settings
