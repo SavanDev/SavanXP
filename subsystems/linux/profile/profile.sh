@@ -3,14 +3,16 @@
 # reference outputs on a Linux build host.
 #
 #   profile.sh setup      fetch the pinned Alpine root and packages, by hash
+#   profile.sh setup-xterm  prepare a separate pinned Alpine xterm test root
 #   profile.sh fixtures   build the fixtures and print their hashes
 #   profile.sh trace      run every fixture and Xeyes under strace, with the
 #                         X requests recorded, into build/linux-profile/out
 #   profile.sh all        the three in order
 #
-# Everything runs as an unprivileged user inside a user namespace (bwrap):
+# The general profile runs in an unprivileged user namespace (bwrap):
 # no root, no package installed on the host. Nothing it fetches is
-# committed; see docs/userland/LINUX_XEYES_PROFILE.md for what is.
+# committed. setup-xterm extracts only the pinned regular files, without
+# running APK scripts; see docs/userland/LINUX_XTERM_PROFILE.md.
 #
 # Host tools: bash, bwrap, curl, sha256sum, tar, clang, ld.lld, python3, and
 # ImageMagick (magick) for the screenshots.
@@ -18,13 +20,19 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
-work="${SSLX_PROFILE_DIR:-$repo/build/linux-profile}"
+profile=linux-profile
+lock="$here/alpine.lock"
+work="${SSLX_PROFILE_DIR:-$repo/build/$profile}"
+if [[ ${1:-} == setup-xterm ]]; then
+    profile=linux-xterm-profile
+    lock="$here/xterm.lock"
+    work="${SSLX_XTERM_PROFILE_DIR:-$repo/build/$profile}"
+fi
 root="$work/root"
 out="$work/out"
 pkgs="$work/packages"
 xsock="$work/xsock"
 fixsrc="$repo/subsystems/linux/fixtures"
-lock="$here/alpine.lock"
 
 mirror="${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"
 branch="v3.24"
@@ -52,30 +60,40 @@ guest() {
 }
 
 cmd_setup() {
-    need bwrap curl sha256sum tar
+    need curl sha256sum tar
+    if [[ $profile == linux-xterm-profile ]]; then need python3; else need bwrap; fi
     mkdir -p "$work" "$pkgs"
     if [ ! -f "$work/$rootfs" ]; then
         curl -fsSL -o "$work/$rootfs.part" "$mirror/$branch/releases/x86_64/$rootfs"
         mv "$work/$rootfs.part" "$work/$rootfs"
     fi
     echo "$rootfs_sha256  $work/$rootfs" | sha256sum -c --quiet
-    rm -rf "$root"
-    mkdir -p "$root"
-    tar -xzf "$work/$rootfs" -C "$root"
+    if [[ $profile != linux-xterm-profile ]]; then
+        rm -rf "$root"
+        mkdir -p "$root"
+        tar -xzf "$work/$rootfs" -C "$root"
+    fi
 
     # Every package of the closure, fetched by name and version and checked
-    # against the lock before apk sees it. apk then checks its signature.
-    local list=()
-    while read -r name version repo sha; do
+    # against the lock before reading them. The general profile also passes
+    # them through apk; xterm copies only the manifest files and runs no scripts.
+    local list=() archives=()
+    while read -r name version package_repo sha; do
         case "$name" in ''|'#'*) continue ;; esac
         local file="$name-$version.apk"
         if [ ! -f "$pkgs/$file" ]; then
-            curl -fsSL -o "$pkgs/$file.part" "$mirror/$branch/$repo/x86_64/$file"
+            curl -fsSL -o "$pkgs/$file.part" "$mirror/$branch/$package_repo/x86_64/$file"
             mv "$pkgs/$file.part" "$pkgs/$file"
         fi
         echo "$sha  $pkgs/$file" | sha256sum -c --quiet
         list+=("/packages/$file")
+        archives+=("$pkgs/$file")
     done < "$lock"
+    if [[ $profile == linux-xterm-profile ]]; then
+        python3 "$repo/tools/linux_xterm_profile.py" --root "$root" --archives "$work/$rootfs" "${archives[@]}"
+        echo "profile.sh: xterm test files ready at $root"
+        return
+    fi
     bwrap --bind "$root" / --ro-bind "$pkgs" /packages --proc /proc --dev /dev \
         --tmpfs /tmp --unshare-user --uid 0 --gid 0 --unshare-net \
         --clearenv --setenv PATH /usr/sbin:/usr/bin:/sbin:/bin \
@@ -261,9 +279,9 @@ trace_x11() {
 }
 
 case "${1:-}" in
-    setup) cmd_setup ;;
+    setup|setup-xterm) cmd_setup ;;
     fixtures) cmd_fixtures ;;
     trace) cmd_trace ;;
     all) cmd_setup; cmd_fixtures; cmd_trace ;;
-    *) sed -n '2,13p' "$0"; exit 2 ;;
+    *) sed -n '2,14p' "$0"; exit 2 ;;
 esac

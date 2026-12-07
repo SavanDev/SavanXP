@@ -463,8 +463,16 @@ static int transport(void) {
     return ok;
 }
 
-static int xclient(int eyes) {
-    if (!eyes && !transport()) { say("LINUX XCLIENT FAIL transport", "", ""); return 1; }
+enum x_program { XCLIENT, XEYES, XTERM };
+static const char *const xterm_markers[] = {
+    GUEST "/tmp/sx-xterm-a", GUEST "/tmp/sx-xterm-b",
+};
+
+static int xclient(enum x_program mode, unsigned attempt_no) {
+    const int eyes = mode == XEYES;
+    const int term = mode == XTERM;
+    const char *cycle_label = attempt_no == 0 ? "1" : "2";
+    if (mode == XCLIENT && !transport()) { say("LINUX XCLIENT FAIL transport", "", ""); return 1; }
     const long pause = sxn_event_create(0);
     long compositor = start_service("/system/compositord.sxe");
     long wm = 0;
@@ -492,17 +500,31 @@ static int xclient(int eyes) {
     int32_t output[2];
     if (sxn_pipe_create(output)) { say("LINUX XCLIENT FAIL capture pipe", "", ""); return 1; }
     char* args[] = {LAUNCHER, "-e", "DISPLAY=:0", eyes ? "/usr/bin/xeyes" : "/fixtures/xclient"};
-    struct sxn_spawn_request request; sxn_spawn_request_init(&request, LAUNCHER, args, 4);
+    char* terminal[] = {LAUNCHER, "-e", "DISPLAY=:0", "-e", "TERM=xterm", "-e", "SHELL=/bin/sh",
+                        "-e", "PATH=/bin:/usr/bin", "/usr/bin/xterm", "-ut", "-title", "SSLX smoke"};
+    struct sxn_spawn_request request;
+    sxn_spawn_request_init(&request, LAUNCHER, term ? terminal : args,
+                           term ? sizeof(terminal) / sizeof(*terminal) : sizeof(args) / sizeof(*args));
     request.std_handles[1] = output[1]; request.std_handles[2] = output[1];
     const long child = sxn_spawn_ex(&request); (void)sxn_close(output[1]);
     if (child <= 0) { say("LINUX XCLIENT FAIL spawn", "", ""); return 1; }
     (void)sxn_set_nonblocking(output[0], 1);
     static int cycle;
     if (eyes) { ++cycle; say("LINUX XEYES READY ", cycle == 1 ? "1" : "2", ""); }
+    if (term) say("LINUX XTERM READY ", cycle_label, "");
     char line[256]; unsigned used = 0;
     int mapped = 0, exposed = 0, resized = 0, redrawn = 0, deleted = 0, closed = 0;
+    int command_ran = 0;
     const uint64_t deadline = sxn_clock_ns() + 90000000000ull;
     for (;;) {
+        if (term && !command_ran) {
+            char result[16] = {0};
+            const long length = read_file(xterm_markers[attempt_no], result, sizeof(result));
+            if (length == 6 && same(result, "Linux\n")) {
+                command_ran = 1;
+                say("LINUX XTERM COMMAND ", cycle_label, "");
+            }
+        }
         char byte;
         const long n = sxn_read(output[0], &byte, 1);
         if (!n) break;
@@ -528,7 +550,9 @@ static int xclient(int eyes) {
     if (sxn_process_query(child, &child_query) == 0 && child_query.state != SXN_PROCESS_ENDED && g_failures)
         (void)sxn_terminate(child, 1);
     int status = -1; (void)sxn_waitpid(child, &status);
-    if (used || status || (!eyes && (mapped != 1 || !exposed || resized != 1 || !redrawn || deleted != 1 || closed != 1))) ++g_failures;
+    if (status || (term ? !command_ran : used != 0) ||
+        (mode == XCLIENT && (mapped != 1 || !exposed || resized != 1 || !redrawn || deleted != 1 || closed != 1)))
+        ++g_failures;
     // The worker releases its window on exit, the service reaps it, and the
     // idle service exits. Check the listener name, process count, desktop
     // handles and reclaimed memory after that asynchronous cleanup.
@@ -551,7 +575,8 @@ static int xclient(int eyes) {
     say(clean ? "linux-xclient: process, port, sections and desktop handles returned" : "linux-xclient: FAIL leaked resources", "", "");
     (void)sxn_terminate(wm, 0); (void)sxn_terminate(compositor, 0);
     (void)sxn_waitpid(wm, &status); (void)sxn_waitpid(compositor, &status); (void)sxn_close(pause);
-    if (!eyes) say(g_failures ? "LINUX XCLIENT FAIL" : "LINUX XCLIENT PASS", "", "");
+    if (term) say(g_failures ? "LINUX XTERM FAIL cycle " : "LINUX XTERM CLEAN ", cycle_label, "");
+    else if (!eyes) say(g_failures ? "LINUX XCLIENT FAIL" : "LINUX XCLIENT PASS", "", "");
     else say(g_failures ? "LINUX XEYES FAIL resources or exit status" : "linux-xeyes: cycle clean", "", "");
     return g_failures != 0;
 }
@@ -560,7 +585,7 @@ static int xeyes(void) {
     const char* marker = GUEST "/work/l6-restart";
     struct sxn_file_info info;
     const int restarted = sxn_query_path(marker, &info) == 0;
-    if (xclient(1) || xclient(1)) return 1;
+    if (xclient(XEYES, 0) || xclient(XEYES, 1)) return 1;
     if (!restarted) {
         if (sxn_write_file(marker, "restart", 7) != 0) { say("LINUX XEYES FAIL restart marker", "", ""); return 1; }
         say("LINUX XEYES RESTART READY", "", "");
@@ -639,7 +664,15 @@ done:
 int main(int argc, char **argv) {
     if (argc > 1 && same(argv[1], "--xterm-attached")) return xterm_attached();
     if (argc > 1 && same(argv[1], "--xeyes")) return xeyes();
-    if (argc > 1 && same(argv[1], "--xclient")) return xclient(0);
+    if (argc > 1 && same(argv[1], "--xclient")) return xclient(XCLIENT, 0);
+    if (argc > 1 && same(argv[1], "--xterm")) {
+        if (xclient(XTERM, 0) || xclient(XTERM, 1)) {
+            say("LINUX XTERM FAIL", "", "");
+            return 1;
+        }
+        say("LINUX XTERM PASS", "", "");
+        return 0;
+    }
     if (argc > 1 && same(argv[1], "--dynamic")) return dynamic(argc > 2 ? argv[2] : "normal");
     if (argc > 1 && same(argv[1], "--tools")) return tools();
     if (argc > 1 && same(argv[1], "--restart")) {

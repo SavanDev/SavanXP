@@ -1171,6 +1171,13 @@ SCENARIOS: dict[str, Scenario] = {
     # SSLX's L2 gate for a file kept across a restart: the first boot writes it
     # with the files fixture and syncs, the host resets the machine at the
     # ready token, and the second boot reads it back and removes it.
+    "linux-xterm": _qemu_scenario(
+        "linuxxterm", "LINUX XTERM PASS", "LINUX XTERM FAIL",
+        "Pinned xterm: BusyBox keyboard command, Ctrl+D, native close, relaunch and resource recovery", 210.0,
+        ready="LINUX XTERM READY 1", qmp_callback="tools/linux_xterm_input.py",
+        remove_paths=("/system/linux/tmp/sx-xterm-a", "/system/linux/tmp/sx-xterm-b"),
+        usb=True, no_ps2=True, usb_pointer="tablet",
+    ),
     "linux-xeyes": _qemu_scenario(
         "linuxxeyes", "LINUX XEYES PASS", "LINUX XEYES FAIL",
         "Pinned Xeyes: Linux pixels, pointer path, resize, relaunch, restart and resource recovery (requires installed runtime)", 300.0,

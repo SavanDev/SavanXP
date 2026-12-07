@@ -13,7 +13,7 @@ window on the SavanXP desktop and run an interactive Alpine shell in it.
 Use the same [Alpine 3.24.4 x86-64 minirootfs](LINUX_XEYES_PROFILE.md) as Xeyes.
 The reference is `xterm-410-r0.apk` from v3.24/community. The Alpine
 package manager verified the downloaded packages against the signed v3.24
-indexes. Pin these hashes when adding xterm to the profile tooling:
+indexes. The smoke profile pins those packages and their staged runtime files:
 
 | File | SHA-256 |
 | --- | --- |
@@ -418,3 +418,32 @@ observer process both ended.
 This is not the full Linux signal or termios ABI. Orphaned background
 group rules, negative `wait4` group selectors, siginfo, nested handlers
 and general syscall restart are still open.
+
+
+## Running the interactive smoke
+
+Use a development image, not an ISO for redistribution. These commands
+build the system, prepare the separate Alpine root, and install only the
+verified xterm test files into the existing development SxFS image:
+
+```sh
+./build.sh build
+subsystems/linux/profile/profile.sh setup-xterm
+python3 tools/linux_xterm_profile.py --root build/linux-xterm-profile/root
+./build.sh smoke linux-xterm
+```
+
+The setup checks the minirootfs and APK hashes before copying only the needed
+files, without running any package scripts. The stage checks every source
+against `profile/xterm-runtime.json`, copies
+the exact ELF files and writes regular files for soname paths and `/bin/sh`.
+The smoke works on a disposable copy, without modifying the source disk.
+It skips if xterm is absent and fails for a partial or altered runtime.
+Guest files are not included in the source tree or the regular build.
+
+QEMU types a command into the original xterm on each launch. The SUN test
+reads the file written by BusyBox and checks that `uname` returned
+`Linux`. Ctrl+D closes the first shell; the native window manager closes
+the second xterm with Alt+F4. After each run the test requires the process
+count, X11 listener, sections and desktop handles to return to baseline.
+Screenshots record what ran; they do not stand in for the command assertion.
