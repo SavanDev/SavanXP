@@ -443,7 +443,9 @@ Guest files are not included in the source tree or the regular build.
 
 QEMU types a command into the original xterm on each launch. The SUN test
 reads the file written by BusyBox and checks that `uname` returned
-`Linux`. Ctrl+D closes the first shell; the native window manager closes
-the second xterm with Alt+F4. After each run the test requires the process
+`Linux`. Ctrl+D closes the first shell. In the second shell the Linux
+observer reads its PTY size, receives SIGWINCH after xterm is maximized
+and checks that TIOCGWINSZ changed. Alt+F4 closes the native window while
+the observer is still in the foreground. After each run the test requires the process
 count, X11 listener, sections and desktop handles to return to baseline.
 Screenshots record what ran; they do not stand in for the command assertion.

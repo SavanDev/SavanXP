@@ -9,7 +9,7 @@ changes not released yet; each released version has its own file in
 ### Added
 
 - **The interactive xterm smoke tests two BusyBox shell launches in QEMU.**
-  It checks keyboard command output, Ctrl+D, native close and resource recovery.
+  It checks keyboard command output, Ctrl+D, SIGWINCH, native close and resource recovery.
   [Setup](docs/userland/LINUX_XTERM_PROFILE.md#running-the-interactive-smoke)
 
 - **xterm can start its own Linux shell.** SSLX can fork and exec a child,

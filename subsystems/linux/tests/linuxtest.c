@@ -514,7 +514,7 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
     if (term) say("LINUX XTERM READY ", cycle_label, "");
     char line[256]; unsigned used = 0;
     int mapped = 0, exposed = 0, resized = 0, redrawn = 0, deleted = 0, closed = 0;
-    int command_ran = 0;
+    int command_ran = 0, observing = 0, resized_terminal = 0;
     const uint64_t deadline = sxn_clock_ns() + 90000000000ull;
     for (;;) {
         if (term && !command_ran) {
@@ -523,6 +523,21 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
             if (length == 6 && same(result, "Linux\n")) {
                 command_ran = 1;
                 say("LINUX XTERM COMMAND ", cycle_label, "");
+            }
+        }
+        if (term && attempt_no == 1 && command_ran && !resized_terminal) {
+            // The Linux observer first writes its two process IDs. It only
+            // appends a window size after SIGWINCH and a changed TIOCGWINSZ.
+            unsigned char result[17];
+            const long length = read_file(GUEST "/work/xterm-terminal-observer",
+                                          (char *)result, sizeof(result));
+            if (!observing && length == 8) {
+                observing = 1;
+                say("LINUX XTERM OBSERVING", "", "");
+            }
+            if (observing && length == 16 && (result[8] || result[9]) && (result[10] || result[11])) {
+                resized_terminal = 1;
+                say("LINUX XTERM RESIZED", "", "");
             }
         }
         char byte;
@@ -550,7 +565,7 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
     if (sxn_process_query(child, &child_query) == 0 && child_query.state != SXN_PROCESS_ENDED && g_failures)
         (void)sxn_terminate(child, 1);
     int status = -1; (void)sxn_waitpid(child, &status);
-    if (status || (term ? !command_ran : used != 0) ||
+    if (status || (term ? (!command_ran || (attempt_no == 1 && !resized_terminal)) : used != 0) ||
         (mode == XCLIENT && (mapped != 1 || !exposed || resized != 1 || !redrawn || deleted != 1 || closed != 1)))
         ++g_failures;
     // The worker releases its window on exit, the service reaps it, and the

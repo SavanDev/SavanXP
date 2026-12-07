@@ -15,7 +15,14 @@ from qmp_client import QmpClient
 from win32_input import Screen
 
 
-def focus_terminal(qmp: QmpClient, screen: Screen) -> None:
+def click(qmp: QmpClient, x: int, y: int, width: int, height: int) -> None:
+    qmp.absolute(x * 32767 // (width - 1), y * 32767 // (height - 1))
+    for down in (True, False):
+        qmp.button("left", down)
+        time.sleep(.08)
+
+
+def focus_terminal(qmp: QmpClient, screen: Screen) -> tuple[int, int, int, int]:
     # The stock xterm has a large white canvas. Use pixels only to place focus;
     # the guest asserts command output and resource recovery independently.
     white = b"\xff\xff\xff" * 300
@@ -28,13 +35,20 @@ def focus_terminal(qmp: QmpClient, screen: Screen) -> None:
             beneath = i + (y + 48) * width * 3
             if i >= 0 and not i % 3 and rgb[beneath:beneath + len(white)] == white:
                 x = i // 3 + 150
-                qmp.send_input([
-                    {"type": "abs", "data": {"axis": "x", "value": x * 32767 // (width - 1)}},
-                    {"type": "abs", "data": {"axis": "y", "value": (y + 48) * 32767 // (height - 1)}},
-                ])
-                for down in (True, False):
-                    qmp.send_input([{"type": "btn", "data": {"button": "left", "down": down}}])
-                return
+                end = i + len(white)
+                while row[end:end + 3] == b"\xff\xff\xff":
+                    end += 3
+                right = end // 3
+                top = y
+                while top > 0:
+                    at = ((top - 1) * width + right - 40) * 3
+                    if rgb[at:at + 3] != b"\xff\xff\xff":
+                        break
+                    top -= 1
+                click(qmp, x, y + 48, width, height)
+                # Classic chrome: the maximize button is one button-width
+                # left of Close and centered in the caption above the canvas.
+                return right - 25, top - 12, width, height
         time.sleep(.15)
     raise AssertionError("xterm did not paint its terminal canvas")
 
@@ -60,7 +74,7 @@ def main() -> int:
         screen = Screen(qmp)
         for cycle, marker in enumerate(("a", "b"), start=1):
             wait_serial(log, f"LINUX XTERM READY {cycle}", 22)
-            focus_terminal(qmp, screen)
+            maximize_button = focus_terminal(qmp, screen)
             type_command(qmp, f"/bin/busybox uname > /tmp/sx-xterm-{marker}")
             wait_serial(log, f"LINUX XTERM COMMAND {cycle}", 12)
             width, height, rgb = screen.grab()
@@ -68,9 +82,15 @@ def main() -> int:
             if cycle == 1:
                 qmp.chord("ctrl", "d")
             else:
+                type_command(qmp, "/fixtures/process observe")
+                wait_serial(log, "LINUX XTERM OBSERVING", 12)
+                click(qmp, *maximize_button)
+                wait_serial(log, "LINUX XTERM RESIZED", 12)
+                width, height, rgb = screen.grab()
+                Image.frombytes("RGB", (width, height), rgb).save(args.out_dir / "xterm-resized.png")
                 qmp.chord("alt", "f4")
             wait_serial(log, f"LINUX XTERM CLEAN {cycle}", 15)
-    print("linux-xterm: keyboard command, Ctrl+D and native close PASS", flush=True)
+    print("linux-xterm: keyboard command, Ctrl+D, SIGWINCH and native close PASS", flush=True)
     return 0
 
 

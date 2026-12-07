@@ -43,8 +43,9 @@ def verify_image(image: Path, cli: Path) -> bool:
             name = GUEST / entry["path"]
             if not matches(root / name, entry) or modes.get(name.as_posix()) != entry["mode"]:
                 raise ValueError(f"linux-xterm: installed test runtime mismatch: /{name}")
-        if not (root / GUEST / "tmp").is_dir():
-            raise ValueError("linux-xterm: installed test runtime is missing /tmp")
+        for path in ("tmp", "work"):
+            if not (root / GUEST / path).is_dir():
+                raise ValueError(f"linux-xterm: installed test runtime is missing /{path}")
     print("linux-xterm: pinned test runtime and file modes PASS", flush=True)
     return True
 
@@ -88,7 +89,8 @@ def main() -> int:
         parser.error("build an existing SxFS image first")
     with tempfile.TemporaryDirectory(prefix="sslx-xterm-stage-") as directory:
         stage = Path(directory)
-        (stage / GUEST / "tmp").mkdir(parents=True)
+        for path in ("tmp", "work"):
+            (stage / GUEST / path).mkdir(parents=True)
         for entry in files():
             source = args.root / entry["source"]
             if not matches(source, entry):

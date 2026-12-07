@@ -1173,9 +1173,10 @@ SCENARIOS: dict[str, Scenario] = {
     # ready token, and the second boot reads it back and removes it.
     "linux-xterm": _qemu_scenario(
         "linuxxterm", "LINUX XTERM PASS", "LINUX XTERM FAIL",
-        "Pinned xterm: BusyBox keyboard command, Ctrl+D, native close, relaunch and resource recovery", 210.0,
+        "Pinned xterm: BusyBox keyboard command, Ctrl+D, SIGWINCH, native close and resource recovery", 210.0,
         ready="LINUX XTERM READY 1", qmp_callback="tools/linux_xterm_input.py",
-        remove_paths=("/system/linux/tmp/sx-xterm-a", "/system/linux/tmp/sx-xterm-b"),
+        remove_paths=("/system/linux/tmp/sx-xterm-a", "/system/linux/tmp/sx-xterm-b",
+                      "/system/linux/work/xterm-terminal-observer"),
         usb=True, no_ps2=True, usb_pointer="tablet",
     ),
     "linux-xeyes": _qemu_scenario(
