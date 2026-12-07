@@ -1,0 +1,5 @@
+Subject should read: feat(win32): implement local time, GetTimeZoneInformation, and RealTimeIsUniversal (T6)
+
+The commit is published, so its message is corrected here instead of by a
+rewrite. What it shipped, and the DST transition dates that followed in
+c824f42a, is the time-zone entry in CHANGELOG.md.
