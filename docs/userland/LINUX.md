@@ -640,8 +640,35 @@ process after each download (normal protocol closing and TIME_WAIT are
 allowed). No services or downloads from the public Internet are involved. A missing xterm runtime skips the scenario; a partial or
 altered installation fails its runtime check.
 
-This is the blocking numeric-IPv4 TCP client slice, not Linux networking
-parity: IPv6, UDP/DNS, TLS, nonblocking connect, listening sockets and
-general socket options are not covered. BusyBox's final `ftruncate` is
+This is the blocking IPv4 TCP client slice, not Linux networking parity:
+IPv6, TLS, nonblocking connect, listening sockets and general socket options
+are not covered. BusyBox's final `ftruncate` is
 not implemented; a fresh `wget -O` file matches exactly, but resuming
 partial downloads is not part of this gate.
+
+### DNS from the same BusyBox applet
+
+Alpine's musl resolver still runs in the guest process. Configure its
+`/etc/resolv.conf` (the file under `/system/linux/etc` on SavanXP) with the
+IPv4 address of a DNS server reachable by the guest. Nothing is routed through
+SUN's DNS client. The measured path uses an unconnected IPv4 datagram
+socket, an ephemeral bind, `sendto(MSG_NOSIGNAL)`, `poll`, and single-buffer
+`recvmsg` with the sender's Linux address and port. SSLX translates to the
+neutral UDP core. A response larger than the available payload buffer is
+marked truncated. IPv6 sockets and DNS over TCP are outside this gate; an
+AAAA query can still be sent and answered over IPv4 UDP.
+
+```sh
+./build.sh smoke linux-wget-dns
+```
+
+The scenario configures a small fixed DNS fixture at the QEMU guest's own
+IPv4 address through SavanXP's local UDP path. It uses only `.test` names and
+never consults the host or public DNS. The same terminal checks that
+`missing.sslx.test` returns NXDOMAIN without creating a file, then that
+`wget.sslx.test` resolves and downloads the exact binary body from the host
+HTTP fixture, preserving the hostname in the HTTP Host header. A native test
+parent verifies the UDP source ports can be rebound after exit; the existing
+checks cover the HTTP socket and terminal cleanup. The resolver config and
+output exist only on the disposable smoke disk. DNS over an external NIC
+was not part of this deterministic test.

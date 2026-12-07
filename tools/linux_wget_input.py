@@ -22,7 +22,7 @@ BODY = bytes((i * 17 + 3) & 255 for i in range(3072))
 
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        if self.path != "/payload":
+        if self.path != "/payload" or self.headers["Host"] != self.server.expected_host:
             self.send_error(404)
             return
         self.send_response(200)
@@ -42,28 +42,37 @@ def main() -> int:
     log = Path(os.environ["SAVANXP_SMOKE_SERIAL_LOG"])
     args.out_dir.mkdir(parents=True, exist_ok=True)
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+        dns = b"LINUX WGET DNS READY 1" in log.read_bytes()
+        label = "LINUX WGET DNS" if dns else "LINUX WGET"
+        host = "wget.sslx.test" if dns else "10.0.2.2"
+        server.expected_host = f"{host}:{server.server_port}"
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             with QmpClient(args.socket, timeout=8) as qmp:
                 screen = Screen(qmp)
-                for cycle, marker in enumerate(("a", "b"), 1):
-                    wait_serial(log, f"LINUX WGET READY {cycle}", 25)
+                for cycle, marker in enumerate(("a",) if dns else ("a", "b"), 1):
+                    wait_serial(log, f"{label} READY {cycle}", 25)
                     focus_terminal(qmp, screen)
+                    if dns:
+                        type_command(qmp, f"/bin/busybox wget -O /tmp/sx-wget-missing "
+                                     f"http://missing.sslx.test:{server.server_port}/payload; "
+                                     f"echo $? > /tmp/sx-wget-negative")
+                        wait_serial(log, "LINUX WGET DNS NXDOMAIN", 20)
                     type_command(qmp, f"/bin/busybox wget -O /tmp/sx-wget-{marker} "
-                                 f"http://10.0.2.2:{server.server_port}/payload; "
+                                 f"http://{host}:{server.server_port}/payload; "
                                  f"echo $? > /tmp/sx-wget-status-{marker}")
                     try:
-                        wait_serial(log, f"LINUX WGET BODY {cycle}", 30)
+                        wait_serial(log, f"{label} BODY {cycle}", 30)
                     finally:
                         width, height, rgb = screen.grab()
                         Image.frombytes("RGB", (width, height), rgb).save(args.out_dir / f"wget-{cycle}.png")
                     qmp.chord("ctrl", "d")
-                    wait_serial(log, f"LINUX WGET CLEAN {cycle}", 20)
+                    wait_serial(log, f"{label} CLEAN {cycle}", 20)
         finally:
             server.shutdown()
             thread.join()
-    print("linux-wget: both xterm downloads and exits passed", flush=True)
+    print(f"{label}: HTTP body and terminal cleanup passed", flush=True)
     return 0
 
 

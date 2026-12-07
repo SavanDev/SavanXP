@@ -674,14 +674,16 @@ See [scope and setup](../../userland/LINUX.md#l7-ipv4-http-from-xterm).
 This gate does not require public Internet access, DNS, TLS, IPv6 or server
 sockets.
 
+**DNS gate:** the same applet resolves a name over IPv4 UDP and downloads
+the body, while an absent name returns NXDOMAIN without creating a file.
+See [the resolver test](../../userland/LINUX.md#dns-from-the-same-busybox-applet).
+
 Follow-up consumers, in order:
 
-1. **DNS:** the same applet downloads from a fixture by hostname. Check
-   both a resolved name and a negative answer with a controlled DNS fixture.
-2. **HTTPS:** download the same bytes over TLS with a controlled certificate
+1. **HTTPS:** download the same bytes over TLS with a controlled certificate
    chain and verify that an untrusted certificate fails. Do not disable
    certificate checks to pass the gate.
-3. **Python and yt-dlp:** first run a pinned Alpine Python and fetch a
+2. **Python and yt-dlp:** first run a pinned Alpine Python and fetch a
    controlled HTTPS resource. Then run unchanged yt-dlp against a controlled
    media fixture; test an owned public video separately from the repeatable
    compatibility gate.

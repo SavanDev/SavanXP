@@ -310,7 +310,7 @@ def main() -> int:
         if not verify_image(source_disk, args.sxfs_cli.resolve()):
             print("smoke: linux-xeyes: skipped: pinned guest tree is not installed", flush=True)
             return 77
-    if args.scenario in ("linux-xterm", "linux-wget"):
+    if args.scenario in ("linux-xterm", "linux-wget", "linux-wget-dns"):
         from linux_xterm_profile import verify_image as verify_xterm_image
         try:
             has_xterm = verify_xterm_image(source_disk, args.sxfs_cli.resolve())

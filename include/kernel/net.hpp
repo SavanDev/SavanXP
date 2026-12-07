@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct savanxp_sockaddr_in;
+
 namespace process {
 struct Process;
 }
@@ -10,6 +12,7 @@ struct Process;
 namespace net {
 
 struct Socket;
+constexpr size_t kMaxUdpPayload = 1024;
 
 void initialize();
 void interface_lost();
@@ -21,11 +24,17 @@ void poll();
 void tick();
 int create_socket(uint32_t domain, uint32_t type, uint32_t protocol, Socket*& out_socket, bool asynchronous = false);
 void close_socket(Socket* socket);
+int bind_ipv4(Socket* socket, const savanxp_sockaddr_in& address);
 int bind_socket(Socket* socket, uint64_t user_address);
 int connect_socket(Socket* socket, uint64_t user_address, uint32_t timeout_ms, bool nonblocking = false);
 int connect_ipv4(Socket* socket, uint32_t ipv4, uint16_t port, uint32_t timeout_ms, bool nonblocking);
 int socket_status(const Socket* socket);
 int sendto_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t user_address, bool nonblocking);
+int sendto_ipv4(Socket* socket, uint64_t user_buffer, size_t count,
+                const savanxp_sockaddr_in& address);
+int recvfrom_ipv4(Socket* socket, uint64_t user_buffer, size_t count,
+                  savanxp_sockaddr_in* peer, uint32_t timeout_ms, bool nonblocking,
+                  size_t* packet_size = nullptr);
 int recvfrom_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t user_address, uint32_t timeout_ms, bool nonblocking);
 int read_socket(Socket* socket, uint64_t user_buffer, size_t count, bool nonblocking);
 int read_socket_bytes(Socket* socket, uint8_t* output, size_t count, bool nonblocking);

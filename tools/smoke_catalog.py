@@ -1187,6 +1187,15 @@ SCENARIOS: dict[str, Scenario] = {
                       "/system/linux/tmp/sx-wget-status-a", "/system/linux/tmp/sx-wget-status-b"),
         usb=True, no_ps2=True, usb_pointer="tablet",
     ),
+    "linux-wget-dns": _qemu_scenario(
+        "linuxwgetdns", "LINUX WGET DNS PASS", "LINUX WGET DNS FAIL",
+        "Pinned BusyBox wget from xterm: DNS NXDOMAIN, successful A lookup and exact HTTP body", 210.0,
+        ready="LINUX WGET DNS READY 1", qmp_callback="tools/linux_wget_input.py",
+        remove_paths=("/system/linux/etc/resolv.conf", "/system/linux/etc/hosts",
+                      "/system/linux/tmp/sx-wget-a", "/system/linux/tmp/sx-wget-status-a",
+                      "/system/linux/tmp/sx-wget-missing", "/system/linux/tmp/sx-wget-negative"),
+        usb=True, no_ps2=True, usb_pointer="tablet",
+    ),
     "linux-xeyes": _qemu_scenario(
         "linuxxeyes", "LINUX XEYES PASS", "LINUX XEYES FAIL",
         "Pinned Xeyes: Linux pixels, pointer path, resize, relaunch, restart and resource recovery (requires installed runtime)", 300.0,

@@ -463,7 +463,7 @@ static int transport(void) {
     return ok;
 }
 
-enum x_program { XCLIENT, XEYES, XTERM, XWGET };
+enum x_program { XCLIENT, XEYES, XTERM, XWGET, XWGET_DNS };
 static const char *const xterm_markers[] = {
     GUEST "/tmp/sx-xterm-a", GUEST "/tmp/sx-xterm-b",
 };
@@ -477,9 +477,72 @@ static long attached_tcp_sockets(void) {
     return result < 0 ? result : (long)life.attached;
 }
 
+struct wget_dns_fixture {
+    long socket;
+    unsigned answered, missing;
+    uint16_t positive_port, negative_port;
+};
+
+static int dns_name_is(const unsigned char *data, unsigned available,
+                       const char *name, unsigned size) {
+    if (available < size) return 0;
+    for (unsigned i = 0; i < size; ++i)
+        if (data[i] != (unsigned char)name[i]) return 0;
+    return 1;
+}
+
+/* A deterministic UDP resolver on the guest's QEMU IPv4 address. Only the
+ * two test names are served. No host DNS settings or public names are used. */
+static int poll_wget_dns(struct wget_dns_fixture *fixture) {
+    unsigned char wire[512];
+    struct sxn_ipv4_endpoint peer = {0};
+    const long n = sxn_socket_recvfrom(fixture->socket, wire, sizeof(wire), &peer);
+    if (n == -SAVANXP_EAGAIN) return 1;
+    if (n < 17 || wire[2] & 0xf8 || wire[4] || wire[5] != 1) return 0;
+    static const char positive[] = "\004wget\004sslx\004test";
+    static const char negative[] = "\007missing\004sslx\004test";
+    const int known = dns_name_is(wire + 12, n - 12, positive, sizeof(positive));
+    const int missing = dns_name_is(wire + 12, n - 12, negative, sizeof(negative));
+    if (!known && !missing) return 0;
+    unsigned end = 12 + (known ? sizeof(positive) : sizeof(negative));
+    if (end + 4 > (unsigned)n || wire[end] || wire[end + 2] || wire[end + 3] != 1 ||
+        (wire[end + 1] != 1 && wire[end + 1] != 28)) return 0;
+    const int answer = known && wire[end + 1] == 1;
+    wire[2] = 0x80 | (wire[2] & 1);  /* response, echo recursion desired */
+    wire[3] = 0x80 | (missing ? 3 : 0);  /* recursion available, NXDOMAIN */
+    wire[6] = wire[8] = wire[9] = wire[10] = wire[11] = 0;
+    wire[7] = answer;
+    end += 4;
+    if (answer) {
+        static const unsigned char rr[] = {0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 0, 2, 2};
+        for (unsigned i = 0; i < sizeof(rr); ++i) wire[end++] = rr[i];
+    }
+    if (sxn_socket_sendto(fixture->socket, wire, end, &peer) != (long)end) return 0;
+    if (answer) {
+        ++fixture->answered;
+        fixture->positive_port = peer.port;
+    }
+    if (missing) {
+        ++fixture->missing;
+        fixture->negative_port = peer.port;
+    }
+    return 1;
+}
+
+static int udp_port_released(uint16_t port) {
+    if (!port) return 0;
+    const long handle = sxn_socket_create(SXN_SOCKET_UDP);
+    if (handle < 0) return 0;
+    const struct sxn_ipv4_endpoint endpoint = {0, port, 0};
+    const int result = sxn_socket_bind(handle, &endpoint) == 0;
+    (void)sxn_close(handle);
+    return result;
+}
+
 static int xclient(enum x_program mode, unsigned attempt_no) {
     const int eyes = mode == XEYES;
-    const int wget = mode == XWGET;
+    const int dns = mode == XWGET_DNS;
+    const int wget = mode == XWGET || dns;
     const int term = mode == XTERM || wget;
     const char *cycle_label = attempt_no == 0 ? "1" : "2";
     if (mode == XCLIENT && !transport()) { say("LINUX XCLIENT FAIL transport", "", ""); return 1; }
@@ -514,6 +577,17 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
     if (sxn_process_query(wm, &wm_before) || sxn_process_query(compositor, &compositor_before)) ++g_failures;
     int32_t output[2];
     if (sxn_pipe_create(output)) { say("LINUX XCLIENT FAIL capture pipe", "", ""); return 1; }
+    struct wget_dns_fixture fixture = {0};
+    if (dns) {
+        const struct sxn_ipv4_endpoint here = {0, 53, 0};
+        static const char resolver[] = "nameserver 10.0.2.15\noptions timeout:1 attempts:2\n";
+        fixture.socket = sxn_socket_create(SXN_SOCKET_UDP);
+        if (fixture.socket < 0 || sxn_socket_bind(fixture.socket, &here) != 0 ||
+            sxn_write_file(GUEST "/etc/resolv.conf", resolver, sizeof(resolver) - 1) != 0) {
+            say("LINUX WGET DNS FAIL fixture setup", "", "");
+            return 1;
+        }
+    }
     char* args[] = {LAUNCHER, "-e", "DISPLAY=:0", eyes ? "/usr/bin/xeyes" : "/fixtures/xclient"};
     char* terminal[] = {LAUNCHER, "-e", "DISPLAY=:0", "-e", "TERM=xterm", "-e", "SHELL=/bin/sh",
                         "-e", "PATH=/bin:/usr/bin", "/usr/bin/xterm", "-ut", "-title", "SSLX smoke"};
@@ -526,12 +600,34 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
     (void)sxn_set_nonblocking(output[0], 1);
     static int cycle;
     if (eyes) { ++cycle; say("LINUX XEYES READY ", cycle == 1 ? "1" : "2", ""); }
-    if (term) say(wget ? "LINUX WGET READY " : "LINUX XTERM READY ", cycle_label, "");
+    if (term) say(dns ? "LINUX WGET DNS READY " : wget ? "LINUX WGET READY " : "LINUX XTERM READY ", cycle_label, "");
     char line[256]; unsigned used = 0;
     int mapped = 0, exposed = 0, resized = 0, redrawn = 0, deleted = 0, closed = 0;
     int command_ran = 0, observing = 0, resized_terminal = 0;
     const uint64_t deadline = sxn_clock_ns() + 90000000000ull;
+    int negative_checked = 0;
     for (;;) {
+        if (dns && !poll_wget_dns(&fixture)) {
+            say("LINUX WGET DNS FAIL UDP fixture", "", "");
+            ++g_failures;
+            break;
+        }
+        if (dns && !negative_checked) {
+            char value[8] = {0};
+            const long n = read_file(GUEST "/tmp/sx-wget-negative", value, sizeof(value) - 1);
+            if (n >= 2) {
+                struct sxn_file_info unused;
+                if (!same(value, "1\n") || !fixture.missing ||
+                    !udp_port_released(fixture.negative_port) ||
+                    sxn_query_path(GUEST "/tmp/sx-wget-missing", &unused) != -SAVANXP_ENOENT) {
+                    say("LINUX WGET DNS FAIL negative name or DNS socket cleanup", "", "");
+                    ++g_failures;
+                    break;
+                }
+                negative_checked = 1;
+                say("LINUX WGET DNS NXDOMAIN", "", "");
+            }
+        }
         if (wget && !command_ran) {
             const char* status_path = attempt_no ? GUEST "/tmp/sx-wget-status-b" : GUEST "/tmp/sx-wget-status-a";
             const char* body_path = attempt_no ? GUEST "/tmp/sx-wget-b" : GUEST "/tmp/sx-wget-a";
@@ -549,13 +645,18 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
                     ++g_failures;
                     break;
                 }
+                if (dns && (!negative_checked || !fixture.answered || !udp_port_released(fixture.positive_port))) {
+                    say("LINUX WGET DNS FAIL positive lookup or DNS socket cleanup", "", "");
+                    ++g_failures;
+                    break;
+                }
                 if (attached_tcp_sockets() != tcp_before) {
                     say("LINUX WGET FAIL attached TCP socket after exit", "", "");
                     ++g_failures;
                     break;
                 }
                 command_ran = 1;
-                say("LINUX WGET BODY ", cycle_label, "");
+                say(dns ? "LINUX WGET DNS BODY " : "LINUX WGET BODY ", cycle_label, "");
             }
         }
         if (term && !wget && !command_ran) {
@@ -631,7 +732,10 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
     say(clean ? "linux-xclient: process, port, sections and desktop handles returned" : "linux-xclient: FAIL leaked resources", "", "");
     (void)sxn_terminate(wm, 0); (void)sxn_terminate(compositor, 0);
     (void)sxn_waitpid(wm, &status); (void)sxn_waitpid(compositor, &status); (void)sxn_close(pause);
-    if (wget) say(g_failures ? "LINUX WGET FAIL cycle " : "LINUX WGET CLEAN ", cycle_label, "");
+    if (dns) {
+        (void)sxn_close(fixture.socket);
+        say(g_failures ? "LINUX WGET DNS FAIL cycle " : "LINUX WGET DNS CLEAN ", cycle_label, "");
+    } else if (wget) say(g_failures ? "LINUX WGET FAIL cycle " : "LINUX WGET CLEAN ", cycle_label, "");
     else if (term) say(g_failures ? "LINUX XTERM FAIL cycle " : "LINUX XTERM CLEAN ", cycle_label, "");
     else if (!eyes) say(g_failures ? "LINUX XCLIENT FAIL" : "LINUX XCLIENT PASS", "", "");
     else say(g_failures ? "LINUX XEYES FAIL resources or exit status" : "linux-xeyes: cycle clean", "", "");
@@ -722,6 +826,11 @@ int main(int argc, char **argv) {
     if (argc > 1 && same(argv[1], "--xterm-attached")) return xterm_attached();
     if (argc > 1 && same(argv[1], "--xeyes")) return xeyes();
     if (argc > 1 && same(argv[1], "--xclient")) return xclient(XCLIENT, 0);
+    if (argc > 1 && same(argv[1], "--wget-dns")) {
+        if (xclient(XWGET_DNS, 0)) return 1;
+        say("LINUX WGET DNS PASS", "", "");
+        return 0;
+    }
     if (argc > 1 && same(argv[1], "--wget")) {
         if (xclient(XWGET, 0) || xclient(XWGET, 1)) return 1;
         say("LINUX WGET PASS", "", "");

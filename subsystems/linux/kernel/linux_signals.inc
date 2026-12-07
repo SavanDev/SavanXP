@@ -238,9 +238,9 @@ void tick_signals(process::Thread& thread, uint64_t now) {
 
     if (thread.wait_reason == process::WaitReason::linux_child) {
         if (pending & ~signal_bit(kSigChld)) process::detail::complete_blocked_wait(thread, -abi::kEINTR);
-    } else if (in && (in->tcp_connect_wait || in->tcp_io_wait)) {
+    } else if (in && (in->tcp_connect_wait || in->inet_io_wait)) {
         in->tcp_connect_wait = false;
-        in->tcp_io_wait = 0;
+        in->inet_io_wait = 0;
         process::detail::complete_blocked_wait(thread, -abi::kEINTR);
     } else if (in && in->poll_active) {
         in->poll_active = in->select_active = false;
