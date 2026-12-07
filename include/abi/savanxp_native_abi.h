@@ -560,6 +560,11 @@ enum sxn_syscall_number {
      * The system only (-EPERM). Rewrites the RTC chip in local mode and
      * persists /system/time.cfg before returning. */
     SXN_SYS_TIMEZONE_SET = 0x105E,
+    /* rdi = the new date, seconds since 1970-01-01 UTC. The system only
+     * (-EPERM). -EINVAL outside what the chip can hold (2000..2099 in the
+     * chip's own time), -EIO when the chip never leaves its update cycle.
+     * POSIX's SET_REALTIME, as a UTC instant. */
+    SXN_SYS_SET_SYSTEM_TIME = 0x105F,
 };
 
 /* SXN_SYS_SET_OWNER: leave this id as it is. */

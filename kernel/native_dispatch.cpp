@@ -2065,6 +2065,15 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             context->rax = static_cast<uint64_t>(rtc::set_timezone(tz));
             return context;
         }
+        case SXN_SYS_SET_SYSTEM_TIME: {
+            // The clock is every process's: setting it needs the system.
+            if (!cred::acts_as_system(caller->credentials)) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SX_EPERM));
+                return context;
+            }
+            context->rax = static_cast<uint64_t>(rtc::set_epoch_seconds(context->rdi));
+            return context;
+        }
         case SXN_SYS_MAKE_DIRECTORY:
             return finish_native(*context, native_make_directory(*self, context->rdi));
         case SXN_SYS_QUERY_IDENTITY: {

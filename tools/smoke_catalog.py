@@ -1102,6 +1102,12 @@ SCENARIOS: dict[str, Scenario] = {
         "POSIX threads: locks, malloc, errno, TLS, poll, exec and fork with threads",
         240.0,
     ),
+    "timedate-smoke": _qemu_scenario(
+        "timedate-selftest",
+        "TIMEDATE SELFTEST PASS",
+        "TIMEDATE SELFTEST FAIL",
+        "Date and Time (SUN) reads a typed local date in a DST and a fixed zone, refuses a bad one and sets the clock",
+    ),
     "nightwood-smoke": _qemu_scenario(
         "nightwood-selftest",
         "NIGHTWOOD SELFTEST PASS",

@@ -1592,6 +1592,25 @@ def scenario_display(s):
     s.qmp.tap("esc", pause=2.0)
 
 
+def scenario_timedate(s):
+    """Date and Time, its two tabs (docs/kernel/TIME.md).
+
+    For looking only: timedate-smoke proves the date path. It opens on Time
+    Zone; the Date & Time tab is found by its label and clicked, which shows
+    the Set Date and Time box. ESC is Cancel, so nothing is written.
+    """
+    s.run("timedate")
+    image = s.shot("timedate-zone")
+    origin = find_text(image, (0, 0, image.size[0], image.size[1]), "Date & Time", TEXT, FACE)[0]
+    if origin is None:
+        raise RuntimeError("timedate: the Date & Time tab is not on screen")
+    s.qmp.move_to(origin[0] + 20, origin[1] + 6)
+    s.qmp.click()
+    time.sleep(2.0)
+    s.shot("timedate-date")
+    s.qmp.tap("esc", pause=2.0)
+
+
 def scenario_image_assoc(s):
     """Open/Edit from Files, real desktop images and document shortcuts.
 
@@ -6332,6 +6351,7 @@ SCENARIOS = {
     "appwiz": scenario_appwiz,
     "system": scenario_system,
     "display": scenario_display,
+    "timedate": scenario_timedate,
     "image-assoc": scenario_image_assoc,
     "imgview": scenario_imgview,
     "wallpaperpng": scenario_wallpaperpng,

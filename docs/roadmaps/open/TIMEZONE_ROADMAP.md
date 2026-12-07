@@ -211,8 +211,11 @@ it true.
 ### Later, not phased
 
 - A *Date and Time* dialog on SUN, for setting the date, zone and RTC mode from
-  the desktop. Its consumer slice is the calendar popup, which today only
-  displays.
+  the desktop. **Done:** `timedate`, opened from the calendar popup's
+  *Date and Time...* button. It sets the zone and the mode through
+  `sxn_timezone_set` and the date, typed as local time, through
+  `sxn_set_system_time`, the SUN slice it consumes; without the system it
+  elevates `tz`, which takes the same arguments (`tz --time`).
 
 ## Rejected: the IANA database
 

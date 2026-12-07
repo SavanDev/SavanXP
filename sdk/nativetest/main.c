@@ -335,6 +335,26 @@ static void test_timezone(void) {
     check(sxn_log("nativetest: timezone get and set") == 0);
 }
 
+/* SXN_SYS_SET_SYSTEM_TIME: the date as a UTC instant. Runs after
+ * test_clock_status, which expects a date nobody has set yet. */
+static void test_set_system_time(void) {
+    struct sxn_clock_status status;
+    uint64_t now = 0;
+    uint64_t after = 0;
+
+    check(sxn_set_system_time(0) == -SAVANXP_EINVAL);           /* 1970 */
+    check(sxn_set_system_time(4102444800ull) == -SAVANXP_EINVAL); /* 2100 */
+    check(sxn_set_system_time(~0ull) == -SAVANXP_EINVAL);
+    now = sxn_system_time();
+    check(now != 0);
+    check(sxn_set_system_time(now) == 0);
+    after = sxn_system_time();
+    check(after >= now && after - now < 3u);
+    memset(&status, 0, sizeof(status));
+    check(sxn_clock_status(&status) == 0 && status.source == SXN_CLOCK_SOURCE_SET);
+    check(sxn_log("nativetest: set system time") == 0);
+}
+
 /* The C library's clocks, sleep, randomness and identity in a native
  * program: the runtime's hooks (system/runtime/sxn_runtime.c) put them on
  * the native calls, where POSIX's calls would be ENOSYS. */
@@ -6062,6 +6082,7 @@ int main(int argc, char** argv) {
     test_random();
     test_clock_status();
     test_timezone();
+    test_set_system_time();
     test_libc_platform();
     test_clipboard();
     test_clipboard_calls();

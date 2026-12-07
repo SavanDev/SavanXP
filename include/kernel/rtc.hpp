@@ -64,6 +64,10 @@ void get_timezone(savanxp_timezone& out);
 // Returns 0 on success or a negative SX_* error code.
 int set_timezone(const savanxp_timezone& value);
 
+// Set the date to a UTC instant, as SET_REALTIME does with civil fields:
+// 0, -EINVAL for a date the chip cannot hold, or -EIO for a stuck chip.
+int set_epoch_seconds(uint64_t utc_seconds);
+
 // Drop the cached epoch_seconds() anchor so the next read queries the chip.
 void drop_epoch_cache();
 

@@ -8,41 +8,12 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
-- **Full POSIX `TZ` DST rules and automatic `local` RTC transitions (`T7`).**
-  Extended `tzrule` to parse `Mm.w.d/time`, `Jn`, and `n` transitions, resolve
-  autumn folds (`tm_isdst = -1` picks the earlier instant) and spring gaps,
-  populate `tzname[1]` and Win32 `DaylightBias`, and rewrite/warn on the CMOS
-  RTC in `local` mode at boot and across DST transitions.
-
-- **Win32 local time, `GetTimeZoneInformation`, and `RealTimeIsUniversal` (`T6`).**
-  Wired `GetLocalTime`, `FileTimeToLocalFileTime`, `LocalFileTimeToFileTime`,
-  and `GetTimeZoneInformation` to the active `TZ` rule, and exposed
-  `HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation\RealTimeIsUniversal`
-  as a live read-only DWORD. Win32 reports transition dates for DST zones.
-
-- **FAT timestamps in local time (`T5`).** `get_fattime()` and
-  `fat_disk::epoch_seconds()` convert through the active system time zone
-  offset so FAT volumes interoperate with Windows while keeping SavanXP
-  `mtime` values in UTC.
-
-- **Desktop taskbar clock and calendar in local time (`T4`).** Updated
-  `desktop_realtime` to format local time via `tzset()` / `localtime_r()`, so
-  the taskbar clock and calendar "today" highlight follow the system time zone.
-
-- **SUN `/bin/tz` utility and `nativetest` timezone assertions (`T3`).**
-  Added `/bin/tz` as a native SUN program to inspect the active zone, RTC mode,
-  and local/UTC times or update them with `tz <TZ>` / `tz --rtc utc|local`,
-  along with `sxn_timezone_get` / `sxn_timezone_set` checks in `nativetest`.
-
-- **POSIX local time and `/bin/date -u` (`T2`).** Wired `localtime(_r)`,
-  `mktime`, `tzset`, `tzname`, `timezone`/`daylight`, `tm_gmtoff`/`tm_zone`,
-  `strftime` `%z`/`%Z`, `TZ` environment overrides, and `gettimeofday`
-  timezone output to `tzrule`; `/bin/date` now displays local time by default.
-
-- **Kernel time zone and RTC mode support (`T1`).** Added the freestanding
-  `tzrule` parser for fixed-offset POSIX `TZ` strings, `/system/time.cfg`
-  persistence, `local` CMOS RTC mode, and `SXN_SYS_TIMEZONE_*` /
-  `SAVANXP_SYS_TIMEZONE_*` syscalls (`sxn_timezone_get`, `sxn_timezone_set`).
+- **Local time: time zones as POSIX `TZ` strings with DST, and a `local` RTC
+  mode for dual-boot.** The kernel keeps both in `/system/time.cfg`
+  (`sxn_timezone_get`/`_set`, `timezone_get`/`_set`); `localtime`, `mktime`,
+  `strftime` `%z`/`%Z`, `date -u`, Win32's `GetTimeZoneInformation`, the taskbar
+  clock and FAT stamps follow it. `tz` and the *Date and Time* dialog set zone,
+  mode and date (`sxn_set_system_time`). See [`TIMEZONE_ROADMAP.md`](docs/roadmaps/open/TIMEZONE_ROADMAP.md).
 
 - **POSIX `setenv` and `unsetenv`.** Any name, seen by `getenv` and in
   `environ`; a `TZ` set this way overrides the system zone for the process.

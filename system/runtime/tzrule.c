@@ -495,3 +495,39 @@ void tzrule_epoch_to_civil(int64_t epoch_sec, int32_t* year_out,
         *second_out = (uint32_t)(rem % 60);
     }
 }
+
+int tzrule_parse_local_datetime(const char* text, int64_t* local_naive_out) {
+    const char* p = text;
+    int year = 0;
+    int month = 0;
+    int day = 0;
+    int hour = 0;
+    int minute = 0;
+    int second = 0;
+    if (text == NULL || local_naive_out == NULL) {
+        return -TZRULE_EINVAL;
+    }
+    if (parse_uint(&p, 4, 1970, 9999, &year) != 0 || *p++ != '-' ||
+        parse_two_digits_exact(&p, 12, &month) != 0 || month < 1 || *p++ != '-' ||
+        parse_two_digits_exact(&p, 31, &day) != 0 || day < 1 ||
+        (*p != ' ' && *p != 'T')) {
+        return -TZRULE_EINVAL;
+    }
+    p++;
+    if (parse_two_digits_exact(&p, 23, &hour) != 0 || *p++ != ':' ||
+        parse_two_digits_exact(&p, 59, &minute) != 0) {
+        return -TZRULE_EINVAL;
+    }
+    if (*p == ':') {
+        p++;
+        if (parse_two_digits_exact(&p, 59, &second) != 0) {
+            return -TZRULE_EINVAL;
+        }
+    }
+    if (*p != '\0' || (uint32_t)day > days_in_month(year, (uint32_t)month)) {
+        return -TZRULE_EINVAL;
+    }
+    *local_naive_out = tzrule_civil_to_epoch(year, (uint32_t)month, (uint32_t)day,
+                                             (uint32_t)hour, (uint32_t)minute, (uint32_t)second);
+    return 0;
+}

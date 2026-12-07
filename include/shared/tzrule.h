@@ -57,6 +57,11 @@ int tzrule_local_to_utc(const struct tzrule* rule, int64_t local_naive_sec,
 int64_t tzrule_transition_utc(int32_t year, const struct tzrule_transition* transition,
                               int32_t active_offset_sec);
 
+/* Parse "YYYY-MM-DD HH:MM[:SS]" (a 'T' may stand for the space) into a
+ * local naive timestamp for tzrule_local_to_utc. Years 1970..9999 and real
+ * calendar days only; anything else, or trailing text, is -TZRULE_EINVAL. */
+int tzrule_parse_local_datetime(const char* text, int64_t* local_naive_out);
+
 /* Civil calendar <-> seconds since 1970-01-01 00:00:00.
  * `month` is 1..12, `day` is 1..31, `weekday` is 0..6 (0 = Sunday). */
 int64_t tzrule_days_from_civil(int32_t year, uint32_t month, uint32_t day);

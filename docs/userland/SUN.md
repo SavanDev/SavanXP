@@ -63,6 +63,7 @@ the name of the layer, not a rename of its symbols.
 | Name resolution | `include/sxn/sxndns.h`, `system/runtime/sxndns.c` | host names to IPv4: a resolver with its own cache, UDP with a TCP retry, cancellable ([NETWORKING.md](../net/NETWORKING.md#name-resolution-sxndns)) | `getaddrinfo`, `DnsQuery` |
 | Randomness | `include/sxn/sxn.h` (`sxn_random_bytes`, `sxn_random_status`) | the kernel CSPRNG's bytes and state; refuses while unseeded ([RANDOM.md](../kernel/RANDOM.md)) | `BCryptGenRandom` |
 | Clock validity | `include/sxn/sxn.h` (`sxn_clock_status`) | whether the date can be believed, its source and why not ([TIME.md](../kernel/TIME.md#can-the-date-be-believed)) | -- |
+| Time zone and date | `include/sxn/sxn.h` (`sxn_timezone_get`, `sxn_timezone_set`, `sxn_set_system_time`) | the system's POSIX `TZ` string and RTC mode, and setting the date as a UTC instant; setting needs the system ([TIMEZONE_ROADMAP.md](../roadmaps/open/TIMEZONE_ROADMAP.md)) | `GetTimeZoneInformation`, `SetSystemTime` |
 | HTTP | `include/sxn/sxnhttp.h`, `system/runtime/sxnhttp.c` | GET over HTTP/1.1 and validated HTTPS: strict framing, redirects, budgets, cancellable; downloads of any length through a sink ([HTTP.md](../net/HTTP.md)) | WinINet's `InternetOpenUrl` |
 | Run-time loading | `include/sxn/sxnlibrary.h`, `system/runtime/sxnlibrary.c` | open a shared library by name in a PIE program, find its symbols, release it; the shared loader's scopes, with statuses instead of a held message ([SHARED_LIBRARIES.md](../kernel/SHARED_LIBRARIES.md#run-time-loading-in-sun)) | `LoadLibrary`, `GetProcAddress` |
 | Runtime | `system/runtime/sxn_runtime.c` | start-up, `malloc` over SXN sections, `exit` and returning from `main` ([NATIVE_HEAP.md](NATIVE_HEAP.md)) | the CRT |
@@ -204,6 +205,8 @@ the Win32 API belongs to the planned Win32 subsystem, not to this table.
 | ALPC ports | `sxn_port_*`, `sxn_pipe_send_handle` | done |
 | `QueryPerformanceCounter` | `sxn_clock_ns` | done |
 | `GetSystemTimeAsFileTime` (the date, UTC) | `sxn_system_time` (seconds since 1970) | done (consumer: `winhost`, for the C runtime's `time`) |
+| `GetTimeZoneInformation` | `sxn_timezone_get` (the `TZ` string and RTC mode) | done (consumers: `winhost`, the taskbar clock, `tz`) |
+| `SetSystemTime` | `sxn_set_system_time` (seconds since 1970, UTC) | done (consumer: *Date and Time*, through `tz --time`) |
 | `CreateWindow` + message loop | `sxnwm_connect`, `sxnwm_poll_input` | done |
 | `InvalidateRect` / partial `BitBlt` to screen | `sxnwm_submit_rects`, `sxnwm_wait_idle` | done |
 | `SetWindowPos` (size), `WM_SIZE`, `WM_CLOSE` | `sxnwm_request_size`, `sxnwm_check_resize`, `sxnwm_close_requested` | done |

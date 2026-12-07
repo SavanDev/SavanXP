@@ -242,6 +242,29 @@ static void test_julian_rules(void) {
     assert(is_dst);
 }
 
+static void test_local_datetime(void) {
+    struct tzrule r;
+    int64_t local = 0;
+    int64_t utc = 0;
+    assert(tzrule_parse_local_datetime("2026-03-08 03:30:00", &local) == 0);
+    assert(local == tzrule_civil_to_epoch(2026, 3, 8, 3, 30, 0));
+    assert(tzrule_parse_local_datetime("2024-02-29T23:59", &local) == 0);
+    assert(local == tzrule_civil_to_epoch(2024, 2, 29, 23, 59, 0));
+    assert(tzrule_parse_local_datetime("2026-02-29 00:00:00", &local) == -TZRULE_EINVAL);
+    assert(tzrule_parse_local_datetime("2026-13-01 00:00:00", &local) == -TZRULE_EINVAL);
+    assert(tzrule_parse_local_datetime("2026-04-31 00:00:00", &local) == -TZRULE_EINVAL);
+    assert(tzrule_parse_local_datetime("2026-01-01 24:00:00", &local) == -TZRULE_EINVAL);
+    assert(tzrule_parse_local_datetime("2026-01-01 10:00:00 ", &local) == -TZRULE_EINVAL);
+    assert(tzrule_parse_local_datetime("1969-12-31 23:59:59", &local) == -TZRULE_EINVAL);
+    assert(tzrule_parse_local_datetime("2026-1-01 10:00", &local) == -TZRULE_EINVAL);
+    assert(tzrule_parse_local_datetime("", &local) == -TZRULE_EINVAL);
+    /* What the Date and Time dialog does with it: 03:30 EDT is 07:30 UTC. */
+    assert(tzrule_parse("EST5EDT,M3.2.0,M11.1.0", &r) == 0);
+    assert(tzrule_parse_local_datetime("2026-03-08 03:30:00", &local) == 0);
+    assert(tzrule_local_to_utc(&r, local, -1, &utc, NULL, NULL) == 0);
+    assert(utc == 1772955000);
+}
+
 int main(void) {
     test_valid_fixed_offsets();
     test_invalid_rejected();
@@ -249,6 +272,7 @@ int main(void) {
     test_northern_dst();
     test_southern_dst();
     test_julian_rules();
+    test_local_datetime();
     printf("tzrule-test: ok\n");
     return 0;
 }

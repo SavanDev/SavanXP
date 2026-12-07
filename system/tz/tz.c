@@ -5,6 +5,9 @@
  *   tz                  print the active zone, RTC mode, local time, and UTC
  *   tz <TZ>             set the system POSIX TZ string (requires elevation)
  *   tz --rtc utc|local  set the CMOS RTC mode (requires elevation)
+ *   tz --time "YYYY-MM-DD HH:MM[:SS]"
+ *                       set the date, read as local time in the active zone
+ *                       (requires elevation; the Date and Time dialog's path)
  */
 
 #include <stdbool.h>
@@ -106,9 +109,44 @@ static int print_status(void)
     return 0;
 }
 
+/* The date typed as local time, in the zone the system has now. */
+static int set_local_time(const char *text)
+{
+    struct sxn_timezone tz;
+    struct tzrule rule;
+    int64_t local = 0;
+    int64_t utc = 0;
+    char line[128];
+    long rc = 0;
+
+    if (tzrule_parse_local_datetime(text, &local) != 0)
+    {
+        write_fd(2, "tz: the date is YYYY-MM-DD HH:MM[:SS]\n");
+        return 1;
+    }
+    memset(&tz, 0, sizeof(tz));
+    if (sxn_timezone_get(&tz) != 0 || tzrule_parse(tz.tz, &rule) != 0)
+    {
+        (void)tzrule_parse("UTC0", &rule);
+    }
+    if (tzrule_local_to_utc(&rule, local, -1, &utc, NULL, NULL) != 0 || utc < 0)
+    {
+        write_fd(2, "tz: invalid date\n");
+        return 1;
+    }
+    rc = sxn_set_system_time((uint64_t)utc);
+    if (rc != 0)
+    {
+        snprintf(line, sizeof(line), "tz: %s\n", rc == -SAVANXP_EINVAL ? "date out of range (2000..2099)" : error_text(rc));
+        write_fd(2, line);
+        return 1;
+    }
+    return 0;
+}
+
 static void print_usage(void)
 {
-    write_fd(2, "usage: tz [<TZ>] [--rtc utc|local]\n");
+    write_fd(2, "usage: tz [<TZ>] [--rtc utc|local] | tz --time \"YYYY-MM-DD HH:MM[:SS]\"\n");
 }
 
 int main(int argc, char **argv)
@@ -121,6 +159,16 @@ int main(int argc, char **argv)
     if (argc == 1)
     {
         return print_status();
+    }
+
+    if (strcmp(argv[1], "--time") == 0)
+    {
+        if (argc != 3)
+        {
+            print_usage();
+            return 1;
+        }
+        return set_local_time(argv[2]);
     }
 
     for (int i = 1; i < argc; ++i)

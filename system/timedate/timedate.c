@@ -1,7 +1,12 @@
 /*
  * timedate: Windows-style Date and Time control panel for SUN.
  * Displays live local/UTC time, lets the user pick a preset or custom POSIX TZ
- * string and CMOS RTC mode, and applies changes via elevationd + /system/tz.sxe.
+ * string and CMOS RTC mode, sets the date as local time, and applies changes
+ * via elevationd + /system/tz.sxe when it runs without the system.
+ *
+ *   timedate             the dialog
+ *   timedate --selftest  the date path without a window: parse, convert,
+ *                        set; logs TIMEDATE SELFTEST PASS or FAIL
  */
 
 #include <stdbool.h>
@@ -32,6 +37,10 @@ enum {
     DT_UTC_TEXT,
     DT_ZONE_TEXT,
     DT_RTC_TEXT,
+    DT_SET_GROUP,
+    DT_SET_LABEL,
+    DT_SET_FIELD,
+    DT_SET_BTN,
     /* Page 1: Time Zone */
     TZ_GROUP,
     TZ_PRESET_LABEL,
@@ -90,6 +99,7 @@ static char g_dt_zone_text[96];
 static char g_dt_rtc_text[64];
 static char g_preview_text[96];
 static char g_status_text[96];
+static char g_set_buf[32];
 
 static void format_utc_offset(int32_t offset_sec, char *out, size_t cap)
 {
@@ -211,7 +221,7 @@ static void show_page(void)
     int page = g_widgets[TABS].value;
     int i;
 
-    for (i = DT_GROUP; i <= DT_RTC_TEXT; ++i)
+    for (i = DT_GROUP; i <= DT_SET_BTN; ++i)
     {
         if (page == PAGE_DATETIME)
         {
@@ -248,11 +258,15 @@ static void layout(struct sxngui_app *app)
     page = sxgui_tabs_page(&g_widgets[TABS]);
 
     /* Page 0: Date & Time */
-    g_widgets[DT_GROUP].rect = sx_rect_make(page.x + 12, page.y + 12, page.width - 24, 152);
+    g_widgets[DT_GROUP].rect = sx_rect_make(page.x + 12, page.y + 12, page.width - 24, 142);
     g_widgets[DT_LOCAL_TEXT].rect = sx_rect_make(page.x + 26, page.y + 38, page.width - 52, 20);
     g_widgets[DT_UTC_TEXT].rect = sx_rect_make(page.x + 26, page.y + 64, page.width - 52, 20);
     g_widgets[DT_ZONE_TEXT].rect = sx_rect_make(page.x + 26, page.y + 92, page.width - 52, 20);
     g_widgets[DT_RTC_TEXT].rect = sx_rect_make(page.x + 26, page.y + 120, page.width - 52, 20);
+    g_widgets[DT_SET_GROUP].rect = sx_rect_make(page.x + 12, page.y + 164, page.width - 24, 62);
+    g_widgets[DT_SET_LABEL].rect = sx_rect_make(page.x + 24, page.y + 192, 48, 22);
+    g_widgets[DT_SET_FIELD].rect = sx_rect_make(page.x + 76, page.y + 190, page.width - 76 - 24 - 84, 24);
+    g_widgets[DT_SET_BTN].rect = sx_rect_make(page.x + page.width - 24 - 76, page.y + 190, 76, 24);
 
     /* Page 1: Time Zone */
     g_widgets[TZ_GROUP].rect = sx_rect_make(page.x + 12, page.y + 12, page.width - 24, 146);
@@ -324,6 +338,132 @@ static int apply_changes(void)
     sync_dirty_and_preview();
     (void)snprintf(g_status_text, sizeof(g_status_text), "Time zone settings applied.");
     return 0;
+}
+
+/* The current local time in the field's format. */
+static void format_local_now(char *out, size_t cap)
+{
+    struct sxn_timezone tz;
+    struct tzrule rule;
+    int64_t utc_sec = (int64_t)sxn_system_time();
+    int32_t y = 0;
+    uint32_t m = 0, d = 0, hh = 0, mm = 0, ss = 0;
+
+    memset(&tz, 0, sizeof(tz));
+    if (sxn_timezone_get(&tz) != 0 || tzrule_parse(tz.tz, &rule) != 0)
+    {
+        (void)tzrule_parse("UTC0", &rule);
+    }
+    tzrule_epoch_to_civil(utc_sec + tzrule_offset_at(&rule, utc_sec, NULL, NULL),
+                          &y, &m, &d, &hh, &mm, &ss, NULL);
+    (void)snprintf(out, cap, "%04d-%02u-%02u %02u:%02u:%02u", y, m, d, hh, mm, ss);
+}
+
+/* "YYYY-MM-DD HH:MM[:SS]" read as local time in `tz`, to a UTC instant.
+ * 0, or -1 for text that is no date. */
+static int local_text_to_utc(const char *tz, const char *text, int64_t *utc_out)
+{
+    struct tzrule rule;
+    int64_t local = 0;
+
+    if (tzrule_parse(tz, &rule) != 0)
+    {
+        (void)tzrule_parse("UTC0", &rule);
+    }
+    if (tzrule_parse_local_datetime(text, &local) != 0 ||
+        tzrule_local_to_utc(&rule, local, -1, utc_out, NULL, NULL) != 0 || *utc_out < 0)
+    {
+        return -1;
+    }
+    return 0;
+}
+
+/* Sets the date from the field: directly when this process is the system,
+ * otherwise through elevationd and tz --time, which converts the same way. */
+static int set_date(const char *text)
+{
+    int64_t utc = 0;
+    long rc;
+
+    refresh_active_time();
+    if (local_text_to_utc(g_active_tz, text, &utc) != 0)
+    {
+        (void)snprintf(g_status_text, sizeof(g_status_text), "Date is YYYY-MM-DD HH:MM:SS.");
+        return -1;
+    }
+    rc = sxn_set_system_time((uint64_t)utc);
+    if (rc == -SAVANXP_EPERM)
+    {
+        const char *argv_elev[] = {"tz", "--time", text};
+        int exit_status = -1;
+
+        rc = sxn_elevate("/system/tz.sxe", argv_elev, 3, &exit_status);
+        if (rc == -SAVANXP_EACCES)
+        {
+            (void)snprintf(g_status_text, sizeof(g_status_text), "Elevation cancelled.");
+            return -1;
+        }
+        rc = (rc < 0 || exit_status != 0) ? -1 : 0;
+    }
+    if (rc == -SAVANXP_EINVAL)
+    {
+        (void)snprintf(g_status_text, sizeof(g_status_text), "Date out of range (2000-2099).");
+        return -1;
+    }
+    if (rc != 0)
+    {
+        (void)snprintf(g_status_text, sizeof(g_status_text), "Failed to set the date.");
+        return -1;
+    }
+    refresh_active_time();
+    (void)snprintf(g_status_text, sizeof(g_status_text), "Date and time set.");
+    return 0;
+}
+
+static void on_set_date(struct sxgui_widget *widget, void *user)
+{
+    (void)widget;
+    (void)user;
+    (void)set_date(g_set_buf);
+    sxngui_app_request_repaint(&g_app);
+}
+
+static int g_selftest_failures = 0;
+
+static void selftest_check(int ok, const char *what)
+{
+    if (!ok)
+    {
+        ++g_selftest_failures;
+        (void)sxn_log(what);
+    }
+}
+
+/* What the Set button does, without a window. */
+static int run_selftest(void)
+{
+    int64_t utc = 0;
+    uint64_t before = 0;
+    uint64_t after = 0;
+    char now_text[32];
+
+    selftest_check(local_text_to_utc("EST5EDT,M3.2.0,M11.1.0", "2026-03-08 03:30:00", &utc) == 0 &&
+                       utc == 1772955000,
+                   "timedate: 03:30 EDT on 8 March 2026 is not 07:30 UTC");
+    selftest_check(local_text_to_utc("<-03>3", "2026-12-07 09:00", &utc) == 0 &&
+                       utc == 1796644800,
+                   "timedate: 09:00 at UTC-3 is not 12:00 UTC");
+    selftest_check(local_text_to_utc("UTC0", "2026-02-30 00:00:00", &utc) != 0,
+                   "timedate: 30 February was accepted");
+    selftest_check(set_date("1999-12-31 23:59:59") != 0, "timedate: 1999 was set");
+    format_local_now(now_text, sizeof(now_text));
+    before = sxn_system_time();
+    selftest_check(set_date(now_text) == 0, "timedate: setting the current time failed");
+    after = sxn_system_time();
+    selftest_check(after + 2u >= before && after <= before + 3u,
+                   "timedate: the clock moved setting the current time");
+    (void)sxn_log(g_selftest_failures ? "TIMEDATE SELFTEST FAIL" : "TIMEDATE SELFTEST PASS");
+    return g_selftest_failures ? 1 : 0;
 }
 
 static void on_tab(struct sxgui_widget *widget, void *user)
@@ -406,8 +546,10 @@ int main(int argc, char **argv)
     int i;
     int result;
 
-    (void)argc;
-    (void)argv;
+    if (argc > 1 && strcmp(argv[1], "--selftest") == 0)
+    {
+        sxn_exit(run_selftest());
+    }
 
     for (i = 0; i < PRESET_COUNT; ++i)
     {
@@ -418,6 +560,7 @@ int main(int argc, char **argv)
     (void)snprintf(g_tz_buf, sizeof(g_tz_buf), "%s", g_active_tz);
     g_rtc_local = g_active_rtc_local;
     g_status_text[0] = '\0';
+    format_local_now(g_set_buf, sizeof(g_set_buf));
 
     g_widgets[TABS] = sxgui_tabs(sx_rect_make(0, 0, 0, 0), k_tab_labels, TAB_COUNT, PAGE_TIMEZONE);
     g_widgets[TABS].on_action = on_tab;
@@ -427,6 +570,10 @@ int main(int argc, char **argv)
     g_widgets[DT_UTC_TEXT] = sxgui_label(sx_rect_make(0, 0, 0, 0), g_dt_utc_text);
     g_widgets[DT_ZONE_TEXT] = sxgui_label(sx_rect_make(0, 0, 0, 0), g_dt_zone_text);
     g_widgets[DT_RTC_TEXT] = sxgui_label(sx_rect_make(0, 0, 0, 0), g_dt_rtc_text);
+    g_widgets[DT_SET_GROUP] = sxgui_groupbox(sx_rect_make(0, 0, 0, 0), "Set Date and Time");
+    g_widgets[DT_SET_LABEL] = sxgui_label(sx_rect_make(0, 0, 0, 0), "Local:");
+    g_widgets[DT_SET_FIELD] = sxgui_textfield(sx_rect_make(0, 0, 0, 0), g_set_buf, sizeof(g_set_buf));
+    g_widgets[DT_SET_BTN] = sxgui_button(sx_rect_make(0, 0, 0, 0), "Set", on_set_date, 0);
 
     g_widgets[TZ_GROUP] = sxgui_groupbox(sx_rect_make(0, 0, 0, 0), "Time Zone");
     g_widgets[TZ_PRESET_LABEL] = sxgui_label(sx_rect_make(0, 0, 0, 0), "Preset:");

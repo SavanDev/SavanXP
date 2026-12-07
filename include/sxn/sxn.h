@@ -260,6 +260,11 @@ static inline long sxn_timezone_set(const struct sxn_timezone* value) {
     return sxn_trap(SXN_SYS_TIMEZONE_SET, (unsigned long)value, 0, 0);
 }
 
+/* Set the date to `utc_seconds` since 1970 (SXN_SYS_SET_SYSTEM_TIME). */
+static inline long sxn_set_system_time(uint64_t utc_seconds) {
+    return sxn_trap(SXN_SYS_SET_SYSTEM_TIME, (unsigned long)utc_seconds, 0, 0);
+}
+
 /* A new directory, 0700, durable when it returns. */
 static inline long sxn_make_directory(const char* path) {
     return sxn_trap(SXN_SYS_MAKE_DIRECTORY, (unsigned long)path, 0, 0);

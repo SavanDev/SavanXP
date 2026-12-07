@@ -713,6 +713,27 @@ int set_timezone(const savanxp_timezone& value) {
     return 0;
 }
 
+int set_epoch_seconds(uint64_t utc_seconds) {
+    // Past 9999 the civil fields no longer fit; the chip ends at 2099 anyway.
+    if (utc_seconds > 253402300799ull) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    int32_t y = 0;
+    uint32_t m = 0, d = 0, hh = 0, mm = 0, ss = 0;
+    tzrule_epoch_to_civil(static_cast<int64_t>(utc_seconds), &y, &m, &d, &hh, &mm, &ss, nullptr);
+    savanxp_realtime value = {};
+    value.year = static_cast<uint16_t>(y);
+    value.month = static_cast<uint8_t>(m);
+    value.day = static_cast<uint8_t>(d);
+    value.hour = static_cast<uint8_t>(hh);
+    value.minute = static_cast<uint8_t>(mm);
+    value.second = static_cast<uint8_t>(ss);
+    if (!valid_time(value)) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    return write_time(value) ? 0 : sx::negative_error(SX_EIO);
+}
+
 void drop_epoch_cache() {
     g_epoch_known = false;
 }
