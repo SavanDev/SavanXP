@@ -116,9 +116,17 @@ much audio one frame owes. It never says what day it is. The calendar date
 is a separate clock with a separate source: the CMOS RTC, read through ports
 `0x70`/`0x71` (`kernel/rtc.cpp`, `include/kernel/rtc.hpp`).
 
-Everything about the date is UTC. There are no time zones in the tree:
-`localtime` is `gmtime`. The plan for local time and for an RTC kept in local
-time is [`TIMEZONE_ROADMAP.md`](../roadmaps/open/TIMEZONE_ROADMAP.md).
+Inside the kernel the date is UTC, always: `rtc::epoch_seconds()`, `struct
+savanxp_realtime`, `sxn_system_time()`, SxFS `mtime`, `ntpsync`. Local time is
+presentation. The kernel holds the system's zone, a POSIX `TZ` string, and the
+RTC mode in `/system/time.cfg`, read once at boot (`time: zone <-03>3, rtc
+utc`); userland asks for the string (`sxn_timezone_get`, `timezone_get`) and
+does the arithmetic itself with the shared `tzrule` module. Two hardware
+formats insist on local time and are converted at the edge: the chip in
+`local` mode (`kernel/rtc.cpp` subtracts `rtc_offset` on every read and adds
+it on every write) and FAT stamps (`get_fattime`). The decisions, and why
+there is no IANA database, are in
+[`TIMEZONE_ROADMAP.md`](../roadmaps/open/TIMEZONE_ROADMAP.md).
 
 The read path distrusts the chip. It waits out the update cycle, reads twice,
 and only believes the value when both reads agree, so a date never mixes two
@@ -134,6 +142,12 @@ carry it from there, because a read waits out the chip's update cycle and a
 write path cannot pay that on every call. `write_time()` makes the next call
 read the chip again, so `date` and `ntpsync` reach file times too.
 
+It never writes anything. SxFS calls it halfway through a metadata change,
+after taking its snapshot, so when it notices a DST transition in `local`
+mode it only marks the chip rewrite due; `rtc::run_deferred()` does it from
+`storage_safe_point()` (process.cpp), at the start of the next system call
+or tick, file first and chip second, retrying a failed one a minute later.
+
 ## Setting it: `date` and `SET_REALTIME`
 
 `SAVANXP_SYS_REALTIME` (37) reads the date into a `struct savanxp_realtime`
@@ -147,12 +161,20 @@ and a chip that never leaves its update cycle returns `-EIO` instead of
 hanging the caller. The write freezes the chip with the SET bit so all seven
 registers land on the same second, recomputes the weekday, then releases it.
 
-`/bin/date` is the userland face: bare it prints `YYYY-MM-DD HH:MM:SS`, with
-six arguments it sets the clock and re-reads it:
+`/bin/date` is POSIX's face: bare it prints local time with the zone's
+abbreviation, `-u` prints UTC, and six arguments set the clock in UTC and
+re-read it. SUN sets the date with `sxn_set_system_time`, a UTC instant, with
+the same limits and errors; `tz --time` and the *Date and Time* dialog read
+what the user types as local time and convert it with `tzrule`:
 
 ```bash
 date
+date -u
 date YYYY MM DD HH MM SS   # UTC
+tz                         # zone, RTC mode, local time and UTC
+tz '<-03>3'                # set the zone (elevated)
+tz --rtc local             # keep the chip in local time (elevated)
+tz --time "2026-12-07 09:00:00"   # set the date as local time (elevated)
 ```
 
 `date-smoke` (`datetest`) sets a known date mid-minute, re-reads it (the
@@ -208,18 +230,22 @@ A date the floor accepts can still be wrong -- the floor catches a dead
 battery, not a clock someone set to last year. An `RTC` source is the chip's
 word alone; `ntpsync` is how to confirm it, and nothing yet runs it at boot.
 QEMU starts its RTC at the host's *local* time (`run_qemu.py`, `-rtc
-base=localtime`), which this UTC-only kernel takes as UTC: hours off, which
-matters only for a certificate issued within those hours.
+base=localtime`), which the default `rtc=utc` mode takes as UTC: hours off,
+which matters only for a certificate issued within those hours. The
+time-zone scenarios set `-rtc base=` themselves (`TIMEZONE_SCENARIOS` in
+`run_smoke.py`).
 
 ## Showing it: the taskbar clock and calendar
 
 The taskbar (`system/desktop/desktop_taskbar.c`) shows a
-sunken `HH:MM` readout taken from the RTC in UTC, with an `uptime_ms` fallback
-when no valid RTC exists. Clicking it toggles the clock popup
-(`desktop_clock.c`, 178x180, display-only), a popup window of the `desktop`
-process: a W2K-style month grid, Monday-first with Spanish day labels, today
-highlighted, and a live `HH:MM:SS` footer. The clock button toggles it and a
-press outside closes it; its own clicks drain without action.
+sunken `HH:MM` readout in local time (`desktop_realtime` asks the kernel for
+the zone on each poll, so a change shows at once), with an `uptime_ms`
+fallback when no valid RTC exists. Clicking it toggles the clock popup
+(`desktop_clock.c`, 178x208), a popup window of the `desktop` process: a
+W2K-style month grid, Monday-first with Spanish day labels, the local day
+highlighted, a live `HH:MM:SS` footer, and a *Date and Time...* button that
+opens `timedate` and closes the popup. The clock button toggles it and a
+press outside closes it.
 
 ## Which test proves which clock
 
@@ -229,6 +255,11 @@ press outside closes it; its own clicks drain without action.
 | `date-smoke` | setting the date | a re-read, a rejection, and a restore |
 | `ntp-smoke` | syncing the date over the network | a host fixture plus a closed port |
 | `native-test`, `date-smoke` | whether the date can be believed | QEMU's RTC; a date set, set before the floor, restored |
+| `tzrule-test` | parsing `TZ` strings, DST transitions, folds and gaps | host arithmetic, northern and southern zones |
+| `native-test` | the zone and mode calls, `sxn_set_system_time` | a set, a refusal and a restore |
+| `tz-smoke` | the boot correction of a stale `rtc_offset` | a chip left on EST in July |
+| `tz-transition-smoke` | a DST transition crossed while running | a chip five minutes before spring forward |
+| `timedate-smoke` | the dialog's date path | a typed local date in two zones, a refusal, a set |
 
 A bad wall clock looks like lost interrupts or chopped audio; a bad date
 looks like nothing at all until something stamps a file. That is why the

@@ -22,9 +22,11 @@ void unbind(uint8_t drive);
 bool bound(uint8_t drive);
 
 // FAT keeps local time packed in 16-bit date and time words (the format
-// get_fattime returns: date in the high half). The kernel's clock is
-// rtc::epoch_seconds(), read from a chip that keeps local time, so no zone
-// is applied either way. Dates before 1980 or after 2107 are clamped.
+// get_fattime returns: date in the high half), as Windows writes it. These
+// two only pack and unpack: get_fattime() adds the system zone's offset to
+// rtc::epoch_seconds(), which is UTC, and epoch_seconds() below takes it
+// off again through rtc::timezone_local_to_utc(). Dates before 1980 or
+// after 2107 are clamped.
 uint32_t fat_time(uint64_t epoch_seconds);
 uint64_t epoch_seconds(uint16_t date, uint16_t time);
 

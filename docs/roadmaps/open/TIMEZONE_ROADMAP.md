@@ -1,8 +1,10 @@
 # Time zones and the RTC mode
 
-Status: **planned, no phase landed.** Today everything about the date is UTC:
-the RTC holds UTC, `localtime` is `gmtime`, the taskbar shows UTC, and FAT
-stamps files in UTC ([TIME.md](../../kernel/TIME.md#the-other-clock-the-calendar-date)).
+Status: **T1-T7 landed, and the *Date and Time* dialog.** The kernel holds the
+zone and the RTC mode, POSIX, SUN and Win32 show local time, FAT stamps it,
+and DST transitions move a `local` chip, at boot and while running. Open:
+Win32's setters (T6). How it works today is in
+[TIME.md](../../kernel/TIME.md#the-other-clock-the-calendar-date).
 
 This page is the plan for local time: what the system stores, who reads it,
 how the hardware clock is interpreted, and the order of the work.

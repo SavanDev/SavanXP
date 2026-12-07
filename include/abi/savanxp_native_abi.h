@@ -397,9 +397,9 @@ enum sxn_syscall_number {
     SXN_SYS_MAP_VIEW_AT = 0x1042,
     /* No arguments. The date: seconds since 1970-01-01 UTC, read from the
      * RTC once and carried by the monotonic clock since, or 0 when the
-     * machine never gave a date. There are no time zones (docs/kernel/
-     * TIME.md). The same clock as POSIX realtime() and file times.
-     * GetSystemTimeAsFileTime. */
+     * machine never gave a date. Always UTC, whatever the time zone and
+     * RTC mode (SXN_SYS_TIMEZONE_GET, docs/kernel/TIME.md). The same clock
+     * as POSIX realtime() and file times. GetSystemTimeAsFileTime. */
     SXN_SYS_SYSTEM_TIME = 0x1043,
     /* rdi = handle of a regular file open for reading, rsi = offset,
      * rdx = length (0 = to the end of the file), r10 = flags (enum

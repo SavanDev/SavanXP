@@ -176,7 +176,9 @@ bool g_set_since_boot = false;
 
 // System time zone and CMOS RTC mode (owned by the kernel).
 char g_tz[SAVANXP_TZ_CAPACITY] = "UTC0";
-tzrule g_rule = {.std_abbr = "UTC"};
+// Zero offset and no DST, which is UTC0, until initialize_timezone() parses
+// the file at boot.
+tzrule g_rule = {};
 uint32_t g_rtc_mode = SAVANXP_RTC_MODE_UTC;
 int32_t g_rtc_offset = 0;
 bool g_syncing_rtc = false;

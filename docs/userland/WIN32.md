@@ -1718,9 +1718,14 @@ keeps each file's position in its handle.
   set**: neither SUN nor POSIX has a way to on SavanXP, so `SetFileTime`
   stays [declared](#declared-entry-points).
 - `FileTimeToSystemTime`, `SystemTimeToFileTime` and `GetSystemTime`, with
-  Windows XP's limits (1601 to 30827). **Local time is UTC** until
-  [TIMEZONE_ROADMAP.md](../roadmaps/open/TIMEZONE_ROADMAP.md) T6:
-  `GetLocalTime` and the local file-time conversions change nothing.
+  Windows XP's limits (1601 to 30827). `GetLocalTime`,
+  `FileTimeToLocalFileTime`, `LocalFileTimeToFileTime` and
+  `GetTimeZoneInformation` follow the system's `TZ` string
+  ([TIMEZONE_ROADMAP.md](../roadmaps/open/TIMEZONE_ROADMAP.md) T6), and the
+  registry answers `RealTimeIsUniversal` from the RTC mode. **Pending:**
+  `SetSystemTime`, `SetLocalTime` and `SetTimeZoneInformation`. SUN and POSIX
+  can set the date and the zone; Win32 gets them when a profile program
+  needs them.
 
 Under `winhost` they stand on SUN's file calls, `sxn_seek_file`,
 `sxn_set_file_size`, `sxn_query_file` and `sxn_delete_directory` among them
