@@ -8,6 +8,12 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Full POSIX `TZ` DST rules and automatic `local` RTC transitions (`T7`).**
+  Extended `tzrule` to parse `Mm.w.d/time`, `Jn`, and `n` transitions, resolve
+  autumn folds (`tm_isdst = -1` picks the earlier instant) and spring gaps,
+  populate `tzname[1]` and Win32 `DaylightBias`, and rewrite/warn on the CMOS
+  RTC in `local` mode at boot and across DST transitions.
+
 - **Win32 local time, `GetTimeZoneInformation`, and `RealTimeIsUniversal` (`T6`).**
   Wired `GetLocalTime`, `FileTimeToLocalFileTime`, `LocalFileTimeToFileTime`,
   and `GetTimeZoneInformation` to the active `TZ` rule, and exposed

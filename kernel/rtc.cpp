@@ -176,9 +176,10 @@ bool g_set_since_boot = false;
 
 // System time zone and CMOS RTC mode (owned by the kernel).
 char g_tz[SAVANXP_TZ_CAPACITY] = "UTC0";
-tzrule g_rule = {"UTC", 0, false};
+tzrule g_rule = {.std_abbr = "UTC"};
 uint32_t g_rtc_mode = SAVANXP_RTC_MODE_UTC;
 int32_t g_rtc_offset = 0;
+bool g_syncing_rtc = false;
 
 bool valid_calendar_fields(const savanxp_realtime& value) {
     if (value.month == 0 || value.month > 12) {
@@ -409,6 +410,34 @@ int write_time_config(const char* tz, uint32_t rtc_mode, int32_t rtc_offset) {
     return 0;
 }
 
+
+void sync_local_rtc_for_utc(int64_t utc_sec) {
+    if (g_syncing_rtc || g_rtc_mode != SAVANXP_RTC_MODE_LOCAL || !g_rule.has_dst) {
+        return;
+    }
+    const int32_t desired_offset = tzrule_offset_at(&g_rule, utc_sec, nullptr, nullptr);
+    if (desired_offset == g_rtc_offset) {
+        return;
+    }
+    g_syncing_rtc = true;
+    int32_t y = 0;
+    uint32_t m = 0, d = 0, hh = 0, mm = 0, ss = 0;
+    tzrule_epoch_to_civil(utc_sec + static_cast<int64_t>(desired_offset), &y, &m, &d, &hh, &mm, &ss, nullptr);
+    savanxp_realtime new_chip = {};
+    new_chip.year = static_cast<uint16_t>(y);
+    new_chip.month = static_cast<uint8_t>(m);
+    new_chip.day = static_cast<uint8_t>(d);
+    new_chip.hour = static_cast<uint8_t>(hh);
+    new_chip.minute = static_cast<uint8_t>(mm);
+    new_chip.second = static_cast<uint8_t>(ss);
+    new_chip.valid = y >= 1970 ? 1 : 0;
+    if (valid_chip_time(new_chip) && write_raw_time(new_chip)) {
+        g_rtc_offset = desired_offset;
+        (void)write_time_config(g_tz, g_rtc_mode, g_rtc_offset);
+    }
+    g_syncing_rtc = false;
+}
+
 } // namespace
 
 namespace rtc {
@@ -464,7 +493,14 @@ uint64_t epoch_seconds() {
         g_epoch_base_ns = timer::monotonic_ns();
         g_epoch_known = true;
     }
-    return g_epoch_base + (timer::monotonic_ms() - g_epoch_base_ms) / 1000u;
+    const uint64_t now_sec = g_epoch_base + (timer::monotonic_ms() - g_epoch_base_ms) / 1000u;
+    if (g_rtc_mode == SAVANXP_RTC_MODE_LOCAL && g_rule.has_dst && !g_syncing_rtc) {
+        const int32_t desired_offset = tzrule_offset_at(&g_rule, static_cast<int64_t>(now_sec), nullptr, nullptr);
+        if (desired_offset != g_rtc_offset) {
+            sync_local_rtc_for_utc(static_cast<int64_t>(now_sec));
+        }
+    }
+    return now_sec;
 }
 
 uint64_t epoch_ns() {
@@ -551,6 +587,18 @@ void initialize_timezone(bool disk_mounted) {
         }
     }
 
+    if (disk_mounted && g_rtc_mode == SAVANXP_RTC_MODE_LOCAL && g_rule.has_dst) {
+        savanxp_realtime utc_now = {};
+        if (read_time(&utc_now) && utc_now.valid != 0) {
+            const int64_t utc_sec = tzrule_civil_to_epoch(
+                utc_now.year, utc_now.month, utc_now.day,
+                utc_now.hour, utc_now.minute, utc_now.second);
+            sync_local_rtc_for_utc(utc_sec);
+        }
+        console::printf("time: warning: local RTC mode with DST zone %s may conflict with other OSes\n",
+                        g_tz);
+    }
+
     g_epoch_known = false;
     console::printf("time: zone %s, rtc %s\n",
                     g_tz, g_rtc_mode == SAVANXP_RTC_MODE_LOCAL ? "local" : "utc");
@@ -560,7 +608,7 @@ void get_timezone(savanxp_timezone& out) {
     memset(&out, 0, sizeof(out));
     strcpy(out.tz, g_tz);
     out.rtc_mode = g_rtc_mode;
-    out.offset_sec = g_rule.std_offset_sec;
+    out.offset_sec = tzrule_offset_at(&g_rule, static_cast<int64_t>(epoch_seconds()), nullptr, nullptr);
 }
 
 int set_timezone(const savanxp_timezone& value) {
@@ -584,15 +632,26 @@ int set_timezone(const savanxp_timezone& value) {
         return sx::negative_error(SX_EINVAL);
     }
 
-    const int32_t new_rtc_offset =
-        value.rtc_mode == SAVANXP_RTC_MODE_LOCAL ? new_rule.std_offset_sec : 0;
+    int32_t new_rtc_offset = 0;
+    savanxp_realtime utc_now = {};
+    bool have_utc = false;
+    if (value.rtc_mode == SAVANXP_RTC_MODE_LOCAL) {
+        if (read_time(&utc_now) && utc_now.valid != 0) {
+            have_utc = true;
+            const int64_t utc_sec = tzrule_civil_to_epoch(
+                utc_now.year, utc_now.month, utc_now.day,
+                utc_now.hour, utc_now.minute, utc_now.second);
+            new_rtc_offset = tzrule_offset_at(&new_rule, utc_sec, nullptr, nullptr);
+        } else {
+            new_rtc_offset = new_rule.std_offset_sec;
+        }
+    }
 
     savanxp_realtime old_chip = {};
     savanxp_realtime new_chip = {};
     const bool chip_changes = new_rtc_offset != g_rtc_offset;
     if (chip_changes) {
-        savanxp_realtime utc_now = {};
-        if (!read_time(&utc_now)) {
+        if (!have_utc && !read_time(&utc_now)) {
             return sx::negative_error(SX_EIO);
         }
         old_chip = shift_realtime(utc_now, g_rtc_offset);

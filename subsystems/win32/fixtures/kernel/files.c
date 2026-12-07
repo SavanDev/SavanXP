@@ -476,7 +476,7 @@ static void times(void) {
     const DWORD tz_id = GetTimeZoneInformation(&tzi);
     line("GetTimeZoneInformation agrees with bias");
     say_yes(tz_id != TIME_ZONE_ID_INVALID && tzi.StandardName[0] != 0 &&
-            (long long)tzi.Bias * 600000000ll == -bias);
+            (long long)(tzi.Bias + (tz_id == TIME_ZONE_ID_DAYLIGHT ? tzi.DaylightBias : 0)) * 600000000ll == -bias);
 }
 
 void __stdcall start(void) {

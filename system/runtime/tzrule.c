@@ -14,6 +14,18 @@ static bool is_quoted_abbr_char(char ch) {
     return is_ascii_alpha(ch) || is_ascii_digit(ch) || ch == '+' || ch == '-';
 }
 
+static bool is_leap_year(int32_t year) {
+    return (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+}
+
+static uint32_t days_in_month(int32_t year, uint32_t month) {
+    static const uint8_t days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (month == 2u && is_leap_year(year)) {
+        return 29u;
+    }
+    return days[month - 1u];
+}
+
 static int parse_two_digits_exact(const char** cursor, int max_value, int* out) {
     const char* p = *cursor;
     if (!is_ascii_digit(p[0]) || !is_ascii_digit(p[1])) {
@@ -24,6 +36,26 @@ static int parse_two_digits_exact(const char** cursor, int max_value, int* out) 
         return -TZRULE_EINVAL;
     }
     *cursor = p + 2;
+    *out = val;
+    return 0;
+}
+
+static int parse_uint(const char** cursor, int max_digits, int min_val, int max_val, int* out) {
+    const char* p = *cursor;
+    if (!is_ascii_digit(*p)) {
+        return -TZRULE_EINVAL;
+    }
+    int val = 0;
+    int digits = 0;
+    while (is_ascii_digit(*p) && digits < max_digits) {
+        val = val * 10 + (*p - '0');
+        p++;
+        digits++;
+    }
+    if (is_ascii_digit(*p) || val < min_val || val > max_val) {
+        return -TZRULE_EINVAL;
+    }
+    *cursor = p;
     *out = val;
     return 0;
 }
@@ -112,6 +144,124 @@ static int parse_offset(const char** cursor, int32_t* east_offset_sec_out) {
     return 0;
 }
 
+static int parse_trans_time(const char** cursor, int32_t* time_sec_out) {
+    const char* p = *cursor;
+    if (*p != '/') {
+        *time_sec_out = 7200; /* 02:00:00 default */
+        return 0;
+    }
+    p++;
+
+    int sign = 1;
+    if (*p == '+') {
+        p++;
+    } else if (*p == '-') {
+        sign = -1;
+        p++;
+    }
+
+    int hours = 0;
+    if (parse_uint(&p, 3, 0, 167, &hours) != 0) {
+        return -TZRULE_EINVAL;
+    }
+
+    int minutes = 0;
+    int seconds = 0;
+    if (*p == ':') {
+        p++;
+        if (parse_two_digits_exact(&p, 59, &minutes) != 0) {
+            return -TZRULE_EINVAL;
+        }
+        if (*p == ':') {
+            p++;
+            if (parse_two_digits_exact(&p, 59, &seconds) != 0) {
+                return -TZRULE_EINVAL;
+            }
+        }
+    }
+
+    *time_sec_out = sign * ((int32_t)hours * 3600 + (int32_t)minutes * 60 + (int32_t)seconds);
+    *cursor = p;
+    return 0;
+}
+
+static int parse_transition(const char** cursor, struct tzrule_transition* out) {
+    const char* p = *cursor;
+    if (*p == 'M') {
+        p++;
+        int month = 0;
+        int week = 0;
+        int weekday = 0;
+        if (parse_uint(&p, 2, 1, 12, &month) != 0 || *p != '.') {
+            return -TZRULE_EINVAL;
+        }
+        p++;
+        if (parse_uint(&p, 1, 1, 5, &week) != 0 || *p != '.') {
+            return -TZRULE_EINVAL;
+        }
+        p++;
+        if (parse_uint(&p, 1, 0, 6, &weekday) != 0) {
+            return -TZRULE_EINVAL;
+        }
+        out->kind = TZRULE_TRANS_MWD;
+        out->month = (uint8_t)month;
+        out->week = (uint8_t)week;
+        out->weekday = (uint8_t)weekday;
+        out->day = 0;
+    } else if (*p == 'J') {
+        p++;
+        int day = 0;
+        if (parse_uint(&p, 3, 1, 365, &day) != 0) {
+            return -TZRULE_EINVAL;
+        }
+        out->kind = TZRULE_TRANS_J1;
+        out->day = (uint16_t)day;
+    } else if (is_ascii_digit(*p)) {
+        int day = 0;
+        if (parse_uint(&p, 3, 0, 365, &day) != 0) {
+            return -TZRULE_EINVAL;
+        }
+        out->kind = TZRULE_TRANS_J0;
+        out->day = (uint16_t)day;
+    } else {
+        return -TZRULE_EINVAL;
+    }
+
+    if (parse_trans_time(&p, &out->time_sec) != 0) {
+        return -TZRULE_EINVAL;
+    }
+    *cursor = p;
+    return 0;
+}
+
+static int64_t transition_utc(int32_t year, const struct tzrule_transition* tr,
+                              int32_t active_offset_sec) {
+    int64_t day_epoch = 0;
+    if (tr->kind == TZRULE_TRANS_MWD) {
+        const int64_t first_days = tzrule_days_from_civil(year, tr->month, 1u);
+        uint32_t first_wday = 0;
+        tzrule_civil_from_days(first_days, NULL, NULL, NULL, &first_wday);
+        const uint32_t delta = ((uint32_t)tr->weekday + 7u - first_wday) % 7u;
+        uint32_t day = 1u + delta + (uint32_t)(tr->week - 1u) * 7u;
+        const uint32_t dim = days_in_month(year, tr->month);
+        if (day > dim) {
+            day -= 7u;
+        }
+        day_epoch = tzrule_civil_to_epoch(year, tr->month, day, 0u, 0u, 0u);
+    } else if (tr->kind == TZRULE_TRANS_J1) {
+        uint32_t zero_based = (uint32_t)(tr->day - 1u);
+        if (is_leap_year(year) && tr->day >= 60u) {
+            zero_based += 1u;
+        }
+        day_epoch = tzrule_civil_to_epoch(year, 1u, 1u, 0u, 0u, 0u) +
+                    (int64_t)zero_based * 86400;
+    } else {
+        day_epoch = tzrule_civil_to_epoch(year, 1u, 1u, 0u, 0u, 0u) +
+                    (int64_t)tr->day * 86400;
+    }
+    return day_epoch + (int64_t)tr->time_sec - (int64_t)active_offset_sec;
+}
+
 int tzrule_parse(const char* tz, struct tzrule* out) {
     if (tz == NULL || out == NULL) {
         return -TZRULE_EINVAL;
@@ -141,10 +291,27 @@ int tzrule_parse(const char* tz, struct tzrule* out) {
         return -TZRULE_EINVAL;
     }
 
-    /* Phase T1 accepts fixed-offset zones only; any DST suffix or trailing
-     * characters are rejected with -EINVAL. */
     if (*p != '\0') {
-        return -TZRULE_EINVAL;
+        if (parse_abbr(&p, parsed.dst_abbr, sizeof(parsed.dst_abbr)) != 0) {
+            return -TZRULE_EINVAL;
+        }
+        if (*p == ',') {
+            parsed.dst_offset_sec = parsed.std_offset_sec + 3600;
+        } else if (parse_offset(&p, &parsed.dst_offset_sec) != 0) {
+            return -TZRULE_EINVAL;
+        }
+        if (*p != ',') {
+            return -TZRULE_EINVAL;
+        }
+        p++;
+        if (parse_transition(&p, &parsed.dst_start) != 0 || *p != ',') {
+            return -TZRULE_EINVAL;
+        }
+        p++;
+        if (parse_transition(&p, &parsed.dst_end) != 0 || *p != '\0') {
+            return -TZRULE_EINVAL;
+        }
+        parsed.has_dst = true;
     }
 
     *out = parsed;
@@ -153,7 +320,6 @@ int tzrule_parse(const char* tz, struct tzrule* out) {
 
 int32_t tzrule_offset_at(const struct tzrule* rule, int64_t utc_sec,
                          bool* is_dst_out, const char** abbr_out) {
-    (void)utc_sec;
     if (rule == NULL) {
         if (is_dst_out != NULL) {
             *is_dst_out = false;
@@ -163,28 +329,98 @@ int32_t tzrule_offset_at(const struct tzrule* rule, int64_t utc_sec,
         }
         return 0;
     }
+
+    if (!rule->has_dst) {
+        if (is_dst_out != NULL) {
+            *is_dst_out = false;
+        }
+        if (abbr_out != NULL) {
+            *abbr_out = rule->std_abbr;
+        }
+        return rule->std_offset_sec;
+    }
+
+    int32_t y = 1970;
+    tzrule_epoch_to_civil(utc_sec, &y, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    const bool southern =
+        transition_utc(y, &rule->dst_start, rule->std_offset_sec) >
+        transition_utc(y, &rule->dst_end, rule->dst_offset_sec);
+
+    bool in_dst = false;
+    for (int32_t k = y - 1; k <= y + 1; ++k) {
+        const int64_t s = transition_utc(k, &rule->dst_start, rule->std_offset_sec);
+        const int64_t e = transition_utc(southern ? k + 1 : k, &rule->dst_end, rule->dst_offset_sec);
+        if (utc_sec >= s && utc_sec < e) {
+            in_dst = true;
+            break;
+        }
+    }
+
     if (is_dst_out != NULL) {
-        *is_dst_out = false;
+        *is_dst_out = in_dst;
     }
     if (abbr_out != NULL) {
-        *abbr_out = rule->std_abbr;
+        *abbr_out = in_dst ? rule->dst_abbr : rule->std_abbr;
     }
-    return rule->std_offset_sec;
+    return in_dst ? rule->dst_offset_sec : rule->std_offset_sec;
 }
 
 int tzrule_local_to_utc(const struct tzrule* rule, int64_t local_naive_sec,
                         int is_dst_hint, int64_t* utc_sec_out,
                         int32_t* offset_out, bool* is_dst_out) {
-    (void)is_dst_hint;
     if (rule == NULL || utc_sec_out == NULL) {
         return -TZRULE_EINVAL;
     }
-    *utc_sec_out = local_naive_sec - (int64_t)rule->std_offset_sec;
+    if (!rule->has_dst) {
+        *utc_sec_out = local_naive_sec - (int64_t)rule->std_offset_sec;
+        if (offset_out != NULL) {
+            *offset_out = rule->std_offset_sec;
+        }
+        if (is_dst_out != NULL) {
+            *is_dst_out = false;
+        }
+        return 0;
+    }
+
+    const int64_t cand_std = local_naive_sec - (int64_t)rule->std_offset_sec;
+    const int64_t cand_dst = local_naive_sec - (int64_t)rule->dst_offset_sec;
+
+    bool std_is_dst = false;
+    bool dst_is_dst = false;
+    (void)tzrule_offset_at(rule, cand_std, &std_is_dst, NULL);
+    (void)tzrule_offset_at(rule, cand_dst, &dst_is_dst, NULL);
+
+    const bool std_valid = !std_is_dst;
+    const bool dst_valid = dst_is_dst;
+
+    int64_t chosen = cand_std;
+    if (std_valid && !dst_valid) {
+        chosen = cand_std;
+    } else if (dst_valid && !std_valid) {
+        chosen = cand_dst;
+    } else if (std_valid && dst_valid) {
+        /* Repeated autumn hour (fold): -1 picks the earlier instant, like glibc. */
+        if (is_dst_hint > 0) {
+            chosen = cand_dst;
+        } else if (is_dst_hint == 0) {
+            chosen = cand_std;
+        } else {
+            chosen = cand_dst < cand_std ? cand_dst : cand_std;
+        }
+    } else {
+        /* Missing spring hour (gap): shift forward into the valid side. */
+        chosen = (is_dst_hint > 0) ? cand_dst : cand_std;
+    }
+
+    bool final_is_dst = false;
+    const int32_t final_offset = tzrule_offset_at(rule, chosen, &final_is_dst, NULL);
+    *utc_sec_out = chosen;
     if (offset_out != NULL) {
-        *offset_out = rule->std_offset_sec;
+        *offset_out = final_offset;
     }
     if (is_dst_out != NULL) {
-        *is_dst_out = false;
+        *is_dst_out = final_is_dst;
     }
     return 0;
 }

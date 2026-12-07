@@ -430,15 +430,22 @@ uint32_t sxw_service(sxw_services *s, uint32_t thread, uint32_t guest_esp) {
         for (size_t i = 0; i < sizeof(*out); ++i) {
             raw[i] = 0;
         }
+        bool in_dst = false;
+        (void)tzrule_offset_at(&rule, (int64_t)guest_time(s), &in_dst, 0);
         out->bias_minutes = -(rule.std_offset_sec / 60);
         out->standard_bias = 0;
-        out->daylight_bias = 0;
-        out->has_dst = rule.has_dst ? 1u : 0u;
+        out->daylight_bias = rule.has_dst ? (rule.std_offset_sec - rule.dst_offset_sec) / 60 : 0;
+        out->has_dst = (rule.has_dst ? 1u : 0u) | (in_dst ? 2u : 0u);
         for (size_t i = 0; i + 1u < sizeof(out->tz) && tz_buf[i] != 0; ++i) {
             out->tz[i] = tz_buf[i];
         }
         for (size_t i = 0; i + 1u < sizeof(out->std_abbr) && rule.std_abbr[i] != 0; ++i) {
             out->std_abbr[i] = rule.std_abbr[i];
+        }
+        if (rule.has_dst) {
+            for (size_t i = 0; i + 1u < sizeof(out->dst_abbr) && rule.dst_abbr[i] != 0; ++i) {
+                out->dst_abbr[i] = rule.dst_abbr[i];
+            }
         }
         return 0u;
     }

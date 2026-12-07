@@ -143,7 +143,7 @@ BOOL WINAPI FileTimeToLocalFileTime(const FILETIME *lpFileTime, LPFILETIME lpLoc
     sxw_timezone_info info;
     long long bias_minutes = 0;
     if (query_timezone(&info) == 0) {
-        bias_minutes = (long long)info.bias_minutes;
+        bias_minutes = (long long)info.bias_minutes + ((info.has_dst & 2u) ? (long long)info.daylight_bias : 0ll);
     }
     const u64 utc = ((u64)lpFileTime->dwHighDateTime << 32) | lpFileTime->dwLowDateTime;
     const u64 local = (u64)((long long)utc - bias_minutes * 600000000ll);
@@ -160,7 +160,7 @@ BOOL WINAPI LocalFileTimeToFileTime(const FILETIME *lpLocalFileTime, LPFILETIME 
     sxw_timezone_info info;
     long long bias_minutes = 0;
     if (query_timezone(&info) == 0) {
-        bias_minutes = (long long)info.bias_minutes;
+        bias_minutes = (long long)info.bias_minutes + ((info.has_dst & 2u) ? (long long)info.daylight_bias : 0ll);
     }
     const u64 local = ((u64)lpLocalFileTime->dwHighDateTime << 32) | lpLocalFileTime->dwLowDateTime;
     const u64 utc = (u64)((long long)local + bias_minutes * 600000000ll);
@@ -188,5 +188,8 @@ DWORD WINAPI GetTimeZoneInformation(LPTIME_ZONE_INFORMATION lpTimeZoneInformatio
     lpTimeZoneInformation->DaylightBias = (LONG)info.daylight_bias;
     ascii_to_utf16(info.std_abbr, lpTimeZoneInformation->StandardName, 32u);
     ascii_to_utf16(info.dst_abbr, lpTimeZoneInformation->DaylightName, 32u);
-    return info.has_dst ? TIME_ZONE_ID_STANDARD : TIME_ZONE_ID_UNKNOWN;
+    if ((info.has_dst & 1u) == 0u) {
+        return TIME_ZONE_ID_UNKNOWN;
+    }
+    return (info.has_dst & 2u) ? TIME_ZONE_ID_DAYLIGHT : TIME_ZONE_ID_STANDARD;
 }

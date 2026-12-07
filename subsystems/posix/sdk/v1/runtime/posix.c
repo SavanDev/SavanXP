@@ -4516,7 +4516,7 @@ static long sx_floor_div(long numerator, long denominator) {
 static char g_tz_std_abbr[TZRULE_ABBR_MAX] = "UTC";
 static char g_tz_dst_abbr[TZRULE_ABBR_MAX] = "UTC";
 static char g_tz_source[TZRULE_TZ_MAX] = "";
-static struct tzrule g_tz_rule = {"UTC", 0, 0};
+static struct tzrule g_tz_rule = {.std_abbr = "UTC"};
 static int g_tz_initialized = 0;
 static int g_tz_from_kernel = 0;
 
@@ -4533,10 +4533,16 @@ static void sx_apply_tz_string(const char* tz_str) {
     g_tz_rule = parsed;
     for (i = 0; i + 1 < sizeof(g_tz_std_abbr) && g_tz_rule.std_abbr[i] != 0; ++i) {
         g_tz_std_abbr[i] = g_tz_rule.std_abbr[i];
-        g_tz_dst_abbr[i] = g_tz_rule.std_abbr[i];
     }
     g_tz_std_abbr[i] = 0;
-    g_tz_dst_abbr[i] = 0;
+    {
+        const char* dst_src = g_tz_rule.has_dst ? g_tz_rule.dst_abbr : g_tz_rule.std_abbr;
+        size_t j = 0;
+        for (; j + 1 < sizeof(g_tz_dst_abbr) && dst_src[j] != 0; ++j) {
+            g_tz_dst_abbr[j] = dst_src[j];
+        }
+        g_tz_dst_abbr[j] = 0;
+    }
     tzname[0] = g_tz_std_abbr;
     tzname[1] = g_tz_dst_abbr;
     timezone = -(long)g_tz_rule.std_offset_sec;
