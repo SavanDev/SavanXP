@@ -37,6 +37,10 @@
 #include "kernel/console.hpp"
 #include "kernel/fat.hpp"
 #include "kernel/fat_diskio.hpp"
+
+#include "kernel/rtc.hpp"
+extern "C" uint32_t get_fattime(void);
+void sxfs_host_set_timezone_offset(int32_t offset_sec);
 #include "kernel/fs.hpp"
 #include "kernel/heap.hpp"
 #include "kernel/vfs.hpp"
@@ -661,6 +665,25 @@ void dates_convert() {
     const uint32_t early = fat_disk::fat_time(0);
     check(early == ((1u << 5 | 1u) << 16), "before 1980 clamps to 1980-01-01");
     check(fat_disk::epoch_seconds(0, 0) == 0, "a zero date is no date");
+
+    /* T5: FAT stamps hold local time while SavanXP reads back UTC mtime. */
+    const uint64_t utc_now = rtc::epoch_seconds();
+    sxfs_host_set_timezone_offset(-10800);
+    const uint32_t neg_stamp = get_fattime();
+    check(neg_stamp == fat_disk::fat_time(utc_now - 10800u),
+          "FAT stamp in <-03>3 holds local time");
+    check(fat_disk::epoch_seconds(static_cast<uint16_t>(neg_stamp >> 16),
+                                  static_cast<uint16_t>(neg_stamp & 0xffffu)) == (utc_now & ~1ull),
+          "FAT mtime in <-03>3 reads back as UTC");
+
+    sxfs_host_set_timezone_offset(3600);
+    const uint32_t pos_stamp = get_fattime();
+    check(pos_stamp == fat_disk::fat_time(utc_now + 3600u),
+          "FAT stamp in CET-1 holds local time");
+    check(fat_disk::epoch_seconds(static_cast<uint16_t>(pos_stamp >> 16),
+                                  static_cast<uint16_t>(pos_stamp & 0xffffu)) == (utc_now & ~1ull),
+          "FAT mtime in CET-1 reads back as UTC");
+    sxfs_host_set_timezone_offset(0);
 }
 
 } // namespace

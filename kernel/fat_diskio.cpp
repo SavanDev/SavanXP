@@ -113,8 +113,10 @@ uint64_t epoch_seconds(uint16_t date, uint16_t time) {
     const uint32_t hours = (time >> 11) & 0x1f;
     const uint32_t minutes = (time >> 5) & 0x3f;
     const uint32_t seconds = (time & 0x1f) * 2u;
-    return static_cast<uint64_t>(days_from_civil(year, month, day)) * 86400u +
-        hours * 3600u + minutes * 60u + seconds;
+    const int64_t local_naive = static_cast<int64_t>(days_from_civil(year, month, day)) * 86400 +
+        static_cast<int64_t>(hours) * 3600 + static_cast<int64_t>(minutes) * 60 +
+        static_cast<int64_t>(seconds);
+    return rtc::timezone_local_to_utc(local_naive);
 }
 
 } // namespace fat_disk
@@ -181,7 +183,12 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE command, void* buffer) {
 }
 
 DWORD get_fattime(void) {
-    return fat_disk::fat_time(rtc::epoch_seconds());
+    const uint64_t utc_now = rtc::epoch_seconds();
+    if (utc_now == 0) {
+        return fat_disk::fat_time(0);
+    }
+    const int64_t local_sec = static_cast<int64_t>(utc_now) + rtc::timezone_offset_at(utc_now);
+    return fat_disk::fat_time(local_sec > 0 ? static_cast<uint64_t>(local_sec) : 0);
 }
 
 void* ff_memalloc(UINT size) {

@@ -8,6 +8,11 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **FAT timestamps in local time (`T5`).** `get_fattime()` and
+  `fat_disk::epoch_seconds()` convert through the active system time zone
+  offset so FAT volumes interoperate with Windows while keeping SavanXP
+  `mtime` values in UTC.
+
 - **Desktop taskbar clock and calendar in local time (`T4`).** Updated
   `desktop_realtime` to format local time via `tzset()` / `localtime_r()`, so
   the taskbar clock and calendar "today" highlight follow the system time zone.

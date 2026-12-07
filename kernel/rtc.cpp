@@ -625,4 +625,16 @@ void drop_epoch_cache() {
     g_epoch_known = false;
 }
 
+int32_t timezone_offset_at(uint64_t utc_seconds) {
+    return tzrule_offset_at(&g_rule, static_cast<int64_t>(utc_seconds), nullptr, nullptr);
+}
+
+uint64_t timezone_local_to_utc(int64_t local_naive_seconds) {
+    int64_t utc_sec = 0;
+    if (tzrule_local_to_utc(&g_rule, local_naive_seconds, -1, &utc_sec, nullptr, nullptr) != 0) {
+        return local_naive_seconds > 0 ? static_cast<uint64_t>(local_naive_seconds) : 0;
+    }
+    return utc_sec > 0 ? static_cast<uint64_t>(utc_sec) : 0;
+}
+
 } // namespace rtc

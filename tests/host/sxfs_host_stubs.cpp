@@ -396,10 +396,28 @@ bool sync_all() {
 // --- rtc:: ------------------------------------------------------------------
 // A fixed date: the volume tests compare metadata, not times.
 
+namespace {
+int32_t g_host_tz_offset = 0;
+} // namespace
+
+void sxfs_host_set_timezone_offset(int32_t offset_sec) {
+    g_host_tz_offset = offset_sec;
+}
+
 namespace rtc {
 
 uint64_t epoch_seconds() {
     return 1700000000u;
+}
+
+int32_t timezone_offset_at(uint64_t utc_seconds) {
+    (void)utc_seconds;
+    return g_host_tz_offset;
+}
+
+uint64_t timezone_local_to_utc(int64_t local_naive_seconds) {
+    const int64_t utc_sec = local_naive_seconds - static_cast<int64_t>(g_host_tz_offset);
+    return utc_sec > 0 ? static_cast<uint64_t>(utc_sec) : 0;
 }
 
 } // namespace rtc
