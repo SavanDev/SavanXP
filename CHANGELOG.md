@@ -44,6 +44,9 @@ changes not released yet; each released version has its own file in
   persistence, `local` CMOS RTC mode, and `SXN_SYS_TIMEZONE_*` /
   `SAVANXP_SYS_TIMEZONE_*` syscalls (`sxn_timezone_get`, `sxn_timezone_set`).
 
+- **POSIX `setenv` and `unsetenv`.** Any name, seen by `getenv` and in
+  `environ`; a `TZ` set this way overrides the system zone for the process.
+
 - **xterm can start its own Linux shell.** SSLX can fork and exec a child,
   wire its descriptors, and attach it to a controlling pseudoterminal.
   Basic job control, resize notifications, and terminal hangup work in xterm.

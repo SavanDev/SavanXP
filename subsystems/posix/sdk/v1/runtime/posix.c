@@ -1902,76 +1902,150 @@ int sx_abs(int value) {
     return value < 0 ? -value : value;
 }
 
-static char g_tz_env[TZRULE_TZ_MAX] = "";
-static int g_tz_env_set = 0;
+/* setenv and unsetenv edit a copy of environ that the runtime owns. PATH,
+ * TERM and HOME keep answering from the runtime's own values until a
+ * program sets or removes them; every other name is answered from environ. */
+#define SX_ENV_CAPACITY 64
+static char* g_env_vector[SX_ENV_CAPACITY + 1];
+static unsigned char g_env_owned[SX_ENV_CAPACITY];
+static int g_env_ready = 0;
+static unsigned g_env_builtin_touched = 0; /* bit 0 PATH, 1 TERM, 2 HOME */
 
-char* sx_getenv(const char* name) {
-    if (name == 0) {
-        return 0;
-    }
-    if (strcmp(name, "TZ") == 0) {
-        return g_tz_env_set ? g_tz_env : 0;
-    }
+static int sx_env_builtin_bit(const char* name) {
     if (strcmp(name, "PATH") == 0) {
-        return g_path_env;
+        return 1;
     }
     if (strcmp(name, "TERM") == 0) {
-        return (char*)"savanxp";
+        return 2;
     }
     if (strcmp(name, "HOME") == 0) {
-        return (char*)savanxp_profile_dir();
+        return 4;
     }
     return 0;
 }
 
-int sx_setenv(const char* name, const char* value, int overwrite) {
+static int sx_env_valid_name(const char* name) {
     size_t i = 0;
-    if (name == 0 || name[0] == 0 || value == 0) {
-        errno = SAVANXP_EINVAL;
-        return -1;
+    if (name == 0 || name[0] == 0) {
+        return 0;
     }
     for (i = 0; name[i] != 0; ++i) {
         if (name[i] == '=') {
-            errno = SAVANXP_EINVAL;
-            return -1;
-        }
-    }
-    if (strcmp(name, "TZ") == 0) {
-        if (g_tz_env_set && !overwrite) {
             return 0;
         }
-        for (i = 0; i + 1 < sizeof(g_tz_env) && value[i] != 0; ++i) {
-            g_tz_env[i] = value[i];
-        }
-        if (value[i] != 0) {
-            errno = SAVANXP_EINVAL;
-            return -1;
-        }
-        g_tz_env[i] = 0;
-        g_tz_env_set = 1;
-        return 0;
     }
-    errno = SAVANXP_EINVAL;
+    return 1;
+}
+
+static void sx_env_prepare(void) {
+    size_t count = 0;
+    if (g_env_ready) {
+        return;
+    }
+    while (environ != 0 && environ[count] != 0 && count < SX_ENV_CAPACITY) {
+        g_env_vector[count] = environ[count];
+        g_env_owned[count] = 0;
+        ++count;
+    }
+    g_env_vector[count] = 0;
+    environ = g_env_vector;
+    g_env_ready = 1;
+}
+
+/* Index of NAME=... in environ, or -1. */
+static int sx_env_find(const char* name) {
+    const size_t length = strlen(name);
+    int index = 0;
+    for (index = 0; environ != 0 && environ[index] != 0; ++index) {
+        if (strncmp(environ[index], name, length) == 0 && environ[index][length] == '=') {
+            return index;
+        }
+    }
     return -1;
 }
 
-int sx_unsetenv(const char* name) {
-    size_t i = 0;
-    if (name == 0 || name[0] == 0) {
+char* sx_getenv(const char* name) {
+    int bit = 0;
+    if (name == 0) {
+        return 0;
+    }
+    bit = sx_env_builtin_bit(name);
+    if (bit == 0 || (g_env_builtin_touched & (unsigned)bit) != 0) {
+        const int index = sx_env_find(name);
+        return index >= 0 ? environ[index] + strlen(name) + 1 : 0;
+    }
+    if (bit == 1) {
+        return g_path_env;
+    }
+    if (bit == 2) {
+        return (char*)"savanxp";
+    }
+    return (char*)savanxp_profile_dir();
+}
+
+int sx_setenv(const char* name, const char* value, int overwrite) {
+    size_t name_length = 0;
+    size_t value_length = 0;
+    char* entry = 0;
+    int index = 0;
+    if (!sx_env_valid_name(name) || value == 0) {
         errno = SAVANXP_EINVAL;
         return -1;
     }
-    for (i = 0; name[i] != 0; ++i) {
-        if (name[i] == '=') {
-            errno = SAVANXP_EINVAL;
-            return -1;
-        }
-    }
-    if (strcmp(name, "TZ") == 0) {
-        g_tz_env[0] = 0;
-        g_tz_env_set = 0;
+    sx_env_prepare();
+    index = sx_env_find(name);
+    if (index >= 0 && !overwrite) {
         return 0;
     }
+    if (index < 0 && sx_env_builtin_bit(name) != 0 &&
+        (g_env_builtin_touched & (unsigned)sx_env_builtin_bit(name)) == 0 && !overwrite) {
+        return 0; /* the runtime already answers a value for it */
+    }
+    name_length = strlen(name);
+    value_length = strlen(value);
+    entry = (char*)sx_malloc(name_length + value_length + 2);
+    if (entry == 0) {
+        errno = SAVANXP_ENOMEM;
+        return -1;
+    }
+    memcpy(entry, name, name_length);
+    entry[name_length] = '=';
+    memcpy(entry + name_length + 1, value, value_length + 1);
+    if (index < 0) {
+        for (index = 0; g_env_vector[index] != 0; ++index) {
+        }
+        if (index >= SX_ENV_CAPACITY) {
+            sx_free(entry);
+            errno = SAVANXP_ENOMEM;
+            return -1;
+        }
+        g_env_vector[index + 1] = 0;
+    } else if (g_env_owned[index]) {
+        sx_free(g_env_vector[index]);
+    }
+    g_env_vector[index] = entry;
+    g_env_owned[index] = 1;
+    g_env_builtin_touched |= (unsigned)sx_env_builtin_bit(name);
+    return 0;
+}
+
+int sx_unsetenv(const char* name) {
+    int index = 0;
+    if (!sx_env_valid_name(name)) {
+        errno = SAVANXP_EINVAL;
+        return -1;
+    }
+    sx_env_prepare();
+    while ((index = sx_env_find(name)) >= 0) {
+        if (g_env_owned[index]) {
+            sx_free(g_env_vector[index]);
+        }
+        for (; g_env_vector[index] != 0; ++index) {
+            g_env_vector[index] = g_env_vector[index + 1];
+            g_env_owned[index] = g_env_vector[index] != 0 ? g_env_owned[index + 1] : 0;
+        }
+    }
+    g_env_builtin_touched |= (unsigned)sx_env_builtin_bit(name);
     return 0;
 }
 

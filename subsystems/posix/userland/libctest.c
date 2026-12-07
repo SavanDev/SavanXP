@@ -551,6 +551,34 @@ static void test_time(void) {
  * double entero: el ABI (los argumentos en xmm0..7), la libm de runtime/math.c
  * y el formateo de stdio. Sin eso esto no linkeaba, no fallaba: cada operacion
  * quedaba como una llamada a un helper de soft-float que nadie define. */
+/* setenv and unsetenv for any name, reflected in getenv and environ. */
+static void test_environment(void) {
+    int found = 0;
+    char** entry = 0;
+    const char* home = getenv("HOME");
+    check(home != 0, "getenv HOME before any setenv");
+    check(getenv("SAVANXP_ENV_TEST") == 0, "an unset name reads as absent");
+    check(setenv("SAVANXP_ENV_TEST", "one", 1) == 0, "setenv a new name");
+    check(getenv("SAVANXP_ENV_TEST") != 0 && strcmp(getenv("SAVANXP_ENV_TEST"), "one") == 0,
+          "getenv reads what setenv wrote");
+    check(setenv("SAVANXP_ENV_TEST", "two", 0) == 0 &&
+          strcmp(getenv("SAVANXP_ENV_TEST"), "one") == 0, "overwrite 0 keeps the value");
+    check(setenv("SAVANXP_ENV_TEST", "two", 1) == 0 &&
+          strcmp(getenv("SAVANXP_ENV_TEST"), "two") == 0, "overwrite 1 replaces it");
+    for (entry = environ; entry != 0 && *entry != 0; ++entry) {
+        if (strcmp(*entry, "SAVANXP_ENV_TEST=two") == 0) {
+            found = 1;
+        }
+    }
+    check(found, "setenv shows in environ");
+    errno = 0;
+    check(setenv("BAD=NAME", "x", 1) == -1 && errno == EINVAL, "setenv refuses a name with =");
+    check(unsetenv("SAVANXP_ENV_TEST") == 0 && getenv("SAVANXP_ENV_TEST") == 0,
+          "unsetenv removes the name");
+    check(getenv("HOME") != 0 && strcmp(getenv("HOME"), home) == 0,
+          "unrelated names are untouched");
+}
+
 static void test_float(void) {
     char text[64] = {};
     char* end = 0;
@@ -673,6 +701,7 @@ int main(void) {
     test_reopen_and_realpath();
     test_scan();
     test_time();
+    test_environment();
     test_float();
     test_error_convention();
     test_directories();
