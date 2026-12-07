@@ -148,6 +148,12 @@ mode it only marks the chip rewrite due; `rtc::run_deferred()` does it from
 `storage_safe_point()` (process.cpp), at the start of the next system call
 or tick, file first and chip second, retrying a failed one a minute later.
 
+The zone, the mode, `rtc_offset` and the epoch cache have no lock of their
+own: the big kernel lock serializes every path that reaches them, and boot
+touches them before any other core schedules. `kernel/rtc.cpp` checks it on
+each entry (`require_serialized`) and panics with `rtc: time zone state
+reached without the kernel lock` when a caller has neither.
+
 ## Setting it: `date` and `SET_REALTIME`
 
 `SAVANXP_SYS_REALTIME` (37) reads the date into a `struct savanxp_realtime`

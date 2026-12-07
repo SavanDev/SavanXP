@@ -6,6 +6,8 @@
 #include "kernel/console.hpp"
 #include "kernel/credentials.hpp"
 #include "kernel/fs.hpp"
+#include "kernel/panic.hpp"
+#include "kernel/smp.hpp"
 #include "kernel/string.hpp"
 #include "kernel/sx.hpp"
 #include "kernel/timer.hpp"
@@ -174,7 +176,12 @@ uint64_t g_epoch_base_ns = 0;
 // Someone set the date since boot (civil_status).
 bool g_set_since_boot = false;
 
-// System time zone and CMOS RTC mode (owned by the kernel).
+// System time zone and CMOS RTC mode (owned by the kernel). Like the epoch
+// cache above, this state has no lock of its own: the big kernel lock
+// serializes every path that reaches it (system calls, the tick's
+// storage_safe_point, interrupts), and boot runs before the other cores.
+// require_serialized() turns a caller outside both into a panic instead of a
+// torn zone string or a chip rewritten twice.
 char g_tz[SAVANXP_TZ_CAPACITY] = "UTC0";
 // Zero offset and no DST, which is UTC0, until initialize_timezone() parses
 // the file at boot.
@@ -189,6 +196,14 @@ bool g_rtc_sync_pending = false;
 // After a failed rewrite (read-only root, chip stuck), when to try again.
 uint64_t g_rtc_sync_retry_ms = 0;
 constexpr uint64_t kRtcSyncRetryMs = 60000;
+
+// scheduling_count(), not online_count(): during boot the APs are online but
+// parked, and kernel_main runs without the lock (fs::attach stamps mtimes).
+void require_serialized() {
+    if (smp::scheduling_count() > 1 && !smp::kernel_locked_here()) {
+        panic("rtc: time zone state reached without the kernel lock");
+    }
+}
 
 bool valid_calendar_fields(const savanxp_realtime& value) {
     if (value.month == 0 || value.month > 12) {
@@ -492,6 +507,7 @@ bool valid_time(const savanxp_realtime& value) {
 }
 
 bool write_time(const savanxp_realtime& value) {
+    require_serialized();
     if (!valid_time(value)) {
         return false;
     }
@@ -500,6 +516,7 @@ bool write_time(const savanxp_realtime& value) {
 }
 
 uint64_t epoch_seconds() {
+    require_serialized();
     if (!g_epoch_known) {
         savanxp_realtime now = {};
         if (!read_time(&now) || now.valid == 0) {
@@ -527,6 +544,7 @@ uint64_t epoch_seconds() {
 }
 
 void run_deferred() {
+    require_serialized();
     if (!g_rtc_sync_pending || timer::monotonic_ms() < g_rtc_sync_retry_ms) {
         return;
     }
@@ -640,6 +658,7 @@ void initialize_timezone(bool disk_mounted) {
 }
 
 void get_timezone(savanxp_timezone& out) {
+    require_serialized();
     memset(&out, 0, sizeof(out));
     strcpy(out.tz, g_tz);
     out.rtc_mode = g_rtc_mode;
@@ -647,6 +666,7 @@ void get_timezone(savanxp_timezone& out) {
 }
 
 int set_timezone(const savanxp_timezone& value) {
+    require_serialized();
     if (value.rtc_mode != SAVANXP_RTC_MODE_UTC && value.rtc_mode != SAVANXP_RTC_MODE_LOCAL) {
         return sx::negative_error(SX_EINVAL);
     }
@@ -716,6 +736,7 @@ int set_timezone(const savanxp_timezone& value) {
 }
 
 int set_epoch_seconds(uint64_t utc_seconds) {
+    require_serialized();
     // Past 9999 the civil fields no longer fit; the chip ends at 2099 anyway.
     if (utc_seconds > 253402300799ull) {
         return sx::negative_error(SX_EINVAL);
@@ -741,10 +762,12 @@ void drop_epoch_cache() {
 }
 
 int32_t timezone_offset_at(uint64_t utc_seconds) {
+    require_serialized();
     return tzrule_offset_at(&g_rule, static_cast<int64_t>(utc_seconds), nullptr, nullptr);
 }
 
 uint64_t timezone_local_to_utc(int64_t local_naive_seconds) {
+    require_serialized();
     int64_t utc_sec = 0;
     if (tzrule_local_to_utc(&g_rule, local_naive_seconds, -1, &utc_sec, nullptr, nullptr) != 0) {
         return local_naive_seconds > 0 ? static_cast<uint64_t>(local_naive_seconds) : 0;
