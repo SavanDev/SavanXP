@@ -267,8 +267,8 @@ in Western European languages.
 | `gdi32.dll` | The matrix's twenty-seven: `GetStockObject`, `SelectObject`, `DeleteObject`, `CreateSolidBrush`, `SetBrushOrgEx`, `PatBlt`, `SetROP2`, `MoveToEx`, `LineTo`, `LineDDA`, `SetPixel`, `GetPixel`, `PtVisible`, `GetDeviceCaps`, `CreateFontW`, `TextOutW`, `SetTextColor`, `SetBkColor`, `GetTextExtentPoint32W`, `GetTextMetricsW`, `CreateCompatibleDC`, `DeleteDC`, `CreateCompatibleBitmap`, `BitBlt`, `StretchBlt`, `GetObjectA`, `GetDCOrgEx`; for WordPad, `GetObjectW` and `CreateFontIndirectW`; private: `SxwCreateSurfaceDC`, `SxwSurfaceOfDC`, `SxwCreateBitmapFromDIB`, `SxwSetBkMode` |
 | `user32.dll` | The matrix's sixty-two: windows and messages (classes, creation and destruction, showing, moving, enabling, focus, the message calls, painting, capture, keys, timers, the rectangle helpers, `DrawTextW`, `FrameRect`, `InvertRect`, `GetSysColor`, `SetCursorPos`, `ShowCursor`), resources (`LoadBitmapA` and `W`, `LoadStringW`, `LoadStringA`, `LoadIconW`, `LoadCursorW`, `LoadImageW`, `LoadAcceleratorsW`, `TranslateAcceleratorW`), menus (`GetMenu`, `EnableMenuItem`), dialogs (`DialogBoxParamW`, `EndDialog`, `GetDlgItem`, `CheckDlgButton`, `IsDlgButtonChecked`, `CheckRadioButton`, `MessageBoxW`) and `WinHelpW`; for WordPad, `GetSystemMetrics`, `GetSysColorBrush`, `RegisterClipboardFormatW`, `FindWindowW`, `GetActiveWindow`, `GetCursorPos`, `wsprintfW` and the rest of the rectangle helpers; the full list is `dlls/user32/user32.def`. Private: `SxwDialogBoxIndirectParamW` |
 | `shell32.dll` | `ShellAboutW` |
-| `comctl32.dll` | `InitCommonControlsEx`; the classes are registered when it loads, the status bar since WP8a ([Common controls](#common-controls)). Solitaire uses no common control |
-| `ole32.dll` | `OleInitialize`, `OleUninitialize`, `CoRegisterMessageFilter`, `CoTaskMemAlloc`, `CoTaskMemFree`: the minimum WordPad and MFC need ([WIN32_WORDPAD_ROADMAP.md](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md#ole-is-the-minimum-wordpad-and-mfc-need)) |
+| `comctl32.dll` | `InitCommonControlsEx`; the classes are registered when it loads, the status bar since WP8a, the toolbar and the tooltip since WP8b, with image lists (`ImageList_*`) ([Common controls](#common-controls)). Solitaire uses no common control |
+| `ole32.dll` | `OleInitialize`, `OleUninitialize`, `CoRegisterMessageFilter`, `CoTaskMemAlloc`, `CoTaskMemFree`, `CoLockObjectExternal`, `CoDisconnectObject`: the minimum WordPad and MFC need ([WIN32_WORDPAD_ROADMAP.md](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md#ole-is-the-minimum-wordpad-and-mfc-need)) |
 | `shlwapi.dll` | `PathFindFileNameW` |
 | `comdlg32.dll` | `PrintDlgW`, which finds no printer, and `CommDlgExtendedError` ([WordPad](#wordpad)) |
 | `msftedit.dll` | The `RICHEDIT50W` class, registered when it attaches, and `RichEditWndProc` ([RichEdit](#richedit)); the `IID_IRichEditOle`, `IID_IRichEditOleCallback`, `IID_ITextServices`, `IID_ITextHost` and `IID_ITextHost2` GUIDs |
@@ -1304,6 +1304,84 @@ outside the text included, are byte for byte that DLL's.
 Not written: icons in parts (`SB_SETICON`) and the tooltips of
 `SBARS_TOOLTIPS`, which WordPad does not use.
 
+### Toolbar, tooltips and image lists
+
+`toolbar.c`, `tooltip.c` and `imagelist.c` (WP8b), as `commctrl.exe` measured
+them on Windows XP RTM (`expected/commctrl.out`, byte for byte; SP3 answers
+the same). The fixture gives every toolbar and tooltip Liberation Sans at -11
+with `WM_SETFONT`, so sizes and pixels do not hang on the system's UI font,
+and its button texts use glyphs SSW draws as XP does (see "Text": a round
+capital such as O still parts by a pixel).
+
+- **Layout.** A top margin of 2; a button is 7 pixels wider than the wider
+  of its text and its bitmap, and 6 taller than the bitmap, plus the text's
+  height and one more when a button has text (16x15 bitmaps make 23x21
+  buttons without text). A separator's width is kept in `iBitmap` (8, with
+  `iString` -1); a hidden button has an empty rect; with `CCS_NORESIZE`
+  `TB_AUTOSIZE` lays the buttons out but leaves the window alone.
+- **Answers.** The button getters answer the state itself, not a BOOL
+  (`TB_ISBUTTONENABLED` is `TBSTATE_ENABLED`, 4); `TB_GETBUTTONTEXTW`
+  copies the text and answers its length. `TB_MAPACCELERATORW` asks the
+  parent first (`TBN_MAPACCELERATOR`), then looks for the letter after `&`,
+  then for a text's first letter, where two buttons sharing it send
+  `TBN_DUPACCELERATOR` and the first wins; it answers TRUE and stores the
+  command.
+- **Bitmaps.** `TB_ADDBITMAP` with `hInst` NULL takes `nID` as the
+  `HBITMAP` itself and leaves it the program's, as MFC's `CToolBar` hands
+  it over; `TB_REPLACEBITMAP` swaps a strip in place. A strip loaded from a
+  resource takes the system colours (black, dark grey, light grey and white
+  as `CreateMappedBitmap` maps them, and pure blue to `COLOR_HIGHLIGHT`),
+  and a strip's colour at (0,0) is drawn as nothing.
+- **Drawing.** Classic buttons: highlight above and left, dark shadow
+  below and right, shadow inside; a checked or pressed one sunken (dark
+  shadow and shadow above and left, highlight below and right) with its
+  bitmap and text one pixel down and right, a checked one over a one-pixel
+  highlight dither; a disabled one embossed (highlight one pixel down and
+  right, shadow over it, for every pixel that is neither face nor
+  highlight). The bitmap sits 3 below the top, centred across, the text
+  centred under it. A classic toolbar's separators are empty; a drop-down
+  button has no arrow without `TBSTYLE_EX_DRAWDDARROWS`.
+- **Notifications.** `NM_CUSTOMDRAW` `CDDS_PREPAINT` once per `WM_PAINT`
+  when the bar has buttons (per button and after when the answer asks;
+  `CDDS_PREERASE` only with `TBSTYLE_CUSTOMERASE`); `TB_CHANGEBITMAP` paints
+  at once. Pressing a button paints it and sends `TBN_BEGINDRAG` and
+  `NM_LDOWN`; releasing sends `NM_RELEASEDCAPTURE`, `TBN_ENDDRAG`, the
+  `WM_COMMAND` and `NM_CLICK`, then the button paints twice. A drop-down
+  button sends `TBN_DROPDOWN`, paints, `NM_LDOWN`, and `NM_CLICK` when
+  released. `TB_DELETEBUTTON` sends `TBN_DELETINGBUTTON`. Only a
+  `TBSTYLE_FLAT` toolbar sends `TBN_HOTITEMCHANGE`.
+- **Its tooltip.** With `TBSTYLE_TOOLTIPS` the tooltip is made when first
+  needed (the first mouse message, or `TB_GETTOOLTIPS`) and announced with
+  `NM_TOOLTIPSCREATED`. Its first tool is the toolbar window
+  (`TTF_IDISHWND`, no text); each button's is a callback, and
+  `TTN_GETDISPINFOW` comes to the toolbar, which passes it to its parent
+  with the command as `idFrom`.
+
+An image list's `rcImage` is the image's place in the strip (`i * cx`),
+`ImageList_SetIconSize` drops the images, as version 5 does,
+`ImageList_AddMasked` turns the image's transparent pixels black, and a
+normal draw with the background `CLR_NONE` goes through the mask like
+`ILD_TRANSPARENT`.
+
+The tooltip setters answer 0, `TTM_GETTEXTW` fills the text and answers 0,
+`TTM_HITTESTW` looks the tool up by window and id, `TTM_TRACKACTIVATE`
+answers 1 when it activates, and `TTM_DELTOOLW` answers 0 after deleting
+and keeps the current tool. Every tool added with `TTM_ADDTOOLW` carries
+the flag 0x40, as XP's do. A tool's notifications go to the window that
+holds it, with its id as `idFrom`. A callback's answer may come in `szText`
+alone (MFC writes it there), through `lpszText`, or as a string resource; a
+tool's text may be a resource id with `hinst`. A tool whose text is empty
+is never shown and does not become the current tool. The tip is a popup
+with a one-pixel `WS_BORDER`, its text 2 from the client's left and 1 from
+its top, the window 6 wider and 4 taller than the text and the margins;
+`TTM_ADJUSTRECT` answers -3,-2,+2,+1, which is not that geometry, as on XP.
+The tooltip takes `WM_SETFONT`. Showing a tip asks the text,
+`NM_CUSTOMDRAW` (measuring), `TTN_SHOW`, then the text and `NM_CUSTOMDRAW`
+for every paint: three the first time its window shows, one after.
+
+Not written: the standard strips (`HINST_COMMCTRL`), customization, the
+hot and disabled image lists' drawing, balloon tips and titles.
+
 ## The registry
 
 `HKEY_CURRENT_USER` is one text file per user, kept by the host
@@ -1387,6 +1465,7 @@ Each fixture is built here and runs unchanged on Windows XP.
 | `richstream.exe` | WP7c: `RICHEDIT50W` as for `richformat.exe`, with `WM_SETFONT`'s Liberation Sans. Text, UTF-16 and RTF streamed out, whole, by selection and to a callback that fails; text streamed in whole over formatted text, in pieces that split a CR LF, as UTF-16 and Windows-1252, by selection and undone, from a callback that fails, empty; RTF out of formatted text (every effect at once, the line spacing rules, a bullet, hidden text, a soft line break), whole and by selection; RTF documents read and shown (text, runs, paragraphs, the RTF written back): fonts and colours, escapes, groups to skip, paragraphs, a picture, an object, text that is not RTF, a document cut short, `\deff`, nothing, in pieces, and by selection; copy and paste of RTF. Each callback call is written with its size. "`richstream.exe corpus` FILES" reads each file as RTF, shows it, writes it and reads and writes that again | Microsoft's own `msftedit.dll` on Windows XP RTM: `expected/richstream.out` and, with the corpus of `fixtures/richstream/corpus/` (documents Windows XP's control and WordPad wrote, and one by hand), `expected/richstream-corpus.out`, status 0 |
 | `richfind.exe` | WP7d: `RICHEDIT50W` as for `richstream.exe`, without a font, the clipboard emptied first. Text found by `EM_FINDTEXT`, `EM_FINDTEXTW`, `EM_FINDTEXTEX` (with an ANSI and a wide string) and `EM_FINDTEXTEXW`, down and up, by case and whole word, in ranges of every shape, and every match in turn; Find Next, Replace and Replace All as MFC's `CRichEditView` does them, with `EM_EXGETSEL`, `EM_GETSELTEXT`, `EM_HIDESELECTION` and `EM_REPLACESEL`, and undo after; `EM_GETOLEINTERFACE`'s object, its references, interfaces and methods, kept past the window's end; a logging `IRichEditOleCallback` set, set again and set to NULL, through focus, copy, cut, paste, `EM_CANPASTE`, `EM_PASTESPECIAL`, pastes the callback refuses, the right button, `WM_CONTEXTMENU`, an `\object` read in and the window's end, the clipboard's `IDataObject` asked for its formats. The parent writes the notifications | Microsoft's own `msftedit.dll` on Windows XP RTM: `expected/richfind.out`, status 0 |
 | `statusbar.exe` | WP8a: `SPI_GETNONCLIENTMETRICS`; `msctls_statusbar32` in a resizable window, aligned by the control, at the top, without the grip style, placed as MFC places it, and in a child window the program resizes. Parts set and read back (borders, rectangles, texts and their types, past the end, none, too many), texts of every kind (plain, `SBT_NOBORDERS`, `SBT_POPOUT`, tabs, `SBT_NOTABPARSING`, owner-drawn), `WM_SETTEXT`, the simple mode, `SB_SETMINHEIGHT`, a font, `WM_NCHITTEST` across the grip, both buttons clicked and double-clicked on each part (mouse messages posted to it), and the control's pixels row by row with its texts empty. With `ink`, Liberation Sans at -11 and -20 in it and the box of each text's ink, left, centred, right, in three places, without tabs and in the simple mode. The parent writes `WM_NOTIFYFORMAT`, `WM_NOTIFY` and `WM_DRAWITEM` | Windows XP RTM's own `comctl32.dll`: `expected/statusbar.out` and `expected/statusbar-ink.out`, status 0 |
+| `commctrl.exe` | WP8b: Liberation Sans at -11 given to every toolbar and tooltip. Image lists: create, add a strip, draw normal and transparent, background, image info, icon size, duplicate, remove, and `ImageList_AddMasked` drawn both ways. `ToolbarWindow32`: bitmaps by resource and by handle (`TB_REPLACEBITMAP`), strings, buttons of every style, their rects, sizes and states, insert and delete, hide, `TB_CHANGEBITMAP`, `TB_MAPACCELERATORW`, clicks on a button and a drop-down (mouse messages posted to it), the whole bar's pixels with a plain, a checked, a disabled and a drop-down button, a bar drawn from an image list, and its tooltip's tools. `tooltips_class32`: tools by rect and callback, their info, texts, colours, delays, hit test, `TTM_ADJUSTRECT`, tracked tips and their pixels, texts answered in `szText` alone, by resource and empty, and the current tool kept across a delete. The parent writes `WM_COMMAND` and `WM_NOTIFY` | Windows XP RTM's own `comctl32.dll`: `expected/commctrl.out`, status 0 |
 
 The bytes Windows XP wrote are kept in `subsystems/win32/fixtures/expected/`
 (`-text` in `.gitattributes`: CRLF and Windows-1252 as they came). Both hosts'
@@ -1446,6 +1525,7 @@ these files built with Clang and lld 23.1.4:
 | `richstream.exe` | `b599dbe6afd040ccf6e6efeb501e882d15583f8e7f359a299a644ec05eba13d7` (2026-12-02, on the English Windows XP, with the user's `msftedit.dll` and the corpus beside it) |
 | `richfind.exe` | `7a20ee50ed8a7407cafd753668b64f3cec9308e98016fb01bbeaf1839dde68fd` (2026-12-02, on the English Windows XP, with the user's `msftedit.dll` beside it) |
 | `statusbar.exe` | `176aa18a84c4773fad113016f08c62052e01c99efd644457375a244573fd5a11` (2026-12-03, on the English Windows XP, its own `comctl32.dll`, with `LSANS.TTF` beside it) |
+| `commctrl.exe` | `d2f3b232867884d904170c052dbb79263084444820b716240b8c53c7352d05b0` (2026-12-07, on the English Windows XP RTM, its own `comctl32.dll`, with `LSANS.TTF` beside it) |
 
 A different compiler version may change the bytes, not the behaviour; when
 a fixture changes, it is run on Windows XP again and this table follows. The
@@ -1815,15 +1895,25 @@ and no handle (`SXN_SYS_PROTECT_VIEW`), and a process has 256 views. With
 the control loaded WordPad formats with `wsprintfW`, loads its bitmaps with
 `LoadBitmapW`, and asks its delay-loaded `comdlg32!PrintDlgW` for the
 default printer, which SavanXP does not have (D3: `PDERR_NODEFAULTPRN`, as
-Windows XP answers with none installed). It then shows MFC's own "Imposible
-crear el documento vacío" box, its first window: making the empty document
-fails further on, in what WP7d and WP9 bring (MFC's `CRichEditView` and
-`COleServerDoc`), and has not been traced yet.
+Windows XP answers with none installed).
+
+Since WP8b its first window is its own main window: the menus, the toolbar,
+the format bar, the ruler, the empty document and the status bar. What
+stood in the way was MFC's `CToolBar`, which hands `TB_ADDBITMAP` the strip
+as an `HBITMAP` (`hInst` NULL); while the toolbar refused it, the frame
+failed and MFC said "Imposible crear el documento vacío". The empty
+document, a `COleServerDoc`, then locks itself with the delay-loaded
+`ole32!CoLockObjectExternal`, which `ole32` keeps as Windows' stub manager
+does for an object no other apartment knows: one strong reference while it
+has external locks, told to its `IExternalConnection`, dropped on the last
+unlock that asks for it or by `CoDisconnectObject`.
 
 What the run reaches and is only declared is on the debug output. Up to
-that box it is `ole32!StringFromCLSID`, `user32!SetCursor`,
+the main window it is `ole32!StringFromCLSID`, `user32!SetCursor`,
 `kernel32!GetShortPathNameW`, `kernel32!FormatMessageW` and
-`user32!AdjustWindowRectEx`. WordPad's look for its Word converters next to
+`user32!AdjustWindowRectEx`, then, painting the bars,
+`gdi32!ExcludeClipRect`, `IntersectClipRect`, `SaveDC`, `SetViewportOrgEx`
+and `RestoreDC`, and `shell32!SHGetSpecialFolderPathW`. WordPad's look for its Word converters next to
 it (`GetFileAttributesW`) finds none, and it goes on without them.
 
 ## Solitaire

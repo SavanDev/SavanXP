@@ -572,6 +572,18 @@ control and `PropertySheetW`; 8d Find, Replace and Font; 8e Open, Save As,
   where XP's do in Liberation Sans (`win32-harness-test`, `win32-hello`;
   [WIN32.md](../../userland/WIN32.md#status-bar)). `user32` answers
   `SPI_GETNONCLIENTMETRICS`, which MFC makes the bar's font from.
+
+  **8b done (2026-12-07).** `commctrl.exe`, in Liberation Sans, drives
+  image lists, toolbars (strips by resource and by handle, every button
+  style and state, clicks, accelerators, the whole bar's pixels) and
+  tooltips (every kind of tool text, tracked tips, their pixels); SSW's
+  `ImageList_*`, `ToolbarWindow32` and `tooltips_class32` answer byte for
+  byte as Windows XP RTM's `comctl32.dll` did, notifications and pixels
+  included (`win32-harness-test`;
+  [WIN32.md](../../userland/WIN32.md#toolbar-tooltips-and-image-lists)).
+  With them WordPad shows its main window; `ole32` gained
+  `CoLockObjectExternal` and `CoDisconnectObject`, which MFC asks for
+  once the frame is up.
 - `comdlg32`: `ChooseFontW`; `FindTextW` and `ReplaceTextW`, modeless, with
   `FINDMSGSTRING`; `GetOpenFileNameW` and `GetSaveFileNameW`, drawn here
   (D2), with their list of types, `DEFAULTFORMATDIALOG` appended to Save

@@ -1,0 +1,9 @@
+// commctrl.exe's resources: the toolbar's bitmap strip, written by images.py
+// into the build directory, which is on llvm-rc's include path.
+
+1 BITMAP "strip.bmp"
+
+STRINGTABLE
+BEGIN
+    7 "resource tip"
+END

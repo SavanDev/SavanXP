@@ -1,5 +1,7 @@
 LIBRARY ole32.dll
 EXPORTS
+    CoDisconnectObject
+    CoLockObjectExternal
     CoRegisterMessageFilter
     CoTaskMemAlloc
     CoTaskMemFree

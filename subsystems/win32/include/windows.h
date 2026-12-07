@@ -717,6 +717,7 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 /* ---- user32 and gdi32 constants ------------------------------------------ */
 
 #define MAKEINTRESOURCEW(i) ((LPWSTR)(ULONG_PTR)(WORD)(i))
+#define IS_INTRESOURCE(r) ((((ULONG_PTR)(r)) >> 16) == 0)
 #define LOWORD(l) ((WORD)((DWORD)(l) & 0xffff))
 #define HIWORD(l) ((WORD)((DWORD)(l) >> 16))
 #define GET_X_LPARAM(l) ((int)(short)LOWORD(l))
@@ -1706,6 +1707,7 @@ typedef struct {
 SXW_KERNEL32_API HANDLE WINAPI GetStdHandle(DWORD nStdHandle);
 SXW_KERNEL32_API LPWSTR WINAPI GetCommandLineW(void);
 SXW_KERNEL32_API DWORD WINAPI GetModuleFileNameW(HMODULE hModule, LPWSTR lpFilename, DWORD nSize);
+SXW_KERNEL32_API HMODULE WINAPI GetModuleHandleW(LPCWSTR lpModuleName);
 SXW_KERNEL32_API void WINAPI GetStartupInfoA(LPSTARTUPINFOA lpStartupInfo);
 SXW_KERNEL32_API HMODULE WINAPI GetModuleHandleA(LPCSTR lpModuleName);
 SXW_KERNEL32_API HMODULE WINAPI LoadLibraryA(LPCSTR lpLibFileName);
@@ -1914,6 +1916,7 @@ SXW_USER32_API BOOL WINAPI GetWindowRect(HWND hWnd, LPRECT lpRect);
 SXW_USER32_API BOOL WINAPI ScreenToClient(HWND hWnd, LPPOINT lpPoint);
 SXW_USER32_API int WINAPI MapWindowPoints(HWND hWndFrom, HWND hWndTo, LPPOINT lpPoints, UINT cPoints);
 SXW_USER32_API HWND WINAPI WindowFromPoint(POINT Point);
+SXW_USER32_API BOOL WINAPI GetCursorPos(LPPOINT lpPoint);
 SXW_USER32_API HWND WINAPI ChildWindowFromPoint(HWND hWndParent, POINT Point);
 SXW_USER32_API BOOL WINAPI SetWindowPos(HWND hWnd, HWND hWndInsertAfter, int X, int Y, int cx, int cy,
                                         UINT uFlags);

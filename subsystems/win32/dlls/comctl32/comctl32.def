@@ -1,3 +1,21 @@
 LIBRARY comctl32.dll
 EXPORTS
     InitCommonControlsEx
+    ImageList_Add
+    ImageList_AddMasked
+    ImageList_Create
+    ImageList_Destroy
+    ImageList_Draw
+    ImageList_DrawEx
+    ImageList_Duplicate
+    ImageList_GetBkColor
+    ImageList_GetFlags
+    ImageList_GetIconSize
+    ImageList_GetImageCount
+    ImageList_GetImageInfo
+    ImageList_Remove
+    ImageList_Replace
+    ImageList_ReplaceIcon
+    ImageList_SetBkColor
+    ImageList_SetIconSize
+    ImageList_SetOverlayImage

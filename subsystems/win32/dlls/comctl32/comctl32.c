@@ -3,7 +3,8 @@
  * written here as Windows XP's version 5 draws them, the classic look a
  * program without a manifest gets. The classes are registered when the DLL
  * loads, as Windows XP's are; InitCommonControlsEx only checks its
- * argument. WP8a is the status bar (status.c). Solitaire calls
+ * argument. WP8a is the status bar (status.c); WP8b the toolbar
+ * (toolbar.c) and the tooltip (tooltip.c). Solitaire calls
  * InitCommonControlsEx and uses no common control: its status bar is a
  * class of its own.
  */
@@ -26,7 +27,7 @@ void cc_free(void *p) {
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
-        if (!cc_register_status(instance)) {
+        if (!cc_register_status(instance) || !cc_register_toolbar(instance) || !cc_register_tooltip(instance)) {
             return FALSE;
         }
     }

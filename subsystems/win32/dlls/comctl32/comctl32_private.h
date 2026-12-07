@@ -18,7 +18,10 @@ __declspec(dllimport) int WINAPI SxwHeapFree(void *pointer);
 void *cc_alloc(unsigned size);
 void cc_free(void *p);
 
-/* status.c */
+/* status.c, toolbar.c, tooltip.c: the classes comctl32 registers when it
+ * loads. */
 BOOL cc_register_status(HINSTANCE instance);
+BOOL cc_register_toolbar(HINSTANCE instance);
+BOOL cc_register_tooltip(HINSTANCE instance);
 
 #endif

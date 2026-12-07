@@ -35,7 +35,9 @@ replaces text, asks the control's IRichEditOle and logs what the control
 asks of an OLE callback; its output is Windows XP's. statusbar.exe drives
 comctl32's status bar and writes its pixels outside the text, and
 "statusbar.exe ink" where its texts land in Liberation Sans; both outputs are
-Windows XP's.
+Windows XP's. commctrl.exe drives comctl32's image lists, toolbars and
+tooltips in Liberation Sans, their pixels included; its output is Windows XP
+RTM's.
 
 With --cards FOLDER it runs only cards.exe, with the user's own cards.dll
 from FOLDER copied next to it in a temporary folder; without the file it
@@ -128,6 +130,7 @@ CASES = [
     ("richstream.exe", [], "richstream.out", 0x0, None, False, None),
     ("richfind.exe", [], "richfind.out", 0x0, None, False, None),
     ("statusbar.exe", [], "statusbar.out", 0x0, None, False, None),
+    ("commctrl.exe", [], "commctrl.out", 0x0, None, False, None),
     ("statusbar.exe", ["ink"], "statusbar-ink.out", 0x0, None, False, None),
 ]
 
