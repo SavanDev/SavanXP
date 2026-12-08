@@ -508,10 +508,11 @@ static LRESULT WINAPI combo_proc(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
         if (kind(w) == 0) {
             w->style |= CBS_SIMPLE;
         }
-        /* The scroll bar is the list's, not the combo box's own; a combo
-         * box without owner drawing holds strings (fixtures/controls). */
+        /* The scroll bar is the list's, not the combo box's own, and the
+         * box draws its own edge instead of a border (fixtures/fontdlg); a
+         * combo box without owner drawing holds strings (fixtures/controls). */
         c->list_scroll = w->style & WS_VSCROLL;
-        w->style &= ~(WS_VSCROLL | WS_HSCROLL);
+        w->style &= ~(WS_VSCROLL | WS_HSCROLL | WS_BORDER);
         if (!owner_drawn(w)) {
             w->style |= CBS_HASSTRINGS;
         }

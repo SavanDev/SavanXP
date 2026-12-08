@@ -128,6 +128,8 @@ typedef void *HRSRC;
 typedef DWORD LCID;
 typedef LONG *LPLONG;
 
+#define LF_FACESIZE 32
+
 typedef struct tagLOGFONTW {
     LONG lfHeight;
     LONG lfWidth;
@@ -142,7 +144,7 @@ typedef struct tagLOGFONTW {
     BYTE lfClipPrecision;
     BYTE lfQuality;
     BYTE lfPitchAndFamily;
-    WCHAR lfFaceName[32];
+    WCHAR lfFaceName[LF_FACESIZE];
 } LOGFONTW;
 
 typedef struct _STARTUPINFOW {

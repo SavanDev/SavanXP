@@ -1,11 +1,18 @@
 // comdlg32.rc -- The templates comdlg32.dll keeps for its dialogs, as
-// Windows XP's has them (fixtures/finddlg reads them back): 1540 Find and
-// 1541 Replace (FINDDLGORD, REPLACEDLGORD). A program's own template for
-// these dialogs starts from a copy of them.
+// Windows XP's has them (fixtures/finddlg and fixtures/fontdlg read them
+// back): 1540 Find and 1541 Replace (FINDDLGORD, REPLACEDLGORD) and 1543
+// Font (FORMATDLGORD31). A program's own template for these dialogs starts
+// from a copy of them.
 //
 // The typed statements write the classes as ordinals, as Windows does. The
-// numbers are WS_GROUP (0x00020000), WS_TABSTOP (0x00010000) and
-// ES_AUTOHSCROLL (0x0080).
+// numbers are WS_GROUP (0x00020000), WS_TABSTOP (0x00010000),
+// WS_VISIBLE (0x10000000), ES_AUTOHSCROLL (0x0080) and SS_NOPREFIX (0x0080).
+// A COMBOBOX given a style gets no default bits, so the Font dialog's lists
+// spell all of theirs: WS_TABSTOP, WS_VSCROLL (0x00200000) and WS_BORDER
+// (0x00800000) with 0x0B51 CBS_SIMPLE | CBS_OWNERDRAWFIXED | CBS_AUTOHSCROLL |
+// CBS_SORT | CBS_HASSTRINGS | CBS_DISABLENOSCROLL, 0x0041 CBS_SIMPLE |
+// CBS_AUTOHSCROLL, or 0x0253 CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED |
+// CBS_HASSTRINGS.
 
 1540 DIALOG 30, 73, 236, 62
 STYLE 0x80C820C4
@@ -40,4 +47,31 @@ BEGIN
     PUSHBUTTON "Replace &All", 1025, 174, 38, 50, 14
     PUSHBUTTON "Cancel", 2, 174, 55, 50, 14
     PUSHBUTTON "&Help", 1038, 174, 75, 50, 14
+END
+
+1543 DIALOG 13, 54, 287, 196
+STYLE 0x80C820C4
+CAPTION "Font"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "&Font:", 1088, 7, 7, 40, 9
+    COMBOBOX 1136, 7, 16, 98, 76, 0x00210B51
+    LTEXT "Font st&yle:", 1089, 110, 7, 44, 9
+    COMBOBOX 1137, 110, 16, 74, 76, 0x00210041
+    LTEXT "&Size:", 1090, 189, 7, 30, 9
+    COMBOBOX 1138, 190, 16, 36, 76, 0x00210B51
+    GROUPBOX "Effects", 1072, 7, 97, 98, 72, 0x00020000
+    AUTOCHECKBOX "Stri&keout", 1040, 13, 110, 49, 10
+    AUTOCHECKBOX "&Underline", 1041, 13, 123, 51, 10
+    LTEXT "&Color:", 1091, 13, 136, 30, 9
+    COMBOBOX 1139, 13, 146, 82, 100, 0x00A10253
+    GROUPBOX "Sample", 1073, 110, 97, 116, 43, 0x00020000
+    CTEXT "AaBbYyZz", 1092, 118, 111, 100, 23, 0x0080 | NOT 0x10000000
+    LTEXT "", 1093, 7, 172, 219, 20, 0x0080 | NOT 0x00020000
+    LTEXT "Sc&ript:", 1094, 110, 147, 30, 9
+    COMBOBOX 1140, 110, 157, 116, 30, 0x00A10253
+    DEFPUSHBUTTON "OK", 1, 231, 16, 45, 14, 0x00020000
+    PUSHBUTTON "Cancel", 2, 231, 32, 45, 14, 0x00020000
+    PUSHBUTTON "&Apply", 1026, 231, 48, 45, 14, 0x00020000
+    PUSHBUTTON "&Help", 1038, 231, 64, 45, 14, 0x00020000
 END

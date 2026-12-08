@@ -3,6 +3,5 @@
 # bytes popped (or cdecl, or data), and the value returned. A function moves
 # out of this table when it is written.
 
-ChooseFontW               4  0
 GetOpenFileNameW          4  0
 GetSaveFileNameW          4  0

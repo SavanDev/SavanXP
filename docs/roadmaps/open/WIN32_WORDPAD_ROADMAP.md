@@ -603,7 +603,17 @@ control and `PropertySheetW`; 8d Find, Replace and Font; 8e Open, Save As,
   included (`win32-harness-test`;
   [WIN32.md](../../userland/WIN32.md#find-and-replace)). `user32` gained
   selecting an edit's text on dialog focus, automatic radio groups and Up
-  and Down in an edit. The Font dialog is the rest of 8d.
+  and Down in an edit.
+
+  **8d done (2026-12-08).** `fontdlg.exe` drives the Font dialog from its
+  hook in the Liberation faces: lists, start from a `LOGFONTW` or a style
+  name, effects, mixed selections, size limits and their message box, bad
+  arguments; SSW's `ChooseFontW` answers byte for byte as Windows XP RTM's
+  `comdlg32.dll` did, the owner-drawn lists' geometry included
+  (`win32-harness-test`; [WIN32.md](../../userland/WIN32.md#font)).
+  `user32` gained combo boxes without `WS_BORDER` and a lone OK numbered
+  `IDCANCEL` in `MessageBoxW`. WordPad's own Font dialog is not exercised
+  yet.
 - `comdlg32`: `ChooseFontW`; `FindTextW` and `ReplaceTextW`, modeless, with
   `FINDMSGSTRING`; `GetOpenFileNameW` and `GetSaveFileNameW`, drawn here
   (D2), with their list of types, `DEFAULTFORMATDIALOG` appended to Save

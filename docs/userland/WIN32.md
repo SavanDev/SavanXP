@@ -270,7 +270,7 @@ in Western European languages.
 | `comctl32.dll` | `InitCommonControlsEx`; the classes are registered when it loads, the status bar since WP8a, the toolbar and the tooltip since WP8b, with image lists (`ImageList_*`), the tab control and `PropertySheetW` since WP8c ([Common controls](#common-controls)). Solitaire uses no common control |
 | `ole32.dll` | `OleInitialize`, `OleUninitialize`, `CoRegisterMessageFilter`, `CoTaskMemAlloc`, `CoTaskMemFree`, `CoLockObjectExternal`, `CoDisconnectObject`: the minimum WordPad and MFC need ([WIN32_WORDPAD_ROADMAP.md](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md#ole-is-the-minimum-wordpad-and-mfc-need)) |
 | `shlwapi.dll` | `PathFindFileNameW` |
-| `comdlg32.dll` | `FindTextW` and `ReplaceTextW` since WP8d ([Common dialogs](#common-dialogs)), `PrintDlgW`, which finds no printer, and `CommDlgExtendedError` ([WordPad](#wordpad)) |
+| `comdlg32.dll` | `FindTextW`, `ReplaceTextW` and `ChooseFontW` since WP8d ([Common dialogs](#common-dialogs)), `PrintDlgW`, which finds no printer, and `CommDlgExtendedError` ([WordPad](#wordpad)) |
 | `msftedit.dll` | The `RICHEDIT50W` class, registered when it attaches, and `RichEditWndProc` ([RichEdit](#richedit)); the `IID_IRichEditOle`, `IID_IRichEditOleCallback`, `IID_ITextServices`, `IID_ITextHost` and `IID_ITextHost2` GUIDs |
 
 The table lists what is written. Each DLL also exports the entry points of
@@ -701,7 +701,8 @@ keyboard opened, and appear with Tab, the arrows or Alt (`WM_CHANGEUISTATE`,
 `MessageBoxW` is a dialog built in memory, with an icon of its own drawing,
 the text and its buttons (`OK`, `Cancel`, `&Yes`, `&No`, `&Abort`, `&Retry`,
 `&Ignore`); Escape is `IDCANCEL` only when there is a Cancel button, or `IDOK`
-for a lone OK. `ShellAboutW` (`shell32`) is one too, built by `shell32` and
+for a lone OK. A lone OK button is numbered `IDCANCEL`, as Windows XP numbers
+it (`fontdlg.exe` reads it), and the box still answers `IDOK`. `ShellAboutW` (`shell32`) is one too, built by `shell32` and
 run through `SxwDialogBoxIndirectParamW`; it names SavanXP rather than show
 Windows' own box. `WinHelpW` fails: there is no help engine, and Solitaire
 shows its own message.
@@ -877,8 +878,8 @@ XP, driven by its input script.
 - **ComboBox**, simple, drop-down, drop-down list and owner-drawn, is an
   Edit control (id 1001) and a list box (id 1000, class `ComboLBox`): a
   child of a simple one, an owned popup with `WS_BORDER` for the others.
-  Windows XP moves `WS_VSCROLL` from the combo box to its list and adds
-  `CBS_HASSTRINGS` when it is not owner-drawn. The field is as high as the
+  Windows XP moves `WS_VSCROLL` from the combo box to its list, drops its
+  `WS_BORDER` and adds `CBS_HASSTRINGS` when it is not owner-drawn. The field is as high as the
   font and two pixels, or what `WM_MEASUREITEM` answers for item -1 (it is
   offered the system font's height and two, since the measure comes before
   `WM_SETFONT`); the box is the field and six. A simple one's list is a
@@ -1477,7 +1478,59 @@ control's whole text when it gives it the focus (first focus, Tab,
 mnemonics), a clicked automatic radio button unchecks the rest of its
 group, and Up and Down move like Left and Right in an edit control.
 
-Not written: Font (`ChooseFontW`), Open and Save As.
+### Font
+
+`fontdlg.c`, as `fontdlg.exe` measured it (`expected/fontdlg.out`), in the
+Liberation faces it gives Windows XP with `AddFontResourceW`.
+
+- **Checks.** In order: `lStructSize` (`CDERR_STRUCTSIZE`), the hook
+  (`CDERR_NOHOOK`), the template (`CDERR_FINDRESFAILURE`).
+- **The dialog.** Modal, from template 1543 (or the program's), owned by
+  `hwndOwner`, with `WS_EX_CONTROLPARENT`. The hook gets `WM_INITDIALOG`
+  with the program's own `CHOOSEFONTW`, then every message before the
+  dialog, `WM_DESTROY` included; a message it posts itself arrives before
+  the dialog is first shown. Apply without `CF_APPLY`, Help without
+  `CF_SHOWHELP` and the Effects group without `CF_EFFECTS` are hidden and
+  disabled. The first focus is the face box's edit.
+- **The lists.** Faces once each, from `EnumFontFamiliesExW`, sorted, and
+  filtered by `CF_TTONLY`, `CF_FIXEDPITCHONLY`, `CF_SCALABLEONLY` and
+  `CF_NOVERTFONTS`; always the four styles Regular, Italic, Bold and Bold
+  Italic; the sizes 8 to 72 in order, cut by `CF_LIMITSIZE`; with
+  `CF_EFFECTS`, the sixteen colours with their `COLORREF` as data; the
+  chosen face's scripts, first selected, none without a face. A face picked
+  keeps the style and the size typed or chosen.
+- **The start.** `CF_INITTOLOGFONTSTRUCT` chooses the program's face, style
+  (Bold from weight 700), size, effects and script; `CF_USESTYLE` chooses
+  the style `lpszStyle` names instead. Without it the dialog starts with no
+  face, Regular and 10 points, and writes that into the program's
+  `LOGFONTW` at once. `CF_NOFACESEL`, `CF_NOSTYLESEL` and `CF_NOSIZESEL`
+  leave their box empty.
+- **What it hands back.** `WM_CHOOSEFONT_GETLOGFONT` and OK fill a
+  `LOGFONTW`: the size's height at the screen's DPI (10 points when the box
+  holds no number), weight 400 or 700, `lfItalic` 255 for an italic style,
+  the effects, and with a face its script, `OUT_STROKE_PRECIS`,
+  `CLIP_STROKE_PRECIS`, `DRAFT_QUALITY` and the enumeration's pitch and
+  family. Each sets or clears `CF_NOFACESEL`, `CF_NOSTYLESEL` and
+  `CF_NOSIZESEL` in the program's flags. OK also writes `iPointSize`, the
+  colour, `nFontType` (`SCREEN_FONTTYPE` and the face's type with a face,
+  then `BOLD_FONTTYPE`, `ITALIC_FONTTYPE` or `REGULAR_FONTTYPE`) and, with
+  `CF_USESTYLE`, the style's name. With `CF_LIMITSIZE` a size out of range,
+  or not a number, keeps the dialog open behind an information box, "Size
+  must be between 10 and 14 points." Cancel answers 0 with no error and
+  writes nothing more.
+- **Owner drawing.** The face, size, colour and script lists are
+  owner-drawn: Windows XP measures their items at the dialog font's height
+  and their selection fields a pixel more, then gives the face and size
+  boxes a plain combo box's edit and shortens them to their lists' bottom.
+  SSW draws the items' text and the colours' swatches, and the sample in
+  the font chosen; Windows XP's TrueType mark in the face list is not drawn.
+
+Not measured: `WM_CHOOSEFONT_SETLOGFONT` (Windows XP's answer changed only
+the style, and neither MFC nor WordPad sends it) and
+`WM_CHOOSEFONT_SETFLAGS`, which SSW leaves unanswered; the size box's
+message without `CF_LIMITSIZE`; printer fonts, which SSW has none of.
+
+Not written: Open and Save As.
 
 ## The registry
 
@@ -1564,6 +1617,7 @@ Each fixture is built here and runs unchanged on Windows XP.
 | `statusbar.exe` | WP8a: `SPI_GETNONCLIENTMETRICS`; `msctls_statusbar32` in a resizable window, aligned by the control, at the top, without the grip style, placed as MFC places it, and in a child window the program resizes. Parts set and read back (borders, rectangles, texts and their types, past the end, none, too many), texts of every kind (plain, `SBT_NOBORDERS`, `SBT_POPOUT`, tabs, `SBT_NOTABPARSING`, owner-drawn), `WM_SETTEXT`, the simple mode, `SB_SETMINHEIGHT`, a font, `WM_NCHITTEST` across the grip, both buttons clicked and double-clicked on each part (mouse messages posted to it), and the control's pixels row by row with its texts empty. With `ink`, Liberation Sans at -11 and -20 in it and the box of each text's ink, left, centred, right, in three places, without tabs and in the simple mode. The parent writes `WM_NOTIFYFORMAT`, `WM_NOTIFY` and `WM_DRAWITEM` | Windows XP RTM's own `comctl32.dll`: `expected/statusbar.out` and `expected/statusbar-ink.out`, status 0 |
 | `commctrl.exe` | WP8b: Liberation Sans at -11 given to every toolbar and tooltip. Image lists: create, add a strip, draw normal and transparent, background, image info, icon size, duplicate, remove, and `ImageList_AddMasked` drawn both ways. `ToolbarWindow32`: bitmaps by resource and by handle (`TB_REPLACEBITMAP`), strings, buttons of every style, their rects, sizes and states, insert and delete, hide, `TB_CHANGEBITMAP`, `TB_MAPACCELERATORW`, clicks on a button and a drop-down (mouse messages posted to it), the whole bar's pixels with a plain, a checked, a disabled and a drop-down button, a bar drawn from an image list, and its tooltip's tools. `tooltips_class32`: tools by rect and callback, their info, texts, colours, delays, hit test, `TTM_ADJUSTRECT`, tracked tips and their pixels, texts answered in `szText` alone, by resource and empty, and the current tool kept across a delete. The parent writes `WM_COMMAND` and `WM_NOTIFY` | Windows XP RTM's own `comctl32.dll`: `expected/commctrl.out`, status 0 |
 | `propsheet.exe` | WP8c: comctl32's templates 1006 and 1020 read back. `SysTabControl32`: inserts, `TCM_SETITEMW`, `TCM_SETCURSEL`, `TCM_HITTEST`, `TCM_ADJUSTRECT` both ways, item rects, extra bytes and states, its pixels plain and focused, clicks with a refused `TCN_SELCHANGING`, keys, deletes, a multiline control with six tabs, the minimum tab width and the rects of controls made like the sheet's, in Liberation Sans. `PropertySheetW`, modeless, with four MFC-style 40-byte pages and the sheet subclassed as MFC does: the callbacks, the template given to `PSCB_PRECREATE`, the layout, each page's styles and `WM_INITDIALOG`, `PSM_CHANGED`, apply, `PSM_SETCURSEL`, clicks and keys on the tabs (one refused), Tab through `PSM_ISDIALOGMESSAGE`, `PSM_SETTITLEW`, `PSM_ADDPAGE` of a `CreatePropertySheetPageW` page, `PSM_REMOVEPAGE`, OK and `DestroyWindow`, with the z-order and focus after each step; then modal, ended by Cancel and by OK through `PSM_PRESSBUTTON` | Windows XP RTM's own `comctl32.dll`: `expected/propsheet.out`, status 0 |
+| `fontdlg.exe` | WP8d: comdlg32's template 1543 read back; owner-drawn combo boxes measured apart from the dialog; `ChooseFontW` refused for each bad argument; the dialog as WordPad opens it, its window, controls, lists' geometry and focus, then a style, a size, the effects and a colour chosen; a face changed and a size typed; no starting font and Cancel; a mixed selection with Help, OK as it is and after choosing; `CF_LIMITSIZE` with sizes out of range and not a number, whose message box is read and clicked; fixed-pitch TrueType faces; `CF_USESTYLE`. Every step runs from the hook, inside the dialog's own loop, and only the Liberation faces are written | Windows XP RTM's own `comdlg32.dll`: `expected/fontdlg.out`, status 0 |
 | `finddlg.exe` | WP8d: comdlg32's templates 1540 and 1541 read back; `FindTextW` and `ReplaceTextW` refused for each bad argument; the Find dialog as WordPad opens it, its window, controls and focus, then clicks on Find Next, the check boxes and Up, the find box emptied and refilled, typing, Enter, Tab round the dialog, Down, mnemonics and Escape; the flags that hide and disable, Help, a short buffer; a hook that keeps a click; the Replace dialog clicked, typed into, tabbed through, with mnemonics and closed by `WM_CLOSE`. The owner writes every `FINDMSGSTRING` and `HELPMSGSTRING`, keys going through `IsDialogMessageW` | Windows XP RTM's own `comdlg32.dll`: `expected/finddlg.out`, status 0 |
 
 The bytes Windows XP wrote are kept in `subsystems/win32/fixtures/expected/`
@@ -1627,6 +1681,7 @@ these files built with Clang and lld 23.1.4:
 | `commctrl.exe` | `d2f3b232867884d904170c052dbb79263084444820b716240b8c53c7352d05b0` (2026-12-07, on the English Windows XP RTM, its own `comctl32.dll`, with `LSANS.TTF` beside it) |
 | `propsheet.exe` | `d3dc6c53c82718fae55559513f1ac6962c36c098cf77a50fdbaca9487208be6a` (2026-12-07, on the English Windows XP RTM, its own `comctl32.dll`, with `LSANS.TTF` beside it) |
 | `finddlg.exe` | `3a6f6bc84110236e0f59fef0e291035ddba54cffe612a7d2af19b31d98bbb792` (2026-12-08, on the English Windows XP RTM, its own `comdlg32.dll`) |
+| `fontdlg.exe` | `4d11c1a3a451c8082616764782838e96d437df49f911acb0c002c017696ac3c9` (2026-12-08, on the English Windows XP RTM, its own `comdlg32.dll`, with the twelve Liberation files beside it) |
 
 A different compiler version may change the bytes, not the behaviour; when
 a fixture changes, it is run on Windows XP again and this table follows. The

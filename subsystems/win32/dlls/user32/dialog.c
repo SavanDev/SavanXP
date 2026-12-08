@@ -1263,7 +1263,7 @@ static INT_PTR WINAPI box_proc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lP
     switch (message) {
     case WM_INITDIALOG: {
         const int which = (int)((g_box.type & MB_DEFMASK) >> 8);
-        static const int k_order[6][3] = {{IDOK}, {IDOK, IDCANCEL}, {IDABORT, IDRETRY, IDIGNORE},
+        static const int k_order[6][3] = {{IDCANCEL}, {IDOK, IDCANCEL}, {IDABORT, IDRETRY, IDIGNORE},
                                           {IDYES, IDNO, IDCANCEL}, {IDYES, IDNO}, {IDRETRY, IDCANCEL}};
         const int type = (int)(g_box.type & MB_TYPEMASK) < 6 ? (int)(g_box.type & MB_TYPEMASK) : 0;
         int id = k_order[type][which < 3 ? which : 0];
@@ -1287,10 +1287,13 @@ static INT_PTR WINAPI box_proc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lP
     }
     case WM_COMMAND: {
         const int id = LOWORD(wParam);
-        if (id == IDCANCEL && !g_box.has_cancel) {
-            if ((g_box.type & MB_TYPEMASK) == MB_OK) {
+        if ((g_box.type & MB_TYPEMASK) == MB_OK || (g_box.type & MB_TYPEMASK) > MB_RETRYCANCEL) {
+            if (id == IDOK || id == IDCANCEL) {
                 EndDialog(hwnd, IDOK);
             }
+            return TRUE;
+        }
+        if (id == IDCANCEL && !g_box.has_cancel) {
             return TRUE;
         }
         if (id >= IDOK && id <= IDNO) {
@@ -1335,7 +1338,9 @@ int WINAPI MessageBoxW(HWND hWnd, LPCWSTR lpText, LPCWSTR lpCaption, UINT uType)
         labels[0] = k_retry, ids[0] = IDRETRY, labels[1] = k_cancel, ids[1] = IDCANCEL, count = 2;
         break;
     default:
-        labels[0] = k_ok, ids[0] = IDOK, count = 1;
+        /* A lone OK is numbered IDCANCEL, as Windows XP numbers it
+         * (fixtures/fontdlg), so Escape works; the box still answers IDOK. */
+        labels[0] = k_ok, ids[0] = IDCANCEL, count = 1;
         break;
     }
     g_box.type = uType;

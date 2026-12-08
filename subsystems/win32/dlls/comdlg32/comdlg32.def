@@ -4,3 +4,4 @@ EXPORTS
     PrintDlgW
     FindTextW
     ReplaceTextW
+    ChooseFontW

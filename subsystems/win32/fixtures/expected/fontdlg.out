@@ -1,0 +1,884 @@
+fontdlg.exe
+resource
+  comdlg32 yes
+  dialog 1543 yes
+    template classic style 0x80c820c4 ex 0x00000000 items 20 at 13,54 size 287,196
+      menu [] class [] title [Font] font 8 [MS Shell Dlg]
+      item 1088 style 0x50020000 ex 0x00000000 7,7,40,9 class #130 text [&Font:]
+      item 1136 style 0x50210b51 ex 0x00000000 7,16,98,76 class #133 text []
+      item 1089 style 0x50020000 ex 0x00000000 110,7,44,9 class #130 text [Font st&yle:]
+      item 1137 style 0x50210041 ex 0x00000000 110,16,74,76 class #133 text []
+      item 1090 style 0x50020000 ex 0x00000000 189,7,30,9 class #130 text [&Size:]
+      item 1138 style 0x50210b51 ex 0x00000000 190,16,36,76 class #133 text []
+      item 1072 style 0x50020007 ex 0x00000000 7,97,98,72 class #128 text [Effects]
+      item 1040 style 0x50010003 ex 0x00000000 13,110,49,10 class #128 text [Stri&keout]
+      item 1041 style 0x50010003 ex 0x00000000 13,123,51,10 class #128 text [&Underline]
+      item 1091 style 0x50020000 ex 0x00000000 13,136,30,9 class #130 text [&Color:]
+      item 1139 style 0x50a10253 ex 0x00000000 13,146,82,100 class #133 text []
+      item 1073 style 0x50020007 ex 0x00000000 110,97,116,43 class #128 text [Sample]
+      item 1092 style 0x40020081 ex 0x00000000 118,111,100,23 class #130 text [AaBbYyZz]
+      item 1093 style 0x50000080 ex 0x00000000 7,172,219,20 class #130 text []
+      item 1094 style 0x50020000 ex 0x00000000 110,147,30,9 class #130 text [Sc&ript:]
+      item 1140 style 0x50a10253 ex 0x00000000 110,157,116,30 class #133 text []
+      item 1 style 0x50030001 ex 0x00000000 231,16,45,14 class #128 text [OK]
+      item 2 style 0x50030000 ex 0x00000000 231,32,45,14 class #128 text [Cancel]
+      item 1026 style 0x50030000 ex 0x00000000 231,48,45,14 class #128 text [&Apply]
+      item 1038 style 0x50030000 ex 0x00000000 231,64,45,14 class #128 text [&Help]
+owner-drawn combo boxes
+  simple
+    WM_MEASUREITEM field offered 18
+    WM_MEASUREITEM item offered 16
+    made height 124
+      items 14 14 [ComboLBox] 0,20,147,122 [Edit] 3,3,144,17
+    font height 124
+      items 14 14 [ComboLBox] 0,20,147,122 [Edit] 3,3,144,17
+  drop-down list
+    WM_MEASUREITEM field offered 18
+    WM_MEASUREITEM item offered 16
+    made height 20
+      items 14 14
+    font height 20
+      items 14 14
+errors
+ChooseFontW size 0
+  -> no error 0x00000001
+ChooseFontW no hook
+  -> no error 0x0000000b
+ChooseFontW missing template
+  -> no error 0x00000006
+ChooseFontW effects flags 0x00000149
+    hook WM_INITDIALOG the struct yes custom 0x00005678 visible no
+    hook step visible no
+    measure face field 14 item 13
+    measure size field 14 item 13
+    measure color field 14 item 13
+  window 437x344 client 431x319 hidden style 0x84c820c4 ex 0x00010501 [Font]
+    font -11 400 [MS Shell Dlg]
+    owner main yes owner enabled no active yes
+    [Static] id 1088 at 11,11,71,26 hidden enabled style 0x50020000 ex 0x00000004 [&Font:]
+    [ComboBox] id 1136 at 11,26,158,142 hidden enabled style 0x50010b51 ex 0x00000004 [Liberation Sans]
+      items 15 13 [ComboLBox] 0,21,147,116 [Edit] 3,3,144,18
+    [Static] id 1089 at 165,11,231,26 hidden enabled style 0x50020000 ex 0x00000004 [Font st&yle:]
+    [ComboBox] id 1137 at 165,26,276,150 hidden enabled style 0x50010241 ex 0x00000004 [Regular]
+      items 15 13 [ComboLBox] 0,21,111,116 [Edit] 3,3,108,18
+    [Static] id 1090 at 284,11,329,26 hidden enabled style 0x50020000 ex 0x00000004 [&Size:]
+    [ComboBox] id 1138 at 285,26,339,142 hidden enabled style 0x50010b51 ex 0x00000004 [12]
+      items 15 13 [ComboLBox] 0,21,54,116 [Edit] 3,3,51,18
+    [Button] id 1072 at 11,158,158,275 hidden enabled style 0x50020007 ex 0x00000004 [Effects]
+    [Button] id 1040 at 20,179,94,195 hidden enabled style 0x50010003 ex 0x00000004 [Stri&keout]
+    [Button] id 1041 at 20,200,97,216 hidden enabled style 0x50010003 ex 0x00000004 [&Underline]
+    [Static] id 1091 at 20,221,65,236 hidden enabled style 0x50020000 ex 0x00000004 [&Color:]
+    [ComboBox] id 1139 at 20,237,143,257 hidden enabled style 0x50010253 ex 0x00000004 [Maroon]
+      items 14 13
+    [Button] id 1073 at 165,158,339,228 hidden enabled style 0x50020007 ex 0x00000004 [Sample]
+    [Static] id 1092 at 177,180,327,217 hidden enabled style 0x40020081 ex 0x00000004 [AaBbYyZz]
+    [Static] id 1093 at 11,280,340,313 hidden enabled style 0x50000080 ex 0x00000004 []
+    [Static] id 1094 at 165,239,210,254 hidden enabled style 0x50020000 ex 0x00000004 [Sc&ript:]
+    [ComboBox] id 1140 at 165,255,339,275 hidden enabled style 0x50010253 ex 0x00000004 [Western]
+      items 14 13
+    [Button] id 1 at 347,26,415,49 hidden enabled style 0x50030001 ex 0x00000004 [OK]
+    [Button] id 2 at 347,52,415,75 hidden enabled style 0x50030000 ex 0x00000004 [Cancel]
+    [Button] id 1026 at 347,78,415,101 hidden disabled style 0x48030000 ex 0x00000004 [&Apply]
+    [Button] id 1038 at 347,104,415,127 hidden disabled style 0x48030000 ex 0x00000004 [&Help]
+    focus inside 1136 [Edit] 1001
+  state
+    list face
+        [Liberation Mono]
+      * [Liberation Sans]
+        [Liberation Serif]
+      shown 3 selected one shown yes text [Liberation Sans]
+    list style
+      * [Regular]
+        [Italic]
+        [Bold]
+        [Bold Italic]
+      shown 4 count 4 sel 0 text [Regular]
+    list size
+        [8]
+        [9]
+        [10]
+        [11]
+      * [12]
+        [14]
+        [16]
+        [18]
+        [20]
+        [22]
+        [24]
+        [26]
+        [28]
+        [36]
+        [48]
+        [72]
+      shown 16 count 16 sel 4 text [12]
+    list color
+        [Black] data 0x00000000
+      * [Maroon] data 0x00000080
+        [Green] data 0x00008000
+        [Olive] data 0x00008080
+        [Navy] data 0x00800000
+        [Purple] data 0x00800080
+        [Teal] data 0x00808000
+        [Gray] data 0x00808080
+        [Silver] data 0x00c0c0c0
+        [Red] data 0x000000ff
+        [Lime] data 0x0000ff00
+        [Yellow] data 0x0000ffff
+        [Blue] data 0x00ff0000
+        [Fuchsia] data 0x00ff00ff
+        [Aqua] data 0x00ffff00
+        [White] data 0x00ffffff
+      shown 16 count 16 sel 1 text [Maroon]
+    list script
+      * [Western]
+        [Hebrew]
+        [Greek]
+        [Turkish]
+        [Baltic]
+        [Central European]
+        [Cyrillic]
+        [Vietnamese]
+      shown 8 count 8 sel 0 text [Western]
+    checks strikeout 0 underline 0
+    sample [AaBbYyZz]
+    about []
+    getlogfont height -16 width 0 esc 0 orient 0 weight 400 italic 0 underline 0 strike 0
+      charset 0 out 3 clip 2 quality 1 pitch 0x00000022 face [Liberation Sans]
+  pick style Bold at 2
+  pick size 16 at 6
+  click strikeout
+  click underline
+  pick color Blue at 12
+  state
+    list face
+        [Liberation Mono]
+      * [Liberation Sans]
+        [Liberation Serif]
+      shown 3 selected one shown yes text [Liberation Sans]
+    list style
+        [Regular]
+        [Italic]
+      * [Bold]
+        [Bold Italic]
+      shown 4 count 4 sel 2 text [Bold]
+    list size
+        [8]
+        [9]
+        [10]
+        [11]
+        [12]
+        [14]
+      * [16]
+        [18]
+        [20]
+        [22]
+        [24]
+        [26]
+        [28]
+        [36]
+        [48]
+        [72]
+      shown 16 count 16 sel 6 text [16]
+    list color
+        [Black] data 0x00000000
+        [Maroon] data 0x00000080
+        [Green] data 0x00008000
+        [Olive] data 0x00008080
+        [Navy] data 0x00800000
+        [Purple] data 0x00800080
+        [Teal] data 0x00808000
+        [Gray] data 0x00808080
+        [Silver] data 0x00c0c0c0
+        [Red] data 0x000000ff
+        [Lime] data 0x0000ff00
+        [Yellow] data 0x0000ffff
+      * [Blue] data 0x00ff0000
+        [Fuchsia] data 0x00ff00ff
+        [Aqua] data 0x00ffff00
+        [White] data 0x00ffffff
+      shown 16 count 16 sel 12 text [Blue]
+    list script
+      * [Western]
+        [Hebrew]
+        [Greek]
+        [Turkish]
+        [Baltic]
+        [Central European]
+        [Cyrillic]
+        [Vietnamese]
+      shown 8 count 8 sel 0 text [Western]
+    checks strikeout 1 underline 1
+    sample [AaBbYyZz]
+    about []
+    getlogfont height -21 width 0 esc 0 orient 0 weight 700 italic 0 underline 1 strike 1
+      charset 0 out 3 clip 2 quality 1 pitch 0x00000022 face [Liberation Sans]
+  click ok
+    hook WM_COMMAND 1
+    hook WM_DESTROY
+  -> yes error 0x00000000 owner enabled yes
+  flags 0x00000149 points 160 color 0x00ff0000 type 0x00002104
+    logfont height -21 width 0 esc 0 orient 0 weight 700 italic 0 underline 1 strike 1
+      charset 0 out 3 clip 2 quality 1 pitch 0x00000022 face [Liberation Sans]
+ChooseFontW faces flags 0x00000149
+    hook WM_INITDIALOG the struct yes custom 0x00005678 visible no
+    hook step visible no
+  state
+    list face
+        [Liberation Mono]
+      * [Liberation Sans]
+        [Liberation Serif]
+      shown 3 selected one shown yes text [Liberation Sans]
+    list style
+        [Regular]
+        [Italic]
+        [Bold]
+      * [Bold Italic]
+      shown 4 count 4 sel 3 text [Bold Italic]
+    list size
+        [8]
+        [9]
+        [10]
+        [11]
+      * [12]
+        [14]
+        [16]
+        [18]
+        [20]
+        [22]
+        [24]
+        [26]
+        [28]
+        [36]
+        [48]
+        [72]
+      shown 16 count 16 sel 4 text [12]
+    list color
+        [Black] data 0x00000000
+      * [Maroon] data 0x00000080
+        [Green] data 0x00008000
+        [Olive] data 0x00008080
+        [Navy] data 0x00800000
+        [Purple] data 0x00800080
+        [Teal] data 0x00808000
+        [Gray] data 0x00808080
+        [Silver] data 0x00c0c0c0
+        [Red] data 0x000000ff
+        [Lime] data 0x0000ff00
+        [Yellow] data 0x0000ffff
+        [Blue] data 0x00ff0000
+        [Fuchsia] data 0x00ff00ff
+        [Aqua] data 0x00ffff00
+        [White] data 0x00ffffff
+      shown 16 count 16 sel 1 text [Maroon]
+    list script
+      * [Western]
+        [Hebrew]
+        [Greek]
+        [Turkish]
+        [Baltic]
+        [Central European]
+        [Cyrillic]
+        [Vietnamese]
+      shown 8 count 8 sel 0 text [Western]
+    checks strikeout 0 underline 0
+    sample [AaBbYyZz]
+    about []
+    getlogfont height -16 width 0 esc 0 orient 0 weight 700 italic 255 underline 0 strike 0
+      charset 0 out 3 clip 2 quality 1 pitch 0x00000022 face [Liberation Sans]
+  pick face Liberation Mono
+  state
+    list face
+      * [Liberation Mono]
+        [Liberation Sans]
+        [Liberation Serif]
+      shown 3 selected one shown yes text [Liberation Mono]
+    list style
+        [Regular]
+        [Italic]
+        [Bold]
+      * [Bold Italic]
+      shown 4 count 4 sel 3 text [Bold Italic]
+    list size
+        [8]
+        [9]
+        [10]
+        [11]
+      * [12]
+        [14]
+        [16]
+        [18]
+        [20]
+        [22]
+        [24]
+        [26]
+        [28]
+        [36]
+        [48]
+        [72]
+      shown 16 count 16 sel 4 text [12]
+    list color
+        [Black] data 0x00000000
+      * [Maroon] data 0x00000080
+        [Green] data 0x00008000
+        [Olive] data 0x00008080
+        [Navy] data 0x00800000
+        [Purple] data 0x00800080
+        [Teal] data 0x00808000
+        [Gray] data 0x00808080
+        [Silver] data 0x00c0c0c0
+        [Red] data 0x000000ff
+        [Lime] data 0x0000ff00
+        [Yellow] data 0x0000ffff
+        [Blue] data 0x00ff0000
+        [Fuchsia] data 0x00ff00ff
+        [Aqua] data 0x00ffff00
+        [White] data 0x00ffffff
+      shown 16 count 16 sel 1 text [Maroon]
+    list script
+      * [Western]
+        [Hebrew]
+        [Greek]
+        [Turkish]
+        [Baltic]
+        [Central European]
+        [Cyrillic]
+        [Vietnamese]
+      shown 8 count 8 sel 0 text [Western]
+    checks strikeout 0 underline 0
+    sample [AaBbYyZz]
+    about []
+    getlogfont height -16 width 0 esc 0 orient 0 weight 700 italic 255 underline 0 strike 0
+      charset 0 out 3 clip 2 quality 1 pitch 0x00000031 face [Liberation Mono]
+  pick style Italic at 1
+  type size 13
+  state
+    list face
+      * [Liberation Mono]
+        [Liberation Sans]
+        [Liberation Serif]
+      shown 3 selected one shown yes text [Liberation Mono]
+    list style
+        [Regular]
+      * [Italic]
+        [Bold]
+        [Bold Italic]
+      shown 4 count 4 sel 1 text [Italic]
+    list size
+        [8]
+        [9]
+        [10]
+        [11]
+      * [12]
+        [14]
+        [16]
+        [18]
+        [20]
+        [22]
+        [24]
+        [26]
+        [28]
+        [36]
+        [48]
+        [72]
+      shown 16 count 16 sel 4 text [13]
+    list color
+        [Black] data 0x00000000
+      * [Maroon] data 0x00000080
+        [Green] data 0x00008000
+        [Olive] data 0x00008080
+        [Navy] data 0x00800000
+        [Purple] data 0x00800080
+        [Teal] data 0x00808000
+        [Gray] data 0x00808080
+        [Silver] data 0x00c0c0c0
+        [Red] data 0x000000ff
+        [Lime] data 0x0000ff00
+        [Yellow] data 0x0000ffff
+        [Blue] data 0x00ff0000
+        [Fuchsia] data 0x00ff00ff
+        [Aqua] data 0x00ffff00
+        [White] data 0x00ffffff
+      shown 16 count 16 sel 1 text [Maroon]
+    list script
+      * [Western]
+        [Hebrew]
+        [Greek]
+        [Turkish]
+        [Baltic]
+        [Central European]
+        [Cyrillic]
+        [Vietnamese]
+      shown 8 count 8 sel 0 text [Western]
+    checks strikeout 0 underline 0
+    sample [AaBbYyZz]
+    about []
+    getlogfont height -17 width 0 esc 0 orient 0 weight 400 italic 255 underline 0 strike 0
+      charset 0 out 3 clip 2 quality 1 pitch 0x00000031 face [Liberation Mono]
+  type size 11
+  click ok
+    hook WM_COMMAND 1
+    hook WM_DESTROY
+  -> yes error 0x00000000 owner enabled yes
+  flags 0x00000149 points 110 color 0x00000080 type 0x00002204
+    logfont height -15 width 0 esc 0 orient 0 weight 400 italic 255 underline 0 strike 0
+      charset 0 out 3 clip 2 quality 1 pitch 0x00000031 face [Liberation Mono]
+ChooseFontW plain flags 0x00000009
+    hook WM_INITDIALOG the struct yes custom 0x00005678 visible no
+    hook step visible no
+  window 437x344 client 431x319 hidden style 0x84c820c4 ex 0x00010501 [Font]
+    font -11 400 [MS Shell Dlg]
+    owner main yes owner enabled no active yes
+    [Static] id 1088 at 11,11,71,26 hidden enabled style 0x50020000 ex 0x00000004 [&Font:]
+    [ComboBox] id 1136 at 11,26,158,142 hidden enabled style 0x50010b51 ex 0x00000004 []
+      items 15 13 [ComboLBox] 0,21,147,116 [Edit] 3,3,144,18
+    [Static] id 1089 at 165,11,231,26 hidden enabled style 0x50020000 ex 0x00000004 [Font st&yle:]
+    [ComboBox] id 1137 at 165,26,276,150 hidden enabled style 0x50010241 ex 0x00000004 [Regular]
+      items 15 13 [ComboLBox] 0,21,111,116 [Edit] 3,3,108,18
+    [Static] id 1090 at 284,11,329,26 hidden enabled style 0x50020000 ex 0x00000004 [&Size:]
+    [ComboBox] id 1138 at 285,26,339,142 hidden enabled style 0x50010b51 ex 0x00000004 [10]
+      items 15 13 [ComboLBox] 0,21,54,116 [Edit] 3,3,51,18
+    [Button] id 1072 at 11,158,158,275 hidden disabled style 0x48020007 ex 0x00000004 [Effects]
+    [Button] id 1040 at 20,179,94,195 hidden disabled style 0x48010003 ex 0x00000004 [Stri&keout]
+    [Button] id 1041 at 20,200,97,216 hidden disabled style 0x48010003 ex 0x00000004 [&Underline]
+    [Static] id 1091 at 20,221,65,236 hidden disabled style 0x48020000 ex 0x00000004 [&Color:]
+    [ComboBox] id 1139 at 20,237,143,257 hidden disabled style 0x48010253 ex 0x00000004 []
+      items 14 13
+    [Button] id 1073 at 165,158,339,228 hidden enabled style 0x50020007 ex 0x00000004 [Sample]
+    [Static] id 1092 at 177,180,327,217 hidden enabled style 0x40020081 ex 0x00000004 [AaBbYyZz]
+    [Static] id 1093 at 11,280,340,313 hidden enabled style 0x50000080 ex 0x00000004 []
+    [Static] id 1094 at 165,239,210,254 hidden enabled style 0x50020000 ex 0x00000004 [Sc&ript:]
+    [ComboBox] id 1140 at 165,255,339,275 hidden enabled style 0x50010253 ex 0x00000004 []
+      items 14 13
+    [Button] id 1 at 347,26,415,49 hidden enabled style 0x50030001 ex 0x00000004 [OK]
+    [Button] id 2 at 347,52,415,75 hidden enabled style 0x50030000 ex 0x00000004 [Cancel]
+    [Button] id 1026 at 347,78,415,101 hidden disabled style 0x48030000 ex 0x00000004 [&Apply]
+    [Button] id 1038 at 347,104,415,127 hidden disabled style 0x48030000 ex 0x00000004 [&Help]
+    focus inside 1136 [Edit] 1001
+  state
+    list face
+        [Liberation Mono]
+        [Liberation Sans]
+        [Liberation Serif]
+      shown 3 selected one shown no text []
+    list style
+      * [Regular]
+        [Italic]
+        [Bold]
+        [Bold Italic]
+      shown 4 count 4 sel 0 text [Regular]
+    list size
+        [8]
+        [9]
+      * [10]
+        [11]
+        [12]
+        [14]
+        [16]
+        [18]
+        [20]
+        [22]
+        [24]
+        [26]
+        [28]
+        [36]
+        [48]
+        [72]
+      shown 16 count 16 sel 2 text [10]
+    list color
+      shown 0 count 0 sel -1 text []
+    list script
+      shown 0 count 0 sel -1 text []
+    checks strikeout 0 underline 0
+    sample [AaBbYyZz]
+    about []
+    getlogfont height -13 width 0 esc 0 orient 0 weight 400 italic 0 underline 0 strike 0
+      charset 0 out 0 clip 0 quality 0 pitch 0x00000000 face []
+  click cancel
+    hook WM_COMMAND 2
+    hook WM_DESTROY
+  -> no error 0x00000000 owner enabled yes
+  flags 0x00080009 points 0 color 0x00000080 type 0x00000000
+    logfont height -13 width 0 esc 0 orient 0 weight 400 italic 0 underline 0 strike 0
+      charset 0 out 0 clip 0 quality 0 pitch 0x00000000 face []
+ChooseFontW mixed flags 0x0038014d
+    hook WM_INITDIALOG the struct yes custom 0x00005678 visible no
+    hook step visible no
+  state
+    list face
+        [Liberation Mono]
+        [Liberation Sans]
+        [Liberation Serif]
+      shown 3 selected one shown no text []
+    list style
+        [Regular]
+        [Italic]
+        [Bold]
+        [Bold Italic]
+      shown 4 count 4 sel -1 text []
+    list size
+        [8]
+        [9]
+        [10]
+        [11]
+        [12]
+        [14]
+        [16]
+        [18]
+        [20]
+        [22]
+        [24]
+        [26]
+        [28]
+        [36]
+        [48]
+        [72]
+      shown 16 count 16 sel -1 text []
+    list color
+        [Black] data 0x00000000
+      * [Maroon] data 0x00000080
+        [Green] data 0x00008000
+        [Olive] data 0x00008080
+        [Navy] data 0x00800000
+        [Purple] data 0x00800080
+        [Teal] data 0x00808000
+        [Gray] data 0x00808080
+        [Silver] data 0x00c0c0c0
+        [Red] data 0x000000ff
+        [Lime] data 0x0000ff00
+        [Yellow] data 0x0000ffff
+        [Blue] data 0x00ff0000
+        [Fuchsia] data 0x00ff00ff
+        [Aqua] data 0x00ffff00
+        [White] data 0x00ffffff
+      shown 16 count 16 sel 1 text [Maroon]
+    list script
+      shown 0 count 0 sel -1 text []
+    checks strikeout 0 underline 0
+    sample [AaBbYyZz]
+    about []
+    getlogfont height -13 width 0 esc 0 orient 0 weight 400 italic 0 underline 0 strike 0
+      charset 0 out 0 clip 0 quality 0 pitch 0x00000000 face []
+  click ok
+    hook WM_COMMAND 1
+    hook WM_DESTROY
+  -> yes error 0x00000000 owner enabled yes
+  flags 0x0038014d points 100 color 0x00000080 type 0x00000400
+    logfont height -13 width 0 esc 0 orient 0 weight 400 italic 0 underline 0 strike 0
+      charset 0 out 0 clip 0 quality 0 pitch 0x00000000 face []
+ChooseFontW mixed then chosen flags 0x00380149
+    hook WM_INITDIALOG the struct yes custom 0x00005678 visible no
+    hook step visible no
+  state
+    list face
+        [Liberation Mono]
+        [Liberation Sans]
+        [Liberation Serif]
+      shown 3 selected one shown no text []
+    list style
+        [Regular]
+        [Italic]
+        [Bold]
+        [Bold Italic]
+      shown 4 count 4 sel -1 text []
+    list size
+        [8]
+        [9]
+        [10]
+        [11]
+        [12]
+        [14]
+        [16]
+        [18]
+        [20]
+        [22]
+        [24]
+        [26]
+        [28]
+        [36]
+        [48]
+        [72]
+      shown 16 count 16 sel -1 text []
+    list color
+        [Black] data 0x00000000
+      * [Maroon] data 0x00000080
+        [Green] data 0x00008000
+        [Olive] data 0x00008080
+        [Navy] data 0x00800000
+        [Purple] data 0x00800080
+        [Teal] data 0x00808000
+        [Gray] data 0x00808080
+        [Silver] data 0x00c0c0c0
+        [Red] data 0x000000ff
+        [Lime] data 0x0000ff00
+        [Yellow] data 0x0000ffff
+        [Blue] data 0x00ff0000
+        [Fuchsia] data 0x00ff00ff
+        [Aqua] data 0x00ffff00
+        [White] data 0x00ffffff
+      shown 16 count 16 sel 1 text [Maroon]
+    list script
+      shown 0 count 0 sel -1 text []
+    checks strikeout 0 underline 0
+    sample [AaBbYyZz]
+    about []
+    getlogfont height -13 width 0 esc 0 orient 0 weight 400 italic 0 underline 0 strike 0
+      charset 0 out 0 clip 0 quality 0 pitch 0x00000000 face []
+  pick face Liberation Serif
+  pick style Italic at 1
+  type size 14
+  state
+    list face
+        [Liberation Mono]
+        [Liberation Sans]
+      * [Liberation Serif]
+      shown 3 selected one shown yes text [Liberation Serif]
+    list style
+        [Regular]
+      * [Italic]
+        [Bold]
+        [Bold Italic]
+      shown 4 count 4 sel 1 text [Italic]
+    list size
+        [8]
+        [9]
+        [10]
+        [11]
+        [12]
+        [14]
+        [16]
+        [18]
+        [20]
+        [22]
+        [24]
+        [26]
+        [28]
+        [36]
+        [48]
+        [72]
+      shown 16 count 16 sel -1 text [14]
+    list color
+        [Black] data 0x00000000
+      * [Maroon] data 0x00000080
+        [Green] data 0x00008000
+        [Olive] data 0x00008080
+        [Navy] data 0x00800000
+        [Purple] data 0x00800080
+        [Teal] data 0x00808000
+        [Gray] data 0x00808080
+        [Silver] data 0x00c0c0c0
+        [Red] data 0x000000ff
+        [Lime] data 0x0000ff00
+        [Yellow] data 0x0000ffff
+        [Blue] data 0x00ff0000
+        [Fuchsia] data 0x00ff00ff
+        [Aqua] data 0x00ffff00
+        [White] data 0x00ffffff
+      shown 16 count 16 sel 1 text [Maroon]
+    list script
+      * [Western]
+        [Hebrew]
+        [Greek]
+        [Turkish]
+        [Baltic]
+        [Central European]
+        [Cyrillic]
+        [Vietnamese]
+      shown 8 count 8 sel 0 text [Western]
+    checks strikeout 0 underline 0
+    sample [AaBbYyZz]
+    about []
+    getlogfont height -19 width 0 esc 0 orient 0 weight 400 italic 255 underline 0 strike 0
+      charset 0 out 3 clip 2 quality 1 pitch 0x00000012 face [Liberation Serif]
+  flags 0x00000149
+  click ok
+    hook WM_COMMAND 1
+    hook WM_DESTROY
+  -> yes error 0x00000000 owner enabled yes
+  flags 0x00000149 points 140 color 0x00000080 type 0x00002204
+    logfont height -19 width 0 esc 0 orient 0 weight 400 italic 255 underline 0 strike 0
+      charset 0 out 3 clip 2 quality 1 pitch 0x00000012 face [Liberation Serif]
+ChooseFontW limits flags 0x00002049
+    hook WM_INITDIALOG the struct yes custom 0x00005678 visible no
+    hook step visible no
+    list size
+        [10]
+        [11]
+      * [12]
+        [14]
+      shown 4 count 4 sel 2 text [12]
+  type size 30
+  click ok
+    hook WM_COMMAND 1
+    message box [#32770] [Font]
+      [Size must be between 10 and 14 points.] owner dialog yes
+      button 2 [OK]
+  state
+    list face
+        [Liberation Mono]
+      * [Liberation Sans]
+        [Liberation Serif]
+      shown 3 selected one shown yes text [Liberation Sans]
+    list style
+      * [Regular]
+        [Italic]
+        [Bold]
+        [Bold Italic]
+      shown 4 count 4 sel 0 text [Regular]
+    list size
+        [10]
+        [11]
+      * [12]
+        [14]
+      shown 4 count 4 sel 2 text [30]
+    list color
+      shown 0 count 0 sel -1 text []
+    list script
+      * [Western]
+        [Hebrew]
+        [Greek]
+        [Turkish]
+        [Baltic]
+        [Central European]
+        [Cyrillic]
+        [Vietnamese]
+      shown 8 count 8 sel 0 text [Western]
+    checks strikeout 0 underline 0
+    sample [AaBbYyZz]
+    about []
+    getlogfont height -40 width 0 esc 0 orient 0 weight 400 italic 0 underline 0 strike 0
+      charset 0 out 3 clip 2 quality 1 pitch 0x00000022 face [Liberation Sans]
+  type size abc
+  click ok
+    hook WM_COMMAND 1
+    message box [#32770] [Font]
+      [Size must be between 10 and 14 points.] owner dialog yes
+      button 2 [OK]
+  state
+    list face
+        [Liberation Mono]
+      * [Liberation Sans]
+        [Liberation Serif]
+      shown 3 selected one shown yes text [Liberation Sans]
+    list style
+      * [Regular]
+        [Italic]
+        [Bold]
+        [Bold Italic]
+      shown 4 count 4 sel 0 text [Regular]
+    list size
+        [10]
+        [11]
+      * [12]
+        [14]
+      shown 4 count 4 sel 2 text [abc]
+    list color
+      shown 0 count 0 sel -1 text []
+    list script
+      * [Western]
+        [Hebrew]
+        [Greek]
+        [Turkish]
+        [Baltic]
+        [Central European]
+        [Cyrillic]
+        [Vietnamese]
+      shown 8 count 8 sel 0 text [Western]
+    checks strikeout 0 underline 0
+    sample [AaBbYyZz]
+    about []
+    getlogfont height -13 width 0 esc 0 orient 0 weight 400 italic 0 underline 0 strike 0
+      charset 0 out 3 clip 2 quality 1 pitch 0x00000022 face [Liberation Sans]
+  click cancel
+    hook WM_COMMAND 2
+    hook WM_DESTROY
+  -> no error 0x00000000 owner enabled yes
+  flags 0x00202049 points 0 color 0x00000080 type 0x00000000
+    logfont height -16 width 0 esc 0 orient 0 weight 400 italic 0 underline 0 strike 0
+      charset 0 out 0 clip 0 quality 0 pitch 0x00000000 face [Liberation Sans]
+ChooseFontW fixed pitch flags 0x00044009
+    hook WM_INITDIALOG the struct yes custom 0x00005678 visible no
+    hook step visible no
+    list face
+        [Liberation Mono]
+      shown 1 selected one shown no text []
+  click cancel
+    hook WM_COMMAND 2
+    hook WM_DESTROY
+  -> no error 0x00000000 owner enabled yes
+  flags 0x00044009 points 0 color 0x00000080 type 0x00000000
+    logfont height -13 width 0 esc 0 orient 0 weight 400 italic 0 underline 0 strike 0
+      charset 0 out 0 clip 0 quality 0 pitch 0x00000000 face []
+ChooseFontW style by name flags 0x000009cb
+    hook WM_INITDIALOG the struct yes custom 0x00005678 visible no
+    hook step visible no
+  state
+    list face
+        [Liberation Mono]
+      * [Liberation Sans]
+        [Liberation Serif]
+      shown 3 selected one shown yes text [Liberation Sans]
+    list style
+        [Regular]
+        [Italic]
+        [Bold]
+      * [Bold Italic]
+      shown 4 count 4 sel 3 text [Bold Italic]
+    list size
+        [8]
+      * [9]
+        [10]
+        [11]
+        [12]
+        [14]
+        [16]
+        [18]
+        [20]
+        [22]
+        [24]
+        [26]
+        [28]
+        [36]
+        [48]
+        [72]
+      shown 16 count 16 sel 1 text [9]
+    list color
+        [Black] data 0x00000000
+      * [Maroon] data 0x00000080
+        [Green] data 0x00008000
+        [Olive] data 0x00008080
+        [Navy] data 0x00800000
+        [Purple] data 0x00800080
+        [Teal] data 0x00808000
+        [Gray] data 0x00808080
+        [Silver] data 0x00c0c0c0
+        [Red] data 0x000000ff
+        [Lime] data 0x0000ff00
+        [Yellow] data 0x0000ffff
+        [Blue] data 0x00ff0000
+        [Fuchsia] data 0x00ff00ff
+        [Aqua] data 0x00ffff00
+        [White] data 0x00ffffff
+      shown 16 count 16 sel 1 text [Maroon]
+    list script
+      * [Western]
+        [Hebrew]
+        [Greek]
+        [Turkish]
+        [Baltic]
+        [Central European]
+        [Cyrillic]
+        [Vietnamese]
+      shown 8 count 8 sel 0 text [Western]
+    checks strikeout 0 underline 0
+    sample [AaBbYyZz]
+    about []
+    getlogfont height -12 width 0 esc 0 orient 0 weight 700 italic 255 underline 0 strike 0
+      charset 0 out 3 clip 2 quality 1 pitch 0x00000022 face [Liberation Sans]
+  click ok
+    hook WM_COMMAND 1
+    hook WM_DESTROY
+  -> yes error 0x00000000 owner enabled yes
+  flags 0x000009cb points 90 color 0x00000080 type 0x00002304 style [Bold Italic]
+    logfont height -12 width 0 esc 0 orient 0 weight 700 italic 255 underline 0 strike 0
+      charset 0 out 3 clip 2 quality 1 pitch 0x00000022 face [Liberation Sans]
+destroy

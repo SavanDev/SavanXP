@@ -199,9 +199,9 @@ changes not released yet; each released version has its own file in
 - **Win32 programs get property sheets: `SysTabControl32`, `PropertySheetW` and `CreatePropertySheetPageW` (WP8c).**
   `user32` tabs through `WS_EX_CONTROLPARENT` children and sizes a top-level window before it is first shown. Fixture
   `propsheet.exe`. [Tab control and property sheets](docs/userland/WIN32.md#tab-control-and-property-sheets).
-- **Win32 programs get the Find and Replace dialogs: `FindTextW` and `ReplaceTextW` in SSW's `comdlg32.dll` (WP8d).**
-  Dialog focus selects an edit's text, an automatic radio button unchecks its group, and Up and Down move in a
-  one-line edit. Fixture `finddlg.exe`. [Find and Replace](docs/userland/WIN32.md#find-and-replace).
+- **Win32 programs get the Find, Replace and Font dialogs: `FindTextW`, `ReplaceTextW` and `ChooseFontW` (WP8d).** Dialog
+  focus selects an edit's text; radio groups, Up and Down in an edit, a combo box's `WS_BORDER` and `MessageBoxW`'s lone
+  OK act as on XP. Fixtures `finddlg.exe`, `fontdlg.exe`. [Common dialogs](docs/userland/WIN32.md#common-dialogs).
 - **Win32 programs get a RichEdit control: SSW's own `msftedit.dll` with `RICHEDIT50W` (WP7).** Text, lines,
   caret, selections, scrolling, undo and redo, `EN_` notifications, character and paragraph formats (`EM_SETCHARFORMAT`,
   `EM_SETPARAFORMAT`, `EM_SETTARGETDEVICE`) drawn on screen, `EM_STREAMIN`/`EM_STREAMOUT` in text, UTF-16 and RTF,

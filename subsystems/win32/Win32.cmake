@@ -259,7 +259,8 @@ sxw_image(NAME ole32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x774e0000
     SOURCES "${SXW_DLLS}/ole32/ole32.c" ${SXW_ole32_DECLARED} DEF "${SXW_ole32_DEF}" LIBS ntdll)
 sxw_image(NAME comdlg32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x763b0000
     ENTRY DllMain
-    SOURCES "${SXW_DLLS}/comdlg32/comdlg32.c" "${SXW_DLLS}/comdlg32/finddlg.c" ${SXW_comdlg32_DECLARED}
+    SOURCES "${SXW_DLLS}/comdlg32/comdlg32.c" "${SXW_DLLS}/comdlg32/finddlg.c"
+    "${SXW_DLLS}/comdlg32/fontdlg.c" ${SXW_comdlg32_DECLARED}
     DEF "${SXW_comdlg32_DEF}" LIBS user32 gdi32 kernel32 ntdll
     RC "${SXW_DLLS}/comdlg32/comdlg32.rc")
 sxw_image(NAME shlwapi.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x77f60000
@@ -374,6 +375,8 @@ sxw_image(NAME propsheet.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console EN
     SOURCES "${SXW_FX}/propsheet/propsheet.c" LIBS user32 gdi32 kernel32 comctl32)
 sxw_image(NAME finddlg.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
     SOURCES "${SXW_FX}/finddlg/finddlg.c" LIBS user32 gdi32 kernel32 comdlg32)
+sxw_image(NAME fontdlg.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
+    SOURCES "${SXW_FX}/fontdlg/fontdlg.c" LIBS user32 gdi32 kernel32 comdlg32)
 sxw_image(NAME nosuch.dll KIND dll DIR "${SXW_STUBS}"
     SOURCES "${SXW_FX}/missing/stub.c" DEF "${SXW_FX}/missing/nosuch.def")
 sxw_image(NAME kernel32.dll KIND dll DIR "${SXW_STUBS}"
