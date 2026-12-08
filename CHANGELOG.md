@@ -659,6 +659,8 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **`profile.sh setup` downloads the SSLX Alpine profile again.** `alpine.lock` pins the
+  versions the Alpine 3.24 mirror serves now, including `busybox-static` 1.37.0-r32.
 - **The Win32 DLLs and test programs link with Debian Clang/LLVM.**
 - **The Doom persistence check fails if the build removes or changes an installed file.**
   `tools/verify_doom_persistence.sh` checks the rebuilt image against the original hashes.

@@ -109,7 +109,7 @@ asks for may be absent, and was: `/etc/ld-musl-x86_64.path`, `~/.Xauthority`,
 
 | Profile | File | SHA-256 | Package |
 | --- | --- | --- | --- |
-| L3 | `bin/busybox.static` (1,038,696 bytes) | `1690ed6db71fa35621537580135deb8de4f55f30a50d9d591050256e334cd8b9` | `busybox-static` 1.37.0-r31 |
+| L3 | `bin/busybox.static` (1,038,696 bytes) | `a41ebdd99ec25249e176c3ec27a89b5d1630fede267e747cee213107c50792d6` | `busybox-static` 1.37.0-r32 |
 | L4 | `usr/bin/jq` | `08eee682e6f041c89a61b7b95bdfcdac182d4ced3c342f57884e603ace4430ed` | `jq` 1.8.2-r0 |
 | L4 | `usr/lib/libjq.so.1.0.4` | `59d38cbad1e15be199449f7ebc1b1d74194d9bd50fe1ea3320257264577ee4ce` | `jq` 1.8.2-r0 |
 | L4 | `usr/lib/libonig.so.5.5.0` | `5c2f25ea34db8ab4408ad220f8760fb037346c20f683bd16787963ac7308524f` | `oniguruma` |

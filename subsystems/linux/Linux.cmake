@@ -175,7 +175,7 @@ endif()
 # L3 uses the pinned distribution binary, unchanged.
 if(EXISTS "${SAVANXP_LINUX_MUSL_ROOT}/bin/busybox.static")
     file(SHA256 "${SAVANXP_LINUX_MUSL_ROOT}/bin/busybox.static" SSLX_BUSYBOX_HASH)
-    if(NOT SSLX_BUSYBOX_HASH STREQUAL "1690ed6db71fa35621537580135deb8de4f55f30a50d9d591050256e334cd8b9")
+    if(NOT SSLX_BUSYBOX_HASH STREQUAL "a41ebdd99ec25249e176c3ec27a89b5d1630fede267e747cee213107c50792d6")
         message(FATAL_ERROR "Linux BusyBox does not match the pinned L0 profile")
     endif()
     if(SAVANXP_INCLUDE_TEST_APPS)
