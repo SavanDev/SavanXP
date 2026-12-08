@@ -1,0 +1,33 @@
+// comctl32.rc -- The templates comctl32.dll keeps for property sheets, as
+// Windows XP's comctl32.dll version 5 has them (fixtures/propsheet reads
+// them back): 1006 the sheet, 1020 the wizard. MFC's AfxGetPropSheetFont
+// looks them up by number for the pages' font.
+//
+// The typed statements (PUSHBUTTON, LTEXT) write the classes as ordinals,
+// as Windows does; llvm-rc writes CONTROL's class as a string. The numbers
+// are WS_GROUP (0x00020000), WS_DISABLED (0x08000000) and SS_SUNKEN (0x1000).
+
+1006 DIALOG 20, 20, 220, 140
+STYLE 0x90C820C4
+FONT 8, "MS Shell Dlg"
+BEGIN
+    DEFPUSHBUTTON "OK", 1, 4, 122, 50, 14, 0x00020000
+    PUSHBUTTON "Cancel", 2, 58, 122, 50, 14
+    PUSHBUTTON "&Apply", 12321, 112, 122, 50, 14, 0x08000000
+    PUSHBUTTON "Help", 9, 166, 122, 50, 14, 0x00020000
+    CONTROL "", 12320, "SysTabControl32", 0x50030200, 4, 4, 212, 114
+END
+
+1020 DIALOG 20, 20, 290, 46
+STYLE 0x90C800C4
+FONT 8, "MS Shell Dlg"
+BEGIN
+    CONTROL "", 12320, "SysTabControl32", 0x58020000, 7, 7, 276, 3
+    LTEXT "", 12326, 7, 17, 276, 1, 0x1000 | NOT 0x00020000
+    PUSHBUTTON "< &Back", 12323, 12, 26, 50, 14
+    DEFPUSHBUTTON "&Next >", 12324, 62, 26, 50, 14
+    PUSHBUTTON "Finish", 12325, 119, 26, 50, 14
+    PUSHBUTTON "Cancel", 2, 176, 26, 50, 14
+    PUSHBUTTON "Help", 9, 233, 26, 50, 14, 0x00020000
+    LTEXT "", 12327, 0, 35, 290, 1, 0x1000 | NOT 0x00020000
+END

@@ -120,17 +120,30 @@ static int usable(const window *c) {
     return (c->style & (WS_VISIBLE | WS_DISABLED)) == WS_VISIBLE;
 }
 
+/* The controls the Tab key visits, in the order of the template. A visible
+ * and enabled child with WS_EX_CONTROLPARENT (a property page) is not one
+ * of them: its own controls take its place, as on Windows XP. */
+static void tab_items(window *parent, window **list, int *n) {
+    for (window *c = parent->child; c != 0 && *n < 128; c = c->next) {
+        if ((c->ex_style & WS_EX_CONTROLPARENT) != 0 && usable(c)) {
+            tab_items(c, list, n);
+        } else {
+            list[(*n)++] = c;
+        }
+    }
+}
+
 /* The control after (or before) from with WS_TABSTOP, in the order of the
  * template; from itself when there is no other. */
 static window *next_tab_item(window *dlg, window *from, int previous) {
     window *list[128];
     int n = 0;
     int at = -1;
-    for (window *c = dlg->child; c != 0 && n < 128; c = c->next) {
-        if (c == from) {
-            at = n;
+    tab_items(dlg, list, &n);
+    for (int i = 0; i < n; ++i) {
+        if (list[i] == from) {
+            at = i;
         }
-        list[n++] = c;
     }
     if (n == 0) {
         return 0;
@@ -835,8 +848,16 @@ static HWND create_dialog(HINSTANCE instance, const unsigned char *data, u32 siz
         if (d->default_id == 0 && item.class_id == 0x80 && (item.style & BS_TYPEMASK) == BS_DEFPUSHBUTTON) {
             d->default_id = item.id;
         }
-        HWND control = CreateWindowExW(item.ex_style | WS_EX_NOPARENTNOTIFY, name,
-                                       item.text != 0 ? item.text : k_empty, item.style | WS_CHILD,
+        /* In a dialog with the 3-D look, an edit control's border becomes
+         * a sunken client edge, as Windows XP draws a property page's. */
+        DWORD item_style = item.style;
+        DWORD item_ex = item.ex_style;
+        if ((style & DS_3DLOOK) != 0 && item.class_id == 0x81 && (item_style & WS_BORDER) != 0) {
+            item_style &= ~(DWORD)WS_BORDER;
+            item_ex |= WS_EX_CLIENTEDGE;
+        }
+        HWND control = CreateWindowExW(item_ex | WS_EX_NOPARENTNOTIFY, name,
+                                       item.text != 0 ? item.text : k_empty, item_style | WS_CHILD,
                                        MulDiv(item.x, bx, 4), MulDiv(item.y, by, 8), MulDiv(item.cx, bx, 4),
                                        MulDiv(item.cy, by, 8), hwnd, (HMENU)(u32)item.id, instance, NULL);
         if (control != NULL && font != NULL) {
@@ -846,8 +867,12 @@ static HWND create_dialog(HINSTANCE instance, const unsigned char *data, u32 siz
     if (window_of(hwnd) == 0) {
         return NULL;
     }
-    window *first = next_tab_item(w, 0, 0);
-    if (send(w, WM_INITDIALOG, (WPARAM)handle_of(first), param) != 0 && window_of(hwnd) != 0) {
+    /* A dialog inside another (DS_CONTROL, a property page) is told of no
+     * control to focus, and its answer focuses none: the dialog it is in
+     * owns the focus, as on Windows XP. */
+    const int inner = (style & DS_CONTROL) != 0;
+    window *first = inner ? 0 : next_tab_item(w, 0, 0);
+    if (send(w, WM_INITDIALOG, (WPARAM)handle_of(first), param) != 0 && window_of(hwnd) != 0 && !inner) {
         first = next_tab_item(w, 0, 0);
         if (first != 0) {
             SetFocus(handle_of(first));

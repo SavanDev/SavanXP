@@ -4,11 +4,14 @@
  * program without a manifest gets. The classes are registered when the DLL
  * loads, as Windows XP's are; InitCommonControlsEx only checks its
  * argument. WP8a is the status bar (status.c); WP8b the toolbar
- * (toolbar.c) and the tooltip (tooltip.c). Solitaire calls
+ * (toolbar.c) and the tooltip (tooltip.c); WP8c the tab control (tab.c)
+ * and the property sheet (propsheet.c). Solitaire calls
  * InitCommonControlsEx and uses no common control: its status bar is a
  * class of its own.
  */
 #include "comctl32_private.h"
+
+HINSTANCE cc_instance;
 
 BOOL WINAPI InitCommonControlsEx(const INITCOMMONCONTROLSEX *picce) {
     return picce != NULL && picce->dwSize == sizeof(INITCOMMONCONTROLSEX);
@@ -16,6 +19,13 @@ BOOL WINAPI InitCommonControlsEx(const INITCOMMONCONTROLSEX *picce) {
 
 void *cc_alloc(unsigned size) {
     return SxwHeapAllocate(size, 1);
+}
+
+void cc_zero(void *p, unsigned n) {
+    volatile unsigned char *bytes = p;
+    for (unsigned i = 0; i < n; ++i) {
+        bytes[i] = 0;
+    }
 }
 
 void cc_free(void *p) {
@@ -27,7 +37,9 @@ void cc_free(void *p) {
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
-        if (!cc_register_status(instance) || !cc_register_toolbar(instance) || !cc_register_tooltip(instance)) {
+        cc_instance = instance;
+        if (!cc_register_status(instance) || !cc_register_toolbar(instance) || !cc_register_tooltip(instance) ||
+            !cc_register_tab(instance)) {
             return FALSE;
         }
     }

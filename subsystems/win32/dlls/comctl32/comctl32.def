@@ -19,3 +19,6 @@ EXPORTS
     ImageList_SetBkColor
     ImageList_SetIconSize
     ImageList_SetOverlayImage
+    PropertySheetW
+    CreatePropertySheetPageW
+    DestroyPropertySheetPage

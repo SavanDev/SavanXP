@@ -584,6 +584,17 @@ control and `PropertySheetW`; 8d Find, Replace and Font; 8e Open, Save As,
   With them WordPad shows its main window; `ole32` gained
   `CoLockObjectExternal` and `CoDisconnectObject`, which MFC asks for
   once the frame is up.
+
+  **8c done (2026-12-07).** `propsheet.exe`, in Liberation Sans, drives a
+  tab control (items, selection, hit tests, clicks and keys, multiline
+  rows, its pixels) and property sheets passed MFC's 40-byte pages,
+  modeless and modal (callbacks, layout, lazy pages, apply, OK, Cancel,
+  adding and removing pages, Tab between page and sheet); SSW's
+  `SysTabControl32` and `PropertySheetW` answer byte for byte as Windows
+  XP RTM's `comctl32.dll` did (`win32-harness-test`;
+  [WIN32.md](../../userland/WIN32.md#tab-control-and-property-sheets)).
+  `user32` gained Tab through `WS_EX_CONTROLPARENT` children, sizing a
+  top-level window before it is shown, and the 3-D look's client edge.
 - `comdlg32`: `ChooseFontW`; `FindTextW` and `ReplaceTextW`, modeless, with
   `FINDMSGSTRING`; `GetOpenFileNameW` and `GetSaveFileNameW`, drawn here
   (D2), with their list of types, `DEFAULTFORMATDIALOG` appended to Save

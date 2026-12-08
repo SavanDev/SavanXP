@@ -179,6 +179,9 @@ changes not released yet; each released version has its own file in
 - **Win32 programs get toolbars, tooltips and image lists: `ToolbarWindow32`, `tooltips_class32`, `ImageList_*` (WP8b),
   and WordPad opens its main window.** `ole32` writes `CoLockObjectExternal` and `CoDisconnectObject`. Fixture
   `commctrl.exe`. [Toolbar, tooltips and image lists](docs/userland/WIN32.md#toolbar-tooltips-and-image-lists).
+- **Win32 programs get property sheets: `SysTabControl32`, `PropertySheetW` and `CreatePropertySheetPageW` (WP8c).**
+  `user32` tabs through `WS_EX_CONTROLPARENT` children and sizes a top-level window before it is first shown. Fixture
+  `propsheet.exe`. [Tab control and property sheets](docs/userland/WIN32.md#tab-control-and-property-sheets).
 - **Win32 programs get a RichEdit control: SSW's own `msftedit.dll` with `RICHEDIT50W` (WP7).** Text, lines,
   caret, selections, scrolling, undo and redo, `EN_` notifications, character and paragraph formats (`EM_SETCHARFORMAT`,
   `EM_SETPARAFORMAT`, `EM_SETTARGETDEVICE`) drawn on screen, `EM_STREAMIN`/`EM_STREAMOUT` in text, UTF-16 and RTF,

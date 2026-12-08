@@ -387,7 +387,10 @@ debug output says which of those a run reached.
   resource's data entry, and the data never moves.
 - **`GetObjectW`** answers a font's `LOGFONTW` as it was made. Every stock
   font is the System font here, so `DEFAULT_GUI_FONT` answers System's, not
-  Windows XP's MS Shell Dlg at -11 (WP6 brings the fonts).
+  Windows XP's MS Shell Dlg at -11 (WP6 brings the fonts). The System font's
+  `tmAveCharWidth` is 6 where XP's is 7, so a size made from it (a tab
+  control's minimum tab width) comes out 6 pixels narrower; `propsheet.exe`
+  gives its tab controls Liberation Sans for that reason.
 - **`RegisterClipboardFormatW`** shares `RegisterWindowMessageW`'s table, as
   Windows' atom table: the same name gives the same number from either.
 - **`GetSystemMetrics`** answers Windows XP's classic style at 96 dpi, and the
@@ -561,7 +564,9 @@ What is refused or bounded, and why:
   owns, since `windowd` owns windows only from a main one.
 - **The window manager owns a top-level window's size and place.** A size
   it does not grant arrives as `WM_SIZE`; `MoveWindow` moves and sizes a
-  child but only moves a top-level window; `ClientToScreen` counts from the
+  child but only moves a top-level window, and `SetWindowPos` sizes one only
+  until it is first shown (a property sheet grows in `WM_INITDIALOG`, before
+  the window manager sees it); `ClientToScreen` counts from the
   position the program gave, since `windowd` does not say where it put the
   window. A dialog is placed by the window manager, centred over its owner,
   not where its template says.
@@ -1382,6 +1387,61 @@ for every paint: three the first time its window shows, one after.
 Not written: the standard strips (`HINST_COMMCTRL`), customization, the
 hot and disabled image lists' drawing, balloon tips and titles.
 
+### Tab control and property sheets
+
+`tab.c` and `propsheet.c` (WP8c), as `propsheet.exe` measured them on
+Windows XP RTM (`expected/propsheet.out`, byte for byte), with the pages
+passed as MFC 4.2 passes them: an array of 40-byte `PROPSHEETPAGEW`, stepped
+through by each page's `dwSize`.
+
+- **Tab layout.** Tabs start at 2,2; a row is the font's `tmHeight` + 5
+  tall; a tab is its text plus 12 wide, at least 6 average characters plus
+  12 (`TCM_SETMINTABWIDTH` answers that minimum; -1 restores it). The text
+  sits 6 from the left and 3 from the top, the selected tab's 2 higher. With
+  `TCS_MULTILINE` rows fill left to right up to the width less 2; when there
+  is more than one, each row's spare width is shared among its tabs (the
+  first take the remainder) and the rows turn so the selected one is at the
+  bottom. The display rect is 4 in from the sides and the bottom and 2
+  below the rows. The control always has `WS_CLIPSIBLINGS`.
+- **Tab answers.** `TCM_SETCURSEL` answers the old selection and notifies
+  nothing; the first insert selects tab 0; `TCM_GETITEMW` reports
+  `TCIS_BUTTONPRESSED` on the selected tab; an index out of range gets rect
+  0,0,0,row height. A click sends `TCN_SELCHANGING` (which may refuse),
+  `TCN_SELCHANGE` and always `NM_CLICK`; a key sends `TCN_KEYDOWN` first.
+  The selected tab is drawn last, two pixels larger, and its focus
+  rectangle in black dots.
+- **The sheet.** Its template is comctl32's dialog 1006 (1020 for wizards),
+  copied before `PSCB_PRECREATE`. `PSCB_INITIALIZED` comes once the title
+  and the tabs are in, before the layout and before any page exists. Pages
+  are made when first shown, hidden, from their template with `WS_CAPTION`
+  and `WS_DISABLED` taken off and `WS_TABSTOP`, `DS_CONTROL`, `DS_3DLOOK`
+  and `WS_EX_CONTROLPARENT` put on; their `WM_INITDIALOG` names no focus.
+  The sheet grows by what the tab control needs to hold the largest page and
+  moves the buttons down; they are right-aligned, Help, Apply, Cancel, OK, 6
+  pixels from the edge, and hidden ones sit at the client's width. Help
+  stays hidden and enabled without `PSH_HASHELP`.
+- **Order of notifications.** Changing pages sends `PSN_KILLACTIVE` (which
+  may refuse), `PSN_SETACTIVE`, then `PSN_QUERYINITIALFOCUS` when the page
+  has a tab stop and the tab control lacks the focus. Apply sends
+  `PSN_KILLACTIVE`, `PSN_APPLY` to every made page in order,
+  `PSN_SETACTIVE` again and `PSN_LASTCHANCEAPPLY` in reverse; OK the same
+  with `lParam` 1, then ends the sheet; Cancel sends `PSN_QUERYCANCEL` and
+  `PSN_RESET`. Destroying the sheet sends `PSPCB_RELEASE` to every page in
+  reverse, made or not. The page shown goes on top; the one hidden goes to
+  the bottom only when the tabs changed it.
+- **Keys.** `PSM_ISDIALOGMESSAGE` sends `PSN_TRANSLATEACCELERATOR` to the
+  current page for a key inside it, then lets the sheet's dialog handle it:
+  Tab goes through the page's controls in place of the page (any child with
+  `WS_EX_CONTROLPARENT`, in `user32` too), then the buttons and the tabs.
+
+In a dialog with `DS_3DLOOK`, an edit control's `WS_BORDER` becomes
+`WS_EX_CLIENTEDGE`, as XP draws a page's.
+
+Not written: wizards (`PSH_WIZARD` answers -1), Ctrl+Tab and Ctrl+PgUp/PgDn
+between pages (not measured), vertical and button tabs, tab images, and
+help. Windows XP sends `PSN_KILLACTIVE` to the owner when a page before the
+current one is removed; the fixture avoids that and SSW does not copy it.
+
 ## The registry
 
 `HKEY_CURRENT_USER` is one text file per user, kept by the host
@@ -1466,6 +1526,7 @@ Each fixture is built here and runs unchanged on Windows XP.
 | `richfind.exe` | WP7d: `RICHEDIT50W` as for `richstream.exe`, without a font, the clipboard emptied first. Text found by `EM_FINDTEXT`, `EM_FINDTEXTW`, `EM_FINDTEXTEX` (with an ANSI and a wide string) and `EM_FINDTEXTEXW`, down and up, by case and whole word, in ranges of every shape, and every match in turn; Find Next, Replace and Replace All as MFC's `CRichEditView` does them, with `EM_EXGETSEL`, `EM_GETSELTEXT`, `EM_HIDESELECTION` and `EM_REPLACESEL`, and undo after; `EM_GETOLEINTERFACE`'s object, its references, interfaces and methods, kept past the window's end; a logging `IRichEditOleCallback` set, set again and set to NULL, through focus, copy, cut, paste, `EM_CANPASTE`, `EM_PASTESPECIAL`, pastes the callback refuses, the right button, `WM_CONTEXTMENU`, an `\object` read in and the window's end, the clipboard's `IDataObject` asked for its formats. The parent writes the notifications | Microsoft's own `msftedit.dll` on Windows XP RTM: `expected/richfind.out`, status 0 |
 | `statusbar.exe` | WP8a: `SPI_GETNONCLIENTMETRICS`; `msctls_statusbar32` in a resizable window, aligned by the control, at the top, without the grip style, placed as MFC places it, and in a child window the program resizes. Parts set and read back (borders, rectangles, texts and their types, past the end, none, too many), texts of every kind (plain, `SBT_NOBORDERS`, `SBT_POPOUT`, tabs, `SBT_NOTABPARSING`, owner-drawn), `WM_SETTEXT`, the simple mode, `SB_SETMINHEIGHT`, a font, `WM_NCHITTEST` across the grip, both buttons clicked and double-clicked on each part (mouse messages posted to it), and the control's pixels row by row with its texts empty. With `ink`, Liberation Sans at -11 and -20 in it and the box of each text's ink, left, centred, right, in three places, without tabs and in the simple mode. The parent writes `WM_NOTIFYFORMAT`, `WM_NOTIFY` and `WM_DRAWITEM` | Windows XP RTM's own `comctl32.dll`: `expected/statusbar.out` and `expected/statusbar-ink.out`, status 0 |
 | `commctrl.exe` | WP8b: Liberation Sans at -11 given to every toolbar and tooltip. Image lists: create, add a strip, draw normal and transparent, background, image info, icon size, duplicate, remove, and `ImageList_AddMasked` drawn both ways. `ToolbarWindow32`: bitmaps by resource and by handle (`TB_REPLACEBITMAP`), strings, buttons of every style, their rects, sizes and states, insert and delete, hide, `TB_CHANGEBITMAP`, `TB_MAPACCELERATORW`, clicks on a button and a drop-down (mouse messages posted to it), the whole bar's pixels with a plain, a checked, a disabled and a drop-down button, a bar drawn from an image list, and its tooltip's tools. `tooltips_class32`: tools by rect and callback, their info, texts, colours, delays, hit test, `TTM_ADJUSTRECT`, tracked tips and their pixels, texts answered in `szText` alone, by resource and empty, and the current tool kept across a delete. The parent writes `WM_COMMAND` and `WM_NOTIFY` | Windows XP RTM's own `comctl32.dll`: `expected/commctrl.out`, status 0 |
+| `propsheet.exe` | WP8c: comctl32's templates 1006 and 1020 read back. `SysTabControl32`: inserts, `TCM_SETITEMW`, `TCM_SETCURSEL`, `TCM_HITTEST`, `TCM_ADJUSTRECT` both ways, item rects, extra bytes and states, its pixels plain and focused, clicks with a refused `TCN_SELCHANGING`, keys, deletes, a multiline control with six tabs, the minimum tab width and the rects of controls made like the sheet's, in Liberation Sans. `PropertySheetW`, modeless, with four MFC-style 40-byte pages and the sheet subclassed as MFC does: the callbacks, the template given to `PSCB_PRECREATE`, the layout, each page's styles and `WM_INITDIALOG`, `PSM_CHANGED`, apply, `PSM_SETCURSEL`, clicks and keys on the tabs (one refused), Tab through `PSM_ISDIALOGMESSAGE`, `PSM_SETTITLEW`, `PSM_ADDPAGE` of a `CreatePropertySheetPageW` page, `PSM_REMOVEPAGE`, OK and `DestroyWindow`, with the z-order and focus after each step; then modal, ended by Cancel and by OK through `PSM_PRESSBUTTON` | Windows XP RTM's own `comctl32.dll`: `expected/propsheet.out`, status 0 |
 
 The bytes Windows XP wrote are kept in `subsystems/win32/fixtures/expected/`
 (`-text` in `.gitattributes`: CRLF and Windows-1252 as they came). Both hosts'
@@ -1526,6 +1587,7 @@ these files built with Clang and lld 23.1.4:
 | `richfind.exe` | `7a20ee50ed8a7407cafd753668b64f3cec9308e98016fb01bbeaf1839dde68fd` (2026-12-02, on the English Windows XP, with the user's `msftedit.dll` beside it) |
 | `statusbar.exe` | `176aa18a84c4773fad113016f08c62052e01c99efd644457375a244573fd5a11` (2026-12-03, on the English Windows XP, its own `comctl32.dll`, with `LSANS.TTF` beside it) |
 | `commctrl.exe` | `d2f3b232867884d904170c052dbb79263084444820b716240b8c53c7352d05b0` (2026-12-07, on the English Windows XP RTM, its own `comctl32.dll`, with `LSANS.TTF` beside it) |
+| `propsheet.exe` | `d3dc6c53c82718fae55559513f1ac6962c36c098cf77a50fdbaca9487208be6a` (2026-12-07, on the English Windows XP RTM, its own `comctl32.dll`, with `LSANS.TTF` beside it) |
 
 A different compiler version may change the bytes, not the behaviour; when
 a fixture changes, it is run on Windows XP again and this table follows. The

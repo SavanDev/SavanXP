@@ -319,7 +319,7 @@ static int begin_pos(pos_job *job, window *w, HWND after, int x, int y, int cx, 
     if ((flags & SWP_NOMOVE) == 0) {
         sxw_rect_offset(&next, pos->x - old.left, pos->y - old.top);
     }
-    if ((flags & SWP_NOSIZE) == 0 && (w->parent != 0 || own_frame(w))) {
+    if ((flags & SWP_NOSIZE) == 0 && (w->parent != 0 || own_frame(w) || w->host == 0)) {
         next.right = next.left + (pos->cx > 0 ? pos->cx : 0);
         next.bottom = next.top + (pos->cy > 0 ? pos->cy : 0);
     }
@@ -386,6 +386,13 @@ static int begin_pos(pos_job *job, window *w, HWND after, int x, int y, int cx, 
          * the host window follows it. */
         if (sized) {
             size_surface(w, next.right - next.left, next.bottom - next.top);
+        }
+    } else if (w->parent == 0 && w->host == 0) {
+        /* Not shown yet: the size is still the program's, and the window
+         * manager is asked for it when the window first shows (a property
+         * sheet grows to its pages in WM_INITDIALOG). */
+        if (sized) {
+            size_surface(w, client.right - client.left, client.bottom - client.top + w->menu_height);
         }
     } else if (w->parent == 0) {
         /* The window manager owns the size: the surface stays. */
@@ -501,8 +508,9 @@ BOOL WINAPI SetWindowPos(HWND hWnd, HWND hWndInsertAfter, int X, int Y, int cx, 
     if (w == 0) {
         return FALSE;
     }
-    if (w->parent == 0 && !own_frame(w) && (uFlags & SWP_NOSIZE) == 0) {
-        /* The window manager owns a top-level window's size. */
+    if (w->parent == 0 && !own_frame(w) && w->host != 0 && (uFlags & SWP_NOSIZE) == 0) {
+        /* The window manager owns a top-level window's size, once it has
+         * shown it. */
         cx = w->rect.right - w->rect.left;
         cy = w->rect.bottom - w->rect.top;
     }

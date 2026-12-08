@@ -249,8 +249,10 @@ sxw_image(NAME shell32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x7c9c0000
 sxw_image(NAME comctl32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x5d090000 ENTRY DllMain
     SOURCES "${SXW_DLLS}/comctl32/comctl32.c" "${SXW_DLLS}/comctl32/status.c"
             "${SXW_DLLS}/comctl32/imagelist.c" "${SXW_DLLS}/comctl32/toolbar.c"
-            "${SXW_DLLS}/comctl32/tooltip.c"
-    DEF "${SXW_DLLS}/comctl32/comctl32.def" LIBS user32 gdi32 kernel32 ntdll)
+            "${SXW_DLLS}/comctl32/tooltip.c" "${SXW_DLLS}/comctl32/tab.c"
+            "${SXW_DLLS}/comctl32/propsheet.c"
+    DEF "${SXW_DLLS}/comctl32/comctl32.def" LIBS user32 gdi32 kernel32 ntdll
+    RC "${SXW_DLLS}/comctl32/comctl32.rc")
 # What WordPad's start-up needs from them, and the rest of its load-time
 # imports declared (docs/roadmaps/open/WIN32_WORDPAD_ROADMAP.md, WP1).
 sxw_image(NAME ole32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x774e0000
@@ -365,6 +367,8 @@ sxw_image(NAME commctrl.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENT
     SOURCES "${SXW_FX}/commctrl/commctrl.c" LIBS user32 gdi32 kernel32 comctl32
     RC "${SXW_FX}/commctrl/commctrl.rc" RC_INCLUDE "${SXW_COMMCTRL_IMAGES}"
     RC_DEPENDS ${SXW_COMMCTRL_IMAGE_FILES})
+sxw_image(NAME propsheet.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
+    SOURCES "${SXW_FX}/propsheet/propsheet.c" LIBS user32 gdi32 kernel32 comctl32)
 sxw_image(NAME nosuch.dll KIND dll DIR "${SXW_STUBS}"
     SOURCES "${SXW_FX}/missing/stub.c" DEF "${SXW_FX}/missing/nosuch.def")
 sxw_image(NAME kernel32.dll KIND dll DIR "${SXW_STUBS}"
