@@ -683,8 +683,13 @@ chain with a matching hostname downloads an exact body; an unknown issuer
 and a wrong hostname are rejected. The [HTTPS scenario](../../userland/LINUX.md#https-with-gnu-wget-and-openssl)
 uses a test-only CA, with certificate verification left on.
 
-**Next: Python and yt-dlp.** First run a pinned Alpine Python and fetch a
-controlled HTTPS resource. Then run unchanged yt-dlp against a controlled
+**Python gate:** pinned Alpine Python 3.14 fetches the same controlled HTTPS
+resource from xterm with `urllib` and `ssl`, verification on, and rejects the
+unknown issuer and the wrong name. It brought nonblocking `connect`,
+`SO_ERROR`, `TCP_NODELAY`, `getsockname`, `getpeername`, `FIONBIO`, `gettid`
+and `sysinfo` to SSLX. See [the Python scenario](../../userland/LINUX.md#https-with-python).
+
+**Next: yt-dlp.** Run unchanged yt-dlp on that Python against a controlled
 media fixture; test an owned public video separately from the repeatable
 compatibility gate.
 

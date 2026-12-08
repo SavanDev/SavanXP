@@ -73,6 +73,8 @@ struct Socket {
     uint16_t local_port;
     uint16_t remote_port;
     uint32_t remote_ip;
+    // The address bind_ipv4 was given: 0 for any, else the interface's.
+    uint32_t bound_ip;
     TcpState tcp_state;
     bool connected;
     bool fin_received;
@@ -2109,7 +2111,9 @@ int bind_ipv4(Socket* socket, const savanxp_sockaddr_in& address) {
     if (address.ipv4 != 0 && address.ipv4 != g_ipv4) {
         return negative_error(SX_EINVAL);
     }
-    return bind_socket_port(socket, address.port);
+    const int result = bind_socket_port(socket, address.port);
+    if (result == 0) socket->bound_ip = address.ipv4;
+    return result;
 }
 
 int connect_socket(Socket* socket, uint64_t user_address, uint32_t timeout_ms, bool nonblocking) {
@@ -2208,6 +2212,28 @@ int socket_status(const Socket* socket) {
     if (socket->connected) return 0;
     if (socket->tcp_state == TcpState::syn_sent) return negative_error(SX_EAGAIN);
     return negative_error(SX_EINVAL);
+}
+
+bool socket_local_endpoint(const Socket* socket, savanxp_sockaddr_in& endpoint) {
+    if (socket == nullptr || !socket->in_use) return false;
+    endpoint = {};
+    endpoint.port = socket->bound ? socket->local_port : 0;
+    // A stream that reached for a peer has the interface's address as its
+    // source; a datagram socket keeps the address it was bound to.
+    const bool reached = socket->type == SAVANXP_SOCK_STREAM &&
+        (socket->connected || socket->tcp_state != TcpState::closed);
+    endpoint.ipv4 = reached ? g_ipv4 : socket->bound_ip;
+    return true;
+}
+
+bool socket_remote_endpoint(const Socket* socket, savanxp_sockaddr_in& endpoint) {
+    if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_STREAM || !socket->connected) {
+        return false;
+    }
+    endpoint = {};
+    endpoint.ipv4 = socket->remote_ip;
+    endpoint.port = socket->remote_port;
+    return true;
 }
 
 int sendto_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t user_address, bool nonblocking) {

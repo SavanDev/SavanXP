@@ -30,6 +30,10 @@ int bind_socket(Socket* socket, uint64_t user_address);
 int connect_socket(Socket* socket, uint64_t user_address, uint32_t timeout_ms, bool nonblocking = false);
 int connect_ipv4(Socket* socket, uint32_t ipv4, uint16_t port, uint32_t timeout_ms, bool nonblocking);
 int socket_status(const Socket* socket);
+// The socket's own address and port, as getsockname reports them, and the
+// peer of a connected stream (false when there is none).
+bool socket_local_endpoint(const Socket* socket, savanxp_sockaddr_in& endpoint);
+bool socket_remote_endpoint(const Socket* socket, savanxp_sockaddr_in& endpoint);
 int sendto_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t user_address, bool nonblocking);
 int sendto_ipv4(Socket* socket, uint64_t user_buffer, size_t count,
                 const savanxp_sockaddr_in& address);

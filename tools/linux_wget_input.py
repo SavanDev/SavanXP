@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve a known HTTP body and drive the unmodified Alpine wget in xterm."""
+"""Serve a known HTTP body and drive the unmodified Alpine wget, or Python, in xterm."""
 from __future__ import annotations
 
 import argparse
@@ -34,25 +34,35 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(BODY[513:])
 
 
-def https_commands(socket: Path, out_dir: Path, log: Path, port: int) -> None:
+def https_commands(socket: Path, out_dir: Path, log: Path, port: int, python: bool) -> None:
+    label = "LINUX PYTHON HTTPS" if python else "LINUX WGET HTTPS"
     with QmpClient(socket, timeout=8) as qmp:
         screen = Screen(qmp)
         for case, name in enumerate(("rogue", "wrongname", "good"), 1):
-            wait_serial(log, f"LINUX WGET HTTPS READY {case}", 25)
+            wait_serial(log, f"{label} READY {case}", 25)
             focus_terminal(qmp, screen)
             base = "/tmp/sx-https"
-            type_command(qmp, f"/usr/bin/wget --no-config --no-proxy -t 1 "
-                         f"--ca-certificate=/etc/sslx-smoke-ca.pem -O {base}-body-{case} "
-                         f"https://{name}.tls.savanxp:{port}/blob.sha256 "
-                         f"2>{base}-log-{case}; r=$?; /bin/busybox cat {base}-log-{case}; echo $r >{base}-status-{case}")
+            url = f"https://{name}.tls.savanxp:{port}/blob.sha256"
+            if python:
+                # The default context verifies the chain and the name; the
+                # fixture's root is its only trust anchor.
+                type_command(qmp, "python3 -c \"import ssl,urllib.request as u;"
+                             "c=ssl.create_default_context(cafile='/etc/sslx-smoke-ca.pem');"
+                             f"open('{base}-body-{case}','wb').write(u.urlopen('{url}',context=c,timeout=60).read())\" "
+                             f"2>{base}-log-{case}; r=$?; /bin/busybox tail -n 1 {base}-log-{case}; "
+                             f"echo $r >{base}-status-{case}")
+            else:
+                type_command(qmp, f"/usr/bin/wget --no-config --no-proxy -t 1 "
+                             f"--ca-certificate=/etc/sslx-smoke-ca.pem -O {base}-body-{case} {url} "
+                             f"2>{base}-log-{case}; r=$?; /bin/busybox cat {base}-log-{case}; echo $r >{base}-status-{case}")
             try:
-                wait_serial(log, f"LINUX WGET HTTPS CASE {case}", 35)
+                wait_serial(log, f"{label} CASE {case}", 280 if python else 35)
             finally:
                 width, height, rgb = screen.grab()
                 Image.frombytes("RGB", (width, height), rgb).save(out_dir / f"https-{case}.png")
             qmp.chord("ctrl", "d")
-            wait_serial(log, f"LINUX WGET HTTPS CLEAN {case}", 20)
-    print("linux-wget-https: chain rejection, hostname rejection and verified download passed", flush=True)
+            wait_serial(log, f"{label} CLEAN {case}", 20)
+    print(f"{label.lower()}: chain rejection, hostname rejection and verified download passed", flush=True)
 
 
 def main() -> int:
@@ -63,7 +73,8 @@ def main() -> int:
     log = Path(os.environ["SAVANXP_SMOKE_SERIAL_LOG"])
     args.out_dir.mkdir(parents=True, exist_ok=True)
     if tls_port := int(os.environ.get("SAVANXP_SMOKE_TLS_PORT", "0")):
-        https_commands(args.socket, args.out_dir, log, tls_port)
+        https_commands(args.socket, args.out_dir, log, tls_port,
+                       b"LINUX PYTHON HTTPS READY 1" in log.read_bytes())
         return 0
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         dns = b"LINUX WGET DNS READY 1" in log.read_bytes()

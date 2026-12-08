@@ -5,6 +5,7 @@
 #   profile.sh setup      fetch the pinned Alpine root and packages, by hash
 #   profile.sh setup-xterm  prepare a separate pinned Alpine xterm test root
 #   profile.sh setup-wget-https  prepare xterm plus the pinned GNU Wget TLS client
+#   profile.sh setup-python  prepare xterm plus pinned Python 3.14 and its stdlib
 #   profile.sh fixtures   build the fixtures and print their hashes
 #   profile.sh trace      run every fixture and Xeyes under strace, with the
 #                         X requests recorded, into build/linux-profile/out
@@ -34,6 +35,11 @@ elif [[ ${1:-} == setup-wget-https ]]; then
     locks=("$here/xterm.lock" "$here/wget-https.lock")
     xterm_args=(--https)
     work="${SSLX_WGET_HTTPS_PROFILE_DIR:-$repo/build/$profile}"
+elif [[ ${1:-} == setup-python ]]; then
+    profile=linux-python-profile
+    locks=("$here/xterm.lock" "$here/python.lock")
+    xterm_args=(--python)
+    work="${SSLX_PYTHON_PROFILE_DIR:-$repo/build/$profile}"
 fi
 root="$work/root"
 out="$work/out"
@@ -292,9 +298,9 @@ trace_x11() {
 }
 
 case "${1:-}" in
-    setup|setup-xterm|setup-wget-https) cmd_setup ;;
+    setup|setup-xterm|setup-wget-https|setup-python) cmd_setup ;;
     fixtures) cmd_fixtures ;;
     trace) cmd_trace ;;
     all) cmd_setup; cmd_fixtures; cmd_trace ;;
-    *) sed -n '2,16p' "$0"; exit 2 ;;
+    *) sed -n '2,17p' "$0"; exit 2 ;;
 esac

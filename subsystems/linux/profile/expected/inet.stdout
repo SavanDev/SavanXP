@@ -14,11 +14,32 @@ recv on a TCP socket that never connected is -ENOTCONN ok
 read on it is -ENOTCONN ok
 send with MSG_NOSIGNAL on it is -EPIPE ok
 ftruncate on a socket is -EINVAL ok
+FIONBIO 1 is 0 and shows in F_GETFL ok
+FIONBIO 0 clears it ok
+getsockname of an unbound stream is 0.0.0.0 port 0 ok
+getsockname of the bound datagram socket gives its port ok
+a short getsockname buffer gets four bytes and the full length ok
+getpeername of a stream that never connected is -ENOTCONN ok
+getpeername of an unconnected datagram socket is -ENOTCONN ok
+SO_ERROR of a stream that never connected is 0 ok
+TCP_NODELAY on the stream is 0 ok
+TCP_NODELAY with a two-byte value is -EINVAL ok
+TCP_NODELAY on a datagram socket is -ENOPROTOOPT ok
 the three sockets close ok
 clock_getres of CLOCK_MONOTONIC is 0 ok
 its resolution is above zero and below a second ok
 clock_getres of CLOCK_REALTIME without a buffer is 0 ok
 clock_getres of clock 99 is -EINVAL ok
+gettid is the pid of a one-thread process ok
+sysinfo is 0 ok
+it counts memory and at least this process ok
+getrandom with GRND_NONBLOCK fills 24 bytes ok
+rt_sigaction asks about SIGSEGV: SIG_DFL ok
+and about signal 64: SIG_DFL ok
+signal 65 is -EINVAL ok
+SIGXFSZ set to SIG_IGN with SA_ONSTACK is 0 ok
+and reads back as SIG_IGN ok
+a SIGINT handler with SA_ONSTACK is 0, then SIG_DFL again ok
 a new file opens for reading and writing ok
 ten bytes are written ok
 ftruncate to four bytes is 0 ok

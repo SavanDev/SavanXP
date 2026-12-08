@@ -5,8 +5,10 @@
  * gives; the same file prints the same lines on Linux and on SSLX. Nothing
  * here sends a packet, so it needs no interface: socket types and options,
  * bind and its refusals, send flags and destinations, a TCP socket that
- * never connected, clock_getres, and ftruncate on a file it makes in the
- * directory named by its one argument. It ends with exit_group(0).
+ * never connected, its address, options and FIONBIO, clock_getres, the
+ * process calls Python's start-up makes (gettid, sysinfo, getrandom and
+ * rt_sigaction), and ftruncate on a file it makes in the directory named by
+ * its one argument. It ends with exit_group(0).
  *
  *   clang -nostdlib -static -ffreestanding -fno-builtin -fno-stack-protector \
  *         -O1 -fuse-ld=lld -o inet inet.c
@@ -16,14 +18,18 @@ typedef unsigned long u64;
 
 enum {
     SYS_read = 0, SYS_write = 1, SYS_open = 2, SYS_close = 3, SYS_fstat = 5,
-    SYS_lseek = 8, SYS_socket = 41, SYS_sendto = 44, SYS_recvfrom = 45,
-    SYS_bind = 49, SYS_getsockopt = 55, SYS_fcntl = 72, SYS_ftruncate = 77,
-    SYS_unlink = 87, SYS_clock_getres = 229, SYS_exit_group = 231,
+    SYS_lseek = 8, SYS_rt_sigaction = 13, SYS_ioctl = 16, SYS_getpid = 39,
+    SYS_socket = 41, SYS_sendto = 44, SYS_recvfrom = 45, SYS_bind = 49,
+    SYS_getsockname = 51, SYS_getpeername = 52, SYS_setsockopt = 54,
+    SYS_getsockopt = 55, SYS_fcntl = 72, SYS_ftruncate = 77, SYS_unlink = 87,
+    SYS_sysinfo = 99, SYS_gettid = 186, SYS_clock_getres = 229,
+    SYS_exit_group = 231, SYS_getrandom = 318,
 };
 
 enum {
     EBADF = 9, EINVAL = 22, EPIPE = 32, EDESTADDRREQ = 89, EPROTONOSUPPORT = 93,
     EOPNOTSUPP = 95, EAFNOSUPPORT = 97, EADDRINUSE = 98, ENOTCONN = 107,
+    ENOPROTOOPT = 92,
 };
 
 static long sys6(long n, long a, long b, long c, long d, long e, long f)
@@ -117,6 +123,54 @@ static void sockets(void)
         sys6(SYS_sendto, tcp, (long)&byte, 1, 0x4000 /* MSG_NOSIGNAL */, 0, 0) == -EPIPE);
     say("ftruncate on a socket is -EINVAL", sys3(SYS_ftruncate, tcp, 0, 0) == -EINVAL);
 
+    int on = 1, off = 0;
+    say("FIONBIO 1 is 0 and shows in F_GETFL",
+        sys3(SYS_ioctl, tcp, 0x5421, (long)&on) == 0 && (sys3(SYS_fcntl, tcp, 3, 0) & 04000) != 0);
+    say("FIONBIO 0 clears it",
+        sys3(SYS_ioctl, tcp, 0x5421, (long)&off) == 0 && (sys3(SYS_fcntl, tcp, 3, 0) & 04000) == 0);
+
+    unsigned char name[16];
+    unsigned size = sizeof(name);
+    for (int i = 0; i < 16; ++i) {
+        name[i] = 0xee;
+    }
+    long r = sys3(SYS_getsockname, tcp, (long)name, (long)&size);
+    int any = r == 0 && size == 16 && name[0] == 2 && name[1] == 0;
+    for (int i = 2; any && i < 8; ++i) {
+        any = name[i] == 0;
+    }
+    say("getsockname of an unbound stream is 0.0.0.0 port 0", any);
+    size = sizeof(name);
+    r = sys3(SYS_getsockname, udp, (long)name, (long)&size);
+    say("getsockname of the bound datagram socket gives its port",
+        r == 0 && size == 16 && name[0] == 2 && name[2] == (47321 >> 8) && name[3] == (47321 & 255) &&
+            name[4] == 0 && name[7] == 0);
+    for (int i = 0; i < 16; ++i) {
+        name[i] = 0xee;
+    }
+    size = 4;
+    r = sys3(SYS_getsockname, udp, (long)name, (long)&size);
+    say("a short getsockname buffer gets four bytes and the full length",
+        r == 0 && size == 16 && name[0] == 2 && name[3] == (47321 & 255) && name[4] == 0xee);
+    size = sizeof(name);
+    say("getpeername of a stream that never connected is -ENOTCONN",
+        sys3(SYS_getpeername, tcp, (long)name, (long)&size) == -ENOTCONN);
+    size = sizeof(name);
+    say("getpeername of an unconnected datagram socket is -ENOTCONN",
+        sys3(SYS_getpeername, udp, (long)name, (long)&size) == -ENOTCONN);
+
+    int pending = -1;
+    unsigned pending_size = sizeof(pending);
+    say("SO_ERROR of a stream that never connected is 0",
+        sys6(SYS_getsockopt, tcp, 1, 4 /* SO_ERROR */, (long)&pending, (long)&pending_size, 0) == 0 &&
+            pending == 0 && pending_size == 4);
+    say("TCP_NODELAY on the stream is 0",
+        sys6(SYS_setsockopt, tcp, 6 /* SOL_TCP */, 1 /* TCP_NODELAY */, (long)&on, 4, 0) == 0);
+    say("TCP_NODELAY with a two-byte value is -EINVAL",
+        sys6(SYS_setsockopt, tcp, 6, 1, (long)&on, 2, 0) == -EINVAL);
+    say("TCP_NODELAY on a datagram socket is -ENOPROTOOPT",
+        sys6(SYS_setsockopt, udp, 6, 1, (long)&on, 4, 0) == -ENOPROTOOPT);
+
     say("the three sockets close",
         sys3(SYS_close, udp, 0, 0) == 0 && sys3(SYS_close, other, 0, 0) == 0 && sys3(SYS_close, tcp, 0, 0) == 0);
 }
@@ -129,6 +183,66 @@ static void clocks(void)
         resolution[0] == 0 && resolution[1] > 0 && resolution[1] < 1000000000);
     say("clock_getres of CLOCK_REALTIME without a buffer is 0", sys3(SYS_clock_getres, 0, 0, 0) == 0);
     say("clock_getres of clock 99 is -EINVAL", sys3(SYS_clock_getres, 99, (long)resolution, 0) == -EINVAL);
+}
+
+/* struct sysinfo of x86-64. */
+struct sysinfo_record {
+    long uptime;
+    unsigned long loads[3];
+    unsigned long totalram, freeram, sharedram, bufferram, totalswap, freeswap;
+    unsigned short procs, pad;
+    unsigned long totalhigh, freehigh;
+    unsigned mem_unit;
+};
+
+struct kernel_sigaction {
+    unsigned long handler, flags, restorer, mask;
+};
+
+static void restorer(void)
+{
+}
+
+static void handler(int signal)
+{
+    (void)signal;
+}
+
+static void process(void)
+{
+    say("gettid is the pid of a one-thread process", sys3(SYS_gettid, 0, 0, 0) == sys3(SYS_getpid, 0, 0, 0));
+
+    struct sysinfo_record info;
+    info.mem_unit = 0;
+    say("sysinfo is 0", sys3(SYS_sysinfo, (long)&info, 0, 0) == 0);
+    say("it counts memory and at least this process",
+        info.mem_unit > 0 && info.totalram > 0 && info.freeram <= info.totalram && info.procs >= 1 &&
+            info.uptime >= 0);
+
+    unsigned char random[24];
+    say("getrandom with GRND_NONBLOCK fills 24 bytes",
+        sys3(SYS_getrandom, (long)random, sizeof(random), 1 /* GRND_NONBLOCK */) == 24);
+
+    const unsigned long restore = 0x04000000 /* SA_RESTORER */, onstack = 0x08000000 /* SA_ONSTACK */;
+    struct kernel_sigaction old = {7, 7, 7, 7};
+    say("rt_sigaction asks about SIGSEGV: SIG_DFL",
+        sys6(SYS_rt_sigaction, 11, 0, (long)&old, 8, 0, 0) == 0 && old.handler == 0 && old.flags == 0);
+    old.handler = 7;
+    say("and about signal 64: SIG_DFL",
+        sys6(SYS_rt_sigaction, 64, 0, (long)&old, 8, 0, 0) == 0 && old.handler == 0);
+    say("signal 65 is -EINVAL", sys6(SYS_rt_sigaction, 65, 0, (long)&old, 8, 0, 0) == -EINVAL);
+    struct kernel_sigaction ignore = {1 /* SIG_IGN */, restore | onstack, (unsigned long)restorer, 0};
+    say("SIGXFSZ set to SIG_IGN with SA_ONSTACK is 0",
+        sys6(SYS_rt_sigaction, 25, (long)&ignore, 0, 8, 0, 0) == 0);
+    say("and reads back as SIG_IGN",
+        sys6(SYS_rt_sigaction, 25, 0, (long)&old, 8, 0, 0) == 0 && old.handler == 1 &&
+            old.flags == (restore | onstack));
+    struct kernel_sigaction catcher = {(unsigned long)handler, restore | onstack, (unsigned long)restorer, 0};
+    struct kernel_sigaction none = {0, restore, (unsigned long)restorer, 0};
+    say("a SIGINT handler with SA_ONSTACK is 0, then SIG_DFL again",
+        sys6(SYS_rt_sigaction, 2, (long)&catcher, 0, 8, 0, 0) == 0 &&
+            sys6(SYS_rt_sigaction, 2, (long)&none, (long)&old, 8, 0, 0) == 0 &&
+            old.handler == (unsigned long)handler);
 }
 
 static void files(const char *directory)
@@ -178,6 +292,7 @@ __attribute__((used)) static void start(long *stack)
     char **argv = (char **)(stack + 1);
     sockets();
     clocks();
+    process();
     if (argc > 1) {
         files(argv[1]);
     } else {

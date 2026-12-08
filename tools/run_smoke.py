@@ -312,11 +312,13 @@ def main() -> int:
         if not verify_image(source_disk, args.sxfs_cli.resolve()):
             print("smoke: linux-xeyes: skipped: pinned guest tree is not installed", flush=True)
             return 77
+    linux_python = args.scenario == "linux-python-https"
     linux_https = args.scenario == "linux-wget-https"
-    if args.scenario in ("linux-xterm", "linux-wget", "linux-wget-dns") or linux_https:
+    if args.scenario in ("linux-xterm", "linux-wget", "linux-wget-dns") or linux_https or linux_python:
         from linux_xterm_profile import verify_image as verify_xterm_image
         try:
-            has_xterm = verify_xterm_image(source_disk, args.sxfs_cli.resolve(), https=linux_https)
+            has_xterm = verify_xterm_image(source_disk, args.sxfs_cli.resolve(), https=linux_https,
+                                           python=linux_python)
         except ValueError as error:
             raise SystemExit(str(error)) from error
         if not has_xterm:
@@ -377,7 +379,7 @@ def main() -> int:
                     raise SystemExit(f"smoke: could not copy the user's files into the disposable image: {detail}")
 
     tls_port = 0
-    if linux_https:
+    if linux_https or linux_python:
         from tls_fixture import TlsFixture, TlsFixtureError
         try:
             fixture = TlsFixture()

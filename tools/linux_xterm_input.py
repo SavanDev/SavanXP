@@ -54,8 +54,10 @@ def focus_terminal(qmp: QmpClient, screen: Screen) -> tuple[int, int, int, int]:
 
 
 def type_command(qmp: QmpClient, text: str) -> None:
-    codes = {" ": "spc", "/": "slash", "-": "minus", ".": "dot", ";": "semicolon", "=": "equal"}
-    shifted = {"O": "o", ">": "dot", ":": "semicolon", "$": "4", "?": "slash"}
+    codes = {" ": "spc", "/": "slash", "-": "minus", ".": "dot", ";": "semicolon", "=": "equal",
+             ",": "comma", "'": "apostrophe"}
+    shifted = {"O": "o", ">": "dot", ":": "semicolon", "$": "4", "?": "slash",
+               '"': "apostrophe", "(": "9", ")": "0", "_": "minus"}
     for key in text:
         if key in shifted:
             qmp.chord("shift", shifted[key])

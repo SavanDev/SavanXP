@@ -463,7 +463,7 @@ static int transport(void) {
     return ok;
 }
 
-enum x_program { XCLIENT, XEYES, XTERM, XWGET, XWGET_DNS, XWGET_HTTPS };
+enum x_program { XCLIENT, XEYES, XTERM, XWGET, XWGET_DNS, XWGET_HTTPS, XPYTHON_HTTPS };
 static const char *const xterm_markers[] = {
     GUEST "/tmp/sx-xterm-a", GUEST "/tmp/sx-xterm-b",
 };
@@ -549,10 +549,21 @@ static int udp_port_released(uint16_t port) {
     return result;
 }
 
-/* GNU Wget returns 5 for a certificate verification error. Both failed
- * handshakes must leave no body (Wget can open an empty -O file up front).
- * The final case checks the TLS fixture's /blob.sha256 response byte for byte. */
-static int https_case(unsigned test, long tcp_before, const struct wget_dns_fixture *fixture) {
+static int contains(const char *text, const char *part) {
+    for (; *text; ++text) {
+        unsigned i = 0;
+        while (part[i] && text[i] == part[i]) ++i;
+        if (!part[i]) return 1;
+    }
+    return 0;
+}
+
+/* GNU Wget returns 5 for a certificate verification error; Python's uncaught
+ * URLError ends it with 1, after printing OpenSSL's CERTIFICATE_VERIFY_FAILED.
+ * Both failed handshakes must leave no body (an -O file or Python's open() can
+ * be created empty up front). The final case checks the TLS fixture's
+ * /blob.sha256 response byte for byte. */
+static int https_case(unsigned test, long tcp_before, const struct wget_dns_fixture *fixture, int python) {
     char status_path[] = GUEST "/tmp/sx-https-status-1";
     char body_path[] = GUEST "/tmp/sx-https-body-1";
     char log_path[] = GUEST "/tmp/sx-https-log-1";
@@ -564,14 +575,18 @@ static int https_case(unsigned test, long tcp_before, const struct wget_dns_fixt
     static const char body[] = "f4e02bc61ce34e24b0f2a4694d067f1fda7f93345d149513ae9a3e66354f85d4";
     char got[sizeof(body) + 1] = {0};
     const long size = read_file(body_path, got, sizeof(got) - 1);
-    const int expected = test < 2 ? same(status, "5\n") && size <= 0 :
+    static char diagnostic[16384];
+    for (unsigned i = 0; i < sizeof(diagnostic); ++i) diagnostic[i] = 0;
+    (void)read_file(log_path, diagnostic, sizeof(diagnostic) - 1);
+    const int refused = python ? same(status, "1\n") && contains(diagnostic, "CERTIFICATE_VERIFY_FAILED")
+                               : same(status, "5\n");
+    const int expected = test < 2 ? refused && size <= 0 :
         same(status, "0\n") && size == (long)sizeof(body) - 1 && same(got, body);
     if (!expected || !fixture->answered || !udp_port_released(fixture->positive_port) ||
         attached_tcp_sockets() != tcp_before) {
-        char diagnostic[512] = {0};
-        (void)read_file(log_path, diagnostic, sizeof(diagnostic) - 1);
-        say("LINUX WGET HTTPS FAIL unexpected exit, body or socket lifetime: ", status, "");
-        say("linux-wget HTTPS: ", diagnostic, "");
+        say(python ? "LINUX PYTHON HTTPS FAIL unexpected exit, body or socket lifetime: "
+                   : "LINUX WGET HTTPS FAIL unexpected exit, body or socket lifetime: ", status, "");
+        say(python ? "linux-python HTTPS: " : "linux-wget HTTPS: ", diagnostic, "");
         return -1;
     }
     return 1;
@@ -579,7 +594,8 @@ static int https_case(unsigned test, long tcp_before, const struct wget_dns_fixt
 
 static int xclient(enum x_program mode, unsigned attempt_no) {
     const int eyes = mode == XEYES;
-    const int https = mode == XWGET_HTTPS;
+    const int python = mode == XPYTHON_HTTPS;
+    const int https = mode == XWGET_HTTPS || python;
     const int dns = mode == XWGET_DNS || https;
     const int wget = mode == XWGET || dns;
     const int term = mode == XTERM || wget;
@@ -640,24 +656,28 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
     (void)sxn_set_nonblocking(output[0], 1);
     static int cycle;
     if (eyes) { ++cycle; say("LINUX XEYES READY ", cycle == 1 ? "1" : "2", ""); }
-    if (https) say("LINUX WGET HTTPS READY ", cycle_label, "");
+    if (https) say(python ? "LINUX PYTHON HTTPS READY " : "LINUX WGET HTTPS READY ", cycle_label, "");
     else if (term) say(dns ? "LINUX WGET DNS READY " : wget ? "LINUX WGET READY " : "LINUX XTERM READY ", cycle_label, "");
     char line[256]; unsigned used = 0;
     int mapped = 0, exposed = 0, resized = 0, redrawn = 0, deleted = 0, closed = 0;
     int command_ran = 0, observing = 0, resized_terminal = 0;
-    const uint64_t deadline = sxn_clock_ns() + (https ? 170000000000ull : 90000000000ull);
+    // Python imports its standard library through SSLX before it connects,
+    // which is slow under TCG.
+    const uint64_t deadline = sxn_clock_ns() +
+        (python ? 300000000000ull : https ? 170000000000ull : 90000000000ull);
     int negative_checked = 0;
     for (;;) {
         if (dns && !poll_wget_dns(&fixture)) {
-            say(https ? "LINUX WGET HTTPS FAIL DNS fixture" : "LINUX WGET DNS FAIL UDP fixture", "", "");
+            say(python ? "LINUX PYTHON HTTPS FAIL DNS fixture" :
+                https ? "LINUX WGET HTTPS FAIL DNS fixture" : "LINUX WGET DNS FAIL UDP fixture", "", "");
             ++g_failures;
             break;
         }
         if (https && !command_ran) {
-            const int result = https_case(attempt_no, tcp_before, &fixture);
+            const int result = https_case(attempt_no, tcp_before, &fixture, python);
             if (result < 0) { ++g_failures; break; }
             if (result > 0) {
-                say("LINUX WGET HTTPS CASE ", cycle_label, "");
+                say(python ? "LINUX PYTHON HTTPS CASE " : "LINUX WGET HTTPS CASE ", cycle_label, "");
                 command_ran = 1;
             }
         }
@@ -783,7 +803,8 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
     (void)sxn_waitpid(wm, &status); (void)sxn_waitpid(compositor, &status); (void)sxn_close(pause);
     if (dns) {
         (void)sxn_close(fixture.socket);
-        if (https) say(g_failures ? "LINUX WGET HTTPS FAIL " : "LINUX WGET HTTPS CLEAN ", cycle_label, "");
+        if (python) say(g_failures ? "LINUX PYTHON HTTPS FAIL " : "LINUX PYTHON HTTPS CLEAN ", cycle_label, "");
+        else if (https) say(g_failures ? "LINUX WGET HTTPS FAIL " : "LINUX WGET HTTPS CLEAN ", cycle_label, "");
         else say(g_failures ? "LINUX WGET DNS FAIL cycle " : "LINUX WGET DNS CLEAN ", cycle_label, "");
     } else if (wget) say(g_failures ? "LINUX WGET FAIL cycle " : "LINUX WGET CLEAN ", cycle_label, "");
     else if (term) say(g_failures ? "LINUX XTERM FAIL cycle " : "LINUX XTERM CLEAN ", cycle_label, "");
@@ -879,6 +900,11 @@ int main(int argc, char **argv) {
     if (argc > 1 && same(argv[1], "--wget-https")) {
         for (unsigned i = 0; i < 3; ++i) if (xclient(XWGET_HTTPS, i)) return 1;
         say("LINUX WGET HTTPS PASS", "", "");
+        return 0;
+    }
+    if (argc > 1 && same(argv[1], "--python-https")) {
+        for (unsigned i = 0; i < 3; ++i) if (xclient(XPYTHON_HTTPS, i)) return 1;
+        say("LINUX PYTHON HTTPS PASS", "", "");
         return 0;
     }
     if (argc > 1 && same(argv[1], "--wget-dns")) {

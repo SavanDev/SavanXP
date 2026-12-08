@@ -28,6 +28,7 @@
 #include "kernel/elf.hpp"
 #include "kernel/heap.hpp"
 #include "kernel/net.hpp"
+#include "kernel/physical_memory.hpp"
 #include "kernel/pty.hpp"
 #include "kernel/device.hpp"
 #include "kernel/console.hpp"
@@ -94,6 +95,8 @@ constexpr uint64_t kSaNoCldStop = 1;
 constexpr uint64_t kForcedUnblocked = (1ull << (9 - 1)) | (1ull << (19 - 1));
 constexpr uint64_t kSaRestorer = 0x04000000u;
 constexpr uint64_t kSaRestart = 0x10000000u;
+constexpr uint64_t kSaOnStack = 0x08000000u;
+constexpr unsigned kSigMax = 64;
 
 // The per-process state the kernel reserves for SSLX and never reads.
 struct ProcessState {
@@ -116,7 +119,9 @@ struct ProcessState {
     bool descriptors_ready;
     uint32_t session, pgroup;
     Descriptor descriptors[kMaxDescriptors];
-    SignalAction actions[kSigWinch + 1];
+    // Every Linux signal can be asked about and set to SIG_DFL or SIG_IGN;
+    // handlers are only taken for the signals SSLX delivers.
+    SignalAction actions[kSigMax + 1];
     uint64_t signals_pending;
     uint64_t alarm_deadline_ms;
     uint64_t alarm_period_ms;
@@ -493,11 +498,21 @@ process::SavedContext* linux_writev(process::Thread& self, process::SavedContext
     return context;
 }
 
-// Only PTY controls are forwarded to the device model. An inherited native
-// device or a regular file must not become controllable through Linux ioctl.
+void set_nonblocking(process::Process& proc, Descriptor& d, bool nonblocking);
+
+// FIONBIO applies to any descriptor. Otherwise only PTY controls are
+// forwarded to the device model: an inherited native device or a regular
+// file must not become controllable through Linux ioctl.
 int64_t linux_ioctl(process::Process& proc, const process::SavedContext* context) {
     uint64_t handle = 0;
-    if (!descriptor_of(proc, context->rdi)) return -abi::kEBADF;
+    auto* descriptor = descriptor_of(proc, context->rdi);
+    if (!descriptor) return -abi::kEBADF;
+    if (static_cast<uint32_t>(context->rsi) == abi::kFionbio) {
+        int32_t value;
+        if (!sx::copy_from_user(&value, context->rdx, sizeof(value))) return -abi::kEFAULT;
+        set_nonblocking(proc, *descriptor, value != 0);
+        return 0;
+    }
     if (!handle_of(proc, context->rdi, handle)) return -abi::kENOTTY;
     auto* file = process::io_object_of(proc, handle);
     if (file == nullptr || file->kind != process::HandleKind::device || !pty::is_device(file->device)) {
@@ -1026,6 +1041,24 @@ int64_t linux_mkdir(process::Process& proc, const process::SavedContext* c) {
 }
 
 int64_t linux_dup(process::Process& proc, unsigned oldfd, int newfd, unsigned flags, unsigned minimum = 0);
+
+// O_NONBLOCK, through fcntl(F_SETFL) or ioctl(FIONBIO): kept on the
+// descriptor and on each kernel handle it names.
+void set_nonblocking(process::Process& proc, Descriptor& d, bool nonblocking) {
+    d.flags = (d.flags & ~kDescriptorNonblock) | (nonblocking ? kDescriptorNonblock : 0);
+    const uint32_t handles[] = {d.handle_plus_one, d.read_handle_plus_one};
+    for (uint32_t handle : handles) {
+        if (!handle || handle == kNoSocketHandle) {
+            continue;
+        }
+        auto* file = process::io_object_of(proc, handle - 1);
+        if (file) {
+            file->open_flags = (file->open_flags & ~process::open_nonblock) |
+                               (nonblocking ? process::open_nonblock : 0);
+        }
+    }
+}
+
 int64_t linux_fcntl(process::Process& proc, const process::SavedContext* c) {
     auto* d = descriptor_of(proc, c->rdi);
     if (!d) {
@@ -1067,19 +1100,7 @@ int64_t linux_fcntl(process::Process& proc, const process::SavedContext* c) {
         if (c->rdx & ~(abi::kOpenAccessMode | abi::kOpenNonblock | abi::kOpenLargeFile)) {
             return -abi::kEINVAL;
         }
-        d->flags = (d->flags & ~kDescriptorNonblock) |
-                   (c->rdx & abi::kOpenNonblock ? kDescriptorNonblock : 0);
-        const uint32_t handles[] = {d->handle_plus_one, d->read_handle_plus_one};
-        for (uint32_t handle : handles) {
-            if (!handle || handle == kNoSocketHandle) {
-                continue;
-            }
-            auto* file = process::io_object_of(proc, handle - 1);
-            if (file) {
-                file->open_flags = (file->open_flags & ~process::open_nonblock) |
-                                   (c->rdx & abi::kOpenNonblock ? process::open_nonblock : 0);
-            }
-        }
+        set_nonblocking(proc, *d, c->rdx & abi::kOpenNonblock);
         return 0;
     }
     report_unsupported(proc, abi::kSysFcntl, "fcntl command");
@@ -1843,11 +1864,6 @@ process::SavedContext* linux_connect_dispatch(process::Thread& self, process::Sa
         set_result(c, file ? -abi::kENOMEM : -abi::kEBADF);
         return c;
     }
-    if (file->open_flags & process::open_nonblock) {
-        report_unsupported(proc, abi::kSysConnect, "nonblocking IPv4 connect");
-        set_result(c, -abi::kENOSYS);
-        return c;
-    }
     savanxp_sockaddr_in address = {};
     const int parsed = read_ipv4_endpoint(c->rsi, c->rdx, address);
     if (parsed) {
@@ -1864,11 +1880,61 @@ process::SavedContext* linux_connect_dispatch(process::Thread& self, process::Sa
         set_result(c, status);
         return c;
     }
+    // A nonblocking caller learns the result from poll (POLLOUT, or POLLERR)
+    // and getsockopt(SO_ERROR), as on Linux.
+    if (file->open_flags & process::open_nonblock) {
+        set_result(c, -abi::kEINPROGRESS);
+        return c;
+    }
     process::clear_wait_state(self);
     state->inet_handle = handle;
     state->tcp_connect_wait = true;
     self.state = process::State::blocked_wait;
     return process::choose_next_context(c);
+}
+
+// Copies as much of an address as the caller's length allows and stores the
+// full length, as getsockname and getpeername do on Linux.
+int64_t copy_socket_address(uint64_t user_address, uint64_t user_length, const void* address,
+                            uint32_t length) {
+    uint32_t capacity;
+    if (!sx::validate_user_range(user_length, sizeof(capacity), true) ||
+        !sx::copy_from_user(&capacity, user_length, sizeof(capacity))) {
+        return -abi::kEFAULT;
+    }
+    if (static_cast<int32_t>(capacity) < 0) return -abi::kEINVAL;
+    const uint32_t copied = capacity < length ? capacity : length;
+    if ((copied && !sx::copy_to_user(user_address, address, copied)) ||
+        !sx::copy_to_user(user_length, &length, sizeof(length))) {
+        return -abi::kEFAULT;
+    }
+    return 0;
+}
+
+int64_t copy_ipv4_address(uint64_t user_address, uint64_t user_length, const savanxp_sockaddr_in& endpoint) {
+    const uint8_t address[abi::kSockaddrInSize] = {
+        abi::kAfInet, 0, static_cast<uint8_t>(endpoint.port >> 8), static_cast<uint8_t>(endpoint.port),
+        static_cast<uint8_t>(endpoint.ipv4 >> 24), static_cast<uint8_t>(endpoint.ipv4 >> 16),
+        static_cast<uint8_t>(endpoint.ipv4 >> 8), static_cast<uint8_t>(endpoint.ipv4),
+    };
+    return copy_socket_address(user_address, user_length, address, sizeof(address));
+}
+
+// getsockname: an IPv4 socket's bound address and port (the interface's
+// address once a stream has reached for a peer); a local stream is never
+// bound to a name, so it is the family alone.
+int64_t linux_getsockname(process::Process& proc, const process::SavedContext* c) {
+    int64_t error;
+    auto* d = socket_of(proc, c->rdi, error);
+    if (!d) return error;
+    if (d->flags & kDescriptorInet) {
+        auto* file = process::io_object_of(proc, d->handle_plus_one - 1);
+        savanxp_sockaddr_in endpoint = {};
+        if (!file || !net::socket_local_endpoint(file->socket, endpoint)) return -abi::kEBADF;
+        return copy_ipv4_address(c->rsi, c->rdx, endpoint);
+    }
+    const uint8_t family[abi::kSockaddrFamilySize] = {abi::kAfUnix, 0};
+    return copy_socket_address(c->rsi, c->rdx, family, sizeof(family));
 }
 
 int64_t linux_getpeername(process::Process& proc, const process::SavedContext* c) {
@@ -1878,8 +1944,11 @@ int64_t linux_getpeername(process::Process& proc, const process::SavedContext* c
         return error;
     }
     if (d->flags & kDescriptorInet) {
-        report_unsupported(proc, c->rax, "IPv4 getpeername");
-        return -abi::kENOSYS;
+        auto* file = process::io_object_of(proc, d->handle_plus_one - 1);
+        savanxp_sockaddr_in endpoint = {};
+        if (!file) return -abi::kEBADF;
+        if (!net::socket_remote_endpoint(file->socket, endpoint)) return -abi::kENOTCONN;
+        return copy_ipv4_address(c->rsi, c->rdx, endpoint);
     }
     if (!d->read_handle_plus_one) {
         return -abi::kENOTCONN;
@@ -1906,7 +1975,8 @@ int64_t linux_getsockopt(process::Process& proc, const process::SavedContext* c)
     int64_t error;
     auto* d = socket_of(proc, c->rdi, error);
     if (!d) return error;
-    if ((d->flags & kDescriptorInet) && c->rdx != abi::kSoType) {
+    if ((d->flags & kDescriptorInet) && (c->rsi != abi::kSolSocket ||
+                                         (c->rdx != abi::kSoType && c->rdx != abi::kSoError))) {
         report_unsupported(proc, abi::kSysGetsockopt, "IPv4 socket option");
         return -abi::kENOPROTOOPT;
     }
@@ -1921,13 +1991,40 @@ int64_t linux_getsockopt(process::Process& proc, const process::SavedContext* c)
         return -abi::kEFAULT;
     }
     const uint32_t length = capacity < 4 ? capacity : 4;
-    const int value = c->rdx == abi::kSoSndbuf
-                          ? process::detail::kPipeCapacity
-                          : (c->rdx == abi::kSoType ? static_cast<int>(d->flags & kDescriptorUdp ? abi::kSockDgram : abi::kSockStream) : 0);
+    int value = c->rdx == abi::kSoSndbuf
+                    ? process::detail::kPipeCapacity
+                    : (c->rdx == abi::kSoType ? static_cast<int>(d->flags & kDescriptorUdp ? abi::kSockDgram : abi::kSockStream) : 0);
+    // SO_ERROR on IPv4: the error that ended a connection or its attempt,
+    // 0 while it is pending, connected, or never tried. The kernel keeps
+    // the error (Linux clears it here), so reading it twice gives it twice.
+    if (c->rdx == abi::kSoError && (d->flags & kDescriptorInet)) {
+        auto* file = process::io_object_of(proc, d->handle_plus_one - 1);
+        if (!file) return -abi::kEBADF;
+        const int status = net::socket_status(file->socket);
+        value = status < 0 && status != -abi::kEAGAIN && status != -abi::kEINVAL ? -status : 0;
+    }
     if ((length && !sx::copy_to_user(c->r10, &value, length)) ||
         !sx::copy_to_user(c->r8, &length, sizeof(length))) {
         return -abi::kEFAULT;
     }
+    return 0;
+}
+
+// setsockopt: TCP_NODELAY on an IPv4 stream. The kernel's TCP sends each
+// segment as soon as it is written (one in flight, no Nagle delay), so either
+// value leaves nothing to change. Every other option is refused and logged.
+int64_t linux_setsockopt(process::Process& proc, const process::SavedContext* c) {
+    int64_t error;
+    auto* d = socket_of(proc, c->rdi, error);
+    if (!d) return error;
+    const bool tcp = (d->flags & kDescriptorInet) && !(d->flags & kDescriptorUdp);
+    if (!tcp || c->rsi != abi::kSolTcp || c->rdx != abi::kTcpNodelay) {
+        report_unsupported(proc, abi::kSysSetsockopt, "socket option");
+        return -abi::kENOPROTOOPT;
+    }
+    int32_t value;
+    if (static_cast<int32_t>(c->r8) < static_cast<int32_t>(sizeof(value))) return -abi::kEINVAL;
+    if (!sx::copy_from_user(&value, c->r10, sizeof(value))) return -abi::kEFAULT;
     return 0;
 }
 
@@ -1980,6 +2077,23 @@ int64_t linux_access(process::Process& proc, const process::SavedContext* c) {
         return vfs_failure();
     }
     return vfs::may_access(proc.credentials, host, c->rsi) ? 0 : -abi::kEACCES;
+}
+
+// sysinfo: uptime, physical memory in pages of mem_unit bytes, and the
+// processes alive. SavanXP has no load average, swap, shared or buffer
+// accounting, so those are zero.
+int64_t linux_sysinfo(const process::SavedContext* c) {
+    abi::Sysinfo info = {};
+    info.uptime = static_cast<int64_t>(process::current_uptime_ms() / 1000);
+    info.totalram = memory::total_page_count();
+    info.freeram = memory::free_page_count();
+    info.mem_unit = memory::kPageSize;
+    uint32_t alive = 0;
+    process::visit_processes([](process::Process& proc, void* arg) {
+        if (proc.life == process::Lifecycle::alive) ++*static_cast<uint32_t*>(arg);
+    }, &alive);
+    info.procs = static_cast<uint16_t>(alive);
+    return sx::copy_to_user(c->rdi, &info, sizeof(info)) ? 0 : -abi::kEFAULT;
 }
 
 int64_t linux_uname(const process::SavedContext* c) {
@@ -2595,6 +2709,19 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
             return linux_connect_dispatch(*self, context);
         case abi::kSysGetpeername:
             set_result(context, linux_getpeername(proc, context));
+            return context;
+        case abi::kSysGetsockname:
+            set_result(context, linux_getsockname(proc, context));
+            return context;
+        case abi::kSysSetsockopt:
+            set_result(context, linux_setsockopt(proc, context));
+            return context;
+        case abi::kSysGettid:
+            // One thread per Linux process until clone: its id is the pid.
+            set_result(context, proc.pid);
+            return context;
+        case abi::kSysSysinfo:
+            set_result(context, linux_sysinfo(context));
             return context;
         case abi::kSysGetsockopt:
             set_result(context, linux_getsockopt(proc, context));

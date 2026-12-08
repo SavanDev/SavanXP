@@ -96,8 +96,14 @@ constexpr uint64_t kSysRecvfrom = 45;
 constexpr uint64_t kSysRecvmsg = 47;
 constexpr uint64_t kSysShutdown = 48;
 constexpr uint64_t kSysBind = 49;
+constexpr uint64_t kSysGetsockname = 51;
 constexpr uint64_t kSysGetpeername = 52;
+constexpr uint64_t kSysSetsockopt = 54;
 constexpr uint64_t kSysGetsockopt = 55;
+constexpr uint64_t kSysSysinfo = 99;
+constexpr uint64_t kSysGettid = 186;
+// ioctl(FIONBIO): set or clear O_NONBLOCK on any descriptor.
+constexpr uint32_t kFionbio = 0x5421;
 constexpr uint64_t kSysUname = 63;
 constexpr uint32_t kOpenNonblock = 04000;
 struct Pollfd { int32_t fd; int16_t events; int16_t revents; };
@@ -156,6 +162,7 @@ constexpr int64_t kEISCONN = 106;
 constexpr int64_t kENOTCONN = 107;
 constexpr int64_t kECONNREFUSED = 111;
 constexpr int64_t kEALREADY = 114;
+constexpr int64_t kEINPROGRESS = 115;
 
 // The most one read or write moves (MAX_RW_COUNT): a page short of 2 GiB.
 constexpr uint64_t kMaxRwCount = 0x7ffff000;
@@ -228,6 +235,8 @@ constexpr uint64_t kSolSocket = 1;
 constexpr uint64_t kSoType = 3;
 constexpr uint64_t kSoError = 4;
 constexpr uint64_t kSoSndbuf = 7;
+constexpr uint64_t kSolTcp = 6;
+constexpr uint64_t kTcpNodelay = 1;
 constexpr uint64_t kShutRead = 0;
 constexpr uint64_t kShutWrite = 1;
 constexpr uint64_t kShutReadWrite = 2;
@@ -273,6 +282,18 @@ struct Timespec {
     int64_t nanoseconds;
 };
 static_assert(sizeof(Timespec) == 16, "struct timespec is two 64-bit words");
+
+// struct sysinfo of x86-64 (include/uapi/linux/sysinfo.h).
+struct Sysinfo {
+    int64_t uptime;
+    uint64_t loads[3];
+    uint64_t totalram, freeram, sharedram, bufferram, totalswap, freeswap;
+    uint16_t procs;
+    uint16_t pad;
+    uint64_t totalhigh, freehigh;
+    uint32_t mem_unit;
+};
+static_assert(sizeof(Sysinfo) == 112, "x86-64 struct sysinfo is 112 bytes");
 
 // arch_prctl (arch/x86/include/uapi/asm/prctl.h).
 constexpr uint64_t kArchSetFs = 0x1002;

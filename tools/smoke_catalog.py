@@ -1203,6 +1203,16 @@ SCENARIOS: dict[str, Scenario] = {
                         for kind in ("status", "body", "log") for case in (1, 2, 3))),
         usb=True, no_ps2=True, usb_pointer="tablet",
     ),
+    "linux-python-https": _qemu_scenario(
+        "linuxpythonhttps", "LINUX PYTHON HTTPS PASS", "LINUX PYTHON HTTPS FAIL",
+        "Pinned Python 3.14 from xterm: urllib over ssl, TLS trust, hostname verification and exact HTTPS body", 900.0,
+        ready="LINUX PYTHON HTTPS READY 1", qmp_callback="tools/linux_wget_input.py",
+        remove_paths=("/system/linux/etc/resolv.conf", "/system/linux/etc/hosts",
+                      "/system/linux/etc/sslx-smoke-ca.pem",
+                      *(f"/system/linux/tmp/sx-https-{kind}-{case}"
+                        for kind in ("status", "body", "log") for case in (1, 2, 3))),
+        usb=True, no_ps2=True, usb_pointer="tablet",
+    ),
     "linux-xeyes": _qemu_scenario(
         "linuxxeyes", "LINUX XEYES PASS", "LINUX XEYES FAIL",
         "Pinned Xeyes: Linux pixels, pointer path, resize, relaunch, restart and resource recovery (requires installed runtime)", 300.0,

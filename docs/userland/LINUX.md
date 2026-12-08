@@ -199,10 +199,12 @@ permission checks apply underneath. The test image has `/system/linux/work`,
 | `sendfile` (40) | A regular readable file to a writable handle, one page per call (a permitted short transfer). A full blocking pipe parks before transferring and retries when room is available; the file offset advances only by bytes written. The measured profile uses a null offset; explicit offsets are refused with `-EINVAL` and logged |
 | `unlink` (87) | Removes a file; a directory is `-EISDIR`, as on Linux |
 | `writev` (20) | On an open descriptor. The vector is read twice: every length first (`-EINVAL` past `SSIZE_MAX`, more than 1024 entries), then each segment is written. Only the first segment with bytes may block, since the waker completes the call with that segment's count; a later one that would block ends the call short, and the caller writes the rest, as musl's stdio does. A count is capped at `MAX_RW_COUNT`, as is `write`'s |
-| `ioctl` (16) | `-ENOTTY` on an open descriptor, whatever the request: no descriptor is a terminal yet. That is Linux's answer for a file or a pipe to `TCGETS` and `TIOCGWINSZ`, the two musl asks. `-EBADF` otherwise |
+| `ioctl` (16) | `FIONBIO` sets or clears `O_NONBLOCK` on any open descriptor. On a pseudo-terminal, the PTY and terminal requests of the [xterm profile](LINUX_XTERM_PROFILE.md). Otherwise `-ENOTTY` on an open descriptor, Linux's answer for a file or a pipe to `TCGETS` and `TIOCGWINSZ`, the two musl asks. `-EBADF` otherwise |
 | `mmap` (9) | Private anonymous memory and eager private file snapshots, through regions ([MEMORY_REGIONS.md](../kernel/MEMORY_REGIONS.md)). `MAP_FIXED` replaces the regions in the range; `MAP_FIXED_NOREPLACE` is `-EEXIST` over anything. A hint is taken when free. `MAP_DENYWRITE`, `MAP_EXECUTABLE`, `MAP_NORESERVE` and `MAP_STACK` change nothing here, as on Linux; another flag is refused. A shared mapping is `-EINVAL`, writable and executable memory `-EACCES` (W^X, a recorded difference from Linux), and a fixed mapping over memory that is not a region `-EINVAL` |
 | `mprotect` (10) | Changes access on whole pages, splitting and merging regions; `-ENOMEM` for a hole, `-EINVAL` for unaligned addresses or unknown protection bits, `-EACCES` for W+X. Resident data survives `PROT_NONE` and restoration. The neutral protection mechanism currently refuses while another CPU holds the space; see [MEMORY_REGIONS.md](../kernel/MEMORY_REGIONS.md) |
-| `getrandom` (318) | Flags 0, up to 256 bytes per call (a permitted short result), from `arch::random_u64`: RDRAND or its TSC-mix fallback. This is the existing platform entropy source, not a new cryptographic entropy service. An invalid destination is `-EFAULT`; other flag variants are refused and logged |
+| `getrandom` (318) | Up to 256 bytes per call (a permitted short result) from the kernel generator ([RANDOM.md](../kernel/RANDOM.md)). `GRND_NONBLOCK` and `GRND_RANDOM` change nothing once it is seeded; before that the call is `-EAGAIN`, unless `GRND_INSECURE` asks for the CPU's unvetted source. An invalid destination is `-EFAULT`; other flags are refused and logged |
+| `gettid` (186) | The process id: a Linux process has one thread until `clone` |
+| `sysinfo` (99) | Uptime in seconds, total and free physical memory in pages (`mem_unit` is 4096) and the processes alive. Load averages, swap, shared and buffer memory are zero: SavanXP does not account them |
 | `readlink` (89) | The VFS has no links: `-EINVAL` for an existing path, the lookup error for a missing one |
 | `munmap` (11) | Takes the range out of the regions and frees its pages. A range with no region is 0; one with memory that is not a region is `-EINVAL` |
 | `mremap` (25) | Inside one region: shrinks in place, grows in place when the pages after it are free, otherwise moves with `MREMAP_MAYMOVE` (`-ENOMEM` without). Outside one region `-EFAULT`. `MREMAP_FIXED` and `MREMAP_DONTUNMAP` are refused |
@@ -244,7 +246,7 @@ the same files, recorded by `subsystems/linux/profile/profile.sh`:
 | `tls` | Thread-local data of the main thread: initialized, zeroed and 64-byte aligned, written, and `%fs:0` pointing at itself |
 | `heap` | `malloc` from one byte to 6 MiB, three rounds, and `realloc` to 4 MiB: `brk`, a guard page `MAP_FIXED` over the break, `mmap`, `munmap` and `mremap` moving. Then `linuxtest` checks that free memory came back within 1 MiB: an unmapped page lost would not come back even when the program exits |
 | `clock` | Both clocks, `time()`, and a 20 ms `nanosleep` that the monotonic clock sees last at least that long |
-| `inet` | Libc-free and with no network: IPv4 socket types and `SO_TYPE`, the `bind` refusals, `sendto` flags and destinations, a TCP socket that never connected, `clock_getres`, and `ftruncate` shrinking and growing a file in `/work` ([IPv4 socket calls](#ipv4-socket-calls)) |
+| `inet` | Libc-free and with no network: IPv4 socket types and `SO_TYPE`, the `bind` refusals, `sendto` flags and destinations, a TCP socket that never connected (its `getsockname`, `getpeername`, `SO_ERROR`, `TCP_NODELAY` and `FIONBIO`), `clock_getres`, the process calls of Python's start-up (`gettid`, `sysinfo`, `getrandom` with `GRND_NONBLOCK`, `rt_sigaction` with `SA_ONSTACK` and on signals SSLX does not deliver), and `ftruncate` shrinking and growing a file in `/work` ([IPv4 socket calls](#ipv4-socket-calls)) |
 | `files write`, `check`, `remove` | In `/work`: create a file, `write`, `writev`, close, then `fstat`, `lseek` from the start, the end and the current offset, a read in the middle and a short one at the end, end of file, `-EBADF` writing a read-only descriptor and reading a closed one, `stat`, `-ENOENT`, `-ENOTTY` from `tcgetattr` and `isatty`; read back; `unlink` and `stat` after it |
 
 Then it asks the kernel to start what it must refuse, and checks that the
@@ -645,8 +647,8 @@ allowed). No services or downloads from the public Internet are involved. A miss
 altered installation fails its runtime check.
 
 This is the blocking IPv4 TCP client slice, not Linux networking parity:
-IPv6, TLS, nonblocking connect, listening sockets and general socket options
-are not covered. BusyBox's final `ftruncate` is served (see the call table
+IPv6, TLS, listening sockets and general socket options are not covered
+(nonblocking connect came with [Python](#https-with-python)). BusyBox's final `ftruncate` is served (see the call table
 above); resuming partial downloads is not part of this gate.
 
 ### IPv4 socket calls
@@ -660,13 +662,17 @@ reports the handle ready; a signal ends the wait with `EINTR` (no
 | Call | IPv4 forms |
 | --- | --- |
 | `socket` (41) | `SOCK_STREAM` (TCP) or `SOCK_DGRAM` (UDP), protocol 0 or the matching one, optional `SOCK_CLOEXEC` and `SOCK_NONBLOCK` |
-| `connect` (42) | Blocking TCP to a numeric address; `EISCONN`/`EALREADY` for a connected or pending socket. A nonblocking connect is `-ENOSYS`, logged; UDP connect is `-EOPNOTSUPP` |
+| `connect` (42) | TCP to a numeric address; `EISCONN`/`EALREADY` for a connected or pending socket. A nonblocking socket gets `-EINPROGRESS` and learns the result from `poll` (`POLLOUT`, or `POLLERR`) and `SO_ERROR`; a blocking one parks. UDP connect is `-EOPNOTSUPP` |
 | `bind` (49) | UDP to the interface address or `INADDR_ANY`, port 0 for an ephemeral one. A short address is `-EINVAL`, another family `-EAFNOSUPPORT`, a second bind `-EINVAL`, a held port `-EADDRINUSE`. TCP bind is `-EOPNOTSUPP`, logged |
 | `sendto` (44) | UDP: up to 1024 bytes (`-EMSGSIZE` past it), empty datagrams included, to an explicit destination (`-EDESTADDRREQ` without one); flags `MSG_NOSIGNAL` and `MSG_DONTWAIT`, `MSG_OOB` is `-EOPNOTSUPP` as on Linux. A stream: `send()`, a write with the same flags; TCP ignores a destination |
 | `recvfrom` (45), `recvmsg` (47) | UDP: one datagram with the sender's address, one-buffer `recvmsg`, `MSG_TRUNC` both as a flag and in `msg_flags`. TCP: the stream receive of L5, with `MSG_DONTWAIT` |
 | `read`, `write`, `readv`, `writev` | TCP bytes. A socket that never connected reads `-ENOTCONN` and writes `-EPIPE` |
-| `getsockopt` (55) | `SO_TYPE` only; other options are `-ENOPROTOOPT`, logged |
-| `getpeername` (52), `shutdown` (48) | `-ENOSYS`, logged |
+| `getsockopt` (55) | `SO_TYPE`, and `SO_ERROR`: the error that ended a connection or its attempt, 0 while pending, connected or never tried. The kernel keeps that error, so unlike Linux reading it does not clear it. Other options are `-ENOPROTOOPT`, logged |
+| `setsockopt` (54) | `TCP_NODELAY` on a TCP socket, either value: the kernel's TCP already sends each segment as soon as it is written (one in flight, no Nagle delay). A value shorter than an `int` is `-EINVAL`; every other option is `-ENOPROTOOPT`, logged |
+| `getsockname` (51) | The bound address and port: `0.0.0.0:0` before a bind or connect, the interface's address once a stream reaches for a peer. A local stream answers its family alone, as an unbound Linux one does |
+| `getpeername` (52) | The peer of a connected TCP socket, `-ENOTCONN` otherwise |
+| `ioctl` (16) `FIONBIO` | Sets or clears `O_NONBLOCK` on any descriptor, as `fcntl(F_SETFL)` does |
+| `shutdown` (48) | `-ENOSYS`, logged |
 
 The `inet` fixture of `linux-hello` checks these answers against Linux
 without a network: socket types, the bind refusals, send flags and
@@ -740,3 +746,46 @@ optional binaries are not included in a normal system build or ISO.
 The minimal guest reports that it cannot open an HSTS store. The explicit HTTPS URLs and
 certificate checks still work as above; persisted HSTS policy and automatic
 HTTP upgrade are not tested here.
+
+### HTTPS with Python
+
+The next consumer is the unchanged Alpine x86-64 Python `3.14.10-r2`: its
+`urllib.request` over the `ssl` module, which is OpenSSL 3.5 in the Linux
+process. `subsystems/linux/profile/python.lock` pins the packages and
+`python-runtime.json` the files: the interpreter (also copied to
+`/usr/bin/python3`, since SxFS has no links), `libpython3.14.so.1.0`, the
+libraries its extension modules load, and the whole standard library with
+Alpine's compiled bytecode (`python3-pycache-pyc0`). The 1287 library files
+are pinned together as one tree: a digest over their sorted paths, hashes and
+modes, checked when the runtime is prepared and again on the image.
+
+An Alpine reference trace of the smoke's command (strace, against the same
+TLS fixture) shows one thread and no process creation. On top of the Wget
+path it measured `ioctl(FIONBIO)`, a nonblocking `connect` that returns
+`EINPROGRESS`, `poll` for `POLLOUT`, `getsockopt(SO_ERROR)`,
+`setsockopt(TCP_NODELAY)`, `getsockname`, `getpeername`, `gettid`, `sysinfo`,
+`getrandom(GRND_NONBLOCK)` and `rt_sigaction` asking about every signal and
+setting `SA_ONSTACK` handlers. SSLX now answers each (see the tables above).
+`rt_sigaction` reports any signal from 1 to 64 and accepts `SIG_DFL` or
+`SIG_IGN` for it, since nothing raises the ones SSLX does not deliver; a
+handler is still refused for those. `SA_ONSTACK` runs a handler on the normal
+stack, which is what Linux does when no alternate stack was set
+(`sigaltstack` is not offered).
+
+```sh
+./build.sh build
+subsystems/linux/profile/profile.sh setup-python
+python3 tools/linux_xterm_profile.py --python --root build/linux-python-profile/root
+./build.sh smoke linux-python-https
+```
+
+The scenario types, in a fresh xterm for each case, a `python3 -c` command
+that builds `ssl.create_default_context(cafile=...)` with the fixture's root
+and saves `urlopen(url, timeout=60).read()`. An unknown CA and a trusted
+chain for the wrong name must end with status 1, OpenSSL's
+`CERTIFICATE_VERIFY_FAILED` in the traceback and no body; the valid name
+must return 0 and the exact 64-byte `/blob.sha256`. Alpine gives the same
+three results. As for Wget, the guest checks the resolver port and that no
+TCP socket stays attached after each command, and only the fixture's public
+root reaches the disposable disk. The timeout makes Python use the
+nonblocking connect; certificate and hostname checks stay on.
