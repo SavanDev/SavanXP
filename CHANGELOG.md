@@ -34,6 +34,7 @@ changes not released yet; each released version has its own file in
   wire its descriptors, and attach it to a controlling pseudoterminal.
   Basic job control, resize notifications, and terminal hangup work in xterm.
   The PTY preserves Ctrl+D boundaries and supports timed noncanonical reads.
+  `setgroups`/`getgroups` let it start with Alpine's `/etc/passwd` present.
 
 - **Raw pseudoterminal pairs transfer bytes in both directions.** Existing
   endpoints work with SUN, POSIX and Linux. Linux `select` can wait on them,

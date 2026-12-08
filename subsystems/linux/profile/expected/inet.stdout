@@ -31,6 +31,9 @@ its resolution is above zero and below a second ok
 clock_getres of CLOCK_REALTIME without a buffer is 0 ok
 clock_getres of clock 99 is -EINVAL ok
 gettid is the pid of a one-thread process ok
+getgroups with size 0 counts, without failing ok
+getgroups with a negative size is -EINVAL ok
+setgroups is -EPERM for a user and read back by getgroups for root ok
 sysinfo is 0 ok
 it counts memory and at least this process ok
 getrandom with GRND_NONBLOCK fills 24 bytes ok

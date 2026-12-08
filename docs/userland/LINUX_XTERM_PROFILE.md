@@ -437,6 +437,9 @@ The setup checks the minirootfs and APK hashes before copying only the needed
 files, without running any package scripts. The stage checks every source
 against `profile/xterm-runtime.json`, copies
 the exact ELF files and writes regular files for soname paths and `/bin/sh`.
+It also stages the minirootfs `/etc/passwd` and `/etc/group`, so xterm's
+child takes Alpine's real path: running as root with a passwd entry, it
+calls `initgroups` before the shell, and fails the launch if that fails.
 The smoke works on a disposable copy, without modifying the source disk.
 It skips if xterm is absent and fails for a partial or altered runtime.
 Guest files are not included in the source tree or the regular build.

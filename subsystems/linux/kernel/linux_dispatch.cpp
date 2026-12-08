@@ -125,6 +125,10 @@ struct ProcessState {
     uint64_t signals_pending;
     uint64_t alarm_deadline_ms;
     uint64_t alarm_period_ms;
+    // Supplementary groups as setgroups left them; fork and exec keep them.
+    // SavanXP's credentials have no such groups, so the list grants nothing.
+    uint32_t group_count;
+    uint32_t groups[abi::kMaxGroups];
 };
 
 // The per-thread state, made on first use.
@@ -772,6 +776,44 @@ int64_t linux_close(process::Process& proc, const process::SavedContext* context
 }
 
 // lseek(fd, offset, whence). A pipe, a socket or a device has no offset.
+// setgroups(size, list): Linux lets only a privileged caller replace its
+// supplementary groups, and checks that before the size. initgroups calls it
+// from a root process with an /etc/passwd entry, as xterm's child does.
+int64_t linux_setgroups(process::Process& proc, const process::SavedContext* context) {
+    if (proc.credentials.euid != 0) return -abi::kEPERM;
+    const uint64_t count = context->rdi & 0xffffffffu;
+    if (count > 65536) return -abi::kEINVAL;
+    if (count > abi::kMaxGroups) {
+        report_unsupported(proc, abi::kSysSetgroups, "more supplementary groups than musl's NGROUPS_MAX");
+        return -abi::kEINVAL;
+    }
+    auto* state = state_of(proc);
+    if (!state) return -abi::kENOMEM;
+    uint32_t groups[abi::kMaxGroups];
+    if (count && (!sx::validate_user_range(context->rsi, count * sizeof(uint32_t), false) ||
+                  !sx::copy_from_user(groups, context->rsi, count * sizeof(uint32_t)))) {
+        return -abi::kEFAULT;
+    }
+    memcpy(state->groups, groups, count * sizeof(uint32_t));
+    state->group_count = static_cast<uint32_t>(count);
+    return 0;
+}
+
+// getgroups(size, list): size 0 asks for the count; a smaller list is EINVAL.
+int64_t linux_getgroups(process::Process& proc, const process::SavedContext* context) {
+    const auto size = static_cast<int32_t>(context->rdi);
+    if (size < 0) return -abi::kEINVAL;
+    const auto* state = state_of(proc);
+    const uint32_t count = state ? state->group_count : 0;
+    if (size == 0) return count;
+    if (static_cast<uint32_t>(size) < count) return -abi::kEINVAL;
+    if (count && (!sx::validate_user_range(context->rsi, count * sizeof(uint32_t), true) ||
+                  !sx::copy_to_user(context->rsi, state->groups, count * sizeof(uint32_t)))) {
+        return -abi::kEFAULT;
+    }
+    return count;
+}
+
 // ftruncate(fd, length): the native set-file-size. Linux says EINVAL, not
 // EBADF, for a descriptor that is open but not a regular file open for
 // writing, and for a negative length.
@@ -2792,6 +2834,12 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
             set_result(context, 0);
             return context;
         }
+        case abi::kSysSetgroups:
+            set_result(context, linux_setgroups(proc, context));
+            return context;
+        case abi::kSysGetgroups:
+            set_result(context, linux_getgroups(proc, context));
+            return context;
         case abi::kSysSetgid:
             // The shared token has just one group; reaffirm it, but do not
             // change group membership through SSLX.

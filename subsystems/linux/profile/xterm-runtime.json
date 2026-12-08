@@ -13,6 +13,18 @@
       "mode": 493
     },
     {
+      "source": "etc/passwd",
+      "path": "etc/passwd",
+      "sha256": "31a94f06f17bc3b9085fccab1d0fa6ee9e79c4a1e4d91f617fa5de95863be015",
+      "mode": 420
+    },
+    {
+      "source": "etc/group",
+      "path": "etc/group",
+      "sha256": "6fb6ab5a5526e6f4896b70c7e3c350fd475158a1f0d7b5fc0f3f9bd57f1c3be8",
+      "mode": 420
+    },
+    {
       "source": "etc/terminfo/x/xterm",
       "path": "etc/terminfo/x/xterm",
       "sha256": "9bc3726959a65980453e7a69c7009c3660ae66184414889681dfea02d4ad15f1",

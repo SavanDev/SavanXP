@@ -7,8 +7,9 @@
  * bind and its refusals, send flags and destinations, a TCP socket that
  * never connected, its address, options and FIONBIO, clock_getres, the
  * process calls Python's start-up makes (gettid, sysinfo, getrandom and
- * rt_sigaction), and ftruncate on a file it makes in the directory named by
- * its one argument. It ends with exit_group(0).
+ * rt_sigaction), the supplementary-group calls (refused to an ordinary user,
+ * kept for root as xterm's child sets them), and ftruncate on a file it
+ * makes in the directory named by its one argument. It ends with exit_group(0).
  *
  *   clang -nostdlib -static -ffreestanding -fno-builtin -fno-stack-protector \
  *         -O1 -fuse-ld=lld -o inet inet.c
@@ -22,12 +23,12 @@ enum {
     SYS_socket = 41, SYS_sendto = 44, SYS_recvfrom = 45, SYS_bind = 49,
     SYS_getsockname = 51, SYS_getpeername = 52, SYS_setsockopt = 54,
     SYS_getsockopt = 55, SYS_fcntl = 72, SYS_ftruncate = 77, SYS_unlink = 87,
-    SYS_sysinfo = 99, SYS_gettid = 186, SYS_clock_getres = 229,
+    SYS_sysinfo = 99, SYS_geteuid = 107, SYS_getgroups = 115, SYS_setgroups = 116, SYS_gettid = 186, SYS_clock_getres = 229,
     SYS_exit_group = 231, SYS_getrandom = 318,
 };
 
 enum {
-    EBADF = 9, EINVAL = 22, EPIPE = 32, EDESTADDRREQ = 89, EPROTONOSUPPORT = 93,
+    EPERM = 1, EBADF = 9, EINVAL = 22, EPIPE = 32, EDESTADDRREQ = 89, EPROTONOSUPPORT = 93,
     EOPNOTSUPP = 95, EAFNOSUPPORT = 97, EADDRINUSE = 98, ENOTCONN = 107,
     ENOPROTOOPT = 92,
 };
@@ -211,6 +212,18 @@ static void handler(int signal)
 static void process(void)
 {
     say("gettid is the pid of a one-thread process", sys3(SYS_gettid, 0, 0, 0) == sys3(SYS_getpid, 0, 0, 0));
+
+    /* The reference run on Linux is an ordinary user; linux-hello runs it as
+     * root. The line holds for either: refused, or kept as it was set. */
+    unsigned groups[2] = {7, 9};
+    unsigned back[2] = {0, 0};
+    say("getgroups with size 0 counts, without failing", sys3(SYS_getgroups, 0, 0, 0) >= 0);
+    say("getgroups with a negative size is -EINVAL", sys3(SYS_getgroups, -1, (long)groups, 0) == -EINVAL);
+    long set = sys3(SYS_setgroups, 2, (long)groups, 0);
+    int kept = set == 0 && sys3(SYS_getgroups, 0, 0, 0) == 2 && sys3(SYS_getgroups, 1, (long)back, 0) == -EINVAL &&
+               sys3(SYS_getgroups, 2, (long)back, 0) == 2 && back[0] == 7 && back[1] == 9;
+    say("setgroups is -EPERM for a user and read back by getgroups for root",
+        sys3(SYS_geteuid, 0, 0, 0) == 0 ? kept : set == -EPERM);
 
     struct sysinfo_record info;
     info.mem_unit = 0;

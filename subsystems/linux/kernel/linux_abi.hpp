@@ -58,6 +58,10 @@ constexpr uint64_t kSysGetgid = 104;
 constexpr uint64_t kSysSetuid = 105;
 constexpr uint64_t kSysSetgid = 106;
 constexpr uint64_t kSysGeteuid = 107;
+constexpr uint64_t kSysGetgroups = 115;
+constexpr uint64_t kSysSetgroups = 116;
+// musl's NGROUPS_MAX: the most supplementary groups initgroups passes.
+constexpr uint32_t kMaxGroups = 32;
 constexpr uint64_t kSysGetegid = 108;
 struct Timeval { int64_t seconds, microseconds; };
 constexpr uint64_t kSysMremap = 25;
