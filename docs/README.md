@@ -391,7 +391,8 @@ all its phases have landed; the links to it move with it.
 - [`PORTABILITY_ROADMAP.md`](roadmaps/open/PORTABILITY_ROADMAP.md) — a second 64-bit
   architecture: what NT's HAL did and did not do, the split of `arch` into CPU
   and `platform`, what stands in the way on `master`, aarch64 on QEMU `virt`
-  as the first target, and phases P1-P9.
+  as the first target, phases P1-P9, and the Galaxy A15 4G (MT6789) noted as
+  a later physical target.
 - [`DRIVERS_ROADMAP.md`](roadmaps/open/DRIVERS_ROADMAP.md) — native driver registries,
   common device/resource/I/O lifetime, general Plug and Play and safe removal,
   plus a SUN Device Manager inspired by Windows XP, with staged acceptance gates.

@@ -240,11 +240,63 @@ The largest phase. `kernel/vmm.cpp` splits into:
 ## Out of scope
 
 - Real ARM hardware: Device Tree, non-coherent DMA, SMMU, vendor interrupt
-  controllers and display engines.
+  controllers and display engines. One phone has been looked at as a later
+  candidate; see [A later physical target](#a-later-physical-target-samsung-galaxy-a15-4g).
 - The Win32 subsystem on aarch64, and an arm64 Linux personality (possible
   later; see above).
 - RISC-V and LoongArch. Limine supports both, and the P1-P5 boundary should
   serve them, but nothing here is checked against them.
+
+## A later physical target: Samsung Galaxy A15 4G
+
+> **Status: noted (2026-12-08), not planned.** Nothing here starts before P8
+> passes on `virt`. Recorded so the evaluation is not repeated.
+
+The question was whether a phone could be the first real aarch64 machine
+after `virt`. The candidate looked at is the Galaxy A15 4G (SM-A155M),
+MediaTek MT6789 (Helio G99), whose Android kernel (Linux 5.10) Samsung
+publishes.
+
+**What the CPU side shares with `virt`.** The vendor Device Tree
+(`arch/arm64/boot/dts/mediatek/mt6789.dts` and `a15/` in that kernel)
+describes 6× Cortex-A55 and 2× Cortex-A76 started through PSCI 1.0, a
+**GICv3** (distributor at `0x0c000000`, redistributors at `0x0c040000`), the
+ARM generic timer and RAM from `0x40000000`. That is the P7 `arch` code and
+most of the `virt` interrupt and timer platform, unchanged.
+
+**What would be new.** A second aarch64 `platform`, and none of it is in the
+phases above:
+
+- **No UEFI, no ACPI.** The boot chain is MediaTek preloader → LK → an
+  Android `boot.img`. Limine does not run there, so the kernel needs an entry
+  as an arm64 `Image` with a DTB, and discovery through a Device Tree parser
+  instead of uACPI.
+- **The first screen is LK's.** LK leaves the panel lit and passes the
+  framebuffer address (`atag,videolfb-fb_base` in `/chosen`); a first boot
+  draws there, as a simple framebuffer. The real display path (the
+  `mt6789-disp` pipeline, DSI, the `s6e8fc3` AMOLED panel, its own IOMMU) is
+  a driver project of its own.
+- **Non-coherent DMA.** Storage (UFS at `0x11270000`, MMC) and everything
+  else that does DMA needs the DMA API with sync operations named under
+  Risks.
+- **Debugging.** The UART (`serial@11002000`, 8250-compatible) is only on
+  test points inside the case. Without it, logs go to the LK framebuffer or a
+  RAM buffer that survives a warm reset.
+- **Unlocking.** Booting an unsigned image needs OEM unlock, which trips
+  Samsung's Knox fuse for good.
+- The Win32 and x86_64 Linux subsystems do not run there, as for any aarch64
+  target.
+
+**Using the vendor sources.** The kernel is GPL-2.0 and SavanXP is MIT: the
+Device Tree and the drivers are read for hardware facts (addresses,
+interrupts, register sequences), and no code is copied. The GitHub mirror
+`Llucs/android_kernel_samsung_a15` carries only `arch/`, `Documentation/` and
+`android/`, with no `drivers/`; the complete tree is Samsung's own release
+for SM-A155M at opensource.samsung.com.
+
+**Order, if it is taken up.** Boot on one core to a serial-less shell drawn
+on LK's framebuffer, with the GIC and timer from `virt`; then the other cores
+through PSCI; storage and touch only after the DMA API exists.
 
 ## Open questions
 
