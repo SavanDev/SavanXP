@@ -112,7 +112,7 @@ def main() -> int:
         subprocess.run([sys.executable, str(REPO / "tools/sxfs_sync.py"),
                         "--image", str(args.image), "--cli", str(args.cli),
                         "--source", str(stage)], check=True)
-    if not verify_image(args.image, args.cli):
+    if not verify_image(args.image, args.cli, https=args.https):
         raise ValueError("linux-xterm: runtime did not stage")
     return 0
 

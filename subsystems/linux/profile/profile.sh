@@ -75,9 +75,11 @@ cmd_setup() {
         mv "$work/$rootfs.part" "$work/$rootfs"
     fi
     echo "$rootfs_sha256  $work/$rootfs" | sha256sum -c --quiet
+    # Start from an empty root, so files a previous setup left there cannot
+    # survive into the staged runtime.
+    rm -rf "$root"
+    mkdir -p "$root"
     if [[ $profile == linux-profile ]]; then
-        rm -rf "$root"
-        mkdir -p "$root"
         tar -xzf "$work/$rootfs" -C "$root"
     fi
 
@@ -137,6 +139,9 @@ cmd_fixtures() {
     clang $target -nostdlib -static -ffreestanding -fno-builtin -fno-stack-protector -O1 \
         -fuse-ld=lld -s -Wl,--build-id=none \
         -o "$f/regions" "$fixsrc/regions/regions.c"
+    clang $target -nostdlib -static -ffreestanding -fno-builtin -fno-stack-protector -O1 \
+        -fuse-ld=lld -s -Wl,--build-id=none \
+        -o "$f/inet" "$fixsrc/inet/inet.c"
     for n in args tls heap clock files tools transport; do
         musl_static "$fixsrc/static/$n.c" "$f/$n"
     done
@@ -178,6 +183,7 @@ cmd_trace() {
     trace_one startup env -i A=1 B=two /fixtures/startup x 'y z'
     trace_one errors /fixtures/errors
     trace_one regions /fixtures/regions
+    trace_one inet /fixtures/inet /work
     trace_one args env -i A=1 B=two /fixtures/args x 'y z'
     trace_one tls /fixtures/tls
     trace_one heap /fixtures/heap
@@ -290,5 +296,5 @@ case "${1:-}" in
     fixtures) cmd_fixtures ;;
     trace) cmd_trace ;;
     all) cmd_setup; cmd_fixtures; cmd_trace ;;
-    *) sed -n '2,14p' "$0"; exit 2 ;;
+    *) sed -n '2,16p' "$0"; exit 2 ;;
 esac
