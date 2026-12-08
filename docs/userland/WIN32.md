@@ -267,10 +267,10 @@ in Western European languages.
 | `gdi32.dll` | The matrix's twenty-seven: `GetStockObject`, `SelectObject`, `DeleteObject`, `CreateSolidBrush`, `SetBrushOrgEx`, `PatBlt`, `SetROP2`, `MoveToEx`, `LineTo`, `LineDDA`, `SetPixel`, `GetPixel`, `PtVisible`, `GetDeviceCaps`, `CreateFontW`, `TextOutW`, `SetTextColor`, `SetBkColor`, `GetTextExtentPoint32W`, `GetTextMetricsW`, `CreateCompatibleDC`, `DeleteDC`, `CreateCompatibleBitmap`, `BitBlt`, `StretchBlt`, `GetObjectA`, `GetDCOrgEx`; for WordPad, `GetObjectW` and `CreateFontIndirectW`; private: `SxwCreateSurfaceDC`, `SxwSurfaceOfDC`, `SxwCreateBitmapFromDIB`, `SxwSetBkMode` |
 | `user32.dll` | The matrix's sixty-two: windows and messages (classes, creation and destruction, showing, moving, enabling, focus, the message calls, painting, capture, keys, timers, the rectangle helpers, `DrawTextW`, `FrameRect`, `InvertRect`, `GetSysColor`, `SetCursorPos`, `ShowCursor`), resources (`LoadBitmapA` and `W`, `LoadStringW`, `LoadStringA`, `LoadIconW`, `LoadCursorW`, `LoadImageW`, `LoadAcceleratorsW`, `TranslateAcceleratorW`), menus (`GetMenu`, `EnableMenuItem`), dialogs (`DialogBoxParamW`, `EndDialog`, `GetDlgItem`, `CheckDlgButton`, `IsDlgButtonChecked`, `CheckRadioButton`, `MessageBoxW`) and `WinHelpW`; for WordPad, `GetSystemMetrics`, `GetSysColorBrush`, `RegisterClipboardFormatW`, `FindWindowW`, `GetActiveWindow`, `GetCursorPos`, `wsprintfW` and the rest of the rectangle helpers; the full list is `dlls/user32/user32.def`. Private: `SxwDialogBoxIndirectParamW` |
 | `shell32.dll` | `ShellAboutW` |
-| `comctl32.dll` | `InitCommonControlsEx`; the classes are registered when it loads, the status bar since WP8a, the toolbar and the tooltip since WP8b, with image lists (`ImageList_*`) ([Common controls](#common-controls)). Solitaire uses no common control |
+| `comctl32.dll` | `InitCommonControlsEx`; the classes are registered when it loads, the status bar since WP8a, the toolbar and the tooltip since WP8b, with image lists (`ImageList_*`), the tab control and `PropertySheetW` since WP8c ([Common controls](#common-controls)). Solitaire uses no common control |
 | `ole32.dll` | `OleInitialize`, `OleUninitialize`, `CoRegisterMessageFilter`, `CoTaskMemAlloc`, `CoTaskMemFree`, `CoLockObjectExternal`, `CoDisconnectObject`: the minimum WordPad and MFC need ([WIN32_WORDPAD_ROADMAP.md](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md#ole-is-the-minimum-wordpad-and-mfc-need)) |
 | `shlwapi.dll` | `PathFindFileNameW` |
-| `comdlg32.dll` | `PrintDlgW`, which finds no printer, and `CommDlgExtendedError` ([WordPad](#wordpad)) |
+| `comdlg32.dll` | `FindTextW` and `ReplaceTextW` since WP8d ([Common dialogs](#common-dialogs)), `PrintDlgW`, which finds no printer, and `CommDlgExtendedError` ([WordPad](#wordpad)) |
 | `msftedit.dll` | The `RICHEDIT50W` class, registered when it attaches, and `RichEditWndProc` ([RichEdit](#richedit)); the `IID_IRichEditOle`, `IID_IRichEditOleCallback`, `IID_ITextServices`, `IID_ITextHost` and `IID_ITextHost2` GUIDs |
 
 The table lists what is written. Each DLL also exports the entry points of
@@ -1442,6 +1442,43 @@ between pages (not measured), vertical and button tabs, tab images, and
 help. Windows XP sends `PSN_KILLACTIVE` to the owner when a page before the
 current one is removed; the fixture avoids that and SSW does not copy it.
 
+## Common dialogs
+
+`dlls/comdlg32/` is SSW's `comdlg32.dll` (WP8d). Its templates are Windows
+XP's (`comdlg32.rc`, read back by the fixtures), and each rule below is what
+Windows XP RTM's `comdlg32.dll` answered for them, byte for byte.
+
+### Find and Replace
+
+`finddlg.c`, as `finddlg.exe` measured it (`expected/finddlg.out`).
+
+- **Checks.** In order: `lStructSize` (`CDERR_STRUCTSIZE`), the owner
+  (`CDERR_DIALOGFAILURE`), the find buffer (`FRERR_BUFFERLENGTHZERO`), the
+  hook (`CDERR_NOHOOK`). A replace buffer of length 0 is not refused.
+- **The dialog.** Modeless, from template 1540 or 1541 (or the program's,
+  `FR_ENABLETEMPLATE` or `FR_ENABLETEMPLATEHANDLE`), owned by `hwndOwner`,
+  shown and active, with `WS_EX_CONTROLPARENT`. The hook gets
+  `WM_INITDIALOG` with the program's own `FINDREPLACEW` while the dialog is
+  still hidden, then every message before the dialog, but nothing after
+  Cancel. `FR_HIDE*` hides and disables a control (the Direction group
+  only hides), `FR_NO*` disables it; Help is hidden and disabled without
+  `FR_SHOWHELP`. Find Next, Replace and Replace All are disabled while the
+  find box is empty. The edit boxes keep the default limit, 30000.
+- **The owner.** Find Next, Replace and Replace All update the program's
+  struct (`FR_FINDNEXT`, `FR_REPLACE` or `FR_REPLACEALL`, the check boxes,
+  and Up or Down in Find only; the texts cut to the buffers' lengths) and
+  send `FINDMSGSTRING` with `wParam` 0 and the struct; a click reaches it
+  even on a disabled button. Cancel, Escape and the close box send it with
+  `FR_DIALOGTERM` while the dialog still exists, then destroy it. Help sends
+  `HELPMSGSTRING` with the dialog in `wParam`.
+
+`user32` gained what the dialogs showed: the dialog manager selects an edit
+control's whole text when it gives it the focus (first focus, Tab,
+mnemonics), a clicked automatic radio button unchecks the rest of its
+group, and Up and Down move like Left and Right in an edit control.
+
+Not written: Font (`ChooseFontW`), Open and Save As.
+
 ## The registry
 
 `HKEY_CURRENT_USER` is one text file per user, kept by the host
@@ -1527,6 +1564,7 @@ Each fixture is built here and runs unchanged on Windows XP.
 | `statusbar.exe` | WP8a: `SPI_GETNONCLIENTMETRICS`; `msctls_statusbar32` in a resizable window, aligned by the control, at the top, without the grip style, placed as MFC places it, and in a child window the program resizes. Parts set and read back (borders, rectangles, texts and their types, past the end, none, too many), texts of every kind (plain, `SBT_NOBORDERS`, `SBT_POPOUT`, tabs, `SBT_NOTABPARSING`, owner-drawn), `WM_SETTEXT`, the simple mode, `SB_SETMINHEIGHT`, a font, `WM_NCHITTEST` across the grip, both buttons clicked and double-clicked on each part (mouse messages posted to it), and the control's pixels row by row with its texts empty. With `ink`, Liberation Sans at -11 and -20 in it and the box of each text's ink, left, centred, right, in three places, without tabs and in the simple mode. The parent writes `WM_NOTIFYFORMAT`, `WM_NOTIFY` and `WM_DRAWITEM` | Windows XP RTM's own `comctl32.dll`: `expected/statusbar.out` and `expected/statusbar-ink.out`, status 0 |
 | `commctrl.exe` | WP8b: Liberation Sans at -11 given to every toolbar and tooltip. Image lists: create, add a strip, draw normal and transparent, background, image info, icon size, duplicate, remove, and `ImageList_AddMasked` drawn both ways. `ToolbarWindow32`: bitmaps by resource and by handle (`TB_REPLACEBITMAP`), strings, buttons of every style, their rects, sizes and states, insert and delete, hide, `TB_CHANGEBITMAP`, `TB_MAPACCELERATORW`, clicks on a button and a drop-down (mouse messages posted to it), the whole bar's pixels with a plain, a checked, a disabled and a drop-down button, a bar drawn from an image list, and its tooltip's tools. `tooltips_class32`: tools by rect and callback, their info, texts, colours, delays, hit test, `TTM_ADJUSTRECT`, tracked tips and their pixels, texts answered in `szText` alone, by resource and empty, and the current tool kept across a delete. The parent writes `WM_COMMAND` and `WM_NOTIFY` | Windows XP RTM's own `comctl32.dll`: `expected/commctrl.out`, status 0 |
 | `propsheet.exe` | WP8c: comctl32's templates 1006 and 1020 read back. `SysTabControl32`: inserts, `TCM_SETITEMW`, `TCM_SETCURSEL`, `TCM_HITTEST`, `TCM_ADJUSTRECT` both ways, item rects, extra bytes and states, its pixels plain and focused, clicks with a refused `TCN_SELCHANGING`, keys, deletes, a multiline control with six tabs, the minimum tab width and the rects of controls made like the sheet's, in Liberation Sans. `PropertySheetW`, modeless, with four MFC-style 40-byte pages and the sheet subclassed as MFC does: the callbacks, the template given to `PSCB_PRECREATE`, the layout, each page's styles and `WM_INITDIALOG`, `PSM_CHANGED`, apply, `PSM_SETCURSEL`, clicks and keys on the tabs (one refused), Tab through `PSM_ISDIALOGMESSAGE`, `PSM_SETTITLEW`, `PSM_ADDPAGE` of a `CreatePropertySheetPageW` page, `PSM_REMOVEPAGE`, OK and `DestroyWindow`, with the z-order and focus after each step; then modal, ended by Cancel and by OK through `PSM_PRESSBUTTON` | Windows XP RTM's own `comctl32.dll`: `expected/propsheet.out`, status 0 |
+| `finddlg.exe` | WP8d: comdlg32's templates 1540 and 1541 read back; `FindTextW` and `ReplaceTextW` refused for each bad argument; the Find dialog as WordPad opens it, its window, controls and focus, then clicks on Find Next, the check boxes and Up, the find box emptied and refilled, typing, Enter, Tab round the dialog, Down, mnemonics and Escape; the flags that hide and disable, Help, a short buffer; a hook that keeps a click; the Replace dialog clicked, typed into, tabbed through, with mnemonics and closed by `WM_CLOSE`. The owner writes every `FINDMSGSTRING` and `HELPMSGSTRING`, keys going through `IsDialogMessageW` | Windows XP RTM's own `comdlg32.dll`: `expected/finddlg.out`, status 0 |
 
 The bytes Windows XP wrote are kept in `subsystems/win32/fixtures/expected/`
 (`-text` in `.gitattributes`: CRLF and Windows-1252 as they came). Both hosts'
@@ -1588,6 +1626,7 @@ these files built with Clang and lld 23.1.4:
 | `statusbar.exe` | `176aa18a84c4773fad113016f08c62052e01c99efd644457375a244573fd5a11` (2026-12-03, on the English Windows XP, its own `comctl32.dll`, with `LSANS.TTF` beside it) |
 | `commctrl.exe` | `d2f3b232867884d904170c052dbb79263084444820b716240b8c53c7352d05b0` (2026-12-07, on the English Windows XP RTM, its own `comctl32.dll`, with `LSANS.TTF` beside it) |
 | `propsheet.exe` | `d3dc6c53c82718fae55559513f1ac6962c36c098cf77a50fdbaca9487208be6a` (2026-12-07, on the English Windows XP RTM, its own `comctl32.dll`, with `LSANS.TTF` beside it) |
+| `finddlg.exe` | `3a6f6bc84110236e0f59fef0e291035ddba54cffe612a7d2af19b31d98bbb792` (2026-12-08, on the English Windows XP RTM, its own `comdlg32.dll`) |
 
 A different compiler version may change the bytes, not the behaviour; when
 a fixture changes, it is run on Windows XP again and this table follows. The

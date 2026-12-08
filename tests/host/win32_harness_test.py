@@ -39,6 +39,8 @@ Windows XP's. commctrl.exe drives comctl32's image lists, toolbars and
 tooltips in Liberation Sans, their pixels included; its output is Windows XP
 RTM's. propsheet.exe drives comctl32's tab control and a property sheet,
 modeless and modal, with MFC's page layout; its output is Windows XP RTM's.
+finddlg.exe drives comdlg32's Find and Replace dialogs by pointer and by
+keyboard; its output is Windows XP RTM's.
 
 With --cards FOLDER it runs only cards.exe, with the user's own cards.dll
 from FOLDER copied next to it in a temporary folder; without the file it
@@ -133,6 +135,7 @@ CASES = [
     ("statusbar.exe", [], "statusbar.out", 0x0, None, False, None),
     ("commctrl.exe", [], "commctrl.out", 0x0, None, False, None),
     ("propsheet.exe", [], "propsheet.out", 0x0, None, False, None),
+    ("finddlg.exe", [], "finddlg.out", 0x0, None, False, None),
     ("statusbar.exe", ["ink"], "statusbar-ink.out", 0x0, None, False, None),
 ]
 

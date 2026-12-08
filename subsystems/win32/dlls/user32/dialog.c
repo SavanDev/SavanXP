@@ -237,12 +237,21 @@ void dialog_check_default(window *dlg, window *old, window *control, int by_poin
     }
 }
 
+/* The dialog manager gives a control the focus: an edit control's text is
+ * selected whole first, as on Windows XP. */
+static void focus_control(window *control) {
+    if ((dlg_code(control, 0, 0) & DLGC_HASSETSEL) != 0) {
+        send(control, EM_SETSEL, 0, (LPARAM)-1);
+    }
+    SetFocus(handle_of(control));
+}
+
 static void set_dialog_focus(window *dlg, window *control) {
     if (control == 0) {
         return;
     }
     window *old = g_focus;
-    SetFocus(handle_of(control));
+    focus_control(control);
     dialog_check_default(dlg, old, control, 0);
 }
 
@@ -875,7 +884,7 @@ static HWND create_dialog(HINSTANCE instance, const unsigned char *data, u32 siz
     if (send(w, WM_INITDIALOG, (WPARAM)handle_of(first), param) != 0 && window_of(hwnd) != 0 && !inner) {
         first = next_tab_item(w, 0, 0);
         if (first != 0) {
-            SetFocus(handle_of(first));
+            focus_control(first);
         }
     }
     if (window_of(hwnd) == 0) {

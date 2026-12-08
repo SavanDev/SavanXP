@@ -258,7 +258,10 @@ sxw_image(NAME comctl32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x5d090000 ENTRY
 sxw_image(NAME ole32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x774e0000
     SOURCES "${SXW_DLLS}/ole32/ole32.c" ${SXW_ole32_DECLARED} DEF "${SXW_ole32_DEF}" LIBS ntdll)
 sxw_image(NAME comdlg32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x763b0000
-    SOURCES "${SXW_DLLS}/comdlg32/comdlg32.c" ${SXW_comdlg32_DECLARED} DEF "${SXW_comdlg32_DEF}" LIBS ntdll)
+    ENTRY DllMain
+    SOURCES "${SXW_DLLS}/comdlg32/comdlg32.c" "${SXW_DLLS}/comdlg32/finddlg.c" ${SXW_comdlg32_DECLARED}
+    DEF "${SXW_comdlg32_DEF}" LIBS user32 gdi32 kernel32 ntdll
+    RC "${SXW_DLLS}/comdlg32/comdlg32.rc")
 sxw_image(NAME shlwapi.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x77f60000
     SOURCES "${SXW_DLLS}/shlwapi/shlwapi.c" ${SXW_shlwapi_DECLARED} DEF "${SXW_shlwapi_DEF}" LIBS ntdll)
 # WP7: the RichEdit control WordPad's document is (WIN32_WORDPAD_ROADMAP.md,
@@ -369,6 +372,8 @@ sxw_image(NAME commctrl.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENT
     RC_DEPENDS ${SXW_COMMCTRL_IMAGE_FILES})
 sxw_image(NAME propsheet.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
     SOURCES "${SXW_FX}/propsheet/propsheet.c" LIBS user32 gdi32 kernel32 comctl32)
+sxw_image(NAME finddlg.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
+    SOURCES "${SXW_FX}/finddlg/finddlg.c" LIBS user32 gdi32 kernel32 comdlg32)
 sxw_image(NAME nosuch.dll KIND dll DIR "${SXW_STUBS}"
     SOURCES "${SXW_FX}/missing/stub.c" DEF "${SXW_FX}/missing/nosuch.def")
 sxw_image(NAME kernel32.dll KIND dll DIR "${SXW_STUBS}"

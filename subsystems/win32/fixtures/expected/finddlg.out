@@ -1,0 +1,266 @@
+finddlg.exe: messages yes
+resource
+  comdlg32 yes
+  dialog 1540 yes
+    template classic style 0x80c820c4 ex 0x00000000 items 10 at 30,73 size 236,62
+      menu [] class [] title [Find] font 8 [MS Shell Dlg]
+      item 65535 style 0x50020000 ex 0x00000000 4,8,42,8 class #130 text [Fi&nd what:]
+      item 1152 style 0x50830080 ex 0x00000000 47,7,128,12 class #129 text []
+      item 1040 style 0x50030003 ex 0x00000000 4,26,100,12 class #128 text [Match &whole word only]
+      item 1041 style 0x50010003 ex 0x00000000 4,42,64,12 class #128 text [Match &case]
+      item 1072 style 0x50020007 ex 0x00000000 107,26,68,28 class #128 text [Direction]
+      item 1056 style 0x50020009 ex 0x00000000 111,38,25,12 class #128 text [&Up]
+      item 1057 style 0x50000009 ex 0x00000000 138,38,35,12 class #128 text [&Down]
+      item 1 style 0x50030001 ex 0x00000000 182,5,50,14 class #128 text [&Find Next]
+      item 2 style 0x50010000 ex 0x00000000 182,23,50,14 class #128 text [Cancel]
+      item 1038 style 0x50010000 ex 0x00000000 182,45,50,14 class #128 text [&Help]
+  dialog 1541 yes
+    template classic style 0x80c820c4 ex 0x00000000 items 11 at 36,44 size 230,94
+      menu [] class [] title [Replace] font 8 [MS Shell Dlg]
+      item 65535 style 0x50020000 ex 0x00000000 4,9,48,8 class #130 text [Fi&nd what:]
+      item 1152 style 0x50830080 ex 0x00000000 54,7,114,12 class #129 text []
+      item 65535 style 0x50020000 ex 0x00000000 4,26,48,8 class #130 text [Re&place with:]
+      item 1153 style 0x50830080 ex 0x00000000 54,24,114,12 class #129 text []
+      item 1040 style 0x50030003 ex 0x00000000 5,46,104,12 class #128 text [Match &whole word only]
+      item 1041 style 0x50010003 ex 0x00000000 5,62,59,12 class #128 text [Match &case]
+      item 1 style 0x50030001 ex 0x00000000 174,4,50,14 class #128 text [&Find Next]
+      item 1024 style 0x50010000 ex 0x00000000 174,21,50,14 class #128 text [&Replace]
+      item 1025 style 0x50010000 ex 0x00000000 174,38,50,14 class #128 text [Replace &All]
+      item 2 style 0x50010000 ex 0x00000000 174,55,50,14 class #128 text [Cancel]
+      item 1038 style 0x50010000 ex 0x00000000 174,75,50,14 class #128 text [&Help]
+errors
+FindTextW size 0 flags 0x00000001
+  -> no error 0x00000001
+FindTextW size 44 flags 0x00000001
+  -> no error 0x00000001
+FindTextW find length 0 flags 0x00000001
+  -> no error 0x00004001
+ReplaceTextW replace length 0 flags 0x00000001
+  -> yes flags now 0x00000001
+  DestroyWindow
+FindTextW no owner flags 0x00000001
+  -> no error 0x0000ffff
+FindTextW hook flag without a hook flags 0x00000101
+  -> no error 0x0000000b
+FindTextW down flags 0x00000001
+  -> yes flags now 0x00000001
+  window 360x126 client 354x101 visible style 0x94c820c4 ex 0x00010501 [Find]
+    font -11 400 [MS Shell Dlg]
+    owner main yes parent main yes active yes
+    [Static] id 65535 at 6,13,69,26 visible enabled style 0x50020000 ex 0x00000004 [Fi&nd what:]
+    [Edit] id 1152 at 71,11,263,31 visible enabled style 0x50030080 ex 0x00000204 [hello]
+    [Button] id 1040 at 6,42,156,62 visible enabled style 0x50030003 ex 0x00000004 [Match &whole word only]
+    [Button] id 1041 at 6,68,102,88 visible enabled style 0x50010003 ex 0x00000004 [Match &case]
+    [Button] id 1072 at 161,42,263,88 visible enabled style 0x50020007 ex 0x00000004 [Direction]
+    [Button] id 1056 at 167,62,205,82 visible enabled style 0x50020009 ex 0x00000004 [&Up]
+    [Button] id 1057 at 207,62,260,82 visible enabled style 0x50010009 ex 0x00000004 [&Down]
+    [Button] id 1 at 273,8,348,31 visible enabled style 0x50030001 ex 0x00000004 [&Find Next]
+    [Button] id 2 at 273,37,348,60 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+    [Button] id 1038 at 273,73,348,96 hidden disabled style 0x48010000 ex 0x00000004 [&Help]
+    focus dialog [Edit] 1152
+    state edt1 [hello] sel 0,5 limit 30000 chx1 0 chx2 0 rad1 0 rad2 1 ok on
+  click Find Next
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x00000009 find [hello] replace [] dialog alive yes
+  click whole word
+  click match case
+  click up
+    state edt1 [hello] sel 0,5 limit 30000 chx1 1 chx2 1 rad1 1 rad2 0 ok on
+  click Find Next
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x0000000e find [hello] replace [] dialog alive yes
+  set edt1 
+    state edt1 [] sel 0,0 limit 30000 chx1 1 chx2 1 rad1 1 rad2 0 ok off
+  click Find Next (disabled)
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x0000000e find [] replace [] dialog alive yes
+  set edt1 World
+    state edt1 [World] sel 0,0 limit 30000 chx1 1 chx2 1 rad1 1 rad2 0 ok on
+    focus dialog [Edit] 1152
+  type s!
+    state edt1 [s!World] sel 2,2 limit 30000 chx1 1 chx2 1 rad1 1 rad2 0 ok on
+  key Enter
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x0000000e find [s!World] replace [] dialog alive yes
+    focus dialog [Edit] 1152
+  key Tab
+    focus dialog [Button] 1040
+  key Tab
+    focus dialog [Button] 1041
+  key Tab
+    focus dialog [Button] 1056
+  key Tab
+    focus dialog [Button] 1
+  key Tab
+    focus dialog [Button] 2
+  key Tab
+    focus dialog [Edit] 1152
+  key Down
+    focus dialog [Edit] 1152
+    state edt1 [s!World] sel 7,7 limit 30000 chx1 1 chx2 1 rad1 1 rad2 0 ok on
+  alt c
+    focus dialog [Button] 1041
+  alt w
+    focus dialog [Button] 1040
+  alt d
+    focus dialog [Button] 1057
+  alt n
+    focus dialog [Edit] 1152
+    state edt1 [s!World] sel 0,7 limit 30000 chx1 0 chx2 0 rad1 0 rad2 1 ok on
+  alt f
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x00000009 find [s!World] replace [] dialog alive yes
+    focus dialog [Edit] 1152
+  key Escape
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x00000041 find [s!World] replace [] dialog alive yes
+  window no
+  struct flags 0x00000041 find [s!World]
+FindTextW up, case and word flags 0x00000006
+  -> yes flags now 0x00000006
+    state edt1 [up] sel 0,2 limit 30000 chx1 1 chx2 1 rad1 1 rad2 0 ok on
+  DestroyWindow
+FindTextW hide flags 0x0001c001
+  -> yes flags now 0x0001c001
+  window 360x126 client 354x101 visible style 0x94c820c4 ex 0x00010501 [Find]
+    font -11 400 [MS Shell Dlg]
+    owner main yes parent main yes active yes
+    [Static] id 65535 at 6,13,69,26 visible enabled style 0x50020000 ex 0x00000004 [Fi&nd what:]
+    [Edit] id 1152 at 71,11,263,31 visible enabled style 0x50030080 ex 0x00000204 []
+    [Button] id 1040 at 6,42,156,62 hidden disabled style 0x48030003 ex 0x00000004 [Match &whole word only]
+    [Button] id 1041 at 6,68,102,88 hidden disabled style 0x48010003 ex 0x00000004 [Match &case]
+    [Button] id 1072 at 161,42,263,88 hidden enabled style 0x40020007 ex 0x00000004 [Direction]
+    [Button] id 1056 at 167,62,205,82 hidden disabled style 0x48020009 ex 0x00000004 [&Up]
+    [Button] id 1057 at 207,62,260,82 hidden disabled style 0x48010009 ex 0x00000004 [&Down]
+    [Button] id 1 at 273,8,348,31 visible disabled style 0x58030001 ex 0x00000004 [&Find Next]
+    [Button] id 2 at 273,37,348,60 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+    [Button] id 1038 at 273,73,348,96 hidden disabled style 0x48010000 ex 0x00000004 [&Help]
+    focus dialog [Edit] 1152
+    state edt1 [] sel 0,0 limit 30000 chx1 0 chx2 0 rad1 0 rad2 1 ok off
+  DestroyWindow
+FindTextW disable and help flags 0x00001c81
+  -> yes flags now 0x00001c81
+  window 360x126 client 354x101 visible style 0x94c820c4 ex 0x00010501 [Find]
+    font -11 400 [MS Shell Dlg]
+    owner main yes parent main yes active yes
+    [Static] id 65535 at 6,13,69,26 visible enabled style 0x50020000 ex 0x00000004 [Fi&nd what:]
+    [Edit] id 1152 at 71,11,263,31 visible enabled style 0x50030080 ex 0x00000204 [abc]
+    [Button] id 1040 at 6,42,156,62 visible disabled style 0x58030003 ex 0x00000004 [Match &whole word only]
+    [Button] id 1041 at 6,68,102,88 visible disabled style 0x58010003 ex 0x00000004 [Match &case]
+    [Button] id 1072 at 161,42,263,88 visible enabled style 0x50020007 ex 0x00000004 [Direction]
+    [Button] id 1056 at 167,62,205,82 visible disabled style 0x58020009 ex 0x00000004 [&Up]
+    [Button] id 1057 at 207,62,260,82 visible disabled style 0x58010009 ex 0x00000004 [&Down]
+    [Button] id 1 at 273,8,348,31 visible enabled style 0x50030001 ex 0x00000004 [&Find Next]
+    [Button] id 2 at 273,37,348,60 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+    [Button] id 1038 at 273,73,348,96 visible enabled style 0x50010000 ex 0x00000004 [&Help]
+    focus dialog [Edit] 1152
+  click Help
+    owner HELPMSGSTRING wParam the dialog struct yes flags 0x00001c81 find [abc] replace [] dialog alive yes
+  click match case (disabled)
+    state edt1 [abc] sel 0,3 limit 30000 chx1 0 chx2 1 rad1 0 rad2 1 ok on
+  DestroyWindow
+FindTextW short buffer flags 0x00000001
+  -> yes flags now 0x00000001
+    state edt1 [abcdefghij] sel 0,10 limit 30000 chx1 0 chx2 0 rad1 0 rad2 1 ok on
+  set edt1 0123456789
+    state edt1 [0123456789] sel 0,0 limit 30000 chx1 0 chx2 0 rad1 0 rad2 1 ok on
+  click Find Next
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x00000009 find [01234] replace [] dialog alive yes
+  DestroyWindow
+FindTextW hooked flags 0x00000101
+    hook WM_INITDIALOG the struct yes copy no custom 0x00001234 controls yes visible no
+  -> yes flags now 0x00000101
+  click Find Next (kept by the hook)
+    hook WM_COMMAND 1 kept
+  click Find Next
+    hook WM_COMMAND 1
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x00000109 find [hook] replace [] dialog alive yes
+  click Cancel
+    hook WM_COMMAND 2
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x00000141 find [hook] replace [] dialog alive yes
+  window no
+ReplaceTextW hooked flags 0x00000101
+    hook WM_INITDIALOG the struct yes copy no custom 0x00001234 controls yes visible no
+  -> yes flags now 0x00000101
+  window 351x178 client 345x153 visible style 0x94c820c4 ex 0x00010501 [Replace]
+    font -11 400 [MS Shell Dlg]
+    owner main yes parent main yes active yes
+    [Static] id 65535 at 6,15,78,28 visible enabled style 0x50020000 ex 0x00000004 [Fi&nd what:]
+    [Edit] id 1152 at 81,11,252,31 visible enabled style 0x50030080 ex 0x00000204 [cat]
+    [Static] id 65535 at 6,42,78,55 visible enabled style 0x50020000 ex 0x00000004 [Re&place with:]
+    [Edit] id 1153 at 81,39,252,59 visible enabled style 0x50030080 ex 0x00000204 [dog]
+    [Button] id 1040 at 8,75,164,95 visible enabled style 0x50030003 ex 0x00000004 [Match &whole word only]
+    [Button] id 1041 at 8,101,97,121 visible enabled style 0x50010003 ex 0x00000004 [Match &case]
+    [Button] id 1 at 261,7,336,30 visible enabled style 0x50030001 ex 0x00000004 [&Find Next]
+    [Button] id 1024 at 261,34,336,57 visible enabled style 0x50010000 ex 0x00000004 [&Replace]
+    [Button] id 1025 at 261,62,336,85 visible enabled style 0x50010000 ex 0x00000004 [Replace &All]
+    [Button] id 2 at 261,89,336,112 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+    [Button] id 1038 at 261,122,336,145 hidden disabled style 0x48010000 ex 0x00000004 [&Help]
+    focus dialog [Edit] 1152
+    state edt1 [cat] sel 0,3 limit 30000 edt2 [dog] sel 0,0 limit 30000 chx1 0 chx2 0 ok on psh1 on psh2 on
+  click Find Next
+    hook WM_COMMAND 1
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x00000109 find [cat] replace [dog] dialog alive yes
+  click Replace
+    hook WM_COMMAND 1024
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x00000111 find [cat] replace [dog] dialog alive yes
+  click Replace All
+    hook WM_COMMAND 1025
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x00000121 find [cat] replace [dog] dialog alive yes
+  set edt2 bird
+  click match case
+    hook WM_COMMAND 1041
+  click Replace
+    hook WM_COMMAND 1024
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x00000115 find [cat] replace [bird] dialog alive yes
+  set edt1 
+    state edt1 [] sel 0,0 limit 30000 edt2 [bird] sel 0,0 limit 30000 chx1 0 chx2 1 ok off psh1 off psh2 off
+  set edt1 cow
+  set edt2 
+    state edt1 [cow] sel 0,0 limit 30000 edt2 [] sel 0,0 limit 30000 chx1 0 chx2 1 ok on psh1 on psh2 on
+  click Replace All
+    hook WM_COMMAND 1025
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x00000125 find [cow] replace [] dialog alive yes
+  key Tab
+    focus dialog [Edit] 1153
+  key Tab
+    focus dialog [Button] 1040
+  key Tab
+    focus dialog [Button] 1041
+  key Tab
+    focus dialog [Button] 1
+  key Tab
+    focus dialog [Button] 1024
+  key Tab
+    focus dialog [Button] 1025
+  key Tab
+    focus dialog [Button] 2
+  alt r
+    hook WM_COMMAND 1024
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x00000115 find [cow] replace [] dialog alive yes
+    focus dialog [Button] 2
+  alt a
+    hook WM_COMMAND 1025
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x00000125 find [cow] replace [] dialog alive yes
+    focus dialog [Button] 2
+  alt p
+    focus dialog [Edit] 1153
+    focus dialog [Edit] 1153
+  WM_CLOSE
+    hook WM_COMMAND 2
+    owner FINDMSGSTRING wParam 0 struct yes flags 0x00000145 find [cow] replace [] dialog alive yes
+  window no
+ReplaceTextW help, no case, no word flags 0x00010880
+  -> yes flags now 0x00010880
+  window 351x178 client 345x153 visible style 0x94c820c4 ex 0x00010501 [Replace]
+    font -11 400 [MS Shell Dlg]
+    owner main yes parent main yes active yes
+    [Static] id 65535 at 6,15,78,28 visible enabled style 0x50020000 ex 0x00000004 [Fi&nd what:]
+    [Edit] id 1152 at 81,11,252,31 visible enabled style 0x50030080 ex 0x00000204 []
+    [Static] id 65535 at 6,42,78,55 visible enabled style 0x50020000 ex 0x00000004 [Re&place with:]
+    [Edit] id 1153 at 81,39,252,59 visible enabled style 0x50030080 ex 0x00000204 [x]
+    [Button] id 1040 at 8,75,164,95 hidden disabled style 0x48030003 ex 0x00000004 [Match &whole word only]
+    [Button] id 1041 at 8,101,97,121 visible disabled style 0x58010003 ex 0x00000004 [Match &case]
+    [Button] id 1 at 261,7,336,30 visible disabled style 0x58030001 ex 0x00000004 [&Find Next]
+    [Button] id 1024 at 261,34,336,57 visible disabled style 0x58010000 ex 0x00000004 [&Replace]
+    [Button] id 1025 at 261,62,336,85 visible disabled style 0x58010000 ex 0x00000004 [Replace &All]
+    [Button] id 2 at 261,89,336,112 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+    [Button] id 1038 at 261,122,336,145 visible enabled style 0x50010000 ex 0x00000004 [&Help]
+    focus dialog [Edit] 1152
+    state edt1 [] sel 0,0 limit 30000 edt2 [x] sel 0,0 limit 30000 chx1 0 chx2 0 ok off psh1 off psh2 off
+  DestroyWindow
+destroy

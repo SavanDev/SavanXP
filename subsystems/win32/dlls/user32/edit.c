@@ -527,18 +527,25 @@ static void key_down(window *w, edit *e, WPARAM vk) {
     const int shift = GetKeyState(VK_SHIFT) < 0;
     const int ctrl = GetKeyState(VK_CONTROL) < 0;
     switch (vk) {
+    /* On one line Up is Left and Down is Right, without Ctrl's words, as
+     * on Windows XP. */
     case VK_LEFT:
+    case VK_UP:
         if (!shift && low(e) != high(e)) {
             move_caret(w, e, low(e), 0);
         } else {
-            move_caret(w, e, ctrl ? word_left(e, e->caret) : (e->caret > 0 ? e->caret - 1 : 0), shift);
+            move_caret(w, e, ctrl && vk == VK_LEFT ? word_left(e, e->caret) : (e->caret > 0 ? e->caret - 1 : 0),
+                       shift);
         }
         break;
     case VK_RIGHT:
+    case VK_DOWN:
         if (!shift && low(e) != high(e)) {
             move_caret(w, e, high(e), 0);
         } else {
-            move_caret(w, e, ctrl ? word_right(e, e->caret) : (e->caret < e->length ? e->caret + 1 : e->length),
+            move_caret(w, e,
+                       ctrl && vk == VK_RIGHT ? word_right(e, e->caret)
+                                              : (e->caret < e->length ? e->caret + 1 : e->length),
                        shift);
         }
         break;

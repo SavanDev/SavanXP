@@ -445,6 +445,27 @@ static void set_state(window *w, u32 state, UINT action) {
     }
 }
 
+
+/* An automatic radio button clicked unchecks the other automatic radio
+ * buttons of its group, as Windows XP's does. */
+static void uncheck_group(window *w) {
+    const HWND self = handle_of(w);
+    const HWND parent = GetParent(self);
+    if (parent == NULL) {
+        return;
+    }
+    const HWND start = GetNextDlgGroupItem(parent, self, TRUE);
+    HWND sibling = start;
+    while (sibling != NULL) {
+        if (sibling != self && (GetWindowLongW(sibling, GWL_STYLE) & BS_TYPEMASK) == BS_AUTORADIOBUTTON) {
+            SendMessageW(sibling, BM_SETCHECK, BST_UNCHECKED, 0);
+        }
+        sibling = GetNextDlgGroupItem(parent, sibling, FALSE);
+        if (sibling == start) {
+            break;
+        }
+    }
+}
 static void release(window *w, int inside) {
     const u32 state = w->control_state;
     if ((state & BUTTON_PRESSED) == 0) {
@@ -466,6 +487,7 @@ static void release(window *w, int inside) {
         break;
     case BS_AUTORADIOBUTTON:
         send(w, BM_SETCHECK, TRUE, 0);
+        uncheck_group(w);
         break;
     case BS_AUTO3STATE:
         send(w, BM_SETCHECK, ((state & 3u) + 1u) % 3u, 0);

@@ -595,6 +595,15 @@ control and `PropertySheetW`; 8d Find, Replace and Font; 8e Open, Save As,
   [WIN32.md](../../userland/WIN32.md#tab-control-and-property-sheets)).
   `user32` gained Tab through `WS_EX_CONTROLPARENT` children, sizing a
   top-level window before it is shown, and the 3-D look's client edge.
+
+  **8d, Find and Replace, done (2026-12-08).** `finddlg.exe` drives both
+  dialogs by pointer and by keyboard, flags, hooks and bad arguments
+  included; SSW's `FindTextW` and `ReplaceTextW` answer byte for byte as
+  Windows XP RTM's `comdlg32.dll` did, every `FINDMSGSTRING` to the owner
+  included (`win32-harness-test`;
+  [WIN32.md](../../userland/WIN32.md#find-and-replace)). `user32` gained
+  selecting an edit's text on dialog focus, automatic radio groups and Up
+  and Down in an edit. The Font dialog is the rest of 8d.
 - `comdlg32`: `ChooseFontW`; `FindTextW` and `ReplaceTextW`, modeless, with
   `FINDMSGSTRING`; `GetOpenFileNameW` and `GetSaveFileNameW`, drawn here
   (D2), with their list of types, `DEFAULTFORMATDIALOG` appended to Save
