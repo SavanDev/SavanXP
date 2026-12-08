@@ -25,6 +25,7 @@ void tick();
 int create_socket(uint32_t domain, uint32_t type, uint32_t protocol, Socket*& out_socket, bool asynchronous = false);
 void close_socket(Socket* socket);
 int bind_ipv4(Socket* socket, const savanxp_sockaddr_in& address);
+bool socket_bound(const Socket* socket);
 int bind_socket(Socket* socket, uint64_t user_address);
 int connect_socket(Socket* socket, uint64_t user_address, uint32_t timeout_ms, bool nonblocking = false);
 int connect_ipv4(Socket* socket, uint32_t ipv4, uint16_t port, uint32_t timeout_ms, bool nonblocking);

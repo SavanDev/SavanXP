@@ -475,6 +475,9 @@ bool handle_is_open(const Process& proc, uint64_t handle);
 // write: the byte count, a negative error, or kBlockedResult when the thread
 // parked on a pipe (the waker completes the call, as for SXN_SYS_READ).
 int native_read_handle(Thread& self, uint64_t handle, uint64_t user_buffer, size_t count);
+// The native SXN_SYS_SET_FILE_SIZE on handle `handle`, published for the Linux
+// layer's ftruncate: 0 or a negative error.
+int set_file_size_handle(Process& proc, uint64_t handle, uint64_t size);
 // The I/O object behind handle `handle` of `proc` (a file, pipe, device or
 // socket), whatever its access; nullptr for none or another kind of object.
 object::IoObject* io_object_of(Process& proc, uint64_t handle);

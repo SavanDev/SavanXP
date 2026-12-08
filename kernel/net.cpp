@@ -2103,6 +2103,9 @@ int bind_socket(Socket* socket, uint64_t user_address) {
 }
 
 int bind_ipv4(Socket* socket, const savanxp_sockaddr_in& address) {
+    if (socket == nullptr || !socket->in_use) {
+        return negative_error(SX_EBADF);
+    }
     if (address.ipv4 != 0 && address.ipv4 != g_ipv4) {
         return negative_error(SX_EINVAL);
     }
@@ -2232,15 +2235,17 @@ int sendto_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t u
 
 int sendto_ipv4(Socket* socket, uint64_t user_buffer, size_t count,
                 const savanxp_sockaddr_in& address) {
+    // An empty datagram is valid: the POSIX path returns 0 before it gets
+    // here, while Linux sends one.
     uint8_t payload[kMaxUdpPayload] = {};
     if (!socket || !socket->in_use || socket->type != SAVANXP_SOCK_DGRAM ||
-        !count || count > sizeof(payload)) {
+        count > sizeof(payload)) {
         return negative_error(SX_EINVAL);
     }
     if (!socket->asynchronous && !bring_up()) {
         return negative_error(nic::present() ? SX_EIO : SX_ENODEV);
     }
-    if (!process::copy_from_user(payload, user_buffer, count)) {
+    if (count && !process::copy_from_user(payload, user_buffer, count)) {
         return negative_error(SX_EINVAL);
     }
     if (address.port == 0 || address.ipv4 == 0) {
@@ -2594,6 +2599,10 @@ bool socket_can_write(const Socket* socket) {
         return socket->connected && !socket->fin_received && !socket->tx_pending;
     }
     return false;
+}
+
+bool socket_bound(const Socket* socket) {
+    return socket && socket->in_use && socket->bound;
 }
 
 bool socket_has_error(const Socket* socket) {

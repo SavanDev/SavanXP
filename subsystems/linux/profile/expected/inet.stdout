@@ -1,0 +1,31 @@
+an IPv4 datagram socket opens ok
+SOCK_NONBLOCK shows in F_GETFL ok
+SO_TYPE of the datagram socket is SOCK_DGRAM ok
+a stream socket with IPPROTO_UDP is -EPROTONOSUPPORT ok
+bind with a short address is -EINVAL ok
+bind with another family is -EAFNOSUPPORT ok
+bind to a free port is 0 ok
+binding the same socket again is -EINVAL ok
+binding another socket to that port is -EADDRINUSE ok
+sendto with MSG_OOB on UDP is -EOPNOTSUPP ok
+sendto without a destination is -EDESTADDRREQ ok
+SO_TYPE of the stream socket is SOCK_STREAM ok
+recv on a TCP socket that never connected is -ENOTCONN ok
+read on it is -ENOTCONN ok
+send with MSG_NOSIGNAL on it is -EPIPE ok
+ftruncate on a socket is -EINVAL ok
+the three sockets close ok
+clock_getres of CLOCK_MONOTONIC is 0 ok
+its resolution is above zero and below a second ok
+clock_getres of CLOCK_REALTIME without a buffer is 0 ok
+clock_getres of clock 99 is -EINVAL ok
+a new file opens for reading and writing ok
+ten bytes are written ok
+ftruncate to four bytes is 0 ok
+fstat then gives a size of 4 ok
+ftruncate to twelve bytes is 0 ok
+the file keeps four bytes, then reads zeros to twelve ok
+ftruncate to a negative length is -EINVAL ok
+ftruncate on a read-only descriptor is -EINVAL ok
+ftruncate on a closed descriptor is -EBADF ok
+the file is removed ok

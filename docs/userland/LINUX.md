@@ -164,7 +164,8 @@ ABI, under `sslx::abi`. Nothing there comes from the POSIX SDK.
 ### Descriptors and paths
 
 A Linux descriptor is an entry of the subsystem's own table (256 of them),
-naming one kernel handle for a file, two for a connected local socket, and
+naming one kernel handle for a file or an IPv4 socket, two for a connected
+local socket, and
 carrying its Linux flags; the kernel's handle table is not renumbered. So numbering follows Linux's rule, the lowest free
 descriptor, and `O_CLOEXEC` is kept for the exec of L7. Descriptors 0, 1 and
 2 are entered on first use from the handles of the same numbers the spawn
@@ -187,6 +188,7 @@ permission checks apply underneath. The test image has `/system/linux/work`,
 | `open` (2) | A regular file or read-only directory, with the access mode, `O_CREAT` (with the process umask applied) and `O_TRUNC`; `O_CLOEXEC` is kept, `O_LARGEFILE` is always true and `O_NOCTTY` has no terminal to refuse. Any other flag is refused: `O_APPEND` needs every write at the end, not only the first, directories open read-only, and `O_DIRECTORY` requires one. The lowest free descriptor; `-EMFILE` when the table or the kernel's is full |
 | `close` (3) | Frees the descriptor and closes its handle, or both handles for an X11 local stream |
 | `stat` (4), `fstat` (5) | Linux's `struct stat`: the type, the permission bits and owner SavanXP records, the size, 512-byte blocks, the modification time for all three times, and a node number (`vfs::node_number`) for `st_ino`. A pipe, socket or device handed to the process gives its type alone |
+| `ftruncate` (77) | Resizes a regular file open for writing through the native set-file-size, zero-filling growth. A negative length, a read-only descriptor, a socket, pipe or directory are `-EINVAL`, as on Linux; a closed descriptor is `-EBADF` |
 | `lseek` (8) | `SEEK_SET`, `SEEK_CUR` and `SEEK_END` on a file; `-ESPIPE` on a pipe, socket or device; before 0 is `-EINVAL` |
 | `lstat` (6) | As `stat`: the VFS has no symbolic links |
 | `getdents64` (217) | A directory cursor encoded as aligned Linux records, with node numbers, types and names. A record that does not fit remains for the next call; a buffer too small for one record is `-EINVAL` |
@@ -208,6 +210,7 @@ permission checks apply underneath. The test image has `/system/linux/work`,
 | `arch_prctl` (158) | `ARCH_SET_FS` sets the thread's FS base, musl's thread pointer; an address outside the user half is `-EPERM`. Other codes are refused |
 | `set_tid_address` (218) | Keeps the pointer and answers the thread id, which is the process id: a Linux process has one thread until `clone` (L7) |
 | `clock_gettime` (228) | What musl calls with no vDSO, for `clock_gettime` and `time()`. `CLOCK_REALTIME` is the RTC's date carried by the monotonic clock in nanoseconds (`rtc::epoch_ns`); `CLOCK_MONOTONIC` is `timer::monotonic_ns`. The other clocks Linux has are refused |
+| `clock_getres` (229) | 1 ns for `CLOCK_REALTIME` and `CLOCK_MONOTONIC`, the unit both count in; a null pointer only checks the clock. Other clocks are `-EINVAL`, logged for the ones Linux has |
 | `nanosleep` (35) | A wait on the thread's timer (`process::sleep_via_timer`). The kernel keeps deadlines in milliseconds, so the wait is rounded up, plus one: never shorter than asked. Nothing interrupts it, so the remaining time is never written |
 | `exit` (60) | Ends the calling thread with `status & 0xff`. The last thread ends the process, which with one thread is always |
 | `exit_group` (231) | Ends the process with `status & 0xff` |
@@ -241,6 +244,7 @@ the same files, recorded by `subsystems/linux/profile/profile.sh`:
 | `tls` | Thread-local data of the main thread: initialized, zeroed and 64-byte aligned, written, and `%fs:0` pointing at itself |
 | `heap` | `malloc` from one byte to 6 MiB, three rounds, and `realloc` to 4 MiB: `brk`, a guard page `MAP_FIXED` over the break, `mmap`, `munmap` and `mremap` moving. Then `linuxtest` checks that free memory came back within 1 MiB: an unmapped page lost would not come back even when the program exits |
 | `clock` | Both clocks, `time()`, and a 20 ms `nanosleep` that the monotonic clock sees last at least that long |
+| `inet` | Libc-free and with no network: IPv4 socket types and `SO_TYPE`, the `bind` refusals, `sendto` flags and destinations, a TCP socket that never connected, `clock_getres`, and `ftruncate` shrinking and growing a file in `/work` ([IPv4 socket calls](#ipv4-socket-calls)) |
 | `files write`, `check`, `remove` | In `/work`: create a file, `write`, `writev`, close, then `fstat`, `lseek` from the start, the end and the current offset, a read in the middle and a short one at the end, end of file, `-EBADF` writing a read-only descriptor and reading a closed one, `stat`, `-ENOENT`, `-ENOTTY` from `tcgetattr` and `isatty`; read back; `unlink` and `stat` after it |
 
 Then it asks the kernel to start what it must refuse, and checks that the
@@ -356,10 +360,10 @@ not call the native or POSIX dispatchers.
 
 | Call | L5 forms |
 | --- | --- |
-| `socket` (41) | `AF_UNIX`, `SOCK_STREAM`, protocol 0, optional `SOCK_CLOEXEC` and `SOCK_NONBLOCK`; other families/protocols are refused |
+| `socket` (41) | `AF_UNIX`, `SOCK_STREAM`, protocol 0, optional `SOCK_CLOEXEC` and `SOCK_NONBLOCK`; `AF_INET` is in [L7](#ipv4-socket-calls); other families/protocols are refused |
 | `connect` (42) | `/tmp/.X11-unix/X0` and `X1` map to native ports `x11d.0` and `x11d.1`; abstract addresses return `ECONNREFUSED`, so libxcb retries the pathname |
 | `getpeername` (52) | The connected Unix address, with Linux's truncated-output and actual-length convention |
-| `getsockopt` (55) | `SOL_SOCKET`: `SO_SNDBUF` reports the actual 8192-byte output pipe, `SO_TYPE` is stream, `SO_ERROR` is 0 for this synchronous connection; other options are refused |
+| `getsockopt` (55) | `SOL_SOCKET`: `SO_SNDBUF` reports the actual 8192-byte output pipe, `SO_TYPE` is stream (datagram for UDP), `SO_ERROR` is 0 for this synchronous connection; other options are refused |
 | `fcntl` (72) | Adds `F_GETFL` and `F_SETFL` for `O_NONBLOCK`, keeping descriptor-local `FD_CLOEXEC` separate; both socket pipes follow nonblocking mode |
 | `poll` (7) | Up to 256 copied `pollfd` entries, read/write readiness, hangup, errors, invalid and negative descriptors, and finite/infinite waits; parked calls are rechecked by SSLX's wait hook |
 | `recvmsg` (47), `recvfrom` (45) | Stream bytes with flags 0 or `MSG_DONTWAIT`, short reads, EOF and `EAGAIN`; vectors are validated before consuming input. No ancillary messages are supplied. A blocking vector read retries after the input pipe wakes |
@@ -642,9 +646,31 @@ altered installation fails its runtime check.
 
 This is the blocking IPv4 TCP client slice, not Linux networking parity:
 IPv6, TLS, nonblocking connect, listening sockets and general socket options
-are not covered. BusyBox's final `ftruncate` is
-not implemented; a fresh `wget -O` file matches exactly, but resuming
-partial downloads is not part of this gate.
+are not covered. BusyBox's final `ftruncate` is served (see the call table
+above); resuming partial downloads is not part of this gate.
+
+### IPv4 socket calls
+
+An `AF_INET` descriptor owns one kernel socket handle, also its read handle,
+created asynchronous so no call spins under the kernel lock. A blocking call
+that gets `EAGAIN` parks and retries its instruction when `poll_open_file`
+reports the handle ready; a signal ends the wait with `EINTR` (no
+`SA_RESTART` yet).
+
+| Call | IPv4 forms |
+| --- | --- |
+| `socket` (41) | `SOCK_STREAM` (TCP) or `SOCK_DGRAM` (UDP), protocol 0 or the matching one, optional `SOCK_CLOEXEC` and `SOCK_NONBLOCK` |
+| `connect` (42) | Blocking TCP to a numeric address; `EISCONN`/`EALREADY` for a connected or pending socket. A nonblocking connect is `-ENOSYS`, logged; UDP connect is `-EOPNOTSUPP` |
+| `bind` (49) | UDP to the interface address or `INADDR_ANY`, port 0 for an ephemeral one. A short address is `-EINVAL`, another family `-EAFNOSUPPORT`, a second bind `-EINVAL`, a held port `-EADDRINUSE`. TCP bind is `-EOPNOTSUPP`, logged |
+| `sendto` (44) | UDP: up to 1024 bytes (`-EMSGSIZE` past it), empty datagrams included, to an explicit destination (`-EDESTADDRREQ` without one); flags `MSG_NOSIGNAL` and `MSG_DONTWAIT`, `MSG_OOB` is `-EOPNOTSUPP` as on Linux. A stream: `send()`, a write with the same flags; TCP ignores a destination |
+| `recvfrom` (45), `recvmsg` (47) | UDP: one datagram with the sender's address, one-buffer `recvmsg`, `MSG_TRUNC` both as a flag and in `msg_flags`. TCP: the stream receive of L5, with `MSG_DONTWAIT` |
+| `read`, `write`, `readv`, `writev` | TCP bytes. A socket that never connected reads `-ENOTCONN` and writes `-EPIPE` |
+| `getsockopt` (55) | `SO_TYPE` only; other options are `-ENOPROTOOPT`, logged |
+| `getpeername` (52), `shutdown` (48) | `-ENOSYS`, logged |
+
+The `inet` fixture of `linux-hello` checks these answers against Linux
+without a network: socket types, the bind refusals, send flags and
+destinations, an unconnected TCP socket, `clock_getres` and `ftruncate`.
 
 ### DNS from the same BusyBox applet
 
@@ -711,7 +737,6 @@ checks remain enabled. No private keys go into the guest, no system trust
 store is changed, and the case does not contact the public Internet. The
 optional binaries are not included in a normal system build or ISO.
 
-The minimal guest reports that it cannot open an HSTS store, and GNU Wget
-logs the unimplemented `clock_getres` probe. The explicit HTTPS URLs and
+The minimal guest reports that it cannot open an HSTS store. The explicit HTTPS URLs and
 certificate checks still work as above; persisted HSTS policy and automatic
 HTTP upgrade are not tested here.
