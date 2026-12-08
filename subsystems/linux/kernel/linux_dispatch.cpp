@@ -86,17 +86,35 @@ static_assert(sizeof(SignalAction) == 32 && sizeof(Itimerval) == 32);
 
 constexpr uint64_t kSigAlrm = 14;
 constexpr unsigned kSigHup = 1, kSigInt = 2, kSigQuit = 3, kSigKill = 9, kSigPipe = 13;
+constexpr unsigned kSigUsr1 = 10, kSigUsr2 = 12;
 constexpr unsigned kSigTerm = 15, kSigChld = 17, kSigCont = 18, kSigStop = 19;
 constexpr unsigned kSigTstp = 20, kSigTtin = 21, kSigTtou = 22, kSigWinch = 28;
 constexpr uint64_t signal_bit(unsigned sig) { return 1ull << (sig - 1); }
 constexpr uint64_t kStopBits = signal_bit(kSigStop) | signal_bit(kSigTstp) |
                                signal_bit(kSigTtin) | signal_bit(kSigTtou);
 constexpr uint64_t kSaNoCldStop = 1;
+constexpr uint64_t kSaSiginfo = 4;
+constexpr uint64_t kSaNoDefer = 0x40000000u;
+constexpr uint64_t kSaResetHand = 0x80000000u;
 constexpr uint64_t kForcedUnblocked = (1ull << (9 - 1)) | (1ull << (19 - 1));
 constexpr uint64_t kSaRestorer = 0x04000000u;
 constexpr uint64_t kSaRestart = 0x10000000u;
 constexpr uint64_t kSaOnStack = 0x08000000u;
 constexpr unsigned kSigMax = 64;
+// sigaltstack: the modes, the flag and MINSIGSTKSZ.
+constexpr uint32_t kSsOnStack = 1, kSsDisable = 2, kSsAutoDisarm = 1u << 31;
+constexpr uint64_t kMinSignalStack = 2048;
+// si_code values: sent by a process, by the kernel, and the SIGCHLD reasons.
+constexpr int32_t kSiUser = 0, kSiKernel = 0x80;
+constexpr int32_t kCldExited = 1, kCldKilled = 2, kCldStopped = 5, kCldContinued = 6;
+
+// What siginfo says about a pending signal. A standard signal does not
+// queue: the first sender's information stands until it is delivered.
+struct SignalInfo {
+    int32_t code;
+    uint32_t pid, uid;
+    int32_t status;
+};
 
 // The per-process state the kernel reserves for SSLX and never reads.
 struct ProcessState {
@@ -123,6 +141,7 @@ struct ProcessState {
     // handlers are only taken for the signals SSLX delivers.
     SignalAction actions[kSigMax + 1];
     uint64_t signals_pending;
+    SignalInfo pending_info[kSigMax + 1];
     uint64_t alarm_deadline_ms;
     uint64_t alarm_period_ms;
     // Supplementary groups as setgroups left them; fork and exec keep them.
@@ -155,11 +174,14 @@ struct ThreadState {
     uint32_t poll_count;
     abi::Pollfd poll_entries[kMaxDescriptors];
     uint64_t signal_mask;
-    uint64_t signal_frame;
-    uint64_t signal_saved_mask;
     uint64_t sleep_remainder;
-    process::SavedContext signal_saved_context;
-    uint8_t signal_saved_fp[arch::kFpuStateSize];
+    // sigaltstack as the thread set it; a size of 0 means none. The rest of
+    // a running handler's state lives in its frame on the user stack.
+    uint64_t altstack_sp, altstack_size;
+    uint32_t altstack_flags;
+    // A restartable call a signal interrupted: SA_RESTART runs it again.
+    bool restart_armed;
+    uint64_t restart_syscall;
 };
 
 ProcessState* state_of(process::Process& proc) {
@@ -2635,6 +2657,14 @@ process::SavedContext* linux_execve(process::Thread& self, process::SavedContext
     return self.context;
 }
 
+// The group a wait4 selector compares. A process that never asked about its
+// session is a group of its own; fork asks first, so a child inherits.
+uint32_t linux_process_group(const process::Process& proc) {
+    const auto* state = state_of(const_cast<process::Process&>(proc));
+    if (!state) return 0;
+    return state->session ? state->pgroup : proc.pid;
+}
+
 int64_t linux_session(process::Process& proc, const process::SavedContext& c) {
     auto* self = session_of(proc);
     if (!self) return -abi::kENOMEM;
@@ -2690,10 +2720,9 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
                 auto* parent_state = thread_state_of(*self);
                 if (auto* state = thread_state_of(*child_thread); state && parent_state) {
                     state->signal_mask = parent_state->signal_mask;
-                    state->signal_frame = parent_state->signal_frame;
-                    state->signal_saved_mask = parent_state->signal_saved_mask;
-                    state->signal_saved_context = parent_state->signal_saved_context;
-                    memcpy(state->signal_saved_fp, parent_state->signal_saved_fp, sizeof(state->signal_saved_fp));
+                    state->altstack_sp = parent_state->altstack_sp;
+                    state->altstack_size = parent_state->altstack_size;
+                    state->altstack_flags = parent_state->altstack_flags;
                 }
             }
             set_result(context, child->pid);
@@ -2704,13 +2733,22 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
             return context;
         case abi::kSysWait4: {
             const int32_t pid = context->rdi;
-            if ((pid < 1 && pid != -1) || (context->rdx & ~11ull) || context->r10) {
+            if ((context->rdx & ~11ull) || context->r10) {
                 set_result(context, -abi::kEINVAL); return context;
+            }
+            if (pid == INT32_MIN) { set_result(context, -3); return context; } // ESRCH, as Linux
+            // 0 selects the caller's process group, below -1 the group -pid.
+            uint32_t group = 0;
+            if (pid == 0 || pid < -1) {
+                auto* state = session_of(proc);
+                if (!state) { set_result(context, -abi::kENOMEM); return context; }
+                group = pid ? static_cast<uint32_t>(-pid) : state->pgroup;
             }
             if (context->rsi && !sx::validate_user_range(context->rsi, sizeof(int), true)) {
                 set_result(context, -abi::kEFAULT); return context;
             }
-            const int result = process::waitpid_child(*self, pid, context->rsi, context->rdx & 1, true, context->rdx & 10);
+            const int result = process::waitpid_child(*self, group ? -1 : pid, context->rsi, context->rdx & 1, true,
+                                                      context->rdx & 10, group);
             if (result == process::kBlockedResult) return process::choose_next_context(context);
             set_result(context, result); return context;
         }
@@ -2727,7 +2765,13 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
             set_result(context, proc.parent_pid);
             return context;
         case abi::kSysRtSigaction:
+            // The thread state must exist before a handler can interrupt a
+            // call, so tick_signals can arm its restart.
+            if (!thread_state_of(*self)) { set_result(context, -abi::kENOMEM); return context; }
             set_result(context, linux_sigaction(proc, *context));
+            return context;
+        case abi::kSysSigaltstack:
+            set_result(context, linux_sigaltstack(*self, *context));
             return context;
         case abi::kSysRtSigprocmask:
             set_result(context, linux_sigprocmask(*self, *context));
@@ -3013,6 +3057,7 @@ void initialize_linux_subsystem() {
     subsystem::register_wait_recheck(subsystem::Id::linux, &sslx::recheck_transport);
     subsystem::register_user_events(subsystem::Id::linux, &sslx::tick_signals, &sslx::resume_for_signal);
     subsystem::register_child_events(subsystem::Id::linux, &sslx::linux_child_event);
+    subsystem::register_process_groups(subsystem::Id::linux, &sslx::linux_process_group);
     pty::register_terminal_events(&sslx::linux_terminal_signal, &sslx::linux_background_terminal, &sslx::linux_terminal_hangup);
     subsystem::register_process_state_hooks(subsystem::Id::linux, &sslx::linux_signals_copied, nullptr);
     subsystem::register_process_state_size(subsystem::Id::linux, sizeof(sslx::ProcessState));

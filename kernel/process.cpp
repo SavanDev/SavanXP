@@ -590,7 +590,10 @@ process::Thread* find_waiting_parent_for(const process::Process& child, uint8_t 
         if (thread.process->pid != child.parent_pid || (event && !(thread.child_wait_events & event))) {
             continue;
         }
-        if (thread.waiting_for_pid == process::kWaitAnyPid || thread.waiting_for_pid == child.pid) {
+        if (thread.waiting_for_pid == child.pid ||
+            (thread.waiting_for_pid == process::kWaitAnyPid &&
+             (!thread.waiting_for_group ||
+              subsystem::process_group(child) == thread.waiting_for_group))) {
             return &thread;
         }
     }
@@ -736,7 +739,7 @@ int linux_exit_status(const process::Process& child) {
 
 void announce_child_event(process::Process& child, bool exited) {
     if (auto* parent = process::find(child.parent_pid); parent && parent->life == process::Lifecycle::alive)
-        subsystem::notify_child_event(*parent, exited);
+        subsystem::notify_child_event(*parent, child, exited);
 }
 
 void wake_waiting_parent(process::Process& child) {
@@ -1846,6 +1849,7 @@ void clear_wait_state(process::Thread& thread) {
     thread.wait_all = 0;
     thread.wait_reserved = 0;
     thread.waiting_for_pid = 0;
+    thread.waiting_for_group = 0;
     thread.child_wait_events = 0;
     thread.wait_status_address = 0;
     thread.wait_address = 0;
@@ -2309,16 +2313,33 @@ bool has_child(uint32_t parent_pid) {
     return false;
 }
 
-process::Process* find_zombie_child(uint32_t parent_pid, uint32_t waited_pid) {
+// Whether `proc` is a child a wait for `waited_pid` (or any, within `group`
+// when it is not 0) selects.
+bool wait_selects(process::Process& proc, uint32_t waited_pid, uint32_t group) {
+    if (waited_pid != process::kWaitAnyPid) return proc.pid == waited_pid;
+    return !group || subsystem::process_group(proc) == group;
+}
+
+process::Process* find_zombie_child(uint32_t parent_pid, uint32_t waited_pid, uint32_t group = 0) {
     for (process::Process& proc : g_processes) {
         if (proc.life != process::Lifecycle::zombie || proc.parent_pid != parent_pid) {
             continue;
         }
-        if (waited_pid == process::kWaitAnyPid || proc.pid == waited_pid) {
+        if (wait_selects(proc, waited_pid, group)) {
             return &proc;
         }
     }
     return nullptr;
+}
+
+bool has_child_in_group(uint32_t parent_pid, uint32_t group) {
+    for (process::Process& proc : g_processes) {
+        if (proc.life != process::Lifecycle::unused && proc.parent_pid == parent_pid &&
+            subsystem::process_group(proc) == group) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void reap_process(process::Process& proc) {
@@ -2332,10 +2353,11 @@ void reap_process(process::Process& proc) {
 // zombie child, rejects an unrelated pid, or parks the caller until a child
 // appears. Returns the child pid (or negative errno), or kBlockedResult when
 // the caller was parked and the scheduler already picked the next context.
-int waitpid_child(process::Thread& self, int64_t waited, uint64_t status_address, bool nohang, bool linux_status, uint8_t events) {
+int waitpid_child(process::Thread& self, int64_t waited, uint64_t status_address, bool nohang, bool linux_status, uint8_t events, uint32_t group) {
     process::Process& proc = *self.process;
     const uint32_t waited_pid = waited == -1 ? process::kWaitAnyPid : static_cast<uint32_t>(waited);
-    process::Process* child = find_zombie_child(proc.pid, waited_pid);
+    if (waited_pid != process::kWaitAnyPid) group = 0;
+    process::Process* child = find_zombie_child(proc.pid, waited_pid, group);
     if (child != nullptr) {
         write_int_to_process_memory(proc, status_address, linux_status ? linux_exit_status(*child) : child->exit_code);
         const int pid = static_cast<int>(child->pid);
@@ -2346,14 +2368,14 @@ int waitpid_child(process::Thread& self, int64_t waited, uint64_t status_address
     if (waited_pid != process::kWaitAnyPid && child_of(proc.pid, waited_pid) == nullptr) {
         return negative_error(SX_ECHILD);
     }
-    if (waited_pid == process::kWaitAnyPid && !has_child(proc.pid)) {
+    if (waited_pid == process::kWaitAnyPid && !(group ? has_child_in_group(proc.pid, group) : has_child(proc.pid))) {
         return negative_error(SX_ECHILD);
     }
 
     if (events) {
         for (auto& candidate : g_processes) {
             if (candidate.life != process::Lifecycle::alive || candidate.parent_pid != proc.pid ||
-                (waited_pid != process::kWaitAnyPid && candidate.pid != waited_pid) || !candidate.child_event) continue;
+                !wait_selects(candidate, waited_pid, group) || !candidate.child_event) continue;
             const uint8_t event = candidate.child_event == 0xffff ? 8 : 2;
             if (!(events & event)) continue;
             write_int_to_process_memory(proc, status_address, candidate.child_event);
@@ -2365,6 +2387,7 @@ int waitpid_child(process::Thread& self, int64_t waited, uint64_t status_address
     clear_wait_state(self);
     self.wait_reason = linux_status ? process::WaitReason::linux_child : process::WaitReason::child;
     self.waiting_for_pid = waited_pid;
+    self.waiting_for_group = group;
     self.child_wait_events = events;
     self.wait_status_address = status_address;
     self.state = process::State::blocked_wait;

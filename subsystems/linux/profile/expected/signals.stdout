@@ -1,0 +1,41 @@
+an SA_SIGINFO handler runs once for kill ok
+siginfo from kill: signo, SI_USER, no error ok
+siginfo from kill: the sender's pid and uid ok
+the handler's mask adds the signal and sa_mask ok
+ucontext keeps the mask from before the signal ok
+the mask is back after the handler returns ok
+SA_NODEFER leaves the signal unblocked in its handler ok
+SA_RESETHAND runs the handler, then restores SIG_DFL ok
+siginfo from an interval timer is SI_KERNEL ok
+siginfo for SIGCHLD: CLD_EXITED, the child's pid and status ok
+a second signal nests inside a running handler ok
+blocked by sa_mask, it runs once the handler returns ok
+a register the handler sets in ucontext is restored ok
+a mask the handler sets in ucontext is restored ok
+the handler starts with the default MXCSR ok
+the saved FPU state holds the interrupted MXCSR ok
+an XMM register the handler sets in the FPU state is restored ok
+MXCSR is the interrupted one after return ok
+no alternate stack at start: SS_DISABLE ok
+an alternate stack under MINSIGSTKSZ is -ENOMEM ok
+an unknown sigaltstack mode is -EINVAL ok
+sigaltstack takes a stack and reports it back ok
+an SA_ONSTACK handler runs on the alternate stack ok
+inside it, sigaltstack reports SS_ONSTACK ok
+changing the stack while on it is -EPERM ok
+ucontext records the alternate stack ok
+after return the stack is no longer in use ok
+without SA_ONSTACK the handler stays on the normal stack ok
+SS_AUTODISARM: the handler sees the stack disabled ok
+SS_AUTODISARM: the stack is armed again after return ok
+SS_DISABLE removes the alternate stack ok
+SA_RESTART: wait4 resumes after the handler and reaps the child ok
+without SA_RESTART, wait4 is -EINTR ok
+the child is still there for the next wait4 ok
+SA_RESTART does not restart nanosleep ok
+wait4(0) waits for a child in the caller's group ok
+wait4(0) with no child left in the group is -ECHILD ok
+wait4(-pgid) reaps the child in that group ok
+wait4 for a group with no children is -ECHILD ok
+a frame with reserved MXCSR bits is SIGSEGV ok
+a frame returning to a non-canonical address is SIGSEGV ok

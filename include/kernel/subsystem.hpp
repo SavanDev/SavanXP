@@ -97,9 +97,15 @@ using UserResume = void (*)(process::Thread&, process::SavedContext&);
 void register_user_events(Id id, ThreadTick tick, UserResume resume);
 void tick_thread(process::Thread& thread, uint64_t now_ms);
 void prepare_user_resume(process::Thread& thread, process::SavedContext& context);
-using ChildEvent = void (*)(process::Process& parent, bool exited);
+// A child of `parent` ended (`exited`), stopped or continued.
+using ChildEvent = void (*)(process::Process& parent, process::Process& child, bool exited);
 void register_child_events(Id id, ChildEvent fn);
-void notify_child_event(process::Process& parent, bool exited);
+void notify_child_event(process::Process& parent, process::Process& child, bool exited);
+// The process group a subsystem keeps for `proc`, for a wait that selects
+// children by group; 0 when the subsystem keeps none.
+using ProcessGroup = uint32_t (*)(const process::Process& proc);
+void register_process_groups(Id id, ProcessGroup fn);
+uint32_t process_group(const process::Process& proc);
 
 // The calls that may run while a read waits for its disk without the kernel
 // lock (block::waiting_unlocked()). Every other call is parked at the door,

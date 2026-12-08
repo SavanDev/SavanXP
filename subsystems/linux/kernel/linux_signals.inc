@@ -7,7 +7,8 @@ bool supported_signal(unsigned sig) {
     switch (sig) {
         case kSigHup: case kSigInt: case kSigQuit: case kSigKill: case kSigPipe:
         case kSigAlrm: case kSigTerm: case kSigChld: case kSigCont: case kSigStop:
-        case kSigTstp: case kSigTtin: case kSigTtou: case kSigWinch: return true;
+        case kSigTstp: case kSigTtin: case kSigTtou: case kSigWinch:
+        case kSigUsr1: case kSigUsr2: return true;
         default: return false;
     }
 }
@@ -23,9 +24,10 @@ int64_t linux_sigaction(process::Process& proc, const process::SavedContext& c) 
         // A handler is only taken for a signal SSLX can deliver; SIG_DFL and
         // SIG_IGN are accepted for any, since nothing raises the others.
         if (next.handler > 1 && !supported_signal(c.rdi)) return -abi::kENOSYS;
-        // SA_ONSTACK without an alternate stack (sigaltstack is not offered)
-        // runs the handler on the normal stack, as Linux does.
-        if ((next.flags & ~(kSaRestorer | kSaRestart | kSaOnStack | (c.rdi == kSigChld ? kSaNoCldStop : 0))) != 0) return -abi::kENOSYS;
+        // SA_NOCLDWAIT is the one flag left out: it changes how children
+        // are reaped, not how a handler runs.
+        constexpr uint64_t kTaken = kSaRestorer | kSaRestart | kSaOnStack | kSaSiginfo | kSaNoDefer | kSaResetHand;
+        if ((next.flags & ~(kTaken | (c.rdi == kSigChld ? kSaNoCldStop : 0))) != 0) return -abi::kENOSYS;
         if (next.handler > 1 && ((next.flags & kSaRestorer) == 0 || next.restorer == 0)) return -abi::kEINVAL;
         next.mask &= ~kForcedUnblocked;
     }
@@ -65,9 +67,17 @@ Timeval alarm_timeval(uint64_t ms) {
     return {static_cast<int64_t>(ms / 1000), static_cast<int64_t>((ms % 1000) * 1000)};
 }
 
+constexpr SignalInfo kKernelInfo = {kSiKernel, 0, 0, 0};
+
+// Marks `sig` pending; a signal already pending keeps its first siginfo.
+void mark_pending(ProcessState& state, unsigned sig, const SignalInfo& info) {
+    if (!(state.signals_pending & signal_bit(sig))) state.pending_info[sig] = info;
+    state.signals_pending |= signal_bit(sig);
+}
+
 void expire_alarm(ProcessState& state, uint64_t now) {
     if (state.alarm_deadline_ms == 0 || now < state.alarm_deadline_ms) return;
-    if (state.actions[kSigAlrm].handler != 1) state.signals_pending |= signal_bit(kSigAlrm);
+    if (state.actions[kSigAlrm].handler != 1) mark_pending(state, kSigAlrm, kKernelInfo);
     if (state.alarm_period_ms != 0) {
         const uint64_t next = state.alarm_period_ms - (now - state.alarm_deadline_ms) % state.alarm_period_ms;
         state.alarm_deadline_ms = now < UINT64_MAX - next ? now + next : 0;
@@ -118,7 +128,7 @@ ThreadState* peek_linux_thread(process::Thread& thread) {
         reinterpret_cast<ThreadState*>(thread.subsystem_state) : nullptr;
 }
 
-void queue_signal(process::Process& proc, unsigned sig) {
+void queue_signal(process::Process& proc, unsigned sig, const SignalInfo& info = kKernelInfo) {
     auto* state = state_of(proc);
     if (!state || proc.life != process::Lifecycle::alive || proc.exit_requested) return;
     if (sig == kSigCont) {
@@ -142,13 +152,18 @@ void queue_signal(process::Process& proc, unsigned sig) {
         process::detail::terminate_process(proc, 128 + sig);
         return;
     }
-    state->signals_pending |= signal_bit(sig);
+    mark_pending(*state, sig, info);
 }
 
-void linux_child_event(process::Process& parent, bool exited) {
+void linux_child_event(process::Process& parent, process::Process& child, bool exited) {
     const auto* state = state_of(parent);
-    if (state && (exited || !(state->actions[kSigChld].flags & kSaNoCldStop)))
-        queue_signal(parent, kSigChld);
+    if (!state || (!exited && (state->actions[kSigChld].flags & kSaNoCldStop))) return;
+    const uint32_t uid = child.credentials.uid;
+    SignalInfo info = {kCldExited, child.pid, uid, child.exit_code & 255};
+    if (exited && child.exit_signal) info = {kCldKilled, child.pid, uid, child.exit_signal};
+    else if (!exited && child.stop_signal) info = {kCldStopped, child.pid, uid, child.stop_signal};
+    else if (!exited) info = {kCldContinued, child.pid, uid, static_cast<int32_t>(kSigCont)};
+    queue_signal(parent, kSigChld, info);
 }
 
 void linux_terminal_signal(uint32_t session, uint32_t group, unsigned sig) {
@@ -214,7 +229,7 @@ int linux_kill(process::Process& self, int32_t pid, int32_t sig) {
         if (sender.euid && sender.uid != receiver.uid && sender.euid != receiver.uid &&
             !(req.sig == kSigCont && req.session == other->session)) return;
         req.allowed = true;
-        if (req.sig) queue_signal(target, req.sig);
+        if (req.sig) queue_signal(target, req.sig, {kSiUser, req.self.pid, sender.uid, 0});
     }, &req);
     return req.allowed ? 0 : req.found ? -abi::kEPERM : -3; // ESRCH
 }
@@ -237,12 +252,19 @@ void tick_signals(process::Thread& thread, uint64_t now) {
         process::detail::terminate_process(target, 128 + kSigHup);
         return;
     }
-    if (!pending || thread.state != process::State::blocked_wait || thread.process->stop_signal ||
-        (in && in->signal_frame && !(pending & signal_bit(kSigKill)))) return;
+    if (!pending || thread.state != process::State::blocked_wait || thread.process->stop_signal) return;
 
+    // The calls Linux restarts after an SA_RESTART handler: wait4, terminal
+    // and socket transfers. poll, select, nanosleep and connect are not; a
+    // parked call has not touched rax, so it still holds the number.
+    auto arm = [in](uint64_t number) { if (in) { in->restart_armed = true; in->restart_syscall = number; } };
     if (thread.wait_reason == process::WaitReason::linux_child) {
-        if (pending & ~signal_bit(kSigChld)) process::detail::complete_blocked_wait(thread, -abi::kEINTR);
+        if (pending & ~signal_bit(kSigChld)) {
+            arm(thread.context->rax);
+            process::detail::complete_blocked_wait(thread, -abi::kEINTR);
+        }
     } else if (in && (in->tcp_connect_wait || in->inet_io_wait)) {
+        if (in->inet_io_wait) arm(in->inet_syscall);
         in->tcp_connect_wait = false;
         in->inet_io_wait = 0;
         process::detail::complete_blocked_wait(thread, -abi::kEINTR);
@@ -251,6 +273,7 @@ void tick_signals(process::Thread& thread, uint64_t now) {
         process::detail::complete_blocked_wait(thread, -abi::kEINTR);
     } else if (thread.wait_reason == process::WaitReason::pty_read || thread.wait_reason == process::WaitReason::pty_write) {
         thread.blocked_read_buffer = thread.blocked_read_capacity = 0;
+        arm(thread.context->rax);
         process::detail::complete_blocked_wait(thread, -abi::kEINTR);
     } else if (thread.wait_reason == process::WaitReason::object && thread.sleep_timer &&
                thread.wait_handle_count == 1 && thread.waited_objects[0] == &thread.sleep_timer->header) {
@@ -264,9 +287,11 @@ void tick_signals(process::Thread& thread, uint64_t now) {
     }
 }
 
-// The documented Linux x86-64 frame prefix. This initial one-argument
-// profile preserves its continuation in kernel memory; it does not accept
-// SA_SIGINFO, an alternate stack or modifications to ucontext on return.
+// Linux's x86-64 rt_sigframe: the restorer the handler returns to, then the
+// ucontext (flags, link, the alternate stack, the machine context and the
+// signal mask) and the siginfo. The FXSAVE image sits above it, 64-aligned,
+// and the machine context points at it. Everything a handler returns to is
+// in this frame, which it may edit; rt_sigreturn reads it back.
 struct SignalMachineContext {
     uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
     uint64_t rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, flags;
@@ -283,19 +308,86 @@ struct SignalFrame {
 };
 static_assert(sizeof(SignalMachineContext) == 256 && offsetof(SignalFrame, machine) == 48 &&
               offsetof(SignalFrame, mask) == 304 && sizeof(SignalFrame) == 440);
+struct AltStack {
+    uint64_t sp;
+    uint32_t flags, pad;
+    uint64_t size;
+};
+static_assert(sizeof(AltStack) == 24);
+
+// UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS. No UC_FP_XSTATE: the image is
+// plain FXSAVE.
+constexpr uint64_t kUcFlags = 6;
+// The rflags bits a frame may change: CF PF AF ZF SF DF OF AC RF. Linux also
+// lets TF through; SSLX does not deliver SIGTRAP, so single-stepping stays off.
+constexpr uint64_t kFrameFlags = 0x1 | 0x4 | 0x10 | 0x40 | 0x80 | 0x400 | 0x800 | 0x40000 | 0x10000;
+// The FXSAVE bytes software may use; cleared so nothing reads as an XSAVE
+// marker.
+constexpr size_t kFpuSoftwareBytes = 464;
+constexpr uint64_t kUserAddressEnd = 0x0000800000000000ull;
+
+bool on_signal_stack(const ThreadState& in, uint64_t sp) {
+    // As Linux: with SS_AUTODISARM the stack is never counted as in use.
+    if (in.altstack_flags & kSsAutoDisarm) return false;
+    return sp > in.altstack_sp && sp - in.altstack_sp <= in.altstack_size;
+}
+uint32_t altstack_state(const ThreadState& in, uint64_t sp) {
+    if (!in.altstack_size) return kSsDisable;
+    return on_signal_stack(in, sp) ? kSsOnStack : 0;
+}
+
+// sigaltstack's rules, from the call and from rt_sigreturn (which ignores
+// the result). `sp` is the stack the caller runs on.
+int64_t set_altstack(ThreadState& in, const AltStack& next, uint64_t sp) {
+    if (on_signal_stack(in, sp)) return -abi::kEPERM;
+    const uint32_t mode = next.flags & ~kSsAutoDisarm;
+    if (mode != 0 && mode != kSsOnStack && mode != kSsDisable) return -abi::kEINVAL;
+    if (mode == kSsDisable) {
+        in.altstack_sp = in.altstack_size = 0;
+    } else {
+        if (next.size < kMinSignalStack) return -abi::kENOMEM;
+        in.altstack_sp = next.sp;
+        in.altstack_size = next.size;
+    }
+    in.altstack_flags = next.flags;
+    return 0;
+}
+
+int64_t linux_sigaltstack(process::Thread& thread, const process::SavedContext& c) {
+    auto* in = thread_state_of(thread);
+    if (!in) return -abi::kENOMEM;
+    const AltStack old = {in->altstack_sp, altstack_state(*in, c.rsp) | (in->altstack_flags & kSsAutoDisarm),
+                          0, in->altstack_size};
+    if (c.rdi) {
+        AltStack next = {};
+        if (!sx::validate_user_range(c.rdi, sizeof(next), false) || !sx::copy_from_user(&next, c.rdi, sizeof(next)))
+            return -abi::kEFAULT;
+        if (const int64_t result = set_altstack(*in, next, c.rsp)) return result;
+    }
+    if (c.rsi && (!sx::validate_user_range(c.rsi, sizeof(old), true) || !sx::copy_to_user(c.rsi, &old, sizeof(old))))
+        return -abi::kEFAULT;
+    return 0;
+}
+
+// The FPU image a signal handler starts with: the boot-time clean state.
+// A timer ISR's kernel stack need not enter C with SysV alignment, and
+// FXSAVE/FXRSTOR require an actually aligned address.
+#define SSLX_ALIGNED_FPU(name) \
+    uint8_t name##_storage[arch::kFpuStateSize + 15]; \
+    auto* name = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(name##_storage) + 15) & ~uintptr_t{15})
 
 void resume_for_signal(process::Thread& thread, process::SavedContext& c) {
     auto* state = state_of(*thread.process);
     if (!state || c.cs != arch::kUserCodeSelector) return;
     auto* in = peek_linux_thread(thread);
-    // A one-argument handler may leave via siglongjmp instead of the
-    // restorer. The abandoned frame is above the handler's stack use, but
-    // below the resumed pre-signal stack pointer.
-    if (in && in->signal_frame && c.rsp > in->signal_frame + sizeof(uint64_t)) in->signal_frame = 0;
+    // Only the return from the interrupted call may restart it.
+    const bool restart = in && in->restart_armed;
+    if (in) in->restart_armed = false;
     const auto available = state->signals_pending & ~(in ? in->signal_mask : 0);
-    if (!available || (in && in->signal_frame && !(available & signal_bit(kSigKill)))) return;
+    if (!available) return;
     const unsigned sig = available & signal_bit(kSigKill) ? kSigKill : static_cast<unsigned>(__builtin_ctzll(available)) + 1;
     state->signals_pending &= ~signal_bit(sig);
+    const SignalInfo info = state->pending_info[sig];
     const SignalAction action = state->actions[sig];
     if (action.handler == 1) return;
     if (action.handler == 0) {
@@ -304,39 +396,69 @@ void resume_for_signal(process::Thread& thread, process::SavedContext& c) {
         return;
     }
     if (!in) in = thread_state_of(thread);
-    if (!in || c.rsp < vm::kUserFloor + 128 + sizeof(SignalFrame) + 24 ||
-        !vm::is_user_range_accessible(thread.process->address_space, action.handler, 1, false) ||
+    if (!in || !vm::is_user_range_accessible(thread.process->address_space, action.handler, 1, false) ||
         !vm::is_user_range_accessible(thread.process->address_space, action.restorer, 1, false)) {
-        process::terminate_current(128 + 11);
+        process::terminate_current_by_signal(11); // SIGSEGV, as Linux reports it
         return;
     }
-    // Preserve the 128-byte SysV red zone, and enter the handler with
-    // RSP==8 (mod 16), as after an ordinary call.
-    const uint64_t at = ((c.rsp - 128 - sizeof(SignalFrame)) & ~15ull) - 8;
+    if (restart && static_cast<int64_t>(c.rax) == -abi::kEINTR && (action.flags & kSaRestart)) {
+        c.rax = in->restart_syscall;
+        c.rip -= 2; // back onto the two-byte syscall instruction
+    }
+
+    // Below the 128-byte SysV red zone, or at the top of the alternate stack.
+    uint64_t sp = c.rsp - 128;
+    const bool nested = on_signal_stack(*in, sp);
+    bool entering = false;
+    if ((action.flags & kSaOnStack) && altstack_state(*in, sp) == 0) {
+        sp = in->altstack_sp + in->altstack_size;
+        entering = true;
+    }
+    // The handler starts with RSP==8 (mod 16), as after an ordinary call.
+    const uint64_t fpu_at = (sp - arch::kFpuStateSize) & ~63ull;
+    const uint64_t at = ((fpu_at - sizeof(SignalFrame)) & ~15ull) - 8;
+    const bool fits = sp > vm::kUserFloor + arch::kFpuStateSize + sizeof(SignalFrame) + 128 && sp < kUserAddressEnd &&
+        (!(entering || nested) || (at > in->altstack_sp && at - in->altstack_sp <= in->altstack_size));
+    SSLX_ALIGNED_FPU(floating);
+    arch::fpu_save(floating);
+    memset(floating + kFpuSoftwareBytes, 0, arch::kFpuStateSize - kFpuSoftwareBytes);
     SignalFrame frame = {};
     frame.restorer = action.restorer;
-    frame.stack_flags = 2; // SS_DISABLE
+    frame.flags = kUcFlags;
+    frame.stack_pointer = in->altstack_sp;
+    frame.stack_flags = in->altstack_size ? in->altstack_flags : kSsDisable;
+    frame.stack_size = in->altstack_size;
     frame.machine.r8 = c.r8; frame.machine.r9 = c.r9; frame.machine.r10 = c.r10; frame.machine.r11 = c.r11;
     frame.machine.r12 = c.r12; frame.machine.r13 = c.r13; frame.machine.r14 = c.r14; frame.machine.r15 = c.r15;
     frame.machine.rdi = c.rdi; frame.machine.rsi = c.rsi; frame.machine.rbp = c.rbp; frame.machine.rbx = c.rbx;
     frame.machine.rdx = c.rdx; frame.machine.rax = c.rax; frame.machine.rcx = c.rcx; frame.machine.rsp = c.rsp;
-    frame.machine.rip = c.rip; frame.machine.flags = c.rflags; frame.machine.cs = c.cs; frame.machine.ss = c.ss;
+    frame.machine.rip = c.rip; frame.machine.flags = c.rflags;
+    frame.machine.cs = static_cast<uint16_t>(c.cs); frame.machine.ss = static_cast<uint16_t>(c.ss);
     frame.machine.oldmask = in->signal_mask;
+    frame.machine.fpstate = fpu_at;
     frame.mask = in->signal_mask;
-    if (!process::write_to_process_memory(*thread.process, at, &frame, sizeof(frame))) {
-        process::terminate_current(128 + 11);
+    if (action.flags & kSaSiginfo) {
+        // The x86-64 siginfo: signo, errno, code, then the kill and SIGCHLD
+        // fields (pid, uid, status); utime and stime stay 0.
+        const int32_t head[3] = {static_cast<int32_t>(sig), 0, info.code};
+        memcpy(frame.info, head, sizeof(head));
+        memcpy(frame.info + 16, &info.pid, sizeof(info.pid));
+        memcpy(frame.info + 20, &info.uid, sizeof(info.uid));
+        if (sig == kSigChld) memcpy(frame.info + 24, &info.status, sizeof(info.status));
+    }
+    if (!fits || !process::write_to_process_memory(*thread.process, fpu_at, floating, arch::kFpuStateSize) ||
+        !process::write_to_process_memory(*thread.process, at, &frame, sizeof(frame))) {
+        process::terminate_current_by_signal(11); // SIGSEGV, as Linux reports it
         return;
     }
-    in->signal_frame = at;
-    in->signal_saved_context = c;
-    in->signal_saved_mask = in->signal_mask;
-    // A timer ISR's kernel stack need not enter C with SysV alignment.
-    // FXSAVE/FXRSTOR require an actually aligned address, not a declaration.
-    uint8_t storage[arch::kFpuStateSize + 15];
-    auto* floating = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(storage) + 15) & ~uintptr_t{15});
-    arch::fpu_save(floating);
-    memcpy(in->signal_saved_fp, floating, arch::kFpuStateSize);
-    in->signal_mask |= signal_bit(sig) | action.mask;
+    if (in->altstack_flags & kSsAutoDisarm) {
+        in->altstack_sp = in->altstack_size = 0;
+        in->altstack_flags = kSsDisable;
+    }
+    in->signal_mask |= (action.mask | ((action.flags & kSaNoDefer) ? 0 : signal_bit(sig))) & ~kForcedUnblocked;
+    if (action.flags & kSaResetHand) state->actions[sig].handler = 0;
+    arch::fpu_init_area(floating);
+    arch::fpu_restore(floating);
     c.rdi = sig;
     c.rsi = at + offsetof(SignalFrame, info);
     c.rdx = at + sizeof(uint64_t);
@@ -347,17 +469,49 @@ void resume_for_signal(process::Thread& thread, process::SavedContext& c) {
 }
 
 process::SavedContext* linux_sigreturn(process::Thread& thread, process::SavedContext* c) {
-    auto* in = peek_linux_thread(thread);
-    if (!in || in->signal_frame == 0 || c->rsp != in->signal_frame + sizeof(uint64_t)) {
-        process::terminate_current(128 + 11);
+    auto* in = thread_state_of(thread);
+    // The handler's ret popped the restorer address.
+    const uint64_t at = c->rsp - sizeof(uint64_t);
+    SignalFrame frame;
+    if (!in || !sx::validate_user_range(at, sizeof(frame), false) || !sx::copy_from_user(&frame, at, sizeof(frame))) {
+        process::terminate_current_by_signal(11); // SIGSEGV, as Linux reports it
         return c;
     }
-    *c = in->signal_saved_context;
-    in->signal_mask = in->signal_saved_mask;
-    in->signal_frame = 0;
-    uint8_t storage[arch::kFpuStateSize + 15];
-    auto* floating = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(storage) + 15) & ~uintptr_t{15});
-    memcpy(floating, in->signal_saved_fp, arch::kFpuStateSize);
+    const auto& m = frame.machine;
+    SSLX_ALIGNED_FPU(floating);
+    arch::fpu_init_area(floating);
+    uint32_t mxcsr_mask = 0;
+    memcpy(&mxcsr_mask, floating + 28, sizeof(mxcsr_mask));
+    if (!mxcsr_mask) mxcsr_mask = 0xffbf;
+    if (m.fpstate) {
+        // A null image means the clean state, as on Linux. FXRSTOR would
+        // fault in the kernel on a reserved MXCSR bit; Linux refuses such a
+        // frame with SIGSEGV, and so does SSLX.
+        uint32_t mxcsr = 0;
+        if (!sx::validate_user_range(m.fpstate, arch::kFpuStateSize, false) ||
+            !sx::copy_from_user(floating, m.fpstate, arch::kFpuStateSize) ||
+            (memcpy(&mxcsr, floating + 24, sizeof(mxcsr)), (mxcsr & ~mxcsr_mask) != 0)) {
+            process::terminate_current_by_signal(11); // SIGSEGV, as Linux reports it
+            return c;
+        }
+    }
+    // IRETQ to a non-canonical address faults in the kernel, not the program.
+    if (m.rip >= kUserAddressEnd || m.rsp >= kUserAddressEnd) {
+        process::terminate_current_by_signal(11); // SIGSEGV, as Linux reports it
+        return c;
+    }
+    c->r8 = m.r8; c->r9 = m.r9; c->r10 = m.r10; c->r11 = m.r11;
+    c->r12 = m.r12; c->r13 = m.r13; c->r14 = m.r14; c->r15 = m.r15;
+    c->rdi = m.rdi; c->rsi = m.rsi; c->rbp = m.rbp; c->rbx = m.rbx;
+    c->rdx = m.rdx; c->rax = m.rax; c->rcx = m.rcx; c->rsp = m.rsp; c->rip = m.rip;
+    c->rflags = (c->rflags & ~kFrameFlags) | (m.flags & kFrameFlags);
+    c->cs = arch::kUserCodeSelector;
+    c->ss = arch::kUserDataSelector;
     arch::fpu_restore(floating);
+    in->signal_mask = frame.mask & ~kForcedUnblocked;
+    // Linux puts back the alternate stack the frame recorded and ignores a
+    // refusal, judging "in use" by the stack being returned to.
+    (void)set_altstack(*in, {frame.stack_pointer, frame.stack_flags, 0, frame.stack_size}, c->rsp);
     return c;
 }
+#undef SSLX_ALIGNED_FPU

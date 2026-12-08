@@ -659,8 +659,10 @@ inventory:
 - Shell process creation and signals: `fork`, `execve`, pipes, descriptor
   duplication and `wait4` support the xterm shell. SIGALRM covers masks,
   pending state, handler return and interruption of sleep/poll. Terminal
-  signals cover foreground jobs, stop/continue, resize and hangup.
-  Editable signal frames and general syscall restart remain open.
+  signals cover foreground jobs, stop/continue, resize and hangup. The
+  full x86-64 signal frame followed: siginfo, nested handlers, editable
+  `ucontext`, `sigaltstack`, `SA_RESTART` and `wait4` group selectors
+  ([Signals](../../userland/LINUX.md#signals)).
 - Text in `x11d`: the recorded default uses core bitmap fonts (`fixed`
   and a bold XLFD match), now available with core ImageText. The cursor and
   icon faces are not terminal fonts. Xft over RENDER is outside this gate.

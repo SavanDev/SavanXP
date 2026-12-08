@@ -26,6 +26,10 @@ changes not released yet; each released version has its own file in
   runs `urllib` with `ssl`; SSLX gains nonblocking `connect`, `SO_ERROR`, `setsockopt`
   (`TCP_NODELAY`), `getsockname`, `getpeername`, `FIONBIO`, `gettid` and `sysinfo`. [Setup](docs/userland/LINUX.md#https-with-python)
 
+- **SSLX delivers signals with Linux's full x86-64 frame.** `SA_SIGINFO`, nested and
+  editable-`ucontext` handlers, `sigaltstack`, `SA_RESTART`, `SA_NODEFER`, `SA_RESETHAND`,
+  `SIGUSR1`/`SIGUSR2` and `wait4` by process group. [Signals](docs/userland/LINUX.md#signals)
+
 - **The interactive xterm smoke tests two BusyBox shell launches in QEMU.**
   It checks keyboard command output, Ctrl+D, SIGWINCH, native close and resource recovery.
   [Setup](docs/userland/LINUX_XTERM_PROFILE.md#running-the-interactive-smoke)

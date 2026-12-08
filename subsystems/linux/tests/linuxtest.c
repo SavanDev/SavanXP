@@ -946,6 +946,9 @@ int main(int argc, char **argv) {
     /* L7: IPv4 socket calls with no network, then ftruncate in /work. */
     char *inet[] = {"/fixtures/inet", "/work"};
     run("inet", inet, 2);
+    /* L7: the full signal frame, siginfo, sigaltstack and SA_RESTART. */
+    char *signals[] = {"/fixtures/signals"};
+    run("signals", signals, 1);
 
     /* L2: anonymous memory at its edges, libc-free, then static musl
      * programs. */

@@ -225,6 +225,60 @@ wakes the thread, and that code writes the kernel's value. A `static_assert`
 in `linux_abi.hpp` fixes every shared number, so renumbering one breaks the
 build instead of a Linux program.
 
+## Signals
+
+SSLX builds Linux's x86-64 `rt_sigframe` on the user stack and keeps nothing
+of a running handler in the kernel: the frame holds the restorer, the
+`ucontext` (flags `UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS`, the alternate
+stack, the machine context, the mask) and the siginfo, with the FXSAVE image
+64-aligned above it and pointed to by `fpstate`. `rt_sigreturn` reads all of
+it back, so a handler may edit what it returns to, and handlers nest: another
+unblocked signal is delivered on top of a running one. Linux's own fixture
+reference is the same file run natively (`signals` above).
+
+- **Delivery.** Below the 128-byte red zone, or at the top of the
+  `sigaltstack` area for `SA_ONSTACK` when the thread is not already on it.
+  The handler runs under `mask | sa_mask | sig` (no `sig` with `SA_NODEFER`),
+  with the clean FPU state, and `SA_RESETHAND` restores `SIG_DFL` first. A
+  frame that would not fit, or would overflow the alternate stack, ends the
+  process with `SIGSEGV`.
+- **siginfo** (`SA_SIGINFO`). `SI_USER` with the sender's pid and uid for
+  `kill`; `SI_KERNEL` for terminal signals and the interval timer; for
+  `SIGCHLD`, `CLD_EXITED`, `CLD_KILLED`, `CLD_STOPPED` or `CLD_CONTINUED`
+  with the child's pid, uid and status. A standard signal does not queue, so
+  the first sender's siginfo stands. `si_utime` and `si_stime` are 0:
+  SavanXP does not account them per child.
+- **Return.** The registers come back from the frame; `cs` and `ss` are
+  forced to the user selectors and only the arithmetic, `DF`, `AC` and `RF`
+  flags are taken (not `TF`: SSLX delivers no `SIGTRAP`). The frame is
+  hostile input: a non-canonical `rip` or `rsp`, an unreadable frame or FPU
+  image, or reserved MXCSR bits end the process with `SIGSEGV`, as Linux's
+  `rt_sigreturn` does, instead of faulting in the kernel on `IRETQ` or
+  `FXRSTOR`. A null `fpstate` restores the clean FPU state. The alternate
+  stack recorded in the frame is put back, and a refusal ignored, as on
+  Linux.
+- **`sigaltstack`** (131). Per thread, inherited by `fork` and cleared by
+  `exec`. `SS_DISABLE`, `SS_ONSTACK` (taken as 0) and `SS_AUTODISARM`;
+  under `MINSIGSTKSZ` (2048) is `-ENOMEM`, another mode `-EINVAL`, a change
+  while running on the stack `-EPERM`, and a stack with `SS_AUTODISARM` is
+  never counted as in use.
+- **`SA_RESTART`.** A call a signal interrupts while parked is run again
+  after the handler when the handler has `SA_RESTART`: `wait4`, terminal
+  reads and writes, and socket transfers. `poll`, `select` and `nanosleep`
+  return `-EINTR` whatever the flag, as on Linux; `connect` does too, a
+  difference from Linux, which restarts it. A pipe read or write is not
+  interrupted at all: the signal waits until the transfer finishes.
+- **`wait4` selectors.** `-1` and a pid as before; `0` waits for children in
+  the caller's process group and `-pgid` for that group, with `-ECHILD` when
+  the group has none. The kernel's child wait asks the subsystem for a
+  child's group (`subsystem::process_group`).
+
+Handlers are taken for `SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGUSR1`, `SIGUSR2`,
+`SIGPIPE`, `SIGALRM`, `SIGTERM`, `SIGCHLD`, `SIGCONT`, the terminal stop
+signals and `SIGWINCH`. Faults (`SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`,
+`SIGTRAP`) are not delivered to handlers: the process ends. `SA_NOCLDWAIT`
+and real-time signals are refused.
+
 ## How it is tested
 
 **The trap for other subsystems.** `nativetest` spawns eight children at once
@@ -248,6 +302,7 @@ the same files, recorded by `subsystems/linux/profile/profile.sh`:
 | `heap` | `malloc` from one byte to 6 MiB, three rounds, and `realloc` to 4 MiB: `brk`, a guard page `MAP_FIXED` over the break, `mmap`, `munmap` and `mremap` moving. Then `linuxtest` checks that free memory came back within 1 MiB: an unmapped page lost would not come back even when the program exits |
 | `clock` | Both clocks, `time()`, and a 20 ms `nanosleep` that the monotonic clock sees last at least that long |
 | `inet` | Libc-free and with no network: IPv4 socket types and `SO_TYPE`, the `bind` refusals, `sendto` flags and destinations, a TCP socket that never connected (its `getsockname`, `getpeername`, `SO_ERROR`, `TCP_NODELAY` and `FIONBIO`), `clock_getres`, the process calls of Python's start-up (`gettid`, `sysinfo`, `getrandom` with `GRND_NONBLOCK`, `rt_sigaction` with `SA_ONSTACK` and on signals SSLX does not deliver), and `ftruncate` shrinking and growing a file in `/work` ([IPv4 socket calls](#ipv4-socket-calls)) |
+| `signals` | Libc-free: three-argument handlers and their siginfo (from `kill`, an interval timer, `SIGCHLD`), the handler's mask, `SA_NODEFER`, `SA_RESETHAND`, nested handlers, a `ucontext` the handler edits (a register, the mask, `xmm15` and MXCSR in the FPU image), `sigaltstack` with `SA_ONSTACK` and `SS_AUTODISARM`, `SA_RESTART` on `wait4` but not `nanosleep`, `wait4` by process group, and hostile frames ending in `SIGSEGV` ([Signals](#signals)) |
 | `files write`, `check`, `remove` | In `/work`: create a file, `write`, `writev`, close, then `fstat`, `lseek` from the start, the end and the current offset, a read in the middle and a short one at the end, end of file, `-EBADF` writing a read-only descriptor and reading a closed one, `stat`, `-ENOENT`, `-ENOTTY` from `tcgetattr` and `isatty`; read back; `unlink` and `stat` after it |
 
 Then it asks the kernel to start what it must refuse, and checks that the
@@ -770,8 +825,8 @@ setting `SA_ONSTACK` handlers. SSLX now answers each (see the tables above).
 `rt_sigaction` reports any signal from 1 to 64 and accepts `SIG_DFL` or
 `SIG_IGN` for it, since nothing raises the ones SSLX does not deliver; a
 handler is still refused for those. `SA_ONSTACK` runs a handler on the normal
-stack, which is what Linux does when no alternate stack was set
-(`sigaltstack` is not offered).
+stack, which is what Linux does when no alternate stack was set (see
+[Signals](#signals) for `sigaltstack`).
 
 ```sh
 ./build.sh build

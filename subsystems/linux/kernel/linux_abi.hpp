@@ -30,6 +30,7 @@ constexpr uint64_t kSysBrk = 12;
 constexpr uint64_t kSysRtSigaction = 13;
 constexpr uint64_t kSysRtSigprocmask = 14;
 constexpr uint64_t kSysRtSigreturn = 15;
+constexpr uint64_t kSysSigaltstack = 131;
 constexpr uint64_t kSysIoctl = 16;
 constexpr uint64_t kSysReadv = 19;
 constexpr uint64_t kSysWritev = 20;

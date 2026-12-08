@@ -415,9 +415,10 @@ or blocked SIGHUP is not a forced kill. Clicking xterm's native close
 button in QEMU exited xterm with status 0, and the shell and its active
 observer process both ended.
 
-This is not the full Linux signal or termios ABI. Orphaned background
-group rules, negative `wait4` group selectors, siginfo, nested handlers
-and general syscall restart are still open.
+This is not the full termios ABI, and orphaned background group rules are
+still open. The signal side is complete for these programs: siginfo, nested
+handlers, editable frames, `sigaltstack`, `SA_RESTART` and `wait4` group
+selectors are described in [LINUX.md](LINUX.md#signals).
 
 
 ## Running the interactive smoke

@@ -204,6 +204,9 @@ struct Thread {
     uint8_t wait_all;
     uint16_t wait_reserved;
     uint32_t waiting_for_pid;
+    // With waiting_for_pid == kWaitAnyPid: only children in this process
+    // group (subsystem::process_group), or any child when 0.
+    uint32_t waiting_for_group;
     uint8_t child_wait_events;
     uint64_t wait_status_address;
     // The word an address wait parks on, and the order it parked in: a wake
@@ -455,7 +458,7 @@ int protect_view_address(Process& proc, uint64_t base_address, uint32_t flags);
 int wait_on_handle(Thread& self, uint64_t fd, int64_t timeout_ms);
 int wait_on_many_handles(Thread& self, uint64_t user_handles, size_t count, bool wait_all, int64_t timeout_ms);
 // Shared child-wait core behind both WAITPID paths (see kernel/process.cpp).
-int waitpid_child(Thread& self, int64_t waited_pid, uint64_t status_address, bool nohang = false, bool linux_status = false, uint8_t events = 0);
+int waitpid_child(Thread& self, int64_t waited_pid, uint64_t status_address, bool nohang = false, bool linux_status = false, uint8_t events = 0, uint32_t group = 0);
 int sleep_via_timer(Thread& self, uint64_t milliseconds);
 bool copy_spawn_arguments(const Process& proc, const SavedContext& context, char* path, size_t path_capacity, SpawnArguments& arguments);
 // `count` strings from the user array at `user_array` into `strings`, which

@@ -16,6 +16,7 @@ UserResume g_user_resume[static_cast<size_t>(Id::count)] = {};
 StateHook g_state_copied[static_cast<size_t>(Id::count)] = {};
 StateHook g_state_released[static_cast<size_t>(Id::count)] = {};
 ChildEvent g_child_event[static_cast<size_t>(Id::count)] = {};
+ProcessGroup g_process_group[static_cast<size_t>(Id::count)] = {};
 StartDirectory g_start_directory[static_cast<size_t>(Id::count)] = {};
 
 } // namespace
@@ -46,6 +47,7 @@ void reset() {
         g_thread_tick[index] = nullptr;
         g_user_resume[index] = nullptr;
         g_child_event[index] = nullptr;
+        g_process_group[index] = nullptr;
     }
 }
 
@@ -189,9 +191,17 @@ void register_child_events(Id id, ChildEvent fn) {
     const auto index = static_cast<size_t>(id);
     if (index < static_cast<size_t>(Id::count)) g_child_event[index] = fn;
 }
-void notify_child_event(process::Process& parent, bool exited) {
+void register_process_groups(Id id, ProcessGroup fn) {
+    const auto index = static_cast<size_t>(id);
+    if (index < static_cast<size_t>(Id::count)) g_process_group[index] = fn;
+}
+uint32_t process_group(const process::Process& proc) {
+    const auto index = static_cast<size_t>(proc.subsystem_id);
+    return index < static_cast<size_t>(Id::count) && g_process_group[index] ? g_process_group[index](proc) : 0;
+}
+void notify_child_event(process::Process& parent, process::Process& child, bool exited) {
     const auto index = static_cast<size_t>(parent.subsystem_id);
-    if (index < static_cast<size_t>(Id::count) && g_child_event[index]) g_child_event[index](parent, exited);
+    if (index < static_cast<size_t>(Id::count) && g_child_event[index]) g_child_event[index](parent, child, exited);
 }
 
 void register_storage_free(Id id, StorageFree fn) {
