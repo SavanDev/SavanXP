@@ -1,0 +1,220 @@
+{
+  "files": [
+    {
+      "source": "bin/busybox",
+      "path": "bin/busybox",
+      "sha256": "01a989eb4d1d04b0d146c790ac536abd88f374ec74a2e110c58910b840d42045",
+      "mode": 493
+    },
+    {
+      "source": "bin/busybox",
+      "path": "bin/sh",
+      "sha256": "01a989eb4d1d04b0d146c790ac536abd88f374ec74a2e110c58910b840d42045",
+      "mode": 493
+    },
+    {
+      "source": "etc/terminfo/x/xterm",
+      "path": "etc/terminfo/x/xterm",
+      "sha256": "9bc3726959a65980453e7a69c7009c3660ae66184414889681dfea02d4ad15f1",
+      "mode": 420
+    },
+    {
+      "source": "etc/terminfo/x/xterm-256color",
+      "path": "etc/terminfo/x/xterm-256color",
+      "sha256": "639804bd3a1a37e7b066d962264ece3947b06ae2f8aaf8240c8fd62ac5dbe473",
+      "mode": 420
+    },
+    {
+      "source": "lib/ld-musl-x86_64.so.1",
+      "path": "lib/ld-musl-x86_64.so.1",
+      "sha256": "095b047c631447e4fa50401fa7ffce01f678587040d65ba18c574981dc630de5",
+      "mode": 493
+    },
+    {
+      "source": "usr/bin/xterm",
+      "path": "usr/bin/xterm",
+      "sha256": "81d78620396a68ba1300fad389f3a78fd2c2b2dc3e8e4143ed8fe4ba40d1f76e",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/X11/app-defaults/XTerm",
+      "path": "usr/lib/X11/app-defaults/XTerm",
+      "sha256": "099f6eb6938f5842de4e2d61d7063a32145b2ca9f0992824c54dfd166c550eb8",
+      "mode": 420
+    },
+    {
+      "source": "usr/lib/X11/app-defaults/XTerm-color",
+      "path": "usr/lib/X11/app-defaults/XTerm-color",
+      "sha256": "b1fb7abddc10e88e4dc0c4e844d68315b258387b02bd67938f2e9c0dfdaba2a3",
+      "mode": 420
+    },
+    {
+      "source": "usr/lib/libICE.so.6.3.0",
+      "path": "usr/lib/libICE.so.6",
+      "sha256": "07d3be6e4b18fb20d86fe1b5b6494ec6fbbcedffd95e0aafd668242d65e1e8a2",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libSM.so.6.0.1",
+      "path": "usr/lib/libSM.so.6",
+      "sha256": "906834d613d149db5b5a118da66fcf42bb669ec0c4942ed754e5a45191f7bc1d",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libX11.so.6.4.0",
+      "path": "usr/lib/libX11.so.6",
+      "sha256": "5a7c2df00148b914e9d66b7455680bd2a1b29a0eaef68b115a0133ce441d2a76",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libXau.so.6.0.0",
+      "path": "usr/lib/libXau.so.6",
+      "sha256": "0fd15be141dc06c149f2f2b92408dc91f4429d1f872a3fb9a655490e8c994578",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libXaw7.so.7.0.0",
+      "path": "usr/lib/libXaw.so.7",
+      "sha256": "18783946d5006727e8f2d5922d18d7ad0048fc8b8f33b3594cc9979ecc036df7",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libXdmcp.so.6.0.0",
+      "path": "usr/lib/libXdmcp.so.6",
+      "sha256": "cb4e243ca95695d59f1de5abc8cb0092d5ac1066811302c0f874a9341778b7eb",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libXext.so.6.4.0",
+      "path": "usr/lib/libXext.so.6",
+      "sha256": "a25b874bdaeed2ebea69eedd5be32f91bc868d714a584eed357ced0399694f54",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libXft.so.2.3.9",
+      "path": "usr/lib/libXft.so.2",
+      "sha256": "358d4631232f81391dd78f28734313158bbb045bfdeec5035ee6af3c3372dbc7",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libXmu.so.6.2.0",
+      "path": "usr/lib/libXmu.so.6",
+      "sha256": "9a9e893c24f40db28f6dadd6682d5429d6275186948a7dd1bd0e3884dab34c28",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libXpm.so.4.11.0",
+      "path": "usr/lib/libXpm.so.4",
+      "sha256": "db2db2c1061c33a104fefeb272e0904058e9edfb60fdd411d85fdff5884363a9",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libXrender.so.1.3.0",
+      "path": "usr/lib/libXrender.so.1",
+      "sha256": "92f49cdff11f38b0c8d46ba388787da305e29dad40ea8c3d9089c25bf81376dd",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libXt.so.6.0.0",
+      "path": "usr/lib/libXt.so.6",
+      "sha256": "8fbe437a8282161ac7fe3d6fdcf18c08c8aaa2656f88337156714611dc409d6d",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libbrotlicommon.so.1.2.1",
+      "path": "usr/lib/libbrotlicommon.so.1",
+      "sha256": "570b996f56d64d9136900203e3d919d2386280365d3ec3c86906ff38ffed78e8",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libbrotlidec.so.1.2.1",
+      "path": "usr/lib/libbrotlidec.so.1",
+      "sha256": "79077f16b521a3f2b945a7eec5a2d16caacbc66fe0f60be4ecaa4a93135aca0c",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libbsd.so.0.12.2",
+      "path": "usr/lib/libbsd.so.0",
+      "sha256": "a5b321623fe7274c695805b7f46bb2ed8ac4e970413a4930f09701a17c44ed21",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libbz2.so.1.0.8",
+      "path": "usr/lib/libbz2.so.1",
+      "sha256": "790364d377669c0f29b6a39776d0bc1c65a3618eaba151cb7ca1d01f4514cdc8",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libexpat.so.1.14.0",
+      "path": "usr/lib/libexpat.so.1",
+      "sha256": "bb7f2d4fb34a539e72e92de0dac9c4a58f2d8767e5b0b158208cc7cbdd6a2b82",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libfontconfig.so.1.16.1",
+      "path": "usr/lib/libfontconfig.so.1",
+      "sha256": "c9a5f56d4c90979310723735297a9b0b972d60fa731d1ae43529827bcaf58b83",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libfreetype.so.6.20.6",
+      "path": "usr/lib/libfreetype.so.6",
+      "sha256": "f1cce198cf29160495728b27a69ecaf6d8c3f10c1881775e66529995a4f2d086",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libmd.so.0.2.0",
+      "path": "usr/lib/libmd.so.0",
+      "sha256": "4fd22b05b1297facf99c57988915345ff0ba033fbb2c6f07e4e3bb41fdedfeea",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libncursesw.so.6.6",
+      "path": "usr/lib/libncursesw.so.6",
+      "sha256": "26a4bac0561d3073c4b7bca34013c14b10d6b59e9c41d86f9a424b1ac1a9a3c4",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libpng16.so.16.59.0",
+      "path": "usr/lib/libpng16.so.16",
+      "sha256": "4651d9bebd2001344b47eda8fc2ab517232a71eb8bfc98a090d89db5e575bf84",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libuuid.so.1.3.0",
+      "path": "usr/lib/libuuid.so.1",
+      "sha256": "69f5feff165ce0adf2f9db2d9e745338bdcbf43e1c965a49b01e8f485328dea4",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libxcb.so.1.1.0",
+      "path": "usr/lib/libxcb.so.1",
+      "sha256": "fd7bc55e8680c183fe038b22d5cc7407c323e3b1e1bd6ee488b57137124b0292",
+      "mode": 493
+    },
+    {
+      "source": "usr/lib/libz.so.1.3.2",
+      "path": "usr/lib/libz.so.1",
+      "sha256": "ecc8b9dfc45eb7fa29b410ffaca6257873890de53b80fe91735737b49067c5f2",
+      "mode": 493
+    },
+    {
+      "source": "usr/share/X11/locale/C/XLC_LOCALE",
+      "path": "usr/share/X11/locale/C/XLC_LOCALE",
+      "sha256": "2f887d10a39389560edfbb984ac9249ff9486c0ce94393897d11493a07a788a8",
+      "mode": 420
+    },
+    {
+      "source": "usr/share/X11/locale/locale.alias",
+      "path": "usr/share/X11/locale/locale.alias",
+      "sha256": "0a38697633b994e98d9c60d4669b3b22009c60516b91a4c702c00777e8991613",
+      "mode": 420
+    },
+    {
+      "source": "usr/share/X11/locale/locale.dir",
+      "path": "usr/share/X11/locale/locale.dir",
+      "sha256": "41b4866f8d5520778de26e9eea137f783bb9f067e8379eae7c592ccb9135c37a",
+      "mode": 420
+    }
+  ]
+}

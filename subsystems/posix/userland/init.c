@@ -324,6 +324,11 @@ static int run_automation_spec(const char* spec) {
     const char* ldfailtest_argv[] = {"/system/ldfailtest.sxe", 0};
     const char* ldstatictest_argv[] = {"/system/ldstatictest.sxe", 0};
     const char* ldimagetest_argv[] = {"/system/ldimagetest.sxe", 0};
+    const char* linuxwgethttps_argv[] = {"/system/linuxtest.sxe", "--wget-https", 0};
+    const char* linuxpythonhttps_argv[] = {"/system/linuxtest.sxe", "--python-https", 0};
+    const char* linuxwgetdns_argv[] = {"/system/linuxtest.sxe", "--wget-dns", 0};
+    const char* linuxwget_argv[] = {"/system/linuxtest.sxe", "--wget", 0};
+    const char* linuxxterm_argv[] = {"/system/linuxtest.sxe", "--xterm", 0};
     const char* linuxxeyes_argv[] = {"/system/linuxtest.sxe", "--xeyes", 0};
     const char* linuxxclient_argv[] = {"/system/linuxtest.sxe", "--xclient", 0};
     const char* linuxdynamic_argv[] = {"/system/linuxtest.sxe", "--dynamic", 0};
@@ -667,6 +672,26 @@ static int run_automation_spec(const char* spec) {
             path = "/system/sonametest.sxe";
             argv = sonametest_argv;
             argc = 1;
+        } else if (strcmp(spec, "linuxpythonhttps") == 0) {
+            path = "/system/linuxtest.sxe";
+            argv = linuxpythonhttps_argv;
+            argc = 2;
+        } else if (strcmp(spec, "linuxwgethttps") == 0) {
+            path = "/system/linuxtest.sxe";
+            argv = linuxwgethttps_argv;
+            argc = 2;
+        } else if (strcmp(spec, "linuxwgetdns") == 0) {
+            path = "/system/linuxtest.sxe";
+            argv = linuxwgetdns_argv;
+            argc = 2;
+        } else if (strcmp(spec, "linuxwget") == 0) {
+            path = "/system/linuxtest.sxe";
+            argv = linuxwget_argv;
+            argc = 2;
+        } else if (strcmp(spec, "linuxxterm") == 0) {
+            path = "/system/linuxtest.sxe";
+            argv = linuxxterm_argv;
+            argc = 2;
         } else if (strcmp(spec, "linuxxeyes") == 0) {
             path = "/system/linuxtest.sxe";
             argv = linuxxeyes_argv;

@@ -1174,9 +1174,51 @@ SCENARIOS: dict[str, Scenario] = {
         "Linux fixtures through the launcher, byte for byte against Linux",
         300.0,
     ),
-    # SSLX's L2 gate for a file kept across a restart: the first boot writes it
-    # with the files fixture and syncs, the host resets the machine at the
-    # ready token, and the second boot reads it back and removes it.
+    "linux-xterm": _qemu_scenario(
+        "linuxxterm", "LINUX XTERM PASS", "LINUX XTERM FAIL",
+        "Pinned xterm: BusyBox keyboard command, Ctrl+D, SIGWINCH, native close and resource recovery", 210.0,
+        ready="LINUX XTERM READY 1", qmp_callback="tools/linux_xterm_input.py",
+        remove_paths=("/system/linux/tmp/sx-xterm-a", "/system/linux/tmp/sx-xterm-b",
+                      "/system/linux/work/xterm-terminal-observer"),
+        usb=True, no_ps2=True, usb_pointer="tablet",
+    ),
+    "linux-wget": _qemu_scenario(
+        "linuxwget", "LINUX WGET PASS", "LINUX WGET FAIL",
+        "Pinned BusyBox wget from xterm: IPv4 HTTP downloads and terminal cleanup", 210.0,
+        ready="LINUX WGET READY 1", qmp_callback="tools/linux_wget_input.py",
+        remove_paths=("/system/linux/tmp/sx-wget-a", "/system/linux/tmp/sx-wget-b",
+                      "/system/linux/tmp/sx-wget-status-a", "/system/linux/tmp/sx-wget-status-b"),
+        usb=True, no_ps2=True, usb_pointer="tablet",
+    ),
+    "linux-wget-dns": _qemu_scenario(
+        "linuxwgetdns", "LINUX WGET DNS PASS", "LINUX WGET DNS FAIL",
+        "Pinned BusyBox wget from xterm: DNS NXDOMAIN, successful A lookup and exact HTTP body", 210.0,
+        ready="LINUX WGET DNS READY 1", qmp_callback="tools/linux_wget_input.py",
+        remove_paths=("/system/linux/etc/resolv.conf", "/system/linux/etc/hosts",
+                      "/system/linux/tmp/sx-wget-a", "/system/linux/tmp/sx-wget-status-a",
+                      "/system/linux/tmp/sx-wget-missing", "/system/linux/tmp/sx-wget-negative"),
+        usb=True, no_ps2=True, usb_pointer="tablet",
+    ),
+    "linux-wget-https": _qemu_scenario(
+        "linuxwgethttps", "LINUX WGET HTTPS PASS", "LINUX WGET HTTPS FAIL",
+        "Pinned GNU Wget from xterm: TLS trust, hostname verification and exact HTTPS body", 300.0,
+        ready="LINUX WGET HTTPS READY 1", qmp_callback="tools/linux_wget_input.py",
+        remove_paths=("/system/linux/etc/resolv.conf", "/system/linux/etc/hosts",
+                      "/system/linux/etc/sslx-smoke-ca.pem",
+                      *(f"/system/linux/tmp/sx-https-{kind}-{case}"
+                        for kind in ("status", "body", "log") for case in (1, 2, 3))),
+        usb=True, no_ps2=True, usb_pointer="tablet",
+    ),
+    "linux-python-https": _qemu_scenario(
+        "linuxpythonhttps", "LINUX PYTHON HTTPS PASS", "LINUX PYTHON HTTPS FAIL",
+        "Pinned Python 3.14 from xterm: urllib over ssl, TLS trust, hostname verification and exact HTTPS body", 900.0,
+        ready="LINUX PYTHON HTTPS READY 1", qmp_callback="tools/linux_wget_input.py",
+        remove_paths=("/system/linux/etc/resolv.conf", "/system/linux/etc/hosts",
+                      "/system/linux/etc/sslx-smoke-ca.pem",
+                      *(f"/system/linux/tmp/sx-https-{kind}-{case}"
+                        for kind in ("status", "body", "log") for case in (1, 2, 3))),
+        usb=True, no_ps2=True, usb_pointer="tablet",
+    ),
     "linux-xeyes": _qemu_scenario(
         "linuxxeyes", "LINUX XEYES PASS", "LINUX XEYES FAIL",
         "Pinned Xeyes: Linux pixels, pointer path, resize, relaunch, restart and resource recovery (requires installed runtime)", 300.0,
@@ -1209,6 +1251,9 @@ SCENARIOS: dict[str, Scenario] = {
         "Pinned static BusyBox applets match Linux output and errors", 120.0,
         remove_paths=("/system/linux/work/l3-private", "/system/linux/work/l3-mode"),
     ),
+    # SSLX's L2 gate for a file kept across a restart: the first boot writes it
+    # with the files fixture and syncs, the host resets the machine at the
+    # ready token, and the second boot reads it back and removes it.
     "linux-restart": _qemu_scenario(
         "linuxrestart",
         "LINUX RESTART PASS",

@@ -18,6 +18,18 @@ changes not released yet; each released version has its own file in
 - **POSIX `setenv` and `unsetenv`.** Any name, seen by `getenv` and in
   `environ`; a `TZ` set this way overrides the system zone for the process.
 
+- **Alpine wget downloads from xterm in SSLX over HTTP and verified HTTPS.**
+  SSLX gains IPv4 TCP and UDP sockets (`send`/`recv` included), `ftruncate`, `clock_getres`.
+  [Calls](docs/userland/LINUX.md#ipv4-socket-calls), [HTTPS setup](docs/userland/LINUX.md#https-with-gnu-wget-and-openssl)
+
+- **Alpine Python 3.14 fetches over verified HTTPS from xterm in SSLX.** `linux-python-https`
+  runs `urllib` with `ssl`; SSLX gains nonblocking `connect`, `SO_ERROR`, `setsockopt`
+  (`TCP_NODELAY`), `getsockname`, `getpeername`, `FIONBIO`, `gettid` and `sysinfo`. [Setup](docs/userland/LINUX.md#https-with-python)
+
+- **The interactive xterm smoke tests two BusyBox shell launches in QEMU.**
+  It checks keyboard command output, Ctrl+D, SIGWINCH, native close and resource recovery.
+  [Setup](docs/userland/LINUX_XTERM_PROFILE.md#running-the-interactive-smoke)
+
 - **xterm can start its own Linux shell.** SSLX can fork and exec a child,
   wire its descriptors, and attach it to a controlling pseudoterminal.
   Basic job control, resize notifications, and terminal hangup work in xterm.

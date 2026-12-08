@@ -52,6 +52,12 @@ add_custom_command(OUTPUT "${SSLX_OUT}/alarm"
     DEPENDS "${SSLX_ROOT}/fixtures/alarm/alarm.c"
     COMMENT "Building the Linux fixture alarm"
     VERBATIM)
+add_custom_command(OUTPUT "${SSLX_OUT}/inet"
+    COMMAND "${CMAKE_C_COMPILER}" ${SSLX_FREESTANDING} -o "${SSLX_OUT}/inet"
+            "${SSLX_ROOT}/fixtures/inet/inet.c"
+    DEPENDS "${SSLX_ROOT}/fixtures/inet/inet.c"
+    COMMENT "Building the Linux fixture inet"
+    VERBATIM)
 add_custom_command(OUTPUT "${SSLX_OUT}/process"
     COMMAND "${CMAKE_C_COMPILER}" ${SSLX_FREESTANDING} -o "${SSLX_OUT}/process"
             "${SSLX_ROOT}/fixtures/process/entry.S" "${SSLX_ROOT}/fixtures/process/process.c"
@@ -127,7 +133,7 @@ endif()
 list(TRANSFORM SSLX_MUSL_FIXTURES PREPEND "${SSLX_OUT}/" OUTPUT_VARIABLE SSLX_MUSL_FILES)
 
 add_custom_target(savanxp_linux_fixtures
-    DEPENDS "${SSLX_OUT}/hello" "${SSLX_OUT}/startup" "${SSLX_OUT}/errors" "${SSLX_OUT}/regions" "${SSLX_OUT}/pty" "${SSLX_OUT}/alarm" "${SSLX_OUT}/process" ${SSLX_DAMAGED}
+    DEPENDS "${SSLX_OUT}/hello" "${SSLX_OUT}/startup" "${SSLX_OUT}/errors" "${SSLX_OUT}/regions" "${SSLX_OUT}/pty" "${SSLX_OUT}/alarm" "${SSLX_OUT}/process" "${SSLX_OUT}/inet" ${SSLX_DAMAGED}
             ${SSLX_MUSL_FILES} ${SSLX_DYNAMIC_DAMAGED})
 
 add_test(NAME linux-fixture-hash-test
@@ -142,7 +148,7 @@ if(SAVANXP_INCLUDE_TEST_APPS)
         # Where the files fixture writes, as /work in the guest.
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${SAVANXP_DISKFS_ROOT}/system/linux/work"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${SSLX_OUT}/hello" "${SSLX_OUT}/startup" "${SSLX_OUT}/errors" "${SSLX_OUT}/regions" "${SSLX_OUT}/pty" "${SSLX_OUT}/alarm" "${SSLX_OUT}/process" ${SSLX_DAMAGED}
+                "${SSLX_OUT}/hello" "${SSLX_OUT}/startup" "${SSLX_OUT}/errors" "${SSLX_OUT}/regions" "${SSLX_OUT}/pty" "${SSLX_OUT}/alarm" "${SSLX_OUT}/process" "${SSLX_OUT}/inet" ${SSLX_DAMAGED}
                 ${SSLX_MUSL_FILES} ${SSLX_DYNAMIC_DAMAGED}
                 "${SSLX_GUEST_FIXTURES}/"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -153,6 +159,7 @@ if(SAVANXP_INCLUDE_TEST_APPS)
                 "${SSLX_EXPECTED}/pty.stdout" "${SSLX_EXPECTED}/pty.status"
                 "${SSLX_EXPECTED}/alarm.stdout" "${SSLX_EXPECTED}/alarm.status"
                 "${SSLX_EXPECTED}/process.stdout" "${SSLX_EXPECTED}/process.status"
+                "${SSLX_EXPECTED}/inet.stdout" "${SSLX_EXPECTED}/inet.status"
                 "${SSLX_EXPECTED}/args.stdout" "${SSLX_EXPECTED}/args.status"
                 "${SSLX_EXPECTED}/tls.stdout" "${SSLX_EXPECTED}/tls.status"
                 "${SSLX_EXPECTED}/heap.stdout" "${SSLX_EXPECTED}/heap.status"

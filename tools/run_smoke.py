@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import fcntl
 import os
 import re
@@ -145,7 +146,7 @@ def make_smoke_copy(source: Path, destination: Path, sxfs_cli: Path) -> None:
 
 
 def run_qmp_callback(callback: Path, qmp_path: Path, log_dir: Path, run_tag: str, usb_host: str,
-                     disk_image: Path, limit: float = 60.0) -> None:
+                     disk_image: Path, limit: float = 60.0, tls_port: int = 0) -> None:
     """Run a port-owned one-shot QMP action at the guest ready token."""
     output_dir = log_dir / f"{run_tag}-callback"
     command = [
@@ -165,6 +166,7 @@ def run_qmp_callback(callback: Path, qmp_path: Path, log_dir: Path, run_tag: str
         SAVANXP_SMOKE_SERIAL_LOG=str(log_dir / f"{run_tag}.serial.log"),
         SAVANXP_SMOKE_USB_BUS=usb_host_devices(usb_host)[1],
         SAVANXP_SMOKE_DISK_IMAGE=str(disk_image),
+        SAVANXP_SMOKE_TLS_PORT=str(tls_port),
     )
     try:
         result = subprocess.run(
@@ -322,6 +324,18 @@ def main() -> int:
         if not verify_image(source_disk, args.sxfs_cli.resolve()):
             print("smoke: linux-xeyes: skipped: pinned guest tree is not installed", flush=True)
             return 77
+    linux_python = args.scenario == "linux-python-https"
+    linux_https = args.scenario == "linux-wget-https"
+    if args.scenario in ("linux-xterm", "linux-wget", "linux-wget-dns") or linux_https or linux_python:
+        from linux_xterm_profile import verify_image as verify_xterm_image
+        try:
+            has_xterm = verify_xterm_image(source_disk, args.sxfs_cli.resolve(), https=linux_https,
+                                           python=linux_python)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+        if not has_xterm:
+            print(f"smoke: {args.scenario}: skipped: pinned xterm test runtime is not installed", flush=True)
+            return 77
     # Smoke guests are allowed to create and remove files. Never let their
     # writes reach the persistent image; use a validated disposable sibling.
     log_dir = (args.log_dir or (image_root.parent / "smoke-logs")).resolve()
@@ -383,6 +397,22 @@ def main() -> int:
                 if synced.returncode != 0:
                     detail = (synced.stderr or synced.stdout).strip()
                     raise SystemExit(f"smoke: could not copy the user's files into the disposable image: {detail}")
+
+    tls_port = 0
+    if linux_https or linux_python:
+        from tls_fixture import TlsFixture, TlsFixtureError
+        try:
+            fixture = TlsFixture()
+        except TlsFixtureError as error:
+            raise SystemExit(f"smoke: {error}") from error
+        atexit.register(fixture.close)
+        ca_path = "system/linux/etc/sslx-smoke-ca.pem"
+        manifest = fixture.pki.dir / "sslx-ca.manifest"
+        manifest.write_text(f"file\t{ca_path}\t{fixture.pki.dir / 'root.pem'}\n"
+                            f"owner\t{ca_path}\t0\t0\t100644\n", encoding="utf-8")
+        subprocess.run([str(args.sxfs_cli.resolve()), "apply", str(run_disk), str(manifest)],
+                       check=True, stdout=subprocess.DEVNULL)
+        tls_port = fixture.start().port
 
     vars_copy = log_dir / f"{run_tag}.OVMF_VARS.fd"
     debug_log = log_dir / f"{run_tag}.debugcon.log"
@@ -575,7 +605,7 @@ def main() -> int:
                                     if args.qmp_callback:
                                         run_qmp_callback(
                                             args.qmp_callback.resolve(), qmp_path, log_dir, run_tag,
-                                            args.usb_host, run_disk, max(60.0, deadline - time.monotonic()),
+                                            args.usb_host, run_disk, max(60.0, deadline - time.monotonic()), tls_port,
                                         )
                                     else:
                                         with QmpClient(qmp_path) as client:

@@ -70,6 +70,7 @@ constexpr uint64_t kSysExit = 60;
 constexpr uint64_t kSysWait4 = 61;
 constexpr uint64_t kSysKill = 62;
 constexpr uint64_t kSysFcntl = 72;
+constexpr uint64_t kSysFtruncate = 77;
 constexpr uint64_t kSysGetcwd = 79;
 constexpr uint64_t kSysChdir = 80;
 constexpr uint64_t kSysMkdir = 83;
@@ -81,19 +82,28 @@ constexpr uint64_t kSysArchPrctl = 158;
 constexpr uint64_t kSysGetdents64 = 217;
 constexpr uint64_t kSysSetTidAddress = 218;
 constexpr uint64_t kSysClockGettime = 228;
+constexpr uint64_t kSysClockGetres = 229;
 constexpr uint64_t kSysExitGroup = 231;
 constexpr uint64_t kSysGetrandom = 318;
 
-// L5 local stream transport and its supporting calls.
+// Local streams and IPv4 transport.
 constexpr uint64_t kSysPoll = 7;
 constexpr uint64_t kSysAccess = 21;
 constexpr uint64_t kSysSocket = 41;
 constexpr uint64_t kSysConnect = 42;
+constexpr uint64_t kSysSendto = 44;
 constexpr uint64_t kSysRecvfrom = 45;
 constexpr uint64_t kSysRecvmsg = 47;
 constexpr uint64_t kSysShutdown = 48;
+constexpr uint64_t kSysBind = 49;
+constexpr uint64_t kSysGetsockname = 51;
 constexpr uint64_t kSysGetpeername = 52;
+constexpr uint64_t kSysSetsockopt = 54;
 constexpr uint64_t kSysGetsockopt = 55;
+constexpr uint64_t kSysSysinfo = 99;
+constexpr uint64_t kSysGettid = 186;
+// ioctl(FIONBIO): set or clear O_NONBLOCK on any descriptor.
+constexpr uint32_t kFionbio = 0x5421;
 constexpr uint64_t kSysUname = 63;
 constexpr uint32_t kOpenNonblock = 04000;
 struct Pollfd { int32_t fd; int16_t events; int16_t revents; };
@@ -141,12 +151,18 @@ constexpr int64_t kERANGE = 34;
 constexpr int64_t kENAMETOOLONG = 36;
 constexpr int64_t kENOSYS = 38;
 constexpr int64_t kENOTSOCK = 88;
+constexpr int64_t kEDESTADDRREQ = 89;
+constexpr int64_t kEMSGSIZE = 90;
 constexpr int64_t kENOPROTOOPT = 92;
 constexpr int64_t kEPROTONOSUPPORT = 93;
+constexpr int64_t kEOPNOTSUPP = 95;
 constexpr int64_t kEAFNOSUPPORT = 97;
+constexpr int64_t kEADDRINUSE = 98;
 constexpr int64_t kEISCONN = 106;
 constexpr int64_t kENOTCONN = 107;
 constexpr int64_t kECONNREFUSED = 111;
+constexpr int64_t kEALREADY = 114;
+constexpr int64_t kEINPROGRESS = 115;
 
 // The most one read or write moves (MAX_RW_COUNT): a page short of 2 GiB.
 constexpr uint64_t kMaxRwCount = 0x7ffff000;
@@ -203,14 +219,24 @@ constexpr uint8_t kDirentTypeRegular = 8;
 // Sockets (include/linux/socket.h, include/linux/net.h,
 // include/uapi/asm-generic/socket.h, include/uapi/linux/un.h).
 constexpr uint64_t kAfUnix = 1;
+constexpr uint64_t kAfInet = 2;
+constexpr uint64_t kIpProtoTcp = 6;
+constexpr uint64_t kIpProtoUdp = 17;
+constexpr uint64_t kSockaddrInSize = 16;
 constexpr uint64_t kSockStream = 1;
+constexpr uint64_t kSockDgram = 2;
 constexpr uint64_t kSockNonblock = 04000;
 constexpr uint64_t kSockCloseOnExec = 02000000;
+constexpr uint64_t kMsgOob = 0x1;
+constexpr uint64_t kMsgTrunc = 0x20;
 constexpr uint64_t kMsgDontWait = 0x40;
+constexpr uint64_t kMsgNoSignal = 0x4000;
 constexpr uint64_t kSolSocket = 1;
 constexpr uint64_t kSoType = 3;
 constexpr uint64_t kSoError = 4;
 constexpr uint64_t kSoSndbuf = 7;
+constexpr uint64_t kSolTcp = 6;
+constexpr uint64_t kTcpNodelay = 1;
 constexpr uint64_t kShutRead = 0;
 constexpr uint64_t kShutWrite = 1;
 constexpr uint64_t kShutReadWrite = 2;
@@ -256,6 +282,18 @@ struct Timespec {
     int64_t nanoseconds;
 };
 static_assert(sizeof(Timespec) == 16, "struct timespec is two 64-bit words");
+
+// struct sysinfo of x86-64 (include/uapi/linux/sysinfo.h).
+struct Sysinfo {
+    int64_t uptime;
+    uint64_t loads[3];
+    uint64_t totalram, freeram, sharedram, bufferram, totalswap, freeswap;
+    uint16_t procs;
+    uint16_t pad;
+    uint64_t totalhigh, freehigh;
+    uint32_t mem_unit;
+};
+static_assert(sizeof(Sysinfo) == 112, "x86-64 struct sysinfo is 112 bytes");
 
 // arch_prctl (arch/x86/include/uapi/asm/prctl.h).
 constexpr uint64_t kArchSetFs = 0x1002;

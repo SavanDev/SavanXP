@@ -3,14 +3,18 @@
 # reference outputs on a Linux build host.
 #
 #   profile.sh setup      fetch the pinned Alpine root and packages, by hash
+#   profile.sh setup-xterm  prepare a separate pinned Alpine xterm test root
+#   profile.sh setup-wget-https  prepare xterm plus the pinned GNU Wget TLS client
+#   profile.sh setup-python  prepare xterm plus pinned Python 3.14 and its stdlib
 #   profile.sh fixtures   build the fixtures and print their hashes
 #   profile.sh trace      run every fixture and Xeyes under strace, with the
 #                         X requests recorded, into build/linux-profile/out
 #   profile.sh all        the three in order
 #
-# Everything runs as an unprivileged user inside a user namespace (bwrap):
+# The general profile runs in an unprivileged user namespace (bwrap):
 # no root, no package installed on the host. Nothing it fetches is
-# committed; see docs/userland/LINUX_XEYES_PROFILE.md for what is.
+# committed. setup-xterm extracts only the pinned regular files, without
+# running APK scripts; see docs/userland/LINUX_XTERM_PROFILE.md.
 #
 # Host tools: bash, bwrap, curl, sha256sum, tar, clang, ld.lld, python3, and
 # ImageMagick (magick) for the screenshots.
@@ -18,13 +22,30 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
-work="${SSLX_PROFILE_DIR:-$repo/build/linux-profile}"
+profile=linux-profile
+locks=("$here/alpine.lock")
+xterm_args=()
+work="${SSLX_PROFILE_DIR:-$repo/build/$profile}"
+if [[ ${1:-} == setup-xterm ]]; then
+    profile=linux-xterm-profile
+    locks=("$here/xterm.lock")
+    work="${SSLX_XTERM_PROFILE_DIR:-$repo/build/$profile}"
+elif [[ ${1:-} == setup-wget-https ]]; then
+    profile=linux-wget-https-profile
+    locks=("$here/xterm.lock" "$here/wget-https.lock")
+    xterm_args=(--https)
+    work="${SSLX_WGET_HTTPS_PROFILE_DIR:-$repo/build/$profile}"
+elif [[ ${1:-} == setup-python ]]; then
+    profile=linux-python-profile
+    locks=("$here/xterm.lock" "$here/python.lock")
+    xterm_args=(--python)
+    work="${SSLX_PYTHON_PROFILE_DIR:-$repo/build/$profile}"
+fi
 root="$work/root"
 out="$work/out"
 pkgs="$work/packages"
 xsock="$work/xsock"
 fixsrc="$repo/subsystems/linux/fixtures"
-lock="$here/alpine.lock"
 
 mirror="${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"
 branch="v3.24"
@@ -52,30 +73,42 @@ guest() {
 }
 
 cmd_setup() {
-    need bwrap curl sha256sum tar
+    need curl sha256sum tar
+    if [[ $profile != linux-profile ]]; then need python3; else need bwrap; fi
     mkdir -p "$work" "$pkgs"
     if [ ! -f "$work/$rootfs" ]; then
         curl -fsSL -o "$work/$rootfs.part" "$mirror/$branch/releases/x86_64/$rootfs"
         mv "$work/$rootfs.part" "$work/$rootfs"
     fi
     echo "$rootfs_sha256  $work/$rootfs" | sha256sum -c --quiet
+    # Start from an empty root, so files a previous setup left there cannot
+    # survive into the staged runtime.
     rm -rf "$root"
     mkdir -p "$root"
-    tar -xzf "$work/$rootfs" -C "$root"
+    if [[ $profile == linux-profile ]]; then
+        tar -xzf "$work/$rootfs" -C "$root"
+    fi
 
     # Every package of the closure, fetched by name and version and checked
-    # against the lock before apk sees it. apk then checks its signature.
-    local list=()
-    while read -r name version repo sha; do
+    # against the lock before reading them. The general profile also passes
+    # them through apk; xterm copies only the manifest files and runs no scripts.
+    local list=() archives=()
+    while read -r name version package_repo sha; do
         case "$name" in ''|'#'*) continue ;; esac
         local file="$name-$version.apk"
         if [ ! -f "$pkgs/$file" ]; then
-            curl -fsSL -o "$pkgs/$file.part" "$mirror/$branch/$repo/x86_64/$file"
+            curl -fsSL -o "$pkgs/$file.part" "$mirror/$branch/$package_repo/x86_64/$file"
             mv "$pkgs/$file.part" "$pkgs/$file"
         fi
         echo "$sha  $pkgs/$file" | sha256sum -c --quiet
         list+=("/packages/$file")
-    done < "$lock"
+        archives+=("$pkgs/$file")
+    done < <(cat "${locks[@]}")
+    if [[ $profile != linux-profile ]]; then
+        python3 "$repo/tools/linux_xterm_profile.py" --root "$root" "${xterm_args[@]}" --archives "$work/$rootfs" "${archives[@]}"
+        echo "profile.sh: $profile test files ready at $root"
+        return
+    fi
     bwrap --bind "$root" / --ro-bind "$pkgs" /packages --proc /proc --dev /dev \
         --tmpfs /tmp --unshare-user --uid 0 --gid 0 --unshare-net \
         --clearenv --setenv PATH /usr/sbin:/usr/bin:/sbin:/bin \
@@ -112,6 +145,9 @@ cmd_fixtures() {
     clang $target -nostdlib -static -ffreestanding -fno-builtin -fno-stack-protector -O1 \
         -fuse-ld=lld -s -Wl,--build-id=none \
         -o "$f/regions" "$fixsrc/regions/regions.c"
+    clang $target -nostdlib -static -ffreestanding -fno-builtin -fno-stack-protector -O1 \
+        -fuse-ld=lld -s -Wl,--build-id=none \
+        -o "$f/inet" "$fixsrc/inet/inet.c"
     for n in args tls heap clock files tools transport; do
         musl_static "$fixsrc/static/$n.c" "$f/$n"
     done
@@ -153,6 +189,7 @@ cmd_trace() {
     trace_one startup env -i A=1 B=two /fixtures/startup x 'y z'
     trace_one errors /fixtures/errors
     trace_one regions /fixtures/regions
+    trace_one inet /fixtures/inet /work
     trace_one args env -i A=1 B=two /fixtures/args x 'y z'
     trace_one tls /fixtures/tls
     trace_one heap /fixtures/heap
@@ -261,9 +298,9 @@ trace_x11() {
 }
 
 case "${1:-}" in
-    setup) cmd_setup ;;
+    setup|setup-xterm|setup-wget-https|setup-python) cmd_setup ;;
     fixtures) cmd_fixtures ;;
     trace) cmd_trace ;;
     all) cmd_setup; cmd_fixtures; cmd_trace ;;
-    *) sed -n '2,13p' "$0"; exit 2 ;;
+    *) sed -n '2,17p' "$0"; exit 2 ;;
 esac

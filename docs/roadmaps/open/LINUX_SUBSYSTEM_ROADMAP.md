@@ -609,8 +609,8 @@ results and the first profile's bounds are recorded in
 
 ### L7 — later profiles
 
-Not planned in detail. Each names its consumer and records its inventory
-first.
+Each profile names its consumer, records its inventory and defines a test
+before adding compatibility code.
 
 **First L7 target: xterm** (chosen 2026-11-21). An unmodified Linux x86-64
 `xterm` from the pinned Alpine release, running a shell in its window on the
@@ -665,6 +665,39 @@ inventory:
   and a bold XLFD match), now available with core ImageText. The cursor and
   icon faces are not terminal fonts. Xft over RENDER is outside this gate.
 
+**First networking gate: BusyBox wget over IPv4.** The unchanged applet
+downloads from a QEMU-hosted HTTP fixture at a numeric IP in the pinned
+Alpine xterm shell. `linux-wget` checks the exit status, exact body, and
+terminal cleanup across two launches. The Linux dispatcher translates
+directly to the existing kernel network core, not to POSIX or SUN syscalls.
+See [scope and setup](../../userland/LINUX.md#l7-ipv4-http-from-xterm).
+This gate does not require public Internet access, DNS, TLS, IPv6 or server
+sockets.
+
+**DNS gate:** the same applet resolves a name over IPv4 UDP and downloads
+the body, while an absent name returns NXDOMAIN without creating a file.
+See [the resolver test](../../userland/LINUX.md#dns-from-the-same-busybox-applet).
+
+**HTTPS gate:** pinned Alpine GNU Wget uses OpenSSL from xterm. A trusted
+chain with a matching hostname downloads an exact body; an unknown issuer
+and a wrong hostname are rejected. The [HTTPS scenario](../../userland/LINUX.md#https-with-gnu-wget-and-openssl)
+uses a test-only CA, with certificate verification left on.
+
+**Python gate:** pinned Alpine Python 3.14 fetches the same controlled HTTPS
+resource from xterm with `urllib` and `ssl`, verification on, and rejects the
+unknown issuer and the wrong name. It brought nonblocking `connect`,
+`SO_ERROR`, `TCP_NODELAY`, `getsockname`, `getpeername`, `FIONBIO`, `gettid`
+and `sysinfo` to SSLX. See [the Python scenario](../../userland/LINUX.md#https-with-python).
+
+**Next: yt-dlp.** Run unchanged yt-dlp on that Python against a controlled
+media fixture; test an owned public video separately from the repeatable
+compatibility gate.
+
+The native Web Viewer advances separately at
+[E8](WEBVIEWER_ROADMAP.md#e8--the-content-process): isolate content per window,
+then prove a content crash leaves the chrome open and Reload recovers it.
+Working network clients in SSLX do not change the Web Viewer's script policy.
+
 The other profiles, each still waiting for a consumer of its own:
 
 - Threads: `clone`, `futex`, thread exit and robust lists, with a
@@ -674,7 +707,7 @@ The other profiles, each still waiting for a consumer of its own:
 - X extensions by consumer: SHAPE, RENDER, XInput 2, `BIG-REQUESTS`.
 - The fast `syscall` entry, when a measurement shows the trap is the cost.
 - Copy-on-write `fork`, shared file mappings, `/proc` beyond one entry,
-  `epoll`, network sockets.
+  `epoll`, and networking beyond the client profiles above.
 
 **The long-term target: a modern browser** (decided 2026-11-21). The modern
 web is a compatibility goal: an unmodified Firefox or Chromium for Linux

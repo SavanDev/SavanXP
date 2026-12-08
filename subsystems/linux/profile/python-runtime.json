@@ -1,0 +1,93 @@
+{
+  "files": [
+    {
+      "source": "usr/lib/libcrypto.so.3",
+      "path": "usr/lib/libcrypto.so.3",
+      "sha256": "aafc347fdec4462d6162b962b30d82f07f84ecd1e771bac783be8d89a940b11d",
+      "mode": 493,
+      "archive": "libcrypto3-3.5.10-r0.apk"
+    },
+    {
+      "source": "usr/lib/libssl.so.3",
+      "path": "usr/lib/libssl.so.3",
+      "sha256": "8209a47c8a56c45ff5499e34b4e4a583520eb920ed3da76650bd3185ffe1b31c",
+      "mode": 493,
+      "archive": "libssl3-3.5.10-r0.apk"
+    },
+    {
+      "source": "usr/lib/libffi.so.8.5.2",
+      "path": "usr/lib/libffi.so.8",
+      "sha256": "a8b3691fbda3b21390efefc8524441e356c8d385fcf046f57806d270e667d121",
+      "mode": 493,
+      "archive": "libffi-3.8.2-r0.apk"
+    },
+    {
+      "source": "usr/lib/libpanelw.so.6.6",
+      "path": "usr/lib/libpanelw.so.6",
+      "sha256": "49bafca53f70623128accffce5ab086a573792803f149501924189597aaa6ab6",
+      "mode": 493,
+      "archive": "libpanelw-6.6_p20260516-r0.apk"
+    },
+    {
+      "source": "usr/lib/libmpdec.so.4.0.1",
+      "path": "usr/lib/libmpdec.so.4",
+      "sha256": "8ef10bebc7a83e37e842a2e8693c7144a5be311b28e317d0372ed365e1c0d3c8",
+      "mode": 493,
+      "archive": "mpdecimal-4.0.1-r0.apk"
+    },
+    {
+      "source": "usr/lib/libreadline.so.8.3",
+      "path": "usr/lib/libreadline.so.8",
+      "sha256": "6a35cfe69d7c30894f4a46d6e5c4dd6cd833d8cc3d59e7bd8c212a1af151aabe",
+      "mode": 493,
+      "archive": "readline-8.3.3-r1.apk"
+    },
+    {
+      "source": "usr/lib/libsqlite3.so.3.53.4",
+      "path": "usr/lib/libsqlite3.so.0",
+      "sha256": "4290ff1e86e8c9204789104aed2a2eb562d7292ed9544c5ba235759ea1ff3281",
+      "mode": 493,
+      "archive": "sqlite-libs-3.53.4-r0.apk"
+    },
+    {
+      "source": "usr/lib/liblzma.so.5.8.5",
+      "path": "usr/lib/liblzma.so.5",
+      "sha256": "48c8d516e692719e715211538ace89908cbb537915be129af5041c5e1479b846",
+      "mode": 493,
+      "archive": "xz-libs-5.8.5-r0.apk"
+    },
+    {
+      "source": "usr/lib/libpython3.14.so.1.0",
+      "path": "usr/lib/libpython3.14.so.1.0",
+      "sha256": "9a76308291b55115fed81a26758761f14d3917a921acdd835acd709c3625b2b2",
+      "mode": 493,
+      "archive": "python3-3.14.10-r2.apk"
+    },
+    {
+      "source": "usr/bin/python3.14",
+      "path": "usr/bin/python3.14",
+      "sha256": "7293b0d6edcbf0177ab26148b64c6c4c99568ddee57654596faba0e3c36828e8",
+      "mode": 493,
+      "archive": "python3-3.14.10-r2.apk"
+    },
+    {
+      "source": "usr/bin/python3.14",
+      "path": "usr/bin/python3",
+      "sha256": "7293b0d6edcbf0177ab26148b64c6c4c99568ddee57654596faba0e3c36828e8",
+      "mode": 493,
+      "archive": "python3-3.14.10-r2.apk"
+    }
+  ],
+  "trees": [
+    {
+      "source": "usr/lib/python3.14",
+      "path": "usr/lib/python3.14",
+      "archives": [
+        "python3-3.14.10-r2.apk",
+        "python3-pycache-pyc0-3.14.10-r2.apk"
+      ],
+      "files": 1287,
+      "sha256": "7d56cfa57ed3981614c0efcdd91e01fffd48cbdd73897cc11927a6647e4a98f7"
+    }
+  ]
+}

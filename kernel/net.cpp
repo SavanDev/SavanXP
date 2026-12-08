@@ -37,7 +37,8 @@ struct UdpPacket {
     uint32_t source_ip;
     uint16_t source_port;
     uint16_t length;
-    uint8_t data[1024];
+    uint16_t wire_length;
+    uint8_t data[kMaxUdpPayload];
 };
 
 // Tope de payload por segmento y ranuras de reensamblado. Cuatro tramos
@@ -72,6 +73,8 @@ struct Socket {
     uint16_t local_port;
     uint16_t remote_port;
     uint32_t remote_ip;
+    // The address bind_ipv4 was given: 0 for any, else the interface's.
+    uint32_t bound_ip;
     TcpState tcp_state;
     bool connected;
     bool fin_received;
@@ -714,6 +717,8 @@ bool enqueue_udp_packet(net::Socket& socket, uint32_t source_ip, uint16_t source
         return false;
     }
 
+    // The IPv4 UDP length is 16-bit; local sends are bounded by the same queue.
+    const auto wire_length = static_cast<uint16_t>(length);
     if (length > sizeof(socket.queue[0].data)) {
         length = sizeof(socket.queue[0].data);
     }
@@ -724,6 +729,7 @@ bool enqueue_udp_packet(net::Socket& socket, uint32_t source_ip, uint16_t source
     packet.source_ip = source_ip;
     packet.source_port = source_port;
     packet.length = static_cast<uint16_t>(length);
+    packet.wire_length = wire_length;
     memcpy(packet.data, payload, length);
     socket.packet_queue_size += 1;
     return true;
@@ -2095,10 +2101,19 @@ int bind_socket(Socket* socket, uint64_t user_address) {
     if (!process::copy_from_user(&address, user_address, sizeof(address))) {
         return negative_error(SX_EINVAL);
     }
+    return bind_ipv4(socket, address);
+}
+
+int bind_ipv4(Socket* socket, const savanxp_sockaddr_in& address) {
+    if (socket == nullptr || !socket->in_use) {
+        return negative_error(SX_EBADF);
+    }
     if (address.ipv4 != 0 && address.ipv4 != g_ipv4) {
         return negative_error(SX_EINVAL);
     }
-    return bind_socket_port(socket, address.port);
+    const int result = bind_socket_port(socket, address.port);
+    if (result == 0) socket->bound_ip = address.ipv4;
+    return result;
 }
 
 int connect_socket(Socket* socket, uint64_t user_address, uint32_t timeout_ms, bool nonblocking) {
@@ -2108,15 +2123,21 @@ int connect_socket(Socket* socket, uint64_t user_address, uint32_t timeout_ms, b
     if (user_address == 0 || !process::validate_user_range(user_address, sizeof(savanxp_sockaddr_in), false)) {
         return negative_error(SX_EINVAL);
     }
-    if (!socket->asynchronous && !bring_up()) {
-        return negative_error(nic::present() ? SX_EIO : SX_ENODEV);
-    }
-
     savanxp_sockaddr_in address = {};
     if (!process::copy_from_user(&address, user_address, sizeof(address))) {
         return negative_error(SX_EINVAL);
     }
-    if (address.ipv4 == 0 || address.port == 0) {
+    return connect_ipv4(socket, address.ipv4, address.port, timeout_ms, nonblocking);
+}
+
+int connect_ipv4(Socket* socket, uint32_t ipv4, uint16_t port, uint32_t timeout_ms, bool nonblocking) {
+    if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_STREAM || socket->protocol != SAVANXP_IPPROTO_TCP) {
+        return negative_error(SX_EBADF);
+    }
+    if (!socket->asynchronous && !bring_up()) {
+        return negative_error(nic::present() ? SX_EIO : SX_ENODEV);
+    }
+    if (ipv4 == 0 || port == 0) {
         return negative_error(SX_EINVAL);
     }
     if (socket->connected || socket->tcp_state == net::TcpState::syn_sent) {
@@ -2133,8 +2154,8 @@ int connect_socket(Socket* socket, uint64_t user_address, uint32_t timeout_ms, b
     socket->tx_route_wait = false;
     socket->route_pending = false;
     socket->route_error = 0;
-    socket->remote_ip = address.ipv4;
-    socket->remote_port = address.port;
+    socket->remote_ip = ipv4;
+    socket->remote_port = port;
     socket->initial_sequence =
         0x53580000u + socket->local_port + static_cast<uint32_t>(monotonic_ms() * 250u);
     socket->send_unacked = socket->initial_sequence;
@@ -2193,11 +2214,30 @@ int socket_status(const Socket* socket) {
     return negative_error(SX_EINVAL);
 }
 
+bool socket_local_endpoint(const Socket* socket, savanxp_sockaddr_in& endpoint) {
+    if (socket == nullptr || !socket->in_use) return false;
+    endpoint = {};
+    endpoint.port = socket->bound ? socket->local_port : 0;
+    // A stream that reached for a peer has the interface's address as its
+    // source; a datagram socket keeps the address it was bound to.
+    const bool reached = socket->type == SAVANXP_SOCK_STREAM &&
+        (socket->connected || socket->tcp_state != TcpState::closed);
+    endpoint.ipv4 = reached ? g_ipv4 : socket->bound_ip;
+    return true;
+}
+
+bool socket_remote_endpoint(const Socket* socket, savanxp_sockaddr_in& endpoint) {
+    if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_STREAM || !socket->connected) {
+        return false;
+    }
+    endpoint = {};
+    endpoint.ipv4 = socket->remote_ip;
+    endpoint.port = socket->remote_port;
+    return true;
+}
+
 int sendto_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t user_address, bool nonblocking) {
-    // send() sobre un socket conectado entra por aca. Sin esto, el unico camino
-    // de salida de un stream era write(), y todo codigo de red portado usa
-    // send()/recv(). El destino es el peer al que ya se conecto, asi que una
-    // direccion explicita no tiene donde ir.
+    // A TCP send on an already connected stream has no destination argument.
     if (socket != nullptr && socket->in_use && socket->type == SAVANXP_SOCK_STREAM) {
         if (user_address != 0) {
             return negative_error(SX_EINVAL);
@@ -2205,21 +2245,33 @@ int sendto_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t u
         return write_socket(socket, user_buffer, count, nonblocking);
     }
 
-    if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_DGRAM || socket->protocol != SAVANXP_IPPROTO_UDP || count == 0 || count > 1024) {
+    if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_DGRAM || socket->protocol != SAVANXP_IPPROTO_UDP || count == 0 || count > kMaxUdpPayload) {
         return count == 0 ? 0 : negative_error(SX_EINVAL);
     }
     if (user_address == 0 || !process::validate_user_range(user_address, sizeof(savanxp_sockaddr_in), false) ||
         !process::validate_user_range(user_buffer, count, false)) {
         return negative_error(SX_EINVAL);
     }
+    savanxp_sockaddr_in address = {};
+    if (!process::copy_from_user(&address, user_address, sizeof(address))) {
+        return negative_error(SX_EINVAL);
+    }
+    return sendto_ipv4(socket, user_buffer, count, address);
+}
+
+int sendto_ipv4(Socket* socket, uint64_t user_buffer, size_t count,
+                const savanxp_sockaddr_in& address) {
+    // An empty datagram is valid: the POSIX path returns 0 before it gets
+    // here, while Linux sends one.
+    uint8_t payload[kMaxUdpPayload] = {};
+    if (!socket || !socket->in_use || socket->type != SAVANXP_SOCK_DGRAM ||
+        count > sizeof(payload)) {
+        return negative_error(SX_EINVAL);
+    }
     if (!socket->asynchronous && !bring_up()) {
         return negative_error(nic::present() ? SX_EIO : SX_ENODEV);
     }
-
-    savanxp_sockaddr_in address = {};
-    uint8_t payload[1024] = {};
-    if (!process::copy_from_user(&address, user_address, sizeof(address)) ||
-        !process::copy_from_user(payload, user_buffer, count)) {
+    if (count && !process::copy_from_user(payload, user_buffer, count)) {
         return negative_error(SX_EINVAL);
     }
     if (address.port == 0 || address.ipv4 == 0) {
@@ -2258,9 +2310,7 @@ int recvfrom_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t
     if (socket && socket->type == SAVANXP_SOCK_DGRAM && socket->route_error) {
         return socket->route_error;
     }
-    // recv() sobre un socket conectado. timeout_ms es del camino de datagramas:
-    // en un stream el plazo es el del socket (SO_RCVTIMEO), porque tiene que
-    // valer lo mismo se haya entrado por read() o por recv().
+    // A connected TCP stream uses the same receive deadline as read().
     if (socket != nullptr && socket->in_use && socket->type == SAVANXP_SOCK_STREAM) {
         const int received = read_socket(socket, user_buffer, count, nonblocking);
         if (received >= 0 && user_address != 0) {
@@ -2283,6 +2333,23 @@ int recvfrom_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t
     if (user_address != 0 && !process::validate_user_range(user_address, sizeof(savanxp_sockaddr_in), true)) {
         return negative_error(SX_EINVAL);
     }
+    savanxp_sockaddr_in peer = {};
+    const int result = recvfrom_ipv4(socket, user_buffer, count, user_address ? &peer : nullptr,
+                                    timeout_ms, nonblocking);
+    if (result >= 0 && user_address && !process::copy_to_user(user_address, &peer, sizeof(peer))) {
+        return negative_error(SX_EINVAL);
+    }
+    return result;
+}
+
+int recvfrom_ipv4(Socket* socket, uint64_t user_buffer, size_t count,
+                  savanxp_sockaddr_in* peer, uint32_t timeout_ms, bool nonblocking,
+                  size_t* packet_size) {
+    if (!socket || !socket->in_use || socket->type != SAVANXP_SOCK_DGRAM ||
+        (count && !process::validate_user_range(user_buffer, count, true))) {
+        return negative_error(SX_EINVAL);
+    }
+    if (socket->route_error) return socket->route_error;
     if (socket->asynchronous) {
         const int result = prepare_interface();
         if (result < 0) {
@@ -2304,17 +2371,11 @@ int recvfrom_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t
         UdpPacket packet = {};
         if (dequeue_udp_packet(*socket, packet)) {
             const size_t to_copy = packet.length < count ? packet.length : count;
-            if (!process::copy_to_user(user_buffer, packet.data, to_copy)) {
+            if (to_copy && !process::copy_to_user(user_buffer, packet.data, to_copy)) {
                 return negative_error(SX_EINVAL);
             }
-            if (user_address != 0) {
-                savanxp_sockaddr_in address = {};
-                address.ipv4 = packet.source_ip;
-                address.port = packet.source_port;
-                if (!process::copy_to_user(user_address, &address, sizeof(address))) {
-                    return negative_error(SX_EINVAL);
-                }
-            }
+            if (peer) *peer = {packet.source_ip, packet.source_port, 0};
+            if (packet_size) *packet_size = packet.wire_length;
             return static_cast<int>(to_copy);
         }
 
@@ -2564,6 +2625,10 @@ bool socket_can_write(const Socket* socket) {
         return socket->connected && !socket->fin_received && !socket->tx_pending;
     }
     return false;
+}
+
+bool socket_bound(const Socket* socket) {
+    return socket && socket->in_use && socket->bound;
 }
 
 bool socket_has_error(const Socket* socket) {

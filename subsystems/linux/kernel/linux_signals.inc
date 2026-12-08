@@ -13,15 +13,19 @@ bool supported_signal(unsigned sig) {
 }
 
 int64_t linux_sigaction(process::Process& proc, const process::SavedContext& c) {
-    if (c.r10 != sizeof(uint64_t) || c.rdi == 0 || c.rdi > 64) return -abi::kEINVAL;
-    if (!supported_signal(c.rdi)) return -abi::kENOSYS;
+    if (c.r10 != sizeof(uint64_t) || c.rdi == 0 || c.rdi > kSigMax) return -abi::kEINVAL;
     if (c.rsi && (c.rdi == kSigKill || c.rdi == kSigStop)) return -abi::kEINVAL;
     auto* state = state_of(proc);
     if (!state) return -abi::kENOMEM;
     SignalAction next = {};
     if (c.rsi != 0) {
         if (!sx::copy_from_user(&next, c.rsi, sizeof(next))) return -abi::kEFAULT;
-        if ((next.flags & ~(kSaRestorer | kSaRestart | (c.rdi == kSigChld ? kSaNoCldStop : 0))) != 0) return -abi::kENOSYS;
+        // A handler is only taken for a signal SSLX can deliver; SIG_DFL and
+        // SIG_IGN are accepted for any, since nothing raises the others.
+        if (next.handler > 1 && !supported_signal(c.rdi)) return -abi::kENOSYS;
+        // SA_ONSTACK without an alternate stack (sigaltstack is not offered)
+        // runs the handler on the normal stack, as Linux does.
+        if ((next.flags & ~(kSaRestorer | kSaRestart | kSaOnStack | (c.rdi == kSigChld ? kSaNoCldStop : 0))) != 0) return -abi::kENOSYS;
         if (next.handler > 1 && ((next.flags & kSaRestorer) == 0 || next.restorer == 0)) return -abi::kEINVAL;
         next.mask &= ~kForcedUnblocked;
     }
@@ -238,6 +242,10 @@ void tick_signals(process::Thread& thread, uint64_t now) {
 
     if (thread.wait_reason == process::WaitReason::linux_child) {
         if (pending & ~signal_bit(kSigChld)) process::detail::complete_blocked_wait(thread, -abi::kEINTR);
+    } else if (in && (in->tcp_connect_wait || in->inet_io_wait)) {
+        in->tcp_connect_wait = false;
+        in->inet_io_wait = 0;
+        process::detail::complete_blocked_wait(thread, -abi::kEINTR);
     } else if (in && in->poll_active) {
         in->poll_active = in->select_active = false;
         process::detail::complete_blocked_wait(thread, -abi::kEINTR);

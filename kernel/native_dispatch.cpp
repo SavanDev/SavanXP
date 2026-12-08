@@ -1401,6 +1401,10 @@ int native_read_handle(Thread& self, uint64_t handle, uint64_t user_buffer, size
     return native_read(self, handle, user_buffer, count);
 }
 
+int set_file_size_handle(Process& proc, uint64_t handle, uint64_t size) {
+    return native_set_file_size(proc, handle, size);
+}
+
 object::IoObject* io_object_of(Process& proc, uint64_t handle) {
     return detail::fd_to_io_object(proc, handle, 0);
 }
