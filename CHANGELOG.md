@@ -208,6 +208,12 @@ changes not released yet; each released version has its own file in
 - **Win32 programs get Print and Page Setup with no printer: `PrintDlgW`'s Print sheet, `PrintDlgExW` and `PageSetupDlgW` (WP8e).**
   They ask to install a printer and fail, or show an empty Print sheet, as XP without one; `comctl32` gains the up-down
   control (`CreateUpDownControl`). Fixture `printdlg.exe`. [Print and Page Setup](docs/userland/WIN32.md#print-and-page-setup).
+- **Win32: the user's Windows XP WordPad opens every menu and dialog, saves and reopens RTF, and exits with No (WP9).**
+  `win32-wordpad-test` plays it in the harness and the new `win32-wordpad` smoke on SavanXP, both skipped without
+  `SAVANXP_WIN32_WORDPAD`. [WordPad](docs/userland/WIN32.md#wordpad).
+- **Win32 programs get OLE's running object table, file monikers and bind contexts, `oledlg.dll`, and more `shell32` (WP9).**
+  `SHGetSpecialFolderPathW`, `SHGetSettings`, `SHGetFileInfoW`, `ShellExecuteExW`; `msvcrt`'s `gmtime`, `localtime`, `mktime`;
+  `AdjustWindowRectEx`. Fixtures `ole.exe`, `shell.exe`. [OLE and the shell](docs/userland/WIN32.md#ole-and-the-shell).
 - **Win32 programs get a RichEdit control: SSW's own `msftedit.dll` with `RICHEDIT50W` (WP7).** Text, lines,
   caret, selections, scrolling, undo and redo, `EN_` notifications, character and paragraph formats (`EM_SETCHARFORMAT`,
   `EM_SETPARAFORMAT`, `EM_SETTARGETDEVICE`) drawn on screen, `EM_STREAMIN`/`EM_STREAMOUT` in text, UTF-16 and RTF,

@@ -1,11 +1,9 @@
 # Windows XP WordPad on SSW — the second Win32 profile
 
-> **Status: WP1 to WP6 complete (2026-11-26); WP7a done (2026-11-27), WP7b
-> done (2026-12-02). WordPad starts up to its first window; SSW handles x86
-> software exceptions, runs a second thread, has WordPad's files, heaps,
-> atoms and locale, the hooks, positions, standard controls and clipboard
-> MFC needs, TrueType text and the pictures its frame draws, and its own
-> RichEdit control's text and formats.** This is the plan of
+> **Status: WP1 to WP9 complete (WP9 on 2026-12-09). The user's WordPad
+> starts, opens every menu and dialog, saves and reopens RTF and exits, in
+> the harness and on SavanXP; WP10, the recorded session against Windows
+> XP's captures, is next.** This is the plan of
 > [W7](WIN32_SUBSYSTEM_ROADMAP.md#w7--later-profiles)'s first named profile.
 > Its inventory, the W0 record taken before any code, is
 > [WIN32_WORDPAD_PROFILE.md](../../userland/WIN32_WORDPAD_PROFILE.md); every
@@ -73,8 +71,10 @@ Not implemented, and not planned here:
   drag and drop ([below](#what-the-rest-of-the-system-gets)), and
   `DoDragDrop` becomes a bridge onto it when that exists.
 - **Embedded objects.** Insertar objeto lists nothing: SavanXP has no OLE
-  servers. A picture in an RTF document (`\pict`) is drawn by the control; an
-  `\object` shows its `\result`.
+  servers. An `\object` shows its `\result`. A picture in an RTF document
+  (`\pict`) is kept by Windows XP's control only as a static object in
+  storage its callback gives (measured in WP9), so it waits for structured
+  storage, WP11; until then it is dropped, as XP drops it without storage.
 - **Structured storage**, until WP11 (Word documents).
 
 ### Exceptions are dispatched in user mode first
@@ -667,6 +667,20 @@ without OLE).
 
 **Done when:** the user's WordPad starts, opens each menu and dialog,
 and exits with "No" to saving, in the harness and on SavanXP.
+
+**Done (2026-12-09).** MFC does not tolerate a failing file moniker or
+running object table ("Imposible registrar el documento"), so both work,
+with bind contexts; the rest of `ole32` answers as Windows XP RTM answered
+`ole.exe`. `oledlg.dll`, `shell32` and `msvcrt`'s calendar as planned
+(`shell.exe`). Help: WordPad loads `hhctrl.ocx` itself and, when it is
+missing, answers 0 and shows nothing, which is kept. The pictures: XP's
+control asks `GetNewStorage` for each `\pict`, with OLE or without, and
+keeps it only in that storage, so `richstream.exe ole` and `richfind.exe
+ole` equal plain runs and pictures move to WP11. Along the way MFC needed
+`HKCU\Software` to exist, WordPad's empty default face to resolve, and the
+format bar's wide separators. `win32-wordpad-test` and the `win32-wordpad`
+smoke play `fixtures/wordpad/input.txt`
+([WIN32.md](../../userland/WIN32.md#wordpad)).
 
 ### WP10 — Windows XP WordPad
 

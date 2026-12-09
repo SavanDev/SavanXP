@@ -18,7 +18,4 @@ fread                 cdecl  0
 fseek                 cdecl  -1
 ftell                 cdecl  -1
 fwrite                cdecl  0
-gmtime                cdecl  0
-localtime             cdecl  0
-mktime                cdecl  0
 wcsftime              cdecl  0

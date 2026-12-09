@@ -53,10 +53,11 @@ class Scenario:
     # Extra kernel boot options for the run (CMake SAVANXP_BOOT_OPTIONS).
     boot_options: str = ""
     # The user's own Windows files the scenario needs, by name, from the
-    # folder SAVANXP_WIN32_FIXTURES names: copied into the disposable disk
-    # under /system/win/drive_c/tests, or with NAME@DIR under drive_c/DIR,
-    # never into the build. Without them the scenario is skipped (exit 77),
-    # not failed.
+    # folder SAVANXP_WIN32_FIXTURES names (SAVANXP_WIN32_WORDPAD with a
+    # "wordpad:" prefix): copied into the disposable disk under
+    # /system/win/drive_c/tests, or with NAME@DIR under drive_c/DIR, never
+    # into the build. Without them the scenario is skipped (exit 77), not
+    # failed.
     win32_files: tuple[str, ...] = ()
 
 
@@ -1388,6 +1389,23 @@ SCENARIOS: dict[str, Scenario] = {
         no_ps2=True,
         usb_pointer="tablet",
         win32_files=("sol.exe@program files/solitaire", "cards.dll@program files/solitaire"),
+    ),
+    "win32-wordpad": _qemu_scenario(
+        "win32wordpad",
+        "WIN32 WORDPAD PASS",
+        "WIN32 WORDPAD FAIL",
+        "The user's Windows XP wordpad.exe opens every dialog, saves, reopens and exits with No under windowd",
+        900.0,
+        ready="WIN32 WORDPAD READY",
+        qmp_callback="tools/win32_wordpad_smoke.py",
+        usb=True,
+        no_ps2=True,
+        usb_pointer="tablet",
+        win32_files=(
+            "wordpad:wordpad.exe@program files/wordpad",
+            "wordpad:system32/mfc42u.dll@program files/wordpad",
+            "wordpad:system32/mfc42loc.dll@program files/wordpad",
+        ),
     ),
     "native-test": _qemu_scenario(
         "nativetest",

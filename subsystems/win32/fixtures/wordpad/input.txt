@@ -1,0 +1,279 @@
+# win32-wordpad-test (WIN32_WORDPAD_ROADMAP.md, WP9): the user's WordPad
+# types "Hola", opens every menu's dialogs in turn and closes each (Escape,
+# or No to the question to install a printer; Paste Special, Insert Object
+# and Help open none), saves the document as Documento.rtf in the profile
+# folder (the registry's), opens it again from the File menu's recent files,
+# types one more letter and exits answering No to saving. Coordinates count
+# from the menu bar's top left; no step changes window, so the host can play
+# it on SavanXP with nothing to find but WordPad's own window.
+wait 500
+keydown 0x10
+keydown 0x48 0x48
+keyup 0x48
+keyup 0x10
+keydown 0x4f 0x6f
+keyup 0x4f
+keydown 0x4c 0x6c
+keyup 0x4c
+keydown 0x41 0x61
+keyup 0x41
+wait 200
+# nuevo
+move 22 9
+down left 22 9
+up left 22 9
+wait 300
+move 40 29
+down left 40 29
+up left 40 29
+wait 1500
+keydown 0x1b 0x1b
+keyup 0x1b
+wait 800
+# abrir
+move 22 9
+down left 22 9
+up left 22 9
+wait 300
+move 40 46
+down left 40 46
+up left 40 46
+wait 1500
+keydown 0x1b 0x1b
+keyup 0x1b
+wait 800
+# guardarcomo
+move 22 9
+down left 22 9
+up left 22 9
+wait 300
+move 40 80
+down left 40 80
+up left 40 80
+wait 1500
+keydown 0x1b 0x1b
+keyup 0x1b
+wait 800
+# imprimir
+move 22 9
+down left 22 9
+up left 22 9
+wait 300
+move 40 106
+down left 40 106
+up left 40 106
+wait 1500
+keydown 0x4e 0x6e
+keyup 0x4e
+wait 800
+keydown 0x1b 0x1b
+keyup 0x1b
+wait 800
+# vista
+move 22 9
+down left 22 9
+up left 22 9
+wait 300
+move 40 123
+down left 40 123
+up left 40 123
+wait 1500
+keydown 0x4e 0x6e
+keyup 0x4e
+wait 800
+keydown 0x1b 0x1b
+keyup 0x1b
+wait 800
+# config
+move 22 9
+down left 22 9
+up left 22 9
+wait 300
+move 40 140
+down left 40 140
+up left 40 140
+wait 1500
+keydown 0x4e 0x6e
+keyup 0x4e
+wait 800
+keydown 0x1b 0x1b
+keyup 0x1b
+wait 800
+keydown 0x11
+keydown 0x45 0x05
+keyup 0x45
+keyup 0x11
+wait 200
+keydown 0x11
+keydown 0x43 0x03
+keyup 0x43
+keyup 0x11
+wait 300
+# pegesp
+move 70 9
+down left 70 9
+up left 70 9
+wait 300
+move 100 106
+down left 100 106
+up left 100 106
+wait 1500
+# buscar
+move 70 9
+down left 70 9
+up left 70 9
+wait 300
+move 100 166
+down left 100 166
+up left 100 166
+wait 1500
+keydown 0x1b 0x1b
+keyup 0x1b
+wait 800
+# reemplazar
+move 70 9
+down left 70 9
+up left 70 9
+wait 300
+move 100 200
+down left 100 200
+up left 100 200
+wait 1500
+keydown 0x1b 0x1b
+keyup 0x1b
+wait 800
+# opciones
+move 108 9
+down left 108 9
+up left 108 9
+wait 300
+move 140 106
+down left 140 106
+up left 140 106
+wait 1500
+keydown 0x1b 0x1b
+keyup 0x1b
+wait 800
+# fecha
+move 146 9
+down left 146 9
+up left 146 9
+wait 300
+move 170 29
+down left 170 29
+up left 170 29
+wait 1500
+keydown 0x1b 0x1b
+keyup 0x1b
+wait 800
+# objeto
+move 146 9
+down left 146 9
+up left 146 9
+wait 300
+move 170 46
+down left 170 46
+up left 170 46
+wait 1500
+# fuente
+move 195 9
+down left 195 9
+up left 195 9
+wait 300
+move 220 29
+down left 220 29
+up left 220 29
+wait 1500
+keydown 0x1b 0x1b
+keyup 0x1b
+wait 800
+# vineta
+move 195 9
+down left 195 9
+up left 195 9
+wait 300
+move 220 46
+down left 220 46
+up left 220 46
+wait 1500
+# parrafo
+move 195 9
+down left 195 9
+up left 195 9
+wait 300
+move 220 63
+down left 220 63
+up left 220 63
+wait 1500
+keydown 0x1b 0x1b
+keyup 0x1b
+wait 800
+# tabs
+move 195 9
+down left 195 9
+up left 195 9
+wait 300
+move 220 80
+down left 220 80
+up left 220 80
+wait 1500
+keydown 0x1b 0x1b
+keyup 0x1b
+wait 800
+# temas
+move 240 9
+down left 240 9
+up left 240 9
+wait 300
+move 260 29
+down left 260 29
+up left 260 29
+wait 1500
+# acerca
+move 240 9
+down left 240 9
+up left 240 9
+wait 300
+move 260 55
+down left 260 55
+up left 260 55
+wait 1500
+keydown 0x1b 0x1b
+keyup 0x1b
+wait 800
+# save as Documento.rtf, the name Save As offers
+move 22 9
+down left 22 9
+up left 22 9
+wait 300
+move 40 80
+down left 40 80
+up left 40 80
+wait 1500
+keydown 0x0d 0x0d
+keyup 0x0d
+wait 1500
+# open it again from the File menu's recent file list, then type a letter
+move 22 9
+down left 22 9
+up left 22 9
+wait 300
+move 40 166
+down left 40 166
+up left 40 166
+wait 1500
+keydown 0x58 0x78
+keyup 0x58
+wait 300
+# exit, No to saving
+move 22 9
+down left 22 9
+up left 22 9
+wait 300
+move 40 192
+down left 40 192
+up left 40 192
+wait 1500
+keydown 0x4e 0x6e
+keyup 0x4e
+wait 3000

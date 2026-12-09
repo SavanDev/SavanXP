@@ -1,0 +1,61 @@
+ole.exe
+CoInitialize: 0x00000000
+OleInitialize: 0x00000000
+OleInitialize again: 0x00000001
+CoInitialize again: 0x00000001
+StringFromGUID2 38: 0
+StringFromGUID2 39: 39 [{73FDDC80-AEA9-101A-98A7-00AA00374959}]
+StringFromCLSID: 0x00000000 [{73FDDC80-AEA9-101A-98A7-00AA00374959}]
+CLSIDFromString : [{73fddc80-aea9-101a-98a7-00aa00374959}] -> 0x00000000 0x73fddc80 0x00000059
+CLSIDFromString : [73FDDC80-AEA9-101A-98A7-00AA00374959] -> 0x800401f3 0x00000000 0x00000000
+CLSIDFromString : [{73FDDC80-AEA9-101A-98A7-00AA0037495G}] -> 0x800401f3 0x73fddc80 0x00000004
+CLSIDFromString : [{73FDDC80-AEA9-101A-98A7-00AA00374959}x] -> 0x800401f3 0x73fddc80 0x00000059
+CLSIDFromString : [{73FDDC80-AEA9-101A-98A7-00AA0037495}] -> 0x800401f3 0x73fddc80 0x00000004
+CLSIDFromString : [] -> 0x800401f3 0x11111111 0x00000004
+CLSIDFromString : NULL -> 0x00000000 0x00000000 0x00000000
+OleRegGetUserType unregistered form : 1 -> 0x80040154 NULL
+OleRegGetUserType unregistered form : 2 -> 0x80040154 NULL
+OleRegGetUserType unregistered form : 3 -> 0x80040154 NULL
+RegisterDragDrop before OleInitialize: 0x800401f0
+RegisterDragDrop NULL target: 0x80070057
+RegisterDragDrop bad window: 0x80040102
+RegisterDragDrop: 0x00000000 refs 2
+RegisterDragDrop again: 0x80040101
+RevokeDragDrop: 0x00000000 refs 1
+RevokeDragDrop again: 0x80040100
+RevokeDragDrop bad window: 0x80040102
+OleIsCurrentClipboard NULL: 0x00000001
+OleFlushClipboard: 0x80004005
+ReleaseStgMedium HGLOBAL: tymed : 0 handle kept
+ReleaseStgMedium with an owner: refs : 0 memory kept
+CreateFileMoniker: 0x00000000
+GetDisplayName no bind context: 0x80070057
+Reduce no bind context: 0x80070057 NULL
+CreateBindCtx: 0x00000000
+GetDisplayName: 0x00000000 [C:\docs\Letter.rtf]
+IsSystemMoniker: 0x00000000 2
+GetClassID: 0x00000000 0x00000303
+IsEqual other case: 0x00000000
+IsEqual other file: 0x00000001
+Reduce: 0x000401e2 itself
+GetRunningObjectTable 1: 0x00000000
+GetRunningObjectTable 0: 0x00000000
+Register: 0x00000000 cookie
+IsRunning same file: 0x00000000
+IsRunning other file: 0x00000001
+GetObject: 0x00000000 the document
+Register again: 0x000401e7 another cookie
+Revoke: 0x00000000
+IsRunning after one revoke: 0x00000000
+Revoke the other: 0x00000000
+IsRunning after both: 0x00000001
+GetObject after both: 0x800401e3 NULL
+Revoke again: 0x80070057
+OleUIAddVerbMenuW no object: 0 submenu NULL
+  items : 3
+  item : 0 id 100 state 0x00000000 [&Before]
+  item : 1 id 500 state 0x00000001 [&Object]
+  item : 2 id 102 state 0x00000000 [&After]
+OleUIAddVerbMenuW no menu: 0
+OleUIInsertObjectW NULL: 101
+OleUIPasteSpecialW NULL: 101

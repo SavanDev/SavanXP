@@ -32,7 +32,9 @@ reads the RTF documents of fixtures/richstream/corpus/ (written by Windows
 XP's control and WordPad, and by hand), copied next to it, writes each back
 and reads that again; both outputs are Windows XP's. richfind.exe finds and
 replaces text, asks the control's IRichEditOle and logs what the control
-asks of an OLE callback; its output is Windows XP's. statusbar.exe drives
+asks of an OLE callback; its output is Windows XP's. With the argument "ole"
+both initialize OLE first, as WordPad does; their outputs are Windows XP's
+too, and differ only in that first line. statusbar.exe drives
 comctl32's status bar and writes its pixels outside the text, and
 "statusbar.exe ink" where its texts land in Liberation Sans; both outputs are
 Windows XP's. commctrl.exe drives comctl32's image lists, toolbars and
@@ -43,6 +45,8 @@ finddlg.exe drives comdlg32's Find and Replace dialogs by pointer and by
 keyboard; its output is Windows XP RTM's.
 fontdlg.exe drives comdlg32's Font dialog from its hook, in the Liberation
 faces; its output is Windows XP RTM's.
+ole.exe asks ole32 and oledlg what WordPad and MFC ask of them, and
+shell.exe shell32 and msvcrt's calendar; their outputs are Windows XP RTM's.
 filedlg.exe drives comdlg32's Open and Save As dialogs and GetFileTitleW
 from the hook's child dialog, in a folder it makes and removes; its output
 is Windows XP RTM's.
@@ -64,10 +68,13 @@ art, so only their hashes are kept. Without the files it exits 77.
 
 With --wordpad FOLDER it starts the user's own wordpad.exe from FOLDER, with
 mfc42u.dll and mfc42loc.dll from FOLDER/system32 beside the subsystem's DLLs,
-and dumps the first window it shows (WIN32_WORDPAD_ROADMAP.md, WP1): every
-import must resolve, MFC and WordPad must initialize, and the program must be
-waiting for input with a window up. Nothing of it is compared with an image:
-it is Microsoft's text. Without the files it exits 77.
+and plays fixtures/wordpad/input.txt (WIN32_WORDPAD_ROADMAP.md, WP9): every
+menu's dialogs opened and closed, a document saved and opened again, and an
+exit answering No to saving. Every import must resolve, nothing may fault,
+the program must exit with status 0, the document must be saved and the
+registry must hold WordPad's options and its recent file. Nothing of it is
+compared with an image: it is Microsoft's text. Without the files it exits
+77.
 
 "text.exe liberation" runs with every other fixture: byte for byte against
 text-savanxp.out, the harness's own, which win32test holds winhost to inside
@@ -140,6 +147,8 @@ CASES = [
     ("richformat.exe", [], "richformat-savanxp.out", 0x0, None, False, None),
     ("richstream.exe", [], "richstream.out", 0x0, None, False, None),
     ("richfind.exe", [], "richfind.out", 0x0, None, False, None),
+    ("richstream.exe", ["ole"], "richstream-ole.out", 0x0, None, False, None),
+    ("richfind.exe", ["ole"], "richfind-ole.out", 0x0, None, False, None),
     ("statusbar.exe", [], "statusbar.out", 0x0, None, False, None),
     ("commctrl.exe", [], "commctrl.out", 0x0, None, False, None),
     ("propsheet.exe", [], "propsheet.out", 0x0, None, False, None),
@@ -147,6 +156,8 @@ CASES = [
     ("fontdlg.exe", [], "fontdlg.out", 0x0, None, False, None),
     ("filedlg.exe", [], "filedlg.out", 0x0, None, False, None),
     ("printdlg.exe", [], "printdlg.out", 0x0, None, False, None),
+    ("ole.exe", [], "ole.out", 0x0, None, False, None),
+    ("shell.exe", [], "shell.out", 0x0, None, False, None),
     ("statusbar.exe", ["ink"], "statusbar-ink.out", 0x0, None, False, None),
 ]
 
@@ -279,12 +290,16 @@ def run_text_xp(args):
 
 
 def run_wordpad(args):
+    """The user's WordPad through fixtures/wordpad/input.txt: every menu's
+    dialogs, a document saved and opened again, and an exit answering No to
+    saving (WIN32_WORDPAD_ROADMAP.md, WP9)."""
     folder = pathlib.Path(args.wordpad) if args.wordpad else None
     files = ["wordpad.exe", "system32/mfc42u.dll", "system32/mfc42loc.dll"]
     if folder is None or not all((folder / name).is_file() for name in files):
         print("skipped: needs the user's wordpad.exe and MFC in SAVANXP_WIN32_WORDPAD")
         return 77
     problems = []
+    script = pathlib.Path(__file__).resolve().parents[2] / "subsystems/win32/fixtures/wordpad/input.txt"
     with tempfile.TemporaryDirectory() as scratch:
         scratch = pathlib.Path(scratch)
         (scratch / "app").mkdir()
@@ -294,24 +309,26 @@ def run_wordpad(args):
             shutil.copyfile(dll, scratch / "system32" / dll.name)
         for name in ("mfc42u.dll", "mfc42loc.dll"):
             shutil.copyfile(folder / "system32" / name, scratch / "system32" / name)
-        script = scratch / "input.txt"
-        script.write_text("wait 500\ndump first-window.ppm\n")
+        # The registry's folder is the profile, where Save As starts.
         result = subprocess.run([args.harness, "--dlls", str(scratch / "system32"), "--registry",
                                  str(scratch / "hkcu.reg"), "--input", str(script), str(scratch / "app/wordpad.exe")],
-                                capture_output=True, timeout=120, cwd=scratch)
+                                capture_output=True, timeout=300, cwd=scratch)
         errors = result.stderr.decode(errors="replace").splitlines()
         for line in errors:
             if "is not exported" in line or "missing DLL" in line or "guest fault" in line:
                 problems.append(line)
-        if result.returncode != 125 or "win32: the input script ended and the guest still waits" not in errors:
-            problems.append(f"status {result.returncode}, {errors[-3:]!r}: not waiting for input")
-        dump = scratch / "first-window.ppm"
-        if not dump.exists() or not dump.read_bytes().startswith(b"P6"):
-            problems.append("no window was up to dump")
+        if result.returncode != 0 or "win32: exit status 0x00000000" not in errors:
+            problems.append(f"status {result.returncode}, {errors[-3:]!r}: did not exit")
+        document = scratch / "Documento.rtf"
+        if not document.is_file() or b"Hola" not in document.read_bytes():
+            problems.append("Documento.rtf was not saved with the text typed")
+        registry = (scratch / "hkcu.reg").read_text(encoding="utf-8") if (scratch / "hkcu.reg").is_file() else ""
+        if "Applets\\Wordpad\\Options]" not in registry or '"File1"' not in registry:
+            problems.append("WordPad's options and recent file were not written to the registry")
     if problems:
         print("FAIL wordpad.exe: " + "; ".join(problems))
         return 1
-    print("ok   wordpad.exe: started up to its first window")
+    print("ok   wordpad.exe: every dialog, a document saved and opened, exit with No")
     return 0
 
 

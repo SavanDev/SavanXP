@@ -346,6 +346,15 @@ static void say_dialog(void) {
         say_class(focus);
         say(" id ");
         say_hex((unsigned long)GetDlgCtrlID(focus));
+        if (GetDlgCtrlID(focus) == 0x480) {
+            DWORD from = 0;
+            DWORD to = 0;
+            SendMessageW(focus, EM_GETSEL, (WPARAM)&from, (LPARAM)&to);
+            say(" sel ");
+            say_int((long)from);
+            say("-");
+            say_int((long)to);
+        }
     }
 }
 

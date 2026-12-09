@@ -594,9 +594,12 @@ int rich_callback_context_menu(rich *r, WORD seltype, int x, int y) {
     return 1;
 }
 
-/* An \object read in: Windows XP's control asks the callback for a storage
- * to load it into. Loading it needs OLE (WP9); the object's \result is
- * shown instead, as it is when there is no callback. */
+/* An \object or a \pict read in: Windows XP's control asks the callback
+ * for a storage to load it into, OLE initialized or not. With one it keeps
+ * a picture as a static metafile object; that needs structured storage on
+ * memory, which ole32 does not have before WP11, so here the storage a
+ * program might give is let go. A picture is dropped, as Windows XP drops it
+ * when the callback gives none, and an object's \result is shown. */
 void rich_object_found(rich *r) {
     if (r->ole_callback == 0) {
         return;

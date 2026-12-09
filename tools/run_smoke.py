@@ -218,9 +218,9 @@ def main() -> int:
         "--win32-file",
         action="append",
         default=[],
-        help="A file of the user's from SAVANXP_WIN32_FIXTURES to copy into the disposable image's "
-             "/system/win/drive_c/tests, or NAME@DIR into drive_c/DIR; the scenario is skipped (exit 77) "
-             "without it",
+        help="A file of the user's from SAVANXP_WIN32_FIXTURES (SAVANXP_WIN32_WORDPAD with a wordpad: "
+             "prefix) to copy into the disposable image's /system/win/drive_c/tests, or NAME@DIR into "
+             "drive_c/DIR; the scenario is skipped (exit 77) without it",
     )
     parser.add_argument(
         "--remove-path",
@@ -305,14 +305,20 @@ def main() -> int:
     if args.win32_file:
         # The user's own Windows files (docs/userland/WIN32.md, "Tests"): from
         # their folder into the disposable copy only, never into the build.
-        folder = os.environ.get("SAVANXP_WIN32_FIXTURES", "")
+        # A "wordpad:" name is from SAVANXP_WIN32_WORDPAD's folder instead.
+        missing = False
         for entry in args.win32_file:
             name, _, where = entry.partition("@")
-            win32_sources.append((Path(folder) / name, where or "tests"))
-        missing = [str(path) for path, _ in win32_sources if not folder or not path.is_file()]
+            variable = "SAVANXP_WIN32_FIXTURES"
+            if name.startswith("wordpad:"):
+                name, variable = name[len("wordpad:"):], "SAVANXP_WIN32_WORDPAD"
+            folder = os.environ.get(variable, "")
+            path = Path(folder) / name
+            missing = missing or not folder or not path.is_file()
+            win32_sources.append((path, where or "tests"))
         if missing:
             print(f"smoke: {args.scenario}: skipped: needs the user's "
-                  f"{', '.join(args.win32_file)} in SAVANXP_WIN32_FIXTURES", flush=True)
+                  f"{', '.join(args.win32_file)} in SAVANXP_WIN32_FIXTURES or SAVANXP_WIN32_WORDPAD", flush=True)
             return 77
     qemu = find_qemu()
     if not qemu:

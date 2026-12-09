@@ -1,0 +1,12 @@
+shell.exe
+SHGetFileInfoW : a file by name -> 1 [Notes.zzq] [ZZQ File]
+SHGetFileInfoW : lower case by name -> 1 [notes.qqz] [QQZ File]
+SHGetFileInfoW : no extension by name -> 1 [README] [File]
+SHGetFileInfoW : a folder by name -> 1 [Docs] [File Folder]
+SHGetFileInfoW : a missing file -> 0
+SHGetFileInfoW : the file -> 1 [Letter.zzq] [ZZQ File]
+gmtime : 0 1970-1-1 0:0:0 wday 4 yday 0 dst 0
+gmtime : 951782400 2000-2-29 0:0:0 wday 2 yday 59 dst 0
+gmtime : 998621760 2001-8-24 2:56:0 wday 5 yday 235 dst 0
+gmtime : 2147483647 2038-1-19 3:14:7 wday 2 yday 18 dst 0
+mktime 2001-02-31 -> : 2001-3-3 wday 6 yday 61

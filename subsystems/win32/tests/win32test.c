@@ -27,7 +27,7 @@
  * After the console fixtures it starts windowd and runs the windowed ones:
  * hooks.exe, clip.exe, richedit.exe, richformat.exe (against the harness's
  * own output, Windows XP's but for bulleted lines, which XP draws in
- * Symbol), richstream.exe, richfind.exe, and the clipboard across
+ * Symbol), richstream.exe, richfind.exe, ole.exe, and the clipboard across
  * subsystems -- "clip.exe put" leaves its formats, this program (a SUN one)
  * checks them on /dev/clipboard and leaves the same set itself, and
  * "clip.exe get" must then print what Windows XP printed after put -- and
@@ -52,6 +52,13 @@
  * fixtures/solitaire/input-1.txt, and "WIN32 SOLITAIRE RUN 2" input-2.txt
  * (tools/win32_solitaire_smoke.py). Both runs must exit with 0, and the
  * registry the first leaves must equal expected/solitaire.reg.
+ *
+ * With --wordpad it runs the user's own wordpad.exe from where the
+ * win32-wordpad scenario installs it, with mfc42u.dll and mfc42loc.dll
+ * beside it, under windowd on a fresh registry; "WIN32 WORDPAD READY" tells
+ * the host to play fixtures/wordpad/input.txt (tools/win32_wordpad_smoke.py).
+ * WordPad must exit with 0, leave Documento.rtf with the text typed, and
+ * leave its options and recent file in the registry.
  */
 #include <stdint.h>
 #include <stdlib.h>
@@ -85,6 +92,12 @@ typedef struct fixture {
 #define DIALOG_READY "WIN32 DIALOG READY"
 #define SOLITAIRE_READY "WIN32 SOLITAIRE READY"
 #define SOLITAIRE_SECOND "WIN32 SOLITAIRE RUN 2"
+#define WORDPAD "/system/win/drive_c/program files/wordpad/wordpad.exe"
+/* winhost's profile is the folder that holds the registry's folder, here
+ * /system/win (Z:\system\win), and Save As puts the document there. */
+#define WORDPAD_REGISTRY "/system/win/drive_c/wordpad.reg"
+#define WORDPAD_DOCUMENT "/system/win/Documento.rtf"
+#define WORDPAD_READY "WIN32 WORDPAD READY"
 
 static const fixture k_fixtures[] = {
     {"hello.exe", "hello.out", 42u, 0, 0, 0},
@@ -104,6 +117,7 @@ static const fixture k_fixtures[] = {
     {"memory.exe", "memory.out", 0u, 0, 0, 0},
     {"locale.exe", "locale.out", 0u, 0, 0, 0},
     {"threads.exe", "threads.out", 5u, 0, 0, 0},
+    {"shell.exe", "shell.out", 0u, 0, 0, 0},
 };
 
 static const fixture k_windowed[] = {
@@ -114,6 +128,7 @@ static const fixture k_windowed[] = {
     {"richformat.exe", "richformat-savanxp.out", 0u, 0, 0, 0},
     {"richstream.exe", "richstream.out", 0u, 0, 0, 0},
     {"richfind.exe", "richfind.out", 0u, 0, 0, 0},
+    {"ole.exe", "ole.out", 0u, 0, 0, 0},
 };
 static const fixture k_clip_put = {"clip.exe", "clip-put.out", 0u, 0, 0, 0};
 /* The status bar, and with "ink" where its texts land in Liberation Sans. */
@@ -491,6 +506,56 @@ static int run_solitaire(void) {
     return ok;
 }
 
+/* Whether text holds word. */
+static int holds(const char *text, long size, const char *word) {
+    for (long i = 0; i < size; ++i) {
+        long k = 0;
+        while (word[k] != 0 && i + k < size && text[i + k] == word[k]) {
+            ++k;
+        }
+        if (word[k] == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The user's WordPad under windowd on a fresh registry while the host plays
+ * fixtures/wordpad/input.txt: it must exit with 0, leave the document it
+ * saved, and leave its options and recent file in the registry. */
+static int run_wordpad(void) {
+    static const char empty[] = "SavanXP registry 1\n";
+    if (sxn_write_file(WORDPAD_REGISTRY, empty, length_of(empty)) != 0) {
+        say("win32test: FAIL ", WORDPAD_REGISTRY, ": cannot be written");
+        return 0;
+    }
+    if (!start_windowd()) {
+        say("win32test: FAIL ", "windowd", ": did not start");
+        return 0;
+    }
+    char *argv[] = {WINHOST, "--registry", WORDPAD_REGISTRY, WORDPAD};
+    struct sxn_spawn_request request;
+    sxn_spawn_request_init(&request, WINHOST, argv, 4);
+    long child = sxn_spawn_ex(&request);
+    if (child <= 0) {
+        say("win32test: FAIL ", "wordpad.exe", ": cannot start winhost");
+        return 0;
+    }
+    (void)sxn_log(WORDPAD_READY);
+    int status = -1;
+    long reaped = sxn_waitpid(child, &status);
+    int ok = reaped == child && status == 0;
+    say(ok ? "win32test: ok   " : "win32test: FAIL ", "wordpad.exe", ok ? " exited" : " (status differs)");
+    static char text[16384];
+    long size = read_file(WORDPAD_DOCUMENT, text, sizeof(text));
+    const int saved = size > 0 && holds(text, size, "Hola");
+    say(saved ? "win32test: ok   " : "win32test: FAIL ", "Documento.rtf", saved ? "" : " (not saved with the text typed)");
+    size = read_file(WORDPAD_REGISTRY, text, sizeof(text));
+    const int kept = size > 0 && holds(text, size, "Wordpad\\Options") && holds(text, size, "\"File1\"");
+    say(kept ? "win32test: ok   " : "win32test: FAIL ", "wordpad.reg", kept ? "" : " (options or recent file missing)");
+    return ok && saved && kept;
+}
+
 /* --source: a yellow window whose left-button press starts a drag of two
  * files; exits 0 when the drag ends with a copy, 1 otherwise or after a
  * minute. */
@@ -619,6 +684,9 @@ int main(int argc, char **argv) {
     }
     if (option_is(argc, argv, "--solitaire")) {
         sxn_exit(run_solitaire() ? 0 : 1);
+    }
+    if (option_is(argc, argv, "--wordpad")) {
+        sxn_exit(run_wordpad() ? 0 : 1);
     }
     /* A fresh registry, so the counter starts where Windows XP's did. */
     static const char empty[] = "SavanXP registry 1\n";

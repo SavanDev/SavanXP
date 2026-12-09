@@ -4,4 +4,9 @@ EXPORTS
     DragFinish
     DragQueryFileW
     DragQueryPoint
+    ExtractIconW
+    SHGetFileInfoW
+    SHGetSettings
+    SHGetSpecialFolderPathW
     ShellAboutW
+    ShellExecuteExW

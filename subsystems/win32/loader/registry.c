@@ -207,6 +207,14 @@ uint32_t sxw_reg_open(sxw_registry *reg, uint32_t hkey, const char *subkey, int 
     }
     int key = find_key(reg, path);
     uint32_t outcome = SXW_REG_OPENED_EXISTING_KEY;
+    if (key < 0 && same(path, "software")) {
+        /* HKCU\Software is there on every Windows profile, and MFC opens it
+         * without creating it before it writes a program's settings. */
+        key = add_key(reg, path);
+        if (key < 0) {
+            return SXW_ERROR_NOT_ENOUGH_MEMORY;
+        }
+    }
     if (key < 0) {
         if (!create) {
             return SXW_ERROR_FILE_NOT_FOUND;

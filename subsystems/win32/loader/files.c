@@ -257,6 +257,8 @@ static uint32_t host_path(sxw_services *s, const char *windows, char *out, int *
     return SXW_ERROR_SUCCESS;
 }
 
+static uint32_t write_windows_path(sxw_services *s, const char *host, uint32_t n, uint32_t out, uint32_t capacity);
+
 /* A host path as Windows names it: under C:'s folder as C:, anything else
  * on Z:, the host's root (SXW_SVC_PATH_FROM_HOST). */
 static uint32_t path_from_host(sxw_services *s, const uint32_t *a) {
@@ -272,6 +274,11 @@ static uint32_t path_from_host(sxw_services *s, const uint32_t *a) {
         }
         ++n;
     }
+    return write_windows_path(s, host, n, a[1], a[2]);
+}
+
+/* HOST, N bytes long, written to the guest's OUT as its Windows path. */
+static uint32_t write_windows_path(sxw_services *s, const char *host, uint32_t n, uint32_t out, uint32_t capacity) {
     if (host[0] != '/') {
         return 0;
     }
@@ -299,7 +306,7 @@ static uint32_t path_from_host(sxw_services *s, const uint32_t *a) {
         windows[at++] = *rest == '/' ? '\\' : *rest;
     }
     windows[at] = 0;
-    const int written = sxw_write_utf16(s->process, a[1], a[2], windows);
+    const int written = sxw_write_utf16(s->process, out, capacity, windows);
     return written > 0 ? (uint32_t)written : 0u;
 }
 
@@ -763,7 +770,7 @@ static uint32_t path_action(sxw_services *s, const uint32_t *a) {
 
 uint32_t sxw_file_service(sxw_services *s, uint32_t service, const uint32_t *a) {
     if (s->files == 0 && service != SXW_SVC_CLOSE && service != SXW_SVC_DUPLICATE) {
-        return service == SXW_SVC_PATH_FROM_HOST ? 0u : SXW_ERROR_PATH_NOT_FOUND;
+        return service == SXW_SVC_PATH_FROM_HOST || service == SXW_SVC_PROFILE ? 0u : SXW_ERROR_PATH_NOT_FOUND;
     }
     switch (service) {
     case SXW_SVC_CLOSE:
@@ -802,6 +809,8 @@ uint32_t sxw_file_service(sxw_services *s, uint32_t service, const uint32_t *a) 
     }
     case SXW_SVC_PATH_FROM_HOST:
         return path_from_host(s, a);
+    case SXW_SVC_PROFILE:
+        return s->profile != 0 ? write_windows_path(s, s->profile, text_length(s->profile), a[0], a[1]) : 0u;
     case SXW_SVC_FILE_OPEN:
         return file_open(s, a);
     case SXW_SVC_FILE_READ:

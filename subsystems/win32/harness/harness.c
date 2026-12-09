@@ -1293,10 +1293,26 @@ static void join_arguments(char **arguments, int count, char *out, size_t capaci
     }
 }
 
+/* The profile folder, for SHGetSpecialFolderPathW: the folder the
+ * registry file is in, so that a test's documents stay in its scratch
+ * folder. None without --registry. */
+static char g_profile[PATH_MAX];
+
 static void load_registry(void) {
     sxw_reg_init(&g_registry);
     if (g_registry_path == NULL) {
         return;
+    }
+    char folder[PATH_MAX];
+    snprintf(folder, sizeof(folder), "%s", g_registry_path);
+    char *slash = strrchr(folder, '/');
+    if (slash != NULL) {
+        *slash = 0;
+    } else {
+        snprintf(folder, sizeof(folder), ".");
+    }
+    if (realpath(folder[0] != 0 ? folder : "/", g_profile) != NULL) {
+        g_services.profile = g_profile;
     }
     file_buffer file;
     if (read_whole(g_registry_path, &file) == 0) {

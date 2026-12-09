@@ -3,7 +3,6 @@
 # bytes popped (or cdecl, or data), and the value returned. A function moves
 # out of this table when it is written.
 
-AdjustWindowRectEx             16  0
 CharNextW                       4  0
 CharToOemA                      8  0
 CharToOemBuffA                 12  0

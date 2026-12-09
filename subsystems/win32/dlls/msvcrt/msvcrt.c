@@ -517,6 +517,136 @@ long __cdecl time(long *out) {
     return now;
 }
 
+/* ---- The calendar: gmtime, localtime, mktime --------------------------------------- */
+
+/* msvcrt.dll's struct tm, and the one each of gmtime and localtime hands
+ * back, overwritten by the next call as there. Local time is kernel32's
+ * (its time zone, docs/userland/WIN32.md); a time before 1970 or past
+ * 2038 is out of a 32-bit time_t's range, which msvcrt.dll refuses. */
+struct tm {
+    int tm_sec;
+    int tm_min;
+    int tm_hour;
+    int tm_mday;
+    int tm_mon;
+    int tm_year;
+    int tm_wday;
+    int tm_yday;
+    int tm_isdst;
+};
+
+#define UNIX_EPOCH_SECONDS 11644473600LL /* 1601-01-01 to 1970-01-01 */
+
+static struct tm g_tm;
+
+static int is_leap(int year) {
+    return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+}
+
+/* Days from 1970-01-01 to the given date, month 1 to 12, year 1601 on. In
+ * 32-bit arithmetic: there is no __alldiv here. */
+static int days_from_civil(int y, int m, int d) {
+    y -= m <= 2;
+    const int era = y / 400;
+    const int yoe = y - era * 400;
+    const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+static FILETIME filetime_of(long long seconds) {
+    const unsigned long long ticks = (unsigned long long)(seconds + UNIX_EPOCH_SECONDS) * 10000000ull;
+    FILETIME ft = {(DWORD)ticks, (DWORD)(ticks >> 32)};
+    return ft;
+}
+
+/* Seconds since 1970 of a FILETIME, the 64-by-32 division done by hand. */
+static long long seconds_of(const FILETIME *ft) {
+    const unsigned long long ticks = (unsigned long long)ft->dwHighDateTime << 32 | ft->dwLowDateTime;
+    unsigned long long quotient = 0;
+    unsigned long long rest = 0;
+    for (int bit = 63; bit >= 0; --bit) {
+        rest = (rest << 1) | ((ticks >> bit) & 1u);
+        if (rest >= 10000000ull) {
+            rest -= 10000000ull;
+            quotient |= 1ull << bit;
+        }
+    }
+    return (long long)quotient - UNIX_EPOCH_SECONDS;
+}
+
+static void fill_tm(struct tm *tm, const FILETIME *ft, int isdst) {
+    SYSTEMTIME st;
+    FileTimeToSystemTime(ft, &st);
+    static const short k_before[12] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+    tm->tm_sec = st.wSecond;
+    tm->tm_min = st.wMinute;
+    tm->tm_hour = st.wHour;
+    tm->tm_mday = st.wDay;
+    tm->tm_mon = st.wMonth - 1;
+    tm->tm_year = st.wYear - 1900;
+    tm->tm_wday = st.wDayOfWeek;
+    tm->tm_yday = k_before[st.wMonth - 1] + st.wDay - 1 + (st.wMonth > 2 && is_leap(st.wYear));
+    tm->tm_isdst = isdst;
+}
+
+/* Whether local time differs from UTC by more than the standard bias. */
+static int daylight_at(const FILETIME *utc, const FILETIME *local) {
+    TIME_ZONE_INFORMATION tz;
+    if (GetTimeZoneInformation(&tz) == 0xffffffffu) {
+        return 0;
+    }
+    return seconds_of(local) - seconds_of(utc) != -(long long)tz.Bias * 60;
+}
+
+struct tm *__cdecl gmtime(const long *t) {
+    if (t == 0 || *t < 0) {
+        return 0;
+    }
+    const FILETIME ft = filetime_of(*t);
+    fill_tm(&g_tm, &ft, 0);
+    return &g_tm;
+}
+
+struct tm *__cdecl localtime(const long *t) {
+    if (t == 0 || *t < 0) {
+        return 0;
+    }
+    const FILETIME utc = filetime_of(*t);
+    FILETIME local;
+    FileTimeToLocalFileTime(&utc, &local);
+    fill_tm(&g_tm, &local, daylight_at(&utc, &local));
+    return &g_tm;
+}
+
+/* The fields may be out of range; the result is normalized into them, as
+ * the C library does. */
+long __cdecl mktime(struct tm *tm) {
+    if (tm == 0) {
+        return -1;
+    }
+    if (tm->tm_year < -299 || tm->tm_year > 1100) {
+        return -1;
+    }
+    int year = 1900 + tm->tm_year + tm->tm_mon / 12;
+    int month = tm->tm_mon % 12;
+    if (month < 0) {
+        month += 12;
+        --year;
+    }
+    const long long local = ((long long)days_from_civil(year, month + 1, 1) + tm->tm_mday - 1) * 86400LL +
+                            tm->tm_hour * 3600LL + tm->tm_min * 60LL + tm->tm_sec;
+    const FILETIME local_ft = filetime_of(local);
+    FILETIME utc_ft;
+    LocalFileTimeToFileTime(&local_ft, &utc_ft);
+    const long long utc = seconds_of(&utc_ft);
+    if (local < 0 || utc < 0 || utc > 0x7fffffffLL) {
+        return -1;
+    }
+    fill_tm(tm, &local_ft, daylight_at(&utc_ft, &local_ft));
+    return (long)utc;
+}
+
 /* ---- Attach ---------------------------------------------------------------------- */
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {

@@ -3,8 +3,11 @@
  * (WIN32_WORDPAD_ROADMAP.md, "OLE is the minimum WordPad and MFC need"):
  * initialization succeeds, a message filter is accepted and none is kept,
  * task memory is the process heap, and external locks hold an object as
- * Windows' stub manager does for one no other apartment knows. Everything
- * else WordPad imports is declared (declared.txt) and fails with E_NOTIMPL.
+ * Windows' stub manager does for one no other apartment knows. Class
+ * identifiers are clsid.c's, file monikers and the running object table
+ * moniker.c's, drop targets, the OLE clipboard and what fails for want of an
+ * object services.c's; the rest of what WordPad and MFC
+ * import is declared (declared.txt) and fails.
  */
 #include <windows.h>
 
@@ -18,17 +21,23 @@ __declspec(dllimport) int WINAPI SxwHeapFree(void *pointer);
 #define S_OK 0L
 #define S_FALSE 1L
 
-static u32 g_initialized;
+/* Outstanding OleInitialize calls; COM's own count is services.c's. */
+u32 g_ole_initialized;
+extern u32 g_com_initialized;
 
-/* S_OK the first time, S_FALSE after, as Windows answers a repeated call. */
+/* OLE initializes COM first. S_OK the first time, S_FALSE after, as
+ * Windows answers a repeated call; the first OleInitialize is S_OK even when
+ * COM was initialized before it. */
 HRESULT WINAPI OleInitialize(LPVOID pvReserved) {
     (void)pvReserved;
-    return g_initialized++ == 0u ? S_OK : S_FALSE;
+    const HRESULT com = g_com_initialized++ == 0u ? S_OK : S_FALSE;
+    return g_ole_initialized++ == 0u ? S_OK : com;
 }
 
 void WINAPI OleUninitialize(void) {
-    if (g_initialized != 0u) {
-        --g_initialized;
+    if (g_ole_initialized != 0u) {
+        --g_ole_initialized;
+        --g_com_initialized;
     }
 }
 

@@ -228,6 +228,9 @@ static const char* automation_label_for_spec(const char* spec) {
     if (spec != 0 && text_contains(spec, "win32solitaire")) {
         return "WIN32 SOLITAIRE";
     }
+    if (spec != 0 && text_contains(spec, "win32wordpad")) {
+        return "WIN32 WORDPAD";
+    }
     return "SMOKE";
 }
 
@@ -342,6 +345,7 @@ static int run_automation_spec(const char* spec) {
     const char* win32controls_argv[] = {"/system/win32test.sxe", "--controls", 0};
     const char* win32richedit_argv[] = {"/system/win32test.sxe", "--richedit", 0};
     const char* win32solitaire_argv[] = {"/system/win32test.sxe", "--solitaire", 0};
+    const char* win32wordpad_argv[] = {"/system/win32test.sxe", "--wordpad", 0};
     const char* win32drop_argv[] = {"/system/win32test.sxe", "--drop", 0};
     const char* pthreadtest_argv[] = {"/bin/pthreadtest", 0};
     const char* sessiontest_argv[] = {"/bin/sessiontest", 0};
@@ -749,6 +753,11 @@ static int run_automation_spec(const char* spec) {
             /* The user's sol.exe, which the scenario copies in, driven over QMP. */
             path = "/system/win32test.sxe";
             argv = win32solitaire_argv;
+            argc = 2;
+        } else if (strcmp(spec, "win32wordpad") == 0) {
+            /* The user's wordpad.exe, which the scenario copies in, driven over QMP. */
+            path = "/system/win32test.sxe";
+            argv = win32wordpad_argv;
             argc = 2;
         } else if (strcmp(spec, "tinycc-selftest") == 0) {
             /* Installed by ports/tinycc/build.sh, with /bin/tcc. */

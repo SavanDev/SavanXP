@@ -14,7 +14,8 @@
  * the size the control asked for or gave. The parent writes the control's
  * notifications as they come.
  *
- * With the argument "corpus" and file names after it, it reads each file
+ * With the argument "ole" it initializes OLE before anything else, as
+ * WordPad does (WP9). With the argument "corpus" and file names after it, it reads each file
  * as RTF instead, shows what the control made of it, and writes it out and
  * reads and writes that again, which must give the same bytes.
  *
@@ -1090,8 +1091,25 @@ static void make_main(void) {
     g_font = CreateFontIndirectW(&lf);
 }
 
+/* With the argument "ole", OLE is initialized first, through ole32.dll
+ * found at run time so that the image imports the same DLLs either way. */
+static void initialize_ole(void) {
+    const WCHAR *c = GetCommandLineW();
+    for (int i = 0; c[i] != 0; ++i) {
+        if (c[i] == ' ' && c[i + 1] == 'o' && c[i + 2] == 'l' && c[i + 3] == 'e' && (c[i + 4] == ' ' || c[i + 4] == 0)) {
+            typedef LONG(WINAPI * initialize)(void *reserved);
+            const initialize init = (initialize)GetProcAddress(LoadLibraryW(W("ole32.dll")), "OleInitialize");
+            say("OleInitialize ");
+            say_hex((unsigned long)(init != NULL ? init(NULL) : (LONG)0x8007007fL));
+            say("\r\n");
+            return;
+        }
+    }
+}
+
 void start(void) {
     g_instance = GetModuleHandleW(NULL);
+    initialize_ole();
     add_liberation();
     say("richstream.exe: msftedit.dll ");
     say(LoadLibraryW(W("msftedit.dll")) != NULL ? "loaded" : "missing");

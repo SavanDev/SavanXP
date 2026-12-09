@@ -270,6 +270,8 @@ typedef struct sxw_services {
     const sxw_clipboard_platform *dragdata;
     /* The host folder that is C:, or NULL; Z: is the host's root. */
     const char *drive_c;
+    /* The user's profile folder on the host, or NULL (SXW_SVC_PROFILE). */
+    const char *profile;
     /* Handle slot -> object index + 1, or 0. */
     uint8_t handles[SXW_MAX_HANDLES];
     sxw_object objects[SXW_MAX_OBJECTS];

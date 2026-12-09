@@ -1239,7 +1239,34 @@ static sxw_services g_services = {
     .font_directories = k_font_directories,
 };
 
+/* The profile folder holds the registry's Settings folder:
+ * /users/user/Settings/win32.reg is /users/user's. */
+static char g_profile[512];
+
+static void find_profile(void) {
+    uint32_t n = text_length(g_registry_path);
+    if (n == 0 || n >= sizeof(g_profile)) {
+        return;
+    }
+    for (uint32_t i = 0; i <= n; ++i) {
+        g_profile[i] = g_registry_path[i];
+    }
+    for (int cut = 0; cut < 2; ++cut) {
+        while (n > 0 && g_profile[n - 1] != '/') {
+            --n;
+        }
+        while (n > 1 && g_profile[n - 1] == '/') {
+            --n;
+        }
+        g_profile[n] = 0;
+    }
+    if (n > 1 && g_profile[0] == '/') {
+        g_services.profile = g_profile;
+    }
+}
+
 static void load_registry(void) {
+    find_profile();
     sxw_reg_init(&g_registry);
     file_buffer file;
     if (read_whole(g_registry_path, &file) == 0) {

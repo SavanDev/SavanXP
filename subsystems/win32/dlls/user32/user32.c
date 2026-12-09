@@ -409,6 +409,21 @@ BOOL WINAPI AdjustWindowRect(LPRECT lpRect, DWORD dwStyle, BOOL bMenu) {
     return TRUE;
 }
 
+/* As AdjustWindowRect, with the edges the extended style adds inside the
+ * frame: two for WS_EX_CLIENTEDGE, one for WS_EX_STATICEDGE, as Windows XP
+ * counts them. MFC sizes its frames and views through it. */
+BOOL WINAPI AdjustWindowRectEx(LPRECT lpRect, DWORD dwStyle, BOOL bMenu, DWORD dwExStyle) {
+    if (!AdjustWindowRect(lpRect, dwStyle, bMenu)) {
+        return FALSE;
+    }
+    const int edge = ((dwExStyle & WS_EX_CLIENTEDGE) != 0 ? 2 : 0) + ((dwExStyle & WS_EX_STATICEDGE) != 0 ? 1 : 0);
+    lpRect->left -= edge;
+    lpRect->top -= edge;
+    lpRect->right += edge;
+    lpRect->bottom += edge;
+    return TRUE;
+}
+
 /* ---- The surface of a top-level window ---------------------------------------- */
 
 int size_surface(window *top, int width, int height) {

@@ -244,7 +244,8 @@ sxw_image(NAME user32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x7e410000
             ${SXW_user32_DECLARED}
     DEF "${SXW_user32_DEF}" LIBS gdi32 kernel32 ntdll)
 sxw_image(NAME shell32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x7c9c0000
-    SOURCES "${SXW_DLLS}/shell32/shell32.c" "${SXW_DLLS}/shell32/drop.c" ${SXW_shell32_DECLARED}
+    SOURCES "${SXW_DLLS}/shell32/shell32.c" "${SXW_DLLS}/shell32/drop.c" "${SXW_DLLS}/shell32/folders.c"
+            ${SXW_shell32_DECLARED}
     DEF "${SXW_shell32_DEF}" LIBS user32 kernel32 ntdll)
 sxw_image(NAME comctl32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x5d090000 ENTRY DllMain
     SOURCES "${SXW_DLLS}/comctl32/comctl32.c" "${SXW_DLLS}/comctl32/status.c"
@@ -257,7 +258,12 @@ sxw_image(NAME comctl32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x5d090000 ENTRY
 # What WordPad's start-up needs from them, and the rest of its load-time
 # imports declared (docs/roadmaps/open/WIN32_WORDPAD_ROADMAP.md, WP1).
 sxw_image(NAME ole32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x774e0000
-    SOURCES "${SXW_DLLS}/ole32/ole32.c" ${SXW_ole32_DECLARED} DEF "${SXW_ole32_DEF}" LIBS ntdll)
+    SOURCES "${SXW_DLLS}/ole32/ole32.c" "${SXW_DLLS}/ole32/clsid.c" "${SXW_DLLS}/ole32/services.c"
+            "${SXW_DLLS}/ole32/moniker.c"
+            ${SXW_ole32_DECLARED} DEF "${SXW_ole32_DEF}" LIBS user32 gdi32 advapi32 kernel32 ntdll)
+# WP9: the OLE dialogs MFC delay-loads, which end as cancelled.
+sxw_image(NAME oledlg.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x5ef50000
+    SOURCES "${SXW_DLLS}/oledlg/oledlg.c" DEF "${SXW_DLLS}/oledlg/oledlg.def" LIBS user32 ntdll)
 # The pictures of Open and Save As are written by a script, drawn there.
 set(SXW_COMDLG32_IMAGES "${SXW_OBJ}/comdlg32-images")
 set(SXW_COMDLG32_IMAGE_FILES "${SXW_COMDLG32_IMAGES}/tools.bmp" "${SXW_COMDLG32_IMAGES}/places.bmp")
@@ -393,6 +399,10 @@ sxw_image(NAME filedlg.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTR
     RC "${SXW_FX}/filedlg/filedlg.rc")
 sxw_image(NAME printdlg.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
     SOURCES "${SXW_FX}/printdlg/printdlg.c" LIBS user32 gdi32 kernel32 comdlg32 comctl32 ole32)
+sxw_image(NAME ole.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
+    SOURCES "${SXW_FX}/ole/ole.c" LIBS user32 kernel32 ole32 oledlg)
+sxw_image(NAME shell.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
+    SOURCES "${SXW_FX}/shell/shell.c" LIBS user32 kernel32 shell32 msvcrt)
 sxw_image(NAME nosuch.dll KIND dll DIR "${SXW_STUBS}"
     SOURCES "${SXW_FX}/missing/stub.c" DEF "${SXW_FX}/missing/nosuch.def")
 sxw_image(NAME kernel32.dll KIND dll DIR "${SXW_STUBS}"
@@ -420,7 +430,7 @@ set(SAVANXP_WIN32_COPY_COMMANDS
             "${SXW_SYSTEM32}/gdi32.dll" "${SXW_SYSTEM32}/user32.dll"
             "${SXW_SYSTEM32}/shell32.dll" "${SXW_SYSTEM32}/comctl32.dll"
             "${SXW_SYSTEM32}/ole32.dll" "${SXW_SYSTEM32}/comdlg32.dll" "${SXW_SYSTEM32}/shlwapi.dll"
-            "${SXW_SYSTEM32}/msftedit.dll"
+            "${SXW_SYSTEM32}/msftedit.dll" "${SXW_SYSTEM32}/oledlg.dll"
             "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/windows/system32/"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${SAVANXP_DISKFS_ROOT}/system/start"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -441,7 +451,7 @@ if(SAVANXP_INCLUDE_TEST_APPS)
                 "${SXW_FIXTURES}/hooks.exe" "${SXW_FIXTURES}/controls.exe" "${SXW_FIXTURES}/clip.exe"
                 "${SXW_FIXTURES}/text.exe" "${SXW_FIXTURES}/richedit.exe"
                 "${SXW_FIXTURES}/richformat.exe" "${SXW_FIXTURES}/richstream.exe"
-                "${SXW_FIXTURES}/richfind.exe" "${SXW_FIXTURES}/statusbar.exe"
+                "${SXW_FIXTURES}/richfind.exe" "${SXW_FIXTURES}/statusbar.exe" "${SXW_FIXTURES}/ole.exe" "${SXW_FIXTURES}/shell.exe"
                 "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/tests/"
         COMMAND "${CMAKE_COMMAND}" -E copy_directory
                 "${SXW_FX}/expected" "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/tests/expected")

@@ -291,7 +291,11 @@
 /* (out sxw_timezone_info) -> 0, or SXW_FAILED: active POSIX timezone rule. */
 #define SXW_SVC_TIMEZONE 63u
 #define SXW_SVC_TIMEZONE_DATES 64u
-#define SXW_SVC_COUNT 65u
+/* (out buffer, capacity in units) -> units written, or 0 without one: the
+ * Windows path of the user's profile folder, SavanXP's documents (UTF-16,
+ * NUL-terminated), as SXW_SVC_PATH_FROM_HOST names it. */
+#define SXW_SVC_PROFILE 65u
+#define SXW_SVC_COUNT 66u
 
 #define SXW_TZ_CAPACITY 64u
 #define SXW_TZ_ABBR_CAPACITY 16u

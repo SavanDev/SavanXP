@@ -811,4 +811,10 @@ wrap to 0 twips:
    line : 8 index 127 length 11 from 25,236 to 95,236
    line : 9 index 139 length 18 from 1,255 to 143,255
    line : 10 index 158 length 4 from 1,272 to 25,272
+empty face: 
+settext : [x]
+  default : 1
+  selection : 1
+  default face:  is the nameless font's charset 0
+  selection face:  is the nameless font's charset 0
 destroy: 

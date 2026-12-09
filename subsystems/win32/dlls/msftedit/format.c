@@ -319,6 +319,30 @@ int rich_insert_cf(const rich *r) {
 
 /* ---- Character formats ------------------------------------------------------------------- */
 
+/* An empty face name is the face GDI gives a font asked for with none:
+ * Windows XP's control makes that font and keeps the name it is told
+ * (WordPad asks so, its default face's string missing from its resources;
+ * fixtures/richformat, "empty face"). */
+static void realized_face(CHARFORMAT2W *cf) {
+    LOGFONTW lf;
+    zero_bytes(&lf, sizeof lf);
+    lf.lfHeight = -rich_twips_to_pixels((int)cf->yHeight);
+    lf.lfCharSet = cf->bCharSet;
+    lf.lfPitchAndFamily = cf->bPitchAndFamily;
+    HFONT font = CreateFontIndirectW(&lf);
+    HDC dc = GetDC(NULL);
+    HGDIOBJ old = SelectObject(dc, font != NULL ? (HGDIOBJ)font : GetStockObject(SYSTEM_FONT));
+    if (GetTextFaceW(dc, 32, cf->szFaceName) <= 0) {
+        cf->szFaceName[0] = 0;
+    }
+    cf->szFaceName[31] = 0;
+    SelectObject(dc, old);
+    ReleaseDC(NULL, dc);
+    if (font != NULL) {
+        DeleteObject(font);
+    }
+}
+
 /* cf with what `in` sets, as far as `mask` allows. */
 static void apply_cf(CHARFORMAT2W *cf, const CHARFORMAT2W *in, DWORD mask) {
     cf->dwEffects = (cf->dwEffects & ~(mask & CF_EFFECTS)) | (in->dwEffects & mask & CF_EFFECTS);
@@ -346,6 +370,9 @@ static void apply_cf(CHARFORMAT2W *cf, const CHARFORMAT2W *in, DWORD mask) {
             }
         }
         cf->szFaceName[31] = 0;
+        if (cf->szFaceName[0] == 0) {
+            realized_face(cf);
+        }
     }
     if (mask & CFM_WEIGHT) {
         cf->wWeight = in->wWeight;

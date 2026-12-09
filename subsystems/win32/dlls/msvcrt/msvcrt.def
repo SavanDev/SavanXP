@@ -68,6 +68,9 @@ EXPORTS
     strcpy
     swprintf
     time
+    gmtime
+    localtime
+    mktime
     vswprintf
     wcschr
     wcscmp

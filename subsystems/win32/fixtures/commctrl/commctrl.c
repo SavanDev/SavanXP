@@ -403,6 +403,31 @@ static void toolbar(void) {
         say_answer("TB_COMMANDTOINDEX 105", bar(TB_COMMANDTOINDEX, 105, 0));
     }
 
+    line("  a separator 30 wide, as MFC makes room for a combo box");
+    {
+        TBBUTTON wide;
+        unsigned char *q = (unsigned char *)&wide;
+        for (unsigned i = 0; i < sizeof wide; ++i) {
+            q[i] = 0;
+        }
+        wide.iBitmap = 30;
+        wide.idCommand = 106;
+        wide.fsStyle = TBSTYLE_SEP;
+        say_answer("TB_INSERTBUTTONA 1", bar(TB_INSERTBUTTONA, 1, (LPARAM)&wide));
+        say_button(1);
+        RECT r = {0};
+        bar(TB_GETITEMRECT, 1, (LPARAM)&r);
+        line("  rect ");
+        say_int(r.left);
+        say(",");
+        say_int(r.right);
+        say_answer("TB_DELETEBUTTON 1", bar(TB_DELETEBUTTON, 1, 0));
+        say_answer("TB_ADDBUTTONSA 1", bar(TB_ADDBUTTONSA, 1, (LPARAM)&wide));
+        const int last = (int)bar(TB_BUTTONCOUNT, 0, 0) - 1;
+        say_button(last);
+        say_answer("TB_DELETEBUTTON last", bar(TB_DELETEBUTTON, (WPARAM)last, 0));
+    }
+
     line("  hide");
     {
         RECT before = {0};

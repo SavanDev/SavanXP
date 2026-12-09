@@ -15,8 +15,9 @@
  * right button and reads an object. The parent writes the control's
  * notifications as they come.
  *
- * The process does not initialize OLE, as richstream.exe does not, and
- * empties the clipboard first.
+ * The process empties the clipboard first. With the argument "ole" it
+ * initializes OLE before anything else, as WordPad does (WP9); without it,
+ * it does not.
  */
 #include <windows.h>
 #include <richedit.h>
@@ -1011,6 +1012,12 @@ static const char k_object_rtf[] =
     "{\\rtf1 before {\\object\\objemb{\\*\\objclass Paint.Picture}\\objw100\\objh100"
     "{\\*\\objdata 0105}{\\result shown}} after}";
 
+/* A 2 by 2 DIB: the control asks for a storage to keep it in. */
+static const char k_pict_rtf[] =
+    "{\\rtf1 a{\\pict\\dibitmap0\\picw53\\pich53\\picwgoal600\\pichgoal300 "
+    "28000000020000000200000001001800000000001000000000000000000000000000000000000000"
+    "ff000000ff0000000000ffffffff0000}b}";
+
 static DWORD CALLBACK read_rtf(DWORD_PTR cookie, LPBYTE buffer, LONG cb, LONG *done) {
     const char **at = (const char **)cookie;
     LONG n = 0;
@@ -1115,6 +1122,11 @@ static void callback(void) {
     say_answer(rich(EM_STREAMIN, SF_RTF, (LPARAM)&es));
     show_text();
 
+    step("picture");
+    at = k_pict_rtf;
+    say_answer(rich(EM_STREAMIN, SF_RTF, (LPARAM)&es));
+    show_text();
+
     step("ole");
     IRichEditOle *ole = NULL;
     rich(EM_GETOLEINTERFACE, 0, (LPARAM)&ole);
@@ -1156,8 +1168,25 @@ static void make_main(void) {
                              frame.bottom - frame.top, NULL, NULL, g_instance, NULL);
 }
 
+/* With the argument "ole", OLE is initialized first, through ole32.dll
+ * found at run time so that the image imports the same DLLs either way. */
+static void initialize_ole(void) {
+    const WCHAR *c = GetCommandLineW();
+    for (int i = 0; c[i] != 0; ++i) {
+        if (c[i] == ' ' && c[i + 1] == 'o' && c[i + 2] == 'l' && c[i + 3] == 'e' && (c[i + 4] == ' ' || c[i + 4] == 0)) {
+            typedef HRESULT(WINAPI * initialize)(void *reserved);
+            const initialize init = (initialize)GetProcAddress(LoadLibraryW(W("ole32.dll")), "OleInitialize");
+            say("OleInitialize ");
+            say_hr(init != NULL ? init(NULL) : (HRESULT)0x8007007fL);
+            say("\r\n");
+            return;
+        }
+    }
+}
+
 void start(void) {
     g_instance = GetModuleHandleW(NULL);
+    initialize_ole();
     say("richfind.exe: msftedit.dll ");
     say(LoadLibraryW(W("msftedit.dll")) != NULL ? "loaded" : "missing");
     make_main();

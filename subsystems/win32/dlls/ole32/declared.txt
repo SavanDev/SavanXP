@@ -1,13 +1,50 @@
 # ole32.dll: entry points exported so that imports resolve, with no behaviour
 # yet (docs/userland/WIN32.md, "Declared entry points"). Name, argument
 # bytes popped (or cdecl, or data), and the value returned. A function moves
-# out of this table when it is written.
+# out of this table when it is written. Every ole32 import of wordpad.exe and
+# mfc42u.dll is exported, this table or ole32.def; what fails here is for
+# objects, servers and storage SavanXP does not have (WIN32_WORDPAD_ROADMAP.md,
+# "OLE is the minimum WordPad and MFC need").
 
-CLSIDFromString                   8  0x80004001
+CLSIDFromProgID                   8  0x800401F3
 CoRegisterActivationFilter        4  0x80004001
-CreateILockBytesOnHGlobal        12  0x80004001
-OleRegGetUserType                12  0x80004001
+CoRegisterClassObject            20  0x80004001
+CoRevokeClassObject               4  0x80004001
+CoTreatAsClass                    8  0x80004001
+CreateDataCache                  16  0x80004001
+DoDragDrop                       16  0x80004001
+GetClassFile                      8  0x80004001
+IsAccelerator                    16  0
+OleCreate                        28  0x80004001
+OleCreateFromData                28  0x80004001
+OleCreateFromFile                32  0x80004001
+OleCreateLinkFromData            28  0x80004001
+OleCreateLinkToFile              28  0x80004001
+OleCreateMenuDescriptor           8  0
+OleCreateStaticFromData          28  0x80004001
+OleDestroyMenuDescriptor          4  0x80004001
+OleDuplicateData                 12  0
+OleGetIconOfClass                12  0
+OleIsRunning                      4  0
+OleLoad                          16  0x80004001
+OleLoadFromStream                12  0x80004001
+OleLockRunning                   12  0x80004001
+OleQueryCreateFromData            4  1
+OleQueryLinkFromData              4  1
+OleRegEnumVerbs                   8  0x80004001
+OleRegGetMiscStatus              12  0x80040154
+OleRun                            4  0x80004001
+OleSave                          12  0x80004001
+OleSaveToStream                   8  0x80004001
+OleSetClipboard                   4  0x80004001
+OleSetContainedObject             8  0x80004001
+OleSetMenuDescriptor             20  0x80004001
+OleTranslateAccelerator          12  1
 ReadClassStg                      8  0x80004001
-ReleaseStgMedium                  4  0
-StgCreateDocfileOnILockBytes     16  0x80004001
-StringFromCLSID                   8  0x80004001
+ReadClassStm                      8  0x80004001
+ReadFmtUserTypeStg               12  0x80004001
+SetConvertStg                     8  0x80004001
+StgIsStorageFile                  4  0x80004001
+WriteClassStg                     8  0x80004001
+WriteClassStm                     8  0x80004001
+WriteFmtUserTypeStg              12  0x80004001

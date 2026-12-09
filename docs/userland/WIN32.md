@@ -252,7 +252,7 @@ Windows XP's own bases (`ntdll.dll` at `0x7C900000`, `kernel32.dll` at
 `gdi32.dll` at `0x77F10000`, `user32.dll` at `0x7E410000`, `shell32.dll` at
 `0x7C9C0000`, `comctl32.dll` at `0x5D090000`, `ole32.dll` at `0x774E0000`,
 `comdlg32.dll` at `0x763B0000`, `shlwapi.dll` at `0x77F60000`,
-`msftedit.dll` at `0x4B460000`), so none of them relocates. `include/windows.h` is the subsystem's own header;
+`msftedit.dll` at `0x4B460000`, `oledlg.dll` at `0x5EF50000`), so none of them relocates. `include/windows.h` is the subsystem's own header;
 it declares what the DLLs and fixtures use and grows with the W0 matrix.
 `dlls/common/codepage.c`, compiled into the DLLs that need it, converts
 between UTF-16 and the "ANSI" code page, Windows-1252, the one Windows XP uses
@@ -262,13 +262,14 @@ in Western European languages.
 | --- | --- |
 | `ntdll.dll` | `RtlExitUserProcess`; private: `SxwProcessStart`, `SxwService`, `SxwLoadLibrary`, `SxwGetProcAddress`, `SxwFindModule`, `SxwTime`, `SxwHeapAllocate`, `SxwHeapFree`, `SxwHeapSize`, `SxwHeapResize`, `SxwHeapIsBlock` |
 | `kernel32.dll` | `ExitProcess`, `GetStdHandle`, `WriteFile`; Solitaire's nine (`GetModuleHandleA`, `GetStartupInfoA`, `GetCommandLineW`, `LocalAlloc`, `LocalFree`, `MulDiv`, `lstrlenW`, `LoadLibraryA`, `GetProcAddress`); and for WordPad's start-up: the last error, the version (`GetVersion`, `GetVersionExA`, `GetProcessVersion`), `SetErrorMode`, the current process and thread, `GetStartupInfoW`, the clocks (`GetTickCount`, `GetSystemTimeAsFileTime`, `QueryPerformanceCounter` and `Frequency`), TLS, critical sections, the three `Interlocked` functions, global and local memory with moveable blocks, the `lstr` family, `MultiByteToWideChar`, `WideCharToMultiByte`, modules (`GetModuleHandleW`, `LoadLibraryW`, `LoadLibraryExA` and `W`, `FreeLibrary`, `DisableThreadLibraryCalls`, `GetModuleFileNameW` and `A`, `GetSystemDirectoryA` and `W`), resources (`FindResourceW`, `FindResourceExW`, `LoadResource`, `LockResource`, `SizeofResource`, `FreeResource`) and the locale (`GetUserDefaultLCID`, `GetSystemDefaultLCID`, `GetThreadLocale`, `GetLocaleInfoW`); for WP3 and WP4, threads and the objects they wait on, private heaps, files, searches and paths, atoms, the calendar, the date and time formats, `CompareStringW` and win.ini; the full list is `dlls/kernel32/kernel32.def` |
-| `msvcrt.dll` | Solitaire's eighteen; the Unicode start-up (`__wgetmainargs`, `_wcmdln`, `__p___argc`, `__p___wargv`), `_onexit`, `__dllonexit`, `setlocale`, `abort`, `_purecall`, `std::terminate`, `type_info`'s destructor; the heap (`malloc`, `calloc`, `realloc`, `free`, `_msize`, `_expand`) and the `mem` functions; wide strings, `wcstol`, `wcstoul`, `wcstod`, `_wtoi`, `_wtol`, `_itow`, `_ltow`, `_ultow`, `iswdigit`, `iswspace`, `strcmp`, `strcpy`; `abs`, `labs`, `fabs`, `floor`, `ceil`, `modf`, `_ftol`; `_vsnwprintf`, `_snwprintf`, `swprintf`, `vswprintf`; the full list is `dlls/msvcrt/msvcrt.def` |
+| `msvcrt.dll` | Solitaire's eighteen; the Unicode start-up (`__wgetmainargs`, `_wcmdln`, `__p___argc`, `__p___wargv`), `_onexit`, `__dllonexit`, `setlocale`, `abort`, `_purecall`, `std::terminate`, `type_info`'s destructor; the heap (`malloc`, `calloc`, `realloc`, `free`, `_msize`, `_expand`) and the `mem` functions; wide strings, `wcstol`, `wcstoul`, `wcstod`, `_wtoi`, `_wtol`, `_itow`, `_ltow`, `_ultow`, `iswdigit`, `iswspace`, `strcmp`, `strcpy`; `abs`, `labs`, `fabs`, `floor`, `ceil`, `modf`, `_ftol`; `_vsnwprintf`, `_snwprintf`, `swprintf`, `vswprintf`; `gmtime`, `localtime` and `mktime` over `kernel32`'s calendar; the full list is `dlls/msvcrt/msvcrt.def` |
 | `advapi32.dll` | Solitaire's six (`RegCreateKeyExW`, `RegOpenKeyExA`, `RegQueryValueExW`, `RegQueryValueExA`, `RegSetValueExW`, `RegCloseKey`) and `RegOpenKeyExW` |
 | `gdi32.dll` | The matrix's twenty-seven: `GetStockObject`, `SelectObject`, `DeleteObject`, `CreateSolidBrush`, `SetBrushOrgEx`, `PatBlt`, `SetROP2`, `MoveToEx`, `LineTo`, `LineDDA`, `SetPixel`, `GetPixel`, `PtVisible`, `GetDeviceCaps`, `CreateFontW`, `TextOutW`, `SetTextColor`, `SetBkColor`, `GetTextExtentPoint32W`, `GetTextMetricsW`, `CreateCompatibleDC`, `DeleteDC`, `CreateCompatibleBitmap`, `BitBlt`, `StretchBlt`, `GetObjectA`, `GetDCOrgEx`; for WordPad, `GetObjectW` and `CreateFontIndirectW`; private: `SxwCreateSurfaceDC`, `SxwSurfaceOfDC`, `SxwCreateBitmapFromDIB`, `SxwSetBkMode` |
 | `user32.dll` | The matrix's sixty-two: windows and messages (classes, creation and destruction, showing, moving, enabling, focus, the message calls, painting, capture, keys, timers, the rectangle helpers, `DrawTextW`, `FrameRect`, `InvertRect`, `GetSysColor`, `SetCursorPos`, `ShowCursor`), resources (`LoadBitmapA` and `W`, `LoadStringW`, `LoadStringA`, `LoadIconW`, `LoadCursorW`, `LoadImageW`, `LoadAcceleratorsW`, `TranslateAcceleratorW`), menus (`GetMenu`, `EnableMenuItem`), dialogs (`DialogBoxParamW`, `EndDialog`, `GetDlgItem`, `CheckDlgButton`, `IsDlgButtonChecked`, `CheckRadioButton`, `MessageBoxW`) and `WinHelpW`; for WordPad, `GetSystemMetrics`, `GetSysColorBrush`, `RegisterClipboardFormatW`, `FindWindowW`, `GetActiveWindow`, `GetCursorPos`, `wsprintfW` and the rest of the rectangle helpers; the full list is `dlls/user32/user32.def`. Private: `SxwDialogBoxIndirectParamW` |
-| `shell32.dll` | `ShellAboutW` |
+| `shell32.dll` | `ShellAboutW`; dropped files (`DragAcceptFiles`, `DragQueryFileW`, `DragQueryPoint`, `DragFinish`); since WP9 `SHGetSpecialFolderPathW`, `SHGetSettings`, `SHGetFileInfoW`, `ShellExecuteExW` and `ExtractIconW` ([OLE and the shell](#ole-and-the-shell)) |
 | `comctl32.dll` | `InitCommonControlsEx`; the classes are registered when it loads, the status bar since WP8a, the toolbar and the tooltip since WP8b, with image lists (`ImageList_*`), the tab control and `PropertySheetW` since WP8c, the list view and the up-down control (`CreateUpDownControl`) since WP8e ([Common controls](#common-controls)). Solitaire uses no common control |
-| `ole32.dll` | `OleInitialize`, `OleUninitialize`, `CoRegisterMessageFilter`, `CoTaskMemAlloc`, `CoTaskMemFree`, `CoLockObjectExternal`, `CoDisconnectObject`: the minimum WordPad and MFC need ([WIN32_WORDPAD_ROADMAP.md](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md#ole-is-the-minimum-wordpad-and-mfc-need)) |
+| `ole32.dll` | Every function `wordpad.exe` and `mfc42u.dll` import. Working: COM and OLE initialization, `CoRegisterMessageFilter`, task memory, `CoLockObjectExternal`, `CoDisconnectObject`, the CLSID strings, `OleRegGetUserType`, drop targets, `ReleaseStgMedium`, file monikers, bind contexts and the running object table; the rest fails or is [declared](#declared-entry-points): the minimum WordPad and MFC need ([OLE and the shell](#ole-and-the-shell)) |
+| `oledlg.dll` | The eight `OleUI*W` dialogs, which end as cancelled, `OleUIUpdateLinksW` and `OleUIAddVerbMenuW` ([OLE and the shell](#ole-and-the-shell)) |
 | `shlwapi.dll` | `PathFindFileNameW` |
 | `comdlg32.dll` | `FindTextW`, `ReplaceTextW` and `ChooseFontW` since WP8d; `GetOpenFileNameW`, `GetSaveFileNameW`, `GetFileTitleW`, and `PrintDlgW`, `PrintDlgExW` and `PageSetupDlgW` with no printer since WP8e ([Common dialogs](#common-dialogs)); `CommDlgExtendedError` ([WordPad](#wordpad)) |
 | `msftedit.dll` | The `RICHEDIT50W` class, registered when it attaches, and `RichEditWndProc` ([RichEdit](#richedit)); the `IID_IRichEditOle`, `IID_IRichEditOleCallback`, `IID_ITextServices`, `IID_ITextHost` and `IID_ITextHost2` GUIDs |
@@ -1031,7 +1032,11 @@ difference of fonts (bullets, below).
   back to it. Every `CFM_` bit that names an effect copies its `CFE_` bit
   (`CFM_COLOR` the `CFE_AUTOCOLOR`, `CFM_BACKCOLOR` the `CFE_AUTOBACKCOLOR`);
   `CFM_BOLD` sets the weight to 700 or 400 and `CFM_WEIGHT` alone makes 550
-  and up bold. A range read back has its last character's values and a mask
+  and up bold. A face set empty with `CFM_FACE`, as WordPad's default
+  format is (its string for the face is missing), becomes the face a font
+  asked for with none gets, read back with `GetTextFaceW` (Arial on Windows
+  XP, Liberation Sans here; `richformat.exe`'s "empty face").
+  A range read back has its last character's values and a mask
   without what its characters disagree on, effect by effect. Text typed or
   put in takes the format of the selection's first character, or, at a
   collapsed selection, the one set on it with `SCF_SELECTION`, which any
@@ -1160,9 +1165,13 @@ the same), all of it or the selection (`SFF_SELECTION`).
   bytes stay as they are), `\uN` with `\uc`'s fallback skipped, `\binN`
   skipped, and `\ansicpg` and `\deflang` for the header it writes. It skips
   `\pntext`, the style sheet, `\info`, field instructions, every `\*`
-  group it does not know, and pictures: Windows XP's control drops a
-  `\pict`, and shows only an `\object`'s `\result`, where the process has
-  not initialized OLE, as every fixture's has not. Paragraph formats it
+  group it does not know, and pictures. Windows XP's control asks the
+  callback's `GetNewStorage` for each `\pict` and each `\object`, with
+  OLE initialized or not, and keeps a picture only as a static object in
+  the storage it gets; SSW has no structured storage until WP11, so it
+  asks the same and drops the picture, as XP does when no storage comes
+  (`richstream.exe ole` and `richfind.exe ole`, measured after
+  `OleInitialize`). Of an `\object` only its `\result` is shown. Paragraph formats it
   makes are kept apart from equal ones the control made, so a paragraph
   after a read keeps its own `\pard` when it is written.
 - **What the writer writes:** `{\rtf1\ansi`, `\ansicpg` and `\deflang` as
@@ -1256,7 +1265,7 @@ of the control besides text, formats and streams.
 
   Taking and losing the focus call nothing.
 
-Not there yet: pictures and objects, which wait for OLE (WP9), horizontal
+Not there yet: pictures and objects, which wait for structured storage (WP11), horizontal
 scrolling, and the I-beam pointer,
 which waits for `SetCursor` (only declared). Inside WordPad's process the
 DLL does not load yet: see [WordPad](#wordpad).
@@ -1332,8 +1341,9 @@ capital such as O still parts by a pixel).
 - **Layout.** A top margin of 2; a button is 7 pixels wider than the wider
   of its text and its bitmap, and 6 taller than the bitmap, plus the text's
   height and one more when a button has text (16x15 bitmaps make 23x21
-  buttons without text). A separator's width is kept in `iBitmap` (8, with
-  `iString` -1); a hidden button has an empty rect; with `CCS_NORESIZE`
+  buttons without text). A separator's width is kept in `iBitmap` (8 when
+  it is given 0, else what it is given, as MFC's format bar makes room for
+  its combo boxes; `iString` -1); a hidden button has an empty rect; with `CCS_NORESIZE`
   `TB_AUTOSIZE` lays the buttons out but leaves the window alone.
 - **Answers.** The button getters answer the state itself, not a BOOL
   (`TB_ISBUTTONENABLED` is `TBSTATE_ENABLED`, 4); `TB_GETBUTTONTEXTW`
@@ -1690,6 +1700,65 @@ picture; Find Printer, which does nothing; `IPrintDialogCallback`, which is
 never called; hooks and templates of the old dialogs beyond refusing a
 missing hook.
 
+## OLE and the shell
+
+WP9: what WordPad and MFC ask of `ole32`, `oledlg` and `shell32` besides
+start-up, each as Windows XP RTM answered `ole.exe` where the fixture covers
+it. SavanXP has no OLE servers and no structured storage, so what would
+need one fails with an error `HRESULT`, which MFC tolerates everywhere but
+in the two places below.
+
+- **Initialization.** `CoInitialize` and `OleInitialize` count their calls
+  and answer `S_FALSE` after the first; `OleInitialize` initializes COM too.
+- **Class identifiers.** `StringFromGUID2` wants 39 characters and answers
+  0 with fewer; `StringFromCLSID` answers task memory. `CLSIDFromString`
+  reads only the braced form, field by field as XP does, so a text that
+  goes wrong part of the way leaves the fields before it written; a text
+  without a brace would be a ProgID, none is registered, and the class
+  comes back null with `CO_E_CLASSSTRING`. `OleRegGetUserType` reads
+  `HKCR\CLSID\{...}` (`AuxUserType\N` for the other forms), which is empty
+  ([The registry](#the-registry)).
+- **Monikers and the running object table.** MFC registers every document
+  it opens or saves in the table under a file moniker, and says
+  "Imposible registrar el documento" when either fails, so both work: a
+  file moniker keeps its path, compares without case, reduces to itself and
+  gives its display name, both only through a bind context
+  (`CreateBindCtx`), and binds to nothing. The table is one per process,
+  of 64 registrations: a second registration of a name answers
+  `MK_S_MONIKERALREADYREGISTERED` with a cookie of its own, and the object
+  is held only with `ROTFLAGS_REGISTRATIONKEEPSALIVE`. Nothing is shared
+  with other processes.
+- **Drop targets.** `RegisterDragDrop` keeps a reference to the target
+  until `RevokeDragDrop`; before `OleInitialize` it answers
+  `CO_E_NOTINITIALIZED`. Nothing calls the targets yet: dragging between
+  programs is the desktop's drag and drop, and `DoDragDrop` becomes a
+  bridge onto it when that exists.
+- **Clipboard and mediums.** Nothing is put on OLE's clipboard, so
+  `OleIsCurrentClipboard` answers `S_FALSE` and `OleFlushClipboard`
+  `E_FAIL`; `OleGetClipboard` fails. `ReleaseStgMedium` frees what holds
+  the data, or releases its owner instead, and marks the medium empty with
+  its handle left as it was.
+- **`oledlg`.** Insertar objeto, Pegado especial and the other six
+  `OleUI*W` dialogs answer `OLEUI_CANCEL`, or `OLEUI_ERR_STRUCTURENULL`
+  for no structure. `OleUIAddVerbMenuW` puts back a grayed "&Object" item
+  in place of the one at its position and answers FALSE with no submenu,
+  as XP's does when there is no object.
+- **`shell32`.** `SHGetSpecialFolderPathW` knows `CSIDL_PERSONAL`, the
+  profile: the folder that holds the registry file's folder
+  (`/users/user` under `winhost`), from the host (`SXW_SVC_PROFILE`).
+  `SHGetSettings` gives the classic shell's defaults, with extensions
+  shown. `SHGetFileInfoW` gives a file's display name and its type name
+  ("RTF File", "File Folder"), from the file or, with
+  `SHGFI_USEFILEATTRIBUTES`, from its name alone, and no icons.
+  `ShellExecuteExW` finds no association (`SE_ERR_NOASSOC`): nothing is
+  started from a Windows program yet. Windows XP offers its "Open With"
+  dialog instead for a type no program registers, even with
+  `SEE_MASK_FLAG_NO_UI`, and answers that it succeeded. `ExtractIconW` answers no icon.
+- **Help.** WordPad loads `hhctrl.ocx` itself with `LoadLibraryA`; when that
+  fails it marks Help unavailable and answers 0, showing nothing. That is
+  what Ayuda > Temas de ayuda and F1 do here, and what WordPad does on a
+  Windows without HTML Help.
+
 ## The registry
 
 `HKEY_CURRENT_USER` is one text file per user, kept by the host
@@ -1698,7 +1767,11 @@ missing hook.
 under either host. `HKEY_CLASSES_ROOT` and `HKEY_LOCAL_MACHINE` exist and are
 empty: opening a subkey of either finds nothing, creating one is refused with
 `ERROR_ACCESS_DENIED`. That is what Solitaire's Help path meets: the HTML Help
-control is not registered, so it shows its own error.
+control is not registered, so it shows its own error; and what
+`OleRegGetUserType` meets for every class (`REGDB_E_CLASSNOTREG`).
+`HKCU\Software` always exists on Windows, and MFC opens it without creating
+it before it writes a program's settings: opening it creates it when the
+file does not have it yet.
 
 ```text
 SavanXP registry 1
@@ -1779,6 +1852,8 @@ Each fixture is built here and runs unchanged on Windows XP.
 | `finddlg.exe` | WP8d: comdlg32's templates 1540 and 1541 read back; `FindTextW` and `ReplaceTextW` refused for each bad argument; the Find dialog as WordPad opens it, its window, controls and focus, then clicks on Find Next, the check boxes and Up, the find box emptied and refilled, typing, Enter, Tab round the dialog, Down, mnemonics and Escape; the flags that hide and disable, Help, a short buffer; a hook that keeps a click; the Replace dialog clicked, typed into, tabbed through, with mnemonics and closed by `WM_CLOSE`. The owner writes every `FINDMSGSTRING` and `HELPMSGSTRING`, keys going through `IsDialogMessageW` | Windows XP RTM's own `comdlg32.dll`: `expected/finddlg.out`, status 0 |
 | `filedlg.exe` | WP8e: comdlg32's template 1547 read back; `GetFileTitleW` on twenty names; `GetOpenFileNameW` refused for a bad size, with no hook and with no hook asked; in a folder of its own: a name typed, a folder opened (toolbar and Look in read back), a missing file and its box, a wildcard, the type changed from the dropped list, a starting name, a short buffer; Save As over a file and its box, a new name, another extension, WordPad's `DEFAULTFORMATDIALOG` template with `CDM_*`; Cancel. Each step runs from the hook's child dialog, with every `CDN_*` and `CDM_*` answer, the window, controls and the folder list written | Windows XP RTM's own `comdlg32.dll`: `expected/filedlg.out`, status 0 |
 | `printdlg.exe` | WP8e, with no printer installed: comdlg32's templates 100, 101 and 1549 read back; comctl32's up-down control made both ways, aligned right and left, driven by keys and clicks, at the end of its range, reversed, wrapping, in base 16 and with a buddy that is no number; `PrintDlgW` refused for each bad argument, for the default printer, with hooks, without an owner and for Print Setup; its Print sheet; `PageSetupDlgW`; `PrintDlgExW` before and after `OleInitialize`, with bad arguments and page ranges. A timer writes every window a call opens and answers No, else Cancel | Windows XP RTM's own `comdlg32.dll` and `comctl32.dll`: `expected/printdlg.out`, status 0 |
+| `ole.exe` | WP9: COM and OLE initialized twice; class identifiers to text and back, eight texts read; `OleRegGetUserType` for a class not registered; a drop target registered before and after `OleInitialize`, twice, and revoked; OLE's clipboard asked and flushed; `ReleaseStgMedium` with and without an owner; file monikers compared, reduced and named with and without a bind context; the running object table: registered twice, asked, revoked, revoked again; `OleUIAddVerbMenuW` with no object, and `OleUIInsertObjectW` and `OleUIPasteSpecialW` with no structure | Windows XP RTM's own `ole32.dll` and `oledlg.dll`: `expected/ole.out`, status 0 |
+| `shell.exe` | WP9: `SHGetFileInfoW`'s display and type names for files of types no program registers, a file without an extension and a folder, by name alone and from the file, and a missing file; `gmtime` of four times; `mktime` of a day past its month's end | Windows XP RTM's own `shell32.dll` and `msvcrt.dll`: `expected/shell.out`, status 0 |
 
 The bytes Windows XP wrote are kept in `subsystems/win32/fixtures/expected/`
 (`-text` in `.gitattributes`: CRLF and Windows-1252 as they came). Both hosts'
@@ -1834,16 +1909,18 @@ these files built with Clang and lld 23.1.4:
 | `controls.exe` | `d3479f319704dcfdfa1e2b8fe8e7f509705eebe46f21dbb02284423cfd2212ca` (2026-11-25) |
 | `clip.exe` | `a38ab7dcfa1c567eaedadd5fbf4698fc7f45c31b30cd48c8ee466d4b28506e9a` (2026-11-25) |
 | `richedit.exe` | `e35e5b1f41a250dc17208cf33c666fb495461589f5d8de8a940e267cce327569` (2026-11-27, on the English Windows XP, with the user's `msftedit.dll` beside it) |
-| `richformat.exe` | `32dd28b9ace67e8585a349795f08c655bb99992b9cf9a14f3e24f444c544e6d4` (2026-12-02, on the English Windows XP, with the user's `msftedit.dll` beside it) |
-| `richstream.exe` | `b599dbe6afd040ccf6e6efeb501e882d15583f8e7f359a299a644ec05eba13d7` (2026-12-02, on the English Windows XP, with the user's `msftedit.dll` and the corpus beside it) |
-| `richfind.exe` | `7a20ee50ed8a7407cafd753668b64f3cec9308e98016fb01bbeaf1839dde68fd` (2026-12-02, on the English Windows XP, with the user's `msftedit.dll` beside it) |
+| `richformat.exe` | `f58b9a26ec65761a1857f6487dd4184e4523c2dcae9dff2dac430ed8c2af8aa2` (2026-12-09, on the English Windows XP RTM, with the user's `msftedit.dll` and the two Liberation Sans files beside it) |
+| `richstream.exe` | `4d164b725abd43a1c490c252657aa8b775b578e7c1401288d9d92adcb37d5919` (2026-12-09, on the English Windows XP RTM, plain and with `ole`, with the user's `msftedit.dll` beside it; the corpus run is 2026-12-02's) |
+| `richfind.exe` | `414a8930205bf378cc00ae753c8ec31e2d5b9d2f7d74afa2a49329aff44b1537` (2026-12-09, on the English Windows XP RTM, plain and with `ole`, with the user's `msftedit.dll` beside it) |
 | `statusbar.exe` | `176aa18a84c4773fad113016f08c62052e01c99efd644457375a244573fd5a11` (2026-12-03, on the English Windows XP, its own `comctl32.dll`, with `LSANS.TTF` beside it) |
-| `commctrl.exe` | `d2f3b232867884d904170c052dbb79263084444820b716240b8c53c7352d05b0` (2026-12-07, on the English Windows XP RTM, its own `comctl32.dll`, with `LSANS.TTF` beside it) |
+| `commctrl.exe` | `1f0f3ece284f1c69766f8e8c05fb1fadfddc97678a92f822c9ca31f8491c7a17` (2026-12-09, on the English Windows XP RTM, its own `comctl32.dll`, with `LSANS.TTF` beside it) |
 | `propsheet.exe` | `d3dc6c53c82718fae55559513f1ac6962c36c098cf77a50fdbaca9487208be6a` (2026-12-07, on the English Windows XP RTM, its own `comctl32.dll`, with `LSANS.TTF` beside it) |
 | `finddlg.exe` | `3a6f6bc84110236e0f59fef0e291035ddba54cffe612a7d2af19b31d98bbb792` (2026-12-08, on the English Windows XP RTM, its own `comdlg32.dll`) |
 | `fontdlg.exe` | `4d11c1a3a451c8082616764782838e96d437df49f911acb0c002c017696ac3c9` (2026-12-08, on the English Windows XP RTM, its own `comdlg32.dll`, with the twelve Liberation files beside it) |
-| `filedlg.exe` | `a33e4d9647e1d007c5da0f0261aa10c186fbbcbcb4bc77d46debe24c2d21d41a` (2026-12-08, on the English Windows XP RTM, its own `comdlg32.dll`) |
+| `filedlg.exe` | `2605a793d12a76a3531db9939e0e2bba8a1127605d77cfbcc9c45ee2fb8d7717` (2026-12-09, on the English Windows XP RTM, its own `comdlg32.dll`) |
 | `printdlg.exe` | `a926bf73b7db5f888404a2ccc0ed87eb0a4ec63ab31060bb3598d83c840c4a35` (2026-12-08, on the English Windows XP RTM with no printer, its own `comdlg32.dll` and `comctl32.dll`) |
+| `ole.exe` | `3db6f22beefd5dbaea8839494b49ce28ed305e98455720293d1a61c4b11a3884` (2026-12-09, on the English Windows XP RTM, its own `ole32.dll` and `oledlg.dll`) |
+| `shell.exe` | `a1b18d5468836a0aea7c47dd3c4a5d585975b471cf3348a8ed245b95d9176563` (2026-12-09, on the English Windows XP RTM, its own `shell32.dll` and `msvcrt.dll`) |
 
 A different compiler version may change the bytes, not the behaviour; when
 a fixture changes, it is run on Windows XP again and this table follows. The
@@ -2232,8 +2309,25 @@ the main window it is `ole32!StringFromCLSID`, `user32!SetCursor`,
 `kernel32!GetShortPathNameW`, `kernel32!FormatMessageW` and
 `user32!AdjustWindowRectEx`, then, painting the bars,
 `gdi32!ExcludeClipRect`, `IntersectClipRect`, `SaveDC`, `SetViewportOrgEx`
-and `RestoreDC`, and `shell32!SHGetSpecialFolderPathW`. WordPad's look for its Word converters next to
+and `RestoreDC`. WordPad's look for its Word converters next to
 it (`GetFileAttributesW`) finds none, and it goes on without them.
+
+Since WP9 it does what a session asks of it short of printing and objects:
+every menu opens, and so does every dialog behind them (Nuevo, Abrir,
+Guardar como, Imprimir and Vista preliminar's Print sheet, Configurar
+página's question to install a printer, Buscar, Reemplazar, Opciones, Fecha
+y hora, Fuente, Párrafo, Tabulaciones, Acerca de); Pegado especial is
+grayed, as with nothing to paste on XP, and Objeto, Viñeta and Ayuda open
+none ([OLE and the shell](#ole-and-the-shell)). It saves and opens RTF,
+keeps its recent files, and on exit writes its options and bars under
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Applets\Wordpad`. What
+it asks of OLE beyond start-up is the running object table, where MFC
+registers each document under a file moniker, and `oledlg`, which MFC
+delay-loads for the Edición menu. Its format bar shows the face WordPad's
+empty default resolves to, Liberation Sans. Still only declared on the way:
+`gdi32`'s clip and DC-state calls above, `FormatMessageW`,
+`GetShortPathNameW`, `SetCursor` and `advapi32!RegDeleteKeyW`, which fails
+and which MFC tolerates.
 
 ## Solitaire
 
@@ -2371,10 +2465,22 @@ hears against Windows XP's, and its dump against the golden image.
 
 `win32-wordpad-test` starts the user's `wordpad.exe` through the harness,
 with `mfc42u.dll` and `mfc42loc.dll` from `SAVANXP_WIN32_WORDPAD/system32`
-beside the subsystem's DLLs, and checks that every import resolves, nothing
-faults, and the program waits for input with a window up, which it dumps and
-does not compare: the window shows Microsoft's text. Without the files it is
-reported as skipped.
+beside the subsystem's DLLs, on a fresh registry, and plays
+`fixtures/wordpad/input.txt`: it types, opens and closes every menu's
+dialogs, saves the document, opens it again from the recent files and exits
+answering No to saving. Every import must resolve, nothing may fault, the
+program must exit with 0, the document must hold the text typed and the
+registry WordPad's options and recent file. Nothing is compared with an
+image: the windows show Microsoft's text. Without the files it is reported
+as skipped.
+
+`win32-wordpad` (`./build.sh smoke win32-wordpad`) does the same on SavanXP
+under `windowd`: the runner copies the three files from
+`SAVANXP_WIN32_WORDPAD` (a `wordpad:` name in `win32_files`) to
+`program files/wordpad` in the disposable disk, `win32test.sxe --wordpad`
+runs WordPad on `C:\wordpad.reg` and checks the status, the document in the
+profile that gives (`/system/win/Documento.rtf`) and the registry, and the host (`tools/win32_wordpad_smoke.py`) finds the
+window by the white line under its toolbar and plays the script.
 
 `win32-cards-test` runs `cards.exe` through the harness with the user's
 `cards.dll`, from the folder named by `SAVANXP_WIN32_FIXTURES`, copied next to

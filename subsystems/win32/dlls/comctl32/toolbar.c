@@ -1060,9 +1060,12 @@ static LRESULT CALLBACK toolbar_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             tb_button *b = &tb->buttons[tb->count++];
             b->b = src[i];
             if ((b->b.fsStyle & TBSTYLE_SEP) != 0) {
-                /* Windows XP keeps a separator's width in iBitmap and gives
-                 * it no string. */
-                b->b.iBitmap = SEPARATOR_CX;
+                /* Windows XP keeps a separator's width in iBitmap, the
+                 * default when it is 0, and gives it no string. MFC makes
+                 * room for a combo box this way. */
+                if (b->b.iBitmap == 0) {
+                    b->b.iBitmap = SEPARATOR_CX;
+                }
                 b->b.iString = -1;
             }
             b->rect.left = b->rect.top = b->rect.right = b->rect.bottom = 0;
@@ -1085,7 +1088,9 @@ static LRESULT CALLBACK toolbar_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         }
         tb->buttons[at].b = *src;
         if ((tb->buttons[at].b.fsStyle & TBSTYLE_SEP) != 0) {
-            tb->buttons[at].b.iBitmap = SEPARATOR_CX;
+            if (tb->buttons[at].b.iBitmap == 0) {
+                tb->buttons[at].b.iBitmap = SEPARATOR_CX;
+            }
             tb->buttons[at].b.iString = -1;
         }
         ++tb->count;

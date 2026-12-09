@@ -81,7 +81,7 @@ open typed
       [Button] id 0x00000002 at 333,208,408,231 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
       [Button] id 0x0000040e at 333,236,408,259 hidden disabled style 0x48010000 ex 0x00000004 [&Help]
       [#32770] id 0x00000000 at 0,0,0,239 visible enabled style 0x5000044c ex 0x00010000 []
-    focus [Edit] id 0x00000480
+    focus [Edit] id 0x00000480 sel 0-0
     list view 3 selected -1 focused 0 items 4 [sub] [alpha.zzq] [beta.zzq] [Delta.zzq]
     CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
     CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
@@ -266,7 +266,7 @@ open small buffer
       [Button] id 0x00000002 at 333,208,408,231 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
       [Button] id 0x0000040e at 333,236,408,259 hidden disabled style 0x48010000 ex 0x00000004 [&Help]
       [#32770] id 0x00000000 at 0,0,0,239 visible enabled style 0x5000044c ex 0x00010000 []
-    focus [Edit] id 0x00000480
+    focus [Edit] id 0x00000480 sel 0-0
     list view 3 selected -1 focused 0 items 4 [sub] [alpha.zzq] [beta.zzq] [Delta.zzq]
     CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
     CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
@@ -308,7 +308,7 @@ save over
       [Button] id 0x00000002 at 333,208,408,231 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
       [Button] id 0x0000040e at 333,236,408,259 hidden disabled style 0x48010000 ex 0x00000004 [&Help]
       [#32770] id 0x00000000 at 0,0,0,239 visible enabled style 0x5000044c ex 0x00010000 []
-    focus [Edit] id 0x00000480
+    focus [Edit] id 0x00000480 sel 0-0
     CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
     CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
     CDM_GETFILEPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
@@ -393,7 +393,7 @@ save template
       [Button] id 0x0000040e at 333,236,408,259 hidden disabled style 0x48010000 ex 0x00000004 [&Help]
       [#32770] id 0x00000000 at 0,0,350,255 visible enabled style 0x54002444 ex 0x00010400 []
         [Button] id 0x00000409 at 102,239,342,255 visible enabled style 0x50010003 ex 0x00000004 [Make this the &default format]
-    focus [Edit] id 0x00000480
+    focus [Edit] id 0x00000480 sel 0-0
   CDM_HIDECONTROL chx1 hidden disabled
   CDM_SETCONTROLTEXT IDOK [&Save]
   CDM_SETCONTROLTEXT stc3

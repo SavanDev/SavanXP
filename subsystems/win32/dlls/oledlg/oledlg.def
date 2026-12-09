@@ -1,0 +1,12 @@
+LIBRARY oledlg.dll
+EXPORTS
+    OleUIAddVerbMenuW
+    OleUIBusyW
+    OleUIChangeIconW
+    OleUIChangeSourceW
+    OleUIConvertW
+    OleUIEditLinksW
+    OleUIInsertObjectW
+    OleUIObjectPropertiesW
+    OleUIPasteSpecialW
+    OleUIUpdateLinksW

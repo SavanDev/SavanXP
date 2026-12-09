@@ -1,9 +1,39 @@
 LIBRARY ole32.dll
 EXPORTS
+    CLSIDFromString
+    CoCreateInstance
     CoDisconnectObject
+    CoFreeUnusedLibraries
+    CoGetClassObject
+    CoGetMalloc
+    CoInitialize
     CoLockObjectExternal
     CoRegisterMessageFilter
     CoTaskMemAlloc
     CoTaskMemFree
+    CoUninitialize
+    CreateBindCtx
+    CreateDataAdviseHolder
+    CreateFileMoniker
+    CreateGenericComposite
+    CreateILockBytesOnHGlobal
+    CreateItemMoniker
+    CreateOleAdviseHolder
+    CreateStreamOnHGlobal
+    GetHGlobalFromILockBytes
+    GetRunningObjectTable
+    OleFlushClipboard
+    OleGetClipboard
     OleInitialize
+    OleIsCurrentClipboard
+    OleRegGetUserType
     OleUninitialize
+    RegisterDragDrop
+    ReleaseStgMedium
+    RevokeDragDrop
+    StgCreateDocfile
+    StgCreateDocfileOnILockBytes
+    StgOpenStorage
+    StgOpenStorageOnILockBytes
+    StringFromCLSID
+    StringFromGUID2

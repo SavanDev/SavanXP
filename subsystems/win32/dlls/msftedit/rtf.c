@@ -7,8 +7,8 @@
  * table, sizes, colours from the colour table, the effects WordPad sets)
  * and the paragraph formats (alignment, indents, tab stops, spacing, a
  * bullet), and skips every group it does not know. A picture is dropped
- * and an object shows its \result, as Windows XP's control does in a
- * process that has not initialized OLE. The writer writes what the reader
+ * and an object shows its \result, as Windows XP's control does when no
+ * callback gives it a storage for them (WP9 measured it). The writer writes what the reader
  * reads back: the fonts and colours the range uses, in the order it uses
  * them, then each paragraph and each run with what changes from the one
  * before, in Windows XP's order. See docs/userland/WIN32.md, "Streams and
@@ -517,6 +517,13 @@ static void control_word(reader *d, const char *w, int has_param, int param) {
         if (s->dest == DEST_OBJECT || s->dest == DEST_TEXT) {
             s->dest = DEST_TEXT;
         }
+        return;
+    }
+    if (same_word(w, "pict") && !ignorable) {
+        /* Windows XP's control asks for a storage to keep the picture in,
+         * and drops it when there is none (rich_object_found). */
+        s->dest = DEST_SKIP;
+        rich_object_found(d->r);
         return;
     }
     if (ignorable || is_skipped_destination(w)) {

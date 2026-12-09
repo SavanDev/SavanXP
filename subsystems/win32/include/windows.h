@@ -1806,6 +1806,8 @@ SXW_ADVAPI32_API LONG WINAPI RegCreateKeyExW(HKEY hKey, LPCWSTR lpSubKey, DWORD 
                                              LPDWORD lpdwDisposition);
 SXW_ADVAPI32_API LONG WINAPI RegOpenKeyExA(HKEY hKey, LPCSTR lpSubKey, DWORD ulOptions, REGSAM samDesired,
                                            PHKEY phkResult);
+SXW_ADVAPI32_API LONG WINAPI RegOpenKeyExW(HKEY hKey, LPCWSTR lpSubKey, DWORD ulOptions, REGSAM samDesired,
+                                           PHKEY phkResult);
 SXW_ADVAPI32_API LONG WINAPI RegQueryValueExW(HKEY hKey, LPCWSTR lpValueName, LPDWORD lpReserved,
                                               LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData);
 SXW_ADVAPI32_API LONG WINAPI RegQueryValueExA(HKEY hKey, LPCSTR lpValueName, LPDWORD lpReserved,
@@ -1836,6 +1838,7 @@ SXW_USER32_API BOOL WINAPI IsIconic(HWND hWnd);
 SXW_USER32_API BOOL WINAPI GetClientRect(HWND hWnd, LPRECT lpRect);
 SXW_USER32_API HWND WINAPI GetDesktopWindow(void);
 SXW_USER32_API BOOL WINAPI AdjustWindowRect(LPRECT lpRect, DWORD dwStyle, BOOL bMenu);
+SXW_USER32_API BOOL WINAPI AdjustWindowRectEx(LPRECT lpRect, DWORD dwStyle, BOOL bMenu, DWORD dwExStyle);
 SXW_USER32_API BOOL WINAPI ClientToScreen(HWND hWnd, LPPOINT lpPoint);
 SXW_USER32_API LRESULT WINAPI DefWindowProcW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
 SXW_USER32_API BOOL WINAPI GetMessageW(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax);

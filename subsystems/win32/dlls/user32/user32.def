@@ -1,6 +1,7 @@
 LIBRARY user32.dll
 EXPORTS
     AdjustWindowRect
+    AdjustWindowRectEx
     AppendMenuW
     BeginDeferWindowPos
     BeginPaint

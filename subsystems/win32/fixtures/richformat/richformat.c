@@ -1059,6 +1059,63 @@ static void make_main(void) {
     g_font = CreateFontIndirectW(&lf);
 }
 
+/* WordPad's default format names no face (its string for it is missing):
+ * the control keeps the face a font asked for with none gets, whatever
+ * that is on the system, Arial on Windows XP (WP9). */
+static void empty_face(void) {
+    line("empty face");
+    set_text(W("x"));
+    CHARFORMAT2W cf;
+    fill(&cf, sizeof cf);
+    cf.cbSize = 92; /* CHARFORMATW, as WordPad sends it */
+    cf.dwMask = CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_PROTECTED | CFM_SIZE | CFM_COLOR |
+                CFM_FACE | CFM_OFFSET;
+    cf.dwEffects = CFE_AUTOCOLOR;
+    cf.yHeight = 200;
+    cf.yOffset = 0;
+    cf.crTextColor = 0;
+    cf.bCharSet = 0;
+    cf.bPitchAndFamily = 0;
+    cf.szFaceName[0] = 0;
+    line("  default ");
+    say_int((long)rich(EM_SETCHARFORMAT, SCF_DEFAULT, (LPARAM)&cf));
+    line("  selection ");
+    say_int((long)rich(EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf));
+    LOGFONTW lf;
+    fill(&lf, sizeof lf);
+    lf.lfHeight = -13;
+    lf.lfWeight = 0;
+    lf.lfItalic = lf.lfUnderline = lf.lfStrikeOut = 0;
+    lf.lfCharSet = 0;
+    lf.lfOutPrecision = lf.lfClipPrecision = lf.lfQuality = 0;
+    lf.lfPitchAndFamily = 0;
+    lf.lfFaceName[0] = 0;
+    HFONT font = CreateFontIndirectW(&lf);
+    HDC dc = GetDC(g_rich);
+    HGDIOBJ old = SelectObject(dc, font);
+    WCHAR realized[32];
+    GetTextFaceW(dc, 32, realized);
+    SelectObject(dc, old);
+    ReleaseDC(g_rich, dc);
+    DeleteObject(font);
+    const WPARAM which[2] = {SCF_DEFAULT, SCF_SELECTION};
+    for (int i = 0; i < 2; ++i) {
+        CHARFORMAT2W got;
+        fill(&got, sizeof got);
+        got.cbSize = sizeof got;
+        rich(EM_GETCHARFORMAT, which[i], (LPARAM)&got);
+        line(i == 0 ? "  default face" : "  selection face");
+        int same = 1;
+        for (int k = 0; k < 32 && (realized[k] != 0 || got.szFaceName[k] != 0); ++k) {
+            same = same && realized[k] == got.szFaceName[k];
+        }
+        say(same ? " is the nameless font's" : " is another");
+        say(got.szFaceName[0] == 0 ? ", empty" : "");
+        say(" charset ");
+        say_int(got.bCharSet);
+    }
+}
+
 void start(void) {
     g_instance = GetModuleHandleW(NULL);
     add_liberation();
@@ -1093,6 +1150,8 @@ void start(void) {
     pump();
     g_log = 0;
     layout();
+    pump();
+    empty_face();
     pump();
 
     line("destroy");

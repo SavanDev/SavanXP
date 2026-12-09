@@ -349,6 +349,11 @@ callback:
   command : EN_CHANGE
   -> : 18
   text : [before shown after] sel 0-0
+ : picture
+  callback : GetNewStorage
+  command : EN_CHANGE
+  -> : 2
+  text : [ab] sel 0-0
  : ole
   GetObjectCount : 0
   GetClientSite : S_OK refs 2
