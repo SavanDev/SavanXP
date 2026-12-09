@@ -702,7 +702,12 @@ keyboard opened, and appear with Tab, the arrows or Alt (`WM_CHANGEUISTATE`,
 the text and its buttons (`OK`, `Cancel`, `&Yes`, `&No`, `&Abort`, `&Retry`,
 `&Ignore`); Escape is `IDCANCEL` only when there is a Cancel button, or `IDOK`
 for a lone OK. A lone OK button is numbered `IDCANCEL`, as Windows XP numbers
-it (`fontdlg.exe` reads it), and the box still answers `IDOK`. `ShellAboutW` (`shell32`) is one too, built by `shell32` and
+it (`fontdlg.exe` reads it), and the box still answers `IDOK`. Its children
+come in Windows XP's order (`filedlg.exe` reads them): the buttons, the
+first with `WS_GROUP`; then, with a sign, an `SS_ICON` static numbered 20
+that only holds its place (there are no icon handles; the box draws the
+sign); then the text, a static numbered -1 with `WS_GROUP`, `SS_EDITCONTROL`
+and `SS_NOPREFIX`. `ShellAboutW` (`shell32`) is one too, built by `shell32` and
 run through `SxwDialogBoxIndirectParamW`; it names SavanXP rather than show
 Windows' own box. `WinHelpW` fails: there is no help engine, and Solitaire
 shows its own message.
@@ -1443,9 +1448,23 @@ between pages (not measured), vertical and button tabs, tab images, and
 help. Windows XP sends `PSN_KILLACTIVE` to the owner when a page before the
 current one is removed; the fixture avoids that and SSW does not copy it.
 
+### List view
+
+`listview.c` (WP8e), the `SysListView32` the Open and Save As dialogs show
+their folder in, as `filedlg.exe` read it back on Windows XP RTM. Only the
+list view (`LV_VIEW_LIST`) is written: items with text, an image, a state
+and a param, laid out in columns top to bottom with a horizontal scroll
+bar; an item is the larger of the font and the small icon plus 1 tall, a
+column the widest label plus the icon and 14. One item is selected at a
+time. Clicks, the arrows, Home, End, PgUp, PgDn, Space, Enter and typing
+the start of a name move the selection, with `LVN_ITEMCHANGING`,
+`LVN_ITEMCHANGED`, `LVN_KEYDOWN` and the `NM_` codes. Not written: the
+icon, small icon, report and tile views, headers, multiple selection,
+label editing, sorting callbacks and drag and drop.
+
 ## Common dialogs
 
-`dlls/comdlg32/` is SSW's `comdlg32.dll` (WP8d). Its templates are Windows
+`dlls/comdlg32/` is SSW's `comdlg32.dll` (WP8d, WP8e). Its templates are Windows
 XP's (`comdlg32.rc`, read back by the fixtures), and each rule below is what
 Windows XP RTM's `comdlg32.dll` answered for them, byte for byte.
 
@@ -1530,7 +1549,71 @@ the style, and neither MFC nor WordPad sends it) and
 `WM_CHOOSEFONT_SETFLAGS`, which SSW leaves unanswered; the size box's
 message without `CF_LIMITSIZE`; printer fonts, which SSW has none of.
 
-Not written: Open and Save As.
+### Open and Save As
+
+`filedlg.c` (WP8e), as `filedlg.exe` measured it (`expected/filedlg.out`).
+SSW draws them itself (D2): there is no shell namespace behind them, only
+the drives and folders `kernel32` lists. The toolbar's and the list's
+pictures are SSW's own, drawn by `images.py` at build time.
+
+- **Checks.** `lStructSize` must be 76 or 88 (`CDERR_STRUCTSIZE`).
+  `OFN_FILEMUSTEXIST` adds `OFN_PATHMUSTEXIST` at once. `OFN_ENABLEHOOK`
+  with no hook still opens the dialog.
+- **The dialog.** Template 1547, Explorer style, for both sizes of the
+  struct: no places bar and no `ComboBoxEx32` (Windows XP drops `cmb13`
+  for the 76-byte struct, the one MFC 4.2 passes), so the name goes in
+  `edt1`. The dialog gets `WS_EX_CONTROLPARENT`, hides Open as read-only
+  with `OFN_HIDEREADONLY` and Help without `OFN_SHOWHELP`, and ends 8
+  pixels below its lowest visible control. A toolbar (id 0x440: Back, Up
+  One Level, Create New Folder, the view menu) sits after `stc1`; the
+  folder is a `SysListView32` (id 1, "FolderView") inside a
+  `SHELLDLL_DefView` (id 0x461) over the hidden `lst1`, folders first, then
+  names without case. Look in is owner-drawn: Desktop, My Computer, the
+  drive ("Local Disk (C:)" or its label), then the folders down to the one
+  shown. The hook's child dialog is id 0, behind the controls, the
+  client's full height; with a template (`DEFAULTFORMATDIALOG` in WordPad)
+  its controls move below the dialog's and the dialog grows to hold them.
+- **Notifications.** The hook gets `WM_INITDIALOG` while the dialog is
+  hidden, then `CDN_INITDONE` and `CDN_FOLDERCHANGE`, after which the
+  starting name is put in the name box (an existing file without its
+  extension; `CDM_GETSPEC` still answers it whole). OK on an empty name, a
+  folder or a wildcard sends `CDN_FOLDERCHANGE` and `CDN_SELCHANGE`. A type
+  picked from the dropped list sends `CDN_TYPECHANGE` twice and then,
+  posted, `CDN_SELCHANGE`. `CDN_FILEOK` comes with the struct filled; a
+  nonzero answer keeps the dialog open.
+- **Boxes.** A missing file with `OFN_FILEMUSTEXIST`: "*name*\nFile not
+  found.\nPlease verify the correct file name was given.", OK with a
+  warning sign. Save over a file with `OFN_OVERWRITEPROMPT`: "*path*
+  already exists.\nDo you want to replace it?", Yes and No, No the
+  default. Both come after `CDN_SELCHANGE` and take the dialog's title.
+- **`CDM_*`.** `CDM_GETSPEC` answers its length plus 1 and cuts the text to
+  a short buffer; `CDM_GETFILEPATH` and `CDM_GETFOLDERPATH` answer the same
+  and write nothing to a short one; `CDM_GETFILEPATH` with no name answers
+  the folder. `CDM_SETCONTROLTEXT` leaves OK's text alone. `CDM_SETDEFEXT`
+  changes the extension appended, but `OFN_EXTENSIONDIFFERENT` is still
+  measured against the program's `lpstrDefExt`. `CDM_HIDECONTROL` hides
+  and disables.
+- **What it hands back.** The path, `nFileOffset`, `nFileExtension`, the
+  title, `nFilterIndex`, `OFN_EXTENSIONDIFFERENT` and `OFN_READONLY`. A
+  `lpstrFile` too short gets the room it needs in its first `WCHAR` and
+  `FNERR_BUFFERTOOSMALL`, with no `CDN_FILEOK`; the title and the offsets
+  are still written. The current directory moves to the file's folder
+  without `OFN_NOCHANGEDIR`, even when the buffer was short; Cancel leaves
+  it.
+- **`GetFileTitleW`.** Only '\\' and ':' end a folder ('/' belongs to the
+  name); a trailing '\\' or "\\." is dropped; "C:\\" answers -1 and ""
+  -10; a NULL or short buffer answers the length plus 1, else 0.
+
+Windows XP hides the extension of a registered type (".txt") in the list,
+the name box and `GetFileTitleW`; SSW's registry has no types, so it never
+does, and the fixture names its files with types nobody registers.
+
+Not written: multiple selection, the old non-Explorer dialogs, `stc32` in a
+hook template, the views other than List, the places bar and the 88-byte
+struct's own fields, and the shell's namespace (network places, special
+folders). Not measured: what the 88-byte struct changes on Windows XP.
+
+Not written: Page Setup and `PrintDlgExW`.
 
 ## The registry
 
@@ -1619,6 +1702,7 @@ Each fixture is built here and runs unchanged on Windows XP.
 | `propsheet.exe` | WP8c: comctl32's templates 1006 and 1020 read back. `SysTabControl32`: inserts, `TCM_SETITEMW`, `TCM_SETCURSEL`, `TCM_HITTEST`, `TCM_ADJUSTRECT` both ways, item rects, extra bytes and states, its pixels plain and focused, clicks with a refused `TCN_SELCHANGING`, keys, deletes, a multiline control with six tabs, the minimum tab width and the rects of controls made like the sheet's, in Liberation Sans. `PropertySheetW`, modeless, with four MFC-style 40-byte pages and the sheet subclassed as MFC does: the callbacks, the template given to `PSCB_PRECREATE`, the layout, each page's styles and `WM_INITDIALOG`, `PSM_CHANGED`, apply, `PSM_SETCURSEL`, clicks and keys on the tabs (one refused), Tab through `PSM_ISDIALOGMESSAGE`, `PSM_SETTITLEW`, `PSM_ADDPAGE` of a `CreatePropertySheetPageW` page, `PSM_REMOVEPAGE`, OK and `DestroyWindow`, with the z-order and focus after each step; then modal, ended by Cancel and by OK through `PSM_PRESSBUTTON` | Windows XP RTM's own `comctl32.dll`: `expected/propsheet.out`, status 0 |
 | `fontdlg.exe` | WP8d: comdlg32's template 1543 read back; owner-drawn combo boxes measured apart from the dialog; `ChooseFontW` refused for each bad argument; the dialog as WordPad opens it, its window, controls, lists' geometry and focus, then a style, a size, the effects and a colour chosen; a face changed and a size typed; no starting font and Cancel; a mixed selection with Help, OK as it is and after choosing; `CF_LIMITSIZE` with sizes out of range and not a number, whose message box is read and clicked; fixed-pitch TrueType faces; `CF_USESTYLE`. Every step runs from the hook, inside the dialog's own loop, and only the Liberation faces are written | Windows XP RTM's own `comdlg32.dll`: `expected/fontdlg.out`, status 0 |
 | `finddlg.exe` | WP8d: comdlg32's templates 1540 and 1541 read back; `FindTextW` and `ReplaceTextW` refused for each bad argument; the Find dialog as WordPad opens it, its window, controls and focus, then clicks on Find Next, the check boxes and Up, the find box emptied and refilled, typing, Enter, Tab round the dialog, Down, mnemonics and Escape; the flags that hide and disable, Help, a short buffer; a hook that keeps a click; the Replace dialog clicked, typed into, tabbed through, with mnemonics and closed by `WM_CLOSE`. The owner writes every `FINDMSGSTRING` and `HELPMSGSTRING`, keys going through `IsDialogMessageW` | Windows XP RTM's own `comdlg32.dll`: `expected/finddlg.out`, status 0 |
+| `filedlg.exe` | WP8e: comdlg32's template 1547 read back; `GetFileTitleW` on twenty names; `GetOpenFileNameW` refused for a bad size, with no hook and with no hook asked; in a folder of its own: a name typed, a folder opened (toolbar and Look in read back), a missing file and its box, a wildcard, the type changed from the dropped list, a starting name, a short buffer; Save As over a file and its box, a new name, another extension, WordPad's `DEFAULTFORMATDIALOG` template with `CDM_*`; Cancel. Each step runs from the hook's child dialog, with every `CDN_*` and `CDM_*` answer, the window, controls and the folder list written | Windows XP RTM's own `comdlg32.dll`: `expected/filedlg.out`, status 0 |
 
 The bytes Windows XP wrote are kept in `subsystems/win32/fixtures/expected/`
 (`-text` in `.gitattributes`: CRLF and Windows-1252 as they came). Both hosts'
@@ -1682,6 +1766,7 @@ these files built with Clang and lld 23.1.4:
 | `propsheet.exe` | `d3dc6c53c82718fae55559513f1ac6962c36c098cf77a50fdbaca9487208be6a` (2026-12-07, on the English Windows XP RTM, its own `comctl32.dll`, with `LSANS.TTF` beside it) |
 | `finddlg.exe` | `3a6f6bc84110236e0f59fef0e291035ddba54cffe612a7d2af19b31d98bbb792` (2026-12-08, on the English Windows XP RTM, its own `comdlg32.dll`) |
 | `fontdlg.exe` | `4d11c1a3a451c8082616764782838e96d437df49f911acb0c002c017696ac3c9` (2026-12-08, on the English Windows XP RTM, its own `comdlg32.dll`, with the twelve Liberation files beside it) |
+| `filedlg.exe` | `a33e4d9647e1d007c5da0f0261aa10c186fbbcbcb4bc77d46debe24c2d21d41a` (2026-12-08, on the English Windows XP RTM, its own `comdlg32.dll`) |
 
 A different compiler version may change the bytes, not the behaviour; when
 a fixture changes, it is run on Windows XP again and this table follows. The
@@ -1942,6 +2027,7 @@ keeps each file's position in its handle.
   without `FILE_SHARE_DELETE` refused to `DeleteFileW` and `MoveFileW`.
 - `GetFileAttributesW` answers `FILE_ATTRIBUTE_DIRECTORY`, or
   `FILE_ATTRIBUTE_ARCHIVE` with `READONLY` for a file that cannot be written.
+- `GetLogicalDrives` answers C: and Z:, the two drives SSW maps.
 - `FindFirstFileW` lists a folder in NTFS's order, "." and ".." first in any
   folder but a drive's root, with '*' and '?' without case and "*.*" for
   everything.

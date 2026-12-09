@@ -614,6 +614,18 @@ control and `PropertySheetW`; 8d Find, Replace and Font; 8e Open, Save As,
   `user32` gained combo boxes without `WS_BORDER` and a lone OK numbered
   `IDCANCEL` in `MessageBoxW`. WordPad's own Font dialog is not exercised
   yet.
+
+  **8e, Open and Save As, done (2026-12-08).** `filedlg.exe` drives both
+  dialogs from the hook's child dialog: names typed, folders, wildcards,
+  types, a starting name, a short buffer, the missing-file and overwrite
+  boxes, WordPad's `DEFAULTFORMATDIALOG` template and the `CDM_*`
+  messages; SSW's `GetOpenFileNameW`, `GetSaveFileNameW` and
+  `GetFileTitleW` answer byte for byte as Windows XP RTM's `comdlg32.dll`
+  did (`win32-harness-test`;
+  [WIN32.md](../../userland/WIN32.md#open-and-save-as)). `comctl32`
+  gained `SysListView32` in the list view, `kernel32` `GetLogicalDrives`,
+  and `MessageBoxW` Windows XP's order of children. Page Setup,
+  `PrintDlgExW` and the `PrintDlgW` dialog are next.
 - `comdlg32`: `ChooseFontW`; `FindTextW` and `ReplaceTextW`, modeless, with
   `FINDMSGSTRING`; `GetOpenFileNameW` and `GetSaveFileNameW`, drawn here
   (D2), with their list of types, `DEFAULTFORMATDIALOG` appended to Save

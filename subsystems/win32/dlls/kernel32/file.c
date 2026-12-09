@@ -548,6 +548,11 @@ BOOL WINAPI FindClose(HANDLE hFindFile) {
 
 /* C: and Z: answer alike: no label, a fixed serial, names of up to 255
  * characters whose case is kept, and SavanXP's file system. */
+/* The drives there are: C: and Z:. */
+DWORD WINAPI GetLogicalDrives(void) {
+    return (1u << ('C' - 'A')) | (1u << ('Z' - 'A'));
+}
+
 BOOL WINAPI GetVolumeInformationW(LPCWSTR lpRootPathName, LPWSTR lpVolumeNameBuffer, DWORD nVolumeNameSize,
                                   LPDWORD lpVolumeSerialNumber, LPDWORD lpMaximumComponentLength,
                                   LPDWORD lpFileSystemFlags, LPWSTR lpFileSystemNameBuffer,

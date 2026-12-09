@@ -1,0 +1,423 @@
+filedlg.exe
+resource
+  dialog 1547 yes
+    template classic style 0x92c820c4 ex 0x00000000 items 13 at 0,0 size 280,164
+      menu [] class [] title [Open] font 8 [MS Shell Dlg]
+      item 1091 style 0x50020100 ex 0x00000000 7,6,27,8 class #130 text [Look &in:]
+      item 1137 style 0x50210213 ex 0x00000000 36,3,148,300 class #133 text []
+      item 1088 style 0x40000000 ex 0x00000000 186,3,88,16 class #130 text []
+      item 1120 style 0x40900303 ex 0x00000000 4,20,272,85 class #131 text []
+      item 1090 style 0x50020100 ex 0x00000000 5,112,48,8 class #130 text [File &name:]
+      item 1152 style 0x50810080 ex 0x00000000 54,111,155,12 class #129 text []
+      item 1148 style 0x50210042 ex 0x00000000 54,111,155,150 class [ComboBoxEx32] text []
+      item 1089 style 0x50020100 ex 0x00000000 5,131,48,8 class #130 text [Files of &type:]
+      item 1136 style 0x50210003 ex 0x00000000 54,129,155,100 class #133 text []
+      item 1040 style 0x50010003 ex 0x00000000 54,148,74,10 class #128 text [Open as &read-only]
+      item 1 style 0x50010001 ex 0x00000000 222,110,50,14 class #128 text [&Open]
+      item 2 style 0x50010000 ex 0x00000000 222,128,50,14 class #128 text [Cancel]
+      item 1038 style 0x50010000 ex 0x00000000 222,145,50,14 class #128 text [&Help]
+drives: the folder's yes
+titles
+  [C:\dir\file.zzq] need 9 got 0 [file.zzq] small 9
+  [file.zzq] need 9 got 0 [file.zzq] small 9
+  [C:\dir\] need 4 got 0 [dir] small 4
+  [C:\] need -1 got -1 [] small -1
+  [a/b.zzq] need 8 got 0 [a/b.zzq] small 8
+  [noext] need 6 got 0 [noext] small 6
+  [x.] need 3 got 0 [x.] small 0
+  [..\up.zzq] need 7 got 0 [up.zzq] small 7
+  [bad|name.zzq] need 13 got 0 [bad|name.zzq] small 13
+  [C:\dir\file.zzq.bak] need 13 got 0 [file.zzq.bak] small 13
+  [] need -10 got -10 [] small -10
+  [C:\dir\fi*le.zzq] need 10 got 0 [fi*le.zzq] small 10
+  [dir\] need 4 got 0 [dir] small 4
+  [\\server\share\f.zzr] need 6 got 0 [f.zzr] small 6
+  [C:file.zzq] need 9 got 0 [file.zzq] small 9
+  [.zzq] need 5 got 0 [.zzq] small 5
+  [a\.] need 2 got 0 [a] small 0
+  [ sp ace .zzq] need 13 got 0 [ sp ace .zzq] small 13
+  [a:b.zzq] need 6 got 0 [b.zzq] small 6
+  [<x>.zzq] need 8 got 0 [<x>.zzq] small 8
+errors
+  size 10
+  returned 0 error 0x00000001
+    file [] title [] offset 0 extension 0 index 1 flags 0x00080020
+    current directory home
+  no hook
+  guard: still open, cancelled
+  returned 0 error 0x00000000
+    file [] title [] offset 0 extension 0 index 1 flags 0x00080020
+    current directory home
+  no hook asked
+  guard: still open, cancelled
+  returned 0 error 0x00000000
+    file [] title [] offset 0 extension 0 index 1 flags 0x00080000
+    current directory home
+open typed
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+    dialog [#32770] [Open] client 420x239 style 0x96c820c4 ex 0x00010501 owner main yes
+      [Static] id 0x00000443 at 11,10,52,23 visible enabled style 0x50020100 ex 0x00000004 [Look &in:]
+      [ComboBox] id 0x00000471 at 54,5,276,27 visible enabled style 0x50010213 ex 0x00000004 [fdtest]
+      look in [Desktop] [My Computer] [<drive>] [fdtest]*
+      [Static] id 0x00000440 at 279,5,411,31 hidden enabled style 0x40000000 ex 0x00000004 []
+      [ToolbarWindow32] id 0x00000440 at 279,5,411,31 visible enabled style 0x50038945 ex 0x00000000 []
+      buttons 4 (40971 image 12 state 0x00000000 style 0x00000000) (40961 image 8 state 0x00000004 style 0x00000000) (40962 image 11 state 0x00000004 style 0x00000000) (40970 image 2 state 0x00000004 style 0x00000080)
+      [ListBox] id 0x00000460 at 6,33,414,171 hidden enabled style 0x40000303 ex 0x00000204 []
+      [SHELLDLL_DefView] id 0x00000461 at 6,33,414,171 visible enabled style 0x56010000 ex 0x00000000 []
+        [SysListView32] id 0x00000001 at 6,33,414,171 visible enabled style 0x5600024c ex 0x00000200 [FolderView]
+      view 3 selected -1 focused 0 items 4 [sub] [alpha.zzq] [beta.zzq] [Delta.zzq]
+      [Static] id 0x00000442 at 8,182,80,195 visible enabled style 0x50020100 ex 0x00000004 [File &name:]
+      [Edit] id 0x00000480 at 81,180,314,200 visible enabled style 0x50010080 ex 0x00000204 []
+      [Static] id 0x00000441 at 8,213,80,226 visible enabled style 0x50020100 ex 0x00000004 [Files of &type:]
+      [ComboBox] id 0x00000470 at 81,210,314,231 visible enabled style 0x50010203 ex 0x00000004 [Zzq files (*.zzq)]
+      items 3 selected 0 [Zzq files (*.zzq)] [Zzr files (*.zzr)] [All files (*.*)]
+      [Button] id 0x00000410 at 81,241,192,257 hidden disabled style 0x48010003 ex 0x00000004 [Open as &read-only]
+      [Button] id 0x00000001 at 333,179,408,202 visible enabled style 0x50010001 ex 0x00000004 [&Open]
+      [Button] id 0x00000002 at 333,208,408,231 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+      [Button] id 0x0000040e at 333,236,408,259 hidden disabled style 0x48010000 ex 0x00000004 [&Help]
+      [#32770] id 0x00000000 at 0,0,0,239 visible enabled style 0x5000044c ex 0x00010000 []
+    focus [Edit] id 0x00000480
+    list view 3 selected -1 focused 0 items 4 [sub] [alpha.zzq] [beta.zzq] [Delta.zzq]
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    CDM_GETFILEPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+  type alpha.zzq
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 10 10 [alpha.zzq] small 10 0x00000061 0x00000000
+    CDM_GETFILEPATH base+11 base+11 [<base>\alpha.zzq] small base+11 0x00000023 0x00000023
+  click Open
+    hook CDN_FILEOK from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 10 10 [alpha.zzq] small 10 0x00000061 0x00000000
+    hook WM_DESTROY
+  returned 1 error 0x00000000
+    file [<base>\alpha.zzq] title [alpha.zzq] offset base+1 extension base+7 index 1 flags 0x00081824
+    current directory [<base>]
+open folder
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+  type sub
+  click Open
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+5 base+5 [<base>\sub] small base+5 0x00000023 0x00000023
+    CDM_GETSPEC 4 4 [sub] small 4 0x00000073 0x00000000
+    hook CDN_SELCHANGE from dialog yes id 0 struct yes index 1
+    hook step 2 visible yes
+    list view 3 selected -1 focused 0 items 1 [inner.zzq]
+    buttons 4 (40971 image 12 state 0x00000004 style 0x00000000) (40961 image 8 state 0x00000004 style 0x00000000) (40962 image 11 state 0x00000004 style 0x00000000) (40970 image 2 state 0x00000004 style 0x00000080)
+    look in [Desktop] [My Computer] [<drive>] [fdtest] [sub]*
+    CDM_GETFOLDERPATH base+5 base+5 [<base>\sub] small base+5 0x00000023 0x00000023
+    CDM_GETSPEC 4 4 [sub] small 4 0x00000073 0x00000000
+    CDM_GETFILEPATH base+9 base+9 [<base>\sub\sub] small base+9 0x00000023 0x00000023
+  type inner.zzq
+  click Open
+    hook CDN_FILEOK from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+5 base+5 [<base>\sub] small base+5 0x00000023 0x00000023
+    CDM_GETSPEC 10 10 [inner.zzq] small 10 0x00000069 0x00000000
+    hook WM_DESTROY
+  returned 1 error 0x00000000
+    file [<base>\sub\inner.zzq] title [inner.zzq] offset base+5 extension base+11 index 1 flags 0x00081824
+    current directory [<base>\sub]
+open missing
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+  type nosuch.zzq
+  click Open
+    hook CDN_SELCHANGE from dialog yes id 0 struct yes index 1
+    message box [#32770] [Open]
+      [nosuch.zzq
+File not found.
+Please verify the correct file name was given.] owner dialog yes
+      [Button] 2 style 0x50030001 [OK]
+      [Static] 20 style 0x50020003
+      [Static] 65535 style 0x50022080
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 11 11 [nosuch.zzq] small 11 0x0000006e 0x00000000
+    CDM_GETFILEPATH base+12 base+12 [<base>\nosuch.zzq] small base+12 0x00000023 0x00000023
+  click Cancel
+    hook WM_DESTROY
+  returned 0 error 0x00000000
+    file [] title [] offset 0 extension 0 index 1 flags 0x00081824
+    current directory home
+open wildcard
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+  type *.zzr
+  click Open
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 6 6 [*.zzr] small 6 0x0000002a 0x00000000
+    hook CDN_SELCHANGE from dialog yes id 0 struct yes index 1
+    hook step 2 visible yes
+    list view 3 selected -1 focused 0 items 2 [sub] [gamma.zzr]
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 6 6 [*.zzr] small 6 0x0000002a 0x00000000
+    CDM_GETFILEPATH base+7 base+7 [<base>\*.zzr] small base+7 0x00000023 0x00000023
+  type al*
+  click Open
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 4 4 [al*] small 4 0x00000061 0x00000000
+    hook CDN_SELCHANGE from dialog yes id 0 struct yes index 1
+    hook step 3 visible yes
+    list view 3 selected -1 focused 0 items 2 [sub] [alpha.zzq]
+  click Cancel
+    hook WM_DESTROY
+  returned 0 error 0x00000000
+    file [] title [] offset 0 extension 0 index 1 flags 0x00080024
+    current directory home
+open type
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+  type list dropped, Down, Enter
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    dropped no
+    index 2
+    hook CDN_SELCHANGE from dialog yes id 0 struct yes index 2
+    hook step 2 visible yes
+    list view 3 selected -1 focused 0 items 2 [sub] [gamma.zzr]
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    CDM_GETFILEPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+  type list dropped, Down, Enter
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 3
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 3
+    dropped no
+    index 3
+    hook CDN_SELCHANGE from dialog yes id 0 struct yes index 3
+    hook step 3 visible yes
+    list view 3 selected -1 focused 0 items 5 [sub] [alpha.zzq] [beta.zzq] [Delta.zzq] [gamma.zzr]
+  type gamma.zzr
+  click Open
+    hook CDN_FILEOK from dialog yes id 0 struct yes index 3
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 10 10 [gamma.zzr] small 10 0x00000067 0x00000000
+    hook WM_DESTROY
+  returned 1 error 0x00000000
+    file [<base>\gamma.zzr] title [gamma.zzr] offset base+1 extension base+7 index 3 flags 0x00081820
+    current directory [<base>]
+open initial
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+    name [beta]
+    ok  [&Open]
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 9 9 [beta.zzq] small 9 0x00000062 0x00000000
+    CDM_GETFILEPATH base+10 base+10 [<base>\beta.zzq] small base+10 0x00000023 0x00000023
+  click Open
+    hook CDN_FILEOK from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 9 9 [beta.zzq] small 9 0x00000062 0x00000000
+    hook WM_DESTROY
+  returned 1 error 0x00000000
+    file [<base>\beta.zzq] title [beta.zzq] offset base+1 extension base+6 index 1 flags 0x00081824
+    current directory [<base>]
+open small buffer
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+    dialog [#32770] [Open] client 420x239 style 0x96c820c4 ex 0x00010501 owner main yes
+      [Static] id 0x00000443 at 11,10,52,23 visible enabled style 0x50020100 ex 0x00000004 [Look &in:]
+      [ComboBox] id 0x00000471 at 54,5,276,27 visible enabled style 0x50010213 ex 0x00000004 [fdtest]
+      look in [Desktop] [My Computer] [<drive>] [fdtest]*
+      [Static] id 0x00000440 at 279,5,411,31 hidden enabled style 0x40000000 ex 0x00000004 []
+      [ToolbarWindow32] id 0x00000440 at 279,5,411,31 visible enabled style 0x50038945 ex 0x00000000 []
+      buttons 4 (40971 image 12 state 0x00000000 style 0x00000000) (40961 image 8 state 0x00000004 style 0x00000000) (40962 image 11 state 0x00000004 style 0x00000000) (40970 image 2 state 0x00000004 style 0x00000080)
+      [ListBox] id 0x00000460 at 6,33,414,171 hidden enabled style 0x40000303 ex 0x00000204 []
+      [SHELLDLL_DefView] id 0x00000461 at 6,33,414,171 visible enabled style 0x56010000 ex 0x00000000 []
+        [SysListView32] id 0x00000001 at 6,33,414,171 visible enabled style 0x5600024c ex 0x00000200 [FolderView]
+      view 3 selected -1 focused 0 items 4 [sub] [alpha.zzq] [beta.zzq] [Delta.zzq]
+      [Static] id 0x00000442 at 8,182,80,195 visible enabled style 0x50020100 ex 0x00000004 [File &name:]
+      [Edit] id 0x00000480 at 81,180,314,200 visible enabled style 0x50010080 ex 0x00000204 []
+      [Static] id 0x00000441 at 8,213,80,226 visible enabled style 0x50020100 ex 0x00000004 [Files of &type:]
+      [ComboBox] id 0x00000470 at 81,210,314,231 visible enabled style 0x50010203 ex 0x00000004 [Zzq files (*.zzq)]
+      items 3 selected 0 [Zzq files (*.zzq)] [Zzr files (*.zzr)] [All files (*.*)]
+      [Button] id 0x00000410 at 81,241,192,257 hidden disabled style 0x48010003 ex 0x00000004 [Open as &read-only]
+      [Button] id 0x00000001 at 333,179,408,202 visible enabled style 0x50010001 ex 0x00000004 [&Open]
+      [Button] id 0x00000002 at 333,208,408,231 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+      [Button] id 0x0000040e at 333,236,408,259 hidden disabled style 0x48010000 ex 0x00000004 [&Help]
+      [#32770] id 0x00000000 at 0,0,0,239 visible enabled style 0x5000044c ex 0x00010000 []
+    focus [Edit] id 0x00000480
+    list view 3 selected -1 focused 0 items 4 [sub] [alpha.zzq] [beta.zzq] [Delta.zzq]
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    CDM_GETFILEPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+  type alpha.zzq
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 10 10 [alpha.zzq] small 10 0x00000061 0x00000000
+    CDM_GETFILEPATH base+11 base+11 [<base>\alpha.zzq] small base+11 0x00000023 0x00000023
+  click Open
+    hook WM_DESTROY
+  returned 0 error 0x00003003
+    file needs base+11 then [] title [alpha.zzq] offset base+1 extension base+7 index 1 flags 0x00081824
+    current directory [<base>]
+save over
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+    dialog [#32770] [Save As] client 420x239 style 0x96c820c4 ex 0x00010501 owner main yes
+      [Static] id 0x00000443 at 11,10,52,23 visible enabled style 0x50020100 ex 0x00000004 [Save &in:]
+      [ComboBox] id 0x00000471 at 54,5,276,27 visible enabled style 0x50010213 ex 0x00000004 [fdtest]
+      look in [Desktop] [My Computer] [<drive>] [fdtest]*
+      [Static] id 0x00000440 at 279,5,411,31 hidden enabled style 0x40000000 ex 0x00000004 []
+      [ToolbarWindow32] id 0x00000440 at 279,5,411,31 visible enabled style 0x50038945 ex 0x00000000 []
+      buttons 4 (40971 image 12 state 0x00000000 style 0x00000000) (40961 image 8 state 0x00000004 style 0x00000000) (40962 image 11 state 0x00000004 style 0x00000000) (40970 image 2 state 0x00000004 style 0x00000080)
+      [ListBox] id 0x00000460 at 6,33,414,171 hidden enabled style 0x40000303 ex 0x00000204 []
+      [SHELLDLL_DefView] id 0x00000461 at 6,33,414,171 visible enabled style 0x56010000 ex 0x00000000 []
+        [SysListView32] id 0x00000001 at 6,33,414,171 visible enabled style 0x5600024c ex 0x00000200 [FolderView]
+      view 3 selected -1 focused 0 items 4 [sub] [alpha.zzq] [beta.zzq] [Delta.zzq]
+      [Static] id 0x00000442 at 8,182,80,195 visible enabled style 0x50020100 ex 0x00000004 [File &name:]
+      [Edit] id 0x00000480 at 81,180,314,200 visible enabled style 0x50010080 ex 0x00000204 []
+      [Static] id 0x00000441 at 8,213,80,226 visible enabled style 0x50020100 ex 0x00000004 [Save as &type:]
+      [ComboBox] id 0x00000470 at 81,210,314,231 visible enabled style 0x50010203 ex 0x00000004 [Zzq files (*.zzq)]
+      items 3 selected 0 [Zzq files (*.zzq)] [Zzr files (*.zzr)] [All files (*.*)]
+      [Button] id 0x00000410 at 81,241,192,257 hidden disabled style 0x48010003 ex 0x00000004 [Open as &read-only]
+      [Button] id 0x00000001 at 333,179,408,202 visible enabled style 0x50010001 ex 0x00000004 [&Save]
+      [Button] id 0x00000002 at 333,208,408,231 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+      [Button] id 0x0000040e at 333,236,408,259 hidden disabled style 0x48010000 ex 0x00000004 [&Help]
+      [#32770] id 0x00000000 at 0,0,0,239 visible enabled style 0x5000044c ex 0x00010000 []
+    focus [Edit] id 0x00000480
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    CDM_GETFILEPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+  type beta
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 5 5 [beta] small 5 0x00000062 0x00000000
+    CDM_GETFILEPATH base+6 base+6 [<base>\beta] small base+6 0x00000023 0x00000023
+  click Save
+    hook CDN_SELCHANGE from dialog yes id 0 struct yes index 1
+    message box [#32770] [Save As]
+      [<base>\beta.zzq already exists.
+Do you want to replace it?] owner dialog yes
+      [Button] 6 style 0x50030000 [&Yes]
+      [Button] 7 style 0x50010001 [&No]
+      [Static] 20 style 0x50020003
+      [Static] 65535 style 0x50022080
+    hook CDN_FILEOK from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 5 5 [beta] small 5 0x00000062 0x00000000
+    hook WM_DESTROY
+  returned 1 error 0x00000000
+    file [<base>\beta.zzq] title [beta.zzq] offset base+1 extension base+6 index 1 flags 0x00080826
+    current directory [<base>]
+save new
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+  type newfile
+  click Save
+    hook CDN_FILEOK from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 8 8 [newfile] small 8 0x0000006e 0x00000000
+    hook WM_DESTROY
+  returned 1 error 0x00000000
+    file [<base>\newfile.zzq] title [newfile.zzq] offset base+1 extension base+9 index 1 flags 0x00080826
+    current directory [<base>]
+save other extension
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+  type notes.zzr
+  click Save
+    hook CDN_FILEOK from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 10 10 [notes.zzr] small 10 0x0000006e 0x00000000
+    hook WM_DESTROY
+  returned 1 error 0x00000000
+    file [<base>\notes.zzr] title [notes.zzr] offset base+1 extension base+7 index 1 flags 0x00080c26
+    current directory [<base>]
+save template
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x44002444
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+    dialog [#32770] [Save As] client 420x255 style 0x96c820c4 ex 0x00010501 owner main yes
+      [Static] id 0x00000443 at 11,10,52,23 visible enabled style 0x50020100 ex 0x00000004 [Save &in:]
+      [ComboBox] id 0x00000471 at 54,5,276,27 visible enabled style 0x50010213 ex 0x00000004 [fdtest]
+      look in [Desktop] [My Computer] [<drive>] [fdtest]*
+      [Static] id 0x00000440 at 279,5,411,31 hidden enabled style 0x40000000 ex 0x00000004 []
+      [ToolbarWindow32] id 0x00000440 at 279,5,411,31 visible enabled style 0x50038945 ex 0x00000000 []
+      buttons 4 (40971 image 12 state 0x00000000 style 0x00000000) (40961 image 8 state 0x00000004 style 0x00000000) (40962 image 11 state 0x00000004 style 0x00000000) (40970 image 2 state 0x00000004 style 0x00000080)
+      [ListBox] id 0x00000460 at 6,33,414,171 hidden enabled style 0x40000303 ex 0x00000204 []
+      [SHELLDLL_DefView] id 0x00000461 at 6,33,414,171 visible enabled style 0x56010000 ex 0x00000000 []
+        [SysListView32] id 0x00000001 at 6,33,414,171 visible enabled style 0x5600024c ex 0x00000200 [FolderView]
+      view 3 selected -1 focused 0 items 4 [sub] [alpha.zzq] [beta.zzq] [Delta.zzq]
+      [Static] id 0x00000442 at 8,182,80,195 visible enabled style 0x50020100 ex 0x00000004 [File &name:]
+      [Edit] id 0x00000480 at 81,180,314,200 visible enabled style 0x50010080 ex 0x00000204 []
+      [Static] id 0x00000441 at 8,213,80,226 visible enabled style 0x50020100 ex 0x00000004 [Save as &type:]
+      [ComboBox] id 0x00000470 at 81,210,314,231 visible enabled style 0x50010203 ex 0x00000004 [Zzq files (*.zzq)]
+      items 3 selected 0 [Zzq files (*.zzq)] [Zzr files (*.zzr)] [All files (*.*)]
+      [Button] id 0x00000410 at 81,241,192,257 hidden disabled style 0x48010003 ex 0x00000004 [Open as &read-only]
+      [Button] id 0x00000001 at 333,179,408,202 visible enabled style 0x50010001 ex 0x00000004 [&Save]
+      [Button] id 0x00000002 at 333,208,408,231 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+      [Button] id 0x0000040e at 333,236,408,259 hidden disabled style 0x48010000 ex 0x00000004 [&Help]
+      [#32770] id 0x00000000 at 0,0,350,255 visible enabled style 0x54002444 ex 0x00010400 []
+        [Button] id 0x00000409 at 102,239,342,255 visible enabled style 0x50010003 ex 0x00000004 [Make this the &default format]
+    focus [Edit] id 0x00000480
+  CDM_HIDECONTROL chx1 hidden disabled
+  CDM_SETCONTROLTEXT IDOK [&Save]
+  CDM_SETCONTROLTEXT stc3
+  CDM_SETDEFEXT txt
+    Keep  [&Save] name label [Name:]
+  type third
+  click Keep
+    hook CDN_FILEOK from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 6 6 [third] small 6 0x00000074 0x00000000
+    hook WM_DESTROY
+  returned 1 error 0x00000000
+    file [<base>\third.txt] title [third.txt] offset base+1 extension base+7 index 1 flags 0x00080466
+    current directory [<base>]
+open cancelled
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+  click Cancel
+    hook WM_DESTROY
+  returned 0 error 0x00000000
+    file [] title [] offset 0 extension 0 index 1 flags 0x00080020
+    current directory home
+destroy

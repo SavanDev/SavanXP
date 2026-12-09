@@ -1,8 +1,11 @@
 // comdlg32.rc -- The templates comdlg32.dll keeps for its dialogs, as
 // Windows XP's has them (fixtures/finddlg and fixtures/fontdlg read them
-// back): 1540 Find and 1541 Replace (FINDDLGORD, REPLACEDLGORD) and 1543
-// Font (FORMATDLGORD31). A program's own template for these dialogs starts
-// from a copy of them.
+// back): 1540 Find and 1541 Replace (FINDDLGORD, REPLACEDLGORD), 1543
+// Font (FORMATDLGORD31) and 1547 Open and Save As (NEWFILEOPENORD). A
+// program's own template for the first three starts from a copy of them.
+// 1547 names ComboBoxEx32, which SSW does not have: the control is not
+// made, as Windows XP drops it for a program passing the 76-byte
+// OPENFILENAMEW. The pictures of Open and Save As (images.py) follow.
 //
 // The typed statements write the classes as ordinals, as Windows does. The
 // numbers are WS_GROUP (0x00020000), WS_TABSTOP (0x00010000),
@@ -75,3 +78,26 @@ BEGIN
     PUSHBUTTON "&Apply", 1026, 231, 48, 45, 14, 0x00020000
     PUSHBUTTON "&Help", 1038, 231, 64, 45, 14, 0x00020000
 END
+
+1547 DIALOG 0, 0, 280, 164
+STYLE 0x92C820C4
+CAPTION "Open"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "Look &in:", 1091, 7, 6, 27, 8, 0x0100
+    COMBOBOX 1137, 36, 3, 148, 300, 0x00210213
+    LTEXT "", 1088, 186, 3, 88, 16, NOT 0x10000000 | NOT 0x00020000
+    LISTBOX 1120, 4, 20, 272, 85, 0x00900303 | NOT 0x10000000
+    LTEXT "File &name:", 1090, 5, 112, 48, 8, 0x0100
+    EDITTEXT 1152, 54, 111, 155, 12, 0x0080
+    CONTROL "", 1148, "ComboBoxEx32", 0x50210042, 54, 111, 155, 150
+    LTEXT "Files of &type:", 1089, 5, 131, 48, 8, 0x0100
+    COMBOBOX 1136, 54, 129, 155, 100, 0x00210003
+    AUTOCHECKBOX "Open as &read-only", 1040, 54, 148, 74, 10
+    DEFPUSHBUTTON "&Open", 1, 222, 110, 50, 14
+    PUSHBUTTON "Cancel", 2, 222, 128, 50, 14
+    PUSHBUTTON "&Help", 1038, 222, 145, 50, 14
+END
+
+800 BITMAP "tools.bmp"
+801 BITMAP "places.bmp"

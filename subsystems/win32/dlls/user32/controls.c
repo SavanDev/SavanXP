@@ -709,6 +709,13 @@ static LRESULT WINAPI static_proc(HWND hwnd, UINT message, WPARAM wParam, LPARAM
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hwnd, &ps);
+        if ((w->style & SS_TYPEMASK) == SS_ICON) {
+            /* There are no icon handles (no STM_SETICON): an icon static
+             * only holds its place and paints nothing, so what its parent
+             * drew there shows (MessageBoxW draws its sign that way). */
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
         prepare(w, dc);
         HBRUSH brush = control_brush(w, dc, WM_CTLCOLORSTATIC);
         RECT r = {0, 0, client_width(w), client_height(w)};

@@ -1,0 +1,9 @@
+// filedlg.exe's resources: its own template for Save As, shaped like
+// WordPad's DEFAULTFORMATDIALOG (style 0x44002444, one check box, no stc32).
+
+100 DIALOGEX 0, 0, 233, 10
+STYLE 0x44002444
+FONT 8, "MS Shell Dlg"
+BEGIN
+    CONTROL "Make this the &default format", 1033, "Button", 0x50010003, 68, 0, 160, 10
+END

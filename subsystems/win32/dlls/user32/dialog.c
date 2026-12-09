@@ -1372,7 +1372,7 @@ int WINAPI MessageBoxW(HWND hWnd, LPCWSTR lpText, LPCWSTR lpCaption, UINT uType)
     b.ok = 1;
     put32(&b, DS_MODALFRAME | DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU);
     put32(&b, 0);
-    put16(&b, (u32)(count + 1));
+    put16(&b, (u32)(count + 1 + icon));
     put16(&b, 0);
     put16(&b, 0);
     put16(&b, (u32)cx);
@@ -1382,14 +1382,19 @@ int WINAPI MessageBoxW(HWND hWnd, LPCWSTR lpText, LPCWSTR lpCaption, UINT uType)
     put_text(&b, lpCaption != NULL ? lpCaption : k_error);
     put16(&b, 8);
     put_text(&b, k_face);
-    put_item(&b, SS_LEFT | SS_NOPREFIX, text_x, 8 + (body_cy - text_cy) / 2, text_cx, text_cy, 0xffff, 0x82,
-             lpText != NULL ? lpText : k_error + 5);
     int x = (cx - buttons_cx) / 2;
     for (int i = 0; i < count; ++i) {
         put_item(&b, BS_PUSHBUTTON | WS_TABSTOP | (i == 0 ? WS_GROUP : 0), x, 8 + body_cy + 8, 50, 14,
                  (UINT)ids[i], 0x80, labels[i]);
         x += 54;
     }
+    /* Windows XP's order and styles (fixtures/filedlg): the buttons, then
+     * the icon's static (id 20) when there is a sign, then the text. */
+    if (icon) {
+        put_item(&b, WS_GROUP | SS_ICON, 11 * 4 / 6, 11 * 8 / 13, 21, 20, 20, 0x82, k_error + 5);
+    }
+    put_item(&b, WS_GROUP | SS_LEFT | SS_EDITCONTROL | SS_NOPREFIX, text_x, 8 + (body_cy - text_cy) / 2, text_cx,
+             text_cy, 0xffff, 0x82, lpText != NULL ? lpText : k_error + 5);
     if (!b.ok) {
         return 0;
     }

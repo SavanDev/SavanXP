@@ -202,6 +202,9 @@ changes not released yet; each released version has its own file in
 - **Win32 programs get the Find, Replace and Font dialogs: `FindTextW`, `ReplaceTextW` and `ChooseFontW` (WP8d).** Dialog
   focus selects an edit's text; radio groups, Up and Down in an edit, a combo box's `WS_BORDER` and `MessageBoxW`'s lone
   OK act as on XP. Fixtures `finddlg.exe`, `fontdlg.exe`. [Common dialogs](docs/userland/WIN32.md#common-dialogs).
+- **Win32 programs get the Open and Save As dialogs: `GetOpenFileNameW`, `GetSaveFileNameW` and `GetFileTitleW` (WP8e).**
+  `comctl32` gains `SysListView32` (list view), `kernel32` `GetLogicalDrives`; `MessageBoxW` orders its children as XP.
+  Fixture `filedlg.exe`. [Open and Save As](docs/userland/WIN32.md#open-and-save-as).
 - **Win32 programs get a RichEdit control: SSW's own `msftedit.dll` with `RICHEDIT50W` (WP7).** Text, lines,
   caret, selections, scrolling, undo and redo, `EN_` notifications, character and paragraph formats (`EM_SETCHARFORMAT`,
   `EM_SETPARAFORMAT`, `EM_SETTARGETDEVICE`) drawn on screen, `EM_STREAMIN`/`EM_STREAMOUT` in text, UTF-16 and RTF,

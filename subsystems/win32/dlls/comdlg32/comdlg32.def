@@ -5,3 +5,6 @@ EXPORTS
     FindTextW
     ReplaceTextW
     ChooseFontW
+    GetOpenFileNameW
+    GetSaveFileNameW
+    GetFileTitleW
