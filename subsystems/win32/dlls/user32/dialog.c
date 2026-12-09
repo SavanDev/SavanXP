@@ -798,7 +798,12 @@ static HWND create_dialog(HINSTANCE instance, const unsigned char *data, u32 siz
     d->base_x = bx;
     d->base_y = by;
     if (owner != 0) {
-        owner = top_of(owner);
+        /* A popup dialog is owned by the top-level window; a child dialog
+         * (WS_CHILD) stays inside the window it was given, which may be a
+         * child itself: the Print dialog's lower part sits in a page. */
+        if ((style & WS_CHILD) == 0) {
+            owner = top_of(owner);
+        }
         d->owner = owner;
         if (modal && (owner->style & WS_DISABLED) == 0) {
             EnableWindow(handle_of(owner), FALSE);

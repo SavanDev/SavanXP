@@ -624,16 +624,25 @@ control and `PropertySheetW`; 8d Find, Replace and Font; 8e Open, Save As,
   did (`win32-harness-test`;
   [WIN32.md](../../userland/WIN32.md#open-and-save-as)). `comctl32`
   gained `SysListView32` in the list view, `kernel32` `GetLogicalDrives`,
-  and `MessageBoxW` Windows XP's order of children. Page Setup,
-  `PrintDlgExW` and the `PrintDlgW` dialog are next.
+  and `MessageBoxW` Windows XP's order of children.
+
+  **8e, Print and Page Setup, done (2026-12-08).** `printdlg.exe` drives
+  `PrintDlgW`, `PrintDlgExW` and `PageSetupDlgW` on a Windows XP RTM with
+  no printer: bad arguments, the default printer, hooks, the question to
+  install a printer and the Print sheet with its empty list; SSW answers
+  byte for byte as XP's `comdlg32.dll` did (`win32-harness-test`;
+  [WIN32.md](../../userland/WIN32.md#print-and-page-setup)). `comctl32`
+  gained the up-down control, driven by the same fixture, and property
+  pages lose `DS_MODALFRAME` and `DS_CONTEXTHELP`; `user32` keeps a child
+  dialog inside the child window it is given.
 - `comdlg32`: `ChooseFontW`; `FindTextW` and `ReplaceTextW`, modeless, with
   `FINDMSGSTRING`; `GetOpenFileNameW` and `GetSaveFileNameW`, drawn here
   (D2), with their list of types, `DEFAULTFORMATDIALOG` appended to Save
   As, `CDM_*` and `CDN_*`; `GetFileTitleW`; `CommDlgExtendedError`;
   `PageSetupDlgW`, `PrintDlgExW` and `PrintDlgW`, which find no printer
   (D3); `PrintDlgW` for the default printer, and `CommDlgExtendedError`,
-  came early with 7a, since WordPad asks it at start-up. Shown, the dialog
-  still has to say there is no printer.
+  came early with 7a, since WordPad asks it at start-up; the rest came
+  with 8e.
 
 **Done when:** a fixture drives each control and dialog by pointer and by
 keyboard and matches Windows XP outside text, as `dialog.exe` did for W5.

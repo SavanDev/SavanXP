@@ -5,7 +5,8 @@
  * loads, as Windows XP's are; InitCommonControlsEx only checks its
  * argument. WP8a is the status bar (status.c); WP8b the toolbar
  * (toolbar.c) and the tooltip (tooltip.c); WP8c the tab control (tab.c)
- * and the property sheet (propsheet.c); WP8e the list view (listview.c).
+ * and the property sheet (propsheet.c); WP8e the list view (listview.c)
+ * and the up-down control (updown.c).
  * Solitaire calls
  * InitCommonControlsEx and uses no common control: its status bar is a
  * class of its own.
@@ -40,7 +41,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         cc_instance = instance;
         if (!cc_register_status(instance) || !cc_register_toolbar(instance) || !cc_register_tooltip(instance) ||
-            !cc_register_tab(instance) || !cc_register_listview(instance)) {
+            !cc_register_tab(instance) || !cc_register_listview(instance) || !cc_register_updown(instance)) {
             return FALSE;
         }
     }

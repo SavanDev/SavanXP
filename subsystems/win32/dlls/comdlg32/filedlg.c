@@ -41,7 +41,7 @@
 /* Posted to the dialog after a type change: CDN_SELCHANGE then. */
 #define FD_TYPE_SETTLED (WM_USER + 50)
 
-static const WCHAR k_view_class[] = L"SHELLDLL_DefView";
+const WCHAR cd_view_class[] = L"SHELLDLL_DefView";
 
 typedef struct entry {
     WCHAR name[MAX_PATH];
@@ -921,7 +921,8 @@ static LRESULT cdm(file_dialog *d, UINT msg, WPARAM w, LPARAM l) {
 /* ---- The folder view ------------------------------------------------------------------------- */
 
 /* SHELLDLL_DefView, the window the list sits in, as Windows XP's shell
- * makes it: it passes the list's notifications to the dialog. */
+ * makes it: it passes the list's notifications to the dialog. The Print
+ * dialog's printer list sits in one too. */
 static LRESULT CALLBACK view_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
     case WM_SIZE: {
@@ -947,16 +948,16 @@ static LRESULT CALLBACK view_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     }
 }
 
-static void register_view(void) {
+void cd_register_view(void) {
     WNDCLASSW wc;
-    if (GetClassInfoW(cd_instance, k_view_class, &wc)) {
+    if (GetClassInfoW(cd_instance, cd_view_class, &wc)) {
         return;
     }
     zero(&wc, sizeof wc);
     wc.lpfnWndProc = view_proc;
     wc.hInstance = cd_instance;
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-    wc.lpszClassName = k_view_class;
+    wc.lpszClassName = cd_view_class;
     RegisterClassW(&wc);
 }
 
@@ -967,7 +968,7 @@ static RECT rect_in_dialog(HWND dialog, HWND control) {
     return r;
 }
 
-static HIMAGELIST load_pictures(int id, int count) {
+HIMAGELIST cd_load_pictures(int id, int count) {
     HIMAGELIST list = ImageList_Create(16, 16, ILC_COLOR24 | ILC_MASK, count, 4);
     HBITMAP strip = LoadBitmapW(cd_instance, MAKEINTRESOURCEW(id));
     if (list != NULL && strip != NULL) {
@@ -989,7 +990,7 @@ static void make_toolbar(file_dialog *d) {
                                  NULL);
     SetWindowPos(d->toolbar, place, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     SendMessageW(d->toolbar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    d->tools = load_pictures(800, 13);
+    d->tools = cd_load_pictures(800, 13);
     SendMessageW(d->toolbar, TB_SETIMAGELIST, 0, (LPARAM)d->tools);
     TBBUTTON buttons[4];
     zero(buttons, sizeof buttons);
@@ -1007,13 +1008,13 @@ static void make_toolbar(file_dialog *d) {
 
 /* The folder view where the template keeps lst1, after it. */
 static void make_view(file_dialog *d) {
-    register_view();
+    cd_register_view();
     HWND place = GetDlgItem(d->dialog, lst1);
     /* lst1 stays a hidden place with a sunken edge, as Windows XP leaves it. */
     SetWindowLongW(place, GWL_STYLE, GetWindowLongW(place, GWL_STYLE) & ~(LONG)(WS_BORDER | WS_HSCROLL));
     SetWindowLongW(place, GWL_EXSTYLE, GetWindowLongW(place, GWL_EXSTYLE) | WS_EX_CLIENTEDGE);
     const RECT r = rect_in_dialog(d->dialog, place);
-    d->view = CreateWindowExW(0, k_view_class, NULL, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_TABSTOP,
+    d->view = CreateWindowExW(0, cd_view_class, NULL, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_TABSTOP,
                               r.left, r.top, r.right - r.left, r.bottom - r.top, d->dialog, (HMENU)(UINT_PTR)lst2,
                               cd_instance, NULL);
     SetWindowPos(d->view, place, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1022,7 +1023,7 @@ static void make_view(file_dialog *d) {
                                   LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS | LVS_EDITLABELS,
                               0, 0, r.right - r.left, r.bottom - r.top, d->view, (HMENU)1, cd_instance, NULL);
     SendMessageW(d->list, WM_SETFONT, SendMessageW(d->dialog, WM_GETFONT, 0, 0), FALSE);
-    d->places = load_pictures(801, 5);
+    d->places = cd_load_pictures(801, 5);
     SendMessageW(d->list, LVM_SETIMAGELIST, LVSIL_SMALL, (LPARAM)d->places);
     SendMessageW(d->list, LVM_SETVIEW, LV_VIEW_LIST, 0);
 }

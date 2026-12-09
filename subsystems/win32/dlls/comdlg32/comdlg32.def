@@ -2,6 +2,8 @@ LIBRARY comdlg32.dll
 EXPORTS
     CommDlgExtendedError
     PrintDlgW
+    PrintDlgExW
+    PageSetupDlgW
     FindTextW
     ReplaceTextW
     ChooseFontW

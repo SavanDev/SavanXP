@@ -22,3 +22,4 @@ EXPORTS
     PropertySheetW
     CreatePropertySheetPageW
     DestroyPropertySheetPage
+    CreateUpDownControl

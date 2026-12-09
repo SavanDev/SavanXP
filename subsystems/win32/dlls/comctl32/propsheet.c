@@ -317,7 +317,11 @@ static int make_page(sheet *s, int index) {
     if (copy == NULL) {
         return 0;
     }
-    set_template_style(copy, WS_POPUP | WS_CAPTION | WS_DISABLED | WS_VISIBLE | WS_SYSMENU | WS_THICKFRAME,
+    /* DS_MODALFRAME and DS_CONTEXTHELP go too, and with them the extended
+     * styles they would give (fixtures/printdlg's General page). */
+    set_template_style(copy,
+                       WS_POPUP | WS_CAPTION | WS_DISABLED | WS_VISIBLE | WS_SYSMENU | WS_THICKFRAME | DS_MODALFRAME |
+                           DS_CONTEXTHELP,
                        WS_CHILD | WS_TABSTOP | DS_CONTROL | DS_3DLOOK, WS_EX_CONTROLPARENT);
     p->hwnd = CreateDialogIndirectParamW(p->data->page.hInstance, (const DLGTEMPLATE *)copy, s->hwnd,
                                          p->data->page.pfnDlgProc, (LPARAM)&p->data->page);

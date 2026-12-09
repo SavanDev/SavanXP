@@ -46,6 +46,9 @@ faces; its output is Windows XP RTM's.
 filedlg.exe drives comdlg32's Open and Save As dialogs and GetFileTitleW
 from the hook's child dialog, in a folder it makes and removes; its output
 is Windows XP RTM's.
+printdlg.exe drives comdlg32's PrintDlgW, PrintDlgExW and PageSetupDlgW with
+no printer installed, answering the question to install one and the Print
+sheet, and comctl32's up-down control; its output is Windows XP RTM's.
 
 With --cards FOLDER it runs only cards.exe, with the user's own cards.dll
 from FOLDER copied next to it in a temporary folder; without the file it
@@ -143,6 +146,7 @@ CASES = [
     ("finddlg.exe", [], "finddlg.out", 0x0, None, False, None),
     ("fontdlg.exe", [], "fontdlg.out", 0x0, None, False, None),
     ("filedlg.exe", [], "filedlg.out", 0x0, None, False, None),
+    ("printdlg.exe", [], "printdlg.out", 0x0, None, False, None),
     ("statusbar.exe", ["ink"], "statusbar-ink.out", 0x0, None, False, None),
 ]
 

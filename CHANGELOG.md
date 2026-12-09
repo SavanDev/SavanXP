@@ -205,6 +205,9 @@ changes not released yet; each released version has its own file in
 - **Win32 programs get the Open and Save As dialogs: `GetOpenFileNameW`, `GetSaveFileNameW` and `GetFileTitleW` (WP8e).**
   `comctl32` gains `SysListView32` (list view), `kernel32` `GetLogicalDrives`; `MessageBoxW` orders its children as XP.
   Fixture `filedlg.exe`. [Open and Save As](docs/userland/WIN32.md#open-and-save-as).
+- **Win32 programs get Print and Page Setup with no printer: `PrintDlgW`'s Print sheet, `PrintDlgExW` and `PageSetupDlgW` (WP8e).**
+  They ask to install a printer and fail, or show an empty Print sheet, as XP without one; `comctl32` gains the up-down
+  control (`CreateUpDownControl`). Fixture `printdlg.exe`. [Print and Page Setup](docs/userland/WIN32.md#print-and-page-setup).
 - **Win32 programs get a RichEdit control: SSW's own `msftedit.dll` with `RICHEDIT50W` (WP7).** Text, lines,
   caret, selections, scrolling, undo and redo, `EN_` notifications, character and paragraph formats (`EM_SETCHARFORMAT`,
   `EM_SETPARAFORMAT`, `EM_SETTARGETDEVICE`) drawn on screen, `EM_STREAMIN`/`EM_STREAMOUT` in text, UTF-16 and RTF,
@@ -669,6 +672,8 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **A Win32 child dialog made with `CreateDialog*` inside a child window stays there.** `user32` used to put it in the
+  top-level window instead; the Print dialog's lower part sits in its page.
 - **`profile.sh setup` downloads the SSLX Alpine profile again.** `alpine.lock` pins the
   versions the Alpine 3.24 mirror serves now, including `busybox-static` 1.37.0-r32.
 - **The Win32 DLLs and test programs link with Debian Clang/LLVM.**

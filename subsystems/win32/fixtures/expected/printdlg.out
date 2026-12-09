@@ -1,0 +1,746 @@
+printdlg.exe
+resource
+  dialog 100
+    template classic style 0x90c820c4 ex 0x00000000 items 13 at 0,0 size 292,198
+      menu [] class [] title [General] font 8 [MS Shell Dlg]
+      item 1072 style 0x50000007 ex 0x00000000 7,7,278,104 class #128 text [Select Printer]
+      item 1073 style 0x40000007 ex 0x00000000 7,118,278,73 class #128 text []
+      item 1000 style 0x40900103 ex 0x00000000 14,17,264,53 class #131 text []
+      item 1004 style 0x50020080 ex 0x00000000 14,76,35,8 class #130 text [Status:]
+      item 1005 style 0x50000880 ex 0x00000000 50,76,114,8 class #129 text []
+      item 1006 style 0x50020080 ex 0x00000000 14,87,35,8 class #130 text [Location:]
+      item 1007 style 0x50000880 ex 0x00000000 50,87,164,8 class #129 text []
+      item 1008 style 0x50020080 ex 0x00000000 14,98,35,8 class #130 text [Comment:]
+      item 1009 style 0x50000880 ex 0x00000000 50,98,164,8 class #129 text []
+      item 1002 style 0x50030003 ex 0x00000000 177,77,47,8 class #128 text [Print to &file]
+      item 1010 style 0x50030000 ex 0x00000000 228,74,50,14 class #128 text [P&references]
+      item 1003 style 0x50030000 ex 0x00000000 228,92,50,14 class #128 text [Fin&d Printer...]
+      item 1011 style 0x40020080 ex 0x00000000 7,65,35,8 class #130 text [Select Printer]
+  dialog 101
+    template classic style 0x90c820c4 ex 0x00000000 items 13 at 0,0 size 292,218
+      menu [] class [] title [General] font 8 [MS Shell Dlg]
+      item 1072 style 0x50000007 ex 0x00000000 7,7,278,104 class #128 text [Select Printer]
+      item 1073 style 0x40000007 ex 0x00000000 7,118,278,93 class #128 text []
+      item 1000 style 0x40900103 ex 0x00000000 14,17,264,53 class #131 text []
+      item 1004 style 0x50020080 ex 0x00000000 14,76,35,8 class #130 text [Status:]
+      item 1005 style 0x5002008c ex 0x00000000 50,76,114,8 class #130 text []
+      item 1006 style 0x50020080 ex 0x00000000 14,87,35,8 class #130 text [Location:]
+      item 1007 style 0x5002008c ex 0x00000000 50,86,164,8 class #130 text []
+      item 1008 style 0x50020080 ex 0x00000000 14,98,35,8 class #130 text [Comment:]
+      item 1009 style 0x5002008c ex 0x00000000 50,96,164,8 class #130 text []
+      item 1002 style 0x50030003 ex 0x00000000 177,77,47,8 class #128 text [Print to &file]
+      item 1010 style 0x50030000 ex 0x00000000 228,74,50,14 class #128 text [P&references]
+      item 1003 style 0x50030000 ex 0x00000000 228,92,50,14 class #128 text [Fin&d Printer...]
+      item 1011 style 0x40020080 ex 0x00000000 7,65,35,8 class #130 text [Select Printer]
+  dialog 1549
+    template classic style 0x40000444 ex 0x00000000 items 13 at 0,0 size 280,75
+      menu [] class [] title [] font 8 [MS Shell Dlg]
+      item 1072 style 0x50020007 ex 0x00000000 0,0,149,73 class #128 text [Page Range]
+      item 1056 style 0x50020004 ex 0x00000000 7,11,58,10 class #128 text [A&ll]
+      item 1057 style 0x50000004 ex 0x00000000 7,24,49,10 class #128 text [Selec&tion]
+      item 1058 style 0x50000004 ex 0x00000000 58,24,58,10 class #128 text [C&urrent Page]
+      item 1059 style 0x50000004 ex 0x00000000 7,38,38,10 class #128 text [Pa&ges:]
+      item 1152 style 0x50830080 ex 0x00000000 58,37,86,12 class #129 text []
+      item 1088 style 0x48020000 ex 0x00000000 6,52,139,18 class #130 text [Enter page numbers and/or page ranges separated by commas.  For example, 1,5-12]
+      item 1089 style 0x48020000 ex 0x00000000 6,52,139,18 class #130 text [Enter either a single page number or a single page range.  For example, 5-12]
+      item 1073 style 0x50020007 ex 0x00000000 159,0,118,73 class #128 text []
+      item 1090 style 0x50020000 ex 0x00000000 164,13,61,10 class #130 text [Number of &copies:]
+      item 1153 style 0x50832000 ex 0x00000000 232,11,25,12 class #129 text []
+      item 1040 style 0x50030003 ex 0x00000000 166,38,35,10 class #128 text [C&ollate]
+      item 1084 style 0x50020203 ex 0x00000000 206,33,67,36 class #130 text []
+sizes 66 84 84
+up-down
+  CreateUpDownControl 0 to 2000 at 1500
+    edit at 20,20 65x20 style 0x50000080 [1,500]
+    up-down at 83,20 17x20 style 0x50000026 []
+    range 0x000007d0 pos 0x000005dc buddy text [1,500]
+  key Up in the edit
+    UDN_DELTAPOS id 301 pos 1500 delta 1
+    WM_VSCROLL SB_THUMBPOSITION 1501 from up-down yes
+    range 0x000007d0 pos 0x000005dd buddy text [1,501]
+  key Down in the edit
+    UDN_DELTAPOS id 301 pos 1501 delta -1
+    WM_VSCROLL SB_THUMBPOSITION 1500 from up-down yes
+    range 0x000007d0 pos 0x000005dc buddy text [1,500]
+  click the upper half
+    UDN_DELTAPOS id 301 pos 1500 delta 1
+    WM_VSCROLL SB_THUMBPOSITION 1501 from up-down yes
+    WM_VSCROLL SB_ENDSCROLL 1501 from up-down yes
+    range 0x000007d0 pos 0x000005dd buddy text [1,501]
+  click the lower half
+    UDN_DELTAPOS id 301 pos 1501 delta -1
+    WM_VSCROLL SB_THUMBPOSITION 1500 from up-down yes
+    WM_VSCROLL SB_ENDSCROLL 1500 from up-down yes
+    range 0x000007d0 pos 0x000005dc buddy text [1,500]
+  UDM_SETPOS 2000, Up
+  key Up at the top
+    UDN_DELTAPOS id 301 pos 2000 delta 1
+    WM_VSCROLL SB_THUMBPOSITION 2000 from up-down yes
+    range 0x000007d0 pos 0x000007d0 buddy text [2,000]
+  text abc
+    range 0x000007d0 pos 0x000107d0 buddy text [abc]
+  text 12
+    range 0x000007d0 pos 0x0000000c buddy text [12]
+  UDM_SETBASE 16 answered 10
+    range 0x000007d0 pos 0x0000000c buddy text [0x000C]
+  UDM_SETPOS 300 answered 0x0000000c
+    range 0x000007d0 pos 0x0000012c buddy text [0x012C]
+  UDM_SETRANGE 5 to 1 (reversed), pos 3
+    range 0x00050001 pos 0x00000003 buddy text [3]
+  key Up
+    UDN_DELTAPOS id 301 pos 3 delta -1
+    WM_VSCROLL SB_THUMBPOSITION 2 from up-down yes
+    range 0x00050001 pos 0x00000002 buddy text [2]
+  UDM_SETPOS 9 answered 0x00000002
+    range 0x00050001 pos 0x00000005 buddy text [5]
+  UDM_GETRANGE32 5 1
+  CreateWindowExW auto buddy, left, wrap: the edit yes
+    edit at 175,20 65x20 style 0x50000000 [0]
+    up-down at 160,20 17x20 style 0x5000009b []
+    range 0x00640000 pos 0x00000000 buddy text [0]
+  UDM_SETRANGE 0 to 3, pos 3
+  click the upper half at the top
+    UDN_DELTAPOS id 303 pos 3 delta 1
+    WM_VSCROLL SB_THUMBPOSITION 0 from up-down yes
+    WM_VSCROLL SB_ENDSCROLL 0 from up-down yes
+    range 0x00000003 pos 0x00000000 buddy text [0]
+  UDM_SETPOS 1234 answered 0x00000000
+    range 0x00001388 pos 0x000004d2 buddy text [1234]
+PrintDlgW size 0
+    returned 0 error 0x00000001
+    devmode no devnames no dc no flags 0x00000000 pages 2-3 of 1-9 copies 1
+PrintDlgW default
+    returned 0 error 0x00001008
+    devmode no devnames no dc no flags 0x00000400 pages 2-3 of 1-9 copies 1
+PrintDlgW default with a devmode
+    returned 0 error 0x00001003
+    devmode yes devnames no dc no flags 0x00000400 pages 2-3 of 1-9 copies 1
+PrintDlgW default, no warning
+    returned 0 error 0x00001008
+    devmode no devnames no dc no flags 0x00000480 pages 2-3 of 1-9 copies 1
+PrintDlgW hook asked, none given
+    returned 0 error 0x0000000b
+    devmode no devnames no dc no flags 0x00001080 pages 2-3 of 1-9 copies 1
+PrintDlgW as WordPad prints
+    message box [printdlg] owner main yes
+      [Button] 6 style 0x50030001 [&Yes]
+      [Button] 7 style 0x50010000 [&No]
+      [Static] 20 style 0x50020003 []
+      [Static] 65535 style 0x50022080 [Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Do you want to install a printer now?]
+    focus 6
+    answered No
+    message box [printdlg] owner main yes
+      [Button] 6 style 0x50030001 [&Yes]
+      [Button] 7 style 0x50010000 [&No]
+      [Static] 20 style 0x50020003 []
+      [Static] 65535 style 0x50022080 [Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Do you want to install a printer now?]
+    focus 6
+    answered No
+    returned 0 error 0x00001008
+    devmode no devnames no dc no flags 0x00141004 pages 2-3 of 1-9 copies 1
+PrintDlgW plain
+    message box [Print] owner main no owner [#32770] [Print] visible
+      [Button] 6 style 0x50030001 [&Yes]
+      [Button] 7 style 0x50010000 [&No]
+      [Static] 20 style 0x50020003 []
+      [Static] 65535 style 0x50022080 [Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Do you want to install a printer now?]
+    focus 6
+    answered No
+    window [#32770] [Print] owner main yes client 458x391 style 0x96c820c4 ex 0x00010501
+      [#32770] 0 at 10,29 438x322 visible enabled style 0x50010444 ex 0x00010000 [General]
+        [SHELLDLL_DefView] 1001 at 21,28 396x86 visible enabled style 0x56010000 ex 0x00000000 []
+          [Static] 1011 at 11,106 53x13 hidden enabled style 0x40020080 ex 0x00000004 [Select Printer]
+          [SysListView32] 1 at 0,0 396x86 visible enabled style 0x56000b4c ex 0x00000200 [FolderView]
+            items 1 [Add Printer]
+        [Button] 1072 at 11,11 417x169 visible enabled style 0x50000007 ex 0x00000004 [Select Printer]
+        [Button] 1073 at 11,192 417x119 hidden enabled style 0x40000007 ex 0x00000004 []
+        [ListBox] 1000 at 21,28 396x86 hidden enabled style 0x40000103 ex 0x00000204 []
+        [Static] 1004 at 21,124 53x13 visible enabled style 0x50020080 ex 0x00000004 [Status:]
+        [Edit] 1005 at 75,124 171x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1006 at 21,141 53x13 visible enabled style 0x50020080 ex 0x00000004 [Location:]
+        [Edit] 1007 at 75,141 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1008 at 21,159 53x13 visible enabled style 0x50020080 ex 0x00000004 [Comment:]
+        [Edit] 1009 at 75,159 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Button] 1002 at 266,125 71x13 visible disabled style 0x58030003 ex 0x00000004 [Print to &file]
+        [Button] 1010 at 342,120 75x23 visible disabled style 0x58030000 ex 0x00000004 [P&references]
+        [Button] 1003 at 342,150 75x23 visible enabled style 0x50030000 ex 0x00000004 [Fin&d Printer...]
+        [#32770] 0 at 11,192 417x119 visible enabled style 0x50000444 ex 0x00010000 []
+          [Button] 1072 at 0,0 224x119 visible enabled style 0x50020007 ex 0x00000004 [Page Range]
+          [Button] 1056 at 11,18 87x16 visible disabled style 0x58030004 ex 0x00000004 [A&ll]
+          [Button] 1057 at 11,39 74x16 visible disabled style 0x58000004 ex 0x00000004 [Selec&tion]
+          [Button] 1058 at 87,39 87x16 visible disabled style 0x58000004 ex 0x00000004 [C&urrent Page]
+          [Button] 1059 at 11,62 57x16 visible disabled style 0x58000004 ex 0x00000004 [Pa&ges:]
+          [Edit] 1152 at 87,60 129x20 visible disabled style 0x58030080 ex 0x00000204 [2-3]
+          [Static] 1088 at 9,85 209x29 hidden disabled style 0x48020000 ex 0x00000004 [Enter page numbers and/or page ranges separated by commas.  For example, 1,5-12]
+          [Static] 1089 at 9,85 209x29 visible enabled style 0x50020000 ex 0x00000004 [Enter either a single page number or a single page range.  For example, 5-12]
+          [Button] 1073 at 239,0 177x119 visible enabled style 0x50020007 ex 0x00000004 []
+          [Static] 1090 at 246,21 92x16 visible enabled style 0x50020000 ex 0x00000004 [Number of &copies:]
+          [Edit] 1153 at 339,18 32x20 visible disabled style 0x58032000 ex 0x00000204 [1]
+          [Button] 1040 at 249,62 53x16 visible disabled style 0x58030003 ex 0x00000004 [C&ollate]
+          [Static] 1084 at 309,54 101x59 visible enabled style 0x50020203 ex 0x00000004 []
+          [msctls_updown32] 9999 at 369,18 17x20 visible disabled style 0x580000a6 ex 0x00000000 []
+      [Button] 1 at 296,361 75x23 visible disabled style 0x58030000 ex 0x00000004 [&Print]
+      [Button] 2 at 377,361 75x23 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+      [Button] 12321 at 458,361 75x23 hidden disabled style 0x48010000 ex 0x00000004 [&Apply]
+      [Button] 9 at 458,361 75x23 hidden enabled style 0x40030000 ex 0x00000004 [Help]
+      [SysTabControl32] 12320 at 6,7 446x348 visible enabled style 0x54030200 ex 0x00000004 []
+    focus [SysListView32] 1
+    answered Cancel
+    returned 0 error 0x00000000
+    devmode no devnames no dc no flags 0x00000000 pages 2-3 of 1-9 copies 1
+PrintDlgW no warning
+    window [#32770] [Print] owner main yes client 458x391 style 0x96c820c4 ex 0x00010501
+      [#32770] 0 at 10,29 438x322 visible enabled style 0x50010444 ex 0x00010000 [General]
+        [SHELLDLL_DefView] 1001 at 21,28 396x86 visible enabled style 0x56010000 ex 0x00000000 []
+          [Static] 1011 at 11,106 53x13 hidden enabled style 0x40020080 ex 0x00000004 [Select Printer]
+          [SysListView32] 1 at 0,0 396x86 visible enabled style 0x56000b4c ex 0x00000200 [FolderView]
+            items 1 [Add Printer]
+        [Button] 1072 at 11,11 417x169 visible enabled style 0x50000007 ex 0x00000004 [Select Printer]
+        [Button] 1073 at 11,192 417x119 hidden enabled style 0x40000007 ex 0x00000004 []
+        [ListBox] 1000 at 21,28 396x86 hidden enabled style 0x40000103 ex 0x00000204 []
+        [Static] 1004 at 21,124 53x13 visible enabled style 0x50020080 ex 0x00000004 [Status:]
+        [Edit] 1005 at 75,124 171x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1006 at 21,141 53x13 visible enabled style 0x50020080 ex 0x00000004 [Location:]
+        [Edit] 1007 at 75,141 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1008 at 21,159 53x13 visible enabled style 0x50020080 ex 0x00000004 [Comment:]
+        [Edit] 1009 at 75,159 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Button] 1002 at 266,125 71x13 visible disabled style 0x58030003 ex 0x00000004 [Print to &file]
+        [Button] 1010 at 342,120 75x23 visible disabled style 0x58030000 ex 0x00000004 [P&references]
+        [Button] 1003 at 342,150 75x23 visible enabled style 0x50030000 ex 0x00000004 [Fin&d Printer...]
+        [#32770] 0 at 11,192 417x119 visible enabled style 0x50000444 ex 0x00010000 []
+          [Button] 1072 at 0,0 224x119 visible enabled style 0x50020007 ex 0x00000004 [Page Range]
+          [Button] 1056 at 11,18 87x16 visible disabled style 0x58030004 ex 0x00000004 [A&ll]
+          [Button] 1057 at 11,39 74x16 visible disabled style 0x58000004 ex 0x00000004 [Selec&tion]
+          [Button] 1058 at 87,39 87x16 visible disabled style 0x58000004 ex 0x00000004 [C&urrent Page]
+          [Button] 1059 at 11,62 57x16 visible disabled style 0x58000004 ex 0x00000004 [Pa&ges:]
+          [Edit] 1152 at 87,60 129x20 visible disabled style 0x58030080 ex 0x00000204 [2-3]
+          [Static] 1088 at 9,85 209x29 hidden disabled style 0x48020000 ex 0x00000004 [Enter page numbers and/or page ranges separated by commas.  For example, 1,5-12]
+          [Static] 1089 at 9,85 209x29 visible enabled style 0x50020000 ex 0x00000004 [Enter either a single page number or a single page range.  For example, 5-12]
+          [Button] 1073 at 239,0 177x119 visible enabled style 0x50020007 ex 0x00000004 []
+          [Static] 1090 at 246,21 92x16 visible enabled style 0x50020000 ex 0x00000004 [Number of &copies:]
+          [Edit] 1153 at 339,18 32x20 visible disabled style 0x58032000 ex 0x00000204 [1]
+          [Button] 1040 at 249,62 53x16 visible disabled style 0x58030003 ex 0x00000004 [C&ollate]
+          [Static] 1084 at 309,54 101x59 visible enabled style 0x50020203 ex 0x00000004 []
+          [msctls_updown32] 9999 at 369,18 17x20 visible disabled style 0x580000a6 ex 0x00000000 []
+      [Button] 1 at 296,361 75x23 visible disabled style 0x58030001 ex 0x00000004 [&Print]
+      [Button] 2 at 377,361 75x23 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+      [Button] 12321 at 458,361 75x23 hidden disabled style 0x48010000 ex 0x00000004 [&Apply]
+      [Button] 9 at 458,361 75x23 hidden enabled style 0x40030000 ex 0x00000004 [Help]
+      [SysTabControl32] 12320 at 6,7 446x348 visible enabled style 0x54030200 ex 0x00000004 []
+    focus [SysListView32] 1
+    answered Cancel
+    returned 0 error 0x00000000
+    devmode no devnames no dc no flags 0x00000080 pages 2-3 of 1-9 copies 1
+PrintDlgW print hook, no warning
+    returned 0 error 0x00001008
+    devmode no devnames no dc no flags 0x00001080 pages 2-3 of 1-9 copies 1
+PrintDlgW no owner
+    message box [Printing Error] owner main no
+      [Button] 6 style 0x50030001 [&Yes]
+      [Button] 7 style 0x50010000 [&No]
+      [Static] 20 style 0x50020003 []
+      [Static] 65535 style 0x50022080 [Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Do you want to install a printer now?]
+    focus 6
+    answered No
+    message box [Printing Error] owner main no
+      [Button] 6 style 0x50030001 [&Yes]
+      [Button] 7 style 0x50010000 [&No]
+      [Static] 20 style 0x50020003 []
+      [Static] 65535 style 0x50022080 [Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Do you want to install a printer now?]
+    focus 6
+    answered No
+    returned 0 error 0x00001008
+    devmode no devnames no dc no flags 0x00000000 pages 2-3 of 1-9 copies 1
+PrintDlgW setup
+    message box [printdlg] owner main yes
+      [Button] 6 style 0x50030001 [&Yes]
+      [Button] 7 style 0x50010000 [&No]
+      [Static] 20 style 0x50020003 []
+      [Static] 65535 style 0x50022080 [Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Do you want to install a printer now?]
+    focus 6
+    answered No
+    returned 0 error 0x00001008
+    devmode no devnames no dc no flags 0x00002040 pages 2-3 of 1-9 copies 1
+PrintDlgW setup, no warning
+    returned 0 error 0x00001008
+    devmode no devnames no dc no flags 0x000000c0 pages 2-3 of 1-9 copies 1
+PrintDlgW return dc
+    message box [Print] owner main no owner [#32770] [Print] visible
+      [Button] 6 style 0x50030001 [&Yes]
+      [Button] 7 style 0x50010000 [&No]
+      [Static] 20 style 0x50020003 []
+      [Static] 65535 style 0x50022080 [Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Do you want to install a printer now?]
+    focus 6
+    answered No
+    window [#32770] [Print] owner main yes client 458x391 style 0x96c820c4 ex 0x00010501
+      [#32770] 0 at 10,29 438x322 visible enabled style 0x50010444 ex 0x00010000 [General]
+        [SHELLDLL_DefView] 1001 at 21,28 396x86 visible enabled style 0x56010000 ex 0x00000000 []
+          [Static] 1011 at 11,106 53x13 hidden enabled style 0x40020080 ex 0x00000004 [Select Printer]
+          [SysListView32] 1 at 0,0 396x86 visible enabled style 0x56000b4c ex 0x00000200 [FolderView]
+            items 1 [Add Printer]
+        [Button] 1072 at 11,11 417x169 visible enabled style 0x50000007 ex 0x00000004 [Select Printer]
+        [Button] 1073 at 11,192 417x119 hidden enabled style 0x40000007 ex 0x00000004 []
+        [ListBox] 1000 at 21,28 396x86 hidden enabled style 0x40000103 ex 0x00000204 []
+        [Static] 1004 at 21,124 53x13 visible enabled style 0x50020080 ex 0x00000004 [Status:]
+        [Edit] 1005 at 75,124 171x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1006 at 21,141 53x13 visible enabled style 0x50020080 ex 0x00000004 [Location:]
+        [Edit] 1007 at 75,141 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1008 at 21,159 53x13 visible enabled style 0x50020080 ex 0x00000004 [Comment:]
+        [Edit] 1009 at 75,159 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Button] 1002 at 266,125 71x13 visible disabled style 0x58030003 ex 0x00000004 [Print to &file]
+        [Button] 1010 at 342,120 75x23 visible disabled style 0x58030000 ex 0x00000004 [P&references]
+        [Button] 1003 at 342,150 75x23 visible enabled style 0x50030000 ex 0x00000004 [Fin&d Printer...]
+        [#32770] 0 at 11,192 417x119 visible enabled style 0x50000444 ex 0x00010000 []
+          [Button] 1072 at 0,0 224x119 visible enabled style 0x50020007 ex 0x00000004 [Page Range]
+          [Button] 1056 at 11,18 87x16 visible disabled style 0x58030004 ex 0x00000004 [A&ll]
+          [Button] 1057 at 11,39 74x16 visible disabled style 0x58000004 ex 0x00000004 [Selec&tion]
+          [Button] 1058 at 87,39 87x16 visible disabled style 0x58000004 ex 0x00000004 [C&urrent Page]
+          [Button] 1059 at 11,62 57x16 visible disabled style 0x58000004 ex 0x00000004 [Pa&ges:]
+          [Edit] 1152 at 87,60 129x20 visible disabled style 0x58030080 ex 0x00000204 [2-3]
+          [Static] 1088 at 9,85 209x29 hidden disabled style 0x48020000 ex 0x00000004 [Enter page numbers and/or page ranges separated by commas.  For example, 1,5-12]
+          [Static] 1089 at 9,85 209x29 visible enabled style 0x50020000 ex 0x00000004 [Enter either a single page number or a single page range.  For example, 5-12]
+          [Button] 1073 at 239,0 177x119 visible enabled style 0x50020007 ex 0x00000004 []
+          [Static] 1090 at 246,21 92x16 visible enabled style 0x50020000 ex 0x00000004 [Number of &copies:]
+          [Edit] 1153 at 339,18 32x20 visible disabled style 0x58032000 ex 0x00000204 [1]
+          [Button] 1040 at 249,62 53x16 visible disabled style 0x58030003 ex 0x00000004 [C&ollate]
+          [Static] 1084 at 309,54 101x59 visible enabled style 0x50020203 ex 0x00000004 []
+          [msctls_updown32] 9999 at 369,18 17x20 visible disabled style 0x580000a6 ex 0x00000000 []
+      [Button] 1 at 296,361 75x23 visible disabled style 0x58030000 ex 0x00000004 [&Print]
+      [Button] 2 at 377,361 75x23 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+      [Button] 12321 at 458,361 75x23 hidden disabled style 0x48010000 ex 0x00000004 [&Apply]
+      [Button] 9 at 458,361 75x23 hidden enabled style 0x40030000 ex 0x00000004 [Help]
+      [SysTabControl32] 12320 at 6,7 446x348 visible enabled style 0x54030200 ex 0x00000004 []
+    focus [SysListView32] 1
+    answered Cancel
+    returned 0 error 0x00000000
+    devmode no devnames no dc no flags 0x00000100 pages 2-3 of 1-9 copies 1
+PageSetupDlgW size 0
+    returned 0 error 0x00000001
+    devmode no devnames no flags 0x00000000 paper 0x0 min 0,0,0,0 margins 1250,1000,1250,1000
+PageSetupDlgW default
+    message box [printdlg] owner main yes
+      [Button] 6 style 0x50030001 [&Yes]
+      [Button] 7 style 0x50010000 [&No]
+      [Static] 20 style 0x50020003 []
+      [Static] 65535 style 0x50022080 [Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Do you want to install a printer now?]
+    focus 6
+    answered No
+    returned 0 error 0x00001008
+    devmode no devnames no flags 0x00000400 paper 0x0 min 0,0,0,0 margins 1250,1000,1250,1000
+PageSetupDlgW default, no warning
+    returned 0 error 0x00001008
+    devmode no devnames no flags 0x00000480 paper 0x0 min 0,0,0,0 margins 1250,1000,1250,1000
+PageSetupDlgW as WordPad sets it up
+    message box [printdlg] owner main yes
+      [Button] 6 style 0x50030001 [&Yes]
+      [Button] 7 style 0x50010000 [&No]
+      [Static] 20 style 0x50020003 []
+      [Static] 65535 style 0x50022080 [Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Do you want to install a printer now?]
+    focus 6
+    answered No
+    returned 0 error 0x00001008
+    devmode no devnames no flags 0x00002006 paper 0x0 min 0,0,0,0 margins 1250,1000,1250,1000
+PageSetupDlgW no warning
+    returned 0 error 0x00001008
+    devmode no devnames no flags 0x00000082 paper 0x0 min 0,0,0,0 margins 1250,1000,1250,1000
+PageSetupDlgW hook asked, none given
+    returned 0 error 0x0000000b
+    devmode no devnames no flags 0x00002080 paper 0x0 min 0,0,0,0 margins 1250,1000,1250,1000
+PrintDlgExW size 0, before OLE
+    returned 0x80070057 error 0x0000000b action 7
+    devmode no devnames no dc no flags 0x00000000 ranges 1 2-3 copies 1
+PrintDlgExW no owner, before OLE
+    returned 0x80070006 error 0x0000000b action 7
+    devmode no devnames no dc no flags 0x00000000 ranges 1 2-3 copies 1
+PrintDlgExW before OLE
+    returned 0x80070057 error 0x0000000b action 7
+    devmode no devnames no dc no flags 0x00000004 ranges 1 2-3 copies 1
+OleInitialize 0x00000000
+PrintDlgExW size 0
+    returned 0x80070057 error 0x0000000b action 7
+    devmode no devnames no dc no flags 0x00000000 ranges 1 2-3 copies 1
+PrintDlgExW no owner
+    returned 0x80070006 error 0x0000000b action 7
+    devmode no devnames no dc no flags 0x00000000 ranges 1 2-3 copies 1
+PrintDlgExW default
+    returned 0x80070057 error 0x0000000b action 7
+    devmode no devnames no dc no flags 0x00000400 ranges 1 2-3 copies 1
+PrintDlgExW dialog
+    returned 0x80070057 error 0x0000000b action 7
+    devmode no devnames no dc no flags 0x00000004 ranges 1 2-3 copies 1
+PrintDlgExW dialog, no warning
+    returned 0x80070057 error 0x0000000b action 7
+    devmode no devnames no dc no flags 0x00000084 ranges 1 2-3 copies 1
+PrintDlgExW bare no page numbers
+    message box [Print] owner main no owner [#32770] [Print] visible
+      [Button] 6 style 0x50030001 [&Yes]
+      [Button] 7 style 0x50010000 [&No]
+      [Static] 20 style 0x50020003 []
+      [Static] 65535 style 0x50022080 [Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Do you want to install a printer now?]
+    focus 6
+    answered No
+    window [#32770] [Print] owner main yes client 458x391 style 0x96c820c4 ex 0x00010501
+      [#32770] 0 at 10,29 438x322 visible enabled style 0x50010444 ex 0x00010000 [General]
+        [SHELLDLL_DefView] 1001 at 21,28 396x86 visible enabled style 0x56010000 ex 0x00000000 []
+          [Static] 1011 at 11,106 53x13 hidden enabled style 0x40020080 ex 0x00000004 [Select Printer]
+          [SysListView32] 1 at 0,0 396x86 visible enabled style 0x56000b4c ex 0x00000200 [FolderView]
+            items 1 [Add Printer]
+        [Button] 1072 at 11,11 417x169 visible enabled style 0x50000007 ex 0x00000004 [Select Printer]
+        [Button] 1073 at 11,192 417x119 hidden enabled style 0x40000007 ex 0x00000004 []
+        [ListBox] 1000 at 21,28 396x86 hidden enabled style 0x40000103 ex 0x00000204 []
+        [Static] 1004 at 21,124 53x13 visible enabled style 0x50020080 ex 0x00000004 [Status:]
+        [Edit] 1005 at 75,124 171x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1006 at 21,141 53x13 visible enabled style 0x50020080 ex 0x00000004 [Location:]
+        [Edit] 1007 at 75,141 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1008 at 21,159 53x13 visible enabled style 0x50020080 ex 0x00000004 [Comment:]
+        [Edit] 1009 at 75,159 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Button] 1002 at 266,125 71x13 visible disabled style 0x58030003 ex 0x00000004 [Print to &file]
+        [Button] 1010 at 342,120 75x23 visible disabled style 0x58030000 ex 0x00000004 [P&references]
+        [Button] 1003 at 342,150 75x23 visible enabled style 0x50030000 ex 0x00000004 [Fin&d Printer...]
+        [#32770] 0 at 11,192 417x119 visible enabled style 0x50000444 ex 0x00010000 []
+          [Button] 1072 at 0,0 224x119 visible enabled style 0x50020007 ex 0x00000004 [Page Range]
+          [Button] 1056 at 11,18 87x16 visible disabled style 0x58030004 ex 0x00000004 [A&ll]
+          [Button] 1057 at 11,39 74x16 visible disabled style 0x58000004 ex 0x00000004 [Selec&tion]
+          [Button] 1058 at 87,39 87x16 visible disabled style 0x58000004 ex 0x00000004 [C&urrent Page]
+          [Button] 1059 at 11,62 57x16 visible disabled style 0x58000004 ex 0x00000004 [Pa&ges:]
+          [Edit] 1152 at 87,60 129x20 visible disabled style 0x58030080 ex 0x00000204 []
+          [Static] 1088 at 9,85 209x29 hidden disabled style 0x48020000 ex 0x00000004 [Enter page numbers and/or page ranges separated by commas.  For example, 1,5-12]
+          [Static] 1089 at 9,85 209x29 hidden disabled style 0x48020000 ex 0x00000004 [Enter either a single page number or a single page range.  For example, 5-12]
+          [Button] 1073 at 239,0 177x119 visible enabled style 0x50020007 ex 0x00000004 []
+          [Static] 1090 at 246,21 92x16 visible enabled style 0x50020000 ex 0x00000004 [Number of &copies:]
+          [Edit] 1153 at 339,18 32x20 visible disabled style 0x58032000 ex 0x00000204 [1]
+          [Button] 1040 at 249,62 53x16 visible disabled style 0x58030003 ex 0x00000004 [C&ollate]
+          [Static] 1084 at 309,54 101x59 visible enabled style 0x50020203 ex 0x00000004 []
+          [msctls_updown32] 9999 at 369,18 17x20 visible disabled style 0x580000a6 ex 0x00000000 []
+      [Button] 1 at 215,361 75x23 visible disabled style 0x58030000 ex 0x00000004 [&Print]
+      [Button] 2 at 296,361 75x23 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+      [Button] 12321 at 377,361 75x23 visible disabled style 0x58010000 ex 0x00000004 [&Apply]
+      [Button] 9 at 458,361 75x23 hidden enabled style 0x40030000 ex 0x00000004 [Help]
+      [SysTabControl32] 12320 at 6,7 446x348 visible enabled style 0x54030200 ex 0x00000004 []
+    focus [SysListView32] 1
+    answered Cancel
+    returned 0x00000000 action 0 flags 0x00000008 dc no
+PrintDlgExW one range 2-3
+    window [#32770] [Print] owner main yes client 458x391 style 0x96c820c4 ex 0x00010501
+      [#32770] 0 at 10,29 438x322 visible enabled style 0x50010444 ex 0x00010000 [General]
+        [SHELLDLL_DefView] 1001 at 21,28 396x86 visible enabled style 0x56010000 ex 0x00000000 []
+          [Static] 1011 at 11,106 53x13 hidden enabled style 0x40020080 ex 0x00000004 [Select Printer]
+          [SysListView32] 1 at 0,0 396x86 visible enabled style 0x56000b4c ex 0x00000200 [FolderView]
+            items 1 [Add Printer]
+        [Button] 1072 at 11,11 417x169 visible enabled style 0x50000007 ex 0x00000004 [Select Printer]
+        [Button] 1073 at 11,192 417x119 hidden enabled style 0x40000007 ex 0x00000004 []
+        [ListBox] 1000 at 21,28 396x86 hidden enabled style 0x40000103 ex 0x00000204 []
+        [Static] 1004 at 21,124 53x13 visible enabled style 0x50020080 ex 0x00000004 [Status:]
+        [Edit] 1005 at 75,124 171x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1006 at 21,141 53x13 visible enabled style 0x50020080 ex 0x00000004 [Location:]
+        [Edit] 1007 at 75,141 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1008 at 21,159 53x13 visible enabled style 0x50020080 ex 0x00000004 [Comment:]
+        [Edit] 1009 at 75,159 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Button] 1002 at 266,125 71x13 visible disabled style 0x58030003 ex 0x00000004 [Print to &file]
+        [Button] 1010 at 342,120 75x23 visible disabled style 0x58030000 ex 0x00000004 [P&references]
+        [Button] 1003 at 342,150 75x23 visible enabled style 0x50030000 ex 0x00000004 [Fin&d Printer...]
+        [#32770] 0 at 11,192 417x119 visible enabled style 0x50000444 ex 0x00010000 []
+          [Button] 1072 at 0,0 224x119 visible enabled style 0x50020007 ex 0x00000004 [Page Range]
+          [Button] 1056 at 11,18 87x16 visible disabled style 0x58030004 ex 0x00000004 [A&ll]
+          [Button] 1057 at 11,39 74x16 visible disabled style 0x58000004 ex 0x00000004 [Selec&tion]
+          [Button] 1058 at 87,39 87x16 visible disabled style 0x58000004 ex 0x00000004 [C&urrent Page]
+          [Button] 1059 at 11,62 57x16 visible disabled style 0x58000004 ex 0x00000004 [Pa&ges:]
+          [Edit] 1152 at 87,60 129x20 visible disabled style 0x58030080 ex 0x00000204 [2-3]
+          [Static] 1088 at 9,85 209x29 visible enabled style 0x50020000 ex 0x00000004 [Enter page numbers and/or page ranges separated by commas.  For example, 1,5-12]
+          [Static] 1089 at 9,85 209x29 hidden disabled style 0x48020000 ex 0x00000004 [Enter either a single page number or a single page range.  For example, 5-12]
+          [Button] 1073 at 239,0 177x119 visible enabled style 0x50020007 ex 0x00000004 []
+          [Static] 1090 at 246,21 92x16 visible enabled style 0x50020000 ex 0x00000004 [Number of &copies:]
+          [Edit] 1153 at 339,18 32x20 visible disabled style 0x58032000 ex 0x00000204 [1]
+          [Button] 1040 at 249,62 53x16 visible disabled style 0x58030003 ex 0x00000004 [C&ollate]
+          [Static] 1084 at 309,54 101x59 visible enabled style 0x50020203 ex 0x00000004 []
+          [msctls_updown32] 9999 at 369,18 17x20 visible disabled style 0x580000a6 ex 0x00000000 []
+      [Button] 1 at 215,361 75x23 visible disabled style 0x58030001 ex 0x00000004 [&Print]
+      [Button] 2 at 296,361 75x23 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+      [Button] 12321 at 377,361 75x23 visible disabled style 0x58010000 ex 0x00000004 [&Apply]
+      [Button] 9 at 458,361 75x23 hidden enabled style 0x40030000 ex 0x00000004 [Help]
+      [SysTabControl32] 12320 at 6,7 446x348 visible enabled style 0x54030200 ex 0x00000004 []
+    focus [SysListView32] 1
+    answered Cancel
+    returned 0x00000000 action 0 ranges 1
+PrintDlgExW one range 2-3, page numbers
+    window [#32770] [Print] owner main yes client 458x391 style 0x96c820c4 ex 0x00010501
+      [#32770] 0 at 10,29 438x322 visible enabled style 0x50010444 ex 0x00010000 [General]
+        [SHELLDLL_DefView] 1001 at 21,28 396x86 visible enabled style 0x56010000 ex 0x00000000 []
+          [Static] 1011 at 11,106 53x13 hidden enabled style 0x40020080 ex 0x00000004 [Select Printer]
+          [SysListView32] 1 at 0,0 396x86 visible enabled style 0x56000b4c ex 0x00000200 [FolderView]
+            items 1 [Add Printer]
+        [Button] 1072 at 11,11 417x169 visible enabled style 0x50000007 ex 0x00000004 [Select Printer]
+        [Button] 1073 at 11,192 417x119 hidden enabled style 0x40000007 ex 0x00000004 []
+        [ListBox] 1000 at 21,28 396x86 hidden enabled style 0x40000103 ex 0x00000204 []
+        [Static] 1004 at 21,124 53x13 visible enabled style 0x50020080 ex 0x00000004 [Status:]
+        [Edit] 1005 at 75,124 171x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1006 at 21,141 53x13 visible enabled style 0x50020080 ex 0x00000004 [Location:]
+        [Edit] 1007 at 75,141 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1008 at 21,159 53x13 visible enabled style 0x50020080 ex 0x00000004 [Comment:]
+        [Edit] 1009 at 75,159 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Button] 1002 at 266,125 71x13 visible disabled style 0x58030003 ex 0x00000004 [Print to &file]
+        [Button] 1010 at 342,120 75x23 visible disabled style 0x58030000 ex 0x00000004 [P&references]
+        [Button] 1003 at 342,150 75x23 visible enabled style 0x50030000 ex 0x00000004 [Fin&d Printer...]
+        [#32770] 0 at 11,192 417x119 visible enabled style 0x50000444 ex 0x00010000 []
+          [Button] 1072 at 0,0 224x119 visible enabled style 0x50020007 ex 0x00000004 [Page Range]
+          [Button] 1056 at 11,18 87x16 visible disabled style 0x58020004 ex 0x00000004 [A&ll]
+          [Button] 1057 at 11,39 74x16 visible disabled style 0x58000004 ex 0x00000004 [Selec&tion]
+          [Button] 1058 at 87,39 87x16 visible disabled style 0x58000004 ex 0x00000004 [C&urrent Page]
+          [Button] 1059 at 11,62 57x16 visible disabled style 0x58010004 ex 0x00000004 [Pa&ges:]
+          [Edit] 1152 at 87,60 129x20 visible disabled style 0x58030080 ex 0x00000204 [2-3]
+          [Static] 1088 at 9,85 209x29 visible enabled style 0x50020000 ex 0x00000004 [Enter page numbers and/or page ranges separated by commas.  For example, 1,5-12]
+          [Static] 1089 at 9,85 209x29 hidden disabled style 0x48020000 ex 0x00000004 [Enter either a single page number or a single page range.  For example, 5-12]
+          [Button] 1073 at 239,0 177x119 visible enabled style 0x50020007 ex 0x00000004 []
+          [Static] 1090 at 246,21 92x16 visible enabled style 0x50020000 ex 0x00000004 [Number of &copies:]
+          [Edit] 1153 at 339,18 32x20 visible disabled style 0x58032000 ex 0x00000204 [1]
+          [Button] 1040 at 249,62 53x16 visible disabled style 0x58030003 ex 0x00000004 [C&ollate]
+          [Static] 1084 at 309,54 101x59 visible enabled style 0x50020203 ex 0x00000004 []
+          [msctls_updown32] 9999 at 369,18 17x20 visible disabled style 0x580000a6 ex 0x00000000 []
+      [Button] 1 at 215,361 75x23 visible disabled style 0x58030001 ex 0x00000004 [&Print]
+      [Button] 2 at 296,361 75x23 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+      [Button] 12321 at 377,361 75x23 visible disabled style 0x58010000 ex 0x00000004 [&Apply]
+      [Button] 9 at 458,361 75x23 hidden enabled style 0x40030000 ex 0x00000004 [Help]
+      [SysTabControl32] 12320 at 6,7 446x348 visible enabled style 0x54030200 ex 0x00000004 []
+    focus [SysListView32] 1
+    answered Cancel
+    returned 0x00000000 action 0 ranges 1
+PrintDlgExW one range 1-9
+    window [#32770] [Print] owner main yes client 458x391 style 0x96c820c4 ex 0x00010501
+      [#32770] 0 at 10,29 438x322 visible enabled style 0x50010444 ex 0x00010000 [General]
+        [SHELLDLL_DefView] 1001 at 21,28 396x86 visible enabled style 0x56010000 ex 0x00000000 []
+          [Static] 1011 at 11,106 53x13 hidden enabled style 0x40020080 ex 0x00000004 [Select Printer]
+          [SysListView32] 1 at 0,0 396x86 visible enabled style 0x56000b4c ex 0x00000200 [FolderView]
+            items 1 [Add Printer]
+        [Button] 1072 at 11,11 417x169 visible enabled style 0x50000007 ex 0x00000004 [Select Printer]
+        [Button] 1073 at 11,192 417x119 hidden enabled style 0x40000007 ex 0x00000004 []
+        [ListBox] 1000 at 21,28 396x86 hidden enabled style 0x40000103 ex 0x00000204 []
+        [Static] 1004 at 21,124 53x13 visible enabled style 0x50020080 ex 0x00000004 [Status:]
+        [Edit] 1005 at 75,124 171x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1006 at 21,141 53x13 visible enabled style 0x50020080 ex 0x00000004 [Location:]
+        [Edit] 1007 at 75,141 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1008 at 21,159 53x13 visible enabled style 0x50020080 ex 0x00000004 [Comment:]
+        [Edit] 1009 at 75,159 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Button] 1002 at 266,125 71x13 visible disabled style 0x58030003 ex 0x00000004 [Print to &file]
+        [Button] 1010 at 342,120 75x23 visible disabled style 0x58030000 ex 0x00000004 [P&references]
+        [Button] 1003 at 342,150 75x23 visible enabled style 0x50030000 ex 0x00000004 [Fin&d Printer...]
+        [#32770] 0 at 11,192 417x119 visible enabled style 0x50000444 ex 0x00010000 []
+          [Button] 1072 at 0,0 224x119 visible enabled style 0x50020007 ex 0x00000004 [Page Range]
+          [Button] 1056 at 11,18 87x16 visible disabled style 0x58030004 ex 0x00000004 [A&ll]
+          [Button] 1057 at 11,39 74x16 visible disabled style 0x58000004 ex 0x00000004 [Selec&tion]
+          [Button] 1058 at 87,39 87x16 visible disabled style 0x58000004 ex 0x00000004 [C&urrent Page]
+          [Button] 1059 at 11,62 57x16 visible disabled style 0x58000004 ex 0x00000004 [Pa&ges:]
+          [Edit] 1152 at 87,60 129x20 visible disabled style 0x58030080 ex 0x00000204 [1-9]
+          [Static] 1088 at 9,85 209x29 visible enabled style 0x50020000 ex 0x00000004 [Enter page numbers and/or page ranges separated by commas.  For example, 1,5-12]
+          [Static] 1089 at 9,85 209x29 hidden disabled style 0x48020000 ex 0x00000004 [Enter either a single page number or a single page range.  For example, 5-12]
+          [Button] 1073 at 239,0 177x119 visible enabled style 0x50020007 ex 0x00000004 []
+          [Static] 1090 at 246,21 92x16 visible enabled style 0x50020000 ex 0x00000004 [Number of &copies:]
+          [Edit] 1153 at 339,18 32x20 visible disabled style 0x58032000 ex 0x00000204 [1]
+          [Button] 1040 at 249,62 53x16 visible disabled style 0x58030003 ex 0x00000004 [C&ollate]
+          [Static] 1084 at 309,54 101x59 visible enabled style 0x50020203 ex 0x00000004 []
+          [msctls_updown32] 9999 at 369,18 17x20 visible disabled style 0x580000a6 ex 0x00000000 []
+      [Button] 1 at 215,361 75x23 visible disabled style 0x58030001 ex 0x00000004 [&Print]
+      [Button] 2 at 296,361 75x23 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+      [Button] 12321 at 377,361 75x23 visible disabled style 0x58010000 ex 0x00000004 [&Apply]
+      [Button] 9 at 458,361 75x23 hidden enabled style 0x40030000 ex 0x00000004 [Help]
+      [SysTabControl32] 12320 at 6,7 446x348 visible enabled style 0x54030200 ex 0x00000004 []
+    focus [SysListView32] 1
+    answered Cancel
+    returned 0x00000000 action 0 ranges 1
+PrintDlgExW no range, result 7
+    returned 0x80070057 action 7 ranges 0
+PrintDlgExW one range 0-0
+    returned 0x80070057 action 0 ranges 1
+PrintDlgExW bare no page numbers, no warning
+    window [#32770] [Print] owner main yes client 458x391 style 0x96c820c4 ex 0x00010501
+      [#32770] 0 at 10,29 438x322 visible enabled style 0x50010444 ex 0x00010000 [General]
+        [SHELLDLL_DefView] 1001 at 21,28 396x86 visible enabled style 0x56010000 ex 0x00000000 []
+          [Static] 1011 at 11,106 53x13 hidden enabled style 0x40020080 ex 0x00000004 [Select Printer]
+          [SysListView32] 1 at 0,0 396x86 visible enabled style 0x56000b4c ex 0x00000200 [FolderView]
+            items 1 [Add Printer]
+        [Button] 1072 at 11,11 417x169 visible enabled style 0x50000007 ex 0x00000004 [Select Printer]
+        [Button] 1073 at 11,192 417x119 hidden enabled style 0x40000007 ex 0x00000004 []
+        [ListBox] 1000 at 21,28 396x86 hidden enabled style 0x40000103 ex 0x00000204 []
+        [Static] 1004 at 21,124 53x13 visible enabled style 0x50020080 ex 0x00000004 [Status:]
+        [Edit] 1005 at 75,124 171x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1006 at 21,141 53x13 visible enabled style 0x50020080 ex 0x00000004 [Location:]
+        [Edit] 1007 at 75,141 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1008 at 21,159 53x13 visible enabled style 0x50020080 ex 0x00000004 [Comment:]
+        [Edit] 1009 at 75,159 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Button] 1002 at 266,125 71x13 visible disabled style 0x58030003 ex 0x00000004 [Print to &file]
+        [Button] 1010 at 342,120 75x23 visible disabled style 0x58030000 ex 0x00000004 [P&references]
+        [Button] 1003 at 342,150 75x23 visible enabled style 0x50030000 ex 0x00000004 [Fin&d Printer...]
+        [#32770] 0 at 11,192 417x119 visible enabled style 0x50000444 ex 0x00010000 []
+          [Button] 1072 at 0,0 224x119 visible enabled style 0x50020007 ex 0x00000004 [Page Range]
+          [Button] 1056 at 11,18 87x16 visible disabled style 0x58030004 ex 0x00000004 [A&ll]
+          [Button] 1057 at 11,39 74x16 visible disabled style 0x58000004 ex 0x00000004 [Selec&tion]
+          [Button] 1058 at 87,39 87x16 visible disabled style 0x58000004 ex 0x00000004 [C&urrent Page]
+          [Button] 1059 at 11,62 57x16 visible disabled style 0x58000004 ex 0x00000004 [Pa&ges:]
+          [Edit] 1152 at 87,60 129x20 visible disabled style 0x58030080 ex 0x00000204 []
+          [Static] 1088 at 9,85 209x29 hidden disabled style 0x48020000 ex 0x00000004 [Enter page numbers and/or page ranges separated by commas.  For example, 1,5-12]
+          [Static] 1089 at 9,85 209x29 hidden disabled style 0x48020000 ex 0x00000004 [Enter either a single page number or a single page range.  For example, 5-12]
+          [Button] 1073 at 239,0 177x119 visible enabled style 0x50020007 ex 0x00000004 []
+          [Static] 1090 at 246,21 92x16 visible enabled style 0x50020000 ex 0x00000004 [Number of &copies:]
+          [Edit] 1153 at 339,18 32x20 visible disabled style 0x58032000 ex 0x00000204 [1]
+          [Button] 1040 at 249,62 53x16 visible disabled style 0x58030003 ex 0x00000004 [C&ollate]
+          [Static] 1084 at 309,54 101x59 visible enabled style 0x50020203 ex 0x00000004 []
+          [msctls_updown32] 9999 at 369,18 17x20 visible disabled style 0x580000a6 ex 0x00000000 []
+      [Button] 1 at 215,361 75x23 visible disabled style 0x58030001 ex 0x00000004 [&Print]
+      [Button] 2 at 296,361 75x23 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+      [Button] 12321 at 377,361 75x23 visible disabled style 0x58010000 ex 0x00000004 [&Apply]
+      [Button] 9 at 458,361 75x23 hidden enabled style 0x40030000 ex 0x00000004 [Help]
+      [SysTabControl32] 12320 at 6,7 446x348 visible enabled style 0x54030200 ex 0x00000004 []
+    focus [SysListView32] 1
+    answered Cancel
+    returned 0x00000000 action 0 flags 0x00000088 dc no
+PrintDlgExW bare ranges, none yet
+    message box [Print] owner main no owner [#32770] [Print] visible
+      [Button] 6 style 0x50030001 [&Yes]
+      [Button] 7 style 0x50010000 [&No]
+      [Static] 20 style 0x50020003 []
+      [Static] 65535 style 0x50022080 [Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Do you want to install a printer now?]
+    focus 6
+    answered No
+    window [#32770] [Print] owner main yes client 458x391 style 0x96c820c4 ex 0x00010501
+      [#32770] 0 at 10,29 438x322 visible enabled style 0x50010444 ex 0x00010000 [General]
+        [SHELLDLL_DefView] 1001 at 21,28 396x86 visible enabled style 0x56010000 ex 0x00000000 []
+          [Static] 1011 at 11,106 53x13 hidden enabled style 0x40020080 ex 0x00000004 [Select Printer]
+          [SysListView32] 1 at 0,0 396x86 visible enabled style 0x56000b4c ex 0x00000200 [FolderView]
+            items 1 [Add Printer]
+        [Button] 1072 at 11,11 417x169 visible enabled style 0x50000007 ex 0x00000004 [Select Printer]
+        [Button] 1073 at 11,192 417x119 hidden enabled style 0x40000007 ex 0x00000004 []
+        [ListBox] 1000 at 21,28 396x86 hidden enabled style 0x40000103 ex 0x00000204 []
+        [Static] 1004 at 21,124 53x13 visible enabled style 0x50020080 ex 0x00000004 [Status:]
+        [Edit] 1005 at 75,124 171x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1006 at 21,141 53x13 visible enabled style 0x50020080 ex 0x00000004 [Location:]
+        [Edit] 1007 at 75,141 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1008 at 21,159 53x13 visible enabled style 0x50020080 ex 0x00000004 [Comment:]
+        [Edit] 1009 at 75,159 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Button] 1002 at 266,125 71x13 visible disabled style 0x58030003 ex 0x00000004 [Print to &file]
+        [Button] 1010 at 342,120 75x23 visible disabled style 0x58030000 ex 0x00000004 [P&references]
+        [Button] 1003 at 342,150 75x23 visible enabled style 0x50030000 ex 0x00000004 [Fin&d Printer...]
+        [#32770] 0 at 11,192 417x119 visible enabled style 0x50000444 ex 0x00010000 []
+          [Button] 1072 at 0,0 224x119 visible enabled style 0x50020007 ex 0x00000004 [Page Range]
+          [Button] 1056 at 11,18 87x16 visible disabled style 0x58030004 ex 0x00000004 [A&ll]
+          [Button] 1057 at 11,39 74x16 visible disabled style 0x58000004 ex 0x00000004 [Selec&tion]
+          [Button] 1058 at 87,39 87x16 visible disabled style 0x58000004 ex 0x00000004 [C&urrent Page]
+          [Button] 1059 at 11,62 57x16 visible disabled style 0x58000004 ex 0x00000004 [Pa&ges:]
+          [Edit] 1152 at 87,60 129x20 visible disabled style 0x58030080 ex 0x00000204 []
+          [Static] 1088 at 9,85 209x29 visible enabled style 0x50020000 ex 0x00000004 [Enter page numbers and/or page ranges separated by commas.  For example, 1,5-12]
+          [Static] 1089 at 9,85 209x29 hidden disabled style 0x48020000 ex 0x00000004 [Enter either a single page number or a single page range.  For example, 5-12]
+          [Button] 1073 at 239,0 177x119 visible enabled style 0x50020007 ex 0x00000004 []
+          [Static] 1090 at 246,21 92x16 visible enabled style 0x50020000 ex 0x00000004 [Number of &copies:]
+          [Edit] 1153 at 339,18 32x20 visible disabled style 0x58032000 ex 0x00000204 [1]
+          [Button] 1040 at 249,62 53x16 visible disabled style 0x58030003 ex 0x00000004 [C&ollate]
+          [Static] 1084 at 309,54 101x59 visible enabled style 0x50020203 ex 0x00000004 []
+          [msctls_updown32] 9999 at 369,18 17x20 visible disabled style 0x580000a6 ex 0x00000000 []
+      [Button] 1 at 215,361 75x23 visible disabled style 0x58030000 ex 0x00000004 [&Print]
+      [Button] 2 at 296,361 75x23 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+      [Button] 12321 at 377,361 75x23 visible disabled style 0x58010000 ex 0x00000004 [&Apply]
+      [Button] 9 at 458,361 75x23 hidden enabled style 0x40030000 ex 0x00000004 [Help]
+      [SysTabControl32] 12320 at 6,7 446x348 visible enabled style 0x54030200 ex 0x00000004 []
+    focus [SysListView32] 1
+    answered Cancel
+    returned 0x00000000 action 0 flags 0x00000000 dc no
+PrintDlgExW bare no copies
+    message box [Print] owner main no owner [#32770] [Print] visible
+      [Button] 6 style 0x50030001 [&Yes]
+      [Button] 7 style 0x50010000 [&No]
+      [Static] 20 style 0x50020003 []
+      [Static] 65535 style 0x50022080 [Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Do you want to install a printer now?]
+    focus 6
+    answered No
+    window [#32770] [Print] owner main yes client 458x391 style 0x96c820c4 ex 0x00010501
+      [#32770] 0 at 10,29 438x322 visible enabled style 0x50010444 ex 0x00010000 [General]
+        [SHELLDLL_DefView] 1001 at 21,28 396x86 visible enabled style 0x56010000 ex 0x00000000 []
+          [Static] 1011 at 11,106 53x13 hidden enabled style 0x40020080 ex 0x00000004 [Select Printer]
+          [SysListView32] 1 at 0,0 396x86 visible enabled style 0x56000b4c ex 0x00000200 [FolderView]
+            items 1 [Add Printer]
+        [Button] 1072 at 11,11 417x169 visible enabled style 0x50000007 ex 0x00000004 [Select Printer]
+        [Button] 1073 at 11,192 417x119 hidden enabled style 0x40000007 ex 0x00000004 []
+        [ListBox] 1000 at 21,28 396x86 hidden enabled style 0x40000103 ex 0x00000204 []
+        [Static] 1004 at 21,124 53x13 visible enabled style 0x50020080 ex 0x00000004 [Status:]
+        [Edit] 1005 at 75,124 171x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1006 at 21,141 53x13 visible enabled style 0x50020080 ex 0x00000004 [Location:]
+        [Edit] 1007 at 75,141 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1008 at 21,159 53x13 visible enabled style 0x50020080 ex 0x00000004 [Comment:]
+        [Edit] 1009 at 75,159 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Button] 1002 at 266,125 71x13 visible disabled style 0x58030003 ex 0x00000004 [Print to &file]
+        [Button] 1010 at 342,120 75x23 visible disabled style 0x58030000 ex 0x00000004 [P&references]
+        [Button] 1003 at 342,150 75x23 visible enabled style 0x50030000 ex 0x00000004 [Fin&d Printer...]
+        [#32770] 0 at 11,192 417x119 visible enabled style 0x50000444 ex 0x00010000 []
+          [Button] 1072 at 0,0 224x119 visible enabled style 0x50020007 ex 0x00000004 [Page Range]
+          [Button] 1056 at 11,18 87x16 visible disabled style 0x58030004 ex 0x00000004 [A&ll]
+          [Button] 1057 at 11,39 74x16 visible disabled style 0x58000004 ex 0x00000004 [Selec&tion]
+          [Button] 1058 at 87,39 87x16 visible disabled style 0x58000004 ex 0x00000004 [C&urrent Page]
+          [Button] 1059 at 11,62 57x16 visible disabled style 0x58000004 ex 0x00000004 [Pa&ges:]
+          [Edit] 1152 at 87,60 129x20 visible disabled style 0x58030080 ex 0x00000204 []
+          [Static] 1088 at 9,85 209x29 hidden disabled style 0x48020000 ex 0x00000004 [Enter page numbers and/or page ranges separated by commas.  For example, 1,5-12]
+          [Static] 1089 at 9,85 209x29 hidden disabled style 0x48020000 ex 0x00000004 [Enter either a single page number or a single page range.  For example, 5-12]
+          [Button] 1073 at 239,0 177x119 visible enabled style 0x50020007 ex 0x00000004 []
+          [Static] 1090 at 246,21 92x16 visible enabled style 0x50020000 ex 0x00000004 [Number of &copies:]
+          [Edit] 1153 at 339,18 32x20 visible disabled style 0x58032000 ex 0x00000204 [1]
+          [Button] 1040 at 249,62 53x16 visible disabled style 0x58030003 ex 0x00000004 [C&ollate]
+          [Static] 1084 at 309,54 101x59 visible enabled style 0x50020203 ex 0x00000004 []
+          [msctls_updown32] 9999 at 369,18 17x20 visible disabled style 0x580000a6 ex 0x00000000 []
+      [Button] 1 at 215,361 75x23 visible disabled style 0x58030000 ex 0x00000004 [&Print]
+      [Button] 2 at 296,361 75x23 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+      [Button] 12321 at 377,361 75x23 visible disabled style 0x58010000 ex 0x00000004 [&Apply]
+      [Button] 9 at 458,361 75x23 hidden enabled style 0x40030000 ex 0x00000004 [Help]
+      [SysTabControl32] 12320 at 6,7 446x348 visible enabled style 0x54030200 ex 0x00000004 []
+    focus [SysListView32] 1
+    answered Cancel
+    returned 0x00000000 action 0 flags 0x00000008 dc no
+PrintDlgExW bare start page 0
+    returned 0x80070057 action 0 flags 0x00000008 dc no
+PrintDlgExW bare default, no page numbers
+    returned 0x80004005 action 0 flags 0x00000408 dc no
+PrintDlgExW bare as WordPad prints
+    message box [Print] owner main no owner [#32770] [Print] visible
+      [Button] 6 style 0x50030001 [&Yes]
+      [Button] 7 style 0x50010000 [&No]
+      [Static] 20 style 0x50020003 []
+      [Static] 65535 style 0x50022080 [Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Do you want to install a printer now?]
+    focus 6
+    answered No
+    window [#32770] [Print] owner main yes client 458x391 style 0x96c820c4 ex 0x00010501
+      [#32770] 0 at 10,29 438x322 visible enabled style 0x50010444 ex 0x00010000 [General]
+        [SHELLDLL_DefView] 1001 at 21,28 396x86 visible enabled style 0x56010000 ex 0x00000000 []
+          [Static] 1011 at 11,106 53x13 hidden enabled style 0x40020080 ex 0x00000004 [Select Printer]
+          [SysListView32] 1 at 0,0 396x86 visible enabled style 0x56000b4c ex 0x00000200 [FolderView]
+            items 1 [Add Printer]
+        [Button] 1072 at 11,11 417x169 visible enabled style 0x50000007 ex 0x00000004 [Select Printer]
+        [Button] 1073 at 11,192 417x119 hidden enabled style 0x40000007 ex 0x00000004 []
+        [ListBox] 1000 at 21,28 396x86 hidden enabled style 0x40000103 ex 0x00000204 []
+        [Static] 1004 at 21,124 53x13 visible enabled style 0x50020080 ex 0x00000004 [Status:]
+        [Edit] 1005 at 75,124 171x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1006 at 21,141 53x13 visible enabled style 0x50020080 ex 0x00000004 [Location:]
+        [Edit] 1007 at 75,141 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Static] 1008 at 21,159 53x13 visible enabled style 0x50020080 ex 0x00000004 [Comment:]
+        [Edit] 1009 at 75,159 246x13 visible enabled style 0x50000880 ex 0x00000004 []
+        [Button] 1002 at 266,125 71x13 hidden disabled style 0x48030003 ex 0x00000004 [Print to &file]
+        [Button] 1010 at 342,120 75x23 visible disabled style 0x58030000 ex 0x00000004 [P&references]
+        [Button] 1003 at 342,150 75x23 visible enabled style 0x50030000 ex 0x00000004 [Fin&d Printer...]
+        [#32770] 0 at 11,192 417x119 visible enabled style 0x50000444 ex 0x00010000 []
+          [Button] 1072 at 0,0 224x119 visible enabled style 0x50020007 ex 0x00000004 [Page Range]
+          [Button] 1056 at 11,18 87x16 visible disabled style 0x58030004 ex 0x00000004 [A&ll]
+          [Button] 1057 at 11,39 74x16 visible disabled style 0x58000004 ex 0x00000004 [Selec&tion]
+          [Button] 1058 at 87,39 87x16 visible disabled style 0x58000004 ex 0x00000004 [C&urrent Page]
+          [Button] 1059 at 11,62 57x16 visible disabled style 0x58000004 ex 0x00000004 [Pa&ges:]
+          [Edit] 1152 at 87,60 129x20 visible disabled style 0x58030080 ex 0x00000204 []
+          [Static] 1088 at 9,85 209x29 visible enabled style 0x50020000 ex 0x00000004 [Enter page numbers and/or page ranges separated by commas.  For example, 1,5-12]
+          [Static] 1089 at 9,85 209x29 hidden disabled style 0x48020000 ex 0x00000004 [Enter either a single page number or a single page range.  For example, 5-12]
+          [Button] 1073 at 239,0 177x119 visible enabled style 0x50020007 ex 0x00000004 []
+          [Static] 1090 at 246,21 92x16 visible enabled style 0x50020000 ex 0x00000004 [Number of &copies:]
+          [Edit] 1153 at 339,18 32x20 visible disabled style 0x58032000 ex 0x00000204 [1]
+          [Button] 1040 at 249,62 53x16 visible disabled style 0x58030003 ex 0x00000004 [C&ollate]
+          [Static] 1084 at 309,54 101x59 visible enabled style 0x50020203 ex 0x00000004 []
+          [msctls_updown32] 9999 at 369,18 17x20 visible disabled style 0x580000a6 ex 0x00000000 []
+      [Button] 1 at 215,361 75x23 visible disabled style 0x58030000 ex 0x00000004 [&Print]
+      [Button] 2 at 296,361 75x23 visible enabled style 0x50010000 ex 0x00000004 [Cancel]
+      [Button] 12321 at 377,361 75x23 visible disabled style 0x58010000 ex 0x00000004 [&Apply]
+      [Button] 9 at 458,361 75x23 hidden enabled style 0x40030000 ex 0x00000004 [Help]
+      [SysTabControl32] 12320 at 6,7 446x348 visible enabled style 0x54030200 ex 0x00000004 []
+    focus [SysListView32] 1
+    answered Cancel
+    returned 0x00000000 action 0 flags 0x00940004 dc no
+destroy

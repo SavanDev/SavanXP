@@ -1,7 +1,7 @@
 /*
  * commdlg.h -- The common dialogs of comdlg32.dll that SSW writes: Find,
- * Replace and Font (WIN32_WORDPAD_ROADMAP.md, WP8d), Open and Save As (WP8e),
- * with the control ids
+ * Replace and Font (WIN32_WORDPAD_ROADMAP.md, WP8d), Open and Save As, Print
+ * and Page Setup (WP8e), with the control ids
  * of dlgs.h their templates use. As in the Platform SDK, the structures are
  * packed to one byte on 32-bit Windows (PRINTDLGW is 66 bytes).
  */
@@ -28,7 +28,19 @@
 #define CDERR_MEMLOCKFAILURE 0x000A
 #define CDERR_NOHOOK 0x000B
 #define CDERR_REGISTERMSGFAIL 0x000C
+#define PDERR_PRINTERCODES 0x1000
+#define PDERR_SETUPFAILURE 0x1001
+#define PDERR_PARSEFAILURE 0x1002
+#define PDERR_RETDEFFAILURE 0x1003
+#define PDERR_LOADDRVFAILURE 0x1004
+#define PDERR_GETDEVMODEFAIL 0x1005
+#define PDERR_INITFAILURE 0x1006
+#define PDERR_NODEVICES 0x1007
 #define PDERR_NODEFAULTPRN 0x1008
+#define PDERR_DNDMMISMATCH 0x1009
+#define PDERR_CREATEICFAILURE 0x100A
+#define PDERR_PRINTERNOTFOUND 0x100B
+#define PDERR_DEFAULTDIFFERENT 0x100C
 #define CFERR_CHOOSEFONTCODES 0x2000
 #define CFERR_NOFONTS 0x2001
 #define CFERR_MAXLESSTHANMIN 0x2002
@@ -245,6 +257,139 @@ typedef struct _OFNOTIFYW {
 BOOL WINAPI GetOpenFileNameW(LPOPENFILENAMEW lpofn);
 BOOL WINAPI GetSaveFileNameW(LPOPENFILENAMEW lpofn);
 short WINAPI GetFileTitleW(LPCWSTR lpszFile, LPWSTR Buf, WORD cchSize);
+
+/* ---- Print and Page Setup -------------------------------------------------------------------- */
+
+typedef UINT_PTR(CALLBACK *LPPRINTHOOKPROC)(HWND, UINT, WPARAM, LPARAM);
+typedef UINT_PTR(CALLBACK *LPSETUPHOOKPROC)(HWND, UINT, WPARAM, LPARAM);
+typedef UINT_PTR(CALLBACK *LPPAGESETUPHOOK)(HWND, UINT, WPARAM, LPARAM);
+typedef UINT_PTR(CALLBACK *LPPAGEPAINTHOOK)(HWND, UINT, WPARAM, LPARAM);
+
+typedef struct tagPDW {
+    DWORD lStructSize;
+    HWND hwndOwner;
+    HGLOBAL hDevMode;
+    HGLOBAL hDevNames;
+    HDC hDC;
+    DWORD Flags;
+    WORD nFromPage;
+    WORD nToPage;
+    WORD nMinPage;
+    WORD nMaxPage;
+    WORD nCopies;
+    HINSTANCE hInstance;
+    LPARAM lCustData;
+    LPPRINTHOOKPROC lpfnPrintHook;
+    LPSETUPHOOKPROC lpfnSetupHook;
+    LPCWSTR lpPrintTemplateName;
+    LPCWSTR lpSetupTemplateName;
+    HGLOBAL hPrintTemplate;
+    HGLOBAL hSetupTemplate;
+} PRINTDLGW, *LPPRINTDLGW;
+
+#define PD_ALLPAGES 0x00000000
+#define PD_SELECTION 0x00000001
+#define PD_PAGENUMS 0x00000002
+#define PD_NOSELECTION 0x00000004
+#define PD_NOPAGENUMS 0x00000008
+#define PD_COLLATE 0x00000010
+#define PD_PRINTTOFILE 0x00000020
+#define PD_PRINTSETUP 0x00000040
+#define PD_NOWARNING 0x00000080
+#define PD_RETURNDC 0x00000100
+#define PD_RETURNIC 0x00000200
+#define PD_RETURNDEFAULT 0x00000400
+#define PD_SHOWHELP 0x00000800
+#define PD_ENABLEPRINTHOOK 0x00001000
+#define PD_ENABLESETUPHOOK 0x00002000
+#define PD_ENABLEPRINTTEMPLATE 0x00004000
+#define PD_ENABLESETUPTEMPLATE 0x00008000
+#define PD_ENABLEPRINTTEMPLATEHANDLE 0x00010000
+#define PD_ENABLESETUPTEMPLATEHANDLE 0x00020000
+#define PD_USEDEVMODECOPIES 0x00040000
+#define PD_USEDEVMODECOPIESANDCOLLATE 0x00040000
+#define PD_DISABLEPRINTTOFILE 0x00080000
+#define PD_HIDEPRINTTOFILE 0x00100000
+#define PD_NONETWORKBUTTON 0x00200000
+#define PD_CURRENTPAGE 0x00400000
+#define PD_NOCURRENTPAGE 0x00800000
+#define PD_EXCLUSIONFLAGS 0x01000000
+#define PD_USELARGETEMPLATE 0x10000000
+
+typedef struct tagPRINTPAGERANGE {
+    DWORD nFromPage;
+    DWORD nToPage;
+} PRINTPAGERANGE, *LPPRINTPAGERANGE;
+
+typedef struct tagPDEXW {
+    DWORD lStructSize;
+    HWND hwndOwner;
+    HGLOBAL hDevMode;
+    HGLOBAL hDevNames;
+    HDC hDC;
+    DWORD Flags;
+    DWORD Flags2;
+    DWORD ExclusionFlags;
+    DWORD nPageRanges;
+    DWORD nMaxPageRanges;
+    LPPRINTPAGERANGE lpPageRanges;
+    DWORD nMinPage;
+    DWORD nMaxPage;
+    DWORD nCopies;
+    HINSTANCE hInstance;
+    LPCWSTR lpPrintTemplateName;
+    void *lpCallback; /* an IUnknown */
+    DWORD nPropertyPages;
+    void **lphPropertyPages; /* HPROPSHEETPAGE */
+    DWORD nStartPage;
+    DWORD dwResultAction;
+} PRINTDLGEXW, *LPPRINTDLGEXW;
+
+#define START_PAGE_GENERAL 0xffffffff
+#define PD_RESULT_CANCEL 0
+#define PD_RESULT_PRINT 1
+#define PD_RESULT_APPLY 2
+
+typedef struct tagPSDW {
+    DWORD lStructSize;
+    HWND hwndOwner;
+    HGLOBAL hDevMode;
+    HGLOBAL hDevNames;
+    DWORD Flags;
+    POINT ptPaperSize;
+    RECT rtMinMargin;
+    RECT rtMargin;
+    HINSTANCE hInstance;
+    LPARAM lCustData;
+    LPPAGESETUPHOOK lpfnPageSetupHook;
+    LPPAGEPAINTHOOK lpfnPagePaintHook;
+    LPCWSTR lpPageSetupTemplateName;
+    HGLOBAL hPageSetupTemplate;
+} PAGESETUPDLGW, *LPPAGESETUPDLGW;
+
+#define PSD_DEFAULTMINMARGINS 0x00000000
+#define PSD_INWININIINTLMEASURE 0x00000000
+#define PSD_MINMARGINS 0x00000001
+#define PSD_MARGINS 0x00000002
+#define PSD_INTHOUSANDTHSOFINCHES 0x00000004
+#define PSD_INHUNDREDTHSOFMILLIMETERS 0x00000008
+#define PSD_DISABLEMARGINS 0x00000010
+#define PSD_DISABLEPRINTER 0x00000020
+#define PSD_NOWARNING 0x00000080
+#define PSD_DISABLEORIENTATION 0x00000100
+#define PSD_DISABLEPAPER 0x00000200
+#define PSD_RETURNDEFAULT 0x00000400
+#define PSD_SHOWHELP 0x00000800
+#define PSD_ENABLEPAGESETUPHOOK 0x00002000
+#define PSD_ENABLEPAGESETUPTEMPLATE 0x00008000
+#define PSD_ENABLEPAGESETUPTEMPLATEHANDLE 0x00020000
+#define PSD_ENABLEPAGEPAINTHOOK 0x00040000
+#define PSD_DISABLEPAGEPAINTING 0x00080000
+#define PSD_NONETWORKBUTTON 0x00200000
+
+BOOL WINAPI PrintDlgW(LPPRINTDLGW lppd);
+long WINAPI PrintDlgExW(LPPRINTDLGEXW lppd); /* an HRESULT */
+BOOL WINAPI PageSetupDlgW(LPPAGESETUPDLGW lppsd);
 
 /* ---- Templates and control ids (dlgs.h) ------------------------------------------------------ */
 

@@ -5,8 +5,9 @@ Save As: drawn here, nothing taken from Windows.
 tools.bmp: the toolbar's strip, thirteen 16x16 pictures in the order
 Windows XP's toolbar numbers them (the fixture reads the numbers back):
 2 the view menu, 8 up one level, 11 a new folder, 12 back; the rest blank.
-places.bmp: five 16x16 pictures for the folder list and the Look in box:
-0 a folder, 1 a document, 2 the desktop, 3 the computer, 4 a drive.
+places.bmp: six 16x16 pictures for the folder list and the Look in box:
+0 a folder, 1 a document, 2 the desktop, 3 the computer, 4 a drive; and 5
+a printer with a star, Add Printer in the Print dialog.
 
 24-bit, magenta (255, 0, 255) where the picture is transparent: the dialog
 loads them into masked image lists. Deterministic: the same bytes every
@@ -203,6 +204,25 @@ BACK = """
 ................
 """
 
+ADD_PRINTER = """
+.........r......
+.......r.r.r....
+........rrr.....
+...kkkkrrrrr....
+...kwwwwkrrr....
+...kwggwwk.r....
+...kwwwwwwk.....
+.kkkkkkkkkkkkk..
+kssssssssssssk..
+kssssssssssGsk..
+kssssssssssssk..
+kggggggggggggk..
+.kwwwwwwwwwwk...
+.kkkkkkkkkkkk...
+................
+................
+"""
+
 BLANK = "\n".join(["." * 16] * 16)
 
 
@@ -239,7 +259,7 @@ def main():
     tools[11] = NEW_FOLDER
     tools[12] = BACK
     write_strip(out / "tools.bmp", tools)
-    write_strip(out / "places.bmp", [FOLDER, DOCUMENT, DESKTOP, COMPUTER, DRIVE])
+    write_strip(out / "places.bmp", [FOLDER, DOCUMENT, DESKTOP, COMPUTER, DRIVE, ADD_PRINTER])
 
 
 if __name__ == "__main__":

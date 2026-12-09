@@ -22,12 +22,13 @@ void *cc_alloc(unsigned size);
 void cc_free(void *p);
 void cc_zero(void *p, unsigned n);
 
-/* status.c, toolbar.c, tooltip.c, tab.c, listview.c: the classes comctl32
- * registers when it loads. */
+/* status.c, toolbar.c, tooltip.c, tab.c, listview.c, updown.c: the classes
+ * comctl32 registers when it loads. */
 BOOL cc_register_status(HINSTANCE instance);
 BOOL cc_register_toolbar(HINSTANCE instance);
 BOOL cc_register_tooltip(HINSTANCE instance);
 BOOL cc_register_tab(HINSTANCE instance);
 BOOL cc_register_listview(HINSTANCE instance);
+BOOL cc_register_updown(HINSTANCE instance);
 
 #endif

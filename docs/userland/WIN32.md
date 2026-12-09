@@ -267,10 +267,10 @@ in Western European languages.
 | `gdi32.dll` | The matrix's twenty-seven: `GetStockObject`, `SelectObject`, `DeleteObject`, `CreateSolidBrush`, `SetBrushOrgEx`, `PatBlt`, `SetROP2`, `MoveToEx`, `LineTo`, `LineDDA`, `SetPixel`, `GetPixel`, `PtVisible`, `GetDeviceCaps`, `CreateFontW`, `TextOutW`, `SetTextColor`, `SetBkColor`, `GetTextExtentPoint32W`, `GetTextMetricsW`, `CreateCompatibleDC`, `DeleteDC`, `CreateCompatibleBitmap`, `BitBlt`, `StretchBlt`, `GetObjectA`, `GetDCOrgEx`; for WordPad, `GetObjectW` and `CreateFontIndirectW`; private: `SxwCreateSurfaceDC`, `SxwSurfaceOfDC`, `SxwCreateBitmapFromDIB`, `SxwSetBkMode` |
 | `user32.dll` | The matrix's sixty-two: windows and messages (classes, creation and destruction, showing, moving, enabling, focus, the message calls, painting, capture, keys, timers, the rectangle helpers, `DrawTextW`, `FrameRect`, `InvertRect`, `GetSysColor`, `SetCursorPos`, `ShowCursor`), resources (`LoadBitmapA` and `W`, `LoadStringW`, `LoadStringA`, `LoadIconW`, `LoadCursorW`, `LoadImageW`, `LoadAcceleratorsW`, `TranslateAcceleratorW`), menus (`GetMenu`, `EnableMenuItem`), dialogs (`DialogBoxParamW`, `EndDialog`, `GetDlgItem`, `CheckDlgButton`, `IsDlgButtonChecked`, `CheckRadioButton`, `MessageBoxW`) and `WinHelpW`; for WordPad, `GetSystemMetrics`, `GetSysColorBrush`, `RegisterClipboardFormatW`, `FindWindowW`, `GetActiveWindow`, `GetCursorPos`, `wsprintfW` and the rest of the rectangle helpers; the full list is `dlls/user32/user32.def`. Private: `SxwDialogBoxIndirectParamW` |
 | `shell32.dll` | `ShellAboutW` |
-| `comctl32.dll` | `InitCommonControlsEx`; the classes are registered when it loads, the status bar since WP8a, the toolbar and the tooltip since WP8b, with image lists (`ImageList_*`), the tab control and `PropertySheetW` since WP8c ([Common controls](#common-controls)). Solitaire uses no common control |
+| `comctl32.dll` | `InitCommonControlsEx`; the classes are registered when it loads, the status bar since WP8a, the toolbar and the tooltip since WP8b, with image lists (`ImageList_*`), the tab control and `PropertySheetW` since WP8c, the list view and the up-down control (`CreateUpDownControl`) since WP8e ([Common controls](#common-controls)). Solitaire uses no common control |
 | `ole32.dll` | `OleInitialize`, `OleUninitialize`, `CoRegisterMessageFilter`, `CoTaskMemAlloc`, `CoTaskMemFree`, `CoLockObjectExternal`, `CoDisconnectObject`: the minimum WordPad and MFC need ([WIN32_WORDPAD_ROADMAP.md](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md#ole-is-the-minimum-wordpad-and-mfc-need)) |
 | `shlwapi.dll` | `PathFindFileNameW` |
-| `comdlg32.dll` | `FindTextW`, `ReplaceTextW` and `ChooseFontW` since WP8d ([Common dialogs](#common-dialogs)), `PrintDlgW`, which finds no printer, and `CommDlgExtendedError` ([WordPad](#wordpad)) |
+| `comdlg32.dll` | `FindTextW`, `ReplaceTextW` and `ChooseFontW` since WP8d; `GetOpenFileNameW`, `GetSaveFileNameW`, `GetFileTitleW`, and `PrintDlgW`, `PrintDlgExW` and `PageSetupDlgW` with no printer since WP8e ([Common dialogs](#common-dialogs)); `CommDlgExtendedError` ([WordPad](#wordpad)) |
 | `msftedit.dll` | The `RICHEDIT50W` class, registered when it attaches, and `RichEditWndProc` ([RichEdit](#richedit)); the `IID_IRichEditOle`, `IID_IRichEditOleCallback`, `IID_ITextServices`, `IID_ITextHost` and `IID_ITextHost2` GUIDs |
 
 The table lists what is written. Each DLL also exports the entry points of
@@ -697,6 +697,11 @@ which shows in the messages. Keyboard cues (focus rectangles and mnemonic
 underlines) start hidden in a dialog the pointer opened and shown in one the
 keyboard opened, and appear with Tab, the arrows or Alt (`WM_CHANGEUISTATE`,
 `WM_UPDATEUISTATE`).
+
+A child dialog (`WS_CHILD`, made by `CreateDialog*`) stays inside the
+window it is given, even when that window is a child itself, as the Print
+dialog's lower part sits in its page; only a popup dialog is owned by the
+top-level window.
 
 `MessageBoxW` is a dialog built in memory, with an icon of its own drawing,
 the text and its buttons (`OK`, `Cancel`, `&Yes`, `&No`, `&Abort`, `&Retry`,
@@ -1419,9 +1424,11 @@ through by each page's `dwSize`.
 - **The sheet.** Its template is comctl32's dialog 1006 (1020 for wizards),
   copied before `PSCB_PRECREATE`. `PSCB_INITIALIZED` comes once the title
   and the tabs are in, before the layout and before any page exists. Pages
-  are made when first shown, hidden, from their template with `WS_CAPTION`
-  and `WS_DISABLED` taken off and `WS_TABSTOP`, `DS_CONTROL`, `DS_3DLOOK`
-  and `WS_EX_CONTROLPARENT` put on; their `WM_INITDIALOG` names no focus.
+  are made when first shown, hidden, from their template with `WS_CAPTION`,
+  `WS_DISABLED`, `DS_MODALFRAME` and `DS_CONTEXTHELP` taken off (the last
+  two from `printdlg.exe`'s page) and `WS_TABSTOP`, `DS_CONTROL`,
+  `DS_3DLOOK` and `WS_EX_CONTROLPARENT` put on; their `WM_INITDIALOG` names
+  no focus.
   The sheet grows by what the tab control needs to hold the largest page and
   moves the buttons down; they are right-aligned, Help, Apply, Cancel, OK, 6
   pixels from the edge, and hidden ones sit at the client's width. Help
@@ -1461,6 +1468,25 @@ the start of a name move the selection, with `LVN_ITEMCHANGING`,
 `LVN_ITEMCHANGED`, `LVN_KEYDOWN` and the `NM_` codes. Not written: the
 icon, small icon, report and tile views, headers, multiple selection,
 label editing, sorting callbacks and drag and drop.
+
+### Up-down control
+
+`updown.c` (WP8e), `msctls_updown32`, as `printdlg.exe` drove it on Windows
+XP RTM. It starts with the range 100 down to 0 at 0. `UDS_AUTOBUDDY` takes
+the window before it as its buddy; `UDS_ALIGNRIGHT` and `UDS_ALIGNLEFT`
+place it against the buddy's edge, as tall as the buddy and 17 pixels wide
+whatever width it was made with, overlapping a buddy with an edge by 2.
+`UDS_SETBUDDYINT` writes the position into the buddy as soon as it is
+joined (with thousands separators unless `UDS_NOTHOUSANDS`, "0x" and four
+hex digits in base 16) and reads it back for `UDM_GETPOS`, whose high word
+is 1 when the text is no number. A step sends `UDN_DELTAPOS` (which may
+refuse it), then `WM_VSCROLL` (`WM_HSCROLL` with `UDS_HORZ`)
+`SB_THUMBPOSITION` even when the position stays at the end of the range;
+a reversed range turns the direction, `UDS_WRAP` goes round. The pointer's
+steps repeat while held and end with `SB_ENDSCROLL`; the buddy's Up and
+Down keys (`UDS_ARROWKEYS`) send none. Not written: acceleration over time
+(`UDM_SETACCEL` keeps the table; only its first step is used), hot
+tracking, and a list box buddy.
 
 ## Common dialogs
 
@@ -1613,7 +1639,56 @@ hook template, the views other than List, the places bar and the 88-byte
 struct's own fields, and the shell's namespace (network places, special
 folders). Not measured: what the 88-byte struct changes on Windows XP.
 
-Not written: Page Setup and `PrintDlgExW`.
+### Print and Page Setup
+
+`printdlg.c` (WP8e), as `printdlg.exe` measured it on a Windows XP RTM with
+no printer installed (`expected/printdlg.out`): SavanXP has none (D3).
+
+- **The question.** "Before you can perform printer-related tasks such as
+  page setup or printing a document, you need to install a printer. Do you
+  want to install a printer now?", Yes and No with a question sign, Yes
+  the default. A yes installs nothing; Windows XP would start its wizard.
+- **`PrintDlgW`.** In order: `lStructSize` (`CDERR_STRUCTSIZE`), a hook
+  asked and not given (`CDERR_NOHOOK`), `PD_RETURNDEFAULT`
+  (`PDERR_RETDEFFAILURE` with a `hDevMode` or `hDevNames`, else
+  `PDERR_NODEFAULTPRN`, never a question). With an owner and no hook,
+  template or `PD_PRINTSETUP` it shows the Print sheet below and answers
+  FALSE with no error. Otherwise it asks twice (once for `PD_PRINTSETUP`;
+  never with `PD_NOWARNING`), titled as the owner or "Printing Error"
+  without one, and fails with `PDERR_NODEFAULTPRN`.
+- **`PageSetupDlgW`.** `CDERR_STRUCTSIZE`, then `CDERR_NOHOOK`, then one
+  question without `PSD_NOWARNING`, even for `PSD_RETURNDEFAULT`, and
+  `PDERR_NODEFAULTPRN`. The struct is left as it was.
+- **`PrintDlgExW`.** It answers in its `HRESULT` and leaves
+  `CommDlgExtendedError` alone: `E_INVALIDARG` for a bad size, a
+  `dwResultAction` that is not 0, a page range outside `nMinPage` to
+  `nMaxPage` (0-0 included) or a start page with no pages to start on;
+  `E_HANDLE` without an owner; `E_FAIL` for `PD_RETURNDEFAULT`. Otherwise
+  it shows the Print sheet and answers `S_OK` with `PD_RESULT_CANCEL`.
+- **The Print sheet.** A property sheet titled "Print" that clips its
+  children, its OK button renamed "&Print" and disabled, Apply hidden for
+  `PrintDlgW` and disabled for `PrintDlgExW`, the program's pages after
+  General. The General page is template 100 (101 with
+  `PD_USELARGETEMPLATE`): the printer list is a `SHELLDLL_DefView` (1001)
+  over the hidden list box, first in the page's order, holding a list view
+  "FolderView" with Add Printer alone and the hidden "Select Printer" label
+  1011; Print to file and Preferences disabled, Print to file hidden with
+  `PD_HIDEPRINTTOFILE`. Its lower part, template 1549 or the program's, is a
+  child dialog over group 1073: the range buttons, the ranges box
+  ("2-3", from `nFromPage` and `nToPage` or the `PRINTPAGERANGE`s), the
+  copies box and its up-down (9999) and Collate, all disabled, the tab stop
+  on the chosen range button, and the help line for one range or for
+  several (`nMaxPageRanges` above 1), none with `PD_NOPAGENUMS`. Without
+  `PD_NOWARNING` the question comes over the sheet once it is shown,
+  titled "Print", and Print stops being the default button. The focus ends
+  in the list.
+
+Not written: the old Print and Print Setup dialogs (1538, 1539) and Page
+Setup's (1546), which Windows XP never shows without a printer; the
+list view's icon view, so Add Printer is laid out as a list; the collate
+picture; Find Printer, which does nothing; `IPrintDialogCallback`, which is
+never called; hooks and templates of the old dialogs beyond refusing a
+missing hook.
 
 ## The registry
 
@@ -1703,6 +1778,7 @@ Each fixture is built here and runs unchanged on Windows XP.
 | `fontdlg.exe` | WP8d: comdlg32's template 1543 read back; owner-drawn combo boxes measured apart from the dialog; `ChooseFontW` refused for each bad argument; the dialog as WordPad opens it, its window, controls, lists' geometry and focus, then a style, a size, the effects and a colour chosen; a face changed and a size typed; no starting font and Cancel; a mixed selection with Help, OK as it is and after choosing; `CF_LIMITSIZE` with sizes out of range and not a number, whose message box is read and clicked; fixed-pitch TrueType faces; `CF_USESTYLE`. Every step runs from the hook, inside the dialog's own loop, and only the Liberation faces are written | Windows XP RTM's own `comdlg32.dll`: `expected/fontdlg.out`, status 0 |
 | `finddlg.exe` | WP8d: comdlg32's templates 1540 and 1541 read back; `FindTextW` and `ReplaceTextW` refused for each bad argument; the Find dialog as WordPad opens it, its window, controls and focus, then clicks on Find Next, the check boxes and Up, the find box emptied and refilled, typing, Enter, Tab round the dialog, Down, mnemonics and Escape; the flags that hide and disable, Help, a short buffer; a hook that keeps a click; the Replace dialog clicked, typed into, tabbed through, with mnemonics and closed by `WM_CLOSE`. The owner writes every `FINDMSGSTRING` and `HELPMSGSTRING`, keys going through `IsDialogMessageW` | Windows XP RTM's own `comdlg32.dll`: `expected/finddlg.out`, status 0 |
 | `filedlg.exe` | WP8e: comdlg32's template 1547 read back; `GetFileTitleW` on twenty names; `GetOpenFileNameW` refused for a bad size, with no hook and with no hook asked; in a folder of its own: a name typed, a folder opened (toolbar and Look in read back), a missing file and its box, a wildcard, the type changed from the dropped list, a starting name, a short buffer; Save As over a file and its box, a new name, another extension, WordPad's `DEFAULTFORMATDIALOG` template with `CDM_*`; Cancel. Each step runs from the hook's child dialog, with every `CDN_*` and `CDM_*` answer, the window, controls and the folder list written | Windows XP RTM's own `comdlg32.dll`: `expected/filedlg.out`, status 0 |
+| `printdlg.exe` | WP8e, with no printer installed: comdlg32's templates 100, 101 and 1549 read back; comctl32's up-down control made both ways, aligned right and left, driven by keys and clicks, at the end of its range, reversed, wrapping, in base 16 and with a buddy that is no number; `PrintDlgW` refused for each bad argument, for the default printer, with hooks, without an owner and for Print Setup; its Print sheet; `PageSetupDlgW`; `PrintDlgExW` before and after `OleInitialize`, with bad arguments and page ranges. A timer writes every window a call opens and answers No, else Cancel | Windows XP RTM's own `comdlg32.dll` and `comctl32.dll`: `expected/printdlg.out`, status 0 |
 
 The bytes Windows XP wrote are kept in `subsystems/win32/fixtures/expected/`
 (`-text` in `.gitattributes`: CRLF and Windows-1252 as they came). Both hosts'
@@ -1767,6 +1843,7 @@ these files built with Clang and lld 23.1.4:
 | `finddlg.exe` | `3a6f6bc84110236e0f59fef0e291035ddba54cffe612a7d2af19b31d98bbb792` (2026-12-08, on the English Windows XP RTM, its own `comdlg32.dll`) |
 | `fontdlg.exe` | `4d11c1a3a451c8082616764782838e96d437df49f911acb0c002c017696ac3c9` (2026-12-08, on the English Windows XP RTM, its own `comdlg32.dll`, with the twelve Liberation files beside it) |
 | `filedlg.exe` | `a33e4d9647e1d007c5da0f0261aa10c186fbbcbcb4bc77d46debe24c2d21d41a` (2026-12-08, on the English Windows XP RTM, its own `comdlg32.dll`) |
+| `printdlg.exe` | `a926bf73b7db5f888404a2ccc0ed87eb0a4ec63ab31060bb3598d83c840c4a35` (2026-12-08, on the English Windows XP RTM with no printer, its own `comdlg32.dll` and `comctl32.dll`) |
 
 A different compiler version may change the bytes, not the behaviour; when
 a fixture changes, it is run on Windows XP again and this table follows. The
