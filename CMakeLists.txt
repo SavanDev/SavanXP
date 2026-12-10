@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(SavanXP
-    VERSION 0.4.3
+    VERSION 0.4.4
     DESCRIPTION "SavanXP operating system"
     LANGUAGES C CXX ASM
 )
