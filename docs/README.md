@@ -331,9 +331,10 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
 - [`SXFS_NAMESPACE.md`](fs/SXFS_NAMESPACE.md) — how create, delete and rename are
   atomic across a power cut: directories copied on change, blocks a transaction
   frees left alone until it commits, doomed inodes, and deleting on a full volume.
-- [`SXFS_V3_FORMAT.md`](fs/SXFS_V3_FORMAT.md) — the draft v3 on-disk format: 4 KiB
+- [`SXFS_V3_FORMAT.md`](fs/SXFS_V3_FORMAT.md) — the v3 on-disk format: 4 KiB
   blocks in groups, inodes allocated in chunks, extent trees, hashed
-  directories, the address-logged journal, CRC32C, feature classes and limits.
+  directories, the address-logged journal, CRC32C, feature classes, limits,
+  the rules a reader checks and the conformance fixtures.
 
 ## Networking — `net/`
 

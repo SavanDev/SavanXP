@@ -1,14 +1,14 @@
 # SxFS v3 on-disk format
 
-> **Status: draft specification (V3-A), not frozen and not implemented.** No
-> header, writer, reader or fixture exists yet. The decisions under
-> "Decided" were taken on 2026-12-10 and are what the rest of the page builds
-> on; the byte layouts are the proposal the first header
-> (`include/sxfs/sxfs3_format.h`) and the reader/validator fixtures will
-> confirm or correct. The format is frozen when V3-A's gate in
-> [`SXFS_ROADMAP.md`](../roadmaps/open/SXFS_ROADMAP.md#v3-a--specify-the-stable-storage-contract)
-> is met: this text, the C validator and an independent reader agree on a set
-> of valid and invalid images.
+> **Status: specified (V3-A), not implemented.** The structures are in
+> `include/sxfs/sxfs3_format.h`, and this text, a validator built on that
+> header and an independent reader agree on 42 valid and invalid images
+> ("Conformance"), which is V3-A's gate in
+> [`SXFS_ROADMAP.md`](../roadmaps/open/SXFS_ROADMAP.md#v3-a--specify-the-stable-storage-contract).
+> There is no formatter, driver or migration yet (V3-B, V3-C). Until the first
+> writer of V3-B ships, the baseline may still be corrected, in this page, the
+> header, both readers and the fixtures together; after that, only through the
+> feature classes. The decisions under "Decided" were taken on 2026-12-10.
 
 v2 is a fixed geometry checked against compiled constants: one bit per
 512-byte sector caps a volume at 1 GiB, and a 4096-entry inode table caps the
@@ -40,6 +40,25 @@ Consequences accepted with the write model:
   copied on every change) exists only because v2 journals a fixed region; v3
   changes a directory block in place inside the transaction, so a mutation of
   a large directory costs one block, not the whole directory.
+
+## Checksums
+
+CRC32C is the Castagnoli CRC (polynomial `0x1EDC6F41`, reflected, as used by
+iSCSI and ext4). `crc(seed, bytes)` continues a CRC: it inverts `seed`, runs
+the bytes through the reflected polynomial `0x82F63B78`, and inverts the
+result, so `crc(0, bytes)` is the standard CRC32C and
+`crc(crc(0, a), b) == crc(0, a ++ b)`.
+
+| Structure | Checksum |
+| --- | --- |
+| Volume seed | `crc(0, uuid)` |
+| Superblock | `crc(0, superblock with checksum zeroed)` |
+| Group descriptor *g* | `crc(crc(volume seed, g as u32 LE), descriptor with checksum zeroed)` |
+| Group bitmap | `crc(volume seed, bitmap block)`, stored in its descriptor |
+| Metadata block | `crc(volume seed, block with checksum zeroed)` |
+| Inode | `crc(volume seed, record with checksum zeroed)` |
+| Journal commit payload | `crc(volume seed, descriptor blocks then payload blocks, in log order)` |
+| Directory hash | `crc(crc(0, hash_seed), name) & ~1` |
 
 ## Discovery and versions
 
@@ -136,10 +155,14 @@ The superblock is metadata like any other: a change to `root_ino`,
 | 20 | `u32 free_inodes` | free slots in the group's chunks |
 | 24 | `u32 chunk_count` | |
 | 28 | `u32 largest_free_run` | allocation hint, may be stale low, never high |
-| 32 | `u32 flags` | `BITMAP_UNINIT` (1): the bitmap was never written and reads as "only the group's own metadata used" |
+| 32 | `u32 flags` | reserved, zero |
 | 36 | `u32 bitmap_checksum` | CRC32C of the bitmap block |
 | 40 | reserved | zero |
-| 60 | `u32 checksum` | CRC32C of the descriptor with this field zeroed, seeded with the group index |
+| 60 | `u32 checksum` | CRC32C of the descriptor with this field zeroed (see "Checksums") |
+
+Every group's bitmap is written by the formatter; there is no uninitialised
+group. Bit *i* of a group's bitmap is the group's block *i*; in a short last
+group the bits past its end are set. `free_blocks` is the count of clear bits.
 
 The free-space summaries are what let an allocation pick a group without
 scanning bitmaps: new inodes go to their parent directory's group when it has
@@ -155,7 +178,7 @@ begins with a 32-byte header:
 | Offset | Field | Meaning |
 | --- | --- | --- |
 | 0 | `u32 magic` | the block's kind (below) |
-| 4 | `u32 checksum` | CRC32C of the whole block with this field zeroed, seeded with the volume seed |
+| 4 | `u32 checksum` | CRC32C of the whole block with this field zeroed (see "Checksums") |
 | 8 | `u64 block` | the block's own number |
 | 16 | `u64 sequence` | the transaction that last wrote it |
 | 24 | `u64 owner` | the inode it belongs to, 0 for volume metadata |
@@ -208,8 +231,8 @@ back by the driver; the format allows it and does not require it.
 
 ### The inode record
 
-256 bytes. The checksum covers the record with `checksum` zeroed, seeded with
-the volume seed.
+256 bytes. The checksum covers the record with `checksum` zeroed (see
+"Checksums").
 
 | Offset | Field | Meaning |
 | --- | --- | --- |
@@ -328,7 +351,7 @@ becomes **indexed** (`INDEXED` in its inode): logical block 0 becomes an
 `SX3I` root, and the leaves are spread by name hash.
 
 ```text
-hash(name) = CRC32C(name), seeded with CRC32C(hash_seed), low bit cleared
+hash(name) = crc(crc(0, hash_seed), name) & ~1
 ```
 
 An `SX3I` block holds, after its header, `u16 count`, `u16 capacity`,
@@ -416,6 +439,106 @@ A block freed in a transaction is not allocated again until that transaction
 is checkpointed. This is v2's rule 2 carried over, and it is why the journal
 needs no revoke records: a replay can never overwrite a block that a later
 transaction gave to someone else.
+
+## What a reader checks
+
+These are the rules a validator applies, in the order that decides how a
+volume is classified. Every reader of the format applies the same ones; the
+fixtures in "Conformance" pin them.
+
+**Refused** (nothing is mounted) when any of these fails:
+
+1. The primary superblock: magic, `version` 3, checksum; `block_size`,
+   `blocks_per_group`, `inode_size`, `chunk_inodes` and `max_name` at their one
+   value; `error_policy` at most 2; no unknown `flags` bit; `total_blocks` from
+   4096 to 2^48, and the volume at least that long; `group_count` and
+   `gdt_blocks` derived from it; `gdt_block` 1; at least 64 journal blocks,
+   after the GDT and inside group 0; `root_ino` not 0; both backup locations
+   where "Volume layout" puts them; no unknown `incompat` bit.
+2. The journal superblock: its header, `blocks` equal to `journal_blocks`,
+   `first_block` from 1 to `blocks - 1`. The journal is then replayed and rule
+   1 is applied again to the superblock that results.
+3. Every group descriptor: checksum, `flags` and reserved bytes zero, bitmap
+   and chunk table inside the group, `free_blocks` at most the group's size,
+   `largest_free_run` at most `free_blocks`, `free_inodes` at most
+   `chunk_count × 64`; and its bitmap's checksum.
+
+An unknown `ro_compat` bit on a superblock that passes makes the volume
+**read-only**. Otherwise, it is **corrupt** when any of these fails:
+
+- Each backup superblock passes rule 1 and carries the primary's `uuid`.
+- **Ownership:** every block belongs to exactly one structure, and is marked
+  in its bitmap: the superblock, the GDT, the journal, each bitmap, the
+  backups (group 1's with its GDT copy), chunk tables, chunks, extent nodes,
+  extents written or unwritten, and xattr blocks.
+- **Chunk tables:** header, `count` at most 253, reserved fields zero, a chain
+  that ends; entries aligned to four blocks inside their group. A slot marked
+  free is zero apart from `generation`; one marked used holds an inode that is
+  valid by itself (below). Chunks and free slots add up to the descriptor's
+  `chunk_count` and `free_inodes`.
+- **An inode by itself:** checksum; `ino` equal to its slot; a known type and
+  known `flags`; every nanosecond field below 10^9; reserved bytes zero. A
+  directory is not `INLINE`, has a size that is a multiple of 4096 and
+  `link_count` 0 or 1. `INDEXED` is only for directories. A symbolic link is 1
+  to 4095 bytes. `INLINE` contents fit in 128 bytes and the rest of `data` is
+  zero.
+- **Extent trees:** each header has the magic, its capacity (5 in the inode,
+  169 in a node), `count` within it and depth at most 4. A leaf is at least
+  one block long, has known flags and lies inside the volume, past block 0.
+  An index node has at least one entry, in strictly increasing order; each
+  child is a valid node of the same inode, one level lower, whose extents fall
+  between its entry and the next. All leaves of a tree are in order without
+  overlap. `allocated_blocks` is the leaves' length plus the nodes plus the
+  xattr block.
+- **xattr blocks:** header; `used` a multiple of 4 within the area; entries with
+  namespace 1 to 3 and a name of at least one byte, inside `used`, as many as
+  `count`; the bytes past `used` zero.
+- **The orphan list:** every inode on it is allocated and has `link_count` 0,
+  without a cycle; an allocated inode with `link_count` 0 is on it.
+- **The root** is a directory whose `parent` is itself.
+- **Directories:** a reachable one has `link_count` 1. Its extents cover
+  blocks 0 to `size / 4096` without a hole or an unwritten extent. Without an
+  index it has at most one block; with one, at least two, a valid root at
+  block 0 (count at least 1, capacity 507, depth at most 1, reserved zero,
+  entry 0 at hash 0, hashes ascending and equal only with the continuation
+  bit), and every other block is reached by exactly one entry. Each leaf has
+  its header and records that cover it exactly from byte 32: lengths that are
+  multiples of 8 and hold the name, zero padding, valid names, types 1 to 3.
+  Every name hashes into the range of each index entry that led to its leaf,
+  names an allocated inode with `link_count` above 0 and carries that inode's
+  type. A directory has one name and its `parent` is the directory naming it.
+  No name appears twice in one directory.
+- A reachable file or symbolic link has as many names as `link_count`.
+- **Bitmaps:** the bits past a short last group are set; `free_blocks` is the
+  number of clear bits; `largest_free_run` is not larger than the longest run
+  of clear bits.
+
+Two findings are reported without making the volume corrupt, as v2 tolerates
+them at mount: an **unreachable** inode (allocated, `link_count` above 0, no
+name) and a **leaked** block (marked, owned by nothing). Repair reclaims both.
+
+**Replay rules.** A transaction is read from `first_block` with the expected
+sequence: a descriptor is a valid `SX3T` block at its own position with that
+sequence, 1 to 507 tags, each inside the volume and outside the journal; its
+payload follows; then another descriptor of the same transaction or the
+commit, a valid `SX3K` block with the same sequence in its header and its
+`sequence` field and the payload checksum. Positions wrap from the last
+journal block to 1. The first transaction that fails any of these ends the
+log, and nothing of it is replayed.
+
+## Conformance
+
+`tests/host/sxfs3_fixture_test.c` builds images that use every structure
+above (two groups, chunks, a tree with a node, holes, unwritten and inline
+contents, symbolic links up to 4095 bytes, a 255-byte name, hard links, an
+indexed directory, an xattr block, an orphan, a pending and a torn journal)
+and images each broken in one way, and checks them with a validator built on
+`include/sxfs/sxfs3_format.h`. `tests/host/sxfs3_reader.py` is a second reader
+written from this page alone. The `sxfs3-format-test` CTest runs both over
+every image: they must give the verdict the fixture expects, and for every
+mountable image the same report, down to each file's contents checksum. A
+change to the format changes this page, the header, both readers and the
+fixtures together.
 
 ## Corruption response
 

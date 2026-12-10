@@ -1,8 +1,9 @@
 # SxFS — reliable v2 and the stable v3 format
 
 > **Status: format v2 is current and its reliability work (V2-A to V2-D) is
-> done. v3 has a draft format specification
-> ([`SXFS_V3_FORMAT.md`](../../fs/SXFS_V3_FORMAT.md)) and no implementation.** v2 kept every
+> done. v3's format is specified and checked by fixtures
+> ([`SXFS_V3_FORMAT.md`](../../fs/SXFS_V3_FORMAT.md), V3-A) and not
+> implemented.** v2 kept every
 > existing image while closing its consistency, recovery and file-contract
 > gaps. What v2 cannot do is listed under "Closing v2" with who owns it: the
 > VFS roadmap for tree publication and caches, v3 for the storage structures
@@ -200,12 +201,16 @@ format/feature decision rather than an unannounced v2 reinterpretation.
 
 ## V3-A — specify the stable storage contract
 
-**In progress: draft written, not frozen.** The draft is
-[`SXFS_V3_FORMAT.md`](../../fs/SXFS_V3_FORMAT.md). Decided on 2026-12-10, when
-the stock image held 3877 of v2's 4096 inodes: 4 KiB blocks, inodes allocated
+**Done.** The format is [`SXFS_V3_FORMAT.md`](../../fs/SXFS_V3_FORMAT.md),
+its structures `include/sxfs/sxfs3_format.h`. Decided on 2026-12-10, when the
+stock image held 3877 of v2's 4096 inodes: 4 KiB blocks, inodes allocated
 dynamically in chunks, in-place writes with an ordered metadata journal, and
-no snapshots. Still open: the header (`include/sxfs/sxfs3_format.h`), its
-validator, the independent reader and the fixtures this section's gate names.
+no snapshots. The gate below is met by `sxfs3-format-test`: a validator built
+on the header and `tests/host/sxfs3_reader.py`, written from the page alone,
+give the expected verdict on 42 images (valid, read-only, refused and corrupt,
+including unknown features and a v2 reader refusing v3) and the same report
+for every mountable one. The baseline stays open to correction until V3-B's
+first writer ships.
 
 Specify before implementing a writer. Freeze mandatory structures,
 byte order, checksums, address/size bounds, recovery rules and feature discovery.
