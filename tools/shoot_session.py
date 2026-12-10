@@ -3980,6 +3980,79 @@ def scenario_programsmenu(s):
         raise Failure("Pin to Start Menu did not list Calculator above Programs (%r, %r)" % (pinned, programs))
 
 
+def scenario_wordpad_shell(s):
+    """WordPad started as a person starts it (WIN32_WORDPAD_ROADMAP.md, WP10):
+    from its row in the Start menu, then from Files on an .rtf.
+
+    The user's wordpad.exe is installed in the disposable disk by the
+    win32-wordpad-shell smoke. The verdict is the WM's own list (tasklist):
+    a WordPad window after the Start menu, one holding the document after
+    Files. The screen only finds what to click.
+    """
+    area = (0, 0, 1280, 770)
+
+    def wordpad_titles():
+        text = s.query("tasklist")
+        return [title for title, _ in parse_tasklist(text) if title.endswith(" - WordPad")]
+
+    def wait_wordpad(label, holding=None):
+        # WordPad takes a while to come up under TCG and takes the focus when
+        # it does: a console opened before then would end up under it.
+        time.sleep(30)
+        deadline = time.time() + 90
+        while True:
+            titles = wordpad_titles()
+            if titles and (holding is None or any(holding in title for title in titles)):
+                print("wordpadshell: %s: %s" % (label, titles), flush=True)
+                return
+            if time.time() >= deadline:
+                raise Failure("%s: no WordPad window%s (windows: %s)"
+                              % (label, "" if holding is None else " holding " + holding, titles))
+            time.sleep(10)
+
+    # A profile seeded before WordPad.sxlnk was a default does not have it:
+    # the query says which, and such a profile is given it as a pin would.
+    listing = s.query('ls "/users/user/Start Menu"')
+    print("wordpadshell: Start Menu holds %r" % listing.split("\n"), flush=True)
+    if "WordPad.sxlnk" not in listing.split("\n"):
+        s.query('cp /system/start/WordPad.sxlnk "/users/user/Start Menu/WordPad.sxlnk"')
+    s.query("mkdir /users/user/WP; cp /system/assoc.ini /users/user/WP/Prueba.rtf")
+
+    x, y = start_button_center(s.shot("wordpad-start"))
+    s.qmp.move_to(x, y)
+    s.qmp.click()
+    time.sleep(4.0)
+    menu = s.shot("wordpad-menu")
+    width, height = menu.size
+    menu_box = (TASKBAR_MARGIN + STARTMENU_STRIP_WIDTH, 0, TASKBAR_MARGIN + STARTMENU_WIDTH, height - TASKBAR_HEIGHT)
+    row = find_text(menu, menu_box, "WordPad", TEXT, FACE, solid_only=True)[0]
+    if row is None:
+        raise Failure("the Start menu does not list WordPad")
+    s.qmp.move_to(row[0] + 8, row[1] + 6)
+    time.sleep(0.4)
+    s.qmp.click()
+    wait_wordpad("from the Start menu")
+    s.shot("wordpad-from-menu")
+    s.qmp.chord("alt", "f4")
+    time.sleep(3.0)
+    if wordpad_titles():
+        raise Failure("WordPad started from the Start menu did not close")
+
+    s.run("filesapp /users/user/WP")
+    files_choose_view(s, s.shot("wordpad-files"), "Details")
+    s.qmp.tap("home", pause=0.5)
+    s.qmp.move_to(1100, 80)
+    image = s.shot("wordpad-files-before-select")
+    origin = find_text(image, area, "Prueba.rtf", TEXT, FIELD)[0]
+    if origin is None:
+        raise Failure("Prueba.rtf is absent from Files")
+    s.qmp.move_to(origin[0] + 5, origin[1] + 5)
+    s.qmp.click()
+    s.qmp.tap("ret", pause=2)
+    wait_wordpad("from Files", holding="Prueba")
+    s.shot("wordpad-from-files")
+
+
 def scenario_bench(s):
     """Carga para windowd-stats: danio chico y continuo, a ritmo de pipeline.
 
@@ -6353,6 +6426,7 @@ SCENARIOS = {
     "display": scenario_display,
     "timedate": scenario_timedate,
     "image-assoc": scenario_image_assoc,
+    "wordpadshell": scenario_wordpad_shell,
     "imgview": scenario_imgview,
     "wallpaperpng": scenario_wallpaperpng,
     "wallpaperjpeg": scenario_wallpaperjpeg,

@@ -413,6 +413,11 @@ const char *file_assoc_program_for_file(const char *file_path)
     return g_entries[index].program[0] ? g_entries[index].program : 0;
 }
 
+const char *file_assoc_runner_for_program(const char *program)
+{
+    return program != 0 ? file_assoc_program_for_file(program) : 0;
+}
+
 const char *file_assoc_editor_for_file(const char *file_path)
 {
     char extension[FILE_ASSOC_EXT_CAPACITY];
@@ -596,8 +601,8 @@ static void selftest_actions(void)
     unsigned i;
 
     (void)file_assoc_parse_policy("", 0);
-    expect(load_policy_file(FILE_ASSOC_DEFAULTS_PATH, 0) == 8, "shipped defaults define eight actions");
-    expect(file_assoc_count() == 4, "Open and Edit share one extension slot");
+    expect(load_policy_file(FILE_ASSOC_DEFAULTS_PATH, 0) == 9, "shipped defaults define nine actions");
+    expect(file_assoc_count() == 5, "Open and Edit share one extension slot");
     for (i = 0; i < sizeof(extensions) / sizeof(extensions[0]); ++i)
     {
         const char *open = file_assoc_program_for_file(extensions[i]);
@@ -640,6 +645,22 @@ static void selftest_actions(void)
     (void)file_assoc_load();
 }
 
+/* A Windows document opens with the user's program, which winhost runs. */
+static void selftest_runner(void)
+{
+    static const char chain[] = ".exe=/system/winhost.sxe\n.rtf=/x/wordpad.exe\n";
+    const char *program;
+
+    (void)file_assoc_parse_policy(chain, sizeof(chain) - 1);
+    program = file_assoc_program_for_file("/a.rtf");
+    expect(program && !strcmp(program, "/x/wordpad.exe"), "runner: .rtf opens with wordpad.exe");
+    expect(file_assoc_runner_for_program(program) &&
+        !strcmp(file_assoc_runner_for_program(program), "/system/winhost.sxe"), "runner: wordpad.exe runs in winhost");
+    expect(file_assoc_runner_for_program("/system/winhost.sxe") == 0, "runner: a SavanXP program runs as it is");
+    expect(file_assoc_runner_for_program("/bin/notepad") == 0, "runner: a program without extension runs as it is");
+    (void)file_assoc_load();
+}
+
 int file_assoc_selftest(void)
 {
     g_selftest_failures = 0;
@@ -649,6 +670,7 @@ int file_assoc_selftest(void)
     selftest_scan();
     selftest_precedence();
     selftest_actions();
+    selftest_runner();
 
     return g_selftest_failures;
 }

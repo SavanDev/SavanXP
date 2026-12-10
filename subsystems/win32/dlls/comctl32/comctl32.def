@@ -1,5 +1,7 @@
 LIBRARY comctl32.dll
 EXPORTS
+    DllGetVersion
+    InitCommonControls
     InitCommonControlsEx
     ImageList_Add
     ImageList_AddMasked

@@ -12,12 +12,14 @@ EXPORTS
     DeleteDC
     DeleteObject
     EnumFontFamiliesExW
+    ExcludeClipRect
     ExtTextOutA
     ExtTextOutW
     GetBkColor
     GetBkMode
     GetCharWidthA
     GetCharWidthW
+    GetClipBox
     GetCurrentPositionEx
     GetDCOrgEx
     GetDeviceCaps
@@ -33,12 +35,18 @@ EXPORTS
     GetTextExtentPoint32W
     GetTextFaceW
     GetTextMetricsW
+    GetViewportOrgEx
+    GetWindowOrgEx
+    IntersectClipRect
     LineDDA
     LineTo
     MoveToEx
+    OffsetViewportOrgEx
     PatBlt
     PtVisible
     Rectangle
+    RestoreDC
+    SaveDC
     SelectObject
     SetBkColor
     SetBkMode
@@ -47,6 +55,8 @@ EXPORTS
     SetROP2
     SetTextAlign
     SetTextColor
+    SetViewportOrgEx
+    SetWindowOrgEx
     StretchBlt
     StretchDIBits
     SxwCreateBitmapFromDIB

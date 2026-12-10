@@ -826,7 +826,10 @@ static int starts_as_rtf(reader *d) {
     return 1;
 }
 
-int rich_rtf_read(rich *r, EDITSTREAM *es, rtf_text *out) {
+/* Reads an RTF stream. Read into the selection, its paragraphs start with
+ * the format of the paragraph it goes into, less the tab stops, until a
+ * \pard (fixtures/richstream, "in selection indented"). */
+int rich_rtf_read(rich *r, EDITSTREAM *es, rtf_text *out, int into_selection) {
     zero_bytes(out, sizeof *out);
     out->end_cf = -1;
     out->end_pf = -1;
@@ -854,6 +857,13 @@ int rich_rtf_read(rich *r, EDITSTREAM *es, rtf_text *out) {
     s->uc = 1;
     s->dest = DEST_TEXT;
     reset_para(d);
+    if (into_selection) {
+        const int at = r->anchor < r->caret ? r->anchor : r->caret;
+        copy_bytes(&s->pf, &r->pfs[r->pfi[rich_para_end(r, at)]], sizeof s->pf);
+        s->pf.cTabCount = 0;
+        s->fi = -s->pf.dxOffset;
+        s->li = s->pf.dxStartIndent - s->fi;
+    }
     /* "{\rtf" is read: its parameter and delimiter follow. */
     int c = next_byte(d);
     while (c >= '0' && c <= '9') {
@@ -1054,7 +1064,7 @@ typedef struct out_state {
     int protect;
     int hidden;
     int font;
-    int size;
+    int size;      /* in twips: two sizes \fs writes alike still differ */
 } out_state;
 
 static void run_state(const rich *r, tables *t, const CHARFORMAT2W *cf, out_state *s) {
@@ -1071,7 +1081,7 @@ static void run_state(const rich *r, tables *t, const CHARFORMAT2W *cf, out_stat
     s->protect = (e & CFE_PROTECTED) != 0;
     s->hidden = (e & CFE_HIDDEN) != 0;
     s->font = font_index(t, cf->szFaceName, cf->bCharSet, cf->bPitchAndFamily, 0);
-    s->size = ((int)cf->yHeight + 5) / 10;
+    s->size = (int)cf->yHeight;
 }
 
 static const char *underline_word(int type) {
@@ -1120,8 +1130,10 @@ static void write_run_changes(writer *o, const out_state *was, const out_state *
     if (was->font != now->font) {
         word(o, "\\f", now->font);
     }
+    /* Windows XP compares the twips: 195 after 200 writes \fs20 again
+     * (fixtures/richstream, "out indented"). */
     if (was->size != now->size) {
-        word(o, "\\fs", now->size);
+        word(o, "\\fs", (now->size + 5) / 10);
     }
 }
 

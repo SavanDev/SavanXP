@@ -80,6 +80,7 @@ typedef struct file_dialog {
     int history_count;
     int filter_index; /* the last type CDN_TYPECHANGE told of */
     int type_closing; /* a type chosen in the dropped list: CBN_CLOSEUP tells again */
+    int selchange_due; /* the posted CDN_SELCHANGE of a type change is still owed */
     /* The starting file's name as the name box shows it (no extension) and
      * in full: the full one counts while the box still holds the short. */
     WCHAR shown_name[MAX_PATH];
@@ -295,6 +296,9 @@ static LRESULT notify(file_dialog *d, UINT code, WCHAR *file) {
     n.hdr.code = code;
     n.lpOFN = d->ofn;
     n.pszFile = file;
+    if (code == CDN_SELCHANGE) {
+        d->selchange_due = 0;
+    }
     SetWindowLongW(d->hook, DWL_MSGRESULT, 0);
     SendMessageW(d->hook, WM_NOTIFY, 0, (LPARAM)&n);
     return d->hook != NULL && IsWindow(d->hook) ? GetWindowLongW(d->hook, DWL_MSGRESULT) : 0;
@@ -700,6 +704,20 @@ static void type_chosen(file_dialog *d) {
     d->ofn->nFilterIndex = (DWORD)index;
     const WCHAR *pattern = filter_pattern(d->ofn->lpstrFilter, index);
     wcopy(d->spec, pattern != NULL ? pattern : (const WCHAR *)L"*.*", PATH_ROOM);
+    /* A type with one extension becomes the default extension, when there
+     * is one, until CDM_SETDEFEXT says otherwise (fixtures/filedlg, "save
+     * type extension" and "save template"). */
+    if (d->def_ext[0] != 0 && pattern != NULL && pattern[0] == '*' && pattern[1] == '.' && pattern[2] != 0) {
+        int plain = 1;
+        for (const WCHAR *c = pattern + 2; *c != 0; ++c) {
+            if (*c == '*' || *c == '?' || *c == ';' || *c == '.') {
+                plain = 0;
+            }
+        }
+        if (plain) {
+            wcopy(d->def_ext, pattern + 2, 64);
+        }
+    }
     read_folder(d);
     fill_list(d);
     /* Windows XP tells the hook twice when the type is picked from the
@@ -707,6 +725,7 @@ static void type_chosen(file_dialog *d) {
      * selection change (fixtures/filedlg). */
     d->type_closing = (int)SendMessageW(GetDlgItem(d->dialog, cmb1), CB_GETDROPPEDSTATE, 0, 0) != 0;
     notify(d, CDN_TYPECHANGE, NULL);
+    d->selchange_due = 1;
     PostMessageW(d->dialog, FD_TYPE_SETTLED, 0, 0);
 }
 
@@ -1170,6 +1189,9 @@ static void init_dialog(file_dialog *d) {
     make_toolbar(d);
     make_view(d);
     fill_types(d);
+    /* Both lists drop on Down (fixtures/filedlg, "save named"). */
+    SendDlgItemMessageW(d->dialog, cmb1, CB_SETEXTENDEDUI, TRUE, 0);
+    SendDlgItemMessageW(d->dialog, cmb2, CB_SETEXTENDEDUI, TRUE, 0);
     WCHAR folder[PATH_ROOM];
     WCHAR name[PATH_ROOM];
     start_place(d, folder, name);
@@ -1187,8 +1209,21 @@ static void init_dialog(file_dialog *d) {
         wcopy(d->shown_name, name, MAX_PATH);
         d->shown_name[ext - 1] = 0;
         name[ext - 1] = 0;
+        /* The program's buffer loses the extension too: a cancelled
+         * dialog leaves it so (fixtures/filedlg, "save existing file,
+         * asked"). */
+        WCHAR *given = d->ofn->lpstrFile;
+        if (given != NULL) {
+            const int dot = name_start(given) + extension_start(given + name_start(given)) - 1;
+            if (dot > 0 && given[dot] == '.') {
+                given[dot] = 0;
+            }
+        }
     }
     SetDlgItemTextW(d->dialog, edt1, name);
+    /* The name starts selected, so typing replaces it (fixtures/filedlg,
+     * "save named"). */
+    SendDlgItemMessageW(d->dialog, edt1, EM_SETSEL, 0, -1);
     SetFocus(GetDlgItem(d->dialog, edt1));
 }
 
@@ -1288,7 +1323,11 @@ static INT_PTR CALLBACK file_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     }
     switch (msg) {
     case FD_TYPE_SETTLED:
-        notify(d, CDN_SELCHANGE, NULL);
+        /* Only one, when the Save that followed sent its own first
+         * (fixtures/filedlg, "save existing file as another type"). */
+        if (d->selchange_due) {
+            notify(d, CDN_SELCHANGE, NULL);
+        }
         return TRUE;
     case WM_COMMAND:
         switch (LOWORD(w)) {

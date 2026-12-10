@@ -295,6 +295,9 @@ sxw_image(NAME msftedit.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x4b460000 ENTRY
 # share a base; missingdll.exe and missingsym.exe, whose loads must fail.
 sxw_image(NAME hello.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
     SOURCES "${SXW_FX}/hello/hello.c" LIBS kernel32)
+# What winhost makes of SavanXP paths in a command line; winhost only.
+sxw_image(NAME cmdline.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
+    SOURCES "${SXW_FX}/cmdline/cmdline.c" LIBS kernel32)
 sxw_image(NAME exception.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start SAFESEH
     SOURCES "${SXW_FX}/exception/exception.c" LIBS kernel32)
 sxw_image(NAME sehfail.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY uncaught SAFESEH
@@ -397,6 +400,13 @@ sxw_image(NAME fontdlg.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTR
 sxw_image(NAME filedlg.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
     SOURCES "${SXW_FX}/filedlg/filedlg.c" LIBS user32 gdi32 kernel32 comdlg32
     RC "${SXW_FX}/filedlg/filedlg.rc")
+sxw_image(NAME dcstate.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
+    SOURCES "${SXW_FX}/dcstate/dcstate.c" LIBS user32 gdi32 kernel32)
+sxw_image(NAME toolbar.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
+    SOURCES "${SXW_FX}/toolbar/toolbar.c" LIBS user32 gdi32 kernel32 comctl32)
+sxw_image(NAME toolbar6.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
+    SOURCES "${SXW_FX}/toolbar/toolbar.c" LIBS user32 gdi32 kernel32 comctl32
+    RC "${SXW_FX}/toolbar/toolbar6.rc" RC_DEPENDS "${SXW_FX}/toolbar/toolbar6.manifest" RC_INCLUDE "${SXW_FX}/toolbar")
 sxw_image(NAME printdlg.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
     SOURCES "${SXW_FX}/printdlg/printdlg.c" LIBS user32 gdi32 kernel32 comdlg32 comctl32 ole32)
 sxw_image(NAME ole.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
@@ -416,9 +426,9 @@ add_custom_target(savanxp_win32 DEPENDS ${SXW_ALL_OUTPUTS}
     COMMENT "Building the Win32 DLLs and fixtures")
 
 # What the disk image carries (savanxp_diskfs expands the list): the DLL set
-# in C:\windows\system32, the Start menu's default pin to Solitaire in
-# /system/start (copied into a new profile's Start Menu folder, and shown once
-# the user puts sol.exe at its target), and with the
+# in C:\windows\system32, the Start menu's default pins to Solitaire and
+# WordPad in /system/start (copied into a new profile's Start Menu folder, and
+# shown once the user puts sol.exe or wordpad.exe at its target), and with the
 # test applications the fixtures in C:\tests, where win32test runs them.
 # Never a Microsoft file.
 set(SXW_DRIVE_C "system/win/drive_c")
@@ -434,12 +444,13 @@ set(SAVANXP_WIN32_COPY_COMMANDS
             "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/windows/system32/"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${SAVANXP_DISKFS_ROOT}/system/start"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "${SAVANXP_WIN32_ROOT}/start/Solitaire.sxlnk" "${SAVANXP_DISKFS_ROOT}/system/start/")
+            "${SAVANXP_WIN32_ROOT}/start/Solitaire.sxlnk" "${SAVANXP_WIN32_ROOT}/start/WordPad.sxlnk"
+            "${SAVANXP_DISKFS_ROOT}/system/start/")
 if(SAVANXP_INCLUDE_TEST_APPS)
     list(APPEND SAVANXP_WIN32_COPY_COMMANDS
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/tests"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${SXW_FIXTURES}/hello.exe" "${SXW_FIXTURES}/initorder.exe"
+                "${SXW_FIXTURES}/hello.exe" "${SXW_FIXTURES}/cmdline.exe" "${SXW_FIXTURES}/initorder.exe"
                 "${SXW_FIXTURES}/exception.exe" "${SXW_FIXTURES}/sehfail.exe"
                 "${SXW_FIXTURES}/sehscope.exe" "${SXW_FIXTURES}/cxxthrow.exe" "${SXW_FIXTURES}/cxxfail.exe"
                 "${SXW_FIXTURES}/alpha.dll" "${SXW_FIXTURES}/beta.dll"
@@ -452,6 +463,7 @@ if(SAVANXP_INCLUDE_TEST_APPS)
                 "${SXW_FIXTURES}/text.exe" "${SXW_FIXTURES}/richedit.exe"
                 "${SXW_FIXTURES}/richformat.exe" "${SXW_FIXTURES}/richstream.exe"
                 "${SXW_FIXTURES}/richfind.exe" "${SXW_FIXTURES}/statusbar.exe" "${SXW_FIXTURES}/ole.exe" "${SXW_FIXTURES}/shell.exe"
+                "${SXW_FIXTURES}/dcstate.exe" "${SXW_FIXTURES}/toolbar.exe" "${SXW_FIXTURES}/toolbar6.exe"
                 "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/tests/"
         COMMAND "${CMAKE_COMMAND}" -E copy_directory
                 "${SXW_FX}/expected" "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/tests/expected")
@@ -511,8 +523,8 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_HOST_SYSTEM_PROCESSOR MATCH
                 --system32 "${SXW_SYSTEM32}" --fixtures "${SXW_FIXTURES}"
                 --expected "${SXW_FX}/expected" --solitaire "${SAVANXP_WIN32_FIXTURES}")
     set_tests_properties(win32-solitaire-test PROPERTIES SKIP_RETURN_CODE 77)
-    # The user's own WordPad and MFC, started up to their first window;
-    # skipped without them.
+    # The user's own WordPad and MFC: every dialog (WP9), then the WP10
+    # session against Windows XP's dumps; skipped without them.
     add_test(NAME win32-wordpad-test
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/host/win32_harness_test.py"
                 --harness "$<TARGET_FILE:savanxp-win32-harness>"

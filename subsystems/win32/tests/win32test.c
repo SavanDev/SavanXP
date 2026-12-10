@@ -53,12 +53,17 @@
  * (tools/win32_solitaire_smoke.py). Both runs must exit with 0, and the
  * registry the first leaves must equal expected/solitaire.reg.
  *
- * With --wordpad it runs the user's own wordpad.exe from where the
- * win32-wordpad scenario installs it, with mfc42u.dll and mfc42loc.dll
- * beside it, under windowd on a fresh registry; "WIN32 WORDPAD READY" tells
- * the host to play fixtures/wordpad/input.txt (tools/win32_wordpad_smoke.py).
- * WordPad must exit with 0, leave Documento.rtf with the text typed, and
- * leave its options and recent file in the registry.
+ * With --wordpad it plays WP10's session with the user's own wordpad.exe,
+ * from where the win32-wordpad scenario installs it with mfc42u.dll and
+ * mfc42loc.dll beside it, under windowd on the Spanish layout and a registry
+ * that holds only WordPad's window rectangle. "WIN32 WORDPAD READY" tells the
+ * host to play fixtures/wordpad/session-1.txt, "WIN32 WORDPAD RUN 2"
+ * session-2.txt and "WIN32 WORDPAD RUN 3" session-3.txt, a start given
+ * Sesion.rtf as Files opens it (tools/win32_wordpad_smoke.py). Meanwhile this
+ * program is the other one of the session: it copies a text, reads what
+ * WordPad copies and answers with Rich Text. Every run must exit with 0, and
+ * the RTF and text documents, the copy and the registry must hold what was
+ * done.
  */
 #include <stdint.h>
 #include <stdlib.h>
@@ -84,7 +89,7 @@ typedef struct fixture {
     const char *expected; /* a file under EXPECTED, or 0 for no output */
     uint32_t status;
     int registry;
-    int with_arguments; /* alpha "two words" 3 */
+    int with_arguments; /* 1: alpha "two words" 3; 2: SavanXP paths and a switch */
     const char *ready;  /* logged once it runs, or 0 */
 } fixture;
 
@@ -96,11 +101,15 @@ typedef struct fixture {
 /* winhost's profile is the folder that holds the registry's folder, here
  * /system/win (Z:\system\win), and Save As puts the document there. */
 #define WORDPAD_REGISTRY "/system/win/drive_c/wordpad.reg"
-#define WORDPAD_DOCUMENT "/system/win/Documento.rtf"
+#define WORDPAD_RTF "/system/win/Sesion.rtf"
+#define WORDPAD_TEXT "/system/win/Sesion.txt"
 #define WORDPAD_READY "WIN32 WORDPAD READY"
+#define WORDPAD_SECOND "WIN32 WORDPAD RUN 2"
+#define WORDPAD_THIRD "WIN32 WORDPAD RUN 3"
 
 static const fixture k_fixtures[] = {
     {"hello.exe", "hello.out", 42u, 0, 0, 0},
+    {"cmdline.exe", "cmdline.out", 0u, 0, 2, 0},
     {"exception.exe", "exception.out", 0u, 0, 0, 0},
     {"sehfail.exe", 0, 0xe0421003u, 0, 0, 0},
     {"sehscope.exe", "sehscope.out", 0u, 0, 0, 0},
@@ -129,6 +138,10 @@ static const fixture k_windowed[] = {
     {"richstream.exe", "richstream.out", 0u, 0, 0, 0},
     {"richfind.exe", "richfind.out", 0u, 0, 0, 0},
     {"ole.exe", "ole.out", 0u, 0, 0, 0},
+    {"dcstate.exe", "dcstate.out", 0u, 0, 0, 0},
+    /* comctl32 5.82, and 6 for a manifest that asks for it (WordPad's). */
+    {"toolbar.exe", "toolbar.out", 0u, 0, 0, 0},
+    {"toolbar6.exe", "toolbar6.out", 0u, 0, 0, 0},
 };
 static const fixture k_clip_put = {"clip.exe", "clip-put.out", 0u, 0, 0, 0};
 /* The status bar, and with "ink" where its texts land in Liberation Sans. */
@@ -278,10 +291,14 @@ static int run_with(const fixture *f, char *argument) {
     if (argument != 0) {
         argv[argc++] = argument;
     }
-    if (f->with_arguments) {
+    if (f->with_arguments == 1) {
         argv[argc++] = "alpha";
         argv[argc++] = "two words";
         argv[argc++] = "3";
+    } else if (f->with_arguments == 2) {
+        argv[argc++] = "/system/win/drive_c/tests";
+        argv[argc++] = "/system";
+        argv[argc++] = "/p";
     }
     struct sxn_spawn_request request;
     sxn_spawn_request_init(&request, WINHOST, argv, argc);
@@ -520,40 +537,157 @@ static int holds(const char *text, long size, const char *word) {
     return 0;
 }
 
-/* The user's WordPad under windowd on a fresh registry while the host plays
- * fixtures/wordpad/input.txt: it must exit with 0, leave the document it
- * saved, and leave its options and recent file in the registry. */
+/* WordPad's window at 640x480, its client 632x454 as on Windows XP, where
+ * the session's references were taken (fixtures/wordpad/session.reg). */
+static const char k_wordpad_seed[] =
+    "SavanXP registry 1\n"
+    "[software]\n"
+    "[software\\Microsoft]\n"
+    "[software\\Microsoft\\Windows]\n"
+    "[software\\Microsoft\\Windows\\CurrentVersion]\n"
+    "[software\\Microsoft\\Windows\\CurrentVersion\\Applets]\n"
+    "[software\\Microsoft\\Windows\\CurrentVersion\\Applets\\Wordpad]\n"
+    "[software\\Microsoft\\Windows\\CurrentVersion\\Applets\\Wordpad\\Options]\n"
+    "\"FrameRect\"=hex(3):00,00,00,00,00,00,00,00,80,02,00,00,e0,01,00,00\n";
+
+/* What the other program copies: a text first, then Rich Text with its
+ * text, the harness's clip-text.bin and clip-rtf.bin. */
+static const char k_partner_text[] = "Texto copiado en SavanXP, con acentos: canci\xc3\xb3n.";
+static const char k_partner_rtf[] =
+    "{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fswiss\\fcharset0 Arial;}}\\f0\\fs20 Texto con \\b negrita"
+    "\\b0  y \\i cursiva\\i0  desde SavanXP.\\par}";
+static const char k_partner_rtf_text[] = "Texto con negrita y cursiva desde SavanXP.";
+
+static void set_entry(struct savanxp_clipboard_entry *e, const char *name, const char *data, uint32_t length) {
+    uint32_t k = 0;
+    for (; name[k] != 0; ++k) {
+        e->name[k] = name[k];
+    }
+    for (; k < SAVANXP_CLIPBOARD_NAME_CAPACITY; ++k) {
+        e->name[k] = 0;
+    }
+    e->data = (uint64_t)(uintptr_t)data;
+    e->length = length;
+}
+
+/* The other program's part: the text copied before WordPad starts, then,
+ * once WordPad copies, its copy read (both formats must hold the document)
+ * and the Rich Text copied. 1 when all of it happened. */
+static int partner_copy_text(long handle) {
+    struct savanxp_clipboard_entry entry;
+    set_entry(&entry, SAVANXP_CLIPBOARD_TEXT, k_partner_text, length_of(k_partner_text));
+    return sxn_clipboard_set(handle, &entry, 1) == 0;
+}
+
+static int partner_answer(long handle) {
+    struct savanxp_clipboard_info info;
+    if (sxn_clipboard_info(handle, &info) != 0) {
+        return 0;
+    }
+    const uint64_t mine = info.sequence;
+    long idle = sxn_event_create(0);
+    const uint64_t deadline = sxn_clock_ns() + 600ull * 1000000000ull;
+    int changed = 0;
+    while (!changed && sxn_clock_ns() < deadline) {
+        (void)sxn_wait_one(idle, 100);
+        changed = sxn_clipboard_info(handle, &info) == 0 && info.sequence != mine;
+    }
+    /* WordPad's copy is one set; a moment lets it settle. */
+    (void)sxn_wait_one(idle, 300);
+    (void)sxn_close(idle);
+    static char rtf[8192];
+    static char text[1024];
+    uint32_t rtf_length = 0;
+    uint32_t text_length = 0;
+    const long got_rtf = changed ? sxn_clipboard_get(handle, "text/rtf", rtf, sizeof(rtf), &rtf_length) : -1;
+    const long got_text = changed ? sxn_clipboard_get(handle, SAVANXP_CLIPBOARD_TEXT, text, sizeof(text), &text_length) : -1;
+    const int copied = got_rtf > 0 && got_text > 0 && holds(rtf, got_rtf, "\\b") &&
+                       holds(rtf, got_rtf, "Primera") && holds(rtf, got_rtf, "canci\\'f3n") &&
+                       holds(text, got_text, "Primera fila del documento.") &&
+                       holds(text, got_text, "a\xc3\xb1o nuevo.");
+    say(copied ? "win32test: ok   " : "win32test: FAIL ", "wordpad.exe's copy", copied ? "" : " (missing, or not the document)");
+    struct savanxp_clipboard_entry entries[2];
+    set_entry(&entries[0], "text/rtf", k_partner_rtf, length_of(k_partner_rtf));
+    set_entry(&entries[1], SAVANXP_CLIPBOARD_TEXT, k_partner_rtf_text, length_of(k_partner_rtf_text));
+    return sxn_clipboard_set(handle, entries, 2) == 0 && copied;
+}
+
+/* One start of WordPad; 1 when it exits with 0. The first plays the other
+ * program's part while it runs; the third is given Sesion.rtf as Files gives
+ * it, a SavanXP path winhost turns into the one WordPad sees. */
+static int run_wordpad_once(int pass, long clipboard) {
+    char *argv[] = {WINHOST, "--registry", WORDPAD_REGISTRY, WORDPAD, WORDPAD_RTF};
+    struct sxn_spawn_request request;
+    sxn_spawn_request_init(&request, WINHOST, argv, pass == 3 ? 5 : 4);
+    long child = sxn_spawn_ex(&request);
+    if (child <= 0) {
+        say("win32test: FAIL ", "wordpad.exe", ": cannot start winhost");
+        return 0;
+    }
+    (void)sxn_log(pass == 1 ? WORDPAD_READY : pass == 2 ? WORDPAD_SECOND : WORDPAD_THIRD);
+    const int answered = pass != 1 || partner_answer(clipboard);
+    int status = -1;
+    long reaped = sxn_waitpid(child, &status);
+    const int ok = reaped == child && status == 0;
+    say(ok ? "win32test: ok   " : "win32test: FAIL ",
+        pass == 1 ? "wordpad.exe run 1" : pass == 2 ? "wordpad.exe run 2" : "wordpad.exe run 3 with Sesion.rtf",
+        ok ? " exited" : " (status differs)");
+    return ok && answered;
+}
+
+/* WP10's session (WIN32_WORDPAD_ROADMAP.md): the documents it saves, in RTF
+ * and in text, and the settings it leaves, after three starts. */
 static int run_wordpad(void) {
-    static const char empty[] = "SavanXP registry 1\n";
-    if (sxn_write_file(WORDPAD_REGISTRY, empty, length_of(empty)) != 0) {
+    if (sxn_write_file(WORDPAD_REGISTRY, k_wordpad_seed, length_of(k_wordpad_seed)) != 0) {
         say("win32test: FAIL ", WORDPAD_REGISTRY, ": cannot be written");
+        return 0;
+    }
+    /* The accents are typed with the Spanish layout's dead key. */
+    long keyboard = sxn_open_device("keyboard", SXN_DEVICE_READ | SXN_DEVICE_WRITE);
+    const int layout = keyboard >= 0 &&
+                       sxn_device_control(keyboard, INPUT_IOC_SET_LAYOUT, (unsigned long)SAVANXP_KEYBOARD_LAYOUT_ES) >= 0;
+    if (keyboard >= 0) {
+        (void)sxn_close(keyboard);
+    }
+    if (!layout) {
+        say("win32test: FAIL ", "keyboard", ": the Spanish layout cannot be chosen");
+        return 0;
+    }
+    long clipboard = sxn_clipboard_open(1);
+    if (clipboard < 0 || !partner_copy_text(clipboard)) {
+        say("win32test: FAIL ", "clipboard", ": cannot be written");
         return 0;
     }
     if (!start_windowd()) {
         say("win32test: FAIL ", "windowd", ": did not start");
         return 0;
     }
-    char *argv[] = {WINHOST, "--registry", WORDPAD_REGISTRY, WORDPAD};
-    struct sxn_spawn_request request;
-    sxn_spawn_request_init(&request, WINHOST, argv, 4);
-    long child = sxn_spawn_ex(&request);
-    if (child <= 0) {
-        say("win32test: FAIL ", "wordpad.exe", ": cannot start winhost");
-        return 0;
-    }
-    (void)sxn_log(WORDPAD_READY);
-    int status = -1;
-    long reaped = sxn_waitpid(child, &status);
-    int ok = reaped == child && status == 0;
-    say(ok ? "win32test: ok   " : "win32test: FAIL ", "wordpad.exe", ok ? " exited" : " (status differs)");
+    int ok = run_wordpad_once(1, clipboard);
+    (void)sxn_close(clipboard);
     static char text[16384];
-    long size = read_file(WORDPAD_DOCUMENT, text, sizeof(text));
-    const int saved = size > 0 && holds(text, size, "Hola");
-    say(saved ? "win32test: ok   " : "win32test: FAIL ", "Documento.rtf", saved ? "" : " (not saved with the text typed)");
+    long size = read_file(WORDPAD_RTF, text, sizeof(text));
+    static const char *const rtf_words[] = {
+        "\\b\\f0\\fs20 Primera \\b0 fila del documento.\\par", "\\qc\\ul\\i Segunda fila, con formato.\\par",
+        "\\li1440\\tx2880\\tx3600", "\\tab Tercera fila, a\\'f1o nuevo.\\par", "con acentos: canci\\'f3n.\\par",
+        "Texto con \\b negrita\\b0  y \\i cursiva\\i0  desde SavanXP.\\par"};
+    int rtf = size > 0;
+    for (uint32_t i = 0; rtf && i < sizeof(rtf_words) / sizeof(rtf_words[0]); ++i) {
+        rtf = holds(text, size, rtf_words[i]);
+    }
+    say(rtf ? "win32test: ok   " : "win32test: FAIL ", "Sesion.rtf", rtf ? "" : " (missing, or not what was done)");
+    size = read_file(WORDPAD_TEXT, text, sizeof(text));
+    const int plain = size > 0 && holds(text, size, "Primera fila del documento.\r\n") &&
+                      holds(text, size, "\tTercera fila, a\xf1o nuevo.\r\n") && holds(text, size, "canci\xf3n.\r\n") &&
+                      !holds(text, size, "\\rtf");
+    say(plain ? "win32test: ok   " : "win32test: FAIL ", "Sesion.txt", plain ? "" : " (missing, or not the text in Windows-1252)");
+    ok = run_wordpad_once(2, -1) && ok;
     size = read_file(WORDPAD_REGISTRY, text, sizeof(text));
-    const int kept = size > 0 && holds(text, size, "Wordpad\\Options") && holds(text, size, "\"File1\"");
-    say(kept ? "win32test: ok   " : "win32test: FAIL ", "wordpad.reg", kept ? "" : " (options or recent file missing)");
-    return ok && saved && kept;
+    const int kept = size > 0 && holds(text, size, "Wordpad\\Options]") && holds(text, size, "\"FrameRect\"") &&
+                     holds(text, size, "Wordpad\\RTF]") && holds(text, size, "\"BarState0\"") &&
+                     holds(text, size, "\"File1\"");
+    say(kept ? "win32test: ok   " : "win32test: FAIL ", "wordpad.reg", kept ? "" : " (options, bars or recent file missing)");
+    ok = run_wordpad_once(3, -1) && ok;
+    return ok && rtf && plain && kept;
 }
 
 /* --source: a yellow window whose left-button press starts a drag of two

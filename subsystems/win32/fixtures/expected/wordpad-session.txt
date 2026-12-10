@@ -1,0 +1,5 @@
+Primera fila del documento.
+Segunda fila, con formato.
+	Tercera fila, año nuevo.
+Texto copiado en SavanXP, con acentos: canción.
+Texto con negrita y cursiva desde SavanXP.

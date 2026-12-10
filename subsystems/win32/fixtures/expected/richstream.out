@@ -700,6 +700,30 @@ in selection no par : flags 0x00008002 bytes 14
   run : 0-1 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
   run : 1-2 mask 0xfeffffff effects 0x44000002 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
   run : 2-4 mask 0xfeffffff effects 0x44000000 height 195 offset 0 color 0x00000000 charset 0 pitch 0x00000000 face [Liberation Sans] weight 400 back 0x00000000 lcid 0x00000409 utype 1
+settext : [A\rB]
+  notify : EN_SELCHANGE 0-0 type 0x00000000
+  command : EN_CHANGE
+  notify : EN_SELCHANGE 2-2 type 0x00000000
+  command : EN_CHANGE
+in selection indented : flags 0x00008002 bytes 75
+  in cb : 4092 gives 75
+  notify : EN_SELCHANGE 7-7 type 0x00000000
+  command : EN_CHANGE
+  returns : 5 error 0x00000000
+  text : 10 [A\r\nT n.\r\nB]
+  para : 0 mask 0xd0fffdff numbering 0 effects 0x00000000 start 0 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 2 mask 0xd0fffdff numbering 0 effects 0x00000000 start 1440 right 0 offset 0 align 1 tabs 0 before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+  para : 7 mask 0xd0fffdff numbering 0 effects 0x00000000 start 1440 right 0 offset 0 align 1 tabs 2 {0x00000b40,0x00000e10} before 0 after 0 spacing 0 rule 0 style -1 numstart 0 numstyle 0 numtab 0
+out indented : flags 0x00000002
+  out cb : 275
+  returns : 275 error 0x00000000 bytes 275
+  |:  {\rtf1\ansi\ansicpg1252\deff0\deflang1033{\fonttbl{\f0\fnil\fcharset0 Liberation Sans;}{\f1\fswiss\fcharset0 Arial;}}<0d><0a>
+  |:  {\*\generator Msftedit 5.41.15.1515;}\viewkind4\uc1\pard\f0\fs20 A\par<0d><0a>
+  |:  \pard\li1440\f1\fs20 T \b n\b0 .\par<0d><0a>
+  |:  \pard\li1440\tx2880\tx3600\f0\fs20 B\par<0d><0a>
+  |:  }<0d><0a>
+  |:  <00>
+  command : EN_UPDATE
 clipboard: 
 in fonts : flags 0x00000002 bytes 469
   in cb : 4092 gives 469

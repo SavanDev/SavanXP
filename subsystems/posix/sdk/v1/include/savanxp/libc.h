@@ -354,6 +354,14 @@ long gfx_desktop_launch_arg(
     const char* path,
     const char* argument,
     uint32_t flags);
+/* Like gfx_desktop_launch_arg with up to 8 arguments, argv[1] onwards; an
+ * empty or null one is left out. */
+long gfx_desktop_launch_args(
+    const struct savanxp_gfx_context* context,
+    const char* path,
+    const char* const* arguments,
+    int count,
+    uint32_t flags);
 /* The shell channels (savanxp/wm_shell_protocol.h) of a process the WM gave the
  * shell role: the pipe its requests go on and the window list section. -1 for
  * any other process, or before it connected. */

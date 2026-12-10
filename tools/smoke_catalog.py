@@ -925,6 +925,17 @@ SCENARIOS: dict[str, Scenario] = {
         480.0, "handoff: starting /bin/init", "taskbar", completion="host",
         ready_wait=45.0, host_action="visual", visual_scenario="image-assoc",
     ),
+    "win32-wordpad-shell": _qemu_scenario(
+        "", "WORDPADSHELL SMOKE PASS", "WORDPADSHELL SMOKE FAIL",
+        "The user's wordpad.exe starts from its Start menu row and from Files on an .rtf (WP10)",
+        600.0, "handoff: starting /bin/init", "taskbar", completion="host",
+        ready_wait=45.0, host_action="visual", visual_scenario="wordpadshell",
+        win32_files=(
+            "wordpad:wordpad.exe@program files/wordpad",
+            "wordpad:system32/mfc42u.dll@program files/wordpad",
+            "wordpad:system32/mfc42loc.dll@program files/wordpad",
+        ),
+    ),
     "imgview-smoke": _qemu_scenario(
         "", "IMGVIEW SMOKE PASS", "IMGVIEW SMOKE FAIL",
         "Image Viewer chrome, Open dialog, image pixels, zoom, pan, navigation and fullscreen",
@@ -1394,7 +1405,8 @@ SCENARIOS: dict[str, Scenario] = {
         "win32wordpad",
         "WIN32 WORDPAD PASS",
         "WIN32 WORDPAD FAIL",
-        "The user's Windows XP wordpad.exe opens every dialog, saves, reopens and exits with No under windowd",
+        "The user's Windows XP wordpad.exe plays the WP10 session under windowd: accents, formats, ruler, replace, "
+        "clipboard with a SavanXP program, RTF and text saved, a second start; dumps equal XP's outside text",
         900.0,
         ready="WIN32 WORDPAD READY",
         qmp_callback="tools/win32_wordpad_smoke.py",

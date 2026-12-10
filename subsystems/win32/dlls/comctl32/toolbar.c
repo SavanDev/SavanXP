@@ -66,6 +66,7 @@ typedef struct toolbar {
     int pressed;
     HFONT font;
     UINT padding;
+    int top; /* the first row's y */
 } toolbar;
 
 static toolbar *tb_of(HWND h) {
@@ -203,7 +204,7 @@ static void measure_buttons(toolbar *tb) {
 static void layout(toolbar *tb) {
     measure_buttons(tb);
     int x = tb->indent;
-    int y = TOP_MARGIN;
+    int y = tb->top;
     for (int i = 0; i < tb->count; ++i) {
         tb_button *b = &tb->buttons[i];
         if ((b->b.fsState & TBSTATE_WRAP) != 0 && x > tb->indent) {
@@ -609,9 +610,11 @@ static void draw_button(toolbar *tb, const tb_button *b, HDC dc, HDC src) {
     if (checked && !pressed) {
         draw_dither(dc, r.left + 2, r.top + 2, r.right - 2, r.bottom - 2);
     }
+    /* A checked or pressed button's image moves right and down, only right
+     * in version 6 (fixtures/toolbar). */
     const int shift = sunken ? 1 : 0;
     const int x = r.left + (r.right - r.left - tb->bitmap_cx) / 2 + shift;
-    const int y = r.top + 3 + shift;
+    const int y = r.top + 3 + (cc_version6 ? 0 : shift);
     if (b->b.iBitmap >= 0) {
         draw_image(tb, dc, src, b->b.iBitmap, x, y, disabled);
     }
@@ -669,7 +672,8 @@ static LRESULT custom_draw(toolbar *tb, DWORD stage, HDC dc, const RECT *r, cons
     cd.clrMark = GetSysColor(COLOR_HIGHLIGHT);
     cd.nStringBkMode = TRANSPARENT;
     cd.nHLStringBkMode = OPAQUE;
-    return notify(tb, NM_CUSTOMDRAW, &cd.nmcd.hdr);
+    LRESULT res = notify(tb, NM_CUSTOMDRAW, &cd.nmcd.hdr);
+    return res;
 }
 
 /* Windows XP asks its parent once per WM_PAINT, and only when the bar has
@@ -948,6 +952,10 @@ static toolbar *create(HWND h) {
     tb->max_text_rows = 1;
     tb->hot = HOT_NONE;
     tb->pressed = -1;
+    /* The buttons start 2 pixels down on a classic bar of version 5, at the
+     * top on a flat one and on any of version 6; a bar keeps what it was
+     * made with (fixtures/toolbar). */
+    tb->top = cc_version6 || (GetWindowLongW(h, GWL_STYLE) & TBSTYLE_FLAT) != 0 ? 0 : TOP_MARGIN;
     SetWindowLongW(h, 0, (LONG)tb);
     return tb;
 }
@@ -992,7 +1000,13 @@ static LRESULT CALLBACK toolbar_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         paint(tb);
         return 0;
     case WM_ERASEBKGND:
-        return 1;
+        /* A bar that is not transparent erases with its class brush, as
+         * Windows XP's does: MFC sends this with a window DC to paint the
+         * bar's borders, outside the client area WM_PAINT fills. */
+        if ((GetWindowLongW(h, GWL_STYLE) & TBSTYLE_TRANSPARENT) != 0) {
+            return 1;
+        }
+        return DefWindowProcW(h, msg, w, l);
     case WM_SETFONT:
         tb->font = (HFONT)w;
         return 0;

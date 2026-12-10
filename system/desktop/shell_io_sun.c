@@ -172,25 +172,35 @@ static void reap_launched(void)
 
 long shell_io_launch(const char *program, const char *argument, const char *workdir)
 {
+    return shell_io_launch2(program, argument, 0, workdir);
+}
+
+long shell_io_launch2(const char *program, const char *first, const char *second, const char *workdir)
+{
     struct sxn_spawn_request request;
     const char *directories[3];
-    char *argv[3];
+    char *argv[4];
     int argc = 1;
     int attempt;
     long pid = -SAVANXP_ENOENT;
 
     if (program == 0 || program[0] != '/' || strlen(program) >= SAVANXP_DESKTOP_LAUNCH_PATH_CAPACITY ||
-        (argument != 0 && strlen(argument) >= SAVANXP_DESKTOP_LAUNCH_ARG_CAPACITY))
+        (first != 0 && strlen(first) >= SAVANXP_DESKTOP_LAUNCH_ARG_CAPACITY) ||
+        (second != 0 && strlen(second) >= SAVANXP_DESKTOP_LAUNCH_ARG_CAPACITY))
     {
         return -SAVANXP_EINVAL;
     }
     argv[0] = (char *)program;
     argv[1] = 0;
     argv[2] = 0;
-    if (argument != 0 && argument[0] != '\0')
+    argv[3] = 0;
+    if (first != 0 && first[0] != '\0')
     {
-        argv[1] = (char *)argument;
-        argc = 2;
+        argv[argc++] = (char *)first;
+    }
+    if (second != 0 && second[0] != '\0')
+    {
+        argv[argc++] = (char *)second;
     }
     /* A SUN caller has no current directory to pass on. The program begins
      * in the shortcut's working directory; without one, or when that one

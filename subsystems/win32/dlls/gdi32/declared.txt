@@ -24,10 +24,8 @@ EndPage                      4  0
 EnumFontFamiliesW           16  0
 EnumMetaFile                16  0
 Escape                      20  0
-ExcludeClipRect             20  0
 ExtCreatePen                20  0
 ExtSelectClipRgn            12  0
-GetClipBox                   8  0
 GetClipRgn                   8  0
 GetMapMode                   4  0
 GetNearestColor              8  -1
@@ -37,14 +35,10 @@ GetPolyFillMode              4  0
 GetROP2                      4  0
 GetStretchBltMode            4  0
 GetViewportExtEx             8  0
-GetViewportOrgEx             8  0
 GetWindowExtEx               8  0
-GetWindowOrgEx               8  0
-IntersectClipRect           20  0
 LPtoDP                      12  0
 OffsetClipRgn               12  0
 OffsetRgn                   12  0
-OffsetViewportOrgEx         16  0
 OffsetWindowOrgEx           16  0
 PlayMetaFile                 8  0
 PlayMetaFileRecord          16  0
@@ -53,8 +47,6 @@ PolyDraw                    16  0
 PolylineTo                  12  0
 RealizePalette               4  -1
 RectVisible                  8  0
-RestoreDC                    8  0
-SaveDC                       4  0
 ScaleViewportExtEx          24  0
 ScaleWindowExtEx            24  0
 SelectClipPath               8  0
@@ -72,9 +64,7 @@ SetStretchBltMode            8  0
 SetTextCharacterExtra        8  0
 SetTextJustification        12  0
 SetViewportExtEx            16  0
-SetViewportOrgEx            16  0
 SetWindowExtEx              16  0
-SetWindowOrgEx              16  0
 StartDocW                    8  0
 StartPage                    4  0
 UnrealizeObject              4  0

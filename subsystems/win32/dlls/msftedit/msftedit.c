@@ -625,8 +625,8 @@ static LRESULT stream_in_text(rich *r, WPARAM format, EDITSTREAM *es) {
  * leave it as it was. Returns the characters put in. */
 static LRESULT stream_in_rtf(rich *r, WPARAM format, EDITSTREAM *es, int kind) {
     rtf_text t;
-    rich_rtf_read(r, es, &t);
     const int selection = (format & SFF_SELECTION) != 0;
+    rich_rtf_read(r, es, &t, selection);
     if (!t.is_rtf) {
         if (!selection) {
             replace_document(r, 0, 0, 0, 0, 0, -1, -1);
@@ -829,7 +829,7 @@ static int paste_rtf(rich *r) {
     es.dwError = 0;
     es.pfnCallback = read_memory;
     rtf_text t;
-    rich_rtf_read(r, &es, &t);
+    rich_rtf_read(r, &es, &t, 1);
     GlobalUnlock(h);
     if (!t.is_rtf) {
         rich_rtf_free(&t);
@@ -1475,7 +1475,9 @@ static rich *create(HWND h, const CREATESTRUCTW *cs) {
     r->undo_limit = DEFAULT_UNDO_LIMIT;
     r->lang_options = DEFAULT_LANG_OPTIONS;
     r->options = cs->style & OPTION_STYLES;
+    r->client_edge = (cs->dwExStyle & WS_EX_CLIENTEDGE) != 0;
     r->insets.left = DEFAULT_INSET;
+    r->insets.top = r->client_edge;
     r->insets.right = DEFAULT_INSET;
     r->no_wrap = !r->multiline;
     if (!rich_formats_init(r) || !rich_reserve(r, 0)) {
@@ -1541,18 +1543,23 @@ static LRESULT set_options(rich *r, WPARAM op, LPARAM value, int style_only) {
     return (LRESULT)r->options;
 }
 
+/* EM_SETRECT and EM_SETRECTNP. As Windows XP measured: NULL brings back
+ * the default rectangle; a rectangle given replaces it, a pixel larger left,
+ * up and right in a window with a client edge, and kept inside the client
+ * area (the bottom as given). */
 static void set_rect(rich *r, const RECT *rc, int redraw) {
     if (rc == NULL) {
         r->insets.left = DEFAULT_INSET;
-        r->insets.top = 0;
+        r->insets.top = r->client_edge;
         r->insets.right = DEFAULT_INSET;
         r->insets.bottom = 0;
+        r->rect_set = 0;
     } else {
         RECT client;
         GetClientRect(r->hwnd, &client);
-        r->insets.left = rc->left - client.left;
-        r->insets.top = rc->top - client.top;
-        r->insets.right = client.right - rc->right;
+        r->insets.left = rc->left - client.left - r->client_edge;
+        r->insets.top = rc->top - client.top - r->client_edge;
+        r->insets.right = client.right - rc->right - r->client_edge;
         r->insets.bottom = client.bottom - rc->bottom;
         LONG *edges[4] = {&r->insets.left, &r->insets.top, &r->insets.right, &r->insets.bottom};
         for (int i = 0; i < 4; ++i) {
@@ -1560,6 +1567,7 @@ static void set_rect(rich *r, const RECT *rc, int redraw) {
                 *edges[i] = 0;
             }
         }
+        r->rect_set = 1;
     }
     if (redraw) {
         invalidate_all(r);
@@ -1636,6 +1644,11 @@ LRESULT WINAPI RichEditWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         return DefWindowProcW(h, msg, w, l);
     case WM_SIZE:
         if (!r->in_bar_change) {
+            /* EM_SETOPTIONS may have put WS_VSCROLL back without a frame
+             * change; a new size shows or hides the bar as the text needs. */
+            if (r->wants_vscroll) {
+                r->vbar_shown = (GetWindowLongW(h, GWL_STYLE) & WS_VSCROLL) != 0;
+            }
             relayout(r, 0);
             invalidate_all(r);
         }

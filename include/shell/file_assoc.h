@@ -87,6 +87,10 @@ int file_assoc_scan_programs(file_assoc_path_exists_fn exists);
 const char *file_assoc_program_for_file(const char *file_path);
 /* Edit has no implicit fallback. A missing association returns NULL. */
 const char *file_assoc_editor_for_file(const char *file_path);
+/* What opens a program that SavanXP does not run by itself: the program the
+ * associated program's own extension is associated with (.rtf -> wordpad.exe,
+ * .exe -> winhost.sxe), or 0 when it has none and runs as it is. */
+const char *file_assoc_runner_for_program(const char *program);
 
 /* A path's extension, with the dot and in lower case. Returns 0 when it has
  * none. Exposed because the caller usually wants to show it. */

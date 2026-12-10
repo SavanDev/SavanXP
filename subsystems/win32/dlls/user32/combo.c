@@ -398,6 +398,17 @@ static void follow_edit(combo *c) {
  * dropped; F4 and Alt with an arrow drop it or close it. 1 when taken. */
 static int key(window *w, combo *c, WPARAM vk) {
     const int alt = GetKeyState(VK_MENU) < 0;
+    /* With the extended UI Down drops a closed list and F4 does nothing, as
+     * on Windows XP (fixtures/filedlg, "save named"). */
+    if (c->extended_ui && kind(w) != CBS_SIMPLE) {
+        if (vk == VK_F4) {
+            return 1;
+        }
+        if (vk == VK_DOWN && !c->dropped && !alt) {
+            drop_down(w, c);
+            return 1;
+        }
+    }
     if (vk == VK_F4 || (alt && (vk == VK_DOWN || vk == VK_UP))) {
         if (c->dropped) {
             close_up(w, c, 1);

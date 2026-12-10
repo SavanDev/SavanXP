@@ -339,6 +339,12 @@ int shortcut_send_to_desktop(const char *target)
     return shortcut_save(path, &link);
 }
 
+static int shortcut_path_exists(const char *path)
+{
+    struct shell_io_info info;
+    return shell_io_query(path, &info) == 0;
+}
+
 static int is_directory(const char *path)
 {
     struct shell_io_info info;
@@ -363,6 +369,20 @@ static enum shortcut_open_kind open_document(const char *workdir, const char *pa
     const char *program;
     ensure_associations();
     program = file_assoc_program_for_file(path);
+    if (program != 0 && file_assoc_runner_for_program(program) != 0)
+    {
+        /* A program SavanXP does not run itself, such as a Windows .exe, is
+         * started by its own association with the document after it:
+         * .rtf -> wordpad.exe -> winhost.sxe wordpad.exe file.rtf. Not
+         * installed, as the user's own wordpad.exe may not be, the document
+         * opens as if nobody claimed it. */
+        if (shortcut_path_exists(program))
+        {
+            return shell_io_launch2(file_assoc_runner_for_program(program), program, path, workdir) >= 0
+                ? SHORTCUT_OPEN_ASSOCIATED : SHORTCUT_OPEN_FAILED;
+        }
+        program = 0;
+    }
     if (program != 0)
     {
         return launch(workdir, program, path) >= 0 ? SHORTCUT_OPEN_ASSOCIATED : SHORTCUT_OPEN_FAILED;

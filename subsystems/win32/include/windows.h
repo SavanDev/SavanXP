@@ -1719,6 +1719,7 @@ SXW_KERNEL32_API HMODULE WINAPI GetModuleHandleW(LPCWSTR lpModuleName);
 SXW_KERNEL32_API HRSRC WINAPI FindResourceW(HMODULE hModule, LPCWSTR lpName, LPCWSTR lpType);
 SXW_KERNEL32_API HGLOBAL WINAPI LoadResource(HMODULE hModule, HRSRC hResInfo);
 SXW_KERNEL32_API LPVOID WINAPI LockResource(HGLOBAL hResData);
+SXW_KERNEL32_API DWORD WINAPI SizeofResource(HMODULE hModule, HRSRC hResInfo);
 SXW_KERNEL32_API void WINAPI GetStartupInfoA(LPSTARTUPINFOA lpStartupInfo);
 SXW_KERNEL32_API HMODULE WINAPI GetModuleHandleA(LPCSTR lpModuleName);
 SXW_KERNEL32_API HMODULE WINAPI LoadLibraryA(LPCSTR lpLibFileName);
@@ -2069,6 +2070,7 @@ SXW_SHELL32_API void WINAPI DragFinish(HDROP hDrop);
 #endif
 
 SXW_COMCTL32_API BOOL WINAPI InitCommonControlsEx(const INITCOMMONCONTROLSEX *picce);
+SXW_COMCTL32_API void WINAPI InitCommonControls(void);
 
 #ifndef SXW_BUILDING_GDI32
 #define SXW_GDI32_API DECLSPEC_IMPORT
@@ -2107,6 +2109,16 @@ SXW_GDI32_API BOOL WINAPI StretchBlt(HDC hdcDest, int xDest, int yDest, int wDes
                                      int ySrc, int wSrc, int hSrc, DWORD rop);
 SXW_GDI32_API int WINAPI GetObjectA(HANDLE h, int c, LPVOID pv);
 SXW_GDI32_API BOOL WINAPI GetDCOrgEx(HDC hdc, LPPOINT lppt);
+SXW_GDI32_API BOOL WINAPI SetViewportOrgEx(HDC hdc, int x, int y, LPPOINT lppt);
+SXW_GDI32_API BOOL WINAPI OffsetViewportOrgEx(HDC hdc, int x, int y, LPPOINT lppt);
+SXW_GDI32_API BOOL WINAPI GetViewportOrgEx(HDC hdc, LPPOINT lppt);
+SXW_GDI32_API BOOL WINAPI SetWindowOrgEx(HDC hdc, int x, int y, LPPOINT lppt);
+SXW_GDI32_API BOOL WINAPI GetWindowOrgEx(HDC hdc, LPPOINT lppt);
+SXW_GDI32_API int WINAPI IntersectClipRect(HDC hdc, int left, int top, int right, int bottom);
+SXW_GDI32_API int WINAPI ExcludeClipRect(HDC hdc, int left, int top, int right, int bottom);
+SXW_GDI32_API int WINAPI GetClipBox(HDC hdc, LPRECT lprect);
+SXW_GDI32_API int WINAPI SaveDC(HDC hdc);
+SXW_GDI32_API BOOL WINAPI RestoreDC(HDC hdc, int nSavedDC);
 SXW_GDI32_API int WINAPI SetBkMode(HDC hdc, int mode);
 SXW_GDI32_API COLORREF WINAPI GetBkColor(HDC hdc);
 SXW_GDI32_API COLORREF WINAPI GetTextColor(HDC hdc);

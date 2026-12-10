@@ -149,7 +149,7 @@ void rich_format_rect(const rich *r, RECT *out) {
 int rich_left(const rich *r) {
     RECT f;
     rich_format_rect(r, &f);
-    return f.left + ((r->options & ECO_SELECTIONBAR) != 0 ? SELECTION_BAR : 0) - r->scroll_x;
+    return f.left + RICH_SELECTION_BAR(r) - r->scroll_x;
 }
 
 static line_info *add_line(rich *r) {
@@ -336,7 +336,7 @@ void rich_layout(rich *r) {
     RECT f;
     rich_format_rect(r, &f);
     int wrap = r->target_width > 0 ? r->target_width
-                                   : f.right - f.left - ((r->options & ECO_SELECTIONBAR) != 0 ? SELECTION_BAR : 0);
+                                   : f.right - f.left - RICH_SELECTION_BAR(r);
     if (wrap < 1) {
         wrap = 1;
     }

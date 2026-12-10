@@ -77,6 +77,9 @@ long shell_io_settings_path(const char *name, int for_write, char *out, size_t c
  * profile, where the POSIX desktop stood. The new process gets only standard
  * input, output and error, and the shell reaps it. Its pid, or -errno. */
 long shell_io_launch(const char *program, const char *argument, const char *workdir);
+/* The same with two arguments, argv[1] and argv[2]: a host program such as
+ * winhost given the program it runs and the document that program opens. */
+long shell_io_launch2(const char *program, const char *first, const char *second, const char *workdir);
 
 #ifdef __cplusplus
 }

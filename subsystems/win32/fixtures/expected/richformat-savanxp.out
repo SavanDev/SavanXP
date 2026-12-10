@@ -815,6 +815,6 @@ empty face:
 settext : [x]
   default : 1
   selection : 1
-  default face:  is the nameless font's charset 0
-  selection face:  is the nameless font's charset 0
+  default face:  is the nameless font's charset 0 family 32
+  selection face:  is the nameless font's charset 0 family 32
 destroy: 

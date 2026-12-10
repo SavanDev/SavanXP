@@ -1,0 +1,17 @@
+toolbar
+version result 0 5.82 build 2600 platform 2
+classic
+  plain: rect 0,2,23,24 image at 6,5
+  checked: rect 23,2,46,24 image at 7,6
+  pressed: rect 46,2,69,24 image at 7,6
+  checked and pressed: rect 69,2,92,24 image at 7,6
+flat
+  plain: rect 0,0,23,22
+  checked: rect 23,0,46,22
+  pressed: rect 46,0,69,22
+  checked and pressed: rect 69,0,92,22
+made flat, then classic
+  plain: rect 0,0,23,22
+  checked: rect 23,0,46,22
+  pressed: rect 46,0,69,22
+  checked and pressed: rect 69,0,92,22

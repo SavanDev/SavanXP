@@ -209,8 +209,18 @@ changes not released yet; each released version has its own file in
   They ask to install a printer and fail, or show an empty Print sheet, as XP without one; `comctl32` gains the up-down
   control (`CreateUpDownControl`). Fixture `printdlg.exe`. [Print and Page Setup](docs/userland/WIN32.md#print-and-page-setup).
 - **Win32: the user's Windows XP WordPad opens every menu and dialog, saves and reopens RTF, and exits with No (WP9).**
-  `win32-wordpad-test` plays it in the harness and the new `win32-wordpad` smoke on SavanXP, both skipped without
-  `SAVANXP_WIN32_WORDPAD`. [WordPad](docs/userland/WIN32.md#wordpad).
+  `win32-wordpad-test` plays it in the harness, skipped without `SAVANXP_WIN32_WORDPAD`. [WordPad](docs/userland/WIN32.md#wordpad).
+- **Win32: the user's WordPad plays a recorded session whose captures equal Windows XP's outside text, and opens from
+  the Start menu (`WordPad.sxlnk`) and from Files on an `.rtf` (WP10).** `win32-wordpad-test` and the new `win32-wordpad`
+  and `win32-wordpad-shell` smokes check it, skipped without `SAVANXP_WIN32_WORDPAD`. [WordPad](docs/userland/WIN32.md#wordpad).
+- **Win32 `gdi32` keeps a device context's origins, clip and saved states, and `DEFAULT_GUI_FONT` is MS Shell Dlg.**
+  `SetViewportOrgEx`, `SetWindowOrgEx`, `OffsetViewportOrgEx`, `IntersectClipRect`, `ExcludeClipRect`, `GetClipBox`,
+  `SaveDC`, `RestoreDC`. Fixture `dcstate.exe`. [user32 and gdi32](docs/userland/WIN32.md#user32-and-gdi32).
+- **Win32 `comctl32` behaves as version 6 for a program whose manifest asks for it, and answers `DllGetVersion`.**
+  Toolbar offsets as XP's 6.0 or 5.82. Fixtures `toolbar.exe`, `toolbar6.exe`. [Common controls](docs/userland/WIN32.md#common-controls).
+- **Files and the desktop open a document whose program is a Windows `.exe`, and `winhost` gives it Windows paths.**
+  `.rtf` → `wordpad.exe` → `winhost.sxe`; SavanXP paths arrive as `C:\` or `Z:\`. SDK 2.0 gains `gfx_desktop_launch_args`.
+  [winhost](docs/userland/WIN32.md#winhost--subsystemswin32host).
 - **Win32 programs get OLE's running object table, file monikers and bind contexts, `oledlg.dll`, and more `shell32` (WP9).**
   `SHGetSpecialFolderPathW`, `SHGetSettings`, `SHGetFileInfoW`, `ShellExecuteExW`; `msvcrt`'s `gmtime`, `localtime`, `mktime`;
   `AdjustWindowRectEx`. Fixtures `ole.exe`, `shell.exe`. [OLE and the shell](docs/userland/WIN32.md#ole-and-the-shell).

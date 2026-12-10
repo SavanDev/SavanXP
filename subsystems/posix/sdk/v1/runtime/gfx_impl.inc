@@ -1364,12 +1364,24 @@ static void gfx_reap_launched_sometimes(void) {
     gfx_reap_launched_now();
 }
 
+/* The most arguments gfx_desktop_launch_args passes. */
+#define GFX_LAUNCH_ARGUMENTS 8
+
 long gfx_desktop_launch_arg(
         const struct savanxp_gfx_context* context,
         const char* path,
         const char* argument,
         uint32_t flags) {
-    const char* argv[3];
+    return gfx_desktop_launch_args(context, path, &argument, argument != 0 ? 1 : 0, flags);
+}
+
+long gfx_desktop_launch_args(
+        const struct savanxp_gfx_context* context,
+        const char* path,
+        const char* const* arguments,
+        int count,
+        uint32_t flags) {
+    const char* argv[GFX_LAUNCH_ARGUMENTS + 2];
     int argc = 1;
     long pid = 0;
 
@@ -1378,16 +1390,20 @@ long gfx_desktop_launch_arg(
     if (path == 0 || path[0] != '/' || strlen(path) >= SAVANXP_DESKTOP_LAUNCH_PATH_CAPACITY) {
         return -SAVANXP_EINVAL;
     }
-    if (argument != 0 && strlen(argument) >= SAVANXP_DESKTOP_LAUNCH_ARG_CAPACITY) {
+    if (count < 0 || count > GFX_LAUNCH_ARGUMENTS || (count > 0 && arguments == 0)) {
         return -SAVANXP_EINVAL;
     }
     argv[0] = path;
-    argv[1] = 0;
-    argv[2] = 0;
-    if (argument != 0 && argument[0] != '\0') {
-        argv[1] = argument;
-        argc = 2;
+    for (int i = 0; i < count; ++i) {
+        if (arguments[i] != 0 && strlen(arguments[i]) >= SAVANXP_DESKTOP_LAUNCH_ARG_CAPACITY) {
+            return -SAVANXP_EINVAL;
+        }
+        /* An empty or missing argument is left out, as one always was. */
+        if (arguments[i] != 0 && arguments[i][0] != '\0') {
+            argv[argc++] = arguments[i];
+        }
     }
+    argv[argc] = 0;
 
     gfx_reap_launched_now();
     pid = spawn(path, argv, argc);

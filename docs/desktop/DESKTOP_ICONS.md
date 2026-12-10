@@ -75,7 +75,11 @@ grow without breaking older readers. It is text and not a binary layout like
 desktop and Files): a program starts; a folder opens in Files (which takes the
 folder as `argv[1]`); a document goes to the program `file_assoc` associates
 with its extension, or to Notepad; a shortcut opens its target, with its
-argument and working directory. A shortcut to a shortcut is not followed, as
+argument and working directory. When that program is itself a document, a
+Windows `.exe`, it goes to the program its own extension is associated with,
+the document after it (`.rtf` to `wordpad.exe` to `winhost.sxe`,
+`shell_io_launch2`); while the `.exe` is missing the document opens as one
+nobody claims. A shortcut to a shortcut is not followed, as
 on Windows.
 
 **Edit is a separate association**, shared by Files and the desktop through

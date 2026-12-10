@@ -3184,8 +3184,16 @@ static void erase_with_class_brush(window *w, HDC dc) {
     if ((u32)brush >= 1u && (u32)brush <= 31u) {
         brush = made = CreateSolidBrush(GetSysColor((int)(u32)brush - 1));
     }
+    /* The device context's clip box, as Windows fills it: the client area
+     * for a paint, the whole window less what was excluded for a window DC. */
+    RECT box;
+    if (GetClipBox(dc, &box) == ERROR_REGION) {
+        box.left = box.top = 0;
+        box.right = client_width(w);
+        box.bottom = client_height(w);
+    }
     HGDIOBJ old = SelectObject(dc, brush);
-    PatBlt(dc, 0, 0, client_width(w), client_height(w), PATCOPY);
+    PatBlt(dc, box.left, box.top, box.right - box.left, box.bottom - box.top, PATCOPY);
     SelectObject(dc, old);
     if (made != NULL) {
         DeleteObject(made);

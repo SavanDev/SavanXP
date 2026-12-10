@@ -133,6 +133,12 @@ long shell_io_settings_path(const char *name, int for_write, char *out, size_t c
 
 long shell_io_launch(const char *program, const char *argument, const char *workdir)
 {
+    return shell_io_launch2(program, argument, 0, workdir);
+}
+
+long shell_io_launch2(const char *program, const char *first, const char *second, const char *workdir)
+{
+    const char *arguments[2] = {first, second};
     char saved_directory[SAVANXP_DESKTOP_LAUNCH_PATH_CAPACITY];
     int changed_directory = 0;
     long pid;
@@ -144,7 +150,7 @@ long shell_io_launch(const char *program, const char *argument, const char *work
     {
         changed_directory = 1;
     }
-    pid = gfx_desktop_launch_arg(0, program, argument, SAVANXP_DESKTOP_LAUNCH_FLAG_NONE);
+    pid = gfx_desktop_launch_args(0, program, arguments, 2, SAVANXP_DESKTOP_LAUNCH_FLAG_NONE);
     if (changed_directory)
     {
         (void)chdir(saved_directory);

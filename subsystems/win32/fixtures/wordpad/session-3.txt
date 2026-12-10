@@ -1,0 +1,14 @@
+# WP10 session, third start: WordPad given Sesion.rtf, as Files opens it.
+wait 2500
+move 400 300
+wait 300
+dump 14-opened.ppm
+keydown 0x12
+keydown 0x41 0x61
+keyup 0x41
+keyup 0x12
+wait 300
+keydown 0x53 0x73
+keyup 0x53
+wait 800
+wait 1000

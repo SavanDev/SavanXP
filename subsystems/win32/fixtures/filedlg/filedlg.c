@@ -940,6 +940,33 @@ static void save_new_steps(void) {
     click(IDOK, "Save");
 }
 
+/* The type picked has one extension: a name typed without one takes the
+ * type's, not lpstrDefExt (WordPad's "Text Document"). */
+static void save_type_steps(void) {
+    next_type();
+    type_name("typed");
+    click(IDOK, "Save");
+}
+
+/* The name the program gave is kept: only the type changes. */
+static void save_named_type_steps(void) {
+    next_type();
+    click(IDOK, "Save");
+}
+
+/* What the dialog answers for a name shown without its extension. */
+static void save_existing_asked_steps(void) {
+    say_name();
+    ask_all();
+    next_type();
+    ask_all();
+    nl("  CDM_SETCONTROLTEXT edt1 alpha.zzr");
+    SendMessageW(g_dialog, CDM_SETCONTROLTEXT, edt1, (LPARAM)W("alpha.zzr"));
+    say_name();
+    ask_all();
+    click(IDCANCEL, "Cancel");
+}
+
 static void save_other_steps(void) {
     type_name("notes.zzr");
     click(IDOK, "Save");
@@ -967,6 +994,38 @@ static void save_template_steps(void) {
 }
 
 static void cancel_steps(void) {
+    click(IDCANCEL, "Cancel");
+}
+
+/* A name given in lpstrFile starts selected, so what is typed replaces
+ * it (WordPad's "Documento"). */
+static void save_named_steps(void) {
+    HWND edit = GetDlgItem(g_dialog, 0x480);
+    DWORD from = 0;
+    DWORD to = 0;
+    SendMessageW(edit, EM_GETSEL, (WPARAM)&from, (LPARAM)&to);
+    nl("    name ");
+    say_text(edit);
+    say(" focused ");
+    say_yes(GetFocus() == edit);
+    say(" sel ");
+    say_int((long)from);
+    say("-");
+    say_int((long)to);
+    /* The type list opens on Down, as the extended UI has it. */
+    HWND types = GetDlgItem(g_dialog, cmb1);
+    nl("    types extended ui ");
+    say_int((long)SendMessageW(types, CB_GETEXTENDEDUI, 0, 0));
+    say(" look in ");
+    say_int((long)SendMessageW(GetDlgItem(g_dialog, cmb2), CB_GETEXTENDEDUI, 0, 0));
+    SendMessageW(types, WM_KEYDOWN, VK_DOWN, 0);
+    nl("    Down: dropped ");
+    say_yes((int)SendMessageW(types, CB_GETDROPPEDSTATE, 0, 0));
+    say(" selected ");
+    say_int((long)SendMessageW(types, CB_GETCURSEL, 0, 0));
+    SendMessageW(types, WM_KEYDOWN, VK_ESCAPE, 0);
+    nl("    Escape: dropped ");
+    say_yes((int)SendMessageW(types, CB_GETDROPPEDSTATE, 0, 0));
     click(IDCANCEL, "Cancel");
 }
 
@@ -1021,6 +1080,10 @@ static void cases(void) {
     g_ofn.lpstrDefExt = W("zzq");
     guarded_run("save other extension", 1);
 
+    prepare(OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST, save_type_steps);
+    g_ofn.lpstrDefExt = W("zzq");
+    guarded_run("save type extension", 1);
+
     prepare(OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_ENABLETEMPLATE, save_template_steps);
     g_ofn.lpstrDefExt = W("zzq");
     g_ofn.lpTemplateName = MAKEINTRESOURCEW(100);
@@ -1028,6 +1091,54 @@ static void cases(void) {
 
     prepare(0, cancel_steps);
     guarded_run("open cancelled", 0);
+
+    prepare(OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST, save_named_steps);
+    copy_text(g_file, "Documento");
+    g_ofn.lpstrDefExt = W("zzq");
+    guarded_run("save named", 1);
+
+    prepare(OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST, save_named_type_steps);
+    copy_text(g_file, "Documento");
+    g_ofn.lpstrDefExt = W("zzq");
+    guarded_run("save named type", 1);
+
+    /* The same with Windows 2000's structure, as WordPad's MFC passes it. */
+    prepare(OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST, save_named_type_steps);
+    g_ofn.lStructSize = sizeof g_ofn;
+    copy_text(g_file, "Documento");
+    g_ofn.lpstrDefExt = W("zzq");
+    guarded_run("save named type, large structure", 1);
+
+    prepare(OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST | OFN_ENABLESIZING, save_named_type_steps);
+    copy_text(g_file, "Documento");
+    g_ofn.lpstrDefExt = W("zzq");
+    guarded_run("save named type, sizing", 1);
+
+    /* WordPad's flags: a template with sizing. */
+    prepare(OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST | OFN_ENABLESIZING | OFN_ENABLETEMPLATE,
+            save_named_type_steps);
+    copy_text(g_file, "Documento");
+    g_ofn.lpstrDefExt = W("zzq");
+    g_ofn.lpTemplateName = MAKEINTRESOURCEW(100);
+    guarded_run("save named type, template", 1);
+
+    /* A file with the given name and the first type's extension exists. */
+    prepare(OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST, save_named_type_steps);
+    copy_text(g_file, "alpha");
+    g_ofn.lpstrDefExt = W("zzq");
+    guarded_run("save named type, existing", 1);
+
+    /* The program names an existing file, shown without its extension:
+     * WordPad saving its document as another type. */
+    prepare(OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST, save_named_type_steps);
+    copy_text(g_file, "alpha.zzq");
+    g_ofn.lpstrDefExt = W("zzq");
+    guarded_run("save existing file as another type", 1);
+
+    prepare(OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST, save_existing_asked_steps);
+    copy_text(g_file, "alpha.zzq");
+    g_ofn.lpstrDefExt = W("zzq");
+    guarded_run("save existing file, asked", 1);
 }
 
 static void titles(void) {

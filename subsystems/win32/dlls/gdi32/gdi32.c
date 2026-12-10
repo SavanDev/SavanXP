@@ -90,14 +90,52 @@ typedef struct bitmap {
     sxw_surface surface;
 } bitmap;
 
+/* What SaveDC keeps and RestoreDC brings back. */
+typedef struct dc_state {
+    HBRUSH brush;
+    HPEN pen;
+    HFONT font;
+    u32 text_color;
+    u32 back_color;
+    int back_mode;
+    int rop2;
+    int cx;
+    int cy;
+    POINT brush_origin;
+    UINT text_align;
+    POINT viewport;
+    POINT window_org;
+    int has_clip;
+    sxw_region clip;
+} dc_state;
+
+typedef struct saved_dc {
+    struct saved_dc *next;
+    dc_state state;
+} saved_dc;
+
 typedef struct dc {
     int used;
     int memory;
     HBITMAP bitmap; /* a memory device context's */
     sxw_surface *surface;
+    /* Where logical (0, 0) lands on the surface: the device origin moved by
+     * the viewport origin less the window origin. */
     int x;
     int y;
+    /* What may be drawn on, in surface coordinates: the system's part
+     * (the window's visible area, or the whole bitmap) cut by the clipping
+     * region the program set. */
     sxw_region visible;
+    int base_x; /* the device origin on the surface */
+    int base_y;
+    sxw_region base_visible;
+    POINT viewport;   /* SetViewportOrgEx, device units */
+    POINT window_org; /* SetWindowOrgEx, logical units */
+    int has_clip;
+    sxw_region clip;  /* the program's, from the device origin */
+    saved_dc *saved;  /* SaveDC's, newest first */
+    int save_level;
     HBRUSH brush;
     HPEN pen;
     HFONT font;
@@ -135,6 +173,21 @@ static u32 handle_slot(HGDIOBJ h) {
 static dc *dc_of(HDC h) {
     u32 slot = handle_slot(h);
     return handle_type(h) == OBJ_DC && slot < MAX_DCS && g_dcs[slot].used ? &g_dcs[slot] : 0;
+}
+
+static sxw_rect device_rect(const dc *d, int left, int top, int right, int bottom);
+
+/* d->x, d->y and d->visible from the device origin, the two origins and
+ * the clipping region. */
+static void dc_recompute(dc *d) {
+    d->x = d->base_x + d->viewport.x - d->window_org.x;
+    d->y = d->base_y + d->viewport.y - d->window_org.y;
+    d->visible = d->base_visible;
+    if (d->has_clip) {
+        sxw_region clip = d->clip;
+        sxw_region_offset(&clip, d->base_x, d->base_y);
+        sxw_region_intersect(&d->visible, &clip);
+    }
 }
 
 static brush *brush_of(HGDIOBJ h) {
@@ -188,6 +241,8 @@ static COLORREF to_colorref(u32 p) {
 /* ---- Stock objects ----------------------------------------------------------- */
 
 /* Brush slots 0..5 are the stock brushes; font slot 0 is the one stock font. */
+static void font_metrics(int requested, font *f);
+
 static void init_stock(void) {
     static const u32 k_grays[5] = {0xffffffu, 0xc0c0c0u, 0x808080u, 0x404040u, 0};
     for (u32 i = 0; i < 6u; ++i) {
@@ -212,6 +267,20 @@ static void init_stock(void) {
     for (u32 i = 0; i < sizeof k_system; ++i) {
         g_fonts[0].logical.lfFaceName[i] = (WCHAR)k_system[i];
     }
+    /* DEFAULT_GUI_FONT is Windows XP's MS Shell Dlg at -11, normal weight:
+     * on the strike, 13 high with an average width of 5, which programs
+     * size their controls from (WordPad's format bar). */
+    g_fonts[1].used = 1;
+    g_fonts[1].stock = 1;
+    g_fonts[1].bold = 0;
+    font_metrics(-11, &g_fonts[1]);
+    g_fonts[1].logical.lfHeight = -11;
+    g_fonts[1].logical.lfWeight = 400;
+    g_fonts[1].logical.lfCharSet = 0; /* ANSI_CHARSET */
+    static const char k_shell_dlg[] = "MS Shell Dlg";
+    for (u32 i = 0; i < sizeof k_shell_dlg; ++i) {
+        g_fonts[1].logical.lfFaceName[i] = (WCHAR)k_shell_dlg[i];
+    }
     g_bitmaps[0].used = 1;
     g_bitmaps[0].stock = 1;
     g_bitmaps[0].mono = 1;
@@ -229,7 +298,10 @@ HGDIOBJ WINAPI GetStockObject(int i) {
     if (i >= WHITE_PEN && i <= NULL_PEN) {
         return make_handle(OBJ_PEN, (u32)(i - WHITE_PEN));
     }
-    if (i == SYSTEM_FONT || i == DEFAULT_GUI_FONT || (i >= 10 && i <= 17 && i != 15)) {
+    if (i == DEFAULT_GUI_FONT) {
+        return make_handle(OBJ_FONT, 1);
+    }
+    if (i == SYSTEM_FONT || (i >= 10 && i <= 16 && i != 15)) {
         return make_handle(OBJ_FONT, 0);
     }
     return NULL;
@@ -339,7 +411,7 @@ HFONT WINAPI CreateFontW(int cHeight, int cWidth, int cEscapement, int cOrientat
     if (!g_brushes[0].used) {
         init_stock();
     }
-    for (u32 i = 1; i < MAX_FONTS; ++i) {
+    for (u32 i = 2; i < MAX_FONTS; ++i) {
         if (!g_fonts[i].used) {
             g_fonts[i].used = 1;
             g_fonts[i].stock = 0;
@@ -450,7 +522,8 @@ HGDIOBJ WINAPI SelectObject(HDC hdc, HGDIOBJ h) {
         d->bitmap = (HBITMAP)h;
         d->surface = &next->surface;
         const sxw_rect whole = {0, 0, next->surface.width, next->surface.height};
-        sxw_region_set(&d->visible, &whole);
+        sxw_region_set(&d->base_visible, &whole);
+        dc_recompute(d);
     }
     return old;
 }
@@ -486,6 +559,14 @@ __declspec(dllexport) void *WINAPI SxwCreateSurfaceDC(sxw_surface *surface, int 
             d->x = x;
             d->y = y;
             d->visible = *visible;
+            d->base_x = x;
+            d->base_y = y;
+            d->base_visible = *visible;
+            d->viewport.x = d->viewport.y = 0;
+            d->window_org.x = d->window_org.y = 0;
+            d->has_clip = 0;
+            d->saved = 0;
+            d->save_level = 0;
             d->brush = (HBRUSH)make_handle(OBJ_BRUSH, WHITE_BRUSH);
             d->pen = (HPEN)make_handle(OBJ_PEN, BLACK_PEN - WHITE_PEN);
             d->font = (HFONT)make_handle(OBJ_FONT, 0);
@@ -1394,12 +1475,18 @@ BOOL WINAPI ExtTextOutW(HDC hdc, int x, int y, UINT options, const RECT *lprect,
     /* What may be drawn on: the visible region, inside the rectangle when
      * the text is clipped to it. */
     sxw_region clip = d->visible;
+    /* The rectangle is put in order first, as Windows does: MFC's
+     * FillSolidRect gives a negative width for a bar's right border. */
+    sxw_rect given = {0, 0, 0, 0};
+    if (lprect != NULL) {
+        given = device_rect(d, lprect->left, lprect->top, lprect->right, lprect->bottom);
+        sxw_rect_offset(&given, d->base_x, d->base_y);
+    }
     if (lprect != NULL && (options & ETO_CLIPPED) != 0u) {
-        sxw_rect r = {d->x + lprect->left, d->y + lprect->top, d->x + lprect->right, d->y + lprect->bottom};
-        sxw_region_intersect_rect(&clip, &r);
+        sxw_region_intersect_rect(&clip, &given);
     }
     if (lprect != NULL && (options & ETO_OPAQUE) != 0u) {
-        sxw_rect r = {d->x + lprect->left, d->y + lprect->top, d->x + lprect->right, d->y + lprect->bottom};
+        sxw_rect r = given;
         sxw_raster_fill(&t, &d->visible, &r, 0xf0u, device_color(d, d->back_color));
         touched(d, &r);
     }
@@ -1546,6 +1633,11 @@ BOOL WINAPI DeleteDC(HDC hdc) {
     if (d->memory) {
         deselect(bitmap_held(d->bitmap));
     }
+    while (d->saved != 0) {
+        saved_dc *next = d->saved->next;
+        SxwHeapFree(d->saved);
+        d->saved = next;
+    }
     d->used = 0;
     return TRUE;
 }
@@ -1628,9 +1720,9 @@ HFONT WINAPI CreateFontIndirectW(const LOGFONTW *lplf) {
                        lplf->lfClipPrecision, lplf->lfQuality, lplf->lfPitchAndFamily, lplf->lfFaceName);
 }
 
-/* GetObjectA's answer, and a font's LOGFONTW. Every stock font is the System
- * font here, so DEFAULT_GUI_FONT answers System's LOGFONTW, not Windows XP's
- * MS Shell Dlg at -11. */
+/* GetObjectA's answer, and a font's LOGFONTW. Every stock font but
+ * DEFAULT_GUI_FONT (MS Shell Dlg at -11, as on Windows XP) is the System
+ * font here, and answers System's. */
 int WINAPI GetObjectW(HANDLE h, int c, LPVOID pv) {
     const font *f = font_of(h);
     if (f == 0) {
@@ -1797,4 +1889,205 @@ BOOL WINAPI BitBlt(HDC hdc, int x, int y, int cx, int cy, HDC hdcSrc, int x1, in
         cy = -cy;
     }
     return StretchBlt(hdc, x, y, cx, cy, hdcSrc, x1, y1, cx, cy, rop);
+}
+
+/* ---- Origins, clipping and saved states ------------------------------------------- */
+
+/* NULLREGION, SIMPLEREGION or COMPLEXREGION, as a region of this size is. */
+static int complexity(const sxw_region *r) {
+    return sxw_region_empty(r) ? NULLREGION : r->count == 1 ? SIMPLEREGION : COMPLEXREGION;
+}
+
+BOOL WINAPI SetViewportOrgEx(HDC hdc, int x, int y, LPPOINT lppt) {
+    dc *d = dc_of(hdc);
+    if (d == 0) {
+        return FALSE;
+    }
+    if (lppt != NULL) {
+        *lppt = d->viewport;
+    }
+    d->viewport.x = x;
+    d->viewport.y = y;
+    dc_recompute(d);
+    return TRUE;
+}
+
+BOOL WINAPI OffsetViewportOrgEx(HDC hdc, int x, int y, LPPOINT lppt) {
+    dc *d = dc_of(hdc);
+    if (d == 0) {
+        return FALSE;
+    }
+    return SetViewportOrgEx(hdc, d->viewport.x + x, d->viewport.y + y, lppt);
+}
+
+BOOL WINAPI GetViewportOrgEx(HDC hdc, LPPOINT lppt) {
+    dc *d = dc_of(hdc);
+    if (d == 0 || lppt == NULL) {
+        return FALSE;
+    }
+    *lppt = d->viewport;
+    return TRUE;
+}
+
+BOOL WINAPI SetWindowOrgEx(HDC hdc, int x, int y, LPPOINT lppt) {
+    dc *d = dc_of(hdc);
+    if (d == 0) {
+        return FALSE;
+    }
+    if (lppt != NULL) {
+        *lppt = d->window_org;
+    }
+    d->window_org.x = x;
+    d->window_org.y = y;
+    dc_recompute(d);
+    return TRUE;
+}
+
+BOOL WINAPI GetWindowOrgEx(HDC hdc, LPPOINT lppt) {
+    dc *d = dc_of(hdc);
+    if (d == 0 || lppt == NULL) {
+        return FALSE;
+    }
+    *lppt = d->window_org;
+    return TRUE;
+}
+
+/* A rectangle in logical units, from the device origin, ordered. */
+static sxw_rect device_rect(const dc *d, int left, int top, int right, int bottom) {
+    const int dx = d->x - d->base_x;
+    const int dy = d->y - d->base_y;
+    sxw_rect r = {left + dx, top + dy, right + dx, bottom + dy};
+    if (r.right < r.left) {
+        const int t = r.left; r.left = r.right; r.right = t;
+    }
+    if (r.bottom < r.top) {
+        const int t = r.top; r.top = r.bottom; r.bottom = t;
+    }
+    return r;
+}
+
+/* Without a clipping region the device's whole area is the start, which is
+ * what the system lets the device context draw on. */
+static void start_clip(dc *d) {
+    if (!d->has_clip) {
+        sxw_rect all = sxw_region_bounds(&d->base_visible);
+        sxw_rect_offset(&all, -d->base_x, -d->base_y);
+        sxw_region_set(&d->clip, &all);
+        d->has_clip = 1;
+    }
+}
+
+int WINAPI IntersectClipRect(HDC hdc, int left, int top, int right, int bottom) {
+    dc *d = dc_of(hdc);
+    if (d == 0) {
+        return ERROR_REGION;
+    }
+    const sxw_rect r = device_rect(d, left, top, right, bottom);
+    if (!d->has_clip) {
+        sxw_region_set(&d->clip, &r);
+        d->has_clip = 1;
+    } else {
+        sxw_region_intersect_rect(&d->clip, &r);
+    }
+    dc_recompute(d);
+    return complexity(&d->visible);
+}
+
+int WINAPI ExcludeClipRect(HDC hdc, int left, int top, int right, int bottom) {
+    dc *d = dc_of(hdc);
+    if (d == 0) {
+        return ERROR_REGION;
+    }
+    const sxw_rect r = device_rect(d, left, top, right, bottom);
+    start_clip(d);
+    sxw_region_subtract_rect(&d->clip, &r);
+    dc_recompute(d);
+    return complexity(&d->visible);
+}
+
+int WINAPI GetClipBox(HDC hdc, LPRECT lprect) {
+    dc *d = dc_of(hdc);
+    if (d == 0 || lprect == NULL) {
+        return ERROR_REGION;
+    }
+    const sxw_rect b = sxw_region_bounds(&d->visible);
+    if (sxw_rect_empty(&b)) {
+        lprect->left = lprect->top = lprect->right = lprect->bottom = 0;
+        return NULLREGION;
+    }
+    lprect->left = b.left - d->x;
+    lprect->top = b.top - d->y;
+    lprect->right = b.right - d->x;
+    lprect->bottom = b.bottom - d->y;
+    return complexity(&d->visible);
+}
+
+/* The level of the state saved, from 1; 0 when it cannot be. */
+int WINAPI SaveDC(HDC hdc) {
+    dc *d = dc_of(hdc);
+    if (d == 0) {
+        return 0;
+    }
+    saved_dc *s = SxwHeapAllocate(sizeof(saved_dc), 0);
+    if (s == 0) {
+        return 0;
+    }
+    s->state.brush = d->brush;
+    s->state.pen = d->pen;
+    s->state.font = d->font;
+    s->state.text_color = d->text_color;
+    s->state.back_color = d->back_color;
+    s->state.back_mode = d->back_mode;
+    s->state.rop2 = d->rop2;
+    s->state.cx = d->cx;
+    s->state.cy = d->cy;
+    s->state.brush_origin = d->brush_origin;
+    s->state.text_align = d->text_align;
+    s->state.viewport = d->viewport;
+    s->state.window_org = d->window_org;
+    s->state.has_clip = d->has_clip;
+    s->state.clip = d->clip;
+    s->next = d->saved;
+    d->saved = s;
+    return ++d->save_level;
+}
+
+/* A level from 1 brings back the state SaveDC numbered so; a negative one
+ * counts back from the newest. Every state newer than it is dropped. */
+BOOL WINAPI RestoreDC(HDC hdc, int nSavedDC) {
+    dc *d = dc_of(hdc);
+    if (d == 0) {
+        return FALSE;
+    }
+    const int level = nSavedDC < 0 ? d->save_level + 1 + nSavedDC : nSavedDC;
+    if (level < 1 || level > d->save_level) {
+        return FALSE;
+    }
+    while (d->save_level > level) {
+        saved_dc *next = d->saved->next;
+        SxwHeapFree(d->saved);
+        d->saved = next;
+        --d->save_level;
+    }
+    saved_dc *s = d->saved;
+    d->brush = s->state.brush;
+    d->pen = s->state.pen;
+    d->font = s->state.font;
+    d->text_color = s->state.text_color;
+    d->back_color = s->state.back_color;
+    d->back_mode = s->state.back_mode;
+    d->rop2 = s->state.rop2;
+    d->cx = s->state.cx;
+    d->cy = s->state.cy;
+    d->brush_origin = s->state.brush_origin;
+    d->text_align = s->state.text_align;
+    d->viewport = s->state.viewport;
+    d->window_org = s->state.window_org;
+    d->has_clip = s->state.has_clip;
+    d->clip = s->state.clip;
+    d->saved = s->next;
+    SxwHeapFree(s);
+    --d->save_level;
+    dc_recompute(d);
+    return TRUE;
 }

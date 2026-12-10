@@ -203,6 +203,9 @@ Public helpers:
   damage
 - the desktop's windows: `gfx_task_list_snapshot`, a copy of the task list
   for a program with no window (SDK 2.0)
+- starting programs: `gfx_desktop_launch`, `gfx_desktop_launch_ex`,
+  `gfx_desktop_launch_arg` (one argument) and `gfx_desktop_launch_args` (up
+  to 8, as a host program and the document it opens need; SDK 2.0)
 
 The contract:
 

@@ -1,0 +1,42 @@
+dcstate
+origins
+  SetViewportOrgEx old 0,0
+  viewport 10,5, fill 0,0,4,4: ink 10,5,14,9
+  window 3,2, fill 3,2,7,6: ink 0,0,4,4
+  OffsetViewportOrgEx old 10,5
+  viewport 11,6 and window 3,2, fill 3,2,5,4: ink 11,6,13,8
+  with both origins: GetClipBox 2 -8,-4,56,44
+  origins 11,6 3,2
+clipping
+  none set: GetClipBox 2 0,0,64,48
+  IntersectClipRect done
+  intersected: GetClipBox 2 8,8,40,30
+  filled all: ink 8,8,40,30
+  ExcludeClipRect done
+  excluded the left: GetClipBox 2 20,8,40,30
+  filled all: ink 20,8,40,30
+  ExcludeClipRect done
+  a hole in the middle: GetClipBox 3 20,8,40,30
+  intersected under viewport 10,10: GetClipBox 2 0,0,10,10
+  viewport back to 0,0: GetClipBox 2 10,10,20,20
+  filled all: ink 10,10,20,20
+  IntersectClipRect empty done
+  empty: GetClipBox 1 0,0,0,0
+saving
+  SaveDC 1
+  SaveDC 2
+  RestoreDC -1 1
+  restored to the second, filled all: ink 20,20,25,25
+  restored to the second: GetClipBox 2 0,0,5,5
+  text colour 1193046
+  RestoreDC 1 1
+  restored to the first, filled 0,0,2,2: ink 0,0,2,2
+  text colour 0
+  RestoreDC -1 with nothing saved 0
+  SaveDC again 1
+  RestoreDC 5 0
+  RestoreDC 1 1
+DEFAULT_GUI_FONT
+  same each time yes, not SYSTEM_FONT yes
+  GetObjectW 92 height -11 weight 400 charset 0 face [MS Shell Dlg]
+  metrics height 13 ascent 11 average 5

@@ -16,6 +16,10 @@ __declspec(dllimport) int WINAPI SxwHeapFree(void *pointer);
 
 /* comctl32.c: the DLL's own module, whose resources the sheet uses. */
 extern HINSTANCE cc_instance;
+/* The program's manifest asks for the common controls' version 6, as
+ * WordPad's does: Windows XP then gives it comctl32 6, whose measured
+ * differences the controls follow (fixtures/toolbar). */
+extern int cc_version6;
 
 /* comctl32.c: zeroed memory from the process heap, and zeroing. */
 void *cc_alloc(unsigned size);

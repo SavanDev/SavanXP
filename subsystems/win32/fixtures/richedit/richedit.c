@@ -32,6 +32,7 @@ DECLSPEC_IMPORT HMODULE WINAPI GetModuleHandleW(LPCWSTR name);
 #define CLIENT_HEIGHT 300
 #define ID_RICH 100
 #define ID_SINGLE 101
+#define ID_EDGE 102
 
 static HINSTANCE g_instance;
 static HWND g_main;
@@ -1026,6 +1027,69 @@ static void single_line(void) {
     g_rich = keep;
 }
 
+/* EM_SETRECT and EM_GETRECT with a client edge and the selection bar, as
+ * WordPad's document has them (WIN32_WORDPAD_ROADMAP.md, WP10): six controls,
+ * with and without each, a rectangle set, then NULL. Each fills the client
+ * area with the first control hidden: on Windows XP a smaller one answers a
+ * default rectangle the size of the parent's client area, larger than its
+ * own, and the control under it notifies as it is uncovered; SSW keeps to
+ * the control's own area (docs/userland/WIN32.md, "RichEdit"). */
+static void edges(void) {
+    HWND keep = g_rich;
+    g_log = 0;
+    ShowWindow(keep, SW_HIDE);
+    pump();
+    g_log = 1;
+    for (int k = 0; k < 6; ++k) {
+        DWORD style = WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL | ES_SAVESEL | WS_VSCROLL;
+        DWORD ex = 0;
+        if (k == 0 || k == 1 || k == 4) {
+            style |= ES_SELECTIONBAR;
+        }
+        if (k == 0 || k == 2 || k == 4 || k == 5) {
+            ex |= WS_EX_CLIENTEDGE;
+        }
+        g_rich = CreateWindowExW(ex, MSFTEDIT_CLASS, W(""), style, 0, 0, 400, 300, g_main, (HMENU)ID_EDGE, g_instance,
+                                 NULL);
+        rich(WM_SETFONT, (WPARAM)g_font, TRUE);
+        line("edges ");
+        say_int(k);
+        say((style & ES_SELECTIONBAR) != 0 ? " selection bar" : "");
+        say((ex & WS_EX_CLIENTEDGE) != 0 ? " client edge" : "");
+        if (k == 3) {
+            say(" selection bar by options");
+            rich(EM_SETOPTIONS, ECOOP_OR, ECO_SELECTIONBAR);
+        }
+        set_text(W("Hola mundo"));
+        show_rect("default");
+        RECT r = {15, 5, 390, 295};
+        if (k >= 4) {
+            r.left = 0;
+            r.top = 0;
+        }
+        if (k == 2) {
+            r.right = 375;
+        }
+        rich(EM_SETRECT, 0, (LPARAM)&r);
+        show_rect("set");
+        POINTL at = {-99, -99};
+        rich(EM_POSFROMCHAR, (WPARAM)&at, 0);
+        line("  first character at ");
+        say_int(at.x);
+        say(",");
+        say_int(at.y);
+        rich(EM_SETRECT, 0, 0);
+        show_rect("NULL");
+        if (k == 1) {
+            rich(EM_SETOPTIONS, ECOOP_AND, ~(LPARAM)ECO_SELECTIONBAR);
+            show_rect("selection bar off");
+        }
+        DestroyWindow(g_rich);
+        pump();
+    }
+    g_rich = keep;
+}
+
 /* The Liberation files next to the program, by their 8.3 names, given to
  * Windows XP for this process's session. Where they are already installed
  * (SavanXP and the harness) the call fails and nothing changes. */
@@ -1208,6 +1272,7 @@ void start(void) {
     pump();
     single_line();
     pump();
+    edges();
 
     line("destroy");
     DestroyWindow(g_main);

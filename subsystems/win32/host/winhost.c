@@ -1279,10 +1279,49 @@ static void load_registry(void) {
 
 /* The arguments as a command-line tail: each quoted when it holds a blank
  * or is empty, which is what a program splitting it gets back. */
+static int text_starts(const char *text, const char *prefix) {
+    while (*prefix != 0) {
+        if (*text++ != *prefix++) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* An argument that names an existing file or folder of SavanXP, as Files
+ * passes the document it opens, becomes the path the program sees: C:\ under
+ * drive_c, Z:\ for the rest (docs/userland/WIN32.md, "Files"). Anything else,
+ * a switch such as WordPad's "/p" among them, goes as it is. */
+static const char *windows_path(const char *a, char *out, uint32_t capacity) {
+    struct sxn_file_info info;
+    if (a[0] != '/' || sxn_query_path(a, &info) != 0) {
+        return a;
+    }
+    const uint32_t drive = text_length(DRIVE_C);
+    uint32_t from = 0;
+    char letter = 'Z';
+    if (text_starts(a, DRIVE_C) && (a[drive] == '/' || a[drive] == 0)) {
+        letter = 'C';
+        from = drive;
+    }
+    uint32_t n = 0;
+    out[n++] = letter;
+    out[n++] = ':';
+    if (a[from] == 0) {
+        out[n++] = '\\';
+    }
+    for (const char *c = a + from; *c != 0 && n + 1u < capacity; ++c) {
+        out[n++] = *c == '/' ? '\\' : *c;
+    }
+    out[n] = 0;
+    return out;
+}
+
 static void join_arguments(char **arguments, int count, char *out, uint32_t capacity) {
     uint32_t n = 0;
+    static char translated[1024];
     for (int i = 0; i < count; ++i) {
-        const char *a = arguments[i];
+        const char *a = windows_path(arguments[i], translated, sizeof(translated));
         int quote = a[0] == 0;
         for (const char *c = a; *c != 0; ++c) {
             quote |= *c == ' ' || *c == '\t';

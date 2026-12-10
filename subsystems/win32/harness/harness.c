@@ -497,11 +497,8 @@ static void clip_free(void) {
     g_clip_count = 0;
 }
 
-static void clip_save(void) {
-    if (g_clip_path == NULL) {
-        return;
-    }
-    FILE *f = fopen(g_clip_path, "wb");
+static void clip_save_to(const char *path) {
+    FILE *f = fopen(path, "wb");
     if (f == NULL) {
         return;
     }
@@ -516,11 +513,19 @@ static void clip_save(void) {
     fclose(f);
 }
 
-static void clip_load(void) {
-    FILE *f = g_clip_path != NULL ? fopen(g_clip_path, "rb") : NULL;
-    if (f == NULL) {
-        return;
+static void clip_save(void) {
+    if (g_clip_path != NULL) {
+        clip_save_to(g_clip_path);
     }
+}
+
+/* Replaces the set with what FILE holds; 0 when FILE cannot be read. */
+static int clip_load_from(const char *path) {
+    FILE *f = path != NULL ? fopen(path, "rb") : NULL;
+    if (f == NULL) {
+        return 0;
+    }
+    clip_free();
     uint32_t count = 0;
     if (fread(&count, 4, 1, f) == 1 && count <= SXW_CLIPBOARD_FORMATS) {
         for (uint32_t i = 0; i < count; ++i) {
@@ -539,10 +544,16 @@ static void clip_load(void) {
             g_clip[i].length = length;
             g_clip_count = i + 1;
         }
+    }
+    fclose(f);
+    return 1;
+}
+
+static void clip_load(void) {
+    if (clip_load_from(g_clip_path)) {
         /* What another run left counts as one change. */
         g_clip_sequence = g_clip_count != 0 ? 1 : 0;
     }
-    fclose(f);
 }
 
 static int clip_set(void *context, const sxw_clip_format *formats, uint32_t count) {
@@ -1008,6 +1019,18 @@ static int next_action(sxw_event *event) {
         } else if (strcmp(verb, "wait") == 0 && sscanf(line, "%*s %ld", &x) == 1 && x > 0) {
             g_wait_left = (uint32_t)x;
             return 0;
+        } else if (strcmp(verb, "clipsave") == 0 && sscanf(line, "%*s %399s", word) == 1) {
+            /* Another program reads the clipboard: the set goes to FILE. */
+            clip_save_to(word);
+            continue;
+        } else if (strcmp(verb, "clipload") == 0 && sscanf(line, "%*s %399s", word) == 1) {
+            /* Another program copies: FILE's set replaces the clipboard's. */
+            if (!clip_load_from(word)) {
+                script_error("clipload cannot read its file");
+            }
+            ++g_clip_sequence;
+            clip_save();
+            continue;
         } else if (strcmp(verb, "dump") == 0 && sscanf(line, "%*s %399s", word) == 1) {
             unsigned width = 0;
             unsigned height = 0;

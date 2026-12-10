@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Verify that a normal Linux build preserves an installed Doom port and data.
-# The default WAD is a deterministic fixture; pass --wad for a real IWAD.
+# Verify that a normal Linux build preserves an installed Doom port and data,
+# and what a Windows program leaves: a program installed under drive_c, the
+# user's documents and win32.reg (WIN32_WORDPAD_ROADMAP.md, WP10). The default
+# WAD is a deterministic fixture; pass --wad for a real IWAD. The Windows files
+# are stand-ins unless --wordpad names the user's WordPad folder; even then they
+# go only into the temporary copy of the image, removed on exit.
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -11,6 +15,8 @@ case "$SOURCE_ROOT" in
 esac
 PYTHON="${SAVANXP_PYTHON:-python3}"
 WAD_PATH=""
+WORDPAD_DIR=""
+DOCUMENTS_DIR=""
 JOBS="${SAVANXP_JOBS:-2}"
 
 usage() {
@@ -19,6 +25,13 @@ Usage: tools/verify_doom_persistence.sh [options]
 
 Options:
   --wad PATH   Use a real WAD instead of the deterministic fixture.
+  --wordpad DIR
+               Install the user's own wordpad.exe and system32/mfc42u.dll,
+               mfc42loc.dll from DIR (SAVANXP_WIN32_WORDPAD) instead of a
+               stand-in, into the temporary image only.
+  --documents DIR
+               Take Sesion.rtf, Sesion.txt and win32.reg from DIR, as WordPad
+               wrote them, instead of stand-ins.
   --jobs N     Parallelism for the isolated base build (default: 2).
   -h, --help   Show this help.
 EOF
@@ -29,6 +42,16 @@ while (($#)); do
         --wad)
             (($# >= 2)) || { echo "verify-doom: --wad requires a value" >&2; exit 2; }
             WAD_PATH=$2
+            shift 2
+            ;;
+        --wordpad)
+            (($# >= 2)) || { echo "verify-doom: --wordpad requires a value" >&2; exit 2; }
+            WORDPAD_DIR=$2
+            shift 2
+            ;;
+        --documents)
+            (($# >= 2)) || { echo "verify-doom: --documents requires a value" >&2; exit 2; }
+            DOCUMENTS_DIR=$2
             shift 2
             ;;
         --jobs)
@@ -108,6 +131,31 @@ mkdir -p "$DATA_STAGE/games/doom/savegames"
 printf 'default configuration\n' > "$DATA_STAGE/games/doom/default.cfg"
 printf 'doom configuration\n' > "$DATA_STAGE/games/doom/doomgenericdoom.cfg"
 printf 'savegame payload\n' > "$DATA_STAGE/games/doom/savegames/regression.sav"
+mkdir -p "$DATA_STAGE/system/win/drive_c/program files/wordpad" "$DATA_STAGE/users/user/Settings" \
+    "$DATA_STAGE/users/user/Documents"
+WORDPAD_PATHS=("system/win/drive_c/program files/wordpad/wordpad.exe")
+if [[ -n "$WORDPAD_DIR" ]]; then
+    for name in wordpad.exe system32/mfc42u.dll system32/mfc42loc.dll; do
+        [[ -f "$WORDPAD_DIR/$name" ]] || { echo "verify-doom: missing $WORDPAD_DIR/$name" >&2; exit 1; }
+        cp "$WORDPAD_DIR/$name" "$DATA_STAGE/system/win/drive_c/program files/wordpad/$(basename -- "$name")"
+    done
+    WORDPAD_PATHS+=("system/win/drive_c/program files/wordpad/mfc42u.dll"
+                    "system/win/drive_c/program files/wordpad/mfc42loc.dll")
+else
+    printf 'stand-in for the user'"'"'s wordpad.exe\n' > "$DATA_STAGE/system/win/drive_c/program files/wordpad/wordpad.exe"
+fi
+DOCUMENT_PATHS=(users/user/Settings/win32.reg users/user/Documents/Sesion.rtf)
+if [[ -n "$DOCUMENTS_DIR" ]]; then
+    for name in Sesion.rtf Sesion.txt win32.reg; do
+        [[ -f "$DOCUMENTS_DIR/$name" ]] || { echo "verify-doom: missing $DOCUMENTS_DIR/$name" >&2; exit 1; }
+    done
+    cp "$DOCUMENTS_DIR/win32.reg" "$DATA_STAGE/users/user/Settings/win32.reg"
+    cp "$DOCUMENTS_DIR/Sesion.rtf" "$DOCUMENTS_DIR/Sesion.txt" "$DATA_STAGE/users/user/Documents/"
+    DOCUMENT_PATHS+=(users/user/Documents/Sesion.txt)
+else
+    printf 'SavanXP registry 1\n[software]\n[software\\Microsoft]\n' > "$DATA_STAGE/users/user/Settings/win32.reg"
+    printf '{\\rtf1 Sesion}\n' > "$DATA_STAGE/users/user/Documents/Sesion.rtf"
+fi
 "$PYTHON" "$ROOT/tools/sxfs_sync.py" \
     --image "$TEMP/disk.img" \
     --source "$DATA_STAGE" \
@@ -120,6 +168,8 @@ DOOM_PATHS=(
     games/doom/default.cfg
     games/doom/doomgenericdoom.cfg
     games/doom/savegames/regression.sav
+    "${WORDPAD_PATHS[@]}"
+    "${DOCUMENT_PATHS[@]}"
 )
 "$TEMP/tools/sxfs-cli" extract "$TEMP/disk.img" "$TEMP/before" >/dev/null
 (cd "$TEMP/before" && sha256sum -- "${DOOM_PATHS[@]}") > "$TEMP/doom.sha256"
@@ -128,4 +178,4 @@ DOOM_PATHS=(
 # The extractor leaves files already in its destination alone.
 "$TEMP/tools/sxfs-cli" extract "$TEMP/disk.img" "$TEMP/after" >/dev/null
 (cd "$TEMP/after" && sha256sum --check "$TEMP/doom.sha256")
-echo "Doom persistence: PASS"
+echo "Doom and Windows program persistence: PASS"

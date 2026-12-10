@@ -1,9 +1,9 @@
 # Windows XP WordPad on SSW — the second Win32 profile
 
-> **Status: WP1 to WP9 complete (WP9 on 2026-12-09). The user's WordPad
-> starts, opens every menu and dialog, saves and reopens RTF and exits, in
-> the harness and on SavanXP; WP10, the recorded session against Windows
-> XP's captures, is next.** This is the plan of
+> **Status: WP1 to WP10 complete (WP10 on 2026-12-09). The user's WordPad
+> plays a recorded session in the harness and on SavanXP whose captures
+> equal Windows XP's outside text, and opens from the Start menu and from
+> Files; WP11, Word documents, is optional.** This is the plan of
 > [W7](WIN32_SUBSYSTEM_ROADMAP.md#w7--later-profiles)'s first named profile.
 > Its inventory, the W0 record taken before any code, is
 > [WIN32_WORDPAD_PROFILE.md](../../userland/WIN32_WORDPAD_PROFILE.md); every
@@ -697,6 +697,27 @@ exits; a second start restores the window and the bars. Captures equal
 Windows XP's outside text. The documents and settings survive
 `./build.sh build` (rule 4). `win32-wordpad` is a smoke scenario, skipped
 without the user's files.
+
+**Done (2026-12-09).** `fixtures/wordpad/session-1.txt` to `session-3.txt`
+(written by `session.py`) play the session, a second start, and a third
+given `Sesion.rtf` as Files gives it; `win32test --wordpad` is the SavanXP
+program on the other side of the clipboard. Its eleven dumps, text left out
+(`tools/win32_wordpad_masks.py`), equal Windows XP RTM's in the harness and
+in the `win32-wordpad` smoke. What it took: comctl32 6 for WordPad's
+manifest (its toolbar's offsets and `DllGetVersion`), `gdi32`'s DC state
+and `DEFAULT_GUI_FONT`, RichEdit's client edge and RTF pasted into a
+paragraph, the Save As name, type and extended UI, `winhost` turning a
+SavanXP path into the one a program sees, and the shell opening a document
+whose program is a `.exe`. Where XP is odd it was not copied: it keeps the
+hidden `.rtf` of a name typed with no extension after picking the text type
+(the session types `Sesion.txt`), answers `COMPLEXREGION` from every clip
+call, and gives a RichEdit smaller than its parent the parent's rectangle.
+A new profile gets `WordPad.sxlnk` in its Start menu; an existing one pins
+`wordpad.exe` from Files ([WIN32.md](../../userland/WIN32.md#wordpad)).
+The `win32-wordpad-shell` smoke starts the user's WordPad from that row and
+from Files on an `.rtf`; `tools/verify_doom_persistence.sh --wordpad DIR
+--documents DIR` keeps the user's files and what WordPad wrote across a
+build.
 
 ### WP11 — Word documents
 

@@ -972,4 +972,59 @@ type : [\r]
   lines : 1 first visible 0
    line : 0 index 0 length 6 getline 7 [fiarst\r] fromchar 0
    line : 1 index -1 length 6 getline 0 [] fromchar 0 -1 index 0 -1 length 6 linefromchar -1 0
+edges : 0 selection bar client edge
+settext : [Hola mundo]
+  returns : 1
+  text : 10/10 [Hola mundo]
+  sel : 0-0 getsel 0x00000000 0-0
+  rect : default 1,1,395,296 no bar
+  rect : set 14,4,391,295 no bar
+  first character at : 14,4
+  rect : NULL 1,1,395,296 no bar
+edges : 1 selection bar
+settext : [Hola mundo]
+  returns : 1
+  text : 10/10 [Hola mundo]
+  sel : 0-0 getsel 0x00000000 0-0
+  rect : default 1,0,399,300 no bar
+  rect : set 15,5,390,295 no bar
+  first character at : 15,5
+  rect : NULL 1,0,399,300 no bar
+  rect : selection bar off 1,0,399,300 bar shown
+edges : 2 client edge
+settext : [Hola mundo]
+  returns : 1
+  text : 10/10 [Hola mundo]
+  sel : 0-0 getsel 0x00000000 0-0
+  rect : default 1,1,395,296 no bar
+  rect : set 14,4,376,295 no bar
+  first character at : 14,4
+  rect : NULL 1,1,395,296 no bar
+edges : 3 selection bar by options
+settext : [Hola mundo]
+  returns : 1
+  text : 10/10 [Hola mundo]
+  sel : 0-0 getsel 0x00000000 0-0
+  rect : default 1,0,399,300 bar shown
+  rect : set 15,5,390,295 bar shown
+  first character at : 15,5
+  rect : NULL 1,0,399,300 bar shown
+edges : 4 selection bar client edge
+settext : [Hola mundo]
+  returns : 1
+  text : 10/10 [Hola mundo]
+  sel : 0-0 getsel 0x00000000 0-0
+  rect : default 1,1,395,296 no bar
+  rect : set 0,0,391,295 no bar
+  first character at : 0,0
+  rect : NULL 1,1,395,296 no bar
+edges : 5 client edge
+settext : [Hola mundo]
+  returns : 1
+  text : 10/10 [Hola mundo]
+  sel : 0-0 getsel 0x00000000 0-0
+  rect : default 1,1,395,296 no bar
+  rect : set 0,0,391,295 no bar
+  first character at : 0,0
+  rect : NULL 1,1,395,296 no bar
 destroy: 

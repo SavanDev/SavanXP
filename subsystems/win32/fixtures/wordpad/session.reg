@@ -1,0 +1,9 @@
+SavanXP registry 1
+[software]
+[software\Microsoft]
+[software\Microsoft\Windows]
+[software\Microsoft\Windows\CurrentVersion]
+[software\Microsoft\Windows\CurrentVersion\Applets]
+[software\Microsoft\Windows\CurrentVersion\Applets\Wordpad]
+[software\Microsoft\Windows\CurrentVersion\Applets\Wordpad\Options]
+"FrameRect"=hex(3):00,00,00,00,00,00,00,00,80,02,00,00,e0,01,00,00

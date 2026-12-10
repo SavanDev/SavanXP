@@ -53,6 +53,10 @@ is Windows XP RTM's.
 printdlg.exe drives comdlg32's PrintDlgW, PrintDlgExW and PageSetupDlgW with
 no printer installed, answering the question to install one and the Print
 sheet, and comctl32's up-down control; its output is Windows XP RTM's.
+dcstate.exe checks a device context's origins, clipping, SaveDC and
+DEFAULT_GUI_FONT on a memory bitmap. toolbar.exe and toolbar6.exe, the
+second with a manifest asking for comctl32 6 as WordPad's does, write where
+toolbar buttons and their images land. Their outputs are Windows XP RTM's.
 
 With --cards FOLDER it runs only cards.exe, with the user's own cards.dll
 from FOLDER copied next to it in a temporary folder; without the file it
@@ -72,9 +76,18 @@ and plays fixtures/wordpad/input.txt (WIN32_WORDPAD_ROADMAP.md, WP9): every
 menu's dialogs opened and closed, a document saved and opened again, and an
 exit answering No to saving. Every import must resolve, nothing may fault,
 the program must exit with status 0, the document must be saved and the
-registry must hold WordPad's options and its recent file. Nothing of it is
-compared with an image: it is Microsoft's text. Without the files it exits
-77.
+registry must hold WordPad's options and its recent file. Then it plays the
+WP10 session, fixtures/wordpad/session-1.txt and session-2.txt, on the
+registry fixtures/wordpad/session.reg and a clipboard holding what win32test's
+partner copies: three lines typed with accents and formatted, a tab stop
+dragged, a replace, text and RTF pasted, saved as RTF and as text, opened
+again, a second start that restores the bars, and a third given the RTF as
+Files opens it (session-3.txt). The text saved must equal
+expected/wordpad-session.txt, the RTF must hold its formats, and each dump,
+its text left out (tools/win32_wordpad_masks.py), must have the SHA-256
+expected/wordpad.sha256 lists; when FOLDER/wp10/reference holds Windows XP's
+dumps of the same session, each must equal its own outside text. Without the
+files it exits 77.
 
 "text.exe liberation" runs with every other fixture: byte for byte against
 text-savanxp.out, the harness's own, which win32test holds winhost to inside
@@ -91,6 +104,7 @@ import argparse
 import gzip
 import pathlib
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -155,6 +169,9 @@ CASES = [
     ("finddlg.exe", [], "finddlg.out", 0x0, None, False, None),
     ("fontdlg.exe", [], "fontdlg.out", 0x0, None, False, None),
     ("filedlg.exe", [], "filedlg.out", 0x0, None, False, None),
+    ("dcstate.exe", [], "dcstate.out", 0x0, None, False, None),
+    ("toolbar.exe", [], "toolbar.out", 0x0, None, False, None),
+    ("toolbar6.exe", [], "toolbar6.out", 0x0, None, False, None),
     ("printdlg.exe", [], "printdlg.out", 0x0, None, False, None),
     ("ole.exe", [], "ole.out", 0x0, None, False, None),
     ("shell.exe", [], "shell.out", 0x0, None, False, None),
@@ -329,6 +346,100 @@ def run_wordpad(args):
         print("FAIL wordpad.exe: " + "; ".join(problems))
         return 1
     print("ok   wordpad.exe: every dialog, a document saved and opened, exit with No")
+    return run_wordpad_session(args, folder)
+
+
+# What win32test's partner program copies (tests/win32test.c): a text, then
+# Rich Text with its text.
+PARTNER_TEXT = "Texto copiado en SavanXP, con acentos: canci\u00f3n.".encode()
+PARTNER_RTF = (b"{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fswiss\\fcharset0 Arial;}}\\f0\\fs20 Texto con "
+               b"\\b negrita\\b0  y \\i cursiva\\i0  desde SavanXP.\\par}")
+PARTNER_RTF_TEXT = b"Texto con negrita y cursiva desde SavanXP."
+
+# Words the RTF WordPad saves must hold: each line's formats and the pastes.
+SESSION_RTF = (b"\\b\\f0\\fs20 Primera \\b0 fila", b"\\qc\\ul\\i Segunda fila", b"\\li1440\\tx2880\\tx3600",
+               b"\\tab Tercera fila, a\\'f1o nuevo.\\par", b"canci\\'f3n", b"Texto con \\b negrita\\b0  y \\i cursiva")
+
+
+def clipboard_file(entries):
+    """The harness's clipboard file (harness.c): the count, then each format's
+    name and data, both after their length."""
+    out = struct.pack("<I", len(entries))
+    for name, data in entries:
+        out += struct.pack("<I", len(name)) + name + struct.pack("<I", len(data)) + data
+    return out
+
+
+def run_wordpad_session(args, folder):
+    """The WP10 session (WIN32_WORDPAD_ROADMAP.md, WP10)."""
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
+    import win32_wordpad_masks as masks
+    expected_dir = pathlib.Path(args.expected)
+    here = expected_dir.parent / "wordpad"
+    wanted = {}
+    for line in (expected_dir / "wordpad.sha256").read_text().splitlines():
+        digest, name = line.split()
+        wanted[name] = digest
+    reference = folder / "wp10" / "reference"
+    problems = []
+    with tempfile.TemporaryDirectory() as scratch:
+        scratch = pathlib.Path(scratch)
+        (scratch / "app").mkdir()
+        (scratch / "system32").mkdir()
+        shutil.copyfile(folder / "wordpad.exe", scratch / "app/wordpad.exe")
+        for dll in pathlib.Path(args.system32).glob("*.dll"):
+            shutil.copyfile(dll, scratch / "system32" / dll.name)
+        for name in ("mfc42u.dll", "mfc42loc.dll"):
+            shutil.copyfile(folder / "system32" / name, scratch / "system32" / name)
+        shutil.copyfile(here / "session.reg", scratch / "hkcu.reg")
+        text = clipboard_file([(b"text/plain;charset=utf-8", PARTNER_TEXT)])
+        (scratch / "clip.bin").write_bytes(text)
+        (scratch / "clip-text.bin").write_bytes(text)
+        (scratch / "clip-rtf.bin").write_bytes(clipboard_file([(b"text/rtf", PARTNER_RTF),
+                                                                (b"text/plain;charset=utf-8", PARTNER_RTF_TEXT)]))
+        # The third start is given the document, as Files opens it: Z: is
+        # the harness's root.
+        document = "Z:" + str(scratch / "Sesion.rtf").replace("/", "\\")
+        for run in (1, 2, 3):
+            result = subprocess.run([args.harness, "--dlls", str(scratch / "system32"), "--registry",
+                                     str(scratch / "hkcu.reg"), "--clipboard", str(scratch / "clip.bin"), "--input",
+                                     str(here / f"session-{run}.txt"), str(scratch / "app/wordpad.exe")] +
+                                    ([document] if run == 3 else []),
+                                    capture_output=True, timeout=600, cwd=scratch)
+            errors = result.stderr.decode(errors="replace").splitlines()
+            if result.returncode != 0 or "win32: exit status 0x00000000" not in errors:
+                problems.append(f"session run {run}: status {result.returncode}, {errors[-3:]!r}")
+        copied = scratch / "clip-wordpad.bin"
+        if not copied.is_file() or b"text/rtf" not in copied.read_bytes():
+            problems.append("WordPad's copy did not reach the clipboard as RTF")
+        saved = scratch / "Sesion.txt"
+        if not saved.is_file() or saved.read_bytes() != (expected_dir / "wordpad-session.txt").read_bytes():
+            problems.append("Sesion.txt differs from expected/wordpad-session.txt")
+        rtf = (scratch / "Sesion.rtf").read_bytes() if (scratch / "Sesion.rtf").is_file() else b""
+        for words in SESSION_RTF:
+            if words not in rtf:
+                problems.append(f"Sesion.rtf lacks {words!r}")
+        registry = (scratch / "hkcu.reg").read_text(encoding="utf-8") if (scratch / "hkcu.reg").is_file() else ""
+        for words in ('"BarState0"', '"File1"', "Wordpad\\RTF]", "Wordpad\\Text]"):
+            if words not in registry:
+                problems.append(f"the registry lacks {words}")
+        for name, digest in wanted.items():
+            dump = scratch / name
+            if not dump.is_file():
+                problems.append(f"{name} was not dumped")
+                continue
+            got = masks.digest(name, dump)
+            if got != digest:
+                problems.append(f"{name} outside text is {got}")
+            if (reference / name).is_file():
+                found = masks.differences(name, reference / name, dump)
+                if found:
+                    problems.append(f"{name}: {len(found)} pixels differ from Windows XP's outside text, {found[:4]}")
+    if problems:
+        print("FAIL wordpad.exe session: " + "; ".join(problems))
+        return 1
+    checked = "and Windows XP's" if reference.is_dir() else "(no Windows XP reference)"
+    print(f"ok   wordpad.exe session: three runs, RTF and text saved, dumps equal outside text {checked}")
     return 0
 
 

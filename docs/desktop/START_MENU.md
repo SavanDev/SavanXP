@@ -85,9 +85,12 @@ open cascade.
 The Xeyes installer adds a pin targeting its original Linux ELF, opened
 through `linux.sxe`; see [LINUX.md](../userland/LINUX.md#l6-the-original-xeyes-on-the-desktop).
 
-The build's one default is `Solitaire.sxlnk`, whose target is the user's own
-`sol.exe` ([WIN32.md](../userland/WIN32.md#solitaire)): it shows only once
-that file is in place.
+The build's defaults are `Solitaire.sxlnk` and `WordPad.sxlnk`, whose
+targets are the user's own `sol.exe` and `wordpad.exe`
+([WIN32.md](../userland/WIN32.md#solitaire),
+[WordPad](../userland/WIN32.md#wordpad)): each shows only once its file is
+in place. A default added after a profile was seeded does not reach it; the
+user pins the program from Files.
 
 ## A program's context menu
 

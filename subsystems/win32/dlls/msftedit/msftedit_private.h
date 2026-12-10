@@ -28,6 +28,10 @@ __declspec(dllimport) int WINAPI SxwHeapFree(void *pointer);
  * rectangle's default inset on the left and right. */
 #define SELECTION_BAR 8
 #define DEFAULT_INSET 1
+
+/* What the selection bar moves the text right by: SELECTION_BAR, unless
+ * EM_SETRECT placed the rectangle. */
+#define RICH_SELECTION_BAR(r) (((r)->options & ECO_SELECTIONBAR) != 0 && !(r)->rect_set ? SELECTION_BAR : 0)
 /* A tab stop every half inch at 96 dpi. */
 #define TAB_WIDTH 48
 
@@ -155,6 +159,12 @@ typedef struct rich {
     /* The formatting rectangle: insets from the client area's edges, so it
      * follows the client area as a scroll bar comes and goes. */
     RECT insets;
+    /* EM_SETRECT gave the rectangle (not NULL): the selection bar is then
+     * inside it and moves no text, as on Windows XP. */
+    int rect_set;
+    /* WS_EX_CLIENTEDGE at creation: the default rectangle starts a pixel
+     * lower, and EM_SETRECT's grows by a pixel left, up and right. */
+    int client_edge;
     int no_wrap;
     line_info *lines;
     int line_count;
@@ -259,7 +269,7 @@ void rich_default_pf(PARAFORMAT2 *pf);
 
 /* rtf.c */
 void rich_reset_document(rich *r);
-int rich_rtf_read(rich *r, EDITSTREAM *es, rtf_text *out);
+int rich_rtf_read(rich *r, EDITSTREAM *es, rtf_text *out, int into_selection);
 void rich_rtf_take_document(rich *r, const rtf_text *t);
 void rich_rtf_free(rtf_text *t);
 int rich_rtf_write(rich *r, int a, int b, BYTE **out, int *out_length);

@@ -1,0 +1,3 @@
+// toolbar6.exe: toolbar.c with a manifest that asks for the common
+// controls version 6, as WordPad's does (WIN32_WORDPAD_ROADMAP.md, WP10).
+1 24 "toolbar6.manifest"

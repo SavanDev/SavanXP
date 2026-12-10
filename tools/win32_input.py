@@ -18,8 +18,17 @@ of WIDTH pixels of the dialog colour (COLOR_BTNFACE) along its client top.
 `dump FILE [WxH]` saves the client area of a screenshot as a binary PPM, W x H
 or the size given with --client.
 
+A key's character beyond ASCII (`keydown 0x49 0xed`, an i with an acute
+accent) is typed the way the guest's keyboard types it, chosen with
+--accents: `altnum` holds Alt and types the Windows-1252 code on the numeric
+keypad (Windows), `es` uses the Spanish layout's dead keys and its own keys
+(SavanXP with that layout chosen); without it the plain key is pressed.
+`clipsave` and `clipload` are another program's part of the script, the
+harness's stand-in for it, and are skipped here.
+
     win32_input.py --socket qmp.sock --script input.txt --client 320x240 \\
-                   [--dump-dir DIR] [--marker-timeout 60] [--anchor R,G,B:WIDTH:DY]
+                   [--dump-dir DIR] [--marker-timeout 60] [--anchor R,G,B:WIDTH:DY] \\
+                   [--accents altnum|es]
 """
 
 from __future__ import annotations
@@ -48,7 +57,15 @@ VK_QCODES = {
     **{0x30 + d: str(d) for d in range(10)},
     **{0x41 + i: chr(ord("a") + i) for i in range(26)},
     **{0x70 + i: f"f{i + 1}" for i in range(12)},
+    0xBC: "comma", 0xBD: "minus", 0xBE: "dot",
 }
+
+# Characters the Spanish layout types with a dead key first, then the
+# letter (docs/kernel/INPUT.md, "Layouts"), and the ones it has a key for.
+ES_DEAD = {"\u00b4": "apostrophe", "\u00a8": "apostrophe"}
+ES_ACUTE = {"\u00e1": "a", "\u00e9": "e", "\u00ed": "i", "\u00f3": "o", "\u00fa": "u",
+            "\u00c1": "a", "\u00c9": "e", "\u00cd": "i", "\u00d3": "o", "\u00da": "u"}
+ES_KEYS = {"\u00f1": "semicolon", "\u00d1": "semicolon"}
 
 BUTTONS = {"left": "left", "right": "right", "middle": "middle"}
 
@@ -168,7 +185,7 @@ def wait_for_anchor(screen: Screen, timeout: float, anchor: str) -> tuple[int, i
 
 class Player:
     def __init__(self, qmp: QmpClient, screen: Screen, origin: tuple[int, int], display: tuple[int, int],
-                 client: tuple[int, int], dump_dir: Path, pace: float = 0.06) -> None:
+                 client: tuple[int, int], dump_dir: Path, pace: float = 0.06, accents: str | None = None) -> None:
         self.qmp = qmp
         self.screen = screen
         self.origin = origin
@@ -177,6 +194,10 @@ class Player:
         self.dump_dir = dump_dir
         self.pace = pace
         self.main_origin = origin
+        self.accents = accents
+        # The virtual keys whose press typed a composed character: their
+        # release is already given.
+        self.composed: set[int] = set()
 
     def move(self, x: int, y: int) -> None:
         sx = min(max(self.origin[0] + x, 0), self.display[0] - 1)
@@ -193,6 +214,40 @@ class Player:
         if vk not in VK_QCODES:
             raise ValueError(f"no QEMU key code for virtual key {vk:#x}")
         self.qmp.key(VK_QCODES[vk], down)
+
+    def tap(self, qcode: str) -> None:
+        self.qmp.key(qcode, True)
+        time.sleep(self.pace / 2)
+        self.qmp.key(qcode, False)
+        time.sleep(self.pace / 2)
+
+    def compose(self, char: str) -> bool:
+        """Types a character beyond ASCII the guest's way; False when the
+        mode has no way to type it."""
+        if self.accents == "altnum":
+            code = char.encode("cp1252")[0]
+            self.qmp.key("alt", True)
+            for digit in f"0{code}":
+                self.tap(f"kp_{digit}")
+            self.qmp.key("alt", False)
+            return True
+        if self.accents == "es":
+            shifted = char.isupper()
+            if char in ES_KEYS:
+                if shifted:
+                    self.qmp.key("shift", True)
+                self.tap(ES_KEYS[char])
+            elif char in ES_ACUTE:
+                self.tap("apostrophe")
+                if shifted:
+                    self.qmp.key("shift", True)
+                self.tap(ES_ACUTE[char])
+            else:
+                return False
+            if shifted:
+                self.qmp.key("shift", False)
+            return True
+        return False
 
     def dump(self, name: str, size: tuple[int, int] | None = None) -> None:
         width, _height, rgb = self.screen.grab()
@@ -215,7 +270,16 @@ class Player:
                 time.sleep(self.pace / 2)
                 self.button(args[0], verb == "down")
             elif verb in ("keydown", "keyup"):
-                self.key(int(args[0], 0), verb == "keydown")
+                vk = int(args[0], 0)
+                char = int(args[1], 0) if len(args) > 1 else 0
+                if verb == "keydown" and char >= 0x80 and self.accents and self.compose(chr(char)):
+                    self.composed.add(vk)
+                elif verb == "keyup" and vk in self.composed:
+                    self.composed.discard(vk)
+                else:
+                    self.key(vk, verb == "keydown")
+            elif verb in ("clipsave", "clipload"):
+                continue
             elif verb == "wait":
                 time.sleep(int(args[0]) / 1000)
                 continue
@@ -254,6 +318,7 @@ def main() -> int:
     parser.add_argument("--dump-dir", type=Path, default=Path("."))
     parser.add_argument("--marker-timeout", type=float, default=60.0)
     parser.add_argument("--anchor", help="R,G,B:WIDTH:DY, for a program without a marker")
+    parser.add_argument("--accents", choices=("altnum", "es"), help="how the guest types characters beyond ASCII")
     args = parser.parse_args()
     client = tuple(int(v) for v in args.client.split("x"))
     with QmpClient(args.socket, timeout=10.0) as qmp:
@@ -263,7 +328,7 @@ def main() -> int:
         else:
             x, y, width, height = wait_for_marker(screen, args.marker_timeout)
         print(f"win32-input: client area at {x},{y} on a {width}x{height} screen", flush=True)
-        Player(qmp, screen, (x, y), (width, height), client, args.dump_dir).play(args.script)
+        Player(qmp, screen, (x, y), (width, height), client, args.dump_dir, accents=args.accents).play(args.script)
     return 0
 
 

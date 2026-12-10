@@ -907,6 +907,25 @@ static void rtf_in(void) {
     stream_in("in selection no par ", SF_RTF | SFF_SELECTION, "{\\rtf1 {\\i y}}");
     show_text();
     show_runs();
+
+    /* WordPad's paste at the end, into an indented paragraph with tab
+     * stops: a stream with no \\pard of its own (WP10). */
+    set_text(W("A\rB"));
+    PARAFORMAT2 pf;
+    zero(&pf, sizeof pf);
+    pf.cbSize = sizeof pf;
+    pf.dwMask = PFM_STARTINDENT | PFM_TABSTOPS;
+    pf.dxStartIndent = 1440;
+    pf.cTabCount = 2;
+    pf.rgxTabs[0] = 2880;
+    pf.rgxTabs[1] = 3600;
+    format_para(W("A\rB"), W("B"), &pf);
+    select_range(2, 2);
+    stream_in("in selection indented ", SF_RTF | SFF_SELECTION,
+              "{\\rtf1\\ansi{\\fonttbl{\\f0\\fswiss\\fcharset0 Arial;}}\\f0\\fs20 T \\b n\\b0 .\\par}");
+    show_text();
+    show_paras();
+    stream_out("out indented ", SF_RTF);
 }
 
 /* ---- The clipboard ------------------------------------------------------------------------- */

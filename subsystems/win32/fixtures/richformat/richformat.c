@@ -1113,6 +1113,9 @@ static void empty_face(void) {
         say(got.szFaceName[0] == 0 ? ", empty" : "");
         say(" charset ");
         say_int(got.bCharSet);
+        /* The family the RTF names it with (WordPad's \\fswiss, WP10). */
+        say(" family ");
+        say_int(got.bPitchAndFamily);
     }
 }
 

@@ -320,9 +320,9 @@ int rich_insert_cf(const rich *r) {
 /* ---- Character formats ------------------------------------------------------------------- */
 
 /* An empty face name is the face GDI gives a font asked for with none:
- * Windows XP's control makes that font and keeps the name it is told
- * (WordPad asks so, its default face's string missing from its resources;
- * fixtures/richformat, "empty face"). */
+ * Windows XP's control makes that font and keeps the name it is told, and
+ * its family without the pitch (WordPad asks so, its default face's string
+ * missing from its resources; fixtures/richformat, "empty face"). */
 static void realized_face(CHARFORMAT2W *cf) {
     LOGFONTW lf;
     zero_bytes(&lf, sizeof lf);
@@ -334,6 +334,10 @@ static void realized_face(CHARFORMAT2W *cf) {
     HGDIOBJ old = SelectObject(dc, font != NULL ? (HGDIOBJ)font : GetStockObject(SYSTEM_FONT));
     if (GetTextFaceW(dc, 32, cf->szFaceName) <= 0) {
         cf->szFaceName[0] = 0;
+    }
+    TEXTMETRICW tm;
+    if (GetTextMetricsW(dc, &tm)) {
+        cf->bPitchAndFamily = (BYTE)(tm.tmPitchAndFamily & 0xF0);
     }
     cf->szFaceName[31] = 0;
     SelectObject(dc, old);

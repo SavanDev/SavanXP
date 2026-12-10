@@ -364,6 +364,27 @@ save other extension
   returned 1 error 0x00000000
     file [<base>\notes.zzr] title [notes.zzr] offset base+1 extension base+7 index 1 flags 0x00080c26
     current directory [<base>]
+save type extension
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+  type list dropped, Down, Enter
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    dropped no
+    index 2
+  type typed
+  click Save
+    hook CDN_FILEOK from dialog yes id 0 struct yes index 2
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 6 6 [typed] small 6 0x00000074 0x00000000
+    hook WM_DESTROY
+  returned 1 error 0x00000000
+    file [<base>\typed.zzr] title [typed.zzr] offset base+1 extension base+7 index 2 flags 0x00080c26
+    current directory [<base>]
 save template
     hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x44002444
     hook CDN_INITDONE from dialog yes id 0 struct yes index 1
@@ -419,5 +440,180 @@ open cancelled
     hook WM_DESTROY
   returned 0 error 0x00000000
     file [] title [] offset 0 extension 0 index 1 flags 0x00080020
+    current directory home
+save named
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+    name  [Documento] focused yes sel 0-9
+    types extended ui 1 look in 1
+    Down: dropped yes selected 0
+    Escape: dropped no
+  click Cancel
+    hook WM_DESTROY
+  returned 0 error 0x00000000
+    file [Documento] title [] offset 0 extension 0 index 1 flags 0x00080826
+    current directory home
+save named type
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+  type list dropped, Down, Enter
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    dropped no
+    index 2
+  click Save
+    hook CDN_FILEOK from dialog yes id 0 struct yes index 2
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 10 10 [Documento] small 10 0x00000044 0x00000000
+    hook WM_DESTROY
+  returned 1 error 0x00000000
+    file [<base>\Documento.zzr] title [Documento.zzr] offset base+1 extension base+11 index 2 flags 0x00080c26
+    current directory [<base>]
+save named type, large structure
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+  type list dropped, Down, Enter
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    dropped no
+    index 2
+  click Save
+    hook CDN_FILEOK from dialog yes id 0 struct yes index 2
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 10 10 [Documento] small 10 0x00000044 0x00000000
+    hook WM_DESTROY
+  returned 1 error 0x00000000
+    file [<base>\Documento.zzr] title [Documento.zzr] offset base+1 extension base+11 index 2 flags 0x00080c26
+    current directory [<base>]
+save named type, sizing
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+  type list dropped, Down, Enter
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    dropped no
+    index 2
+  click Save
+    hook CDN_FILEOK from dialog yes id 0 struct yes index 2
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 10 10 [Documento] small 10 0x00000044 0x00000000
+    hook WM_DESTROY
+  returned 1 error 0x00000000
+    file [<base>\Documento.zzr] title [Documento.zzr] offset base+1 extension base+11 index 2 flags 0x00880c26
+    current directory [<base>]
+save named type, template
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x44002444
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+  type list dropped, Down, Enter
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    dropped no
+    index 2
+  click Save
+    hook CDN_FILEOK from dialog yes id 0 struct yes index 2
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 10 10 [Documento] small 10 0x00000044 0x00000000
+    hook WM_DESTROY
+  returned 1 error 0x00000000
+    file [<base>\Documento.zzr] title [Documento.zzr] offset base+1 extension base+11 index 2 flags 0x00880c66
+    current directory [<base>]
+save named type, existing
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+  type list dropped, Down, Enter
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    dropped no
+    index 2
+  click Save
+    hook CDN_FILEOK from dialog yes id 0 struct yes index 2
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 6 6 [alpha] small 6 0x00000061 0x00000000
+    hook WM_DESTROY
+  returned 1 error 0x00000000
+    file [<base>\alpha.zzr] title [alpha.zzr] offset base+1 extension base+7 index 2 flags 0x00080c26
+    current directory [<base>]
+save existing file as another type
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+  type list dropped, Down, Enter
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    dropped no
+    index 2
+  click Save
+    hook CDN_SELCHANGE from dialog yes id 0 struct yes index 2
+    message box [#32770] [Save As]
+      [<base>\alpha.zzq already exists.
+Do you want to replace it?] owner dialog yes
+      [Button] 6 style 0x50030000 [&Yes]
+      [Button] 7 style 0x50010001 [&No]
+      [Static] 20 style 0x50020003
+      [Static] 65535 style 0x50022080
+    hook CDN_FILEOK from dialog yes id 0 struct yes index 2
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 10 10 [alpha.zzq] small 10 0x00000061 0x00000000
+    hook WM_DESTROY
+  returned 1 error 0x00000000
+    file [<base>\alpha.zzq] title [alpha.zzq] offset base+1 extension base+7 index 2 flags 0x00080826
+    current directory [<base>]
+save existing file, asked
+    hook WM_INITDIALOG the struct yes parent visible no id 0x00000000 style 0x4000044c
+    hook CDN_INITDONE from dialog yes id 0 struct yes index 1
+    hook CDN_FOLDERCHANGE from dialog yes id 0 struct yes index 1
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 1 1 [] small 1 0x00000000 0x00000023
+    hook step 1 visible yes
+    name [alpha]
+    ok  [&Save]
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 10 10 [alpha.zzq] small 10 0x00000061 0x00000000
+    CDM_GETFILEPATH base+11 base+11 [<base>\alpha.zzq] small base+11 0x00000023 0x00000023
+  type list dropped, Down, Enter
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    hook CDN_TYPECHANGE from dialog yes id 0 struct yes index 2
+    dropped no
+    index 2
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 10 10 [alpha.zzq] small 10 0x00000061 0x00000000
+    CDM_GETFILEPATH base+11 base+11 [<base>\alpha.zzq] small base+11 0x00000023 0x00000023
+  CDM_SETCONTROLTEXT edt1 alpha.zzr
+    name [alpha.zzr]
+    ok  [&Save]
+    CDM_GETFOLDERPATH base+1 base+1 [<base>] small base+1 0x00000023 0x00000023
+    CDM_GETSPEC 10 10 [alpha.zzr] small 10 0x00000061 0x00000000
+    CDM_GETFILEPATH base+11 base+11 [<base>\alpha.zzr] small base+11 0x00000023 0x00000023
+  click Cancel
+    hook WM_DESTROY
+  returned 0 error 0x00000000
+    file [alpha] title [] offset 0 extension 0 index 2 flags 0x00080826
     current directory home
 destroy

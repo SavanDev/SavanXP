@@ -1,0 +1,26 @@
+# WP10 session, second start: the window and the bars as the first left them.
+wait 1500
+move 400 300
+wait 300
+dump 12-second.ppm
+keydown 0x12
+keydown 0x56 0x76
+keyup 0x56
+keyup 0x12
+wait 300
+keydown 0x52 0x72
+keyup 0x52
+wait 800
+wait 500
+move 400 300
+wait 300
+dump 13-ruler.ppm
+keydown 0x12
+keydown 0x41 0x61
+keyup 0x41
+keyup 0x12
+wait 300
+keydown 0x53 0x73
+keyup 0x53
+wait 800
+wait 1000
