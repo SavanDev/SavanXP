@@ -177,7 +177,19 @@ struct Driver {
     // for byte. FAT folds case as FatFs does, so "README.TXT" finds
     // "readme.txt" and creating one when the other exists opens it instead.
     bool (*same_name)(const char* a, const char* b) = nullptr;
+    // The largest size a file on this format can have, in bytes. 0: 32 bits
+    // (UINT32_MAX), what SxFS v2 and FAT store. The VFS refuses a write or a
+    // truncate past it with EFBIG and a seek past it with EINVAL, before the
+    // driver is called, so a driver never sees an offset it would have to
+    // narrow (docs/kernel/FILESYSTEMS.md, "Capacity").
+    uint64_t max_file_size = 0;
 };
+
+// The driver's max_file_size, with 0 read as the 32-bit default.
+constexpr uint64_t kDefaultMaxFileSize = 0xffffffffull;
+constexpr uint64_t max_file_size(const Driver& driver) {
+    return driver.max_file_size != 0 ? driver.max_file_size : kDefaultMaxFileSize;
+}
 
 struct MountInfo {
     const Driver* driver;

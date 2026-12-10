@@ -314,7 +314,9 @@ write it in place without emptying it, and `sxn_create_file` with
 `SXN_CREATE_READ` or'd in gives a handle that reads too. `sxn_seek_file`
 moves a handle's position from the start, the current position or the end,
 past the end included (a write there leaves zeros in the gap), and returns
-the new one, 64 bits wide. `sxn_file_revision` identifies the current contents
+the new one, 64 bits wide; a position past what the file's volume can store
+(4 GiB - 1 on SxFS v2 and FAT) is `-EINVAL`, and a size or a write past it
+`-EFBIG`, never narrowed. `sxn_file_revision` identifies the current contents
 of an open vnode. `sxn_write_if_unchanged` writes through the handle and
 updates its expected revision. `sxn_delete_if_unchanged` removes a name
 only while its revision and that of an optional witness name still match.

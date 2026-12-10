@@ -171,7 +171,8 @@ enum class SeekOrigin : uint8_t {
     end,
 };
 
-// Moves an open file's offset; past the end is allowed, before 0 is EINVAL.
+// Moves an open file's offset; past the end is allowed, before 0 or past what
+// the file's volume can hold (vfs::max_file_size) is EINVAL. 64 bits wide.
 sx_status seek_file(object::IoObject& file, int64_t offset, SeekOrigin origin, uint64_t& position);
 
 // Closes a handle of `proc`: the object goes when its last handle does.

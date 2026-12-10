@@ -219,6 +219,7 @@ bool path_of(const Vnode& node, char* out, size_t capacity);
 // EBUSY.
 bool unlink(const cred::Credentials& who, const char* path);
 bool rmdir(const cred::Credentials& who, const char* path);
+// A size past max_file_size is EFBIG, before the driver is called.
 bool truncate(const cred::Credentials& who, const char* path, size_t size);
 // An existing `new_path` is replaced in the same step: a file by a file, an
 // empty directory by a directory (EISDIR, ENOTDIR, ENOTEMPTY otherwise). On a
@@ -239,7 +240,13 @@ bool records_owners(const Vnode& node);
 // Bytes read; 0 at the end of the file AND on an error, which last_error()
 // tells apart: it is 0 after a read that hit no error.
 size_t read(Vnode& node, size_t offset, void* buffer, size_t count);
+// A write that would end past max_file_size(node) is cut there, and one that
+// starts at or past it writes nothing and fails with EFBIG.
 size_t write(Vnode& node, size_t offset, const void* buffer, size_t count, bool truncate);
+// The largest size and position a file can reach: its volume driver's limit
+// (fs::max_file_size), or INT64_MAX in memory and for a device, whose own
+// capacity is checked where bytes are stored.
+uint64_t max_file_size(const Vnode& node);
 const Vnode* child_at(const Vnode& directory, size_t index);
 size_t child_count(const Vnode& directory);
 

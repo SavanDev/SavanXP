@@ -317,6 +317,16 @@ is known, what the fix is. The SxFS side is in
   format limits below its mount point: 63-byte names, 255-byte paths. A path is too big for the 32 KiB kernel stack
   more than once or twice: the VFS and the system-call dispatchers keep theirs
   in `vfs::PathBuffer`, on the heap, and a failed allocation is `ENOMEM`.
+- **A file is as large as its volume's format allows.** Positions and sizes
+  are 64-bit from the system call to the driver; each driver states its
+  limit in `fs::Driver::max_file_size`, where 0 means 32 bits (4 GiB - 1,
+  what SxFS v2 and FAT store). The VFS checks it before calling the driver:
+  a seek past it is `EINVAL` (`sx::seek_file`), a size `EFBIG`
+  (`vfs::truncate`), and a write is cut at it, `EFBIG` when it starts there
+  (`vfs::write`). The in-memory tree takes any 63-bit position; what it can
+  store is its own capacity, `ENOSPC`. POSIX's older `STAT` and `STAT_EX`
+  carry a 32-bit size and answer `EOVERFLOW` for a larger file rather than
+  a truncated one; `STAT64` and SUN's `sxn_file_info` carry 64 bits.
 - **Too long is `ENAMETOOLONG`, wherever the limit is.** A path a system
   call copies past 1023 bytes (`sx::copy_user_path_from`), a name past 255 or
   a path past the VFS's limits (`normalize_path` leaves it in `last_error`),

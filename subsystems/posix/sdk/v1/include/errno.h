@@ -44,6 +44,8 @@
 #define EMFILE 24
 #define ENFILE 23
 #define EFBIG 27
+/* A size or position that does not fit the structure it is returned in. */
+#define EOVERFLOW 75
 #define ESPIPE 29
 #define EROFS 30
 #define EMLINK 31

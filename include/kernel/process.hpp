@@ -399,7 +399,8 @@ int setsockopt_fd(Process& proc, uint64_t fd, uint64_t option, uint64_t value);
 int connect_fd(Process& proc, uint64_t fd, uint64_t user_address, uint32_t timeout_ms);
 int sendto_fd(Process& proc, uint64_t fd, uint64_t user_buffer, size_t count, uint64_t user_address);
 int recvfrom_fd(Process& proc, uint64_t fd, uint64_t user_buffer, size_t count, uint64_t user_address, uint32_t timeout_ms);
-int seek_fd(Process& proc, uint64_t fd, int64_t offset, uint64_t whence);
+// The new position, 64 bits wide, or a negative errno.
+int64_t seek_fd(Process& proc, uint64_t fd, int64_t offset, uint64_t whence);
 int unlink_path(Process& proc, const char* path);
 int mkdir_path(Process& proc, const char* path, uint16_t permissions);
 int rmdir_path(Process& proc, const char* path);
@@ -415,10 +416,12 @@ int fchmod_fd(Process& proc, uint64_t fd, uint16_t permissions);
 // Whether `fd` is something fsync applies to (a file or a directory of the
 // tree): 0 or -EBADF.
 int fsync_target(Process& proc, uint64_t fd);
-// `extended`: a struct savanxp_stat_ex (STAT_EX) instead of the 8-byte
-// savanxp_stat (STAT).
-int stat_path(Process& proc, const char* path, uint64_t user_stat_address, bool extended);
-int fstat_fd(Process& proc, uint64_t fd, uint64_t user_stat_address, bool extended);
+// Which struct a stat call writes: the 8-byte savanxp_stat (STAT), a
+// savanxp_stat_ex (STAT_EX) or a savanxp_stat64 (STAT64). The first two carry
+// a 32-bit size and fail with -EOVERFLOW for a file past it.
+enum class StatLayout : uint8_t { short_form, extended, wide };
+int stat_path(Process& proc, const char* path, uint64_t user_stat_address, StatLayout layout);
+int fstat_fd(Process& proc, uint64_t fd, uint64_t user_stat_address, StatLayout layout);
 int chdir_path(Process& proc, const char* path);
 int getcwd_path(Process& proc, uint64_t user_buffer, size_t capacity);
 // POSIX-only path resolution: relative to the process's current directory,

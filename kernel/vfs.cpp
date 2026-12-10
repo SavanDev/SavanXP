@@ -1661,6 +1661,10 @@ bool truncate(const cred::Credentials& who, const char* path, size_t size) {
         g_last_error = path_is_read_only(normalized) ? SX_EROFS : SX_EBADF;
         return false;
     }
+    if (static_cast<uint64_t>(size) > max_file_size(node)) {
+        g_last_error = SX_EFBIG;
+        return false;
+    }
 
     switch (node.backend) {
         case Backend::memory: {
@@ -1915,6 +1919,13 @@ size_t read(Vnode& node, size_t offset, void* buffer, size_t count) {
     }
 }
 
+uint64_t max_file_size(const Vnode& node) {
+    if (node.backend == Backend::volume && node.volume_driver != nullptr) {
+        return fs::max_file_size(*node.volume_driver);
+    }
+    return 0x7fffffffffffffffull;
+}
+
 size_t write(Vnode& node, size_t offset, const void* buffer, size_t count, bool truncate) {
     g_last_error = SX_EINVAL;
     if (node.type != NodeType::file || !node.writable) {
@@ -1954,6 +1965,17 @@ size_t write(Vnode& node, size_t offset, const void* buffer, size_t count, bool 
             if (node.volume_driver->write == nullptr) {
                 g_last_error = kNoWriteOperation;
                 return 0;
+            }
+            // The format's own limit, checked here so the driver is never
+            // handed an end it would have to narrow.
+            const uint64_t limit = fs::max_file_size(*node.volume_driver);
+            const uint64_t start = truncate ? 0 : static_cast<uint64_t>(offset);
+            if (count != 0 && start >= limit) {
+                g_last_error = SX_EFBIG;
+                return 0;
+            }
+            if (static_cast<uint64_t>(count) > limit - start) {
+                count = static_cast<size_t>(limit - start);
             }
             const fs::Status status = node.volume_driver->write(node, offset, buffer, count, truncate, written);
             // A truncating write may have emptied the file before it failed.

@@ -115,13 +115,12 @@ typedef uint16_t in_port_t;
 typedef struct sx_FILE FILE;
 typedef struct sx_DIR DIR;
 
-/* Espejo de <sys/stat.h>. El kernel solo reporta tipo y tamano; el resto queda
- * en cero porque SxFS no guarda duenio ni marcas de tiempo. */
+/* Mirror of <sys/stat.h>, filled from struct savanxp_stat64. */
 struct stat {
     unsigned long st_dev;
     unsigned long st_ino;
     unsigned int st_mode;
-    unsigned int st_size;
+    off_t st_size;
     unsigned int st_uid;
     unsigned int st_gid;
     unsigned long st_nlink;
@@ -979,6 +978,8 @@ char* sx_strerror(int error_number) {
         case ETIMEDOUT: return "timed out";
         case ECANCELED: return "operation canceled";
         case ENOPROTOOPT: return "protocol not available";
+        case EFBIG: return "file too large";
+        case EOVERFLOW: return "value too large for defined data type";
         default: return "error";
     }
 }
@@ -2443,8 +2444,8 @@ int sx_select(int nfds, fd_set* readfds, fd_set* writefds, fd_set* exceptfds, st
 }
 
 int sx_stat(const char* path, struct stat* info) {
-    struct savanxp_stat_ex raw = {};
-    long result = savanxp_stat_ex(path, &raw);
+    struct savanxp_stat64 raw = {};
+    long result = savanxp_stat64(path, &raw);
     if (result < 0) {
         sx_set_errno_from_result(result);
         return -1;
@@ -2454,12 +2455,12 @@ int sx_stat(const char* path, struct stat* info) {
         info->st_dev = 1;
         info->st_ino = raw.node_number;
         info->st_mode = raw.st_mode;
-        info->st_size = raw.st_size;
+        info->st_size = (off_t)raw.st_size;
         info->st_uid = raw.st_uid;
         info->st_gid = raw.st_gid;
         info->st_nlink = raw.st_nlink;
         info->st_blksize = 512;
-        info->st_blocks = (raw.st_size + 511u) / 512u;
+        info->st_blocks = (unsigned long)((raw.st_size + 511u) / 512u);
         info->st_mtime = (time_t)raw.st_mtime;
         info->st_atime = info->st_mtime;
         info->st_ctime = info->st_mtime;
@@ -2468,8 +2469,8 @@ int sx_stat(const char* path, struct stat* info) {
 }
 
 int sx_fstat(int fd, struct stat* info) {
-    struct savanxp_stat_ex raw = {};
-    long result = savanxp_fstat_ex(fd, &raw);
+    struct savanxp_stat64 raw = {};
+    long result = savanxp_fstat64(fd, &raw);
     if (result < 0) {
         sx_set_errno_from_result(result);
         return -1;
@@ -2479,12 +2480,12 @@ int sx_fstat(int fd, struct stat* info) {
         info->st_dev = raw.node_number ? 1 : 0;
         info->st_ino = raw.node_number ? raw.node_number : (unsigned long)(fd + 1);
         info->st_mode = raw.st_mode;
-        info->st_size = raw.st_size;
+        info->st_size = (off_t)raw.st_size;
         info->st_uid = raw.st_uid;
         info->st_gid = raw.st_gid;
         info->st_nlink = raw.st_nlink;
         info->st_blksize = 512;
-        info->st_blocks = (raw.st_size + 511u) / 512u;
+        info->st_blocks = (unsigned long)((raw.st_size + 511u) / 512u);
         info->st_mtime = (time_t)raw.st_mtime;
         info->st_atime = info->st_mtime;
         info->st_ctime = info->st_mtime;

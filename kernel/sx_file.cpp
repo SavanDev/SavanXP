@@ -216,6 +216,11 @@ sx_status seek_file(object::IoObject& file, int64_t offset, SeekOrigin origin, u
         }
         target = base + static_cast<uint64_t>(offset);
     }
+    // A position the file's volume could never hold is refused, not kept to
+    // be narrowed by the driver at the next write (SxFS v2 and FAT: 32 bits).
+    if (target > vfs::max_file_size(*file.node)) {
+        return SX_EINVAL;
+    }
     file.offset = static_cast<size_t>(target);
     position = target;
     return kStatusOk;

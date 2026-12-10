@@ -1,9 +1,9 @@
-# SDK 2.0 Reference
+# SDK 2.1 Reference
 
 ## Versioning
 
 The SDK version is `SAVANXP_SDK_VERSION_MAJOR.SAVANXP_SDK_VERSION_MINOR`
-(`include/abi/savanxp_abi.h`), today **2.0**. About and `sdk/statusdemo`
+(`include/abi/savanxp_abi.h`), today **2.1**. About and `sdk/statusdemo`
 print it.
 
 - **Minor version: additions.** A new header, function, flag, ioctl,
@@ -42,7 +42,7 @@ What changed from 1.2 to 2.0 is listed in [`README.md`](README.md#breaking-chang
 - `linker.ld`
 - `runtime/libraries.txt`: the system libraries a PIE program may link
   against, and the runtime units each replaces
-- the sysroot `build/sdk/2.0` that `tools/make-sdk.sh` assembles from them,
+- the sysroot `build/sdk/2.1` that `tools/make-sdk.sh` assembles from them,
   its layout included ([`README.md`](README.md#the-sysroot))
 - `tools/build-user.sh`, the copy in the sysroot's `share/sdk/`, and
   `tools/new-user-app.sh`
@@ -75,7 +75,11 @@ What changed from 1.2 to 2.0 is listed in [`README.md`](README.md#breaking-chang
 - sockets: `savanxp_socket`, `savanxp_bind`, `savanxp_sendto`,
   `savanxp_recvfrom`, `savanxp_connect`
 - base: `savanxp_getpid`, `savanxp_stat`, `savanxp_fstat`, `savanxp_chdir`,
-  `savanxp_getcwd`
+  `savanxp_getcwd`; `savanxp_stat64` and `savanxp_fstat64` (SDK 2.1) give
+  a 64-bit size in `struct savanxp_stat64`, while `savanxp_stat`,
+  `savanxp_stat_ex` and their `fstat` forms answer `-EOVERFLOW` for a file
+  past 4 GiB - 1. `struct stat`'s `st_size` is an `off_t` (64 bits) and
+  `seek`/`lseek` return the whole 64-bit position (SDK 2.1)
 - processes: `spawn`, `spawn_fd`, `spawn_fds`, `exec`, `waitpid`, `exit`,
   `fork`, `kill`
 - descriptors: `pipe`, `dup`, `dup2`, `seek`, `fcntl`

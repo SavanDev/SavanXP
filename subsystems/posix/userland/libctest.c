@@ -131,6 +131,15 @@ static void test_files(const struct file_ops* ops) {
         check(strcmp(buffer, "contenido") == 0, "read contenido");
         check(lseek(fd, 4, SEEK_SET) == 4, "lseek");
         check(fstat(fd, &info) == 0 && info.st_size == 9, "fstat");
+        /* 64-bit offsets: past INT32_MAX lseek comes back whole, up to what
+         * the volume stores (SxFS v2: 4 GiB - 1), and EINVAL past it. */
+        check(sizeof(info.st_size) == 8 && sizeof(off_t) == 8, "64-bit st_size and off_t");
+        check(lseek(fd, (off_t)0xC0000000L, SEEK_SET) == (off_t)0xC0000000L, "lseek past INT32_MAX");
+        check(lseek(fd, 0, SEEK_CUR) == (off_t)0xC0000000L, "lseek SEEK_CUR past INT32_MAX");
+        errno = 0;
+        check(lseek(fd, (off_t)0x100000000L, SEEK_SET) == -1 && errno == EINVAL,
+              "lseek past the volume's limit is EINVAL");
+        check(lseek(fd, 0, SEEK_CUR) == (off_t)0xC0000000L, "a refused lseek keeps the offset");
         check(ops->close(fd) == 0, "close del lector");
     }
 

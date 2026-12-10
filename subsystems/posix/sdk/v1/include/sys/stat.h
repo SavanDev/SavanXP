@@ -4,14 +4,14 @@
 
 #include <time.h>
 
-/* Filled from struct savanxp_stat_ex: type, permissions, size, owner, group
- * and the modification time (0 when the file system recorded none). atime and
- * ctime repeat mtime; nothing keeps them apart. */
+/* Filled from struct savanxp_stat64: type, permissions, size (64 bits),
+ * owner, group and the modification time (0 when the file system recorded
+ * none). atime and ctime repeat mtime; nothing keeps them apart. */
 struct stat {
     unsigned long st_dev;
     unsigned long st_ino;
     unsigned int st_mode;
-    unsigned int st_size;
+    off_t st_size;
     unsigned int st_uid;
     unsigned int st_gid;
     unsigned long st_nlink;

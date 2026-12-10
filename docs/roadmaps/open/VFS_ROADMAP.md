@@ -7,7 +7,7 @@
 > land on SxFS v2 and FAT; larger SxFS v3 volumes must not outgrow the common
 > layer's ability to name, open, cache and release their objects.
 >
-> Last checked against the tree on 2026-11-11, after SxFS V2-D.
+> Last checked against the tree on 2026-12-10, after VFS-A step 2.
 
 The goal is one filesystem foundation for SUN, current POSIX, planned Linux and
 Win32, and future filesystem drivers. Keep the existing separation: `vfs::`
@@ -52,7 +52,7 @@ The implementation baseline is `kernel/vfs.cpp`, `kernel/fs.cpp`, their headers,
 | Mutation order | A path mutation reaches the driver first and the resident tree second; a tree update that failed after the driver succeeded would leave the two disagreeing |
 | Durability | `fsync` and `sync` are one whole-system barrier; a deferred write error is the `EIO` of whoever synchronizes next, not of the handle that wrote |
 | Mappings | File-backed sections are private copies of one content generation; no shared writable mapping and no page cache coherent with writes |
-| Large I/O | Internal offsets are `size_t`, but the seek position and transfer counts return through `int`, and the stat ABI carries a 32-bit size |
+| Large I/O | Positions and sizes are 64-bit through SUN (`sxn_seek_file`, `sxn_query_file`, `sxn_set_file_size`) and POSIX (`lseek`, `STAT64`/`FSTAT64`); the older `STAT`/`STAT_EX` answer `EOVERFLOW` past 4 GiB - 1. Each driver states its limit (`fs::Driver::max_file_size`, 32 bits by default): a seek past it is `EINVAL`, a size or write `EFBIG`. Transfer counts stay `int`, one call moving at most `sx::kMaxIoCount` bytes |
 | Native surface | SUN opens and reads an existing regular file (`sxn_open_file`, `sxn_read`), saves a whole file of up to 4096 bytes (`sxn_write_file`), queries a path (`sxn_query_path`), lists a directory (`sxn_open_directory`, `sxn_read_directory`), streams a new file (`sxn_create_file`, `sxn_write`, `sxn_flush_file`), makes a directory, renames and deletes a file (`sxn_make_directory`, `sxn_rename_path`, `sxn_delete_path`), opens a file to write in place, seeks with a 64-bit position, sets and queries an open file's size, and removes an empty directory (`sxn_seek_file`, `sxn_set_file_size`, `sxn_query_file`, `sxn_delete_directory`). Native dispatch and POSIX translation open, read, write, seek and close through `sx::` (`kernel/sx_file.cpp`) |
 
 The contract these rows describe is
@@ -68,7 +68,7 @@ starts. A driver test that stubs the VFS does not qualify the real VFS path.
 
 | Phase | Landed | Still open |
 | --- | --- | --- |
-| VFS-A | `fs::Status` from every driver operation; read errors distinct from EOF; `sxn_open_file`/`sxn_read` and `sxn_write_file` with their consumers and `nativetest` assertions; one open/read/write/seek/close path in `sx::` (`kernel/sx_file.cpp`) with `sx::IoResult`, called by native dispatch and POSIX translation (step 1); the native seek, size, query and rmdir (slice 31) | Path operations (stat, unlink, rename, mkdir...) still return through `vfs::last_error()`; 64-bit positions and sizes; the rest of the native surface |
+| VFS-A | `fs::Status` from every driver operation; read errors distinct from EOF; `sxn_open_file`/`sxn_read` and `sxn_write_file` with their consumers and `nativetest` assertions; one open/read/write/seek/close path in `sx::` (`kernel/sx_file.cpp`) with `sx::IoResult`, called by native dispatch and POSIX translation (step 1); the native seek, size, query and rmdir (slice 31); 64-bit positions and sizes through seek and stat, with each driver's limit reported (step 2) | Path operations (stat, unlink, rename, mkdir...) still return through `vfs::last_error()`; the rest of the native surface |
 | VFS-B | Unlink while open; `release` for the last holder; generation-checked slot reuse, held over 5000 create/delete rounds by `sxfs-vfs-test`; references counted on the vnode by handles and file-backed sections, replacing the holder probe; driver `open`/`close` at the first and last holder, with FAT keeping its file open; the POSIX current directory held | Entries apart from file identity; driver state per opening; directory cursors |
 | VFS-C | Slice 1: directories published on demand (`vfs::install_volume_directory`, `fs::Driver::populate`/`forget`), FAT first. Slice 2: the bounded cache (`vfs::trim`). Slice 3: SxFS on demand; an SxFS tree larger than the pool is read whole in `sxfs-vfs-test`. Slice 4: name comparison by the driver, FAT case-insensitive; 1023-byte paths and 255-byte names (`fat-vfs-test`); `ENAMETOOLONG`. Slice 5a: enumeration cursors | Directory-relative resolution (5b) |
 | VFS-D | Replacing rename, `EXDEV`, `fsync` as the global barrier, the durable-update protocol cut at every sector on SxFS | Exclusive create, append per write, positioned I/O, per-file barriers, errors delivered to the writer, validation before every driver mutation |
@@ -129,8 +129,8 @@ replacing `sxn_rename_path` with SxBASIC's IDE (New Project, and a safe Save).
 Seek with a 64-bit position, the size of an open file, its query and rmdir
 landed with `winhost`'s files as their consumer (slice 31 of
 [KERNEL_NATIVE_API.md](../../kernel/KERNEL_NATIVE_API.md)). What is missing,
-each slice with a consumer of its own: 64-bit sizes through the drivers, and
-setting a file's times. The existing
+each slice with a consumer of its own: a driver that stores sizes past 32 bits
+(SxFS v3, which declares `max_file_size`), and setting a file's times. The existing
 `cat` is still a planned consumer of sequential reads and `cp` of streaming
 writes: migrate each separately, preserving its command name and
 behavior, rather than adding a new POSIX utility to exercise a missing native
@@ -147,7 +147,16 @@ Suggested order, each slice shippable alone:
    syscall's `int`. Positions are already 64-bit inside `seek_file`; the
    `int` the syscalls return is step 2's.
 2. 64-bit positions and sizes through seek and stat, then the native size and
-   seek calls.
+   seek calls. **Done:** POSIX `lseek` returns the whole position and
+   `struct stat` carries an `off_t` size from `SAVANXP_SYS_STAT64`/`FSTAT64`
+   (`STAT` and `STAT_EX` keep their layout for installed binaries and answer
+   `EOVERFLOW` past 4 GiB - 1); the native seek, size and query were already
+   64-bit and nothing narrows them. `fs::Driver::max_file_size` (0 reads as
+   32 bits, what SxFS v2 and FAT store) is checked by `sx::seek_file`
+   (`EINVAL`), `vfs::write` and `vfs::truncate` (`EFBIG`) before a driver
+   sees the offset. `nativetest` seeks to 3 GiB on SxFS and to 5 GiB on the
+   in-memory `/rescue/README`; `libctest` and `sxfs-vfs-test` cover POSIX and
+   the VFS refusals. A driver that stores more (SxFS v3) declares it.
 3. Native streaming create/write, then enumeration. **Done:**
    `SXN_SYS_QUERY_PATH`, `OPEN_DIRECTORY`, `READ_DIRECTORY` (over the
    VFS-C enumeration cursors), `CREATE_FILE` and `FLUSH_FILE`, with the file

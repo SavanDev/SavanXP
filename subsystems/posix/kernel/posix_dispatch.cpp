@@ -580,7 +580,8 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
             return context;
         }
         case SAVANXP_SYS_STAT:
-        case SAVANXP_SYS_STAT_EX: {
+        case SAVANXP_SYS_STAT_EX:
+        case SAVANXP_SYS_STAT64: {
             vfs::PathBuffer path;
             if (path == nullptr) {
                 context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_ENOMEM));
@@ -596,15 +597,21 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
                 context->rax = static_cast<uint64_t>(bad_path);
                 return context;
             }
-            context->rax = static_cast<uint64_t>(
-                stat_path(caller, resolved, context->rsi, context->rax == SAVANXP_SYS_STAT_EX));
+            const StatLayout layout = context->rax == SAVANXP_SYS_STAT64 ? StatLayout::wide
+                : context->rax == SAVANXP_SYS_STAT_EX ? StatLayout::extended
+                : StatLayout::short_form;
+            context->rax = static_cast<uint64_t>(stat_path(caller, resolved, context->rsi, layout));
             return context;
         }
         case SAVANXP_SYS_FSTAT:
         case SAVANXP_SYS_FSTAT_EX:
-            context->rax = static_cast<uint64_t>(
-                fstat_fd(caller, context->rdi, context->rsi, context->rax == SAVANXP_SYS_FSTAT_EX));
+        case SAVANXP_SYS_FSTAT64: {
+            const StatLayout layout = context->rax == SAVANXP_SYS_FSTAT64 ? StatLayout::wide
+                : context->rax == SAVANXP_SYS_FSTAT_EX ? StatLayout::extended
+                : StatLayout::short_form;
+            context->rax = static_cast<uint64_t>(fstat_fd(caller, context->rdi, context->rsi, layout));
             return context;
+        }
         case SAVANXP_SYS_CHDIR: {
             vfs::PathBuffer path;
             if (path == nullptr) {

@@ -4,33 +4,35 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
-/* A whole file for the interface faces' loader (sxfont/ui.h). */
+/* A whole file for the interface faces' loader (sxfont/ui.h). Its size comes
+ * from lseek, not fstat: libsxgui resolves libc against the program, and a
+ * program built before struct stat's size grew to 64 bits fills the older
+ * layout. */
 static void *sxgui_app_read_file(const char *path, size_t *size)
 {
-    struct stat info;
     int fd = open(path, O_RDONLY);
     if (fd < 0)
     {
         return 0;
     }
     void *data = 0;
-    if (fstat(fd, &info) == 0 && info.st_size > 0 && info.st_size < 16 * 1024 * 1024)
+    const off_t length = lseek(fd, 0, SEEK_END);
+    if (length > 0 && length < 16 * 1024 * 1024 && lseek(fd, 0, SEEK_SET) == 0)
     {
         size_t done = 0;
-        data = malloc((size_t)info.st_size);
-        while (data != 0 && done < (size_t)info.st_size)
+        data = malloc((size_t)length);
+        while (data != 0 && done < (size_t)length)
         {
-            ssize_t got = read(fd, (char *)data + done, (size_t)info.st_size - done);
+            ssize_t got = read(fd, (char *)data + done, (size_t)length - done);
             if (got <= 0)
             {
                 break;
             }
             done += (size_t)got;
         }
-        if (data != 0 && done != (size_t)info.st_size)
+        if (data != 0 && done != (size_t)length)
         {
             free(data);
             data = 0;

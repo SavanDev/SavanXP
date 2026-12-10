@@ -2826,6 +2826,19 @@ static void test_file_positions(void) {
         check(sxn_set_file_size(handle, 4) == 0);
         check(sxn_query_file(handle, &info) == 0 && info.size == 4u);
         check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == 21);
+        /* 64-bit positions (VFS-A step 2): past the signed 32-bit range they
+         * round-trip, up to what SxFS v2 stores (4 GiB - 1); past it a seek
+         * is -EINVAL, a size -EFBIG and a write -EFBIG, never narrowed. */
+        check(sxn_seek_file(handle, 0xC0000000L, SXN_SEEK_START) == 0xC0000000L);
+        check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == 0xC0000000L);
+        check(sxn_seek_file(handle, 0x3fffffffL, SXN_SEEK_CURRENT) == 0xffffffffL);
+        check(sxn_seek_file(handle, 1, SXN_SEEK_CURRENT) == -SAVANXP_EINVAL);
+        check(sxn_seek_file(handle, 0x100000000L, SXN_SEEK_START) == -SAVANXP_EINVAL);
+        check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == 0xffffffffL);
+        check(sxn_write(handle, "x", 1) == -SAVANXP_EFBIG);
+        check(sxn_set_file_size(handle, 0x100000000L) == -SAVANXP_EFBIG);
+        check(sxn_query_file(handle, &info) == 0 && info.size == 4u);
+        check(sxn_seek_file(handle, 21, SXN_SEEK_START) == 21);
         check(sxn_trap(SXN_SYS_QUERY_FILE, (unsigned long)handle, (unsigned long)&info,
                        SXN_FILE_INFO_V1_SIZE - 1u) == -SAVANXP_EINVAL);
         /* QUERY_VOLUME: SxFS keeps each file's owner and bits (FAT, which
@@ -2891,6 +2904,20 @@ static void test_file_positions(void) {
     check(handle >= 0);
     if (handle >= 0) {
         check(sxn_query_file(handle, &info) == 0 && info.size == 5u);
+        (void)sxn_close(handle);
+    }
+    /* The in-memory tree holds any 63-bit position: on the rescue system's
+     * README a seek to 5 GiB comes back whole, and reading there is EOF. */
+    handle = sxn_open_file("/rescue/README", SXN_FILE_READ);
+    check(handle >= 0);
+    if (handle >= 0) {
+        check(sxn_seek_file(handle, 0x140000000L, SXN_SEEK_START) == 0x140000000L);
+        check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == 0x140000000L);
+        check(sxn_read(handle, back, 1) == 0);
+        check(sxn_seek_file(handle, -0x100000000L, SXN_SEEK_CURRENT) == 0x40000000L);
+        check(sxn_seek_file(handle, 0x7fffffffffffffffL, SXN_SEEK_START) == 0x7fffffffffffffffL);
+        check(sxn_seek_file(handle, 1, SXN_SEEK_CURRENT) == -SAVANXP_EINVAL);
+        check(sxn_seek_file(handle, 0, SXN_SEEK_START) == 0);
         (void)sxn_close(handle);
     }
     check(sxn_open_file("/system", SXN_FILE_WRITE) == -SAVANXP_EISDIR);

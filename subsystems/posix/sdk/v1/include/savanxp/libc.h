@@ -228,6 +228,10 @@ long savanxp_fstat(int fd, struct savanxp_stat* info);
 /* With ownership and mtime (struct savanxp_stat_ex). */
 long savanxp_stat_ex(const char* path, struct savanxp_stat_ex* info);
 long savanxp_fstat_ex(int fd, struct savanxp_stat_ex* info);
+/* With a 64-bit size (struct savanxp_stat64); the two above answer -EOVERFLOW
+ * for a file past 4 GiB - 1. */
+long savanxp_stat64(const char* path, struct savanxp_stat64* info);
+long savanxp_fstat64(int fd, struct savanxp_stat64* info);
 long savanxp_chdir(const char* path);
 long savanxp_getcwd(char* buffer, size_t count);
 void exit(int code) __attribute__((noreturn));

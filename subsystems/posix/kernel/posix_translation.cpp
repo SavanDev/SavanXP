@@ -80,7 +80,7 @@ uint32_t exported_open_flags(const object::IoObject& file) {
 // The vnode's recorded permissions with its kind's type bits (a device is a
 // character device to POSIX, whatever the VFS stores). A volume mounted
 // read-only drops the write bits, as before ownership existed.
-void fill_stat_for_vnode(const vfs::Vnode& node, savanxp_stat_ex& stat) {
+void fill_stat_for_vnode(const vfs::Vnode& node, savanxp_stat64& stat) {
     memset(&stat, 0, sizeof(stat));
     const vfs::Ownership owner = vfs::ownership_of(node);
     uint32_t permissions = owner.mode & vfs::kModePermissions;
@@ -93,7 +93,7 @@ void fill_stat_for_vnode(const vfs::Vnode& node, savanxp_stat_ex& stat) {
         stat.st_mode = SAVANXP_S_IFDIR | permissions;
     } else {
         stat.st_mode = SAVANXP_S_IFREG | permissions;
-        stat.st_size = static_cast<uint32_t>(node.size);
+        stat.st_size = static_cast<uint64_t>(node.size);
     }
     stat.node_number = vfs::node_number(node);
     stat.st_uid = owner.uid;
@@ -102,7 +102,7 @@ void fill_stat_for_vnode(const vfs::Vnode& node, savanxp_stat_ex& stat) {
     stat.st_nlink = 1;
 }
 
-void fill_stat_for_io_object(const object::IoObject& file, savanxp_stat_ex& stat) {
+void fill_stat_for_io_object(const object::IoObject& file, savanxp_stat64& stat) {
     memset(&stat, 0, sizeof(stat));
     stat.st_nlink = 1;
     switch (file.kind) {
@@ -130,9 +130,21 @@ void fill_stat_for_io_object(const object::IoObject& file, savanxp_stat_ex& stat
     }
 }
 
-// The 8 bytes STAT and FSTAT have always written.
-savanxp_stat short_stat(const savanxp_stat_ex& stat) {
-    return {stat.st_mode, stat.st_size};
+// The structs STAT and STAT_EX have always written, from the wide one. False
+// when the size does not fit their 32 bits: they answer -EOVERFLOW then.
+bool narrow_stat(const savanxp_stat64& stat, savanxp_stat_ex& out) {
+    if (stat.st_size > 0xffffffffull) {
+        return false;
+    }
+    memset(&out, 0, sizeof(out));
+    out.st_mode = stat.st_mode;
+    out.st_size = static_cast<uint32_t>(stat.st_size);
+    out.st_uid = stat.st_uid;
+    out.st_gid = stat.st_gid;
+    out.st_mtime = stat.st_mtime;
+    out.st_nlink = stat.st_nlink;
+    out.node_number = stat.node_number;
+    return true;
 }
 
 
@@ -520,7 +532,7 @@ int recvfrom_fd(process::Process& proc, uint64_t fd, uint64_t user_buffer, size_
         (file->open_flags & process::open_nonblock) != 0);
 }
 
-int seek_fd(process::Process& proc, uint64_t fd, int64_t offset, uint64_t whence) {
+int64_t seek_fd(process::Process& proc, uint64_t fd, int64_t offset, uint64_t whence) {
     object::IoObject* file = detail::fd_to_io_object(proc, fd, object::access_query);
     if (file == nullptr || file->kind != process::HandleKind::vnode || file->node == nullptr) {
         return sx::negative_error(SAVANXP_EBADF);
@@ -543,7 +555,7 @@ int seek_fd(process::Process& proc, uint64_t fd, int64_t offset, uint64_t whence
     if (status != sx::kStatusOk) {
         return sx::negative_error(status);
     }
-    return static_cast<int>(position);
+    return static_cast<int64_t>(position);
 }
 
 int unlink_path(process::Process& proc, const char* path) {
@@ -624,11 +636,22 @@ int rename_path(process::Process& proc, const char* old_path, const char* new_pa
 
 namespace {
 
-// STAT writes the short struct, STAT_EX the whole one.
-int write_stat(process::Process& proc, uint64_t user_stat_address, const savanxp_stat_ex& stat, bool extended) {
-    const savanxp_stat short_form = short_stat(stat);
-    const void* source = extended ? static_cast<const void*>(&stat) : static_cast<const void*>(&short_form);
-    const size_t size = extended ? sizeof(stat) : sizeof(short_form);
+// STAT writes the short struct, STAT_EX the extended one, STAT64 the wide one.
+int write_stat(process::Process& proc, uint64_t user_stat_address, const savanxp_stat64& stat,
+               process::StatLayout layout) {
+    savanxp_stat_ex extended = {};
+    savanxp_stat short_form = {};
+    const void* source = &stat;
+    size_t size = sizeof(stat);
+    if (layout != process::StatLayout::wide) {
+        if (!narrow_stat(stat, extended)) {
+            return sx::negative_error(SAVANXP_EOVERFLOW);
+        }
+        short_form = {extended.st_mode, extended.st_size};
+        source = layout == process::StatLayout::extended ? static_cast<const void*>(&extended)
+                                                          : static_cast<const void*>(&short_form);
+        size = layout == process::StatLayout::extended ? sizeof(extended) : sizeof(short_form);
+    }
     if (!vm::is_user_range_accessible(proc.address_space, user_stat_address, size, true)) {
         return sx::negative_error(SAVANXP_EINVAL);
     }
@@ -639,7 +662,7 @@ int write_stat(process::Process& proc, uint64_t user_stat_address, const savanxp
 
 } // namespace
 
-int stat_path(process::Process& proc, const char* path, uint64_t user_stat_address, bool extended) {
+int stat_path(process::Process& proc, const char* path, uint64_t user_stat_address, StatLayout layout) {
     const vfs::Vnode* node = vfs::resolve(path);
     if (node == nullptr) {
         return sx::negative_error(SAVANXP_ENOENT);
@@ -649,20 +672,20 @@ int stat_path(process::Process& proc, const char* path, uint64_t user_stat_addre
         return sx::negative_error(static_cast<savanxp_error_code>(vfs::last_error()));
     }
 
-    savanxp_stat_ex stat = {};
+    savanxp_stat64 stat = {};
     fill_stat_for_vnode(*node, stat);
-    return write_stat(proc, user_stat_address, stat, extended);
+    return write_stat(proc, user_stat_address, stat, layout);
 }
 
-int fstat_fd(process::Process& proc, uint64_t fd, uint64_t user_stat_address, bool extended) {
+int fstat_fd(process::Process& proc, uint64_t fd, uint64_t user_stat_address, StatLayout layout) {
     object::IoObject* file = detail::fd_to_io_object(proc, fd, object::access_query);
     if (file == nullptr) {
         return sx::negative_error(SAVANXP_EBADF);
     }
 
-    savanxp_stat_ex stat = {};
+    savanxp_stat64 stat = {};
     fill_stat_for_io_object(*file, stat);
-    return write_stat(proc, user_stat_address, stat, extended);
+    return write_stat(proc, user_stat_address, stat, layout);
 }
 
 int chdir_path(process::Process& proc, const char* path) {

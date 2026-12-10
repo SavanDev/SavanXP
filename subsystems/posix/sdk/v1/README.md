@@ -1,11 +1,11 @@
-# SDK 2.0
+# SDK 2.1
 
 This directory holds the sources of the public surface for building external
-C programs for SavanXP. The contract it carries is **SDK 2.0**; the exact list
+C programs for SavanXP. The contract it carries is **SDK 2.1**; the exact list
 of what is stable, and the versioning rules, are in [`REFERENCE.md`](REFERENCE.md).
 
 Programs do not build against this directory but against the **sysroot** the
-build assembles from it, `build/sdk/2.0` (below). The directory keeps its `v1`
+build assembles from it, `build/sdk/2.1` (below). The directory keeps its `v1`
 name; the SDK 2.0 roadmap
 ([`docs/roadmaps/done/SDK_V2_ROADMAP.md`](../../../../docs/roadmaps/done/SDK_V2_ROADMAP.md))
 records where it is going.
@@ -57,7 +57,7 @@ not 1.3:
 `build/sdk/<MAJOR.MINOR>`:
 
 ```text
-build/sdk/2.0/
+build/sdk/2.1/
   VERSION
   include/            this directory's include/, plus the headers from the
                       repository's include/ that public-headers.txt lists
@@ -98,7 +98,7 @@ build/sdk/2.0/
   `tools/sxfs-cli` under that output root.
 
 ```bash
-cp -R build/sdk/2.0 ~/savanxp-sdk
+cp -R build/sdk/2.1 ~/savanxp-sdk
 ~/savanxp-sdk/share/sdk/build-user.sh --source ~/myapp --name myapp --no-install
 ```
 
@@ -130,7 +130,7 @@ For CMake, `share/sdk/savanxp-toolchain.cmake` names sxcc as the compiler.
 
 ```bash
 cmake -S sdk/cmakesmoke -B build/external/cmakesmoke -G Ninja \
-    -DCMAKE_TOOLCHAIN_FILE=build/sdk/2.0/share/sdk/savanxp-toolchain.cmake \
+    -DCMAKE_TOOLCHAIN_FILE=build/sdk/2.1/share/sdk/savanxp-toolchain.cmake \
     [-DSAVANXP_SDK_PROFILE=pie] [-DSAVANXP_SDK_NATIVE=ON]
 cmake --build build/external/cmakesmoke
 ```

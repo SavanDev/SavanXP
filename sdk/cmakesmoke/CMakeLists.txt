@@ -2,7 +2,7 @@
 # it configures this with the SDK's toolchain file:
 #
 #   cmake -S sdk/cmakesmoke -B build/external/cmakesmoke -G Ninja \
-#       -DCMAKE_TOOLCHAIN_FILE=build/sdk/2.0/share/sdk/savanxp-toolchain.cmake
+#       -DCMAKE_TOOLCHAIN_FILE=build/sdk/2.1/share/sdk/savanxp-toolchain.cmake
 cmake_minimum_required(VERSION 3.20)
 project(cmakesmoke C)
 

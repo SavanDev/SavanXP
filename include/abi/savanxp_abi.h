@@ -20,7 +20,7 @@
 
 #define SAVANXP_SDK_VERSION 2
 #define SAVANXP_SDK_VERSION_MAJOR 2
-#define SAVANXP_SDK_VERSION_MINOR 0
+#define SAVANXP_SDK_VERSION_MINOR 1
 
 #define SAVANXP_STDIN_FILENO 0
 #define SAVANXP_STDOUT_FILENO 1
@@ -87,6 +87,11 @@ enum sx_status {
     // cycle of owners waiting on each other, and a full lock table.
     SX_EDEADLK = 35,
     SX_ENOLCK = 37,
+    // Large files (docs/kernel/FILESYSTEMS.md, "Capacity"): a size or a write
+    // past what the file's volume can store, and a size or position that does
+    // not fit the structure an older call returns it in.
+    SX_EFBIG = 27,
+    SX_EOVERFLOW = 75,
 };
 
 // El nombre de POSIX para los mismos numeros, para userland. El kernel nunca
@@ -124,6 +129,8 @@ typedef enum sx_status savanxp_error_code;
 #define SAVANXP_ENAMETOOLONG SX_ENAMETOOLONG
 #define SAVANXP_EDEADLK SX_EDEADLK
 #define SAVANXP_ENOLCK SX_ENOLCK
+#define SAVANXP_EFBIG SX_EFBIG
+#define SAVANXP_EOVERFLOW SX_EOVERFLOW
 
 
 struct savanxp_stat {
@@ -142,6 +149,20 @@ struct savanxp_stat_ex {
     uint64_t st_mtime; /* seconds since 1970 UTC; 0 if unknown */
     uint32_t st_nlink;
     uint32_t node_number; /* Identical for all names and handles of a live vnode. */
+};
+
+/* SAVANXP_SYS_STAT64 / FSTAT64: STAT_EX with a 64-bit size. STAT and STAT_EX
+ * keep their 32-bit size and fail with -EOVERFLOW for a file past 4 GiB - 1
+ * rather than report a truncated one. */
+struct savanxp_stat64 {
+    uint32_t st_mode;
+    uint32_t st_uid;
+    uint64_t st_size;
+    uint32_t st_gid;
+    uint32_t st_nlink;
+    uint64_t st_mtime; /* seconds since 1970 UTC; 0 if unknown */
+    uint32_t node_number; /* Identical for all names and handles of a live vnode. */
+    uint32_t reserved;
 };
 
 /* SAVANXP_SYS_GET_IDENTITY. uid is who the person is, euid whom the process

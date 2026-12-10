@@ -147,6 +147,10 @@ enum savanxp_syscall_number {
     SAVANXP_SYS_RENAME_NOREPLACE = 80,
     SAVANXP_SYS_TIMEZONE_GET = 81,
     SAVANXP_SYS_TIMEZONE_SET = 82,
+    /* STAT_EX and FSTAT_EX with a 64-bit size: struct savanxp_stat64. The
+     * older STAT and STAT_EX answer -EOVERFLOW for a file past 4 GiB - 1. */
+    SAVANXP_SYS_STAT64 = 83,
+    SAVANXP_SYS_FSTAT64 = 84,
 };
 enum savanxp_identity_field {
     SAVANXP_IDENTITY_UID = 0,

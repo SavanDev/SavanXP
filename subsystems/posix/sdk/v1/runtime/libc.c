@@ -961,6 +961,14 @@ long savanxp_fstat_ex(int fd, struct savanxp_stat_ex* info) {
     return syscall2(SAVANXP_SYS_FSTAT_EX, (unsigned long)fd, (unsigned long)info);
 }
 
+long savanxp_stat64(const char* path, struct savanxp_stat64* info) {
+    return syscall2(SAVANXP_SYS_STAT64, (unsigned long)path, (unsigned long)info);
+}
+
+long savanxp_fstat64(int fd, struct savanxp_stat64* info) {
+    return syscall2(SAVANXP_SYS_FSTAT64, (unsigned long)fd, (unsigned long)info);
+}
+
 long savanxp_chdir(const char* path) {
     return syscall1(SAVANXP_SYS_CHDIR, (unsigned long)path);
 }

@@ -493,6 +493,32 @@ void case_content_generation_moves(uint8_t* image) {
     hoststub::detach_device();
 }
 
+// 64-bit offsets meet a format that stores 32-bit sizes (VFS-A step 2): the
+// VFS refuses what SxFS v2 cannot hold with EFBIG before the driver sees an
+// offset it would have to narrow, and the file is left as it was.
+void case_file_size_limit(uint8_t* image) {
+    printf("case: sizes and offsets past the format's limit are EFBIG\n");
+    if (!check(build_image(image) && mount_image(image), "volume mounted")) {
+        return;
+    }
+    vfs::Vnode* node = vfs::open(kSystem, "/docs/hello.txt", SAVANXP_OPEN_READ | SAVANXP_OPEN_WRITE, 0);
+    if (!check(node != nullptr, "file opened")) {
+        return;
+    }
+    const size_t size = node->size;
+    check(vfs::max_file_size(*node) == 0xffffffffull, "SxFS v2 holds 32-bit sizes");
+    check(vfs::write(*node, 0xffffffffull, "x", 1, false) == 0 && vfs::last_error() == SX_EFBIG,
+          "a write that starts at the limit is EFBIG");
+    check(vfs::write(*node, 0x100000005ull, "x", 1, false) == 0 && vfs::last_error() == SX_EFBIG,
+          "a write past 4 GiB is EFBIG, not a write at offset 5");
+    check(!vfs::truncate(kSystem, "/docs/hello.txt", 0x100000000ull) && vfs::last_error() == SX_EFBIG,
+          "a size past the limit is EFBIG");
+    char buffer[8] = {};
+    check(node->size == size && vfs::read(*node, 0, buffer, 5) == 5 && memcmp(buffer, "hello", 5) == 0,
+          "the refused calls left the file alone");
+    hoststub::detach_device();
+}
+
 // The durable-update protocol, the way a program replaces a file it must not
 // lose: write a temporary, synchronize, rename it over the old name,
 // synchronize. Returns how many of the four steps completed.
@@ -933,6 +959,7 @@ int main() {
     case_power_cut_with_an_unlinked_file_open(image);
     case_churn_reuses_nodes(image);
     case_content_generation_moves(image);
+    case_file_size_limit(image);
     case_durable_update_survives_any_cut(image);
     case_files_growing_side_by_side(image);
 
