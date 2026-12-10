@@ -39,7 +39,8 @@ version. The release commit changes these things and nothing else:
   The SavanXP website builds its changelog pages from that list, so its format
   (`- [X.Y.Z](docs/changelog/vX.Y.Z.md) — YYYY-MM-DD`) stays as it is.
 - `CMakeLists.txt`: `project(SavanXP VERSION X.Y.Z ...)`.
-- `README.md`: ``Current version: `vX.Y.Z` ``.
+
+`README.md` carries no version number, so the release does not touch it.
 
 The changelog move, from the repository root:
 
