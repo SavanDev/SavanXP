@@ -1,7 +1,8 @@
 # SxFS — reliable v2 and the stable v3 format
 
 > **Status: format v2 is current and its reliability work (V2-A to V2-D) is
-> done. v3 is planned, not implemented or specified in full.** v2 kept every
+> done. v3 has a draft format specification
+> ([`SXFS_V3_FORMAT.md`](../../fs/SXFS_V3_FORMAT.md)) and no implementation.** v2 kept every
 > existing image while closing its consistency, recovery and file-contract
 > gaps. What v2 cannot do is listed under "Closing v2" with who owns it: the
 > VFS roadmap for tree publication and caches, v3 for the storage structures
@@ -199,7 +200,14 @@ format/feature decision rather than an unannounced v2 reinterpretation.
 
 ## V3-A — specify the stable storage contract
 
-**Planned; specify before implementing a writer.** Freeze mandatory structures,
+**In progress: draft written, not frozen.** The draft is
+[`SXFS_V3_FORMAT.md`](../../fs/SXFS_V3_FORMAT.md). Decided on 2026-12-10, when
+the stock image held 3877 of v2's 4096 inodes: 4 KiB blocks, inodes allocated
+dynamically in chunks, in-place writes with an ordered metadata journal, and
+no snapshots. Still open: the header (`include/sxfs/sxfs3_format.h`), its
+validator, the independent reader and the fixtures this section's gate names.
+
+Specify before implementing a writer. Freeze mandatory structures,
 byte order, checksums, address/size bounds, recovery rules and feature discovery.
 Use explicit compatible, read-only-compatible and incompatible feature classes.
 Unknown incompatible features must fail safely; unsupported read-only-compatible
