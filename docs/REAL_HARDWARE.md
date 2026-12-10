@@ -14,9 +14,10 @@
 >
 > The reference machine is a **Compaq Evo N1020v** (2002): a 32-bit Pentium 4
 > with no long mode, a legacy BIOS, PATA storage, AC'97 audio, a PS/2 trackpad
-> and an LCD panel that may only offer 24-bit video modes. The current i386
-> graphical backend accepts BGRX 32-bit modes up to 1024x768; other modes retain
-> serial diagnostics and, where supplied by the loader, the EGA text console.
+> and an LCD panel that may only offer 24-bit video modes. The i386 boot
+> requests 1024x768x32 from GRUB. The graphical backend requires a compatible
+> 32-bit BGRX framebuffer. Serial diagnostics remain available, along with the
+> EGA text console when the loader supplies it.
 
 ## The short version
 
@@ -63,7 +64,7 @@ and photographs of real units:
 | Display | 14.1" or 15" TFT at 1024x768, or 15" TFT at 1400x1050 |
 | Audio | AC'97 codec, stereo speakers |
 | Network | 56k modem; 10/100 Ethernet; WiFi/Bluetooth optional |
-| Input | PS/2 keyboard and trackpad, no digitizer |
+| Input | PS/2 keyboard and Synaptics touchpad (`ACPI\SYN0100` on the tested unit), no digitizer |
 | Other | 1x CardBus, USB, VGA out, S-Video, FireWire, COMPAQ MultiPort, infrared |
 | Firmware | Compaq/Phoenix-era legacy BIOS, no UEFI |
 
@@ -321,7 +322,7 @@ smokes as the guard.
 | 2 | **No write-combining on the firmware framebuffer.** The WC remap through the PAT exists only for Bochs' `dispi` adapter. The scanout Limine hands over is used as mapped. On a 2.4 GHz Pentium 4 with uncached or write-through video memory the compositor would be unwatchable; remapping the aperture should not depend on `dispi` | [`fb_gpu.cpp:181-232`](../kernel/fb_gpu.cpp), [`vmm.cpp:924-957`](https://github.com/SavanDev/SavanXP/blob/v0.4.0/kernel/vmm.cpp) |
 | 3 | **ATA never enables the PCI IDE function.** The driver hardcodes `0x1F0/0x170`, does not include `pci.hpp`, and nothing writes the IDE function's command register. On firmware that gates legacy IDE decode on PCI command bits 0 and 2, every port reads `0xFF` and no disk is found. PIO only, a 255-sector cap the block core does not chunk, and a million-iteration "timeout" with no SRST recovery | [`ata.cpp:8-11`](../kernel/ata.cpp), [`ata.cpp:87-115`](../kernel/ata.cpp), [`block.cpp:40-47`](../kernel/block.cpp) |
 | 4 | **AC'97 mixer writes assume an emulator.** `unmute_mixer()` writes `0x0000` to NAM offset `0x00`, whose real meaning is *System Power Down*; the reset bit is 15. QEMU ignores it, real codecs may go silent | [`ac97.cpp:185-191`](../kernel/ac97.cpp) |
-| 5 | **No trackpad.** AUX init insists on `0xFF` reset, `0xF6` defaults and the IntelliMouse sample-rate knock; many 2003-era PS/2 pads do not acknowledge those. The keyboard survives, the pointer does not. No absolute or digitizer mode either. And if the pad enumerates as USB there is nothing at all: the tree has no USB stack | [`ps2.cpp:1044-1066`](../kernel/ps2.cpp) |
+| 5 | **The built-in Synaptics touchpad did not move the pointer in the first LiveCD desktop trial.** A more permissive AUX probe was withdrawn after a trial froze when the touchpad was used. Windows XP reports the unit as `ACPI\SYN0100` and binds its generic PS/2 mouse driver. The next investigation needs an AUX trace through the session handoff | [PS/2 driver](../kernel/ps2.cpp), [porting study](I386_PORT_STUDY.md#40-the-aux-recovery-trial-and-rollback) |
 | 6 | **Wrong NIC coverage.** Only exact `10EC:8139` is claimed. The 10/100 chip in this family varies by SKU (8139C, 8110/8111, 82559, BCM44xx) | [`rtl8139.cpp:23-24`](../kernel/rtl8139.cpp), [`rtl8139.cpp:369`](../kernel/rtl8139.cpp) |
 | 7 | **Local APIC timer erratum on P4-class silicon.** The periodic timer runs at divide 16 with a calibrated ~7500-count period at 1 kHz, which is the configuration the "Local APIC Timer May Run at Intermittent Intervals" erratum warns about on Pentium 4 and ICH2-4. The PIT backend already exists and is the natural default on such a CPU | [`timer.cpp:123-154`](https://github.com/SavanDev/SavanXP/blob/master/arch/x86_64/timer.cpp), [`timer.cpp:227-230`](https://github.com/SavanDev/SavanXP/blob/master/arch/x86_64/timer.cpp), [`timer.cpp:156-183`](https://github.com/SavanDev/SavanXP/blob/master/arch/x86_64/timer.cpp) |
 | 8 | **SMEP asymmetry.** The BSP prints a warning when SMEP is missing; an AP that cannot enable it halts forever. Pre-Nehalem has no SMEP, so on a multi-core P4 every secondary core is lost at startup | [`cpu_init.cpp:788-790`](https://github.com/SavanDev/SavanXP/blob/master/arch/x86_64/cpu_init.cpp), [`cpu_init.cpp:806-808`](https://github.com/SavanDev/SavanXP/blob/master/arch/x86_64/cpu_init.cpp) |

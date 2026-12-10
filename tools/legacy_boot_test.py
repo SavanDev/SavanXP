@@ -185,12 +185,8 @@ def command_to_keys(command: str) -> tuple[tuple[str, int], ...]:
 
 
 def shell_transcript(text: str) -> str:
-    """Lo que escribio el shell, sin el log del teclado. El kernel y el shell
-    escriben en el mismo puerto serie, asi que el log del kernel ("ps2: ...")
-    se intercala con la salida del proceso y parte el eco de una linea en
-    trozos: quitarlo devuelve el eco entero, que es lo que el usuario ve en
-    la pantalla."""
-    return re.sub(r"ps2: [^\r\n]*\r?\n?", "", text)
+    """Remove kernel traces that split the shell's echoed input on COM1."""
+    return re.sub(r"(?:ps2: |timer-stats: real=)[^\r\n]*\r?\n?", "", text)
 
 
 def shell_session_pattern(commands: tuple[str, ...]) -> str:

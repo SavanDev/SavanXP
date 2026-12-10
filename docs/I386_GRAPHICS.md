@@ -25,9 +25,9 @@ but acquisition/presentation respects ownership. Exit or a fatal user fault
 releases the owner's imported surfaces and section references.
 
 On standard QEMU VGA, the retained VBE dispi path maps its VRAM aperture and
-supports mode changes and double buffering. The native boot request is
-1280x800x32. F11's 640x400 path, restoration and compositor restart use the
-reference code. The framebuffer backend is synchronous and supplies a software
+supports mode changes and double buffering. The BIOS ISO and LiveCD request
+1024x768x32 from GRUB. F11's 640x400 path, restoration and compositor restart
+use the reference code. The framebuffer backend is synchronous and supplies a software
 cursor through the compositor; asynchronous events and a hardware cursor are
 not advertised for that backend. The optional virtio profile uses the reference
 GPU, tablet and keyboard drivers, including GPU events and absolute pointer
@@ -92,6 +92,13 @@ the BSP timer. Graphics-session acquisition stops the animation before the
 compositor presents its first frame. The explicit console boot and unsupported
 framebuffer modes retain their text or serial diagnostics.
 
+GRUB shows the boot menu for three seconds. Select **SavanXP (boot log on
+screen)** to pass `verbose` to the kernel. This displays kernel diagnostics
+from framebuffer initialization until the desktop takes over, and COM1
+continues to carry the full log. The entry starts the regular desktop, so a
+photo of the remaining lines can help diagnose a boot that stalls. The same
+entry is available on the diskless LiveCD.
+
 `/bin/init` retains its desktop restart/fallback policy. Milestone 5 supplies
 RTL8139 sockets and AC'97 audio, so the reference `audiod` and volume controls
 can serve desktop clients. Deliberate absence of a device still follows init's
@@ -99,7 +106,7 @@ fallback policy. Audio PCM, ownership and protocol checks are documented in
 [I386_SERVICES.md](I386_SERVICES.md).
 
 The console regression suite derives a disposable ISO from the supplied ISO,
-replaying its boot records and changing only the GRUB command line to
+replaying its boot records and changing the default GRUB entry's command line to
 `console-init`. That explicit diagnostic mode starts `init32`, which runs
 `sysinfo`, supervises the console shell and reaps orphan diagnostics. Normal
 boot continues to use graphical init. `sh32` and `desktop32` remain explicit

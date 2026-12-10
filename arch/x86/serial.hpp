@@ -16,10 +16,12 @@ void init();
 // delay PIT delivery long enough to overflow the raw event queue.
 bool set_console_mirroring(bool enabled);
 class SerialOnly {
+    bool suppress_;
     bool previous_;
 public:
-    SerialOnly() : previous_(set_console_mirroring(false)) {}
-    ~SerialOnly() { set_console_mirroring(previous_); }
+    explicit SerialOnly(bool suppress = true)
+        : suppress_(suppress), previous_(suppress && set_console_mirroring(false)) {}
+    ~SerialOnly() { if (suppress_) set_console_mirroring(previous_); }
 };
 
 void write_char(char character);

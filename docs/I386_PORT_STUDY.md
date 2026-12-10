@@ -2860,3 +2860,139 @@ ELF32 artifacts byte for byte. `virtio-smoke`, `float-smoke` and
 `./tools/verify_doom_persistence.sh` confirmed that a normal rebuild
 preserves the external Doom binary, WAD, settings and save data. This
 cleanup applies to the verified v0.4.0 baseline.
+
+## 39. Default boot mode for the Compaq display
+
+The reference and the first i386 parity captures used 1280x800x32. A
+LiveCD trial on the Compaq Evo N1020v reached a monitor warning that the
+mode was unsupported. The report establishes the symptom on that machine.
+It does not identify the signal timing or the color depths the video BIOS
+offers at 1024x768.
+
+The BIOS ISO and LiveCD share the kernel's optional Multiboot2 framebuffer
+request. They now ask GRUB for 1024x768x32, matching the lower-resolution
+panel documented for the Evo. Keeping the previous default would leave the
+LiveCD at a mode the reported display rejected. Changing the request lets
+GRUB select the lower mode with the existing BGRX framebuffer contract and
+the reference renderer's geometry-aware layout. Supporting another pixel
+format would require work in the framebuffer path and a mode report from
+the hardware. The visual checks use the new native boot geometry, and the
+capture scenarios derive pointer targets from the frame dimensions.
+
+`./build.sh smoke boot-screen` verified the logo, fade and marquee at
+1024x768. `./build.sh smoke live-desktop` reached Program Manager at that
+size from the LiveCD with no ATA disk. `sxgui-smoke` checked the taskbar and
+Notepad glyphs and exercised scrolling. The kernel extracted from each ISO
+matched the rebuilt ELF. For matched captures against a reference that
+still uses 1280x800, an isolated comparison ISO can set
+`gfxpayload=1280x800x32` in the GRUB entry after `multiboot2` and before
+`boot`. QEMU reports the override at that position. The earlier parity
+captures keep their original geometry. The new default is a deliberate
+display-mode difference from the v0.4.1 reference.
+
+A subsequent LiveCD trial reached the desktop on the Compaq. That trial
+also exposed a separate problem with the built-in touchpad.
+
+## 40. The AUX recovery trial and rollback
+
+The Compaq boot reached the user interface, but the reported touchpad did
+not move the pointer. The physical trial supplied no controller trace, so
+it does not identify whether AUX detection, mouse initialization or packet
+delivery failed. The reference driver abandons the pointer if reset or set
+defaults fails. It also uses the short controller polling limit for the
+mouse's reset self-test, and a keyboard byte interleaved with a reset reply
+can interrupt the reset sequence.
+
+The trial reused the AUX acknowledgment path and waited up to one second
+for the reset self-test on the calibrated boot clock. After a failed reset
+or defaults command, it stopped reporting and queried the device ID before
+attempting to enable reporting. IDs `0x00` and `0x03` selected the existing
+three- or four-byte decoder. The reference IntelliMouse negotiation still
+followed a successful reset and defaults sequence.
+
+A host-side transport simulation exercised the driver's initialization
+with a delayed self-test, interleaved keyboard bytes, missing reset ACK,
+rejected defaults, unknown and wheel IDs, rejected stream enable, and an
+absent device. The fallback required a recognized protocol with
+acknowledged reporting. In QEMU, `kbd-smoke` and `sxgui-smoke` verified
+keyboard input, pointer movement and wheel scrolling. `live-desktop`
+verified the diskless session.
+
+On the Compaq, the trial remained on `Starting session`, and its progress
+animation stopped when the user touched the pad. The kernel shows that
+status after PS/2 initialization, just before it runs `/bin/init`. That
+narrows the visible point of failure to the session handoff. The AUX IRQ
+handler and polling path both drain the controller until its output is
+empty, which could starve the timer and session if input were continuous.
+The animation also stops during normal acquisition of the graphics
+session. The physical report supplies no controller or interrupt trace to
+distinguish these cases. The response simulation covered initialization
+and could not establish how the controller behaves once reporting starts.
+
+The branch restores the reference PS/2 driver to recover the boot path
+that previously reached the desktop, with the 1024x768 BIOS mode from
+section 39. The rebuilt diskless ISO reached Program Manager in QEMU with
+256 MiB and PS/2 movement injected through QMP after the init handoff. The
+touchpad issue remains open. A device identification from a working driver
+and a serial capture through `Starting session` can guide the next hardware
+investigation. The v0.4.1 parity scope remains emulation.
+
+Windows XP subsequently reported `ACPI\SYN0100` and `*SYN0100` for the
+device it lists as a PS/2-compatible mouse. The registered PnP vendor
+prefix `SYN` identifies Synaptics. This identifies the device family on
+the tested unit. The user confirmed pointer movement and the physical
+buttons work in XP, and reported that the touchpad does not work in
+ReactOS on the same unit. [UEFI Forum PnP vendor list](https://uefi.org/sites/default/files/resources/PNPID_List.pdf)
+
+The Synaptics guide specifies relative PS/2 mouse packets and a 300–500 ms
+calibration delay between the reset acknowledgment and the self-test
+response. This makes the short uncalibrated polling limit in the i386
+driver a plausible cause for the original absence of a pointer. The same
+guide gives an AUX identification query that can distinguish a Synaptics
+device from a generic mouse before streaming. A diagnostic run can record
+that reply and separate command completion from IRQ12 delivery when the
+user moves the pad. The Windows ID alone supplies neither of those
+observations. [Synaptics TouchPad Interfacing Guide, §§3.3–3.5](https://ptacts.uspto.gov/ptacts/public-informations/petitions/1482694/download-documents?artifactId=SgAdRVgXupA6vBdn0lpJnNBoDwdoquC7XyQ1THeXEroahruj1fujHL8)
+
+The ReactOS source documents two possible failure stages. Its generic PS/2
+mouse INF matches `*PNP0F13` and other standard IDs without an entry for
+`SYN0100`. Once bound, its i8042 driver can reject a failed auxiliary line
+test and normally sends a second reset after connecting the interrupt.
+The source records that this second reset breaks pointing devices on two
+Dell models. The ReactOS version, driver binding and boot trace on the
+Compaq are unknown, so the report does not establish which stage failed or
+whether the two systems fail at the same stage. XP establishes that basic
+movement and buttons work on this hardware with a PS/2 driver.
+[ReactOS mouse INF](https://github.com/reactos/reactos/blob/master/media/inf/msmouse.inf),
+[ReactOS i8042 probe](https://github.com/reactos/reactos/blob/master/drivers/input/i8042prt/pnp.c)
+
+## 41. On-screen diagnostics during a normal boot
+
+The Compaq's `Starting session` freeze left only the splash on screen.
+Seeing the kernel's PS/2 initialization and handoff messages would let an
+operator photograph the point where boot stops without capturing COM1.
+The v0.4.2 reference introduced this diagnostic in `d107d777` through
+Limine's `verbose` kernel option. On i386 the same word comes from the
+GRUB Multiboot2 command line. The BIOS ISO menu waits three seconds with
+the splash entry selected by default. Both entries load the same CPIO,
+and both load the RAM-backed SxFS module on the LiveCD.
+
+The earlier `console-init` path is useful for shell and loader checks.
+It bypasses graphical init, which would also bypass the handoff being
+investigated. The `verbose` entry starts `/bin/init` and suppresses the
+splash. On i386, leaving the console enabled was insufficient because
+`console::write` and `console::printf` normally send kernel diagnostics
+only to COM1. The port mirrors those calls to the existing framebuffer
+console during a verbose boot and stops mirroring when the compositor
+acquires the display. The framebuffer binding keeps the console cursor
+when the address and geometry are identical, so display discovery does
+not overwrite the preceding device messages. Per-event input tracing
+still goes to COM1 to keep framebuffer scrolling out of the input path.
+
+`./build.sh live-iso` builds the image for this check. In QEMU, boot the
+LiveCD at 256 MiB with no hard disk, press Down then Enter in GRUB, and
+observe the PS/2 packet-mode, IRQ12 and init handoff lines before Program
+Manager draws its taskbar entry. The QEMU verification compared those
+visible log lines with the console font's glyphs and confirmed the rebuilt
+kernel is in the ISO. This is a diagnostic backport for the active v0.4.1
+branch. The touchpad failure remains a physical test case.

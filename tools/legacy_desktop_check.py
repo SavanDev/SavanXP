@@ -38,10 +38,11 @@ def check_desktop(qmp_socket: Path, binary: Path, serial: Path,
                 return result
 
             def assert_desktop(image):
-                if image.size != (1280, 800):
-                    raise RuntimeError(f"desktop geometry: {image.size}, expected 1280x800")
+                if image.size != (1024, 768):
+                    raise RuntimeError(f"desktop geometry: {image.size}, expected 1024x768")
+                width, height = image.size
                 for point, colour in [((900, 500), (18, 26, 44)),
-                                      ((900, 782), (28, 42, 62)),
+                                      ((900, height - 18), (28, 42, 62)),
                                       ((100, 300), (232, 236, 242))]:
                     if image.getpixel(point) != colour:
                         raise RuntimeError(f"desktop geometry/colour mismatch at {point}")
@@ -50,10 +51,10 @@ def check_desktop(qmp_socket: Path, binary: Path, serial: Path,
                     ("title", 12, 4, "SavanXP Legacy", (236, 246, 255), (28, 42, 62)),
                     ("title", 92, 76, "SavanXP Legacy", (236, 246, 255), (44, 79, 124)),
                     ("body", 96, 116, "i386 legacy target", (40, 52, 68), (232, 236, 242)),
-                    ("body", 12, 774, "SavanXP Legacy", (214, 226, 240), (28, 42, 62)),
+                    ("body", 12, height - 26, "SavanXP Legacy", (214, 226, 240), (28, 42, 62)),
                 ]:
                     expected = glyphs.render(fonts[font], x, y, text, colour, background,
-                                             (0, 0, 1280, 800))
+                                             (0, 0, width, height))
                     if not expected or any(image.getpixel(p) != c for p, c in expected.items()):
                         raise RuntimeError(f"desktop glyph mismatch: {text!r} at {(x, y)}")
 
@@ -90,7 +91,10 @@ def check_desktop(qmp_socket: Path, binary: Path, serial: Path,
                         if image.getpixel((x + column, y + row)) != colour:
                             raise RuntimeError(f"cursor mismatch at {(x + column, y + row)}")
 
-            assert_pointer(before, 640, 400)
+            width, height = before.size
+            center_x, center_y = width // 2, height // 2
+            moved_x, moved_y = center_x + 160, center_y + 100
+            assert_pointer(before, center_x, center_y)
             client.relative(160, 100)
             time.sleep(0.3)
             client.button("left", True)
@@ -102,7 +106,7 @@ def check_desktop(qmp_socket: Path, binary: Path, serial: Path,
                 log = serial.read_text(errors="replace")
                 events = re.findall(r"ps2: mouse dx (-?\d+) dy (-?\d+) buttons (\d+) at (\d+),(\d+)", log)
                 if (events and any(e[2] == "1" for e in events) and
-                    events[-1][2:] == ("0", "800", "500") and
+                    events[-1][2:] == ("0", str(moved_x), str(moved_y)) and
                     "ps2: tecla down 0x00000061" in log and
                     "ps2: tecla up 0x00000061" in log):
                     break
@@ -111,13 +115,11 @@ def check_desktop(qmp_socket: Path, binary: Path, serial: Path,
                 time.sleep(0.1)
             after = capture("desktop-after")
             assert_desktop(after)
-            assert_pointer(after, 800, 500)
-            # At 1280x800 the initial cursor straddles the window's six-pixel
-            # shadow: x < 646 is shadow and the remaining columns are wallpaper.
-            for y in range(400, 418):
-                for x in range(640, 651):
-                    expected = (10, 14, 22) if x < 646 else (18, 26, 44)
-                    if after.getpixel((x, y)) != expected:
+            assert_pointer(after, moved_x, moved_y)
+            # The initial cursor lies inside the diagnostic window's body.
+            for y in range(center_y, center_y + 18):
+                for x in range(center_x, center_x + 11):
+                    if after.getpixel((x, y)) != (232, 236, 242):
                         raise RuntimeError("old cursor background was not restored")
             # Force a clamp at the bottom-right corner, then return to the centre.
             def move_and_wait(dx, dy, target):
@@ -143,23 +145,24 @@ def check_desktop(qmp_socket: Path, binary: Path, serial: Path,
                     time.sleep(0.1)
                 raise RuntimeError(f"mouse motion did not finish at {target}: {delivered}")
 
-            move_and_wait(1280, 800, (1279, 799))
+            edge_x, edge_y = width - 1, height - 1
+            move_and_wait(width, height, (edge_x, edge_y))
             # Input delivery precedes the next client frame now that the
             # diagnostic, like the real compositor, owns its software cursor.
             deadline = time.monotonic() + 10
             while True:
                 edge = capture("desktop-edge")
-                if edge.getpixel((1279, 799)) == (16, 20, 24):
+                if edge.getpixel((edge_x, edge_y)) == (16, 20, 24):
                     break
                 if time.monotonic() >= deadline:
                     raise RuntimeError("cursor did not clamp to the screen edge")
                 time.sleep(.1)
-            move_and_wait(-639, -399, (640, 400))
+            move_and_wait(center_x - edge_x, center_y - edge_y, (center_x, center_y))
             deadline = time.monotonic() + 10
             while True:
                 restored = capture("desktop-restored")
                 try:
-                    assert_pointer(restored, 640, 400)
+                    assert_pointer(restored, center_x, center_y)
                     break
                 except RuntimeError:
                     if time.monotonic() >= deadline:
@@ -184,7 +187,8 @@ def check_console_clear(qmp_socket: Path, artifacts: Path | None) -> None:
                     image = screenshot.convert("RGB")
                 # Ignore the cursor and the bottom rows used by the prompt/IRQ diagnostics.
                 area = image.crop((0, 0, image.width, image.height - 64))
-                ImageDraw.Draw(area).rectangle((640, 400, 650, 417), fill=(16, 24, 36))
+                x, y = image.width // 2, image.height // 2
+                ImageDraw.Draw(area).rectangle((x, y, x + 10, y + 17), fill=(16, 24, 36))
                 if area.getextrema() == ((16, 16), (24, 24), (36, 36)):
                     image.save(path.with_suffix(".png"))
                     return

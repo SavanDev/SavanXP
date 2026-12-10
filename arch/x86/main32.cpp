@@ -55,6 +55,7 @@ namespace {
 using namespace i386;
 
 bool g_console_boot;
+bool g_verbose_boot;
 
 [[noreturn]] void halt_with(const char* message) {
     cpu::disable_interrupts();
@@ -73,6 +74,22 @@ void write_tag_string(const uint8_t* tag) {
     for (uint32_t i = 8; i < size && text[i - 8] != '\0'; ++i) {
         serial::write_char(text[i - 8]);
     }
+}
+
+// Match a whole command-line word within the Multiboot2 string tag.
+bool has_boot_option(const uint8_t* tag, uint32_t size, const char* option) {
+    const size_t length = strlen(option);
+    const auto* word = reinterpret_cast<const char*>(tag + 8);
+    const auto* end = reinterpret_cast<const char*>(tag + size);
+    while (word != end && *word != '\0') {
+        const char* start = word;
+        while (word != end && *word != '\0' && *word != ' ') ++word;
+        if (static_cast<size_t>(word - start) == length && memcmp(start, option, length) == 0) {
+            return true;
+        }
+        while (word != end && *word == ' ') ++word;
+    }
+    return false;
 }
 
 void report_memory_info(const uint8_t* tag) {
@@ -402,9 +419,8 @@ void savanxp_i386_bootstrap(uint32_t magic, uint32_t info_address) {
         }
         switch (static_cast<TagType>(type)) {
             case TagType::cmdline:
-                // An explicit diagnostic boot keeps the console regression
-                // suite available without changing normal desktop startup.
-                g_console_boot = strcmp(reinterpret_cast<const char*>(tag + 8), "console-init") == 0;
+                g_console_boot = has_boot_option(tag, size, "console-init");
+                g_verbose_boot = has_boot_option(tag, size, "verbose");
                 serial::write("cmdline: '");
                 write_tag_string(tag);
                 serial::write("'\n");
@@ -438,7 +454,10 @@ void savanxp_i386_bootstrap(uint32_t magic, uint32_t info_address) {
     serial::write("paginacion: identidad 0..1 GiB, 4 MiB por pagina, sin NX\n");
     timer::calibrate_monotonic();
     auto framebuffer = initialize_video();
-    if (!g_console_boot) {
+    console::set_boot_log_on_screen(g_verbose_boot);
+    if (g_verbose_boot) {
+        console::write_line("boot: verbose log on screen");
+    } else if (!g_console_boot) {
         boot_screen::initialize(framebuffer);
         if (boot_screen::ready()) {
             fb32::console_set_enabled(false);

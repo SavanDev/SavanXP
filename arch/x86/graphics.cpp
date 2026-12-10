@@ -70,6 +70,7 @@ bool acquire_graphics_session(uint32_t pid) {
     i386::ps2_32::clear_queue();
     virtio_input::begin_graphics_session();
     i386::fb32::console_set_enabled(false);
+    console::set_boot_log_on_screen(false);
     boot_screen::finish();
     return true;
 }
@@ -86,7 +87,12 @@ void sync_framebuffer_geometry() {
 }
 }
 namespace console {
-void write(const char* text) { i386::serial::SerialOnly serial_only; i386::serial::write(text); }
+namespace { bool g_boot_log_on_screen; }
+void set_boot_log_on_screen(bool enabled) { g_boot_log_on_screen = enabled; }
+void write(const char* text) {
+    i386::serial::SerialOnly serial_only(!g_boot_log_on_screen);
+    i386::serial::write(text);
+}
 void serial_write(const char* bytes, size_t count) {
     i386::serial::SerialOnly serial_only;
     for (size_t i = 0; i < count; ++i) i386::serial::write_char(bytes[i]);
@@ -103,7 +109,7 @@ void number(uint64_t value, unsigned base) {
 }
 }
 void vprintf(const char* format, va_list args) {
-    i386::serial::SerialOnly serial_only;
+    i386::serial::SerialOnly serial_only(!g_boot_log_on_screen);
     for (const char* p = format; *p; ++p) {
         if (*p != '%') { i386::serial::write_char(*p); continue; }
         ++p;

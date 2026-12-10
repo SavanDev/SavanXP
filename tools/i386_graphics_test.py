@@ -14,6 +14,8 @@ from qmp_client import QmpClient
 import shoot_session
 from run_qemu import storage_network_args, sound_device, graphics_input_args
 
+DEFAULT_BOOT_SIZE = (1024, 768)
+
 
 def check_boot_screen(socket: Path, serial: Path, artifacts: Path, timeout: float) -> None:
     """Check the reference artwork and two animation phases on the GRUB scanout."""
@@ -32,12 +34,13 @@ def check_boot_screen(socket: Path, serial: Path, artifacts: Path, timeout: floa
     alpha = Image.frombytes("L", (mark["width"], mark["height"]), bytes(mark["coverage"]))
     wordmark = Image.merge("RGB", tuple(alpha.point(lambda a: a * channel // 255)
                                         for channel in (242, 246, 249))).tobytes()
-    # The default 1280x800 mode uses the reference's unit scale.
-    logo_x = (1280 - logo["width"]) // 2
-    logo_y = 800 * 46 // 100 - (logo["height"] + 24 + mark["height"] + 62 + 16) // 2
-    mark_x = (1280 - mark["width"]) // 2
+    # The default mode uses the reference's unit scale.
+    width, height = DEFAULT_BOOT_SIZE
+    logo_x = (width - logo["width"]) // 2
+    logo_y = height * 46 // 100 - (logo["height"] + 24 + mark["height"] + 62 + 16) // 2
+    mark_x = (width - mark["width"]) // 2
     mark_y = logo_y + logo["height"] + 24
-    bar_x = (1280 - 240) // 2
+    bar_x = (width - 240) // 2
     band_y = mark_y + mark["height"] + 62 + 3
     logo_box = (logo_x, logo_y, logo_x + logo["width"], logo_y + logo["height"])
     mark_box = (mark_x, mark_y, mark_x + mark["width"], mark_y + mark["height"])
@@ -61,7 +64,7 @@ def check_boot_screen(socket: Path, serial: Path, artifacts: Path, timeout: floa
                    for line in log.splitlines()):
                 qmp.screenshot(frame)
                 with Image.open(frame) as image:
-                    if image.size == (1280, 800):
+                    if image.size == DEFAULT_BOOT_SIZE:
                         fade = fade_frames.get(image.crop(logo_box).tobytes())
                         if fade == 255 and image.crop(mark_box).tobytes() == wordmark and not opaque:
                             image.save(artifacts / "opaque.png")
@@ -142,6 +145,8 @@ def run(iso: Path, disk: Path, artifacts: Path, scenario: str, accel: str, timeo
                     from PIL import Image
                     with Image.open(shots[-1]) as screen:
                         image = screen.convert("RGB")
+                    if not virtio and image.size != DEFAULT_BOOT_SIZE:
+                        raise RuntimeError(f"desktop geometry: {image.size}, expected {DEFAULT_BOOT_SIZE}")
                     bx, by, bw, bh = shoot_session.button_rect(image, 0)
                     shoot_session.expect_text(image, (bx, by, bx + bw, by + bh),
                         "Program Manager", shoot_session.TEXT, shoot_session.FACE,
@@ -152,9 +157,13 @@ def run(iso: Path, disk: Path, artifacts: Path, scenario: str, accel: str, timeo
                     # Restrict content checks to that surface, excluding the
                     # wallpaper, window chrome and taskbar.
                     with Image.open(shots[0]) as source:
-                        first = source.convert("RGB").crop((348, 234, 988, 634))
+                        # The app cascades after Program Manager, with its client below the title bar.
+                        x = (source.width - 640) // 2 + 28
+                        y = (source.height - 400) // 2 + 34
+                        client = (x, y, x + 640, y + 400)
+                        first = source.convert("RGB").crop(client)
                     with Image.open(shots[1] if scenario == "doom" else shots[-1]) as source:
-                        game = source.convert("RGB").crop((348, 234, 988, 634))
+                        game = source.convert("RGB").crop(client)
                     minimum = 64 if scenario == "doom" else 8
                     if len(game.getcolors(1 << 20) or []) < minimum or not ImageChops.difference(first, game).getbbox():
                         raise RuntimeError("the game did not draw a changing scene")

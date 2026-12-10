@@ -145,7 +145,7 @@ class Qmp(object):
             return
 
         step = 64
-        for _ in range((1280 // step) + 2):
+        for _ in range((max(self.screen) // step) + 2):
             self._rel_step(-step, -step)
         time.sleep(0.2)
 
@@ -221,6 +221,7 @@ class Session(object):
             raise RuntimeError("screendump no produjo " + ppm)
         from PIL import Image
         image = Image.open(ppm).convert("RGB")
+        self.qmp.screen = image.size
         image.save(png)
         os.remove(ppm)
         print("  captura:", os.path.basename(png))
@@ -619,7 +620,8 @@ def scenario_mines(s):
     colores de los numeros y la bandera roja.
     """
     s.open_mines()
-    s.shot("mines-abierto")
+    screen = s.shot("mines-abierto")
+    center_x, center_y = screen.width // 2, screen.height // 2
 
     # La primera flecha solo hace aparecer el cursor en (0,0); las siguientes lo
     # mueven. Se va al centro, que es donde una primera jugada abre una cascada
@@ -644,10 +646,10 @@ def scenario_mines(s):
     # tablero. Lo que hay que mirar: sale ENTERO, con marco y titulo del WM,
     # centrado sobre el buscaminas y encima de el. ESC lo cierra desde el
     # teclado, que el WM le rutea al dialogo por ser la ventana activa.
-    s.qmp.move_to(660, 332)
+    s.qmp.move_to(center_x + 20, center_y - 68)
     s.qmp.click()
     s.shot("mines-menu-ayuda")
-    s.qmp.move_to(700, 354)
+    s.qmp.move_to(center_x + 60, center_y - 46)
     s.qmp.click()
     time.sleep(1.5)
     s.shot("mines-about")
@@ -662,11 +664,11 @@ def scenario_mines(s):
     # el tablero de Experto en vez de quedarse del tamano de Principiante con
     # el tablero grande recortado. Es la mitad "el programa sigue eligiendo su
     # tamano" del flag de ventana fija (docs/WM_SUBSYSTEM.md).
-    s.qmp.move_to(613, 332)
+    s.qmp.move_to(center_x - 27, center_y - 68)
     s.qmp.click()
     s.shot("mines-menu-nivel")
 
-    s.qmp.move_to(632, 433)
+    s.qmp.move_to(center_x - 8, center_y + 33)
     s.qmp.click()
     time.sleep(1.0)
     s.shot("mines-experto")
@@ -675,9 +677,9 @@ def scenario_mines(s):
     # activa, y a un dialogo se le pide cancelar), el segundo el buscaminas.
     # La ventana crecio con Experto pero su esquina no se movio, asi que el
     # menu Help sigue en el mismo lugar.
-    s.qmp.move_to(660, 332)
+    s.qmp.move_to(center_x + 20, center_y - 68)
     s.qmp.click()
-    s.qmp.move_to(700, 354)
+    s.qmp.move_to(center_x + 60, center_y - 46)
     s.qmp.click()
     time.sleep(1.5)
     s.shot("mines-experto-about")
@@ -811,13 +813,9 @@ def scenario_appwiz(s):
     # interesante de la ventana.
     s.qmp.tap("tab", pause=5.0)
     s.qmp.tap("spc", pause=6.0)
-    s.shot("appwiz-datos")
-    # Y la confirmacion, que es donde se ve que el dialogo dice exactamente que
-    # se va a borrar. Se llega con el mouse y no con TAB porque llegar al boton
-    # por teclado no resulto reproducible en este harness; coordenadas fijas,
-    # como en el escenario del layout de teclado, que la ventana la ubica el WM
-    # siempre en el mismo lugar (1280x800, ver windowd_layout.h).
-    s.qmp.move_to(530, 551)
+    screen = s.shot("appwiz-datos")
+    # Click Remove relative to the centered window to open the confirmation.
+    s.qmp.move_to(screen.width // 2 - 110, screen.height // 2 + 151)
     s.qmp.click()
     time.sleep(6.0)
     s.shot("appwiz-confirmacion")
@@ -832,22 +830,16 @@ def scenario_appwiz(s):
 
 
 def scenario_kbdlayout(s):
-    """Selector de layout de teclado: click en el indicador de la taskbar
-    abre el popup anclado, click en una fila lo aplica y lo cierra.
+    """Open the keyboard layout popup at the right edge of the taskbar."""
+    screen = s.shot("desktop")
 
-    Geometria fija (1280x800, ver build/taskbar.c/windowd.c): el indicador
-    mide 32px en el extremo derecho de la franja de 28px; el popup mide
-    96x44 y queda anclado justo arriba, pegado al mismo borde derecho.
-    """
-    s.shot("desktop")
-
-    s.qmp.move_to(1262, 786)
+    s.qmp.move_to(screen.width - 18, screen.height - 14)
     s.qmp.click()
     time.sleep(1.0)
     s.shot("popup-abierto")
 
-    # Segunda fila del popup ("English").
-    s.qmp.move_to(1228, 760)
+    # Second row of the popup ("English").
+    s.qmp.move_to(screen.width - 52, screen.height - 40)
     s.qmp.click()
     time.sleep(1.0)
     s.shot("layout-en")
@@ -1562,21 +1554,16 @@ def scenario_cut(s):
     s.shot("pegado-dos-veces")
 
 
-# Volume popup geometry, mirrored from windowd.c (WINDOWD_VOLUME_POPUP_*) and
-# volumepopup.c: anchored 4 px from the strip's right edge, right above it.
-VOLUME_BUTTON = (1228, 786)
-VOLUME_POPUP = (1280 - 4 - 144, 772 - 140)
-
-
 def scenario_volume(s):
     """The taskbar volume button opens the popup; the slider and mute apply.
 
     The master trough starts 8 px into the popup at y 32 and is 128 px wide;
     the mute row spans the top 20 px below the 2 px margin.
     """
-    px, py = VOLUME_POPUP
-    s.shot("desktop")
-    s.qmp.move_to(*VOLUME_BUTTON)
+    screen = s.shot("desktop")
+    # The 144x140 popup sits above the 28 px taskbar, 4 px from the right edge.
+    px, py = screen.width - 4 - 144, screen.height - 28 - 140
+    s.qmp.move_to(screen.width - 52, screen.height - 14)
     s.qmp.click()
     time.sleep(1.5)
     s.shot("popup-abierto")
@@ -1588,7 +1575,7 @@ def scenario_volume(s):
     s.qmp.click()
     time.sleep(1.5)
     s.shot("silenciado")
-    s.qmp.move_to(640, 400)
+    s.qmp.move_to(screen.width // 2, screen.height // 2)
     s.qmp.click()
     time.sleep(1.5)
     s.shot("popup-cerrado")

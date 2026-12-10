@@ -15,10 +15,10 @@ def make_console_iso(source: Path, destination: Path) -> Path:
                        stdout=log, stderr=log, check=True)
         config.chmod(0o600)
         text = config.read_text()
-        needle = "multiboot2 /boot/savanxp-kernel.elf"
-        if needle not in text:
+        needle = "multiboot2 /boot/savanxp-kernel.elf\n"
+        if text.count(needle) != 1:
             raise ValueError("the supplied ISO has no supported i386 GRUB entry")
-        config.write_text(text.replace(needle, needle + " console-init"))
+        config.write_text(text.replace(needle, needle.rstrip() + " console-init\n"))
         # Replay the existing BIOS boot records; preserve the exact kernel,
         # CPIO and GRUB modules without discovering a second GRUB installation.
         result = subprocess.run([xorriso, "-indev", str(source), "-outdev", str(iso),

@@ -12,6 +12,9 @@ Cut-off notes:
 
 ### Added
 
+- **The i386 BIOS ISO and LiveCD offer an on-screen boot log.** Select
+  `SavanXP (boot log on screen)` in GRUB to see kernel messages before the desktop.
+
 - **The i386 branch reaches v0.4.0 parity in emulation; v0.4.1 is the next target.**
   `tools/parity_capture.py` adds `--launch`, `--audio` and alternate disks, `shoot_session`
   adds `mediaplayer`, and `sdk/paritybench` measures disk and TCP throughput on both builds.
@@ -132,6 +135,8 @@ Cut-off notes:
 
 ### Changed
 
+- **The i386 BIOS ISO and LiveCD default to 1024×768 at 32 bits per pixel.**
+
 - **i386 boots through the v0.4.0 stages in the reference order.** The splash now
   reads firmware, ACPI, PCI, input, userland, display, devices, storage, session.
 
@@ -198,6 +203,8 @@ Cut-off notes:
   The parity tools and SXE metadata reader retain ELF64 inspection.
 
 ### Fixed
+
+- **The i386 console smoke recognizes shell commands interrupted by `timer-stats` output.**
 
 - **The POSIX SDK reports `i386` from `uname().machine` on Legacy Edition.**
 

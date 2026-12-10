@@ -124,12 +124,14 @@ bool initialize(uint64_t address, uint32_t pitch, uint32_t width, uint32_t heigh
 }
 
 void set_external(void* address, const savanxp_fb_info& info) {
+    const bool same_console = g_ready && address == g_framebuffer && info.width == g_info.width &&
+        info.height == g_info.height && info.pitch == g_info.pitch && info.bpp == g_info.bpp;
     g_address = reinterpret_cast<uintptr_t>(address);
     g_framebuffer = static_cast<uint32_t*>(address);
     g_info = info;
     g_columns = info.width / SX_CONSOLE_GLYPH_W;
     g_rows = info.height / SX_CONSOLE_GLYPH_H;
-    g_console_column = g_console_row = 0;
+    if (!same_console) g_console_column = g_console_row = 0;
     g_ready = address && info.bpp == 32 && info.width >= SX_CONSOLE_GLYPH_W &&
         info.height >= SX_CONSOLE_GLYPH_H && info.pitch % kBytesPerPixel == 0 &&
         static_cast<uint64_t>(info.pitch) >= static_cast<uint64_t>(info.width) * kBytesPerPixel;
