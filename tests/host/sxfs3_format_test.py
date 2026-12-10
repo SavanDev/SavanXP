@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """SxFS v3 conformance: the C validator and the independent reader agree.
 
-Runs the fixture builder (savanxp-sxfs3-fixture-test), which checks every
-image with the C validator built on include/sxfs/sxfs3_format.h and writes
-the images, the expected verdicts and its reports. Then reads every image
-with tests/host/sxfs3_reader.py, written from docs/fs/SXFS_V3_FORMAT.md, and
-requires the expected verdict and, for every mountable image, the same report.
+Runs a program that builds images and checks each with the C validator
+built on include/sxfs/sxfs3_format.h, writing the images, the expected
+verdicts and its reports: the fixture builder (savanxp-sxfs3-fixture-test,
+--fixtures) or the libsxfs3 writer test (savanxp-sxfs3-writer-test,
+--writer). Then reads every image with tests/host/sxfs3_reader.py, written
+from docs/fs/SXFS_V3_FORMAT.md, and requires the expected verdict and, for
+every mountable image, the same report.
 """
 
 from __future__ import annotations
@@ -22,17 +24,21 @@ import sxfs3_reader  # noqa: E402
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--fixtures", required=True, help="the savanxp-sxfs3-fixture-test binary")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--fixtures", help="the savanxp-sxfs3-fixture-test binary")
+    source.add_argument("--writer", help="the savanxp-sxfs3-writer-test binary")
     parser.add_argument("--keep", help="write the images here and keep them")
     args = parser.parse_args()
+    program = args.fixtures or args.writer
 
     with tempfile.TemporaryDirectory(prefix="sxfs3-") as scratch:
         out = args.keep or scratch
-        built = subprocess.run([args.fixtures, "--out", out], capture_output=True, text=True)
+        built = subprocess.run([program, "--out", out], capture_output=True, text=True)
         sys.stdout.write(built.stdout)
         sys.stderr.write(built.stderr)
         if built.returncode != 0:
-            print("FAIL: the C validator disagrees with the fixtures' expected verdicts")
+            print("FAIL: the C validator disagrees with the fixtures' expected verdicts" if args.fixtures
+                  else "FAIL: the writer test failed before the reader ran")
             return 1
 
         failures = 0

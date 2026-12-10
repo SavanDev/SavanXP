@@ -1,14 +1,16 @@
 # SxFS v3 on-disk format
 
-> **Status: specified (V3-A), not implemented.** The structures are in
-> `include/sxfs/sxfs3_format.h`, and this text, a validator built on that
-> header and an independent reader agree on 42 valid and invalid images
-> ("Conformance"), which is V3-A's gate in
+> **Status: specified (V3-A), with a host writer (V3-B slice 1).** The
+> structures are in `include/sxfs/sxfs3_format.h`, and this text, a validator
+> built on that header and an independent reader agree on 42 valid and
+> invalid images ("Conformance"), which is V3-A's gate in
 > [`SXFS_ROADMAP.md`](../roadmaps/open/SXFS_ROADMAP.md#v3-a--specify-the-stable-storage-contract).
-> There is no formatter, driver or migration yet (V3-B, V3-C). Until the first
-> writer of V3-B ships, the baseline may still be corrected, in this page, the
-> header, both readers and the fixtures together; after that, only through the
-> feature classes. The decisions under "Decided" were taken on 2026-12-10.
+> [`libsxfs3`](LIBSXFS3.md) formats and changes volumes on the host, and both
+> readers accept what it writes; no tool uses it yet, and there is no kernel
+> driver or migration (V3-B, V3-C). Until the first release that ships a v3
+> writer, the baseline may still be corrected, in this page, the header,
+> both readers, the fixtures and libsxfs3 together; after that, only through
+> the feature classes. The decisions under "Decided" were taken on 2026-12-10.
 
 v2 is a fixed geometry checked against compiled constants: one bit per
 512-byte sector caps a volume at 1 GiB, and a 4096-entry inode table caps the
@@ -536,9 +538,12 @@ and images each broken in one way, and checks them with a validator built on
 `include/sxfs/sxfs3_format.h`. `tests/host/sxfs3_reader.py` is a second reader
 written from this page alone. The `sxfs3-format-test` CTest runs both over
 every image: they must give the verdict the fixture expects, and for every
-mountable image the same report, down to each file's contents checksum. A
-change to the format changes this page, the header, both readers and the
-fixtures together.
+mountable image the same report, down to each file's contents checksum. The
+`sxfs3-writer-test` CTest does the same for the images libsxfs3 writes,
+including every prefix of a recorded workload cut by a power failure
+([`LIBSXFS3.md`](LIBSXFS3.md), "What the tests check"). A change to the
+format changes this page, the header, both readers, the fixtures and
+libsxfs3 together.
 
 ## Corruption response
 

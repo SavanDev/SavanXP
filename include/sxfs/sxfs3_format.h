@@ -327,16 +327,22 @@ SXFS3_STATIC_ASSERT(sizeof(struct sxfs3_journal_commit) == SXFS3_BLOCK_SIZE, "jo
 /* --- Checksums ------------------------------------------------------------- */
 /* CRC32C (Castagnoli, reflected 0x82F63B78). crc(seed, bytes) continues a CRC:
  * crc(0, x) is the standard CRC32C and crc(crc(0, a), b) == crc(0, a ++ b).
- * Bitwise on purpose: it checksums metadata, not file data, and a table would
- * be 1 KiB in every translation unit. */
+ * Four bits at a time from a 16-entry table (entry i is i run through four
+ * steps of the polynomial): 64 bytes in every translation unit instead of
+ * the 1 KiB of a byte table, and a quarter of the bitwise loop's steps.
+ * libsxfs3 keeps a faster copy for file data. */
+static const uint32_t sxfs3_crc32c_nibbles[16] = {
+    0x00000000u, 0x105EC76Fu, 0x20BD8EDEu, 0x30E349B1u, 0x417B1DBCu, 0x5125DAD3u, 0x61C69362u, 0x7198540Du,
+    0x82F63B78u, 0x92A8FC17u, 0xA24BB5A6u, 0xB21572C9u, 0xC38D26C4u, 0xD3D3E1ABu, 0xE330A81Au, 0xF36E6F75u,
+};
+
 static inline uint32_t sxfs3_crc32c(uint32_t seed, const void* data, size_t count) {
     const uint8_t* bytes = (const uint8_t*)data;
     uint32_t crc = ~seed;
     for (size_t index = 0; index < count; ++index) {
         crc ^= bytes[index];
-        for (int bit = 0; bit < 8; ++bit) {
-            crc = (crc >> 1) ^ (0x82F63B78u & (0u - (crc & 1u)));
-        }
+        crc = (crc >> 4) ^ sxfs3_crc32c_nibbles[crc & 15u];
+        crc = (crc >> 4) ^ sxfs3_crc32c_nibbles[crc & 15u];
     }
     return ~crc;
 }

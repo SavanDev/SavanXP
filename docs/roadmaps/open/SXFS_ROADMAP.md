@@ -2,8 +2,9 @@
 
 > **Status: format v2 is current and its reliability work (V2-A to V2-D) is
 > done. v3's format is specified and checked by fixtures
-> ([`SXFS_V3_FORMAT.md`](../../fs/SXFS_V3_FORMAT.md), V3-A) and not
-> implemented.** v2 kept every
+> ([`SXFS_V3_FORMAT.md`](../../fs/SXFS_V3_FORMAT.md), V3-A), and a host
+> writer writes it ([`LIBSXFS3.md`](../../fs/LIBSXFS3.md), V3-B slice 1);
+> no tool, driver or migration uses it yet.** v2 kept every
 > existing image while closing its consistency, recovery and file-contract
 > gaps. What v2 cannot do is listed under "Closing v2" with who owns it: the
 > VFS roadmap for tree publication and caches, v3 for the storage structures
@@ -239,7 +240,18 @@ supported capacities and scale targets before making support claims; representab
 
 ## V3-B — implement storage and complete shared contracts
 
-**Planned; depends on V3-A.** Build the formatter, driver, journal/recovery,
+**In progress.** Slice 1, the host writer, is done
+([`LIBSXFS3.md`](../../fs/LIBSXFS3.md)). `libsxfs3` formats, opens (with
+replay and the orphan list) and changes v3 volumes through journal
+transactions. `sxfs3-writer-test` checks what it writes with both readers,
+and replays a recorded workload cut at every write, including reordered
+tails. Next: a v3 mode for `sxfs-cli`; a read-only kernel driver with
+bounded caches, then a writable one under the power-cut scenarios; then
+V3-C. The scale targets of the format page's "Limits" (a million inodes,
+100 000 entries in a directory, a 64 GiB volume) are still to be pinned in
+tests.
+
+Build the formatter, driver, journal/recovery,
 allocation and directory structures, and teach the existing maintenance tools
 the format. Carry forward v2's reliability gates. Finish VFS/VM support for
 on-demand objects, mapping coherence, file identity and reclamation; filesystem

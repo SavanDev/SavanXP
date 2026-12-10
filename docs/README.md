@@ -331,6 +331,10 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
 - [`SXFS_NAMESPACE.md`](fs/SXFS_NAMESPACE.md) — how create, delete and rename are
   atomic across a power cut: directories copied on change, blocks a transaction
   frees left alone until it commits, doomed inodes, and deleting on a full volume.
+- [`LIBSXFS3.md`](fs/LIBSXFS3.md) — libsxfs3, the host writer of v3: how a call
+  becomes a journal transaction, the hold on freed blocks, rollback,
+  allocation, the rebuilt extent trees, directory splits, the orphan path, and
+  what its power-cut tests check.
 - [`SXFS_V3_FORMAT.md`](fs/SXFS_V3_FORMAT.md) — the v3 on-disk format: 4 KiB
   blocks in groups, inodes allocated in chunks, extent trees, hashed
   directories, the address-logged journal, CRC32C, feature classes, limits,
