@@ -92,6 +92,18 @@ retains reference order: virtio block, direct ATA, RAM image, then partition chi
 LiveCD module can therefore precede an ATA partition when both are present;
 this existing reference limitation is not a claim of universal disk priority.
 
+### Running the LiveCD in a browser (v86)
+
+The LiveCD also boots unchanged in [v86](https://github.com/copy/v86), the
+WebAssembly x86 emulator, with its own SeaBIOS/VGA BIOS, 1 GiB of RAM and ACPI
+on. GRUB sets 1024x768x32 through the Bochs VBE interface, the kernel falls
+back to xAPIC and runs without SMEP (v86 exposes neither x2APIC nor SMEP),
+uACPI loads the Bochs tables and the session reaches `I386 BOOT OK` and the
+Program Manager. v86 has no AC'97, so `audiod` exits without a device; the
+network is absent unless the page adds a NIC. The website serves the image
+gzip-compressed (164 MB becomes about 41 MB, mostly the zero-filled part of the
+128 MiB volume) and decompresses it in the browser before booting.
+
 ## Verification
 
 The following gates passed when closing milestone 5. The service harness is

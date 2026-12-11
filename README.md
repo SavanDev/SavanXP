@@ -16,6 +16,11 @@ visuals, behavior and internal design with the fewest changes required by
 
 Current parity target: `v0.4.1` (v0.4.0 reached) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
 
+A prebuilt LiveCD of the v0.4.0 parity state is published as the
+[`legacy-v0.4.0`](https://github.com/SavanDev/SavanXP/releases/tag/legacy-v0.4.0)
+pre-release, and it can be tried in the browser at
+<https://xp.savandev.ar/legacy>. It is tested in emulation only.
+
 ## Quick start
 
 On Linux, install Clang/LLVM, CMake, Ninja, Python 3 with Pillow, Git,

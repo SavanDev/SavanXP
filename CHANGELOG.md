@@ -10,6 +10,10 @@ Cut-off notes:
 
 ## [Unreleased]
 
+## [legacy-v0.4.0] - 2026-12-11
+
+_First pre-release of the i386 Legacy Edition: v0.4.0 parity in emulation._
+
 ### Added
 
 - **The i386 BIOS ISO and LiveCD offer an on-screen boot log.** Select
