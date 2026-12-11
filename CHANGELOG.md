@@ -18,6 +18,12 @@ changes not released yet; each released version has its own file in
   seek, `EFBIG` for a size or a write (`fs::Driver::max_file_size`; 4 GiB - 1 on SxFS v2 and FAT, where an offset past
   it used to wrap modulo 2^32).
 
+### Fixed
+
+- **A Linux program's signal handler runs before the call that a child's exit woke returns.** A parent waiting in
+  `wait4` sometimes got its child before its SIGCHLD handler had run: a thread resumed by another's exit, or by an idle
+  core's reschedule, reached user mode without its pending signals delivered (`linux-hello`'s `signals` case).
+
 ## Previous versions
 
 - [0.4.4](docs/changelog/v0.4.4.md) — 2026-12-10

@@ -3010,8 +3010,13 @@ Process* create_user_process(const char* path, int argc, const char* const* argv
     arch::resume_context(init_thread->context, init->address_space.pml4_physical);
 }
 
+// Every return to user mode goes through it, a switch to another thread
+// included: it is where a subsystem delivers the signals a thread has
+// pending (sslx::resume_for_signal). Defined with the system-call entry.
+static SavedContext* prepare_user_return(SavedContext* context);
+
 [[noreturn]] void run_secondary_core() {
-    SavedContext* next = choose_next_context(nullptr);
+    SavedContext* next = prepare_user_return(choose_next_context(nullptr));
     arch::resume_context(next, this_cpu().current->process->address_space.pml4_physical);
 }
 
@@ -3061,7 +3066,9 @@ void terminate_current(int exit_code) {
         self->state = State::zombie;
     }
 
-    SavedContext* next = choose_next_context(nullptr);
+    // The next thread may be one this exit just woke (a parent in wait4):
+    // its pending signals are delivered before it reaches user mode.
+    SavedContext* next = prepare_user_return(choose_next_context(nullptr));
     arch::resume_context(next, this_cpu().current->process->address_space.pml4_physical);
 }
 
@@ -3272,7 +3279,7 @@ void exit_current_thread(int exit_code) {
         process::detail::release_thread(*this_cpu().retired);
     }
     this_cpu().retired = self;
-    SavedContext* next = choose_next_context(nullptr);
+    SavedContext* next = prepare_user_return(choose_next_context(nullptr));
     arch::resume_context(next, this_cpu().current->process->address_space.pml4_physical);
 }
 
@@ -3707,7 +3714,7 @@ SavedContext* handle_reschedule_ipi(SavedContext* context) {
     }
     if (this_cpu().current->process->idle && has_runnable_non_idle()) {
         this_cpu().current->state = State::ready;
-        return choose_next_context(context);
+        return prepare_user_return(choose_next_context(context));
     }
     return prepare_user_return(context);
 }
