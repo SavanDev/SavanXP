@@ -1290,7 +1290,16 @@ slow machine shows first, and it should become a usable measure again:
 both trees alike, stopped before the kernel: five with no serial output at
 all, inside OVMF, and one after `BdsDxe: starting Boot0002`, as Limine began
 to draw. In November two of four did the same, then only on the branch's
-side. Not investigated; it makes a KVM batch need twice the runs.
+side. Not reproduced on 2026-12-11: 25 KVM boots in a row on master plus two
+small fixes, all reached the system (15 `./build.sh smoke --accel kvm
+--scenario smoke`, 10 `shoot.sh --scenario desktop --accel kvm` with the run
+disk on an NVMe partition), QEMU pinned to four host threads while another
+session's benchmark ran on three other cores. The failing batches ran on the
+hard disk with the host loaded, and with `--keep-running` and a QMP session
+open; which of those matters is not known. Two runner refusals look like it
+and are not: `build.sh` takes `--accel` after the command, and `shoot.sh`
+stops at once on a smoke specification still planted ("run ./build.sh build
+first").
 
 The power-off path's reliance on the lock is answered in the same slice,
 not after it.
