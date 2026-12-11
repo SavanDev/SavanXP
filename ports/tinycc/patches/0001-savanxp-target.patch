@@ -268,10 +268,10 @@ index 214e9cd4..ceea2379 100644
      ;
  
 diff --git a/tccrun.c b/tccrun.c
-index 1003ea5d..bc6a9716 100644
+index 1003ea5d..963b6b45 100644
 --- a/tccrun.c
 +++ b/tccrun.c
-@@ -113,11 +113,42 @@ static void win64_del_function_table(void *);
+@@ -113,11 +113,47 @@ static void win64_del_function_table(void *);
  # define CONFIG_RUNMEM_VIRTUALALLOC 1
  #endif
  
@@ -279,8 +279,13 @@ index 1003ea5d..bc6a9716 100644
 +/* SavanXP: executable memory exists only as a view of a section, and no view
 +   is writable and executable at once. One section, two views: code runs from
 +   the read-execute one and is written through the read-write one, the layout
-+   CONFIG_SELINUX already gives the relocator. */
++   CONFIG_SELINUX already gives the relocator. tcc.h's TCC_STATE_VAR macros
++   name fields of the ABI's structs (total_bytes), so they are set aside
++   while its header is read. */
++#pragma push_macro("total_bytes")
++#undef total_bytes
 +#include <abi/savanxp_abi.h>
++#pragma pop_macro("total_bytes")
 +long section_create(unsigned long size, unsigned long flags);
 +void *map_view(int handle, unsigned long flags);
 +long unmap_view(void *base);
@@ -315,7 +320,7 @@ index 1003ea5d..bc6a9716 100644
      /* Using mmap instead of malloc */
      void *prw;
      char tmpfname[] = "/tmp/.tccrunXXXXXX";
-@@ -198,7 +229,10 @@ ST_FUNC void tcc_run_free(TCCState *s1)
+@@ -198,7 +234,10 @@ ST_FUNC void tcc_run_free(TCCState *s1)
      win64_del_function_table(s1->run_function_table);
  #endif
      size = s1->run_size;
@@ -327,7 +332,7 @@ index 1003ea5d..bc6a9716 100644
      munmap(ptr, size);
  #elif CONFIG_RUNMEM_VIRTUALALLOC
      VirtualFree(ptr, size, MEM_RELEASE);
-@@ -410,7 +444,7 @@ redo:
+@@ -410,7 +449,7 @@ redo:
          if (copy == 2) { /* set permissions */
              if (n == 0) /* no data  */
                  continue;
@@ -336,7 +341,7 @@ index 1003ea5d..bc6a9716 100644
              if (k == 0) /* SHF_EXECINSTR has its own mapping */
                  continue;
  #endif
-@@ -480,6 +514,10 @@ static int protect_pages(void *ptr, unsigned long length, int mode)
+@@ -480,6 +519,10 @@ static int protect_pages(void *ptr, unsigned long length, int mode)
      DWORD old;
      if (!VirtualProtect(ptr, length, protect[mode], &old))
          return -1;
@@ -347,7 +352,7 @@ index 1003ea5d..bc6a9716 100644
  #else
      static const unsigned char protect[] = {
          PROT_READ | PROT_EXEC,
-@@ -1571,9 +1609,22 @@ static TCCSyms tcc_syms[] = {
+@@ -1571,9 +1614,22 @@ static TCCSyms tcc_syms[] = {
      { NULL, NULL },
  };
  

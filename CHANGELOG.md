@@ -44,6 +44,8 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **`ports/tinycc/build.sh` builds again.** Its `-run` support included `abi/savanxp_abi.h`, whose
+  `storage_snapshot` field `total_bytes` TinyCC's own `tcc.h` defines as a macro.
 - **A file opened for appending is written at its end by every write, not only where the end was at open:** POSIX
   `O_APPEND` (also in `fcntl` `F_GETFL`/`F_SETFL`), Linux `O_APPEND` (refused by SSLX until now) and SUN's new
   `SXN_FILE_APPEND`. Two appenders no longer overwrite each other, and a read through the handle starts at 0.
