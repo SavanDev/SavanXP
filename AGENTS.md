@@ -172,6 +172,23 @@ imports it, so Claude Code loads the rules when it works in the area.
   not lose external binaries already installed in `/bin`, nor persistent
   assets under `/games`.
 
+## Code that runs under the kernel lock
+
+- Every kernel path still runs under the big kernel lock
+  ([`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md)). New work must not
+  make it longer: no device wait, polling loop, queue drain or bulk work
+  (zeroing, copying, checksumming megabytes) inside a system call, the tick
+  or an interrupt while the lock is held.
+- A feature that needs one takes the path phase 5 built: the thread parks,
+  or the wait runs without the lock (`smp::run_without_kernel_lock`,
+  slice 5.2). If that path does not exist yet for the case, the feature
+  brings the piece of the split it needs, written into the roadmap, instead
+  of holding the lock.
+- A change on a path that reaches a device, the disk or the writeback queue
+  is measured with `smp-stats:` and `timer-stats:` under KVM before and
+  after. A longer longest hold or lost ticks is a regression, like a failing
+  test.
+
 ## Before changing a subsystem
 
 - Read its document first. The area's `AGENTS.md` names the usual ones, and
@@ -272,6 +289,7 @@ push, plus the ones specific to each area:
 | Win32 subsystem | `win32-hello`, `win32-window`, `win32-dialog` |
 | Linux subsystem | `linux-hello`, `linux-restart` |
 | A program or driver with its own scenario | that scenario |
+| A path that reaches a device, the disk or the writeback queue | `smp-stats:` and `timer-stats:` under KVM, before and after (see "Code that runs under the kernel lock") |
 
 - Agents run `build.sh` with `SAVANXP_QUIET=1` (Claude Code gets it from
   `.claude/settings.json`): each step prints one `OK`/`FAILED` line plus the
