@@ -82,6 +82,9 @@ enum OpenFlags : uint32_t {
     open_read = 1u << 0,
     open_write = 1u << 1,
     open_nonblock = 1u << 2,
+    // Every write to a regular file goes to its end at that moment
+    // (SAVANXP_OPEN_APPEND, O_APPEND); shared by every handle to the object.
+    open_append = 1u << 3,
 };
 
 

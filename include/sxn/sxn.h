@@ -132,7 +132,8 @@ static inline long sxn_write(long handle, const void* buffer, unsigned long coun
 }
 
 /* Existing regular files only, never emptied: SXN_FILE_READ, SXN_FILE_WRITE
- * or both. No desired access means query, never read. */
+ * or both, and SXN_FILE_APPEND with SXN_FILE_WRITE to write every time at
+ * the end. No desired access means query, never read. */
 static inline long sxn_open_file(const char* path, unsigned access) {
     return sxn_trap(SXN_SYS_OPEN_FILE, (unsigned long)path, access, 0);
 }

@@ -5,12 +5,15 @@
  *   files remove DIR  delete it
  *   files links DIR   symbolic links in DIR, made and removed again
  *   files exclusive DIR  O_CREAT | O_EXCL in DIR, its files removed again
+ *   files append DIR  O_APPEND in DIR, its file removed again
  *
  * Covers open, read, write, writev, lseek, fstat, stat, close, short reads,
  * the end of file, and the errors ENOENT, EBADF and ENOTTY; "links" covers
  * symlink, readlink, lstat, rename and unlink of a link, ENOENT through a
  * dangling one, ELOOP and EINVAL; "exclusive" covers O_EXCL with O_CREAT on a
- * new name, an existing file, a directory and a dangling link, and without it.
+ * new name, an existing file, a directory and a dangling link, and without it;
+ * "append" covers O_APPEND through two openings, after a seek, with writev,
+ * with O_RDWR, and set and cleared by fcntl F_SETFL.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -165,11 +168,73 @@ static void exclusive(const char *dir)
     expect(unlink(dangling) == 0 && unlink(fresh) == 0, "unlink both");
 }
 
+static int file_is(const char *path, const char *want)
+{
+    char buf[64];
+    size_t length = strlen(want);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return 0;
+    }
+    ssize_t n = read(fd, buf, sizeof buf);
+    close(fd);
+    return n == (ssize_t)length && memcmp(buf, want, length) == 0;
+}
+
+static void append(const char *dir)
+{
+    char path[512];
+    join(path, sizeof path, dir, "va-append");
+
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    expect(fd >= 0 && write(fd, "abc", 3) == 3, "create with three bytes");
+    if (fd >= 0) {
+        close(fd);
+    }
+    int one = open(path, O_WRONLY | O_APPEND);
+    int two = open(path, O_WRONLY | O_APPEND);
+    expect(one >= 0 && two >= 0, "two O_APPEND openings");
+    expect(lseek(one, 0, SEEK_CUR) == 0, "O_APPEND opens at offset 0");
+    expect((fcntl(one, F_GETFL) & O_APPEND) != 0, "F_GETFL reports O_APPEND");
+    expect(write(one, "11", 2) == 2 && write(two, "22", 2) == 2 && write(one, "33", 2) == 2,
+           "the openings take turns");
+    expect(file_is(path, "abc112233"), "each write went to the end");
+    expect(lseek(one, 0, SEEK_SET) == 0 && write(one, "44", 2) == 2, "write after a seek to 0");
+    expect(lseek(one, 0, SEEK_CUR) == 11, "the offset follows the write");
+    struct iovec iov[2] = {{(void *)"5", 1}, {(void *)"6", 1}};
+    expect(writev(two, iov, 2) == 2, "writev");
+    expect(file_is(path, "abc11223344" "56"), "the seek and writev appended");
+    expect(fcntl(one, F_SETFL, fcntl(one, F_GETFL) & ~O_APPEND) == 0, "F_SETFL clears O_APPEND");
+    expect((fcntl(one, F_GETFL) & O_APPEND) == 0 && lseek(one, 0, SEEK_SET) == 0 && write(one, "Z", 1) == 1,
+           "write at 0 without it");
+    expect(file_is(path, "Zbc11223344" "56"), "the first byte was replaced");
+    if (one >= 0) {
+        close(one);
+    }
+    if (two >= 0) {
+        close(two);
+    }
+    fd = open(path, O_WRONLY);
+    expect(fd >= 0 && fcntl(fd, F_SETFL, O_APPEND) == 0 && write(fd, "7", 1) == 1, "F_SETFL sets O_APPEND");
+    if (fd >= 0) {
+        close(fd);
+    }
+    char buf[4];
+    fd = open(path, O_RDWR | O_APPEND);
+    expect(fd >= 0 && read(fd, buf, 3) == 3 && memcmp(buf, "Zbc", 3) == 0, "O_RDWR | O_APPEND reads from the start");
+    expect(fd >= 0 && write(fd, "8", 1) == 1 && lseek(fd, 0, SEEK_CUR) == 15, "and writes at the end");
+    if (fd >= 0) {
+        close(fd);
+    }
+    expect(file_is(path, "Zbc11223344" "5678"), "the whole file");
+    expect(unlink(path) == 0, "unlink");
+}
+
 int main(int argc, char **argv)
 {
     char path[512];
     if (argc != 3) {
-        fprintf(stderr, "usage: files write|check|remove|links|exclusive DIR\n");
+        fprintf(stderr, "usage: files write|check|remove|links|exclusive|append DIR\n");
         return 2;
     }
     snprintf(path, sizeof path, "%s/l2-files.dat", argv[2]);
@@ -205,6 +270,8 @@ int main(int argc, char **argv)
         links(argv[2]);
     } else if (strcmp(argv[1], "exclusive") == 0) {
         exclusive(argv[2]);
+    } else if (strcmp(argv[1], "append") == 0) {
+        append(argv[2]);
     } else if (strcmp(argv[1], "remove") == 0) {
         expect(unlink(path) == 0, "unlink");
         errno = 0;

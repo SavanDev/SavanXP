@@ -39,6 +39,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **A file opened for appending is written at its end by every write, not only where the end was at open:** POSIX
+  `O_APPEND` (also in `fcntl` `F_GETFL`/`F_SETFL`), Linux `O_APPEND` (refused by SSLX until now) and SUN's new
+  `SXN_FILE_APPEND`. Two appenders no longer overwrite each other, and a read through the handle starts at 0.
 - **A Linux program's signal handler runs before the call that a child's exit woke returns.** A parent waiting in
   `wait4` sometimes got its child before its SIGCHLD handler had run: a thread resumed by another's exit, or by an idle
   core's reschedule, reached user mode without its pending signals delivered (`linux-hello`'s `signals` case).

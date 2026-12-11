@@ -178,6 +178,7 @@ if(SAVANXP_INCLUDE_TEST_APPS)
                 "${SSLX_EXPECTED}/files-remove.stdout" "${SSLX_EXPECTED}/files-remove.status"
                 "${SSLX_EXPECTED}/files-links.stdout" "${SSLX_EXPECTED}/files-links.status"
                 "${SSLX_EXPECTED}/files-exclusive.stdout" "${SSLX_EXPECTED}/files-exclusive.status"
+                "${SSLX_EXPECTED}/files-append.stdout" "${SSLX_EXPECTED}/files-append.status"
                 "${SSLX_GUEST_FIXTURES}/expected/")
 endif()
 

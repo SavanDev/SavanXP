@@ -2306,6 +2306,9 @@ int sx_fcntl(int fd, int command, ...) {
             if ((raw_value & O_NONBLOCK) != 0) {
                 translated |= SAVANXP_OPEN_NONBLOCK;
             }
+            if ((raw_value & O_APPEND) != 0) {
+                translated |= SAVANXP_OPEN_APPEND;
+            }
             raw_value = translated;
         }
     }
@@ -2328,6 +2331,9 @@ int sx_fcntl(int fd, int command, ...) {
         }
         if ((raw & SAVANXP_OPEN_NONBLOCK) != 0) {
             flags |= O_NONBLOCK;
+        }
+        if ((raw & SAVANXP_OPEN_APPEND) != 0) {
+            flags |= O_APPEND;
         }
         return flags;
     }

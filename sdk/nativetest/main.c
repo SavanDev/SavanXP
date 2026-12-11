@@ -2726,6 +2726,151 @@ static void check_exclusive_race(void) {
     check(sxn_delete_path(g_exclusive_path) == 0);
 }
 
+/* Append per write (VFS-D): threads append through handles of their own,
+ * opened with SXN_FILE_APPEND, released at once. Every call lands whole at
+ * the end: no byte is lost or overwritten, and one call larger than the
+ * kernel's 64 KiB write chunk is not split by the others. */
+#define SXN_APPEND_THREADS 4
+#define SXN_APPEND_WRITES 8
+#define SXN_APPEND_RECORD 1000u
+#define SXN_APPEND_BIG 70000u
+#define SXN_APPEND_TOTAL (SXN_APPEND_THREADS * SXN_APPEND_WRITES * SXN_APPEND_RECORD + SXN_APPEND_BIG)
+static const char g_append_path[] = "/users/native-append-race";
+static volatile uint32_t g_append_go;
+static long g_append_results[SXN_APPEND_THREADS];
+static char g_append_records[SXN_APPEND_THREADS][SXN_APPEND_RECORD];
+static char g_append_big[SXN_APPEND_BIG];
+static char g_append_back[SXN_APPEND_TOTAL + 1];
+
+static void append_writer(void* argument) {
+    const long index = (long)argument;
+    long handle;
+    long result = 0;
+    int i;
+
+    while (__atomic_load_n(&g_append_go, __ATOMIC_ACQUIRE) == 0u) {
+        __asm__ volatile("pause");
+    }
+    handle = sxn_open_file(g_append_path, SXN_FILE_WRITE | SXN_FILE_APPEND);
+    if (handle < 0) {
+        g_append_results[index] = handle;
+        sxn_thread_exit(0);
+    }
+    for (i = 0; i < SXN_APPEND_WRITES && result >= 0; ++i) {
+        result = sxn_write(handle, g_append_records[index], SXN_APPEND_RECORD);
+        if (result >= 0 && result != (long)SXN_APPEND_RECORD) result = -SAVANXP_EIO;
+        if (index == 0 && i == SXN_APPEND_WRITES / 2 && result >= 0) {
+            result = sxn_write(handle, g_append_big, SXN_APPEND_BIG);
+            if (result >= 0 && result != (long)SXN_APPEND_BIG) result = -SAVANXP_EIO;
+        }
+    }
+    (void)sxn_close(handle);
+    g_append_results[index] = result < 0 ? result : 1;
+    sxn_thread_exit(0);
+}
+
+static void check_append(void) {
+    int32_t threads[SXN_APPEND_THREADS];
+    int seen[SXN_APPEND_THREADS] = {0};
+    int big_seen = 0;
+    long handle;
+    long index;
+    long total = 0;
+    long result;
+    unsigned long at;
+    char byte;
+
+    /* One handle: append is decided at each write, not at open. */
+    handle = sxn_create_file(g_append_path, SXN_CREATE_ALWAYS);
+    check(handle >= 0);
+    if (handle >= 0) {
+        check(sxn_write(handle, "abc", 3) == 3);
+        (void)sxn_close(handle);
+    }
+    check(sxn_open_file(g_append_path, SXN_FILE_APPEND) == -SAVANXP_EINVAL);
+    check(sxn_open_file(g_append_path, SXN_FILE_READ | SXN_FILE_APPEND) == -SAVANXP_EINVAL);
+    handle = sxn_open_file(g_append_path, SXN_FILE_READ | SXN_FILE_WRITE | SXN_FILE_APPEND);
+    check(handle >= 0);
+    if (handle >= 0) {
+        long other = sxn_open_file(g_append_path, SXN_FILE_WRITE);
+        long copy = sxn_duplicate(handle);
+        char head[3];
+
+        check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == 0);
+        check(sxn_read(handle, head, 3) == 3 && file_bytes_equal(head, "abc", 3));
+        check(other >= 0 && sxn_write(other, "XY", 2) == 2);         /* "XYc" */
+        check(sxn_seek_file(handle, 0, SXN_SEEK_START) == 0);
+        check(sxn_write(handle, "de", 2) == 2);                     /* "XYcde" */
+        check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == 5);
+        check(other >= 0 && sxn_seek_file(other, 0, SXN_SEEK_END) == 5 && sxn_write(other, "f", 1) == 1);
+        check(copy >= 0 && sxn_write(copy, "g", 1) == 1);            /* the duplicate appends too */
+        check(sxn_seek_file(handle, 0, SXN_SEEK_START) == 0 && sxn_read(handle, g_append_back, 16) == 7 &&
+              file_bytes_equal(g_append_back, "XYcdefg", 7));
+        if (copy >= 0) (void)sxn_close(copy);
+        if (other >= 0) (void)sxn_close(other);
+        (void)sxn_close(handle);
+    }
+
+    /* Several writers at once. */
+    handle = sxn_create_file(g_append_path, SXN_CREATE_ALWAYS);
+    check(handle >= 0);
+    if (handle >= 0) (void)sxn_close(handle);
+    for (index = 0; index < SXN_APPEND_THREADS; ++index) {
+        for (at = 0; at < SXN_APPEND_RECORD; ++at) g_append_records[index][at] = (char)('A' + index);
+    }
+    for (at = 0; at < SXN_APPEND_BIG; ++at) g_append_big[at] = 'Z';
+    __atomic_store_n(&g_append_go, 0u, __ATOMIC_RELEASE);
+    for (index = 0; index < SXN_APPEND_THREADS; ++index) {
+        void* stack = thread_stack();
+
+        g_append_results[index] = 0;
+        check(stack != 0);
+        threads[index] = (int32_t)sxn_thread_create(append_writer, (void*)index, stack, 0);
+        check(threads[index] >= 0);
+    }
+    __atomic_store_n(&g_append_go, 1u, __ATOMIC_RELEASE);
+    for (index = 0; index < SXN_APPEND_THREADS; ++index) {
+        if (threads[index] >= 0) {
+            check(sxn_wait_one(threads[index], 30000) == 0);
+            (void)sxn_close(threads[index]);
+        }
+        check(g_append_results[index] == 1);
+    }
+    handle = sxn_open_file(g_append_path, SXN_FILE_READ);
+    check(handle >= 0);
+    if (handle >= 0) {
+        while (total < (long)sizeof(g_append_back) &&
+               (result = sxn_read(handle, g_append_back + total, sizeof(g_append_back) - (unsigned long)total)) > 0)
+            total += result;
+        (void)sxn_close(handle);
+    }
+    check(total == (long)SXN_APPEND_TOTAL);
+    /* The file is whole runs: a record of one letter or the big write. */
+    for (at = 0; total == (long)SXN_APPEND_TOTAL && at < SXN_APPEND_TOTAL;) {
+        unsigned long length;
+        unsigned long i;
+
+        byte = g_append_back[at];
+        if (byte == 'Z') {
+            length = SXN_APPEND_BIG;
+            ++big_seen;
+        } else if (byte >= 'A' && byte < 'A' + SXN_APPEND_THREADS) {
+            length = SXN_APPEND_RECORD;
+            ++seen[byte - 'A'];
+        } else {
+            break;
+        }
+        if (at + length > SXN_APPEND_TOTAL) break;
+        for (i = 0; i < length && g_append_back[at + i] == byte; ++i) {
+        }
+        if (i != length) break;
+        at += length;
+    }
+    check(at == SXN_APPEND_TOTAL && big_seen == 1);
+    for (index = 0; index < SXN_APPEND_THREADS; ++index) check(seen[index] == SXN_APPEND_WRITES);
+    check(sxn_delete_path(g_append_path) == 0);
+}
+
 static void test_file_listing(void) {
     struct sxn_file_info info;
     long handle;
@@ -2817,6 +2962,7 @@ static void test_file_listing(void) {
     if (handle >= 0) check(sxn_close(handle) == 0);
     check(sxn_query_path("/users/native-create-exe", &info) == 0 && (info.mode & 0777u) == 0700u);
     check_exclusive_race();
+    check_append();
 
     /* A new folder, and a save made safe by a rename over the old file
      * (what SxBASIC's IDE does on New Project and Save). */

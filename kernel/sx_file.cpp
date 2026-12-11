@@ -67,7 +67,8 @@ sx_status open_file(const cred::Credentials& who, const char* path, uint32_t fla
     file->open_flags =
         ((flags & SAVANXP_OPEN_READ) != 0 ? process::open_read : 0u) |
         ((flags & SAVANXP_OPEN_WRITE) != 0 ? process::open_write : 0u) |
-        ((flags & SAVANXP_OPEN_NONBLOCK) != 0 ? process::open_nonblock : 0u);
+        ((flags & SAVANXP_OPEN_NONBLOCK) != 0 ? process::open_nonblock : 0u) |
+        ((flags & SAVANXP_OPEN_APPEND) != 0 && node->type == vfs::NodeType::file ? process::open_append : 0u);
     file->node = node;
     if (!is_device) {
         // The handle holds the node until destroy_io_object (or
@@ -90,9 +91,6 @@ sx_status open_file(const cred::Credentials& who, const char* path, uint32_t fla
         file->device = driver;
     }
     file->header.destroy = process::detail::destroy_io_object;
-    if ((flags & SAVANXP_OPEN_APPEND) != 0 && node->type == vfs::NodeType::file) {
-        file->offset = node->size;
-    }
     out = file;
     return kStatusOk;
 }
@@ -159,6 +157,15 @@ IoResult write_file(process::Process& proc, object::IoObject& file, uint64_t use
         if (!process::read_from_process_memory(proc, scratch, user_buffer + result.length, step)) {
             result.status = SX_EINVAL;
             break;
+        }
+        if ((file.open_flags & process::open_append) != 0) {
+            // Append is decided at each write, not at open: the end is
+            // wherever the last writer, through any handle, left it. No other
+            // storage call runs between two chunks of this call (the kernel
+            // lock, and the doors while a read waits without it), so the
+            // whole call lands in one piece (FILESYSTEMS.md, the file
+            // contract).
+            file.offset = file.node->size;
         }
         const vfs::Transfer written = vfs::write(*file.node, file.offset, scratch, step, false);
         const size_t produced = written.length;

@@ -189,6 +189,28 @@ name up and has the driver create it without letting go of the kernel lock.
 Code that runs a create outside that lock has to keep this; `nativetest`
 races four threads for one name.
 
+**An append opening writes at the end, every time** (`SAVANXP_OPEN_APPEND`:
+SUN's `SXN_FILE_APPEND`, POSIX and Linux `O_APPEND`, which `fcntl`'s
+`F_SETFL` can set and clear). The flag lives on the I/O object, so a
+duplicate or an inherited handle shares it. The opening starts at offset 0,
+and a seek moves it for reads, but each write call first moves it to the
+file's size at that moment, whoever grew the file and through whatever
+handle, and leaves it after its bytes. **The unit is the whole call.** A
+write's bytes land contiguous at the end, and no write of another caller
+falls between them, even when `sx::write_file` hands them to the file in
+several `vfs::write` chunks (64 KiB, or 256 bytes when the heap cannot spare
+a buffer). Two things keep that: the kernel lock, held from the first chunk
+to the last, and the storage doors, which park every other storage call while
+a read of this one waits for its disk without the lock
+([BLOCK_WRITEBACK.md](BLOCK_WRITEBACK.md#reads-outside-the-kernel-lock)).
+Each chunk is placed at the current end on its own as well, so code that
+lets file writes run concurrently loses at most the whole-call unit, never a
+byte: a concurrent appender could then land between two chunks of a large
+call, and that change must say so here. A Linux `writev` is one call too:
+its pieces go in a row with nothing between them. `nativetest` has four
+threads append through handles of their own, one call larger than a chunk
+among them, and checks that every call is there, whole.
+
 **A rename onto an existing name replaces it**, in one step: every lookup
 finds the old object or the new one. A file replaces a file, a directory an
 empty directory; the mixes are `EISDIR` and `ENOTDIR`, a directory with

@@ -154,14 +154,16 @@ enum OpenAccept : uint32_t {
 };
 
 // Resolves `path` through the VFS with SAVANXP_OPEN_* flags and builds the
-// I/O object over the node, positioned at the end with SAVANXP_OPEN_APPEND.
-// The object is in no handle table yet: on success the caller installs it or
-// discards it.
+// I/O object over the node at offset 0. With SAVANXP_OPEN_APPEND every
+// write_file through it goes to the file's end at that moment. The object
+// is in no handle table yet: on success the caller installs it or discards
+// it.
 sx_status open_file(const cred::Credentials& who, const char* path, uint32_t flags,
                     uint16_t create_permissions, uint32_t accept, object::IoObject*& out);
 
-// Reads from / writes to an open file at its offset, and advances it by what
-// moved. `user_buffer` is in `proc` and has already been checked.
+// Reads from / writes to an open file at its offset (a write to an append
+// opening at the end first), and advances it by what moved. `user_buffer`
+// is in `proc` and has already been checked.
 IoResult read_file(process::Process& proc, object::IoObject& file, uint64_t user_buffer, size_t count);
 IoResult write_file(process::Process& proc, object::IoObject& file, uint64_t user_buffer, size_t count);
 

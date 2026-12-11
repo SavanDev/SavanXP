@@ -71,7 +71,7 @@ starts. A driver test that stubs the VFS does not qualify the real VFS path.
 | VFS-A | `fs::Status` from every driver operation; read errors distinct from EOF; `sxn_open_file`/`sxn_read` and `sxn_write_file` with their consumers and `nativetest` assertions; one open/read/write/seek/close path in `sx::` (`kernel/sx_file.cpp`) with `sx::IoResult`, called by native dispatch and POSIX translation (step 1); the native seek, size, query and rmdir (slice 31); 64-bit positions and sizes through seek and stat, with each driver's limit reported (step 2); path operations return their result (step 4); a file's modification time (`sxn_set_file_time`, `futimens`, step 5); SxFS v3 stores sizes past 32 bits; reads and writes return their result (`vfs::Transfer`, step 6) | Nothing: done |
 | VFS-B | Unlink while open; `release` for the last holder; generation-checked slot reuse, held over 5000 create/delete rounds by `sxfs-vfs-test`; references counted on the vnode by handles and file-backed sections, replacing the holder probe; driver `open`/`close` at the first and last holder, with FAT keeping its file open; the POSIX current directory held; entries apart from file identity (hard links: several entries name one vnode, `vfs::install_volume_link`, `fs::Driver::unlink_name`), with SxFS v3 publishing its links and `sxfs3-vfs-test` over the real VFS; directory cursors hold their directory | Creating a hard link from a program (no SUN or POSIX consumer yet) |
 | VFS-C | Slice 1: directories published on demand (`vfs::install_volume_directory`, `fs::Driver::populate`/`forget`), FAT first. Slice 2: the bounded cache (`vfs::trim`). Slice 3: SxFS on demand; an SxFS tree larger than the pool is read whole in `sxfs-vfs-test`. Slice 4: name comparison by the driver, FAT case-insensitive; 1023-byte paths and 255-byte names (`fat-vfs-test`); `ENAMETOOLONG`. Slice 5a: enumeration cursors. Slice 6: symbolic links (`NodeType::symlink`, follow/no-follow, `ELOOP`; SxFS v3; SUN, POSIX and Linux calls) | Directory-relative resolution (5b) |
-| VFS-D | Replacing rename, `EXDEV`, `fsync` as the global barrier, the durable-update protocol cut at every sector on SxFS; exclusive create in every subsystem (Linux `O_EXCL`), with a race in `nativetest` | Append per write, positioned I/O, per-file barriers, errors delivered to the writer, validation before every driver mutation |
+| VFS-D | Replacing rename, `EXDEV`, `fsync` as the global barrier, the durable-update protocol cut at every sector on SxFS; exclusive create in every subsystem (Linux `O_EXCL`), with a race in `nativetest`; append per write, the whole call as its unit (SUN `SXN_FILE_APPEND`, POSIX and Linux `O_APPEND`), with a race in `nativetest` | Win32 append-only handles, positioned I/O, per-file barriers, errors delivered to the writer, validation before every driver mutation |
 | VFS-E | Read-only mounts from attach; a `probe` that writes nothing; root eligibility (`can_be_root`); absent write callbacks answered with `EROFS`; unmount that refuses held nodes | Remount and policy on open handles; device removal; coherent mappings; lock order and I/O outside the global lock |
 
 ## The object and driver contracts to establish
@@ -386,15 +386,24 @@ Exclusive creation is done: `SAVANXP_OPEN_EXCLUSIVE` reaches SUN
 (`SXN_CREATE_NEW`), POSIX, Win32 (`CREATE_NEW`) and Linux (`O_EXCL`, the
 `files exclusive` fixture); of several threads racing for one name exactly
 one creates it (`nativetest`), which holds because the lookup and the
-driver's create run under the kernel lock. State the unlink/rmdir
+driver's create run under the kernel lock. Append is enforced at each write:
+`sx::write_file` moves an append opening (`process::open_append`, set by
+`SAVANXP_OPEN_APPEND`: SUN's `SXN_FILE_APPEND`, POSIX and Linux `O_APPEND`
+and `fcntl` `F_SETFL`) to the file's size before every chunk it hands the
+file, and a whole call is the unit, because no other storage call runs
+between its chunks ([the file
+contract](../../kernel/FILESYSTEMS.md#the-file-contract)); `nativetest`
+races four appending threads and the `files append` fixture compares SSLX
+with Linux. Win32 has no append mode yet: `FILE_APPEND_DATA` is taken as
+plain write access, and an append-only handle waits for a program that
+needs one ([WIN32.md](../../userland/WIN32.md)). State the unlink/rmdir
 and rename outcomes for formats that cannot replace or keep an open file.
 Reserve/validate resources before a driver mutation so a successful disk update
 cannot be followed by an in-memory tree update failure: rename still calls the
 driver first. A copy-and-delete utility across volumes is a separate operation,
 not atomic rename.
 
-Enforce append at the write operation, not just at open. Define its atomicity
-unit with concurrent writers and user-buffer chunking. Add positioned I/O that
+Add positioned I/O that
 does not change a shared opening's offset, and handle-based metadata/truncation
 operations where consumers need them. Define how open-file offsets and directory
 cursors behave across dup, inheritance, seek, replacement and truncation.

@@ -243,13 +243,14 @@ int native_wait_io(Thread& self, uint64_t user_entries, uint64_t count, int64_t 
 }
 
 /* Open existing regular files only, never emptying them; query access never
- * grants read access. */
+ * grants read access, and append needs write access. */
 int native_open_file(Process& proc, uint64_t user_path, uint32_t access) {
     vfs::PathBuffer path;
     if (path == nullptr) {
         return sx::negative_error(SX_ENOMEM);
     }
-    if ((access & ~(SXN_FILE_READ | SXN_FILE_WRITE)) != 0) {
+    if ((access & ~(SXN_FILE_READ | SXN_FILE_WRITE | SXN_FILE_APPEND)) != 0 ||
+        (access & (SXN_FILE_WRITE | SXN_FILE_APPEND)) == SXN_FILE_APPEND) {
         return sx::negative_error(SX_EINVAL);
     }
     const sx_status copied = sx::copy_user_path_from(proc, user_path, path, path.capacity());
@@ -271,7 +272,8 @@ int native_open_file(Process& proc, uint64_t user_path, uint32_t access) {
     }
     object::IoObject* file = nullptr;
     const uint32_t flags = ((access & SXN_FILE_READ) ? SAVANXP_OPEN_READ : 0u) |
-        ((access & SXN_FILE_WRITE) ? SAVANXP_OPEN_WRITE : 0u);
+        ((access & SXN_FILE_WRITE) ? SAVANXP_OPEN_WRITE : 0u) |
+        ((access & SXN_FILE_APPEND) ? SAVANXP_OPEN_APPEND : 0u);
     const sx_status status = sx::open_file(proc.credentials, path, flags, 0, sx::open_accept_file, file);
     if (status != sx::kStatusOk) return sx::negative_error(status);
     const int handle = detail::allocate_fd(proc, &file->header,

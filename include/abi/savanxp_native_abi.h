@@ -312,8 +312,9 @@ enum sxn_syscall_number {
      * file of it is open or a program of it is mapped. DeleteVolumeMountPoint. */
     SXN_SYS_STORAGE_UNMOUNT = 0x1032,
     /* rdi = absolute path, rsi = SXN_FILE_READ, SXN_FILE_WRITE, both, or 0
-     * (query only). Opens an existing regular file at offset 0, never
-     * emptying it; directories return -EISDIR, devices
+     * (query only), with SXN_FILE_APPEND beside SXN_FILE_WRITE for a handle
+     * whose every write goes to the end. Opens an existing regular file at
+     * offset 0, never emptying it; directories return -EISDIR, devices
      * and invalid flags/paths -EINVAL. Checks VFS credentials. READ/CLOSE
      * use the returned handle; DUPLICATE shares its current offset. Open
      * to every subsystem: a POSIX process gets a descriptor it can read,
@@ -664,6 +665,8 @@ struct sxn_log_record {
 /* Desired access for OPEN_FILE. Zero grants query access only. */
 #define SXN_FILE_READ 1u
 #define SXN_FILE_WRITE 2u
+/* With SXN_FILE_WRITE: every write goes to the file's end at that moment. */
+#define SXN_FILE_APPEND 4u
 
 /* Origins for SEEK_FILE. */
 #define SXN_SEEK_START 0u

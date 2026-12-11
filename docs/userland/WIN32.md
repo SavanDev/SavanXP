@@ -2271,6 +2271,12 @@ keeps each file's position in its handle.
   `SetSystemTime`, `SetLocalTime` and `SetTimeZoneInformation`. SUN and POSIX
   can set the date and the zone; Win32 gets them when a profile program
   needs them.
+- **Pending: append-only handles.** `FILE_APPEND_DATA` is taken as write
+  access, and each handle writes at the position it keeps. A handle with
+  `FILE_APPEND_DATA` and no `FILE_WRITE_DATA`, whose every write goes to the
+  end, is not offered yet; SUN (`SXN_FILE_APPEND`), POSIX and Linux
+  (`O_APPEND`) have it, so the host can open such a file with
+  `SXN_FILE_APPEND` once a profile program needs it.
 
 Under `winhost` they stand on SUN's file calls, `sxn_seek_file`,
 `sxn_set_file_size`, `sxn_query_file` and `sxn_delete_directory` among them

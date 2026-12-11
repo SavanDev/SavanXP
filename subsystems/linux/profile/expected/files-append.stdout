@@ -1,0 +1,19 @@
+create with three bytes ok
+two O_APPEND openings ok
+O_APPEND opens at offset 0 ok
+F_GETFL reports O_APPEND ok
+the openings take turns ok
+each write went to the end ok
+write after a seek to 0 ok
+the offset follows the write ok
+writev ok
+the seek and writev appended ok
+F_SETFL clears O_APPEND ok
+write at 0 without it ok
+the first byte was replaced ok
+F_SETFL sets O_APPEND ok
+O_RDWR | O_APPEND reads from the start ok
+and writes at the end ok
+the whole file ok
+unlink ok
+files append ok

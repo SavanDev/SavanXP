@@ -979,6 +979,9 @@ int main(int argc, char **argv) {
         /* O_CREAT | O_EXCL (VFS-D exclusive creation). */
         char *exclusive[] = {"/fixtures/files", "exclusive", "/work"};
         run("files-exclusive", exclusive, 3);
+        /* O_APPEND: every write at the end (VFS-D append per write). */
+        char *append[] = {"/fixtures/files", "append", "/work"};
+        run("files-append", append, 3);
     }
     if (have_fixture("heap")) {
         /* heap maps and unmaps some 25 MiB of blocks. Each unmapped page

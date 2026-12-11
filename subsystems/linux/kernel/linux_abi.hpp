@@ -204,6 +204,7 @@ constexpr uint64_t kOpenCreate = 0100;
 constexpr uint64_t kOpenExclusive = 0200;
 constexpr uint64_t kOpenNoCtty = 0400;
 constexpr uint64_t kOpenTruncate = 01000;
+constexpr uint64_t kOpenAppend = 02000;
 constexpr uint64_t kOpenLargeFile = 0100000;
 constexpr uint64_t kOpenDirectory = 0200000;
 constexpr uint64_t kOpenCloseOnExec = 02000000;

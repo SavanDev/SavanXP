@@ -74,6 +74,9 @@ uint32_t exported_open_flags(const object::IoObject& file) {
     if ((file.open_flags & process::open_nonblock) != 0) {
         flags |= SAVANXP_OPEN_NONBLOCK;
     }
+    if ((file.open_flags & process::open_append) != 0) {
+        flags |= SAVANXP_OPEN_APPEND;
+    }
     return flags;
 }
 
@@ -274,6 +277,14 @@ int fcntl_fd(process::Thread& self, uint64_t fd, uint64_t command, uint64_t valu
             file->open_flags &= ~process::open_nonblock;
             if ((value & SAVANXP_OPEN_NONBLOCK) != 0) {
                 file->open_flags |= process::open_nonblock;
+            }
+            // O_APPEND changes on a regular file only, as it opens with it.
+            if (file->kind == process::HandleKind::vnode && file->node != nullptr &&
+                file->node->type == vfs::NodeType::file) {
+                file->open_flags &= ~process::open_append;
+                if ((value & SAVANXP_OPEN_APPEND) != 0) {
+                    file->open_flags |= process::open_append;
+                }
             }
             return 0;
         default:

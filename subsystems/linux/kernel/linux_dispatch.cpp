@@ -692,10 +692,10 @@ const char* host_pty_path(const char* path) {
 }
 
 // open(path, flags, mode): a regular file under the guest root. The access
-// mode, O_DIRECTORY, O_CREAT, O_EXCL, O_TRUNC and O_CLOEXEC (kept for exec, L7) are honoured;
-// O_LARGEFILE is always true; a session leader can acquire a PTY unless it asks for O_NOCTTY.
-// Any other flag is refused rather than half done: O_APPEND needs every
-// write at the end, not only the first.
+// mode, O_DIRECTORY, O_CREAT, O_EXCL, O_TRUNC, O_APPEND (every write at the
+// end) and O_CLOEXEC (kept for exec, L7) are honoured; O_LARGEFILE is always
+// true; a session leader can acquire a PTY unless it asks for O_NOCTTY. Any
+// other flag is refused rather than half done.
 int64_t linux_open(process::Process& proc, const process::SavedContext* context) {
     ProcessState* const state = descriptors_of(proc);
     if (state == nullptr) {
@@ -703,7 +703,7 @@ int64_t linux_open(process::Process& proc, const process::SavedContext* context)
     }
     const uint64_t flags = context->rsi;
     const uint64_t honoured = abi::kOpenAccessMode | abi::kOpenCreate | abi::kOpenExclusive | abi::kOpenTruncate |
-                              abi::kOpenLargeFile | abi::kOpenNoCtty | abi::kOpenCloseOnExec |
+                              abi::kOpenAppend | abi::kOpenLargeFile | abi::kOpenNoCtty | abi::kOpenCloseOnExec |
                               abi::kOpenDirectory | abi::kOpenNonblock;
     if ((flags & ~honoured) != 0) {
         report_unsupported(proc, abi::kSysOpen, "open flag");
@@ -732,6 +732,9 @@ int64_t linux_open(process::Process& proc, const process::SavedContext* context)
     }
     if ((flags & abi::kOpenTruncate) != 0) {
         open_flags |= SAVANXP_OPEN_TRUNCATE;
+    }
+    if ((flags & abi::kOpenAppend) != 0) {
+        open_flags |= SAVANXP_OPEN_APPEND;
     }
 
     if (flags & abi::kOpenNonblock) open_flags |= SAVANXP_OPEN_NONBLOCK;
@@ -1189,13 +1192,23 @@ int64_t linux_fcntl(process::Process& proc, const process::SavedContext* c) {
                                                              : abi::kOpenWriteOnly)
                     : abi::kOpenReadOnly) |
                (file->open_flags & process::open_nonblock ? abi::kOpenNonblock : 0) |
+               (file->open_flags & process::open_append ? abi::kOpenAppend : 0) |
                abi::kOpenLargeFile;
     }
     if (c->rsi == abi::kFcntlSetFl) {
-        if (c->rdx & ~(abi::kOpenAccessMode | abi::kOpenNonblock | abi::kOpenLargeFile)) {
+        if (c->rdx & ~(abi::kOpenAccessMode | abi::kOpenNonblock | abi::kOpenAppend | abi::kOpenLargeFile)) {
             return -abi::kEINVAL;
         }
         set_nonblocking(proc, *d, c->rdx & abi::kOpenNonblock);
+        // O_APPEND changes on a regular file only; elsewhere Linux ignores it.
+        if (!(d->flags & kDescriptorSocket)) {
+            auto* file = process::io_object_of(proc, d->handle_plus_one - 1);
+            if (file && file->kind == process::HandleKind::vnode && file->node &&
+                file->node->type == vfs::NodeType::file) {
+                file->open_flags = (file->open_flags & ~static_cast<uint32_t>(process::open_append)) |
+                                   (c->rdx & abi::kOpenAppend ? static_cast<uint32_t>(process::open_append) : 0u);
+            }
+        }
         return 0;
     }
     report_unsupported(proc, abi::kSysFcntl, "fcntl command");
