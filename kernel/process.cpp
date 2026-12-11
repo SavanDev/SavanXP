@@ -446,7 +446,7 @@ bool read_image_from_vnode(void* context, uint64_t offset, void* destination, si
     if (size == 0) {
         return true;
     }
-    return vfs::read(*source->node, offset, destination, size) == size;
+    return vfs::read(*source->node, offset, destination, size).length == size;
 }
 
 // Prepara el origen. No reserva memoria: el camino de disco lee por demanda y

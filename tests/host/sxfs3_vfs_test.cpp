@@ -148,7 +148,7 @@ vfs::Vnode* open_path(const char* path, uint32_t flags = SAVANXP_OPEN_READ) {
 bool reads(vfs::Vnode* node, const char* expected) {
     char buffer[64] = {};
     const size_t length = strlen(expected);
-    return node != nullptr && node->size == length && vfs::read(*node, 0, buffer, sizeof(buffer)) == length &&
+    return node != nullptr && node->size == length && vfs::read(*node, 0, buffer, sizeof(buffer)).length == length &&
            memcmp(buffer, expected, length) == 0;
 }
 
@@ -296,6 +296,30 @@ void run_symlinks() {
           "a link reloaded from the volume still works");
 }
 
+// A transfer that stops part of the way (VFS-A): a write larger than the
+// space left moves what fits and reports it with no error; the next one moves
+// nothing and returns ENOSPC itself, with no last_error() to read.
+void run_short_write() {
+    printf("a write cut short by a full volume\n");
+    const size_t size = static_cast<size_t>(kBlocks) * SXFS3_BLOCK_SIZE;
+    uint8_t* bytes = static_cast<uint8_t*>(calloc(size, 1));
+    vfs::Vnode* big = open_path("/big.bin", SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE);
+    if (!check(bytes != nullptr && big != nullptr, "a file to fill the volume")) {
+        free(bytes);
+        return;
+    }
+    const vfs::Transfer first = vfs::write(*big, 0, bytes, size, false);
+    check(first.length != 0 && first.length < size && first.error == 0 && big->size == first.length,
+          "the write moves what fits, with no error");
+    const vfs::Transfer second = vfs::write(*big, first.length, bytes, size, false);
+    check(second.length == 0 && second.error == SX_ENOSPC, "the next one moves nothing: ENOSPC");
+    char head[4] = {};
+    const vfs::Transfer read = vfs::read(*big, first.length - 2u, head, sizeof(head));
+    check(read.length == 2 && read.error == 0, "a read across the end returns the bytes that are there");
+    check(vfs::unlink(kSystem, "/big.bin") == 0, "the file that filled it can be deleted");
+    free(bytes);
+}
+
 void run() {
     printf("hard links through the VFS\n");
     vfs::Vnode* a = open_path("/docs/a.txt");
@@ -309,7 +333,7 @@ void run() {
     check(vfs::lookup("/docs/b.txt", looked) == 0 && looked == a, "lookup finds the object");
 
     vfs::Vnode* writer = open_path("/docs/b.txt", SAVANXP_OPEN_WRITE);
-    check(writer == a && vfs::write(*writer, 0, "ALPHA-LONGER", 12, true) == 12, "a write through one name");
+    check(writer == a && vfs::write(*writer, 0, "ALPHA-LONGER", 12, true).length == 12, "a write through one name");
     check(reads(open_path("/other/c.txt"), "ALPHA-LONGER"), "is seen through another");
 
     // A rename over one name of the file: the file keeps its others.
@@ -343,6 +367,7 @@ void run() {
           "the tree still answers after a trim");
 
     run_symlinks();
+    run_short_write();
 
     check(fs::sync(g_mount), "sync");
     sxfs3_text report = {};

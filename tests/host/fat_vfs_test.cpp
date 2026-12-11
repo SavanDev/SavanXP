@@ -153,7 +153,7 @@ bool reads(const char* path, const char* expected) {
     vfs::Vnode* node = vfs::open(kSystem, path, SAVANXP_OPEN_READ, 0);
     char buffer[64] = {};
     const size_t length = strlen(expected);
-    return node != nullptr && node->size == length && vfs::read(*node, 0, buffer, length) == length &&
+    return node != nullptr && node->size == length && vfs::read(*node, 0, buffer, length).length == length &&
            memcmp(buffer, expected, length) == 0;
 }
 
@@ -185,7 +185,7 @@ void names_fold_case(uint8_t* image) {
 
     vfs::Vnode* created = vfs::open(kSystem, "/boot/DOCS/sub/New.txt", SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE, 0644);
     check(spelled(created, "/boot/Docs/Sub/New.txt"), "a new name keeps the directories' spelling");
-    check(created != nullptr && vfs::write(*created, 0, "new", 3, false) == 3 && reads("/boot/docs/sub/new.txt", "new"),
+    check(created != nullptr && vfs::write(*created, 0, "new", 3, false).length == 3 && reads("/boot/docs/sub/new.txt", "new"),
           "and is written and read through any spelling");
     check(mkdir_node(kSystem, "/boot/docs/SUB/Deeper", 0755) != nullptr &&
               spelled(vfs::resolve("/boot/docs/sub/deeper"), "/boot/Docs/Sub/Deeper"),
@@ -229,7 +229,7 @@ void long_paths(uint8_t* image) {
     check(made && strlen(path) > 300, "six directories deep, past 300 bytes");
     strcat(path, "/bottom.txt");
     vfs::Vnode* bottom = vfs::open(kSystem, path, SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE, 0644);
-    check(bottom != nullptr && vfs::write(*bottom, 0, "deep", 4, false) == 4 && reads(path, "deep"),
+    check(bottom != nullptr && vfs::write(*bottom, 0, "deep", 4, false).length == 4 && reads(path, "deep"),
           "a file at the bottom is written and read");
 
     snprintf(level, sizeof(level), "/level-%d-%052d", 0, 0);
@@ -268,7 +268,7 @@ void long_names(uint8_t* image) {
     name[255] = '\0';
     snprintf(path, sizeof(path), "/boot/%s", name);
     vfs::Vnode* longest = vfs::open(kSystem, path, SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE, 0644);
-    check(longest != nullptr && strlen(longest->name) == 255 && vfs::write(*longest, 0, "255", 3, false) == 3,
+    check(longest != nullptr && strlen(longest->name) == 255 && vfs::write(*longest, 0, "255", 3, false).length == 3,
           "a 255-byte name is created");
     name[255] = 'n';
     name[256] = '\0';
@@ -281,7 +281,7 @@ void long_names(uint8_t* image) {
     check(mkdir_node(kSystem, kMiddle, 0755) != nullptr, "a long directory name");
     snprintf(path, sizeof(path), "%s/inside.txt", kMiddle);
     vfs::Vnode* inside = vfs::open(kSystem, path, SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE, 0644);
-    check(inside != nullptr && vfs::write(*inside, 0, "in", 2, false) == 2, "with a file inside");
+    check(inside != nullptr && vfs::write(*inside, 0, "in", 2, false).length == 2, "with a file inside");
 
     check((vfs::rename(kSystem, "/boot/Docs/ReadMe.txt",
                       "/boot/Docs/ReadMe, renamed to a name far longer than the slot keeps in place.txt") == 0),

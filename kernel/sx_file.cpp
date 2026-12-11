@@ -28,13 +28,6 @@ constexpr size_t kFileWriteChunk = 64u * 1024u;
 // command on SxFS (128 sectors), where a 256-byte piece was half a sector.
 constexpr size_t kFileReadChunk = 64u * 1024u;
 
-// A read or a write is I/O, whose failure the VFS still leaves in
-// last_error(); path operations return theirs.
-sx_status last_vfs_error(sx_status fallback) {
-    const int error = vfs::last_error();
-    return error != 0 ? static_cast<sx_status>(error) : fallback;
-}
-
 bool is_open_regular_file(const object::IoObject& file) {
     return file.kind == process::HandleKind::vnode && file.node != nullptr &&
            file.node->type == vfs::NodeType::file;
@@ -123,10 +116,11 @@ IoResult read_file(process::Process& proc, object::IoObject& file, uint64_t user
     while (result.length < count) {
         const size_t remaining = count - result.length;
         const size_t step = remaining < scratch_size ? remaining : scratch_size;
-        const size_t consumed = vfs::read(*file.node, file.offset, scratch, step);
+        const vfs::Transfer transfer = vfs::read(*file.node, file.offset, scratch, step);
+        const size_t consumed = transfer.length;
         if (consumed == 0) {
-            // 0 is the end of the file unless the VFS says it was an error.
-            result.status = last_vfs_error(kStatusOk);
+            // The end of the file, or the failure the read returned.
+            result.status = static_cast<sx_status>(transfer.error);
             break;
         }
         if (!process::write_to_process_memory(proc, user_buffer + result.length, scratch, consumed)) {
@@ -166,14 +160,17 @@ IoResult write_file(process::Process& proc, object::IoObject& file, uint64_t use
             result.status = SX_EINVAL;
             break;
         }
-        const size_t produced = vfs::write(*file.node, file.offset, scratch, step, false);
+        const vfs::Transfer written = vfs::write(*file.node, file.offset, scratch, step, false);
+        const size_t produced = written.length;
         if (produced == 0) {
-            result.status = last_vfs_error(SX_EIO);
+            result.status = written.error != 0 ? static_cast<sx_status>(written.error) : SX_EIO;
             break;
         }
         file.offset += produced;
         result.length += produced;
-        if (produced < step) {
+        if (produced < step || written.error != 0) {
+            // A short write; a failure after some bytes stays with them.
+            result.status = static_cast<sx_status>(written.error);
             break;
         }
     }

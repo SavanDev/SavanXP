@@ -421,9 +421,9 @@ int write_time_config(const char* tz, uint32_t rtc_mode, int32_t rtc_offset) {
     pos = append_str(buf, pos, sizeof(buf), off_buf);
     pos = append_str(buf, pos, sizeof(buf), "\n");
 
-    if (vfs::write(*node, 0, buf, pos, true) != pos) {
-        const int err = vfs::last_error();
-        return sx::negative_error(static_cast<sx_status>(err != 0 ? err : SX_EIO));
+    const vfs::Transfer written = vfs::write(*node, 0, buf, pos, true);
+    if (written.length != pos) {
+        return sx::negative_error(static_cast<sx_status>(written.error != 0 ? written.error : SX_EIO));
     }
 
     const size_t mount = fs::owner_of(kTimeConfigPath);
@@ -582,7 +582,7 @@ void initialize_timezone(bool disk_mounted) {
         vfs::Vnode* node = vfs::open(cred::system(), kTimeConfigPath, 0, 0);
         if (node != nullptr && node->type == vfs::NodeType::file) {
             char buf[256] = {};
-            const size_t n = vfs::read(*node, 0, buf, sizeof(buf) - 1);
+            const size_t n = vfs::read(*node, 0, buf, sizeof(buf) - 1).length;
             buf[n] = '\0';
 
             char parsed_tz[SAVANXP_TZ_CAPACITY] = "UTC0";

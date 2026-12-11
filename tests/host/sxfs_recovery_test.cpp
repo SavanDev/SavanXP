@@ -190,7 +190,7 @@ bool path_reads(const char* path, const void* expected, size_t size) {
     char buffer[256] = {};
     vfs::Vnode* node = vfs::open(kSystem, path, SAVANXP_OPEN_READ, 0);
     return node != nullptr && node->size == size && size <= sizeof(buffer) &&
-        vfs::read(*node, 0, buffer, size) == size && memcmp(buffer, expected, size) == 0;
+        vfs::read(*node, 0, buffer, size).length == size && memcmp(buffer, expected, size) == 0;
 }
 
 // A few mutations, each its own transaction: whichever the cut lands in, the

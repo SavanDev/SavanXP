@@ -676,7 +676,6 @@ process::SavedContext* linux_readv(process::Thread& self, process::SavedContext*
     return c;
 }
 
-int64_t vfs_failure();
 int64_t vfs_failure(int error);
 
 // Lift only these exact, normalized names out of the guest tree. In
@@ -893,11 +892,6 @@ int64_t linux_lseek(process::Process& proc, const process::SavedContext* context
 // success, even when it said nothing.
 int64_t vfs_failure(int error) {
     return error > 0 ? -static_cast<int64_t>(error) : -abi::kENOENT;
-}
-
-// The same for I/O, whose failure the VFS still leaves in last_error().
-int64_t vfs_failure() {
-    return vfs_failure(vfs::last_error());
 }
 
 // struct stat of a node. Times are the modification time, the only one
@@ -1253,9 +1247,10 @@ process::SavedContext* linux_sendfile(process::Thread& self, process::SavedConte
         return c;
     }
     char bytes[kPage];
-    size_t count = vfs::read(*file->node, file->offset, bytes, c->r10 < kPage ? c->r10 : kPage);
+    const vfs::Transfer got = vfs::read(*file->node, file->offset, bytes, c->r10 < kPage ? c->r10 : kPage);
+    const size_t count = got.length;
     if (!count) {
-        set_result(c, vfs::last_error() ? vfs_failure() : 0);
+        set_result(c, got.error ? vfs_failure(got.error) : 0);
         return c;
     }
     uint64_t page = 0;
@@ -1465,7 +1460,7 @@ int64_t linux_mmap(process::Process& proc, const process::SavedContext* context)
             return -abi::kENODEV;
         }
         auto read = [](void* node, uint64_t position, void* buffer, size_t count) {
-            return vfs::read(*static_cast<vfs::Vnode*>(node), position, buffer, count) == count;
+            return vfs::read(*static_cast<vfs::Vnode*>(node), position, buffer, count).length == count;
         };
         status = vm::map_private_file(proc.address_space, where, size, access, placement, read,
                                       file->node, file->node->size, offset);
@@ -3159,7 +3154,7 @@ bool linux_interpreter_source(void* credentials, const char* guest, elf::Interpr
     source.read = [](void* context, uint64_t offset, void* buffer, size_t count) {
         auto& file = *static_cast<vfs::Vnode*>(context);
         return offset <= file.size && count <= file.size - offset &&
-               vfs::read(file, offset, buffer, count) == count;
+               vfs::read(file, offset, buffer, count).length == count;
     };
     return true;
 }

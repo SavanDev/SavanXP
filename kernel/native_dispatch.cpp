@@ -330,10 +330,11 @@ int native_write_file(Thread& self, uint64_t user_path, uint64_t user_bytes, siz
     if (count == 0) {
         const int emptied = vfs::truncate(proc.credentials, path, 0);
         if (emptied != 0) return sx::negative_error(static_cast<sx_status>(emptied));
-    } else if (vfs::write(*node, 0, bytes, count, true) != count) {
-        // A write is I/O: its failure is still read from last_error().
-        const int error = vfs::last_error();
-        return sx::negative_error(static_cast<sx_status>(error != 0 ? error : SX_EIO));
+    } else {
+        const vfs::Transfer written = vfs::write(*node, 0, bytes, count, true);
+        if (written.length != count) {
+            return sx::negative_error(static_cast<sx_status>(written.error != 0 ? written.error : SX_EIO));
+        }
     }
     return sync_volume_of(self, path);
 }

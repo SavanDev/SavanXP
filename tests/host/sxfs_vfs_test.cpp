@@ -154,7 +154,7 @@ vfs::Vnode* create(const char* path) {
 bool node_reads(vfs::Vnode* node, const void* expected, size_t size) {
     char buffer[256] = {};
     return node != nullptr && node->size == size && size <= sizeof(buffer) &&
-        vfs::read(*node, 0, buffer, size) == size && memcmp(buffer, expected, size) == 0;
+        vfs::read(*node, 0, buffer, size).length == size && memcmp(buffer, expected, size) == 0;
 }
 
 bool path_reads(const char* path, const void* expected, size_t size) {
@@ -206,30 +206,36 @@ void case_errors_are_precise(uint8_t* image) {
     static uint8_t chunk[64u * 1024u];
     memset(chunk, 0x33, sizeof(chunk));
     size_t offset = 0;
-    size_t wrote = 0;
-    while (big != nullptr && (wrote = vfs::write(*big, offset, chunk, sizeof(chunk), false)) == sizeof(chunk)) {
-        offset += wrote;
+    vfs::Transfer wrote = {0, 0};
+    while (big != nullptr && (wrote = vfs::write(*big, offset, chunk, sizeof(chunk), false)).length == sizeof(chunk)) {
+        offset += wrote.length;
     }
-    check(big != nullptr && wrote == 0 && vfs::last_error() == SX_ENOSPC, "write on a full volume: ENOSPC");
+    check(big != nullptr && wrote.length == 0 && wrote.error == SX_ENOSPC, "write on a full volume: ENOSPC");
     check((vfs::unlink(kSystem, "/big.bin") == 0), "the file that filled it can be deleted");
 
     // A device that stops writing is EIO, not "no space".
     vfs::Vnode* file = create("/io.txt");
     hoststub::fail_next_writes(1);
-    check(file != nullptr && vfs::write(*file, 0, "abc", 3, false) == 0 && vfs::last_error() == SX_EIO,
-          "write on a failing device: EIO");
-    check(file != nullptr && vfs::write(*file, 0, "abc", 3, false) == 3, "the next write goes through");
+    const vfs::Transfer failed = file != nullptr ? vfs::write(*file, 0, "abc", 3, false) : vfs::Transfer{1, 0};
+    check(failed.length == 0 && failed.error == SX_EIO, "write on a failing device: EIO");
+    check(file != nullptr && vfs::write(*file, 0, "abc", 3, false).length == 3, "the next write goes through");
 
     // A read the device fails is an error, where it used to be an end of file.
     vfs::Vnode* hello = open_read("/docs/hello.txt");
     char buffer[32] = {};
     hoststub::fail_reads(true);
-    const size_t got = hello != nullptr ? vfs::read(*hello, 0, buffer, sizeof(kHello) - 1u) : 1;
-    const int read_error = vfs::last_error();
+    const vfs::Transfer got = hello != nullptr ? vfs::read(*hello, 0, buffer, sizeof(kHello) - 1u) : vfs::Transfer{1, 0};
     hoststub::fail_reads(false);
-    check(got == 0 && read_error == SX_EIO, "read on a failing device: 0 bytes and EIO");
-    check(hello != nullptr && vfs::read(*hello, sizeof(kHello) - 1u, buffer, 4) == 0 && vfs::last_error() == 0,
-          "read at the end of the file: 0 bytes and no error");
+    check(got.length == 0 && got.error == SX_EIO, "read on a failing device: 0 bytes and EIO");
+    const vfs::Transfer at_end =
+        hello != nullptr ? vfs::read(*hello, sizeof(kHello) - 1u, buffer, 4) : vfs::Transfer{1, 0};
+    check(at_end.length == 0 && at_end.error == 0, "read at the end of the file: 0 bytes and no error");
+    // A read or a write returns its result and leaves last_error() alone.
+    check(vfs::resolve("/docs/missing.txt") == nullptr && vfs::last_error() == SX_ENOENT, "a lookup that fails");
+    check(hello != nullptr && vfs::read(*hello, 0, buffer, 4).length == 4 && file != nullptr &&
+              vfs::write(*file, 0, "abc", 3, false).length == 3 && vfs::last_error() == SX_ENOENT,
+          "a read and a write leave last_error() as they found it");
+
 
     check(volume_is_clean(), "fscheck finds nothing");
     hoststub::detach_device();
@@ -256,7 +262,7 @@ void case_rename_replaces(uint8_t* image) {
 
     // The temporary-file update: write beside, then rename over.
     vfs::Vnode* temporary = create("/docs/other.txt.tmp");
-    check(temporary != nullptr && vfs::write(*temporary, 0, "v2\n", 3, false) == 3, "the new version is written beside");
+    check(temporary != nullptr && vfs::write(*temporary, 0, "v2\n", 3, false).length == 3, "the new version is written beside");
     check((vfs::rename(kSystem, "/docs/other.txt.tmp", "/docs/other.txt") == 0), "and renamed over the old one");
     check(path_reads("/docs/other.txt", "v2\n", 3) && gone("/docs/other.txt.tmp"), "one name, the new contents");
 
@@ -281,17 +287,17 @@ void case_unlinked_file_lives_while_held(uint8_t* image) {
     check((vfs::unlink(kSystem, "/docs/hello.txt") == 0), "unlink of an open file succeeds");
     check(gone("/docs/hello.txt"), "the name is gone");
     check(node_reads(handle, kHello, sizeof(kHello) - 1u), "the handle still reads the contents");
-    check(handle != nullptr && vfs::write(*handle, 0, "HELLO", 5, false) == 5 &&
-              vfs::read(*handle, 0, image /*scratch*/, 0) == 0,
+    check(handle != nullptr && vfs::write(*handle, 0, "HELLO", 5, false).length == 5 &&
+              vfs::read(*handle, 0, image /*scratch*/, 0).length == 0,
           "the handle still writes");
     check(report_of().pending_deletions == 1 && report_of().clean(), "fscheck: one pending deletion, no finding");
     check(report_of().files == start.files - 1u, "the tree has one file fewer");
 
     // The name is free for a new file, which is not the old one.
     vfs::Vnode* again = create("/docs/hello.txt");
-    check(again != nullptr && again != handle && vfs::write(*again, 0, "new", 3, false) == 3, "the name is reused");
+    check(again != nullptr && again != handle && vfs::write(*again, 0, "new", 3, false).length == 3, "the name is reused");
     char buffer[8] = {};
-    check(handle != nullptr && vfs::read(*handle, 0, buffer, 5) == 5 && memcmp(buffer, "HELLO", 5) == 0,
+    check(handle != nullptr && vfs::read(*handle, 0, buffer, 5).length == 5 && memcmp(buffer, "HELLO", 5) == 0,
           "the old handle still sees the old file");
 
     let_go(handle);
@@ -466,7 +472,7 @@ void case_churn_reuses_nodes(uint8_t* image) {
     int done = 0;
     for (; done < kRounds; ++done) {
         vfs::Vnode* node = create("/churn.tmp");
-        if (node == nullptr || vfs::write(*node, 0, "x", 1, false) != 1) {
+        if (node == nullptr || vfs::write(*node, 0, "x", 1, false).length != 1) {
             break;
         }
         // Alternate the two ways a name goes: unlink, and a replacing rename.
@@ -495,12 +501,12 @@ void case_content_generation_moves(uint8_t* image) {
         return;
     }
     uint32_t generation = node->content_generation;
-    check(vfs::write(*node, 0, "J", 1, false) == 1 && node->content_generation != generation, "a write moves it");
+    check(vfs::write(*node, 0, "J", 1, false).length == 1 && node->content_generation != generation, "a write moves it");
     generation = node->content_generation;
     check((vfs::truncate(kSystem, "/docs/hello.txt", 2) == 0) && node->content_generation != generation, "a truncate moves it");
     generation = node->content_generation;
     char buffer[4] = {};
-    check(vfs::read(*node, 0, buffer, 2) == 2 && node->content_generation == generation, "a read does not");
+    check(vfs::read(*node, 0, buffer, 2).length == 2 && node->content_generation == generation, "a read does not");
 
     // A slot that is reused does not start over at a generation it had.
     check((vfs::unlink(kSystem, "/docs/hello.txt") == 0), "the file is deleted");
@@ -524,14 +530,14 @@ void case_file_size_limit(uint8_t* image) {
     }
     const size_t size = node->size;
     check(vfs::max_file_size(*node) == 0xffffffffull, "SxFS v2 holds 32-bit sizes");
-    check(vfs::write(*node, 0xffffffffull, "x", 1, false) == 0 && vfs::last_error() == SX_EFBIG,
-          "a write that starts at the limit is EFBIG");
-    check(vfs::write(*node, 0x100000005ull, "x", 1, false) == 0 && vfs::last_error() == SX_EFBIG,
-          "a write past 4 GiB is EFBIG, not a write at offset 5");
+    const vfs::Transfer at_limit = vfs::write(*node, 0xffffffffull, "x", 1, false);
+    check(at_limit.length == 0 && at_limit.error == SX_EFBIG, "a write that starts at the limit is EFBIG");
+    const vfs::Transfer past = vfs::write(*node, 0x100000005ull, "x", 1, false);
+    check(past.length == 0 && past.error == SX_EFBIG, "a write past 4 GiB is EFBIG, not a write at offset 5");
     check((vfs::truncate(kSystem, "/docs/hello.txt", 0x100000000ull) != 0) && vfs::last_error() == SX_EFBIG,
           "a size past the limit is EFBIG");
     char buffer[8] = {};
-    check(node->size == size && vfs::read(*node, 0, buffer, 5) == 5 && memcmp(buffer, "hello", 5) == 0,
+    check(node->size == size && vfs::read(*node, 0, buffer, 5).length == 5 && memcmp(buffer, "hello", 5) == 0,
           "the refused calls left the file alone");
     hoststub::detach_device();
 }
@@ -541,7 +547,7 @@ void case_file_size_limit(uint8_t* image) {
 // synchronize. Returns how many of the four steps completed.
 int durable_update() {
     vfs::Vnode* node = create("/docs/hello.tmp");
-    if (node == nullptr || vfs::write(*node, 0, kOther, sizeof(kOther) - 1u, false) != sizeof(kOther) - 1u) {
+    if (node == nullptr || vfs::write(*node, 0, kOther, sizeof(kOther) - 1u, false).length != sizeof(kOther) - 1u) {
         return 0;
     }
     if (!fs::sync_all_deferred()) {
@@ -631,7 +637,7 @@ bool append_pattern(vfs::Vnode* node, int file) {
     for (size_t index = 0; index < kAppend; ++index) {
         chunk[index] = pattern_byte(file, offset + index);
     }
-    return vfs::write(*node, offset, chunk, kAppend, false) == kAppend;
+    return vfs::write(*node, offset, chunk, kAppend, false).length == kAppend;
 }
 
 bool holds_pattern(const char* path, int file, size_t size) {
@@ -642,7 +648,7 @@ bool holds_pattern(const char* path, int file, size_t size) {
     }
     for (size_t offset = 0; offset < size; offset += kAppend) {
         const size_t count = size - offset < kAppend ? size - offset : kAppend;
-        if (vfs::read(*node, offset, chunk, count) != count) {
+        if (vfs::read(*node, offset, chunk, count).length != count) {
             return false;
         }
         for (size_t index = 0; index < count; ++index) {

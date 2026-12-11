@@ -290,12 +290,18 @@ int set_mtime(const cred::Credentials& who, Vnode& node, uint64_t mtime);
 // whose driver stores them (SxFS) and in the in-memory tree, false where they
 // are synthesized (FAT, which refuses chmod).
 bool records_owners(const Vnode& node);
-// Bytes read; 0 at the end of the file AND on an error, which last_error()
-// tells apart: it is 0 after a read that hit no error.
-size_t read(Vnode& node, size_t offset, void* buffer, size_t count);
+// What a read or a write did: `length` bytes moved, then `error`, 0 or the
+// sx_status that stopped it. Reads and writes return it and leave
+// last_error() alone. A read of 0 bytes with no error is the end of the
+// file; a failure after some bytes moved keeps them in `length`.
+struct Transfer {
+    size_t length;
+    int error;
+};
+Transfer read(Vnode& node, size_t offset, void* buffer, size_t count);
 // A write that would end past max_file_size(node) is cut there, and one that
 // starts at or past it writes nothing and fails with EFBIG.
-size_t write(Vnode& node, size_t offset, const void* buffer, size_t count, bool truncate);
+Transfer write(Vnode& node, size_t offset, const void* buffer, size_t count, bool truncate);
 // The largest size and position a file can reach: its volume driver's limit
 // (fs::max_file_size), or INT64_MAX in memory and for a device, whose own
 // capacity is checked where bytes are stored.

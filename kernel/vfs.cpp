@@ -2243,14 +2243,13 @@ static bool do_rename(const cred::Credentials& who, const char* old_path, const 
     return true;
 }
 
-size_t read(Vnode& node, size_t offset, void* buffer, size_t count) {
-    g_last_error = 0;
+Transfer read(Vnode& node, size_t offset, void* buffer, size_t count) {
     if (node.type != NodeType::file || buffer == nullptr || count == 0) {
-        return 0;
+        return {0, 0};
     }
 
     if (offset >= node.size) {
-        return 0;
+        return {0, 0};
     }
 
     const size_t available = node.size - offset;
@@ -2258,21 +2257,20 @@ size_t read(Vnode& node, size_t offset, void* buffer, size_t count) {
     switch (node.backend) {
         case Backend::memory:
             if (node.data == nullptr) {
-                return 0;
+                return {0, 0};
             }
             memcpy(buffer, static_cast<const uint8_t*>(node.data) + offset, to_copy);
-            return to_copy;
+            return {to_copy, 0};
         case Backend::volume: {
             const fs::Status status = node.volume_driver->read(node, offset, buffer, to_copy);
             if (!fs::ok(status)) {
                 // Not the end of the file: the caller must not take it for one.
-                g_last_error = fs::error_of(status);
-                return 0;
+                return {0, fs::error_of(status)};
             }
-            return to_copy;
+            return {to_copy, 0};
         }
         default:
-            return 0;
+            return {0, 0};
     }
 }
 
@@ -2283,18 +2281,15 @@ uint64_t max_file_size(const Vnode& node) {
     return 0x7fffffffffffffffull;
 }
 
-size_t write(Vnode& node, size_t offset, const void* buffer, size_t count, bool truncate) {
-    g_last_error = SX_EINVAL;
+Transfer write(Vnode& node, size_t offset, const void* buffer, size_t count, bool truncate) {
     if (node.type != NodeType::file || !node.writable) {
-        g_last_error = SX_EBADF;
-        return 0;
+        return {0, SX_EBADF};
     }
 
     switch (node.backend) {
         case Backend::memory: {
             if (node.data == nullptr || buffer == nullptr) {
-                g_last_error = SX_EBADF;
-                return 0;
+                return {0, SX_EBADF};
             }
             if (truncate) {
                 node.size = 0;
@@ -2302,8 +2297,7 @@ size_t write(Vnode& node, size_t offset, const void* buffer, size_t count, bool 
             }
 
             if (offset > kDynamicFileCapacity) {
-                g_last_error = SX_ENOSPC;
-                return 0;
+                return {0, SX_ENOSPC};
             }
 
             const size_t available = kDynamicFileCapacity - offset;
@@ -2315,21 +2309,19 @@ size_t write(Vnode& node, size_t offset, const void* buffer, size_t count, bool 
                 node.size = new_size;
             }
             ++node.content_generation;
-            return to_copy;
+            return {to_copy, 0};
         }
         case Backend::volume: {
             size_t written = 0;
             if (node.volume_driver->write == nullptr) {
-                g_last_error = kNoWriteOperation;
-                return 0;
+                return {0, kNoWriteOperation};
             }
             // The format's own limit, checked here so the driver is never
             // handed an end it would have to narrow.
             const uint64_t limit = fs::max_file_size(*node.volume_driver);
             const uint64_t start = truncate ? 0 : static_cast<uint64_t>(offset);
             if (count != 0 && start >= limit) {
-                g_last_error = SX_EFBIG;
-                return 0;
+                return {0, SX_EFBIG};
             }
             if (static_cast<uint64_t>(count) > limit - start) {
                 count = static_cast<size_t>(limit - start);
@@ -2337,15 +2329,10 @@ size_t write(Vnode& node, size_t offset, const void* buffer, size_t count, bool 
             const fs::Status status = node.volume_driver->write(node, offset, buffer, count, truncate, written);
             // A truncating write may have emptied the file before it failed.
             ++node.content_generation;
-            if (!fs::ok(status) && written == 0) {
-                g_last_error = fs::error_of(status);
-                return 0;
-            }
-            return written;
+            return {written, fs::ok(status) ? 0 : fs::error_of(status)};
         }
         default:
-            g_last_error = SX_EINVAL;
-            return 0;
+            return {0, SX_EINVAL};
     }
 }
 

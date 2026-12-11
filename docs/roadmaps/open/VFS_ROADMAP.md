@@ -1,13 +1,13 @@
 # VFS — the shared filesystem foundation
 
 > **Status: open.** The current VFS, mount registry, handles and drivers are
-> implemented. No phase below is complete; SxFS v2 (closed) and the first SUN
-> file calls landed the parts listed under "Where each phase stands".
+> implemented. VFS-A is complete; no other phase is. SxFS v2 (closed) and the
+> first SUN file calls landed the parts listed under "Where each phase stands".
 > This roadmap is independent of on-disk format versions. Most groundwork can
 > land on SxFS v2 and FAT; larger SxFS v3 volumes must not outgrow the common
 > layer's ability to name, open, cache and release their objects.
 >
-> Last checked against the tree on 2026-12-10, after VFS-A step 5.
+> Last checked against the tree on 2026-12-11, after VFS-A step 6.
 
 The goal is one filesystem foundation for SUN, current POSIX, planned Linux and
 Win32, and future filesystem drivers. Keep the existing separation: `vfs::`
@@ -43,7 +43,7 @@ The implementation baseline is `kernel/vfs.cpp`, `kernel/fs.cpp`, their headers,
 | Object identity | `Vnode` includes one name and parent, coupling the file with its location; caches key on the vnode plus `content_generation`, which never repeats across slot reuse |
 | Open lifetime | `IoObject` has references, offset and flags; drivers get `open`/`close` at a vnode's first and last holder (FAT keeps a FatFs file open between them) and `release` for the last holder of an unlinked file, but nothing per opening |
 | Holders | Counted on the vnode (`Vnode::references`, `vfs::retain`/`release`/`is_held`) by open handles, file-backed sections and POSIX's current directory (a retained vnode, whose path is rebuilt with `vfs::path_of` and follows renames). Directory cursors are held through their handle; there are no name caches yet |
-| Errors | Driver operations return `fs::Status` and a failed read is an error, not EOF; handle I/O returns `sx::IoResult` (status and length), but path operations and `vfs::read`/`vfs::write` themselves still report through the global `vfs::last_error()` |
+| Errors | Driver operations return `fs::Status` and a failed read is an error, not EOF; handle I/O returns `sx::IoResult` (status and length); path operations return their `sx_status` and `vfs::read`/`vfs::write` a `vfs::Transfer` (length and error). `vfs::last_error()` remains for the calls that hand back a node or `bool` without a form that returns it |
 | Paths | 255-byte names (up to 47 bytes in the node's slot, longer on the heap), 1023-byte paths of up to 64 components (`vfs::PathBuffer` keeps them off the kernel stack), lexical normalization and linear child lookup; symbolic links followed during the walk (at most 40, `ELOOP`), with no-follow for the operations on the link itself |
 | Name comparison | By the directory's driver (`fs::Driver::same_name`), byte for byte without one; FAT folds case as FatFs does. No 8.3 short-name aliases |
 | Directories | Volume directories are published as memory vnodes; a directory handle lists through a VFS cursor (`vfs::DirCursor`) that changes to the directory move instead of break |
@@ -68,7 +68,7 @@ starts. A driver test that stubs the VFS does not qualify the real VFS path.
 
 | Phase | Landed | Still open |
 | --- | --- | --- |
-| VFS-A | `fs::Status` from every driver operation; read errors distinct from EOF; `sxn_open_file`/`sxn_read` and `sxn_write_file` with their consumers and `nativetest` assertions; one open/read/write/seek/close path in `sx::` (`kernel/sx_file.cpp`) with `sx::IoResult`, called by native dispatch and POSIX translation (step 1); the native seek, size, query and rmdir (slice 31); 64-bit positions and sizes through seek and stat, with each driver's limit reported (step 2); path operations return their result (step 4); a file's modification time (`sxn_set_file_time`, `futimens`, step 5); SxFS v3 stores sizes past 32 bits | Reads and writes still leave their failure in `vfs::last_error()` behind `sx::IoResult` |
+| VFS-A | `fs::Status` from every driver operation; read errors distinct from EOF; `sxn_open_file`/`sxn_read` and `sxn_write_file` with their consumers and `nativetest` assertions; one open/read/write/seek/close path in `sx::` (`kernel/sx_file.cpp`) with `sx::IoResult`, called by native dispatch and POSIX translation (step 1); the native seek, size, query and rmdir (slice 31); 64-bit positions and sizes through seek and stat, with each driver's limit reported (step 2); path operations return their result (step 4); a file's modification time (`sxn_set_file_time`, `futimens`, step 5); SxFS v3 stores sizes past 32 bits; reads and writes return their result (`vfs::Transfer`, step 6) | Nothing: done |
 | VFS-B | Unlink while open; `release` for the last holder; generation-checked slot reuse, held over 5000 create/delete rounds by `sxfs-vfs-test`; references counted on the vnode by handles and file-backed sections, replacing the holder probe; driver `open`/`close` at the first and last holder, with FAT keeping its file open; the POSIX current directory held; entries apart from file identity (hard links: several entries name one vnode, `vfs::install_volume_link`, `fs::Driver::unlink_name`), with SxFS v3 publishing its links and `sxfs3-vfs-test` over the real VFS; directory cursors hold their directory | Creating a hard link from a program (no SUN or POSIX consumer yet) |
 | VFS-C | Slice 1: directories published on demand (`vfs::install_volume_directory`, `fs::Driver::populate`/`forget`), FAT first. Slice 2: the bounded cache (`vfs::trim`). Slice 3: SxFS on demand; an SxFS tree larger than the pool is read whole in `sxfs-vfs-test`. Slice 4: name comparison by the driver, FAT case-insensitive; 1023-byte paths and 255-byte names (`fat-vfs-test`); `ENAMETOOLONG`. Slice 5a: enumeration cursors. Slice 6: symbolic links (`NodeType::symlink`, follow/no-follow, `ELOOP`; SxFS v3; SUN, POSIX and Linux calls) | Directory-relative resolution (5b) |
 | VFS-D | Replacing rename, `EXDEV`, `fsync` as the global barrier, the durable-update protocol cut at every sector on SxFS | Exclusive create, append per write, positioned I/O, per-file barriers, errors delivered to the writer, validation before every driver mutation |
@@ -103,7 +103,7 @@ for FAT rather than claiming that it stores native ownership.
 
 ## VFS-A — common I/O results and the native file surface
 
-**Done for paths; I/O results still carry `last_error()` inside.** Driver status results and read errors distinct
+**Done.** Driver status results and read errors distinct
 from EOF are in place, and SUN has its first two file calls. Move neutral file
 operations behind Sx, with SUN/POSIX translating their userland conventions.
 Both `native_open_file` and the POSIX open now build the `IoObject` with
@@ -168,13 +168,22 @@ Suggested order, each slice shippable alone:
    (resolve), `check_access`, `check_execute`, `normalize` and
    `next_entry` have forms that return it and hand back the node. Native
    dispatch, POSIX translation, the Linux subsystem and `sx::open_file` use
-   them and no longer read `vfs::last_error()` for a path operation; reads
-   and writes still do, inside `sx::IoResult`. `sxfs-vfs-test` and
-   `sxfs-recovery-test` assert the returned codes.
+   them and no longer read `vfs::last_error()` for a path operation.
+   `sxfs-vfs-test` and `sxfs-recovery-test` assert the returned codes.
 5. A file's modification time. **Done:** `fs::Driver::set_mtime` (SxFS v2
    and v3, FAT), `vfs::set_mtime`, SUN's `sxn_set_file_time` and POSIX's
    `futimens`/`utimensat`, with the copy engine as the consumer: a copy keeps
    its source's time ([slice 36](../../kernel/KERNEL_NATIVE_API.md#slice-36-a-files-last-write-time)).
+6. Reads and writes with their result. **Done:** `vfs::read` and
+   `vfs::write` return a `vfs::Transfer`, the bytes moved and the error
+   that stopped them, and leave `vfs::last_error()` alone. `sx::read_file`
+   and `write_file`, native dispatch, the section and image loaders, the
+   RTC settings file and Linux's `sendfile` take the error from it; a
+   write that fails after moving bytes keeps that error in `sx::IoResult`
+   beside them. `sxfs-vfs-test` asserts EIO, ENOSPC, EFBIG and end of file
+   from the result and that a read and a write leave `last_error()` as they
+   found it; `sxfs3-vfs-test` a write cut short by a full volume, then
+   ENOSPC.
 
 **Done when:** real VFS tests inject read/write errors, partial transfers and
 EOF without confusing them; seek beyond the signed 32-bit range round-trips

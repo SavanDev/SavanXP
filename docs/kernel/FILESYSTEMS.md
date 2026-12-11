@@ -162,8 +162,8 @@ Every operation that can fail returns an `fs::Status`: `ok`, `io_error`,
 a dead device and a refused name reach the program as different errors. The VFS's own path
 operations (`unlink`, `rmdir`, `rename`, `truncate`, `chmod`, `chown`,
 `set_mtime`, and the forms of `mkdir`, `open` and `lookup` that return it)
-hand that error back as their result; reads and writes still leave theirs in
-`vfs::last_error()`, behind `sx::IoResult`.
+hand that error back as their result, and `vfs::read`/`vfs::write` return a
+`vfs::Transfer`: the bytes moved and the error that stopped them.
 
 `read` and `refresh` are required. A driver without them is refused at
 registration.
@@ -177,7 +177,7 @@ real SxFS driver against it, and `smoke` repeats the core of it in QEMU.
 **Errors are the operation's own.** `ENOENT`, `EEXIST`, `EISDIR`, `ENOTDIR`,
 `ENOTEMPTY`, `EXDEV` (a rename across volumes), `EROFS`, `ENOSPC`, `EIO`,
 `EBUSY`. A read that fails returns the error, never a short count that looks
-like end of file: `vfs::last_error()` is 0 after a read that simply ended.
+like end of file: a read that simply ended returns 0 bytes and no error.
 
 **A rename onto an existing name replaces it**, in one step: every lookup
 finds the old object or the new one. A file replaces a file, a directory an

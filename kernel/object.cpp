@@ -405,9 +405,10 @@ SectionObject* acquire_file_range_section(
             ? static_cast<uint64_t>(memory::kPageSize)
             : (size_bytes - filled);
         void* buffer = vm::physical_to_virtual(section_object->physical_pages[filled / memory::kPageSize]);
-        const size_t got = vfs::read(node, static_cast<size_t>(offset + filled), buffer, static_cast<size_t>(chunk));
+        const vfs::Transfer transfer = vfs::read(node, static_cast<size_t>(offset + filled), buffer, static_cast<size_t>(chunk));
+        const size_t got = transfer.length;
         if (got == 0) {
-            if (vfs::last_error() != 0) {
+            if (transfer.error != 0) {
                 /* A read error, not a short file: no section is handed out
                  * with pages the device never filled. */
                 destroy_section(&section_object->header);
