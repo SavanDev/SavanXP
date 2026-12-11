@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 
-from assets import local_files, pack_sounds
+from assets import local_files, pack_sounds, sounds_need_pak
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -27,7 +27,7 @@ INFO_REPLY = b"\xff\xff\xff\xffI"
 INFO_CHALLENGE = b"\xff\xff\xff\xffA"
 
 
-def stage_valve(valve: Path, target: Path, module: Path) -> None:
+def stage_valve(valve: Path, target: Path, module: Path, pack: bool) -> None:
     for name in ("maps/c0a0.bsp", "delta.lst", "skill.cfg"):
         source = valve / name
         if not source.is_file() or source.is_symlink():
@@ -50,8 +50,16 @@ def stage_valve(valve: Path, target: Path, module: Path) -> None:
     dlls = target / "dlls"
     dlls.mkdir()
     shutil.copy2(module, dlls / module.name)
-    entries = pack_sounds(valve, target / "sounds.pak")
-    print(f"xash3d-dedicated: packed {entries} sound files", flush=True)
+    if pack:
+        entries = pack_sounds(valve, target / "sounds.pak")
+        print(f"xash3d-dedicated: packed {entries} sound files", flush=True)
+    else:
+        sounds = list(local_files(valve / "sound"))
+        for source in sounds:
+            destination = target / source.relative_to(valve)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+        print(f"xash3d-dedicated: copied {len(sounds)} loose sound files", flush=True)
 
 
 def check_server(process: subprocess.Popen, client: socket.socket, timeout: float) -> None:
@@ -105,7 +113,7 @@ def run_smoke(valve: Path, output: Path) -> None:
         subprocess.run(["./ports/xash3d/build.sh"], cwd=ROOT, env=env, check=True)
         stage = work / "stage"
         module = output / "ports/xash3d/hl_savanxp_amd64.so"
-        stage_valve(valve, stage / "games/xash3d-smoke/valve", module)
+        stage_valve(valve, stage / "games/xash3d-smoke/valve", module, sounds_need_pak(disk))
         subprocess.run([sys.executable, "tools/sxfs_sync.py", "--target", disk,
                         "--source", stage, "--cli", cli], cwd=ROOT, check=True)
 

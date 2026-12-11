@@ -99,7 +99,7 @@ resources="$scratch/sxe"
 stage="$scratch/stage"
 mkdir -p "$objects/fs" "$objects/dedicated" "$objects/ref" "$stage/bin" "$stage/games/xash3d/valve/dlls"
 if [[ -n "$VALVE_DATA" ]]; then
-    "$PYTHON" "$PORT/assets.py" "$VALVE_DATA" "$stage"
+    "$PYTHON" "$PORT/assets.py" "$VALVE_DATA" "$stage" --image "$IMAGE"
 fi
 extract_source hlsdk-portable "$commit" "" "$source"
 extract_source xash3d-fwgs "$engine_commit" engine_ "$engine"

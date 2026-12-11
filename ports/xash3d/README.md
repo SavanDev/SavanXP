@@ -72,8 +72,11 @@ start /bin/xash3d-client
 by `extras.py`: the engine's menu images (the main menu's minimize and close
 buttons among them), fonts and data, without the touch controls and logos,
 which SavanXP may not or need not ship
-([provenance](../../docs/third-party/THIRD_PARTY_PROVENANCE.md#xash3d-extras)). The installer packs
-loose sounds into a PAK to fit the SxFS inode limit and creates
+([provenance](../../docs/third-party/THIRD_PARTY_PROVENANCE.md#xash3d-extras)). Sounds are installed
+loose under `valve/sound` on an SxFS v3 image, which allocates inodes as it
+needs them, and a `savanxp-sounds.pak` from an earlier install is removed.
+On a v2 image, whose 4096-entry inode table cannot also hold Half-Life's
+3000 or so sounds, they are still packed into that PAK. The installer creates
 `/users/user/games/xash3d/valve`. When that profile directory exists and no
 `-basedir` is given, the client uses it as the writable game tree, mounts
 `/games/xash3d` read-only and loads `/games/xash3d/ref_soft.so`. Settings and
@@ -170,8 +173,8 @@ XRCON are pending. The smoke covers map activation and server discovery.
 Joining with a client and running a session are future checks.
 
 The host smoke takes your own unpacked Half-Life `valve/` directory. It copies
-the files used by the map to a disposable SxFS image and packages `sound/`
-into one PAK to fit the inode budget. The host sends a UDP server-info query
+the files used by the map and `sound/` to a disposable copy of the image:
+the sounds loose on v3, packed into one PAK on v2, as the installer does. The host sends a UDP server-info query
 and verifies the map and dedicated-server mode.
 
 ```sh

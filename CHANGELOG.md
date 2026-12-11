@@ -39,6 +39,8 @@ changes not released yet; each released version has its own file in
 - **A seek, size or write past what a file's volume can store is refused, in SUN and POSIX alike:** `EINVAL` for a
   seek, `EFBIG` for a size or a write (`fs::Driver::max_file_size`; 4 GiB - 1 on SxFS v2 and FAT, where an offset past
   it used to wrap modulo 2^32).
+- **`ports/xash3d/build.sh --valve` installs Half-Life's sounds loose on an SxFS v3 image** and removes the
+  `savanxp-sounds.pak` an earlier install left; a v2 image still gets the PAK, for lack of inodes.
 
 ### Fixed
 

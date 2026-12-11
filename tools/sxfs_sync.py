@@ -115,6 +115,11 @@ def retired_counterparts(produced: set[str]) -> list[str]:
         retired.update(f"system/cursors/ocr_{name}.cur" for name in
                        ("normal", "wait", "ibeam", "sizeall", "sizewe", "sizens", "no", "hand", "sizenwse", "sizenesw"))
         retired.update(f"system/cursors/{name}" for name in ("AUTHORS", "LICENSE", "LICENSE-LGPL-2.1.txt"))
+    # Half-Life's sounds were packed into one PAK while every image was v2; a
+    # v3 install has them loose (ports/xash3d/assets.py), and the PAK would
+    # be a second copy of each.
+    if any(relative.startswith("games/xash3d/valve/sound/") for relative in produced):
+        retired.add("games/xash3d/valve/savanxp-sounds.pak")
     for relative in produced:
         if relative in RELOCATED_FILES:
             retired.add(RELOCATED_FILES[relative])

@@ -411,6 +411,60 @@ def assert_sync_retires_relocated_files(cli: Path, sync: Path, root: Path) -> No
             raise RuntimeError(f"the old wallpapers folder was handled wrong ({case})")
 
 
+def assert_loose_sounds_retire_the_pak(cli: Path, sync: Path, root: Path) -> None:
+    """Half-Life's sounds go loose on v3 and the old PAK leaves (ports/xash3d).
+
+    The installer packs them only for a v2 image, whose inode table cannot
+    hold them; a v3 install has them loose, and the PAK an earlier install
+    left would be a second copy of each.
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ports/xash3d"))
+    from assets import sounds_need_pak
+
+    v2 = root / "sounds-v2.img"
+    run([str(cli), "create", str(v2), "8192"], root)
+    if not sounds_need_pak(v2):
+        raise RuntimeError("a v2 image does not get Half-Life's sounds packed")
+    if sounds_need_pak(root / "sounds-missing.img"):
+        raise RuntimeError("an image the sync will create v3 gets its sounds packed")
+
+    seed = root / "sounds-seed"
+    pak = "games/xash3d/valve/savanxp-sounds.pak"
+    kept = "games/xash3d/valve/config.cfg"
+    for relative in (pak, kept):
+        (seed / relative).parent.mkdir(parents=True, exist_ok=True)
+        (seed / relative).write_bytes(b"old " + relative.encode() + b"\n")
+    image = root / "sounds-v3.img"
+    manifest = root / "sounds.manifest"
+    manifest.write_text(
+        "mkdir\tgames\nmkdir\tgames/xash3d\nmkdir\tgames/xash3d/valve\n"
+        + "".join(f"file\t{relative}\t{seed / relative}\n" for relative in (pak, kept)),
+        encoding="utf-8",
+    )
+    run([str(cli), "create", "--v3", str(image), "32768"], root)
+    run([str(cli), "apply", str(image), str(manifest)], root)
+    if sounds_need_pak(image):
+        raise RuntimeError("a v3 image gets Half-Life's sounds packed")
+
+    source = root / "sounds-source"
+    sound = "games/xash3d/valve/sound/Ui/buttonclick.wav"
+    (source / sound).parent.mkdir(parents=True)
+    (source / sound).write_bytes(b"RIFF loose sound\n")
+    run(
+        [sys.executable, str(sync), "--target", str(image), "--source", str(source),
+         "--cli", str(cli), "--sectors", "32768"],
+        root,
+    )
+    extracted = root / "sounds-extracted"
+    run([str(cli), "extract", str(image), str(extracted)], root)
+    if (extracted / pak).exists():
+        raise RuntimeError("installing loose sounds kept the old sound PAK")
+    if digest(source / sound) != digest(extracted / sound):
+        raise RuntimeError("the loose sound is missing from the image")
+    if digest(seed / kept) != digest(extracted / kept):
+        raise RuntimeError("the sync lost another file of the game's")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cli", required=True, type=Path)
@@ -527,6 +581,7 @@ def main() -> int:
         assert_grown_image_stays_sparse_on_ordinary_sync(cli, sync, root)
         assert_sync_retires_renamed_programs(cli, sync, root)
         assert_sync_retires_relocated_files(cli, sync, root)
+        assert_loose_sounds_retire_the_pak(cli, sync, root)
 
     print("sxfs compaction regression: PASS")
     return 0
