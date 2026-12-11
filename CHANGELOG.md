@@ -55,6 +55,9 @@ changes not released yet; each released version has its own file in
   own call with the same low bits: `SXN_SYS_WRITE_IF_UNCHANGED` from `cp` showed as `posix#86`, POSIX's `READLINK`.
 - **`SAVANXP_SYS_PROC_INFO`, `SXN_SYS_SET_THREAD_BASE` and `SXN_SYS_SET_NONBLOCKING` no longer wait while a read owns
   the disk.** They never reach storage, and `audiod` lost up to milliseconds parked behind a busy reader.
+- **Serial output reaches the UART without the kernel lock held.** An idle core sends each batch, and the BSP's tick
+  only when the queue has waited 20 ticks, so a slow port exit no longer stalls every core from the tick
+  ([SYSTEM_LOG.md](docs/kernel/SYSTEM_LOG.md#the-serial-port)).
 - **The timer tick no longer reads the HDA controller while audio plays.** `azalia::poll` read every stream's registers
   each tick with the kernel lock held (50 µs a tick under KVM, sometimes 12-15 ms); writes and capture reads poll it
   now, and the tick only polls a stream left alone for 32 ms ([AZALIA.md](docs/kernel/AZALIA.md#dma-and-timing)).

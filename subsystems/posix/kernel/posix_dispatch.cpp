@@ -1,6 +1,7 @@
 #include "kernel/process.hpp"
 #include "kernel/block.hpp"
 #include "kernel/usb.hpp"
+#include "kernel/console.hpp"
 
 // The POSIX layer speaks the POSIX surface. This is the ONLY place in the
 // kernel image allowed to include it: kernel/ and include/kernel/ use the
@@ -309,8 +310,9 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
             // runs here too: enumerating a device takes long waits that do
             // not belong in the timer tick.
             // Neither runs while a read owns storage, which is that read's:
-            // the core halts instead.
-            if (caller.idle && !has_runnable_non_idle() &&
+            // the core halts instead. A batch of serial output goes first, and
+            // does not need storage (console::serial_idle_step).
+            if (caller.idle && !has_runnable_non_idle() && !console::serial_idle_step() &&
                 (block::waiting_unlocked() || (!idle_writeback_step() && !usb::service()))) {
                 smp::wait_for_interrupt();
             }

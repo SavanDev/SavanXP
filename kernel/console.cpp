@@ -8,6 +8,8 @@
 #include "arch/cpu.hpp"
 #include "kernel/display.hpp"
 #include "kernel/klog.hpp"
+#include "kernel/smp.hpp"
+#include "kernel/timer.hpp"
 #include "kernel/string.hpp"
 
 namespace {
@@ -101,10 +103,13 @@ void uart_put(char value) {
     out8(kCom1Port, static_cast<uint8_t>(value));
 }
 
-// Serial output is queued and fed to the UART by the BSP's tick, a FIFO's
-// worth at a time, so a writer holding the kernel lock does not wait for the
-// port (docs/kernel/SYSTEM_LOG.md#the-serial-port). Writers and the tick both
-// run under the kernel lock, which is what keeps the queue consistent.
+// Serial output is queued, and the queue is fed to the UART with the kernel
+// lock released: every port access leaves the VM, and QEMU sometimes keeps
+// one waiting for tens of milliseconds, which under the lock stops every core
+// (docs/kernel/SYSTEM_LOG.md#the-serial-port). An idle application processor
+// sends a batch from its idle loop; the BSP's tick only sends when nobody has
+// for a while, or when there is no other core. The queue itself is touched
+// only under the kernel lock.
 enum class SerialMode : uint8_t {
     // Until the first tick: nothing would drain the queue.
     synchronous_boot,
@@ -117,22 +122,87 @@ enum class SerialMode : uint8_t {
 constexpr size_t kSerialQueueSize = 4096; // a power of two
 char g_serial_queue[kSerialQueueSize] = {};
 size_t g_serial_queue_head = 0; // bytes queued, ever
-size_t g_serial_queue_tail = 0; // bytes sent, ever
+size_t g_serial_queue_tail = 0; // bytes taken out to be sent, ever
 SerialMode g_serial_mode = SerialMode::synchronous_boot;
 size_t g_uart_fifo_depth = 1;
-// Per tick, whatever the FIFO takes. Under KVM every port write leaves the VM,
-// about 100 us a byte with COM1 and the debug console together, so a full
-// 16-byte FIFO would be a 1.6 ms hold; 8 bytes is still 8 KB/s at 1000 Hz,
-// twice what 38400 baud carries.
-constexpr size_t kSerialBytesPerTick = 8;
+// A batch is what an empty FIFO takes, at most 8 bytes: about 100 us a byte
+// of port exits under KVM when nothing stalls, and 8 bytes every millisecond
+// is 8 KB/s, twice what 38400 baud carries.
+constexpr size_t kSerialBytesPerBatch = 8;
+// The BSP's tick sends a batch itself once the queue has waited this long
+// with no batch sent: every application processor is busy.
+constexpr uint64_t kSerialFallbackTicks = 20;
+// The core sending a batch without the kernel lock, or kNoCore. Set under the
+// lock and cleared by that core when its last byte is out, so a writer that
+// must send at once (a full queue, a flush) can wait for it while holding the
+// lock: bytes leave in the order they were queued.
+uint32_t g_serial_sender = kNoCore;
+uint64_t g_serial_last_batch_tick = 0;
+
+struct SerialBatch {
+    char bytes[kSerialBytesPerBatch];
+    size_t length;
+};
+
+void wait_for_serial_sender() {
+    const uint32_t self = arch::cpu_index();
+    for (;;) {
+        const uint32_t sender = __atomic_load_n(&g_serial_sender, __ATOMIC_ACQUIRE);
+        if (sender == kNoCore || sender == self) {
+            return;
+        }
+        arch::lock_spin_hint();
+    }
+}
 
 void send_oldest_queued() {
+    wait_for_serial_sender();
     uart_put(g_serial_queue[g_serial_queue_tail % kSerialQueueSize]);
     ++g_serial_queue_tail;
 }
 
+void send_serial_batch(void* context) {
+    const SerialBatch& batch = *static_cast<const SerialBatch*>(context);
+    if (g_serial_ready) {
+        // A FIFO's worth after the transmitter is empty goes in without
+        // waiting again. At 38400 baud the wait is at most what the last
+        // batch takes to leave, about 2 ms.
+        while ((in8(kCom1Port + kUartLineStatus) & kUartTransmitterEmpty) == 0) {
+            arch::lock_spin_hint();
+        }
+    }
+    for (size_t index = 0; index < batch.length; ++index) {
+        out8(kDebugConPort, static_cast<uint8_t>(batch.bytes[index]));
+        if (g_serial_ready) {
+            out8(kCom1Port, static_cast<uint8_t>(batch.bytes[index]));
+        }
+    }
+    __atomic_store_n(&g_serial_sender, kNoCore, __ATOMIC_RELEASE);
+}
+
+// Takes a batch out of the queue and sends it with the kernel lock released.
+// Called with the lock held; false when there was nothing to send or another
+// core is sending.
+bool send_serial_batch_unlocked() {
+    if (g_serial_mode != SerialMode::queued || g_serial_queue_head == g_serial_queue_tail ||
+        __atomic_load_n(&g_serial_sender, __ATOMIC_ACQUIRE) != kNoCore) {
+        return false;
+    }
+    SerialBatch batch = {};
+    const size_t budget = g_uart_fifo_depth < kSerialBytesPerBatch ? g_uart_fifo_depth : kSerialBytesPerBatch;
+    while (batch.length < budget && g_serial_queue_tail != g_serial_queue_head) {
+        batch.bytes[batch.length++] = g_serial_queue[g_serial_queue_tail % kSerialQueueSize];
+        ++g_serial_queue_tail;
+    }
+    g_serial_last_batch_tick = timer::ticks();
+    __atomic_store_n(&g_serial_sender, arch::cpu_index(), __ATOMIC_RELEASE);
+    smp::run_quietly_without_kernel_lock(&send_serial_batch, &batch);
+    return true;
+}
+
 void serial_write_char(char value) {
     if (g_serial_mode != SerialMode::queued) {
+        wait_for_serial_sender();
         uart_put(value);
         return;
     }
@@ -140,6 +210,10 @@ void serial_write_char(char value) {
     // Nothing is dropped.
     if (g_serial_queue_head - g_serial_queue_tail == kSerialQueueSize) {
         send_oldest_queued();
+    }
+    if (g_serial_queue_head == g_serial_queue_tail) {
+        // The fallback's clock counts from when the queue stopped being empty.
+        g_serial_last_batch_tick = timer::ticks();
     }
     g_serial_queue[g_serial_queue_head % kSerialQueueSize] = value;
     ++g_serial_queue_head;
@@ -365,22 +439,17 @@ void serial_tick() {
         return;
     }
     g_serial_mode = SerialMode::queued;
-    if (g_serial_queue_head == g_serial_queue_tail) {
+    if (smp::online_count() > 1 && timer::ticks() - g_serial_last_batch_tick < kSerialFallbackTicks) {
         return;
     }
-    if (g_serial_ready && (in8(kCom1Port + kUartLineStatus) & kUartTransmitterEmpty) == 0) {
-        return;
+    (void)send_serial_batch_unlocked();
+}
+
+bool serial_idle_step() {
+    if (smp::online_count() <= 1 || arch::cpu_index() == 0) {
+        return false;
     }
-    // The transmitter is empty, so a FIFO's worth goes in without waiting.
-    const size_t budget = g_uart_fifo_depth < kSerialBytesPerTick ? g_uart_fifo_depth : kSerialBytesPerTick;
-    for (size_t sent = 0; sent < budget && g_serial_queue_tail != g_serial_queue_head; ++sent) {
-        const char value = g_serial_queue[g_serial_queue_tail % kSerialQueueSize];
-        ++g_serial_queue_tail;
-        out8(kDebugConPort, static_cast<uint8_t>(value));
-        if (g_serial_ready) {
-            out8(kCom1Port, static_cast<uint8_t>(value));
-        }
-    }
+    return send_serial_batch_unlocked();
 }
 
 void serial_flush_synchronous() {
@@ -388,6 +457,7 @@ void serial_flush_synchronous() {
     while (g_serial_queue_tail != g_serial_queue_head) {
         send_oldest_queued();
     }
+    wait_for_serial_sender();
 }
 
 void init(const boot::BootInfo& boot_info) {

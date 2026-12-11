@@ -33,10 +33,14 @@ void end_deferred_output();
  * Es lo que hace falta para emitir diagnostico mientras hay algo compuesto en
  * pantalla; ver kernel/serial_dev.cpp. */
 void serial_write(const char* text, size_t length);
-// Called by the BSP's tick, under the kernel lock: feeds the UART what its
-// transmitter takes without waiting. The first call starts queuing serial
-// output instead of waiting for the port at every character.
+// Called by the BSP's tick, under the kernel lock. The first call starts
+// queuing serial output instead of waiting for the port at every character;
+// later ones send a batch, with the lock released, only when no idle core has
+// for 20 ticks or there is no other core.
 void serial_tick();
+// One batch of serial output from an application processor's idle loop, sent
+// with the kernel lock released; true if it sent one. Called under the lock.
+bool serial_idle_step();
 // Sends everything queued now, and every later character as it is written.
 // For the paths that end the machine: panic, a fatal exception, power-off.
 void serial_flush_synchronous();

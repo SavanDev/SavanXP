@@ -223,6 +223,12 @@ bool lock_held_for_system_call();
 // run_without_kernel_lock() inside a system call: the hold taken again goes
 // on counting against the call and its name in smp-stats.
 void run_system_call_without_kernel_lock(void (*work)(void*), void* context);
+// run_without_kernel_lock() for port I/O that prints nothing (the serial
+// port's writes, console::serial_tick): the core's output is not deferred,
+// because another core may be deferring its own while it waits for the disk
+// and there is one deferral buffer, and the hold taken again keeps the door
+// and the name of the one released. `work` must not write to the console.
+void run_quietly_without_kernel_lock(void (*work)(void*), void* context);
 
 // Another scheduling core is in its idle and free to take up a thread now
 // (not waiting for a device); it is sent a reschedule IPI so it does so at

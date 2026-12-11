@@ -37,19 +37,31 @@ console, it runs under the kernel lock and takes no lock of its own.
 The serial port does not read the log: it needs every byte in order, a prompt
 without its line break and binary written to `/dev/serial` included, and the
 log keeps only complete, cleaned lines. Instead `kernel/console.cpp` queues
-the bytes it sends to COM1 and to QEMU's debug console (port `0xe9`), and the
-BSP's tick feeds them to the UART (`console::serial_tick()`):
+the bytes it sends to COM1 and to QEMU's debug console (port `0xe9`), and
+feeds them to the UART in batches with the kernel lock released:
 
-- The queue holds 4 KiB. Writers and the tick both run under the kernel lock,
-  which is all that keeps it consistent; it has no lock of its own.
-- Each tick, if COM1's transmitter is empty, it sends what the UART's FIFO
-  takes without waiting, up to 8 bytes: a 16550A takes 16, an 8250 or 16450
-  one (read from IIR when the port is set up). Under KVM each byte costs
-  about 100 us of port exits, so the cap keeps the tick's hold under 1 ms;
-  8 bytes at 1000 Hz is 8 KB/s, twice what 38400 baud carries.
+- The queue holds 4 KiB. Writers and the code that takes a batch out run
+  under the kernel lock, which is all that keeps it consistent; it has no
+  lock of its own.
+- A batch is what an empty FIFO takes, at most 8 bytes: a 16550A takes 16,
+  an 8250 or 16450 one (read from IIR when the port is set up). It is copied
+  out of the queue under the lock; then the lock is released
+  (`smp::run_quietly_without_kernel_lock`), and the core waits for the
+  transmitter to be empty and writes the bytes. Under KVM each byte costs
+  about 100 us of port exits, and QEMU sometimes keeps a single exit waiting
+  for tens of milliseconds; under the lock that stopped every core.
+- An idle application processor sends one batch per pass of its idle loop
+  (`console::serial_idle_step`), before any writeback step. The BSP's tick
+  sends one itself only when the queue has waited 20 ticks with no batch
+  sent (every other core busy) or when the machine has one core. The BSP
+  leaves it to the others for the reason it leaves them the writeback queue:
+  it would wait with interrupts off, and its tick is the system's clock.
+- One core sends at a time. `g_serial_sender` names it from the moment it
+  takes a batch until its last byte is out; it clears it without the lock.
 - A writer that finds the queue full sends its oldest byte at once, waiting
-  for the port as every write did before the queue. Nothing is dropped; a
-  burst larger than the queue costs what it always cost.
+  for the port, as every write did before the queue; it first waits for a
+  batch in flight, so bytes keep their order. Nothing is dropped; a burst
+  larger than the queue costs what it always cost, under the lock.
 - Until the first tick, nothing would drain the queue, so boot output is
   written synchronously.
 - A panic, a fatal exception and power-off call
@@ -59,12 +71,16 @@ BSP's tick feeds them to the UART (`console::serial_tick()`):
 
 Why: waiting for the port at every character, with the kernel lock held and
 interrupts off, made each stats line a hold of several milliseconds, and the
-tick's own reports of 15-40 ms the longest holds of an idle desktop
-([SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md), slice 5.1).
+tick's own reports of 15-40 ms the longest holds of an idle desktop. Moving
+the writes to the tick (8 bytes each) shortened those, until a probe showed
+the tick's own port writes holding the lock up to 38 ms when QEMU stalled an
+exit ([SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md), slices 5.1 and 5.2).
+The batch also skips the run without the lock's deferred output: that buffer
+belongs to the one core waiting for the disk, and a batch prints nothing.
 
-**Trap.** A core that hangs with the kernel lock held also stops the tick, so
-up to 4 KiB of the last output can stay in the queue and never reach the
-port. A panic flushes it; a silent hang does not. When the serial log of a
+**Trap.** A core that hangs with the kernel lock held also stops every
+batch, so up to 4 KiB of the last output can stay in the queue and never
+reach the port. A panic flushes it; a silent hang does not. When the serial log of a
 hang ends too early, that is where the rest is.
 
 ## Lines and records

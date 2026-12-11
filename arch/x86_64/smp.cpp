@@ -955,6 +955,23 @@ void run_without_kernel_lock(void (*work)(void*), void* context) {
     console::end_deferred_output();
 }
 
+void run_quietly_without_kernel_lock(void (*work)(void*), void* context) {
+    arch::disable_interrupts();
+    if (!kernel_locked_here()) {
+        work(context);
+        return;
+    }
+    const uint32_t door = g_hold_door;
+    const uint32_t tag = g_hold_tag;
+    this_cpu().waiting_on_device = true;
+    unlock_kernel();
+    work(context);
+    lock_kernel(Door::wake);
+    this_cpu().waiting_on_device = false;
+    reclassify_lock_hold(static_cast<Door>(door));
+    g_hold_tag = tag;
+}
+
 bool kick_free_core() {
     const uint32_t self = arch::cpu_index();
     for (uint32_t index = 0; index < kMaxCpus; ++index) {

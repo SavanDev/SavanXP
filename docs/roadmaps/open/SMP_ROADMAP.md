@@ -1255,8 +1255,33 @@ Neither recurred in the other runs.
    PS/2 safety poll (12.5 ms). Azalia cost about 50 µs on every other tick.
    So any port access the tick makes can stall for tens of milliseconds
    under KVM: the exit is served by QEMU, which sometimes keeps it waiting
-   that long. The serial queue's 8 bytes a tick are now the largest such
-   exposure; moving that write out of the lock is owed and not started.
+   that long. The serial queue's 8 bytes a tick were the largest such
+   exposure.
+
+   **The serial port is written without the kernel lock.** A batch of up to
+   8 bytes is taken out of the queue under the lock, and the wait for the
+   transmitter and the port writes run without it, from an idle application
+   processor's loop; the BSP's tick sends a batch only when the queue has
+   waited 20 ticks or the machine has one core
+   ([SYSTEM_LOG.md](../../kernel/SYSTEM_LOG.md#the-serial-port)). Same bench,
+   2026-12-11, base c2a609a1, three interleaved runs each:
+
+   | Kernel | Cores | Tick handler, average | Longest tick | `held`, median | Longest hold | Windows with a hold over 20 ms | Ticks lost, a run |
+   | --- | --- | --- | --- | --- | --- | --- | --- |
+   | Before (c2a609a1) | 2 | 51-53 µs | 38.3-38.4 ms | 8-9% | 38.4 ms, the tick | 2, 3, 2 | 173-218 ms |
+   | Serial without the lock | 2 | 34 µs | 0.4-5.4 ms | 6-7% | 5.4-37.7 ms, system calls | 0, 8, 1 | 94-348 ms |
+   | Before (c2a609a1) | 4 | 54 µs | 35.6-38.4 ms | 10% | 35.6-38.4 ms, the tick | 2, 2, 2 | 136-204 ms |
+   | Serial without the lock | 4 | 36-38 µs | 0.4-14.4 ms | 9% | 35.4-39.0 ms, system calls | 1, 2, 5 | 129-226 ms |
+
+   The tick is clean, but the 30-39 ms holds moved into two native calls,
+   `SXN_SYS_SOCKET_RECVFROM` (the RTL8139's ports, about 400 calls a
+   window) and `SXN_SYS_WRITE` (the HDA), so the longest hold did not drop.
+   The likely reason, not yet checked: every emulated device is served under
+   QEMU's own global lock, so a serial write QEMU delays, now made without
+   the kernel lock, still delays the core that touches the NIC or the HDA
+   at that moment with the kernel lock held. The check owed is the same
+   bench with QEMU's serial output sent to `null`. Either way the longest
+   hold drops only when those calls stop touching devices under the lock.
 
    The copy's writes: on a v3 root they fill the queue
    and `make_room` drained it under the lock; the writer now parks at the
