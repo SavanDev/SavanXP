@@ -1174,8 +1174,9 @@ On the NVMe the old drain is short, so the copy held the lock in holds of
 under 11 ms rather than 100 ms, but for 40% of the window and with a third of
 its ticks lost; the hard disk only stretched each hold. Parking keeps the
 copy as fast and leaves the lock where the 64 KiB reads left it on v2. The
-38 ms tick hold showed once in six runs; whether it was the forced step or
-`azalia::poll` was not looked at.
+38 ms tick hold showed once in six runs. It was neither the forced step nor
+`azalia::poll`: that bench ran with AC'97 (`shoot.sh`'s default), and the
+probe in item 2 below finds holds of that length in the serial port's writes.
 
 On the hard disk, with the host shared with another session's smoke runs,
 the parked copy took 20-22 s (one run 70 s) with `held` at an idle desktop's
@@ -1215,7 +1216,49 @@ Neither recurred in the other runs.
    are elsewhere: `azalia::poll` reading the emulated HDA's registers took
    20-325 ms on master and on audiod's SUN port alike, with drops. The tick
    polls devices with the kernel lock held, so a slow device stops every
-   core. Not addressed. The copy's writes: on a v3 root they fill the queue
+   core.
+
+   **The tick no longer reads the HDA controller while a stream is fed.** It
+   read LPIB and the stream status of every prepared stream on every tick, to
+   clear played periods to silence and to see each lap of the cyclic buffer
+   ([AZALIA.md](../../kernel/AZALIA.md#dma-and-timing)). A write already runs
+   the same poll, and `audiod` writes every 10 ms; a capture read does it for
+   capture. The tick now polls only a stream nobody has polled for 32 ms, a
+   safety net well inside the 682 ms after which an unseen lap stops the
+   stream. Stream interrupts were not taken: their handler would read the
+   same registers under the lock, adding exits instead of removing them.
+   Measured on 2026-12-11 under KVM, the NVMe bench of the parked writer
+   above but with the HDA as the sound card (`audiod` streaming silence
+   throughout), each run a 2-minute idle desktop with the 4 MB `cp` in it,
+   base and fix interleaved, three runs each:
+
+   | Kernel | Cores | Tick handler, average | `held`, median window | Windows with a tick over 5 ms | Longest hold | Ticks lost, a run |
+   | --- | --- | --- | --- | --- | --- | --- |
+   | Before (cccde42f) | 2 | 105-108 µs | 14% | 2, 6, 3 | 14.8-38.3 ms, the tick | 157-217 ms |
+   | Safety net only | 2 | 50-55 µs | 8-9% | 5, 9, 0 | 10.7-38.5 ms | 100-479 ms |
+   | Before (cccde42f) | 4 | 105-110 µs | 15-16% | 5, 5, 10 | 38.3-38.5 ms, the tick | 202-409 ms |
+   | Safety net only | 4 | 52-56 µs | 10-11% | 0, 2, 7 | 13.4-38.6 ms | 208-250 ms; one run 1466 |
+
+   The copy took 1 s on both kernels; in its window `held` went from 18-22%
+   to 13-16%, its longest hold stayed at 1.5-2.9 ms, and the compositor's
+   rate did not move (3.4-3.9 fps median, an idle desktop's). The 1466 ms run
+   lost 1021 ms in one window with the lock free and no long hold, item 5's
+   unknown. `audio-preferences` under KVM on 2 cores, pinned the same way,
+   passed 3 of 3 on each kernel with no HDA underrun and no gap in the
+   recording; its tick average went from 73-107 µs to 31-54 µs.
+
+   The 38 ms tick holds are left, and they are not Azalia. A temporary probe
+   (not committed) around each part of the tick, logging any tick over 5 ms,
+   on the same bench: before the change 8 of 17 such ticks were
+   `azalia::poll` (12-15 ms each) and 8 the serial queue (9-40 ms); after it,
+   9 of 10 were the serial queue (7-38 ms, most of them 38 ms) and one the
+   PS/2 safety poll (12.5 ms). Azalia cost about 50 µs on every other tick.
+   So any port access the tick makes can stall for tens of milliseconds
+   under KVM: the exit is served by QEMU, which sometimes keeps it waiting
+   that long. The serial queue's 8 bytes a tick are now the largest such
+   exposure; moving that write out of the lock is owed and not started.
+
+   The copy's writes: on a v3 root they fill the queue
    and `make_room` drained it under the lock; the writer now parks at the
    door (measured above), and `make_room` is only the fallback for one call
    that queues more than 4 MiB. `sync` from user space no longer drains:

@@ -50,6 +50,11 @@ constexpr uint32_t kPeriod = 4096, kSlots = 32, kBytes = kPeriod * kSlots;
 constexpr uint32_t kLead = 6 * kPeriod, kMaxQueued = 12 * kPeriod;
 constexpr uint16_t kFormat = HDA_SD_FMT_BITS_16_16 | 1;
 constexpr uint64_t kBytesPerSecond = 48000 * 4;
+// The BSP's tick is only a safety net: a writer polls the stream on every
+// write and a capture reader on every read, so the tick reads the controller
+// only for a stream nobody has polled for this long. Well inside the 682 ms
+// after which an unobserved lap stops the stream.
+constexpr uint64_t kTickPollNs = 32000000;
 constexpr size_t kMaxControllers = 4, kMaxCodecs = 8, kCodecsPerController = 4;
 struct Controller {
     volatile uint8_t* mmio = nullptr;
@@ -354,7 +359,7 @@ struct Device {
         if (position >= kBytes) { stop_dma(); return; }
         const uint32_t delta = (position + kBytes - last_position) % kBytes;
         // Clear only complete periods behind the hardware. Neither the current
-        // DMA period nor future queued samples are modified by this timer callback.
+        // DMA period nor future queued samples are modified by this poll.
         const uint64_t old_period = played / kPeriod;
         played += delta;
         auto* pcm = static_cast<uint8_t*>(stream.buffer.addr);
@@ -366,6 +371,14 @@ struct Device {
             stop_dma();
             console::printf("azalia: stream DMA error status=0x%x\n", status);
         }
+    }
+
+    // The tick's safety net. Comparing two clocks in memory costs nothing;
+    // only a stream left unpolled for kTickPollNs reaches the registers.
+    void tick(uint64_t now) {
+        const bool playback_stale = prepared && now - last_poll_ns >= kTickPollNs;
+        const bool capture_stale = capture_prepared && now - record_cursor.last_poll_ns >= kTickPollNs;
+        if (playback_stale || capture_stale) poll();
     }
 
     void setup_adapter() {
@@ -533,5 +546,9 @@ const audio::Driver g_driver = {"azalia",60,probe,backend,backend_at};
 } // namespace
 namespace azalia {
 const audio::Driver& driver() { return g_driver; }
-void poll() { for (size_t i = 0; i < g_device_count; ++i) g_devices[i].poll(); }
+void poll() {
+    if (!g_device_count) return;
+    const uint64_t now = timer::monotonic_ns();
+    for (size_t i = 0; i < g_device_count; ++i) g_devices[i].tick(now);
+}
 } // namespace azalia

@@ -102,8 +102,8 @@ Each HDA controller has its own MMIO context and command rings. Each published
 codec owns its graph, output/input paths, PCM/BDL allocations, counters and
 backend context. Codecs on one controller receive distinct input/output
 descriptors and stream tags. Commands remain serialized under the kernel lock;
-the response codec address must match the outstanding command. The BSP polls
-all active streams rather than only the default controller.
+the response codec address must match the outstanding command. The BSP's
+safety net covers all active streams rather than only the default controller.
 
 Catalog ids retain PCI function, codec address and pin node. Display names add
 PCI location and codec address so identical codecs are distinguishable. Only
@@ -153,12 +153,23 @@ causes another. The stalls themselves come from storage under the kernel lock
 ([SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md#what-storage-under-the-lock-sounds-like)).
 A full queue drops input without blocking in an interrupt-disabled syscall.
 
-The BSP timer polls LPIB under the kernel lock and clears completed periods
-to silence. This prevents an idle producer from replaying old PCM on the next
-cyclic lap. A missed polling interval longer than a full buffer stops the
-stream, because LPIB cannot distinguish unobserved complete laps. Stream DMA
-errors also stop it. This is a polling adapter to the kernel's current IRQ
-infrastructure, not a claim that OpenBSD uses this scheduling model.
+A poll reads LPIB and the stream status under the kernel lock and clears
+completed periods to silence. This prevents an idle producer from replaying
+old PCM on the next cyclic lap. A missed polling interval longer than a full
+buffer (682 ms) stops the stream, because LPIB cannot distinguish unobserved
+complete laps. Stream DMA errors also stop it. Every write polls before it
+queues, and every capture availability check or read polls capture, so a fed
+stream is polled by its own producer (`audiod` writes every 10 ms). The BSP
+timer is only a safety net: on each tick it compares clocks in memory and
+reads the registers only for a stream nobody has polled for 32 ms (an idle
+producer, a capture nobody reads). It used to read them on every tick, which
+under KVM is an exit to QEMU per register with every core waiting on the
+kernel lock; it cost about 50 µs a tick and sometimes 12-15 ms
+([SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md#the-slices), 5.2 item 2).
+Stream interrupts would not help while their handler runs under the lock: it
+would read the same registers, in addition to the producer's poll. This is a
+polling adapter to the kernel's current IRQ infrastructure, not a claim that
+OpenBSD uses this scheduling model.
 
 All reset and verb delays use calibrated `monotonic_ns()`, including while
 interrupts are disabled. No CPU-iteration count is treated as milliseconds.
