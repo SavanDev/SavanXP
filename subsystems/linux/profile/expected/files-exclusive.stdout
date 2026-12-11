@@ -1,0 +1,12 @@
+O_EXCL creates a new name ok
+O_EXCL on an existing file EEXIST ok
+O_EXCL with O_TRUNC leaves the file EEXIST ok
+the file keeps its bytes ok
+O_CREAT without O_EXCL opens it ok
+O_EXCL without O_CREAT opens it ok
+O_EXCL on a directory EEXIST ok
+symlink dangling ok
+O_EXCL on a dangling link EEXIST ok
+the link's target was not made ok
+unlink both ok
+files exclusive ok

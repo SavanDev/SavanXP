@@ -2670,6 +2670,62 @@ static char g_big_file[6000];
 
 /* QUERY_PATH, OPEN/READ_DIRECTORY, CREATE_FILE and FLUSH_FILE: what the
  * file dialog lists and Log Viewer saves with. */
+/* Exclusive creation under contention (VFS-D): threads released at once
+ * create one name with SXN_CREATE_NEW; exactly one gets a handle, every
+ * other -EEXIST, in each round. */
+#define SXN_EXCLUSIVE_THREADS 4
+#define SXN_EXCLUSIVE_ROUNDS 4
+static const char g_exclusive_path[] = "/users/native-exclusive-race";
+static volatile uint32_t g_exclusive_go;
+static long g_exclusive_results[SXN_EXCLUSIVE_THREADS];
+
+static void exclusive_creator(void* argument) {
+    const long index = (long)argument;
+
+    while (__atomic_load_n(&g_exclusive_go, __ATOMIC_ACQUIRE) == 0u) {
+        __asm__ volatile("pause");
+    }
+    g_exclusive_results[index] = sxn_create_file(g_exclusive_path, SXN_CREATE_NEW);
+    sxn_thread_exit(0);
+}
+
+static void check_exclusive_race(void) {
+    int32_t handles[SXN_EXCLUSIVE_THREADS];
+    long round;
+    long index;
+
+    for (round = 0; round < SXN_EXCLUSIVE_ROUNDS; ++round) {
+        int winners = 0;
+        int refused = 0;
+
+        (void)sxn_delete_path(g_exclusive_path);
+        __atomic_store_n(&g_exclusive_go, 0u, __ATOMIC_RELEASE);
+        for (index = 0; index < SXN_EXCLUSIVE_THREADS; ++index) {
+            void* stack = thread_stack();
+
+            g_exclusive_results[index] = 0;
+            check(stack != 0);
+            handles[index] = (int32_t)sxn_thread_create(exclusive_creator, (void*)index, stack, 0);
+            check(handles[index] >= 0);
+        }
+        __atomic_store_n(&g_exclusive_go, 1u, __ATOMIC_RELEASE);
+        for (index = 0; index < SXN_EXCLUSIVE_THREADS; ++index) {
+            if (handles[index] >= 0) {
+                check(sxn_wait_one(handles[index], 10000) == 0);
+                (void)sxn_close(handles[index]);
+            }
+            if (g_exclusive_results[index] >= 0) {
+                ++winners;
+                (void)sxn_close(g_exclusive_results[index]);
+            } else if (g_exclusive_results[index] == -SAVANXP_EEXIST) {
+                ++refused;
+            }
+        }
+        check(winners == 1 && refused == SXN_EXCLUSIVE_THREADS - 1);
+    }
+    check(sxn_delete_path(g_exclusive_path) == 0);
+}
+
 static void test_file_listing(void) {
     struct sxn_file_info info;
     long handle;
@@ -2760,6 +2816,7 @@ static void test_file_listing(void) {
     check(handle >= 0);
     if (handle >= 0) check(sxn_close(handle) == 0);
     check(sxn_query_path("/users/native-create-exe", &info) == 0 && (info.mode & 0777u) == 0700u);
+    check_exclusive_race();
 
     /* A new folder, and a save made safe by a rename over the old file
      * (what SxBASIC's IDE does on New Project and Save). */

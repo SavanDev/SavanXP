@@ -692,7 +692,7 @@ const char* host_pty_path(const char* path) {
 }
 
 // open(path, flags, mode): a regular file under the guest root. The access
-// mode, O_DIRECTORY, O_CREAT, O_TRUNC and O_CLOEXEC (kept for exec, L7) are honoured;
+// mode, O_DIRECTORY, O_CREAT, O_EXCL, O_TRUNC and O_CLOEXEC (kept for exec, L7) are honoured;
 // O_LARGEFILE is always true; a session leader can acquire a PTY unless it asks for O_NOCTTY.
 // Any other flag is refused rather than half done: O_APPEND needs every
 // write at the end, not only the first.
@@ -702,7 +702,7 @@ int64_t linux_open(process::Process& proc, const process::SavedContext* context)
         return -abi::kENOMEM;
     }
     const uint64_t flags = context->rsi;
-    const uint64_t honoured = abi::kOpenAccessMode | abi::kOpenCreate | abi::kOpenTruncate |
+    const uint64_t honoured = abi::kOpenAccessMode | abi::kOpenCreate | abi::kOpenExclusive | abi::kOpenTruncate |
                               abi::kOpenLargeFile | abi::kOpenNoCtty | abi::kOpenCloseOnExec |
                               abi::kOpenDirectory | abi::kOpenNonblock;
     if ((flags & ~honoured) != 0) {
@@ -725,6 +725,10 @@ int64_t linux_open(process::Process& proc, const process::SavedContext* context)
     }
     if ((flags & abi::kOpenCreate) != 0) {
         open_flags |= SAVANXP_OPEN_CREATE;
+    }
+    // Only with O_CREAT, as on Linux: alone it changes nothing for a file.
+    if ((flags & (abi::kOpenCreate | abi::kOpenExclusive)) == (abi::kOpenCreate | abi::kOpenExclusive)) {
+        open_flags |= SAVANXP_OPEN_EXCLUSIVE;
     }
     if ((flags & abi::kOpenTruncate) != 0) {
         open_flags |= SAVANXP_OPEN_TRUNCATE;

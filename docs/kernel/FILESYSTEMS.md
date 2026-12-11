@@ -179,6 +179,16 @@ real SxFS driver against it, and `smoke` repeats the core of it in QEMU.
 `EBUSY`. A read that fails returns the error, never a short count that looks
 like end of file: a read that simply ended returns 0 bytes and no error.
 
+**An exclusive create makes a new name or fails with `EEXIST`**
+(`SAVANXP_OPEN_EXCLUSIVE` with `SAVANXP_OPEN_CREATE`: SUN's `SXN_CREATE_NEW`,
+POSIX and Linux `O_CREAT | O_EXCL`, Win32 `CREATE_NEW`). Any entry under the
+name refuses it, a directory or a dangling symbolic link included, and an
+existing file is left as it was, even with truncation asked for. Of several
+callers racing for one name exactly one creates it: `vfs::open` looks the
+name up and has the driver create it without letting go of the kernel lock.
+Code that runs a create outside that lock has to keep this; `nativetest`
+races four threads for one name.
+
 **A rename onto an existing name replaces it**, in one step: every lookup
 finds the old object or the new one. A file replaces a file, a directory an
 empty directory; the mixes are `EISDIR` and `ENOTDIR`, a directory with

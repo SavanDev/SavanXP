@@ -4,11 +4,13 @@
  *   files check DIR   read back what "write" left, after a restart
  *   files remove DIR  delete it
  *   files links DIR   symbolic links in DIR, made and removed again
+ *   files exclusive DIR  O_CREAT | O_EXCL in DIR, its files removed again
  *
  * Covers open, read, write, writev, lseek, fstat, stat, close, short reads,
  * the end of file, and the errors ENOENT, EBADF and ENOTTY; "links" covers
  * symlink, readlink, lstat, rename and unlink of a link, ENOENT through a
- * dangling one, ELOOP and EINVAL.
+ * dangling one, ELOOP and EINVAL; "exclusive" covers O_EXCL with O_CREAT on a
+ * new name, an existing file, a directory and a dangling link, and without it.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -124,11 +126,50 @@ static void links(const char *dir)
     expect(unlink(target) == 0, "unlink the target");
 }
 
+static void exclusive(const char *dir)
+{
+    char fresh[512], dangling[512];
+    join(fresh, sizeof fresh, dir, "vd-fresh");
+    join(dangling, sizeof dangling, dir, "vd-dangling");
+
+    int fd = open(fresh, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    expect(fd >= 0 && write(fd, "new", 3) == 3, "O_EXCL creates a new name");
+    if (fd >= 0) {
+        close(fd);
+    }
+    errno = 0;
+    expect(open(fresh, O_WRONLY | O_CREAT | O_EXCL, 0644) == -1 && errno == EEXIST, "O_EXCL on an existing file EEXIST");
+    errno = 0;
+    expect(open(fresh, O_RDWR | O_CREAT | O_EXCL | O_TRUNC, 0644) == -1 && errno == EEXIST,
+           "O_EXCL with O_TRUNC leaves the file EEXIST");
+    struct stat st;
+    expect(stat(fresh, &st) == 0 && st.st_size == 3, "the file keeps its bytes");
+    fd = open(fresh, O_WRONLY | O_CREAT, 0644);
+    expect(fd >= 0, "O_CREAT without O_EXCL opens it");
+    if (fd >= 0) {
+        close(fd);
+    }
+    fd = open(fresh, O_RDONLY | O_EXCL);
+    expect(fd >= 0, "O_EXCL without O_CREAT opens it");
+    if (fd >= 0) {
+        close(fd);
+    }
+    errno = 0;
+    expect(open(dir, O_RDONLY | O_CREAT | O_EXCL, 0644) == -1 && errno == EEXIST, "O_EXCL on a directory EEXIST");
+    expect(symlink("vd-none", dangling) == 0, "symlink dangling");
+    errno = 0;
+    expect(open(dangling, O_WRONLY | O_CREAT | O_EXCL, 0644) == -1 && errno == EEXIST,
+           "O_EXCL on a dangling link EEXIST");
+    errno = 0;
+    expect(stat(dangling, &st) == -1 && errno == ENOENT, "the link's target was not made");
+    expect(unlink(dangling) == 0 && unlink(fresh) == 0, "unlink both");
+}
+
 int main(int argc, char **argv)
 {
     char path[512];
     if (argc != 3) {
-        fprintf(stderr, "usage: files write|check|remove|links DIR\n");
+        fprintf(stderr, "usage: files write|check|remove|links|exclusive DIR\n");
         return 2;
     }
     snprintf(path, sizeof path, "%s/l2-files.dat", argv[2]);
@@ -162,6 +203,8 @@ int main(int argc, char **argv)
         check_contents(path);
     } else if (strcmp(argv[1], "links") == 0) {
         links(argv[2]);
+    } else if (strcmp(argv[1], "exclusive") == 0) {
+        exclusive(argv[2]);
     } else if (strcmp(argv[1], "remove") == 0) {
         expect(unlink(path) == 0, "unlink");
         errno = 0;

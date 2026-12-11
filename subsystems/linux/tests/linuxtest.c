@@ -976,6 +976,9 @@ int main(int argc, char **argv) {
         /* Symbolic links, an absolute one under the guest root too. */
         char *links[] = {"/fixtures/files", "links", "/work"};
         run("files-links", links, 3);
+        /* O_CREAT | O_EXCL (VFS-D exclusive creation). */
+        char *exclusive[] = {"/fixtures/files", "exclusive", "/work"};
+        run("files-exclusive", exclusive, 3);
     }
     if (have_fixture("heap")) {
         /* heap maps and unmaps some 25 MiB of blocks. Each unmapped page
