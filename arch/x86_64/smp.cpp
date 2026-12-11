@@ -1,5 +1,6 @@
 #include "kernel/smp.hpp"
 
+#include "abi/savanxp_native_abi.h"
 #include "arch/cpu.hpp"
 #include "kernel/console.hpp"
 #include "kernel/ioapic.hpp"
@@ -746,6 +747,13 @@ void unlock_kernel() {
 }
 
 void tag_lock_hold(uint32_t subsystem, uint32_t number) {
+    // A native number (SXN_SYS_BASE and up) is a native call whoever makes
+    // it: a POSIX or Linux process reaches the object calls as they are. It
+    // is filed under native, or its slot (number modulo kTagSlots) would
+    // print as that subsystem's own call with the same low bits.
+    if (number >= SXN_SYS_BASE) {
+        subsystem = static_cast<uint32_t>(subsystem::Id::native);
+    }
     g_hold_tag = (subsystem << 16) | (number & 0xffffu);
 }
 
