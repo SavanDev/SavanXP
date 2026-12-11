@@ -32,6 +32,13 @@
 
 namespace {
 
+// mkdir as the tests use it: the node, or nullptr.
+[[maybe_unused]] vfs::Vnode* mkdir_node(const cred::Credentials& who, const char* path, uint16_t permissions) {
+    vfs::Vnode* created = nullptr;
+    (void)vfs::mkdir(who, path, permissions, created);
+    return created;
+}
+
 constexpr uint32_t kTotalSectors = 8192;
 constexpr size_t kImageBytes = static_cast<size_t>(kTotalSectors) * SXFS_SECTOR_SIZE;
 
@@ -197,7 +204,7 @@ void mutate() {
     }
     (void)vfs::rename(kSystem, "/top.txt", "/docs/moved.txt");
     (void)vfs::unlink(kSystem, "/docs/hello.txt");
-    (void)vfs::mkdir(kSystem, "/made", 0755);
+    (void)mkdir_node(kSystem, "/made", 0755);
 }
 
 // --- Cases ---------------------------------------------------------------------
@@ -323,12 +330,12 @@ void case_inspection_and_read_only_mount(uint8_t* image, uint8_t* crashed) {
         vfs::last_error() == SX_EROFS;
     refused += vfs::open(kSystem, "/docs/sub/deep.txt", SAVANXP_OPEN_WRITE, 0) == nullptr &&
         vfs::last_error() == SX_EROFS;
-    refused += vfs::mkdir(kSystem, "/newdir", 0755) == nullptr && vfs::last_error() == SX_EROFS;
-    refused += !vfs::unlink(kSystem, "/docs/sub/deep.txt") && vfs::last_error() == SX_EROFS;
-    refused += !vfs::rmdir(kSystem, "/empty") && vfs::last_error() == SX_EROFS;
-    refused += !vfs::rename(kSystem, "/docs/sub/deep.txt", "/docs/sub/other.txt") && vfs::last_error() == SX_EROFS;
-    refused += !vfs::truncate(kSystem, "/docs/sub/deep.txt", 1) && vfs::last_error() == SX_EROFS;
-    refused += !vfs::chmod(kSystem, "/docs/sub/deep.txt", 0600) && vfs::last_error() == SX_EROFS;
+    refused += mkdir_node(kSystem, "/newdir", 0755) == nullptr && vfs::last_error() == SX_EROFS;
+    refused += vfs::unlink(kSystem, "/docs/sub/deep.txt") == SX_EROFS;
+    refused += vfs::rmdir(kSystem, "/empty") == SX_EROFS;
+    refused += vfs::rename(kSystem, "/docs/sub/deep.txt", "/docs/sub/other.txt") == SX_EROFS;
+    refused += vfs::truncate(kSystem, "/docs/sub/deep.txt", 1) == SX_EROFS;
+    refused += vfs::chmod(kSystem, "/docs/sub/deep.txt", 0600) == SX_EROFS;
     check(refused == 8, "create, open for writing, mkdir, unlink, rmdir, rename, truncate and chmod are EROFS");
     check(fs::sync_all() && fs::sync_all_deferred(), "sync succeeds");
     check(hoststub::sectors_written() == 0 && memcmp(image, crashed, kImageBytes) == 0,

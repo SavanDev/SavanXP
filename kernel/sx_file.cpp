@@ -28,6 +28,8 @@ constexpr size_t kFileWriteChunk = 64u * 1024u;
 // command on SxFS (128 sectors), where a 256-byte piece was half a sector.
 constexpr size_t kFileReadChunk = 64u * 1024u;
 
+// A read or a write is I/O, whose failure the VFS still leaves in
+// last_error(); path operations return theirs.
 sx_status last_vfs_error(sx_status fallback) {
     const int error = vfs::last_error();
     return error != 0 ? static_cast<sx_status>(error) : fallback;
@@ -50,9 +52,10 @@ int io_result_value(const IoResult& result) {
 sx_status open_file(const cred::Credentials& who, const char* path, uint32_t flags,
                     uint16_t create_permissions, uint32_t accept, object::IoObject*& out) {
     out = nullptr;
-    vfs::Vnode* node = vfs::open(who, path, flags, create_permissions);
-    if (node == nullptr) {
-        return last_vfs_error(SX_ENOENT);
+    vfs::Vnode* node = nullptr;
+    const int opened = vfs::open(who, path, flags, create_permissions, node);
+    if (opened != 0) {
+        return static_cast<sx_status>(opened);
     }
     const bool is_device = node->backend == vfs::Backend::device;
     if (node->type == vfs::NodeType::directory) {

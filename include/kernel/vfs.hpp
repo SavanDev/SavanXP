@@ -61,6 +61,10 @@ enum class NodeType : uint8_t {
     invalid = 0,
     directory = 1,
     file = 2,
+    // A symbolic link: a path resolution follows it (docs/kernel/FILESYSTEMS.md).
+    // Its size is the target's length; a volume's driver reads the target
+    // (fs::Driver::read_link), an in-memory one keeps it in `data`.
+    symlink = 3,
 };
 
 enum class Backend : uint8_t {
@@ -131,6 +135,7 @@ constexpr uint32_t kAccessExecute = 1;
 constexpr uint16_t kModeTypeMask = 0170000;
 constexpr uint16_t kModeDirectory = 0040000;
 constexpr uint16_t kModeFile = 0100000;
+constexpr uint16_t kModeSymlink = 0120000;
 constexpr uint16_t kModePermissions = 07777;
 constexpr uint16_t kModeSticky = 01000;
 // What a created file or directory gets when the caller says nothing.
@@ -153,22 +158,39 @@ bool permits(const cred::Credentials& who, const Vnode& node, uint32_t want);
 // The path exists, every directory above it is searchable, and `want` is
 // allowed on it.
 bool may_access(const cred::Credentials& who, const char* path, uint32_t want);
+// may_access with its result: 0, or ENOENT, EACCES... as the check found it.
+int check_access(const cred::Credentials& who, const char* path, uint32_t want);
 // The same, for running it: a file with an x bit the caller may use.
 bool may_execute(const cred::Credentials& who, const char* path);
+// may_execute with its result: 0, ENOENT, EACCES...
+int check_execute(const cred::Credentials& who, const char* path);
 
 void initialize(const void* archive, size_t size);
 bool ready();
 int last_error();
 const Vnode* root();
 bool normalize_path(const char* cwd, const char* input, char* output, size_t capacity);
+// normalize_path with its result: 0, ENAMETOOLONG or EINVAL.
+int normalize(const char* cwd, const char* input, char* output, size_t capacity);
 const Vnode* resolve(const char* path);
+// resolve() with its result: 0, or ENOENT, ENOTDIR, ENAMETOOLONG... as the
+// lookup found it.
+int lookup(const char* path, const Vnode*& found);
 // `create_permissions` is what a file created by this open gets (07777 bits);
 // it is owned by the caller's euid and gid.
 Vnode* open(const cred::Credentials& who, const char* path, uint32_t flags, uint16_t create_permissions);
+// The same, with its result: 0 or the sx_status of the failure, `opened` set
+// on success. Path operations return their result (VFS-A); last_error() is
+// still set too, for callers not yet moved.
+int open(const cred::Credentials& who, const char* path, uint32_t flags, uint16_t create_permissions,
+         Vnode*& opened);
 // For drivers publishing a volume: creates the directories on the way, checks
 // nothing.
 Vnode* ensure_directory(const char* path);
-Vnode* mkdir(const cred::Credentials& who, const char* path, uint16_t permissions);
+// 0 or the sx_status of the failure; `created` set on success. A directory
+// already there is EEXIST, with `created` pointing at it (what the kernel's
+// own "make sure it exists" callers want).
+int mkdir(const cred::Credentials& who, const char* path, uint16_t permissions, Vnode*& created);
 Vnode* install_external_file(const char* path, Backend backend, void* data, size_t size, bool writable);
 // Trusted device publishers only. Held opens survive the disappearance of the name.
 void unpublish_device(Vnode& node);
@@ -193,6 +215,31 @@ Vnode* install_volume_directory(const char* path, const fs::Driver& driver);
 // volume holds there, but one another volume publishes (a mount point) is
 // left to it. The caller compares the result's volume_driver to tell.
 Vnode* publish_volume_directory(const char* path, const fs::Driver& driver);
+// Another name, at `path`, for a file the driver already published: a hard
+// link on a format that keeps them (VFS-B). Lookups through it find `target`
+// itself, so both names are one object; unlink and rename tell the driver
+// which name they mean (fs::Driver::unlink_name). From a populate, or after
+// the driver made the link. Returns `target`, or nullptr (last_error says
+// why: EEXIST for another file at that name, ENOSPC when the tree is full).
+Vnode* install_volume_link(const char* path, Vnode& target);
+// A symbolic link at `path` that the driver published: `data` is its own
+// record, `target_length` the target's length (the node's size). Lookups
+// follow it; fs::Driver::read_link gives its target.
+Vnode* install_volume_symlink(const char* path, const fs::Driver& driver, void* data, size_t target_length);
+
+// Symbolic links (docs/kernel/FILESYSTEMS.md). Each returns 0 or the
+// sx_status of the failure.
+// The node at `path` without following its last component: a link itself.
+int lookup_nofollow(const char* path, const Vnode*& found);
+// The same for a caller, who must be able to reach it as for stat: EACCES
+// when a directory above it is not searchable (lstat, sxn_query_link).
+int lookup_nofollow(const cred::Credentials& who, const char* path, const Vnode*& found);
+// readlink(2): the target of the link at `path`, at most `capacity` bytes, no
+// terminator. EINVAL when it is not a link.
+int readlink(const cred::Credentials& who, const char* path, char* out, size_t capacity, size_t& length);
+// symlink(2): a link at `path` to `target`, owned by the caller. EEXIST when
+// the name is taken, EPERM on a volume whose format has none.
+int symlink(const cred::Credentials& who, const char* target, const char* path, Vnode*& created);
 
 // Holders of a node: whoever keeps a Vnode pointer past the call that found
 // it (an open handle, a file-backed section) retains it, and releases it when
@@ -214,25 +261,31 @@ bool is_held(const Vnode& node);
 // fit in `capacity` or the node is not in the tree.
 bool path_of(const Vnode& node, char* out, size_t capacity);
 
+// The path operations below return 0 or the sx_status of the failure.
+//
 // Removes a file's name. A file something still holds keeps its contents for
 // those holders (Vnode::unlinked); on a volume whose driver cannot do that,
 // EBUSY.
-bool unlink(const cred::Credentials& who, const char* path);
-bool rmdir(const cred::Credentials& who, const char* path);
+int unlink(const cred::Credentials& who, const char* path);
+int rmdir(const cred::Credentials& who, const char* path);
 // A size past max_file_size is EFBIG, before the driver is called.
-bool truncate(const cred::Credentials& who, const char* path, size_t size);
+int truncate(const cred::Credentials& who, const char* path, size_t size);
 // An existing `new_path` is replaced in the same step: a file by a file, an
 // empty directory by a directory (EISDIR, ENOTDIR, ENOTEMPTY otherwise). On a
 // volume whose format cannot replace atomically, EEXIST. Across two volumes,
 // EXDEV.
-bool rename(const cred::Credentials& who, const char* old_path, const char* new_path, bool replace = true);
+int rename(const cred::Credentials& who, const char* old_path, const char* new_path, bool replace = true);
 // chmod: the owner or the system may set the permission bits (07777).
-bool chmod(const cred::Credentials& who, const char* path, uint16_t permissions);
+int chmod(const cred::Credentials& who, const char* path, uint16_t permissions);
 // chown: only the system gives a file away. kKeepId leaves that id as it is.
 constexpr uint32_t kKeepId = 0xffffffffu;
-bool chown(const cred::Credentials& who, const char* path, uint32_t uid, uint32_t gid);
+int chown(const cred::Credentials& who, const char* path, uint32_t uid, uint32_t gid);
 // Both, on an open vnode rather than a path (fchmod).
-bool chmod_node(const cred::Credentials& who, Vnode& node, uint16_t permissions);
+int chmod_node(const cred::Credentials& who, Vnode& node, uint16_t permissions);
+// A new modification time (seconds since 1970 UTC) on an open vnode, by its
+// owner or the system (futimens, SetFileTime). EROFS on a read-only volume or
+// one whose driver keeps none it can change.
+int set_mtime(const cred::Credentials& who, Vnode& node, uint64_t mtime);
 // Whether the node's owner and permission bits are its own: true on a volume
 // whose driver stores them (SxFS) and in the in-memory tree, false where they
 // are synthesized (FAT, which refuses chmod).
@@ -278,6 +331,11 @@ void close_cursor(DirCursor& cursor);
 // The next entry, nullptr at the end (or when the directory could not be
 // published: last_error says so).
 const Vnode* next_entry(DirCursor& cursor);
+// The same with its result: 0 with `entry` and the name it has in the
+// directory set, 0 with nullptr at the end, or the sx_status of a failure (a
+// directory a driver could not list). A file with several names is listed
+// once per name, each time as the same object.
+int next_entry(DirCursor& cursor, const Vnode*& entry, const char*& name);
 void rewind_cursor(DirCursor& cursor);
 
 /* --- the bounded cache (VFS-C, docs/roadmaps/open/VFS_ROADMAP.md) ------------

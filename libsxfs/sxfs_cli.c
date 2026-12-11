@@ -47,8 +47,16 @@
  * (sxfs_stamp_ownership) before changing it, and persist a pending journal
  * first, saying so.
  *
+ * SxFS v3: `create --v3 <image> <total_sectors>` formats a v3 volume;
+ * `migrate [--accept-findings] <v2_image> <v3_candidate>` copies a v2 image
+ * into a new, verified v3 one (docs/fs/SXFS_MIGRATION.md); and
+ * every other command on an image that starts with a v3 superblock runs its
+ * v3 version (libsxfs3/sxfs3_cli.c), with the same arguments and output.
+ * `apply` there also takes `symlink <relative_path>\t<target>`; `repair`
+ * has no v3 version.
+ *
  * Exit codes: 0 ok, 1 error, 2 bad usage, 3 the allocator ran out of a
- * contiguous run (see SXFS_CLI_EXIT_NO_SPACE).
+ * contiguous run (see SXFS_CLI_EXIT_NO_SPACE), or out of space on v3.
  */
 #define _FILE_OFFSET_BITS 64
 #define _POSIX_C_SOURCE 200809L /* fseeko/off_t: glibc los oculta bajo -std=c11 sin esto */
@@ -69,6 +77,7 @@
 
 #include "sxfs_core.h"
 #include "sxfs/sxfs_ownership.h"
+#include "sxfs3_cli.h"
 
 /* Codigo de salida propio para SXFS_ERR_NO_SPACE: el volumen tiene espacio libre
  * pero no una corrida contigua del tamano pedido. Se distingue del error
@@ -1106,6 +1115,162 @@ static int cmd_rm(const char* image_path, char** paths, int path_count, int forc
     return status;
 }
 
+/* --- migrate: a v2 image into a new v3 one ---------------------------------
+ *
+ * docs/fs/SXFS_MIGRATION.md. The source is opened read-only and must be
+ * valid with nothing pending; the candidate is a new file of the same size.
+ * Every reachable directory and file is copied with its owner, permission
+ * bits and modification time, then the candidate is reopened and every
+ * entry compared with the source, its inode count with the source's, and the
+ * v3 validator run over it. The source is never written. */
+
+struct migration {
+    const struct sxfs_ctx* source;
+    struct sxfs3_sink* sink;
+    int checking;
+    uint32_t entries;
+    uint64_t bytes;
+    int failed;
+};
+
+static void migration_owner(const struct sxfs_ctx* ctx, const char* relpath, uint32_t inode_id, uint16_t type,
+                            uint32_t* uid, uint32_t* gid, uint16_t* permissions) {
+    uint16_t mode = 0;
+    if (sxfs_get_ownership(ctx, inode_id, uid, gid, &mode) != SXFS_OK || mode == 0) {
+        /* An image written before ownership: the policy's defaults, as a
+         * mount of it would stamp. */
+        sxfs_default_ownership(relpath, type, uid, gid, &mode);
+    }
+    *permissions = (uint16_t)(mode & SXFS_MODE_PERMISSIONS);
+}
+
+static int migration_visit(void* cookie, const char* relpath, uint32_t inode_id, uint16_t type) {
+    struct migration* m = (struct migration*)cookie;
+    const struct sxfs_inode* inode = &m->source->inodes[inode_id - 1];
+    uint32_t uid = 0;
+    uint32_t gid = 0;
+    uint16_t permissions = 0;
+    migration_owner(m->source, relpath, inode_id, type, &uid, &gid, &permissions);
+    int rc;
+    if (type == SXFS_INODE_DIRECTORY) {
+        rc = m->checking ? sxfs3_sink_compare(m->sink, relpath, 1, NULL, 0, uid, gid, permissions, inode->mtime)
+                         : sxfs3_sink_directory(m->sink, relpath, uid, gid, permissions, inode->mtime);
+    } else {
+        uint8_t* data = (uint8_t*)malloc(inode->size > 0 ? inode->size : 1);
+        uint32_t got = 0;
+        if (data == NULL || sxfs_read_inode(m->source, inode_id, data, inode->size, &got) != SXFS_OK ||
+            got != inode->size) {
+            free(data);
+            fprintf(stderr, "sxfs-cli: migrate: could not read '%s' from the source.\n", relpath);
+            m->failed = 1;
+            return SXFS_ERR_IO;
+        }
+        rc = m->checking
+            ? sxfs3_sink_compare(m->sink, relpath, 0, data, inode->size, uid, gid, permissions, inode->mtime)
+            : sxfs3_sink_file(m->sink, relpath, data, inode->size, uid, gid, permissions, inode->mtime);
+        free(data);
+        m->bytes += inode->size;
+    }
+    if (rc != 0) {
+        fprintf(stderr, "sxfs-cli: migrate: '%s' %s.\n", relpath,
+            m->checking ? "differs in the candidate" : "could not be written to the candidate");
+        m->failed = 1;
+        return SXFS_ERR_IO;
+    }
+    m->entries += 1;
+    return SXFS_OK;
+}
+
+static int cmd_migrate(const char* source_path, const char* candidate_path, int accept_findings) {
+    if (sxfs3_cli_is_v3(source_path)) {
+        fprintf(stderr, "sxfs-cli: '%s' is already SxFS v3.\n", source_path);
+        return 1;
+    }
+    FILE* image = fopen(source_path, "rb");
+    if (image == NULL) {
+        fprintf(stderr, "sxfs-cli: could not read '%s'.\n", source_path);
+        return 1;
+    }
+    struct sxfs_ctx* ctx = (struct sxfs_ctx*)calloc(1, sizeof(*ctx));
+    if (ctx == NULL) {
+        fclose(image);
+        return 1;
+    }
+    sxfs_ctx_init(ctx, image, file_read, NULL);
+    int rc = sxfs_open(ctx);
+    if (rc != SXFS_OK || validate_image_file(source_path, ctx) != 0) {
+        fprintf(stderr, "sxfs-cli: '%s' is not a valid SxFS v2 image; nothing migrated.\n", source_path);
+        fclose(image);
+        free(ctx);
+        return 1;
+    }
+    if (ctx->recovery != 0) {
+        fprintf(stderr, "sxfs-cli: '%s': %s; run 'sxfs-cli recover' first. Nothing migrated.\n", source_path,
+            recovery_description(ctx->recovery));
+        fclose(image);
+        free(ctx);
+        return 1;
+    }
+    const uint32_t unclaimed = count_unclaimed_sectors(ctx);
+    if (unclaimed != 0 && !accept_findings) {
+        fprintf(stderr, "sxfs-cli: '%s': %u sector(s) marked used that nothing claims; 'sxfs-cli repair' it, or "
+                        "pass --accept-findings. Nothing migrated.\n", source_path, unclaimed);
+        fclose(image);
+        free(ctx);
+        return 1;
+    }
+
+    struct migration m = {ctx, NULL, 0, 0, 0, 0};
+    const struct sxfs_inode* root = &ctx->inodes[SXFS_ROOT_INODE - 1];
+    uint32_t uid = 0;
+    uint32_t gid = 0;
+    uint16_t permissions = 0;
+    migration_owner(ctx, "", SXFS_ROOT_INODE, SXFS_INODE_DIRECTORY, &uid, &gid, &permissions);
+    rc = sxfs3_sink_create(candidate_path, ctx->total_sectors, &m.sink);
+    if (rc == 0) {
+        rc = sxfs3_sink_root(m.sink, uid, gid, permissions, root->mtime);
+    }
+    if (rc == 0) {
+        rc = sxfs_walk(ctx, migration_visit, &m);
+    }
+    if (m.sink != NULL) {
+        const int closed = sxfs3_sink_close(m.sink);
+        rc = rc == 0 ? closed : rc;
+    }
+    const uint32_t copied = m.entries;
+    /* The candidate, read back: every entry as the source has it. */
+    if (rc == 0 && !m.failed) {
+        m.checking = 1;
+        m.entries = 0;
+        m.bytes = 0;
+        rc = sxfs3_sink_open_check(candidate_path, &m.sink);
+        if (rc == 0) {
+            rc = sxfs3_sink_compare(m.sink, "", 1, NULL, 0, uid, gid, permissions, root->mtime);
+        }
+        if (rc == 0) {
+            rc = sxfs_walk(ctx, migration_visit, &m);
+        }
+        if (rc == 0 && sxfs3_sink_inodes(m.sink) != (uint64_t)copied + 1u) {
+            fprintf(stderr, "sxfs-cli: migrate: the candidate holds %llu inodes, the source %u.\n",
+                (unsigned long long)sxfs3_sink_inodes(m.sink), copied + 1u);
+            rc = 1;
+        }
+        if (m.sink != NULL) {
+            (void)sxfs3_sink_close_check(m.sink);
+        }
+    }
+    fclose(image);
+    free(ctx);
+    if (rc != 0 || m.failed || sxfs3_cli_check(candidate_path) != 0) {
+        fprintf(stderr, "sxfs-cli: migrate failed; the source '%s' was not touched.\n", source_path);
+        remove(candidate_path);
+        return 1;
+    }
+    printf("sxfs-cli: migrated '%s' to v3 '%s': %u entries, %llu bytes, each compared with the source.\n",
+        source_path, candidate_path, copied, (unsigned long long)m.bytes);
+    return 0;
+}
+
 static void usage(void) {
     fprintf(stderr,
         "Usage:\n"
@@ -1114,15 +1279,47 @@ static void usage(void) {
         "  sxfs-cli repair [--dry-run] <image>\n"
         "  sxfs-cli info    <image>\n"
         "  sxfs-cli extract <image> <destination_directory> [<ownership_manifest>]\n"
-        "  sxfs-cli create  <image> <total_sectors>\n"
+        "  sxfs-cli create  [--v3] <image> <total_sectors>\n"
         "  sxfs-cli apply   <image> <manifest>\n"
-        "  sxfs-cli rm [-f] <image> <path> [<path>...]\n");
+        "  sxfs-cli rm [-f] <image> <path> [<path>...]\n"
+        "  sxfs-cli migrate [--accept-findings] <v2_image> <v3_candidate>\n");
+}
+
+/* The image a command names, for the v3 dispatch, or NULL. */
+static const char* image_argument(int argc, char** argv) {
+    const char* command = argv[1];
+    int index = 2;
+    if ((strcmp(command, "repair") == 0 && argc > 2 && strcmp(argv[2], "--dry-run") == 0) ||
+        (strcmp(command, "rm") == 0 && argc > 2 && strcmp(argv[2], "-f") == 0)) {
+        index = 3;
+    }
+    if (strcmp(command, "create") == 0 || index >= argc) {
+        return NULL;
+    }
+    return argv[index];
 }
 
 int main(int argc, char** argv) {
     if (argc < 2) {
         usage();
         return 2;
+    }
+    if (strcmp(argv[1], "migrate") == 0) {
+        const int accept = argc > 2 && strcmp(argv[2], "--accept-findings") == 0;
+        if (argc != (accept ? 5 : 4)) {
+            usage();
+            return 2;
+        }
+        return cmd_migrate(argv[accept ? 3 : 2], argv[accept ? 4 : 3], accept);
+    }
+    const char* image = image_argument(argc, argv);
+    if ((strcmp(argv[1], "create") == 0 && argc > 2 && strcmp(argv[2], "--v3") == 0) ||
+        (image != NULL && sxfs3_cli_is_v3(image))) {
+        const int status = sxfs3_cli_main(argc, argv);
+        if (status == 2) {
+            usage();
+        }
+        return status;
     }
     if (strcmp(argv[1], "check") == 0) {
         if (argc != 3) {

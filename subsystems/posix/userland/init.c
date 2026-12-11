@@ -162,6 +162,12 @@ static const char* automation_label_for_spec(const char* spec) {
     if (spec != 0 && text_contains(spec, "nativepower")) {
         return "NATIVE POWER";
     }
+    if (spec != 0 && text_contains(spec, "nativesxfs3cut")) {
+        return "NATIVE SXFS3 CUT";
+    }
+    if (spec != 0 && text_contains(spec, "nativesxfs3")) {
+        return "NATIVE SXFS3";
+    }
     if (spec != 0 && text_contains(spec, "nativerandom")) {
         return "NATIVE RANDOM UNSEEDED";
     }
@@ -305,6 +311,8 @@ static int run_automation_spec(const char* spec) {
                                         0};
     const char* nativetest_argv[] = {"/bin/nativetest.sxe", 0};
     const char* nativenetwork_argv[] = {"/bin/nativetest.sxe", "network", 0, 0};
+    const char* nativesxfs3_argv[] = {"/bin/nativetest.sxe", "sxfs3", 0};
+    const char* nativesxfs3cut_argv[] = {"/bin/nativetest.sxe", "sxfs3-cut", 0};
     const char* nativecapture_argv[] = {"/bin/nativetest.sxe", "audio-capture", 0};
     const char* nativedevices_argv[] = {"/bin/nativetest.sxe", "audio-devices", 0};
     const char* nativepreferences_argv[] = {"/bin/nativetest.sxe", "audio-preferences", 0};
@@ -566,6 +574,14 @@ static int run_automation_spec(const char* spec) {
             nativenetwork_argv[2] = skip_spaces(spec + strlen("nativenetwork"));
             argv = nativenetwork_argv;
             argc = 3;
+        } else if (strcmp(spec, "nativesxfs3cut") == 0) {
+            path = nativesxfs3cut_argv[0];
+            argv = nativesxfs3cut_argv;
+            argc = 2;
+        } else if (strcmp(spec, "nativesxfs3") == 0) {
+            path = nativesxfs3_argv[0];
+            argv = nativesxfs3_argv;
+            argc = 2;
         } else if (strcmp(spec, "nativetz") == 0) {
             path = nativetz_argv[0];
             argv = nativetz_argv;

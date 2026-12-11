@@ -40,6 +40,18 @@ static void expect_cwd(const char* expected, const char* what) {
     }
 }
 
+/* Whether the system disk (the volume at "/") is SxFS v3. */
+static int root_is_sxfs3(void) {
+    struct savanxp_storage_device device;
+    unsigned long index;
+    for (index = 0; storage_snapshot(index, &device) == 1; ++index) {
+        if (device.mount_point[0] == '/' && device.mount_point[1] == '\0') {
+            return strcmp(device.fs_name, "sxfs3") == 0;
+        }
+    }
+    return 0;
+}
+
 static int run_child(void) {
     expect_cwd(CWDTEST_EXPECTED_CHILD, "el fork hereda el cwd del padre");
     return g_failures == 0 ? 0 : 1;
@@ -105,8 +117,9 @@ int main(int argc, char** argv) {
     check(savanxp_rmdir("/tmp/cwdtest-b") == 0, "rmdir once nobody stands in it");
 
     /* 4c. Too long is ENAMETOOLONG, wherever the limit is: a name past the
-     * 63 bytes SxFS stores (/tmp is on the system disk), a name past the
-     * VFS's 255, and a path past the 1023 a system call copies. */
+     * 63 bytes SxFS v2 stores (/tmp is on the system disk; v3 stores 255,
+     * so there it is a name like any other), a name past the VFS's 255, and
+     * a path past the 1023 a system call copies. */
     {
         static char path[1200];
         size_t length = 0;
@@ -116,8 +129,17 @@ int main(int argc, char** argv) {
             path[length++] = 'n';
         }
         path[length] = '\0';
-        check(savanxp_open_mode(path, SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE) == -SAVANXP_ENAMETOOLONG,
-              "a 64-byte name on SxFS is ENAMETOOLONG");
+        if (root_is_sxfs3()) {
+            const long made = savanxp_open_mode(path, SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE);
+            check(made >= 0, "a 64-byte name on SxFS v3 is created");
+            if (made >= 0) {
+                savanxp_close((int)made);
+                check(savanxp_unlink(path) == 0, "and removed");
+            }
+        } else {
+            check(savanxp_open_mode(path, SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE) == -SAVANXP_ENAMETOOLONG,
+                  "a 64-byte name on SxFS v2 is ENAMETOOLONG");
+        }
         while (length < 5 + 256) {
             path[length++] = 'n';
         }

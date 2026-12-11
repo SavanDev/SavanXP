@@ -328,8 +328,14 @@ grows a file open for writing and leaves its position unchanged.
 permission bits of an open file or directory (its owner only, as `fchmod`), and
 `sxn_query_file_id` says which node a handle is, so two handles are the same
 file when their nodes are equal; the copy engine is their consumer
-([slice 34](../kernel/KERNEL_NATIVE_API.md#slice-34-copying-files-from-sun)). `sxn_delete_directory` removes an
+([slice 34](../kernel/KERNEL_NATIVE_API.md#slice-34-copying-files-from-sun)). `sxn_set_file_time` sets the
+last-write time of an open file or directory (its owner only), so a copy keeps
+its source's ([slice 36](../kernel/KERNEL_NATIVE_API.md#slice-36-a-files-last-write-time)). `sxn_delete_directory` removes an
 empty directory: `-ENOTEMPTY`, `-ENOTDIR`, `-EBUSY` while it is held.
+`sxn_make_link`, `sxn_read_link` and `sxn_query_link` make a symbolic link,
+read its target and describe the link itself; every other call follows it,
+and a listing describes a link as what it leads to
+([slice 37](../kernel/KERNEL_NATIVE_API.md#slice-37-symbolic-links)).
 `winhost`'s files are the consumer (WIN32.md, "Files"); `nativetest` covers
 the contract.
 

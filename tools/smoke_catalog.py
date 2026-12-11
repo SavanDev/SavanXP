@@ -42,6 +42,9 @@ class Scenario:
     extra_disk_mib: int = 0
     second_ahci: bool = False
     fat_disk_mib: int = 0
+    # An SxFS v3 disk made with sxfs-cli (run_smoke.py, --sxfs3-disk-mib),
+    # checked with sxfs-cli after the run.
+    sxfs3_disk_mib: int = 0
     usb: bool = False
     usb_stick_mib: int = 0
     no_ps2: bool = False
@@ -90,6 +93,7 @@ def _qemu_scenario(
     extra_disk_mib: int = 0,
     second_ahci: bool = False,
     fat_disk_mib: int = 0,
+    sxfs3_disk_mib: int = 0,
     usb: bool = False,
     usb_stick_mib: int = 0,
     no_ps2: bool = False,
@@ -129,6 +133,7 @@ def _qemu_scenario(
         extra_disk_mib=extra_disk_mib,
         second_ahci=second_ahci,
         fat_disk_mib=fat_disk_mib,
+        sxfs3_disk_mib=sxfs3_disk_mib,
         usb=usb,
         usb_stick_mib=usb_stick_mib,
         no_ps2=no_ps2,
@@ -1287,6 +1292,34 @@ SCENARIOS: dict[str, Scenario] = {
         timeout=600.0,
         prepare=("./tools/build-user.sh --source sdk/nativetest --name nativetest --native",),
     ),
+    "sxfs3-smoke": _qemu_scenario(
+        "nativesxfs3",
+        "NATIVE SXFS3 PASS",
+        "NATIVE SXFS3 FAIL",
+        "The SxFS v3 driver on a second disk: files sxfs-cli put there read back; create, write past 5 GiB, "
+        "rename over a held file, unlink while open, directories, chmod; a read-only remount sees it all and "
+        "refuses changes; sxfs-cli check accepts the disk afterwards",
+        300.0,
+        sxfs3_disk_mib=64,
+        prepare=(
+            "./tools/build-user.sh --source sdk/nativetest --name nativetest --native",
+        ),
+    ),
+    "sxfs3-cut-smoke": _qemu_scenario(
+        "nativesxfs3cut",
+        "NATIVE SXFS3 CUT PASS",
+        "NATIVE SXFS3 CUT FAIL",
+        "A power cut in the middle of writes, deletes and renames on an SxFS v3 disk: the host checks and "
+        "recovers a copy of the cut disk, the next boot's mount recovers it and every file holds what was "
+        "written to it",
+        300.0,
+        ready="NATIVE SXFS3 CUT READY",
+        qmp_callback="tools/sxfs3_cut_smoke.py",
+        sxfs3_disk_mib=64,
+        prepare=(
+            "./tools/build-user.sh --source sdk/nativetest --name nativetest --native",
+        ),
+    ),
     "power-smoke": _qemu_scenario(
         "nativepower",
         "NATIVE POWER PASS",
@@ -1821,6 +1854,7 @@ def main() -> int:
             "extra_disk_mib",
             "second_ahci",
             "fat_disk_mib",
+            "sxfs3_disk_mib",
             "usb",
             "usb_stick_mib",
             "no_ps2",

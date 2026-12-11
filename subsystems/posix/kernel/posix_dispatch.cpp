@@ -71,6 +71,8 @@ static bool posix_call_avoids_storage(process::Process& proc, const process::Sav
 #include "kernel/sx.hpp"
 #include "kernel/fs.hpp"
 #include "kernel/sxfs.hpp"
+#include "kernel/sxfs3.hpp"
+#include "sxfs3.h"
 #include "kernel/timer.hpp"
 #include "kernel/tty.hpp"
 #include "kernel/vmm.hpp"
@@ -560,6 +562,9 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
             context->rax = static_cast<uint64_t>(
                 fchmod_fd(caller, context->rdi, static_cast<uint16_t>(context->rsi & vfs::kModePermissions)));
             return context;
+        case SAVANXP_SYS_FUTIMES:
+            context->rax = static_cast<uint64_t>(set_mtime_fd(caller, context->rdi, context->rsi));
+            return context;
         case SAVANXP_SYS_ACCESS: {
             vfs::PathBuffer path;
             if (path == nullptr) {
@@ -601,6 +606,42 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
                 : context->rax == SAVANXP_SYS_STAT_EX ? StatLayout::extended
                 : StatLayout::short_form;
             context->rax = static_cast<uint64_t>(stat_path(caller, resolved, context->rsi, layout));
+            return context;
+        }
+        case SAVANXP_SYS_LSTAT64:
+        case SAVANXP_SYS_READLINK: {
+            vfs::PathBuffer path;
+            vfs::PathBuffer resolved;
+            if (path == nullptr || resolved == nullptr) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_ENOMEM));
+                return context;
+            }
+            const int bad_path = path_argument(caller, context->rdi, path, resolved);
+            if (bad_path != 0) {
+                context->rax = static_cast<uint64_t>(bad_path);
+                return context;
+            }
+            context->rax = static_cast<uint64_t>(context->rax == SAVANXP_SYS_LSTAT64
+                ? lstat_path(caller, resolved, context->rsi, StatLayout::wide)
+                : readlink_path(caller, resolved, context->rsi, static_cast<size_t>(context->rdx)));
+            return context;
+        }
+        case SAVANXP_SYS_SYMLINK: {
+            // The target is kept as given: relative to the link, not the caller.
+            vfs::PathBuffer target;
+            vfs::PathBuffer path;
+            vfs::PathBuffer resolved;
+            if (target == nullptr || path == nullptr || resolved == nullptr) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_ENOMEM));
+                return context;
+            }
+            sx_status copied = sx::copy_user_path_from(caller, context->rdi, target, vfs::kMaxPathLength);
+            if (copied != sx::kStatusOk) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(copied));
+                return context;
+            }
+            const int bad_path = path_argument(caller, context->rsi, path, resolved);
+            context->rax = static_cast<uint64_t>(bad_path != 0 ? bad_path : symlink_path(caller, target, resolved));
             return context;
         }
         case SAVANXP_SYS_FSTAT:
@@ -812,13 +853,53 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
 
             /* El informe se arma en el struct del kernel y recien ahi se copia al
              * proceso: el driver no debe conocer los tipos del SDK. */
+            savanxp_fscheck_report out = {};
+            // A v3 root answers from libsxfs3's check, in the same report:
+            // block counts in sectors, hard links not counted as findings.
+            const size_t root_mount = fs::find(fs::kRootMountPoint);
+            fs::MountInfo root_info = {};
+            if (root_mount != fs::kInvalidMount && fs::mount_info(root_mount, root_info) &&
+                root_info.driver == &sxfs3::driver()) {
+                sxfs3_check_report v3 = {};
+                if (!sxfs3::check(root_info.volume, v3)) {
+                    context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_EIO));
+                    return context;
+                }
+                auto sectors = [](uint64_t blocks) {
+                    const uint64_t value = blocks * (SXFS3_BLOCK_SIZE / 512u);
+                    return static_cast<uint32_t>(value > 0xffffffffull ? 0xffffffffull : value);
+                };
+                auto saturate = [](uint64_t value) {
+                    return static_cast<uint32_t>(value > 0xffffffffull ? 0xffffffffull : value);
+                };
+                out.total_sectors = sectors(v3.total_blocks);
+                out.data_sectors = sectors(v3.total_blocks);
+                out.sequence = static_cast<uint32_t>(v3.sequence);
+                out.journal_valid = 1;
+                out.ownership_recorded = 1;
+                out.pending_deletions = static_cast<uint8_t>(v3.orphans > 255u ? 255u : v3.orphans);
+                out.inodes_allocated = saturate(v3.inodes);
+                out.files = saturate(v3.files);
+                out.directories = saturate(v3.directories);
+                out.data_used_sectors = sectors(v3.used_blocks);
+                out.data_claimed_sectors = sectors(v3.claimed_blocks);
+                out.leaked_blocks = saturate(v3.leaked);
+                out.lost_blocks = saturate(v3.lost);
+                out.double_claimed = saturate(v3.double_claimed);
+                out.orphan_inodes = saturate(v3.unreachable);
+                out.bad_dir_entries = saturate(v3.bad);
+                out.unreadable_dirs = saturate(v3.unreadable_dirs);
+                context->rax = write_to_process_memory(caller, context->rdi, &out, sizeof(out))
+                    ? 0 : static_cast<uint64_t>(sx::negative_error(SAVANXP_EINVAL));
+                return context;
+            }
+
             sxfs::CheckReport report = {};
             if (!sxfs::check(sxfs::root(), report)) {
                 context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_EIO));
                 return context;
             }
 
-            savanxp_fscheck_report out = {};
             out.total_sectors = report.total_sectors;
             out.data_lba = report.data_lba;
             out.sequence = report.sequence;

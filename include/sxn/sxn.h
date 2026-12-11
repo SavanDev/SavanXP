@@ -212,6 +212,27 @@ static inline long sxn_set_file_mode(long handle, unsigned mode) {
     return sxn_trap(SXN_SYS_SET_FILE_MODE, (unsigned long)handle, mode, 0);
 }
 
+/* SetFileTime: the last-write time of an open file or directory, seconds
+ * since 1970 UTC. Only its owner or the system; -EROFS on a volume that
+ * keeps none it can change. 0 or -errno. */
+/* Symbolic links. sxn_read_link: the target of the link at an absolute
+ * path, no terminator; its length or -errno. sxn_make_link: a new link at
+ * `path` to `target`, kept as given. sxn_query_link: sxn_query_path without
+ * following a link (SXN_FILE_TYPE_LINK). */
+static inline long sxn_read_link(const char* path, char* buffer, unsigned long capacity) {
+    return sxn_trap(SXN_SYS_READ_LINK, (unsigned long)path, (unsigned long)buffer, capacity);
+}
+static inline long sxn_make_link(const char* target, const char* path) {
+    return sxn_trap(SXN_SYS_MAKE_LINK, (unsigned long)target, (unsigned long)path, 0);
+}
+static inline long sxn_query_link(const char* path, struct sxn_file_info* out) {
+    return sxn_trap(SXN_SYS_QUERY_LINK, (unsigned long)path, (unsigned long)out, sizeof(*out));
+}
+
+static inline long sxn_set_file_time(long handle, uint64_t mtime) {
+    return sxn_trap(SXN_SYS_SET_FILE_TIME, (unsigned long)handle, (unsigned long)mtime, 0);
+}
+
 /* Which node an open file or directory is: equal nodes, same file. */
 static inline long sxn_query_file_id(long handle, struct sxn_file_id* out) {
     return sxn_trap(SXN_SYS_QUERY_FILE_ID, (unsigned long)handle, (unsigned long)out, sizeof(*out));

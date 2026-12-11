@@ -80,6 +80,10 @@ object/process factoring, not before.
   copy engine needs to copy from the SUN desktop.
 - Slice 35: `SXN_SYS_THREAD_ID`, the calling thread's id, which the
   runtime's locks name their owner by in a native program.
+- Slice 36: `SXN_SYS_SET_FILE_TIME`, a file's last-write time, so a copy
+  keeps its source's.
+- Slice 37: `SXN_SYS_READ_LINK`, `MAKE_LINK` and `QUERY_LINK`, symbolic
+  links.
 - Files (VFS-A step 1): `sx::open_file`, `read_file`, `write_file`,
   `seek_file`, `close_handle` in `kernel/sx_file.cpp`, with `sx::IoResult`;
   native dispatch and POSIX translation both call them
@@ -266,6 +270,56 @@ Two things stayed on purpose, and the guard says so:
 - The constant names are shared wire vocabulary. Only the *ownership*
   inverted; renaming 345 call sites to a name nobody else uses would be
   cosmetics, not isolation.
+
+## Slice 37: symbolic links
+
+What SxFS v3's symbolic links need to be reached from SUN, as POSIX reaches
+them through `symlink`, `readlink` and `lstat` (`SAVANXP_SYS_SYMLINK` 87,
+`READLINK` 86, `LSTAT64` 88) and Linux through its own numbers. How the VFS
+follows a link is [FILESYSTEMS.md](FILESYSTEMS.md#symbolic-links).
+
+- `SXN_SYS_READ_LINK` (`0x1061`): rdi = absolute path, rsi = buffer, rdx =
+  its size. The target as it was stored, no terminator, cut to the buffer;
+  its length. `-EINVAL` for a path that is not a link, `-ENOENT`, `-EACCES`.
+  POSIX's `readlink_path` underneath.
+- `SXN_SYS_MAKE_LINK` (`0x1062`): rdi = the target, kept as given (a relative
+  one is relative to the link's directory), rsi = absolute path of the new
+  link, owned by the caller. `-EEXIST` when the name is taken (a dangling
+  link too), `-EPERM` on a format with no links (SxFS v2, FAT), `-EROFS`.
+- `SXN_SYS_QUERY_LINK` (`0x1063`): `SXN_SYS_QUERY_PATH` without following the
+  last component: a link is `SXN_FILE_TYPE_LINK`, its size the target's
+  length.
+- `SXN_SYS_READ_DIRECTORY` keeps its types: a link is listed as what it leads
+  to, and as `SXN_FILE_TYPE_LINK` only when it leads nowhere, so the programs
+  that list files and folders need no change.
+
+`nativetest`'s `sxfs3-smoke` reads the link `sxfs-cli` put on the image,
+lists it, makes an absolute link to a directory and walks through it, makes
+a dangling link and a loop (`-ENOENT`, `-ELOOP`), renames and removes links
+without touching their targets, refuses `sxn_delete_directory` on a link,
+and reads a link back after a read-only remount.
+
+## Slice 36: a file's last-write time
+
+What lets the copy engine (`system/shell/file_copy.c`) give a copy its
+source's modification time, as a copy made by the Windows shell keeps it.
+POSIX gains it at the same time, as `futimens` and `utimensat`
+(`SAVANXP_SYS_FUTIMES`, 85).
+
+- `SXN_SYS_SET_FILE_TIME` (`0x1060`): rdi = handle of an open file or
+  directory (query access is enough), rsi = seconds since 1970 UTC. POSIX's
+  `set_mtime_fd` underneath, over `vfs::set_mtime`: only the owner or a
+  caller acting as the system (`-EPERM`), `-EROFS` on a read-only volume,
+  `-EBADF`. The volume's driver records it (`fs::Driver::set_mtime`): SxFS v2
+  and v3 in the inode, FAT in the entry, in local time and two-second steps.
+  Not synced, like `SET_FILE_MODE`. Only the modification time exists: there
+  is no access or creation time to set.
+
+`nativetest` sets a time on SxFS v2 and reads it back through the handle and
+the path, refuses a bad handle, sets one on SxFS v3 that survives a remount,
+and is refused on a read-only mount. `libctest` covers `futimens`,
+`UTIME_OMIT`, bad nanoseconds and `utimensat`; `file-copy-error-test` checks
+that a copy keeps its source's time.
 
 ## Slice 34: copying files from SUN
 

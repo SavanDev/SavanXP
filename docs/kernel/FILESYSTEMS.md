@@ -6,10 +6,11 @@ Three pieces, each knowing only the one below it:
 |---|---|---|
 | `vfs::` (`kernel/vfs.cpp`) | The tree of vnodes: the root volume's files, devices under `/dev`, the initramfs under `/rescue` | Any on-disk format |
 | `fs::` (`kernel/fs.cpp`) | The driver registry and the mount table: which device is mounted where, by which driver | How a driver stores files |
-| A filesystem driver (`kernel/sxfs.cpp`) | One on-disk format: probing it, publishing its tree, reading and writing it | Other formats, other volumes' drivers |
+| A filesystem driver (`kernel/sxfs.cpp`, `kernel/sxfs3.cpp`, `kernel/fat.cpp`) | One on-disk format: probing it, publishing its tree, reading and writing it | Other formats, other volumes' drivers |
 
 The only place that names a driver is the boot sequence in `kernel_main`,
-which registers them: `sxfs::driver()` and `fat::driver()`
+which registers them: `sxfs::driver()`, `sxfs3::driver()`
+([SXFS3_DRIVER.md](../fs/SXFS3_DRIVER.md)) and `fat::driver()`
 ([FAT_ROADMAP.md](../roadmaps/open/FAT_ROADMAP.md)). Adding a format (ISO9660 for a CD)
 means writing a driver and registering it. `vfs.cpp` does not change.
 
@@ -28,7 +29,7 @@ explicit root leaves the kernel in the rescue environment.
 
 | path | what it is | backed by |
 | --- | --- | --- |
-| `/` and everything below, except the rows under it | the system disk | SxFS (`build/disk.img`, or the LiveCD module) |
+| `/` and everything below, except the rows under it | the system disk | SxFS v3 or v2 (`build/disk.img`), or v2 (the LiveCD module) |
 | `/boot` | the boot volume: what Limine loaded the kernel from; only the system writes there | FAT (the ESP, or the development boot drive) |
 | `/dev` | devices | in memory, published by the drivers |
 | `/rescue` | the initramfs: a rescue system | in memory, loaded by Limine |
@@ -144,6 +145,12 @@ Rules the VFS enforces for every driver, so drivers do not repeat them:
 - **Path operations:** `create_file`, `create_directory`, `rename`. They
   publish the vnode. `replaces_on_rename` says a rename onto an existing name
   replaces it atomically; without it the VFS answers `EEXIST` itself.
+- **Symbolic links:** `read_link` copies the target of a link the driver
+  published with `vfs::install_volume_symlink`, and `create_symlink` makes
+  one and publishes it. A driver without `create_symlink` (SxFS v2, FAT)
+  answers `symlink` with `EPERM`.
+- **Times:** `set_mtime` records a modification time (futimens, SetFileTime);
+  without it the VFS answers `EROFS`.
 - **Volume operations:** `stats` (writable, file count, total/used/free bytes),
   `sync` (make metadata durable, mark clean) and `sync_deferred` (the same,
   queued behind the writeback thread).
@@ -152,7 +159,11 @@ Every operation that can fail returns an `fs::Status`: `ok`, `io_error`,
 `no_space`, `read_only`, `invalid`, `exists`, `not_found`, `not_empty`,
 `not_directory`, `is_directory`, `unsupported`.
 `fs::error_of` is the one place a status becomes an errno, so a full volume,
-a dead device and a refused name reach the program as different errors.
+a dead device and a refused name reach the program as different errors. The VFS's own path
+operations (`unlink`, `rmdir`, `rename`, `truncate`, `chmod`, `chown`,
+`set_mtime`, and the forms of `mkdir`, `open` and `lookup` that return it)
+hand that error back as their result; reads and writes still leave theirs in
+`vfs::last_error()`, behind `sx::IoResult`.
 
 `read` and `refresh` are required. A driver without them is refused at
 registration.
@@ -173,6 +184,16 @@ finds the old object or the new one. A file replaces a file, a directory an
 empty directory; the mixes are `EISDIR` and `ENOTDIR`, a directory with
 entries `ENOTEMPTY`. On a driver without `replaces_on_rename` (FAT) the
 existing name is `EEXIST` and nothing changes.
+
+**A file may have several names** on a volume that keeps hard links (SxFS
+v3). Every name finds the same vnode, so a write through one is seen
+through the others, and a listing shows each name with that one file.
+`unlink` or a rename over one name takes away that name only, and the file
+lives on under the others; the vnode does not move. The driver publishes a
+second name with `vfs::install_volume_link` and removes one with
+`fs::Driver::unlink_name`. Nothing creates a link from a program yet.
+
+**Symbolic links** are followed by the VFS ([below](#symbolic-links)).
 
 **An unlinked file lives while something holds it.** `unlink`, or a rename
 over it, removes the name at once: it is in no lookup and no listing, and the
@@ -213,6 +234,50 @@ old one, and after step 4 returns it is always the new one. The temporary may
 survive a cut before step 3 and is the program's to remove. The test cuts at
 every sector. On FAT step 3 fails with `EEXIST`: there the old file has to be
 removed first, and a cut between the two leaves only the temporary.
+
+## Symbolic links
+
+A symbolic link is a vnode of its own type (`NodeType::symlink`, mode
+`S_IFLNK | 0777`) whose content is a path, kept as it was given. On a volume
+the driver keeps it (SxFS v3; `fs::Driver::read_link`); in the in-memory
+tree (`/dev`, `/rescue`, the system's only) the node holds it in `data`.
+
+**Resolution.** The VFS follows links while it walks a path
+(`resolve_path` in `kernel/vfs.cpp`): every link met on the way, and the
+last component's too, except for the operations that act on the name itself.
+A relative target is resolved against the directory that holds the link,
+an absolute one from the system's root. The rewritten path is normalized
+lexically, as every path is. After 40 links in one resolution (Linux's
+`MAXSYMLINKS`) the answer is `ELOOP`.
+
+| Follows the last link | Acts on the link itself |
+| --- | --- |
+| `open`, `stat`, `chdir`, `chmod`, `chown`, `truncate`, `access` | `lstat`, `readlink`, `unlink`, `rename` (both ends), `rmdir` (`ENOTDIR`), `symlink`, `mkdir` (`EEXIST`) |
+
+**Names reach the driver resolved.** Before an operation that creates or
+changes a name picks its volume, the directories above the last component
+are resolved through links (`physical_path`): `/dirlink/new`, with `dirlink`
+pointing at `/docs`, is created as `/docs/new` on the volume that holds
+`/docs`, and the driver never sees a path with a link in the middle.
+
+**What a link that leads nowhere does.** A dangling link opens as `ENOENT`
+and a loop as `ELOOP`, but both still take their name: `lstat` sees them,
+`mkdir` and `O_CREAT | O_EXCL` on them are `EEXIST`, and `unlink` removes
+them. `O_CREAT` without `O_EXCL` does not create the missing target through
+the link, as Linux would; it answers `ENOENT`.
+
+**What programs see.** POSIX has `symlink`, `readlink` and `lstat`
+(`S_ISLNK`); its `readdir` stats each entry, so `d_type` describes what the
+link leads to. SUN has `sxn_make_link`, `sxn_read_link` and
+`sxn_query_link` (`SXN_FILE_TYPE_LINK`); a directory listing describes a link
+as what it leads to and reports `SXN_FILE_TYPE_LINK` only for one that leads
+nowhere, so programs that list files and folders need no change. The Linux
+subsystem has `symlink`, `readlink` and `lstat`, and `getdents` reports
+`DT_LNK` ([LINUX.md](../userland/LINUX.md)).
+
+The host test `sxfs3-vfs-test` runs these rules over the real VFS and the
+SxFS v3 driver; `sxfs3-smoke`, `smoke` (`libctest`) and `linux-hello` repeat
+them in QEMU through SUN, POSIX and Linux.
 
 ## Who asks fs:: for what
 
@@ -353,10 +418,10 @@ is known, what the fix is. The SxFS side is in
   `fs::Driver::open` and `close` run when a vnode's reference count leaves
   and returns to zero, so state is per file, not per handle: FAT keeps one
   FatFs file open for a held file ([FAT_ROADMAP.md](../roadmaps/open/FAT_ROADMAP.md#how-fatfs-maps-onto-fsdriver)).
-  A driver that needs state per opening (a lock) needs the open
-  descriptions VFS-B still plans. Listing is not that: a directory handle's
-  position is a VFS cursor (`vfs::DirCursor`), and deleting or adding entries
-  while listing moves it instead of skipping one
+  What is per opening lives in the open description (`IoObject`): its
+  position, its byte-range locks and, for a directory, its VFS cursor
+  (`vfs::DirCursor`, which holds the directory while it is open). Deleting
+  or adding entries while listing moves the cursor instead of skipping one
   ([VFS_ROADMAP.md](../roadmaps/open/VFS_ROADMAP.md#vfs-c--component-resolution-and-bounded-directory-caches), slice 5a).
 - **`fsync` is the whole-system barrier.** Correct, and as slow as `sync` on a
   machine with several busy volumes.

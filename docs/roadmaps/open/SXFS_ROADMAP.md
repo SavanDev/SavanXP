@@ -1,10 +1,13 @@
 # SxFS — reliable v2 and the stable v3 format
 
-> **Status: format v2 is current and its reliability work (V2-A to V2-D) is
-> done. v3's format is specified and checked by fixtures
-> ([`SXFS_V3_FORMAT.md`](../../fs/SXFS_V3_FORMAT.md), V3-A), and a host
-> writer writes it ([`LIBSXFS3.md`](../../fs/LIBSXFS3.md), V3-B slice 1);
-> no tool, driver or migration uses it yet.** v2 kept every
+> **Status: v3 is implemented and migrated to (V3-A to V3-C); V3-D, the
+> production baseline, is open.** The format is specified and checked by
+> fixtures ([`SXFS_V3_FORMAT.md`](../../fs/SXFS_V3_FORMAT.md)); libsxfs3
+> writes it ([`LIBSXFS3.md`](../../fs/LIBSXFS3.md)), `sxfs-cli` and the
+> kernel's `sxfs3` driver run it ([`SXFS3_DRIVER.md`](../../fs/SXFS3_DRIVER.md)),
+> and an existing image moves to it explicitly
+> ([`SXFS_MIGRATION.md`](../../fs/SXFS_MIGRATION.md)). New images are v3; v2
+> stays mounted and maintained for the images that have not moved. v2 kept every
 > existing image while closing its consistency, recovery and file-contract
 > gaps. What v2 cannot do is listed under "Closing v2" with who owns it: the
 > VFS roadmap for tree publication and caches, v3 for the storage structures
@@ -240,16 +243,20 @@ supported capacities and scale targets before making support claims; representab
 
 ## V3-B — implement storage and complete shared contracts
 
-**In progress.** Slice 1, the host writer, is done
-([`LIBSXFS3.md`](../../fs/LIBSXFS3.md)). `libsxfs3` formats, opens (with
-replay and the orphan list) and changes v3 volumes through journal
-transactions. `sxfs3-writer-test` checks what it writes with both readers,
-and replays a recorded workload cut at every write, including reordered
-tails. Next: a v3 mode for `sxfs-cli`; a read-only kernel driver with
-bounded caches, then a writable one under the power-cut scenarios; then
-V3-C. The scale targets of the format page's "Limits" (a million inodes,
-100 000 entries in a directory, a 64 GiB volume) are still to be pinned in
-tests.
+**Done.** `libsxfs3` formats, opens (with replay and the orphan list),
+changes and checks v3 volumes through journal transactions
+([`LIBSXFS3.md`](../../fs/LIBSXFS3.md)); `sxfs3-writer-test` checks what it
+writes with both readers and replays a recorded workload cut at every write.
+`sxfs-cli` runs every command on v3 images. The kernel compiles the same
+library into its `sxfs3` driver, read-only and writable, root-capable, with
+bounded caches ([`SXFS3_DRIVER.md`](../../fs/SXFS3_DRIVER.md)): `sxfs3-smoke`
+exercises it from SUN and `sxfs3-cut-smoke` cuts the power under a workload
+and recovers on the host and at the next boot. FSCHECK answers for a v3 root
+from `sxfs3_check`. The scale targets of the format page's "Limits" (a
+million inodes, 100 000 entries in a directory, a 64 GiB volume) are pinned
+by `sxfs3-scale-test`. Disk Management's Format links libsxfs3 and makes
+v3 volumes (v2 only below v3's 16 MiB minimum), and the LiveCD's volume
+(`tools/iso_volume.py`) takes the format of the image it is built from.
 
 Build the formatter, driver, journal/recovery,
 allocation and directory structures, and teach the existing maintenance tools
@@ -270,7 +277,12 @@ workload sizes and resource budgets in the tests before declaring scale support.
 
 ## V3-C — migrate without resetting persistent installations
 
-**Planned; required before adoption.** Use an explicit offline migration into a
+**Done:** `./build.sh migrate-disk` (`tools/migrate_disk.py`, `sxfs-cli
+migrate`) and `rollback-disk`, with `sxfs-migration-test`
+([`SXFS_MIGRATION.md`](../../fs/SXFS_MIGRATION.md)). The development image
+was migrated and the scenarios run on a v3 root. The original plan:
+
+Use an explicit offline migration into a
 new candidate volume. Inventory and copy all reachable contents and metadata,
 validate the result, and retain the source for rollback. Do not silently migrate
 an image with unresolved consistency findings. v2's lack of some metadata must

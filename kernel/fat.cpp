@@ -6,6 +6,7 @@
 #include "kernel/fat_diskio.hpp"
 #include "kernel/fs.hpp"
 #include "kernel/heap.hpp"
+#include "kernel/rtc.hpp"
 #include "kernel/string.hpp"
 #include "kernel/vfs.hpp"
 
@@ -901,6 +902,27 @@ void refresh(vfs::Vnode& node) {
     }
 }
 
+// futimens and SetFileTime: the entry's date and time words, in local time
+// as FAT keeps them (two-second steps). The root has no entry to hold one.
+Status set_mtime(vfs::Vnode& node, uint64_t mtime) {
+    Node* entry = file_from_vnode(node);
+    if (entry == nullptr) {
+        entry = directory_from_vnode(node);
+    }
+    Volume* volume = entry != nullptr ? volume_for_id(entry->volume) : nullptr;
+    char path[kFatfsPathCapacity] = {};
+    const Status allowed = writable_path(volume, entry != nullptr && drive_path(entry->volume, entry->path, path, sizeof(path)));
+    if (allowed != Status::ok) {
+        return allowed;
+    }
+    const int64_t local = static_cast<int64_t>(mtime) + rtc::timezone_offset_at(mtime);
+    const uint32_t packed = fat_disk::fat_time(local > 0 ? static_cast<uint64_t>(local) : 0);
+    FILINFO info = {};
+    info.fdate = static_cast<WORD>(packed >> 16);
+    info.ftime = static_cast<WORD>(packed);
+    return status_of(f_utime(path, &info), Status::io_error);
+}
+
 bool stats(fs::VolumeId id, fs::VolumeStats& out) {
     Volume* volume = volume_for_id(id);
     if (volume == nullptr) {
@@ -1093,6 +1115,7 @@ const fs::Driver kDriver = {
     .populate = &populate,
     .forget = &forget,
     .same_name = &same_name,
+    .set_mtime = &set_mtime,
 };
 
 const fs::Driver& driver_ref() {

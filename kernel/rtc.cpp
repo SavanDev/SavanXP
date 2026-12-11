@@ -403,11 +403,10 @@ int write_time_config(const char* tz, uint32_t rtc_mode, int32_t rtc_offset) {
     if (existing != nullptr && existing->type != vfs::NodeType::file) {
         return sx::negative_error(SX_EINVAL);
     }
-    vfs::Vnode* node = vfs::open(cred::system(), kTimeConfigPath,
-                                 SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE, 0644);
-    if (node == nullptr) {
-        const int err = vfs::last_error();
-        return sx::negative_error(static_cast<sx_status>(err != 0 ? err : SX_EIO));
+    vfs::Vnode* node = nullptr;
+    const int opened = vfs::open(cred::system(), kTimeConfigPath, SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE, 0644, node);
+    if (opened != 0) {
+        return sx::negative_error(static_cast<sx_status>(opened));
     }
 
     char buf[160] = {};

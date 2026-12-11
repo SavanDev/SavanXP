@@ -179,6 +179,22 @@ long savanxp_fchmod(int fd, unsigned long permissions) {
     return syscall2(SAVANXP_SYS_FCHMOD, (unsigned long)fd, permissions);
 }
 
+long savanxp_readlink(const char* path, char* buffer, unsigned long capacity) {
+    return syscall3(SAVANXP_SYS_READLINK, (unsigned long)path, (unsigned long)buffer, capacity);
+}
+
+long savanxp_symlink(const char* target, const char* path) {
+    return syscall2(SAVANXP_SYS_SYMLINK, (unsigned long)target, (unsigned long)path);
+}
+
+long savanxp_lstat64(const char* path, struct savanxp_stat64* info) {
+    return syscall2(SAVANXP_SYS_LSTAT64, (unsigned long)path, (unsigned long)info);
+}
+
+long savanxp_futimes(int fd, unsigned long long mtime) {
+    return syscall2(SAVANXP_SYS_FUTIMES, (unsigned long)fd, (unsigned long)mtime);
+}
+
 long savanxp_rmdir(const char* path) {
     return syscall1(SAVANXP_SYS_RMDIR, (unsigned long)path);
 }

@@ -413,6 +413,9 @@ int set_identity(Process& proc, uint32_t field, uint32_t value);
 int chmod_path(Process& proc, const char* path, uint16_t permissions);
 int chown_path(Process& proc, const char* path, uint32_t uid, uint32_t gid);
 int fchmod_fd(Process& proc, uint64_t fd, uint16_t permissions);
+// A new modification time on an open file or directory (futimens, SUN's
+// SXN_SYS_SET_FILE_TIME): its owner or the system. 0 or -errno.
+int set_mtime_fd(Process& proc, uint64_t fd, uint64_t mtime);
 // Whether `fd` is something fsync applies to (a file or a directory of the
 // tree): 0 or -EBADF.
 int fsync_target(Process& proc, uint64_t fd);
@@ -421,6 +424,12 @@ int fsync_target(Process& proc, uint64_t fd);
 // a 32-bit size and fail with -EOVERFLOW for a file past it.
 enum class StatLayout : uint8_t { short_form, extended, wide };
 int stat_path(Process& proc, const char* path, uint64_t user_stat_address, StatLayout layout);
+// lstat: the same, a symbolic link described as itself rather than followed.
+int lstat_path(Process& proc, const char* path, uint64_t user_stat_address, StatLayout layout);
+// readlink(2) into the caller's buffer: the length copied, or -errno.
+int readlink_path(Process& proc, const char* path, uint64_t user_buffer, size_t capacity);
+// symlink(2): a link at `path` (resolved) to `target` (kept as given).
+int symlink_path(Process& proc, const char* target, const char* path);
 int fstat_fd(Process& proc, uint64_t fd, uint64_t user_stat_address, StatLayout layout);
 int chdir_path(Process& proc, const char* path);
 int getcwd_path(Process& proc, uint64_t user_buffer, size_t capacity);

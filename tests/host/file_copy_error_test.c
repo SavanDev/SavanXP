@@ -112,6 +112,22 @@ static void check_modes(void)
     assert(copied_mode((const char *)elf, sizeof(elf), 0644, SAVANXP_VOLUME_RECORDS_OWNERS) == 0644);
 }
 
+/* A copy keeps its source's modification time (file_copy_io_set_time). */
+static void check_mtime(void)
+{
+    struct stat info;
+    struct timespec times[2] = {{0, UTIME_OMIT}, {1234567890, 0}};
+    int fd = open("dated", O_CREAT | O_EXCL | O_WRONLY, 0644);
+    assert(fd >= 0 && write(fd, "x", 1) == 1 && close(fd) == 0);
+    assert(utimensat(AT_FDCWD, "dated", times, 0) == 0);
+    assert(file_copy_begin(&op, "dated", "dated-copy", FILE_COPY_NO_COUNT) == 0);
+    int result;
+    do { result = file_copy_step(&op); } while (result > 0);
+    assert(result == 0);
+    assert(stat("dated-copy", &info) == 0 && info.st_mtime == 1234567890);
+    assert(unlink("dated-copy") == 0 && unlink("dated") == 0);
+}
+
 static void report(const char *path, const char *what, int error, void *user)
 {
     (void)user;
@@ -135,6 +151,7 @@ int main(void)
     umask(0);
     assert(mkdtemp(scratch) && chdir(scratch) == 0);
     check_modes();
+    check_mtime();
     assert(mkdir("src", 0700) == 0);
     const char *paths[] = {"src/a", "src/b"};
     for (int i = 0; i < 2; ++i)

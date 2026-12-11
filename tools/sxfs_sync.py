@@ -367,6 +367,18 @@ def install_candidate(candidate: Path, image: Path, cli: Path) -> int:
         return 1
 
 
+def image_is_v3(image: Path) -> bool:
+    """The magic v2 shares, then version 3 (sxfs3_cli_is_v3)."""
+    with image.open("rb") as handle:
+        head = handle.read(12)
+    return len(head) == 12 and head[:8] == b"SXFS\0\0\0\0" and int.from_bytes(head[8:12], "little") == 3
+
+
+def create_format(fmt: str) -> list[str]:
+    """sxfs-cli create's format flag: v3 unless asked for v2."""
+    return ["--v3"] if fmt == "v3" else []
+
+
 def compact_image(
     image: Path, cli: Path, produced: set[str], sectors: int, source_manifest: str
 ) -> int:
@@ -394,7 +406,9 @@ def compact_image(
             carry_manifest_path = Path(handle.name)
             handle.write(combined_manifest)
 
-        if run([str(cli), "create", str(staging), str(sectors)]) != 0:
+        # A compaction rebuilds in the format the image has: it never upgrades.
+        fmt = ["--v3"] if image_is_v3(image) else []
+        if run([str(cli), "create", *fmt, str(staging), str(sectors)]) != 0:
             return 1
         result = run([str(cli), "apply", str(staging), str(carry_manifest_path)])
         if result != 0:
@@ -468,7 +482,7 @@ def sync_image(args: argparse.Namespace, image: Path, source: Path, cli: Path) -
         if not image.exists():
             candidate = make_sibling(image, f"{image.name}.candidate-", ".img")
             try:
-                if run([str(cli), "create", str(candidate), str(args.sectors)]) != 0:
+                if run([str(cli), "create", *create_format(args.format), str(candidate), str(args.sectors)]) != 0:
                     return 1
                 result = run([str(cli), "apply", str(candidate), str(manifest_path)])
                 if result != 0:
@@ -645,6 +659,8 @@ def main() -> int:
     parser.add_argument("--cli", required=True, type=Path)
     parser.add_argument("--sectors", type=int, default=2097152)
     parser.add_argument("--no-compact", action="store_true", help="fail instead of compacting on exit 3")
+    parser.add_argument("--format", choices=("v3", "v2"), default="v3",
+                        help="the format of an image created here; an existing one keeps its own")
     parser.add_argument("--device-identity", help=argparse.SUPPRESS)
     parser.add_argument("--recovery-root", type=Path, help=argparse.SUPPRESS)
     parser.add_argument(

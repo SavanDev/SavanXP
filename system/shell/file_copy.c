@@ -486,6 +486,7 @@ static int file_copy_open_files(struct file_copy *op, const struct file_copy_io_
         return file_copy_fail(op, "read", result);
 
     op->source_size = input.size;
+    op->source_mtime = input.mtime;
     mode = file_copy_source_mode(op->in_fd, info);
     if (mode < 0)
         return file_copy_fail(op, "read", mode);
@@ -535,6 +536,11 @@ static int file_copy_pump(struct file_copy *op)
     }
     if (count == 0)
     {
+        /* The copy keeps the source's modification time, as a copy made by
+         * the Windows shell does. Best effort: a volume that cannot take it
+         * still gets the file. */
+        if (op->source_mtime != 0)
+            (void)file_copy_io_set_time(op->out_fd, op->source_mtime);
         if (op->flags & FILE_COPY_MOVE)
         {
             if (op->file_bytes != op->source_size)

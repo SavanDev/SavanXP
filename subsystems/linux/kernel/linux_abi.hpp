@@ -78,9 +78,11 @@ constexpr uint64_t kSysFcntl = 72;
 constexpr uint64_t kSysFtruncate = 77;
 constexpr uint64_t kSysGetcwd = 79;
 constexpr uint64_t kSysChdir = 80;
+constexpr uint64_t kSysRename = 82;
 constexpr uint64_t kSysMkdir = 83;
 constexpr uint64_t kSysUnlink = 87;
 constexpr uint64_t kSysReadlink = 89;
+constexpr uint64_t kSysSymlink = 88;
 constexpr uint64_t kSysUmask = 95;
 constexpr uint64_t kSysGetuid = 102;
 constexpr uint64_t kSysArchPrctl = 158;
@@ -220,6 +222,7 @@ constexpr uint64_t kFdCloseOnExec = 1;
 constexpr uint64_t kDirentNameOffset = 19;
 constexpr uint8_t kDirentTypeDirectory = 4;
 constexpr uint8_t kDirentTypeRegular = 8;
+constexpr uint8_t kDirentTypeLink = 10;
 
 // Sockets (include/linux/socket.h, include/linux/net.h,
 // include/uapi/asm-generic/socket.h, include/uapi/linux/un.h).
@@ -274,6 +277,7 @@ static_assert(sizeof(Stat) == 144, "x86-64 struct stat is 144 bytes");
 constexpr uint32_t kModeSocket = 0140000;
 constexpr uint32_t kModeRegular = 0100000;
 constexpr uint32_t kModeDirectory = 0040000;
+constexpr uint32_t kModeLink = 0120000;
 constexpr uint32_t kModeCharacter = 0020000;
 constexpr uint32_t kModeFifo = 0010000;
 

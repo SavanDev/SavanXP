@@ -298,6 +298,7 @@ set(SAVANXP_KERNEL_SOURCES
     kernel/vfs.cpp
     kernel/block.cpp
     kernel/sxfs.cpp
+    kernel/sxfs3.cpp
     kernel/fat.cpp
     kernel/fat_diskio.cpp
     kernel/elf.cpp
@@ -332,6 +333,7 @@ target_include_directories(savanxp_kernel_objects PRIVATE
     "${CMAKE_SOURCE_DIR}/vendor/uacpi/include"
     "${CMAKE_SOURCE_DIR}/kernel/fatfs"
     "${CMAKE_SOURCE_DIR}/vendor/fatfs/source"
+    "${CMAKE_SOURCE_DIR}/libsxfs3"
     "${SAVANXP_GENERATED_ROOT}"
 )
 target_compile_options(savanxp_kernel_objects PRIVATE ${SAVANXP_KERNEL_COMPILE_OPTIONS})
@@ -369,6 +371,21 @@ target_include_directories(savanxp_fatfs_objects PRIVATE
 set(SAVANXP_FATFS_COMPILE_OPTIONS ${SAVANXP_UACPI_COMPILE_OPTIONS})
 list(REMOVE_ITEM SAVANXP_FATFS_COMPILE_OPTIONS -DUACPI_USE_BUILTIN_STRING)
 target_compile_options(savanxp_fatfs_objects PRIVATE
+    ${SAVANXP_FATFS_COMPILE_OPTIONS}
+    -std=gnu11
+)
+
+# libsxfs3, the SxFS v3 library the host tools run, under the kernel's v3
+# driver (kernel/sxfs3.cpp; docs/fs/SXFS3_DRIVER.md). kernel/sxfs3 comes first
+# so its <stdlib.h> and <string.h> stand-ins map malloc and friends onto the
+# kernel heap.
+add_library(savanxp_sxfs3_objects OBJECT "${CMAKE_SOURCE_DIR}/libsxfs3/sxfs3.c")
+target_include_directories(savanxp_sxfs3_objects PRIVATE
+    "${CMAKE_SOURCE_DIR}/kernel/sxfs3"
+    "${CMAKE_SOURCE_DIR}/include"
+    "${CMAKE_SOURCE_DIR}/libsxfs3"
+)
+target_compile_options(savanxp_sxfs3_objects PRIVATE
     ${SAVANXP_FATFS_COMPILE_OPTIONS}
     -std=gnu11
 )
@@ -817,8 +834,9 @@ add_custom_target(savanxp_kernel
             $<TARGET_OBJECTS:savanxp_kernel_objects>
             $<TARGET_OBJECTS:savanxp_uacpi_objects>
             $<TARGET_OBJECTS:savanxp_fatfs_objects>
+            $<TARGET_OBJECTS:savanxp_sxfs3_objects>
     COMMAND_EXPAND_LISTS
-    DEPENDS savanxp_kernel_objects savanxp_uacpi_objects savanxp_fatfs_objects
+    DEPENDS savanxp_kernel_objects savanxp_uacpi_objects savanxp_fatfs_objects savanxp_sxfs3_objects
     COMMENT "Linking SavanXP kernel"
     VERBATIM
 )
@@ -1336,8 +1354,10 @@ set_target_properties(savanxp-sxfs-recovery-test PROPERTIES CXX_STANDARD 20 CXX_
 # SxFS v3 format fixtures (docs/fs/SXFS_V3_FORMAT.md): valid images and images
 # broken one way each, checked by a validator built on sxfs3_format.h. The
 # sxfs3-format-test below also reads them with tests/host/sxfs3_reader.py.
-add_executable(savanxp-sxfs3-fixture-test tests/host/sxfs3_fixture_test.c tests/host/sxfs3_validator.c)
-target_include_directories(savanxp-sxfs3-fixture-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
+add_executable(savanxp-sxfs3-fixture-test tests/host/sxfs3_fixture_test.c libsxfs3/sxfs3_validator.c)
+target_include_directories(savanxp-sxfs3-fixture-test PRIVATE
+    "${CMAKE_SOURCE_DIR}/include"
+    "${CMAKE_SOURCE_DIR}/libsxfs3")
 target_compile_options(savanxp-sxfs3-fixture-test PRIVATE -O1 -Wall -Wextra)
 set_target_properties(savanxp-sxfs3-fixture-test PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES)
 
@@ -1346,7 +1366,7 @@ set_target_properties(savanxp-sxfs3-fixture-test PROPERTIES C_STANDARD 11 C_STAN
 # reader too. Power cuts are replayed write by write inside the binary.
 add_executable(savanxp-sxfs3-writer-test
     tests/host/sxfs3_writer_test.c
-    tests/host/sxfs3_validator.c
+    libsxfs3/sxfs3_validator.c
     libsxfs3/sxfs3.c)
 target_include_directories(savanxp-sxfs3-writer-test PRIVATE
     "${CMAKE_SOURCE_DIR}/include"
@@ -1354,6 +1374,19 @@ target_include_directories(savanxp-sxfs3-writer-test PRIVATE
     "${CMAKE_SOURCE_DIR}/tests/host")
 target_compile_options(savanxp-sxfs3-writer-test PRIVATE -O1 -Wall -Wextra)
 set_target_properties(savanxp-sxfs3-writer-test PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES)
+
+# The V3-B scale targets (SXFS_V3_FORMAT.md, "Limits"): a 64 GiB volume, a
+# 100 000-entry directory and a million inodes, in a sparse file under
+# $TMPDIR, judged by the validator.
+add_executable(savanxp-sxfs3-scale-test
+    tests/host/sxfs3_scale_test.c
+    libsxfs3/sxfs3_validator.c
+    libsxfs3/sxfs3.c)
+target_include_directories(savanxp-sxfs3-scale-test PRIVATE
+    "${CMAKE_SOURCE_DIR}/include"
+    "${CMAKE_SOURCE_DIR}/libsxfs3")
+target_compile_options(savanxp-sxfs3-scale-test PRIVATE -O1 -Wall -Wextra)
+set_target_properties(savanxp-sxfs3-scale-test PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES)
 
 # The FAT driver over FatFs, against images FatFs itself formats in memory.
 # kernel/fatfs comes first so ff.c's <string.h> is the kernel's stand-in, as
@@ -1396,6 +1429,28 @@ target_include_directories(savanxp-fat-vfs-test PRIVATE
 target_compile_definitions(savanxp-fat-vfs-test PRIVATE SXFS_HOST_REAL_VFS=1)
 target_compile_options(savanxp-fat-vfs-test PRIVATE -O1 -Wall -Wextra)
 set_target_properties(savanxp-fat-vfs-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
+
+# The real VFS over the real SxFS v3 driver and libsxfs3: one file with
+# several names is one object (VFS-B), and the validator judges the image.
+add_executable(savanxp-sxfs3-vfs-test
+    kernel/sxfs3.cpp
+    kernel/vfs.cpp
+    kernel/fs.cpp
+    kernel/fs_path.cpp
+    libsxfs3/sxfs3.c
+    libsxfs3/sxfs3_validator.c
+    tests/host/kernel_string_stubs.cpp
+    tests/host/sxfs_host_stubs.cpp
+    tests/host/heap_host_stubs.cpp
+    tests/host/sxfs3_vfs_test.cpp)
+target_include_directories(savanxp-sxfs3-vfs-test PRIVATE
+    "${CMAKE_SOURCE_DIR}/include"
+    "${CMAKE_SOURCE_DIR}/libsxfs3"
+    "${CMAKE_SOURCE_DIR}/tests/host")
+target_compile_definitions(savanxp-sxfs3-vfs-test PRIVATE SXFS_HOST_REAL_VFS=1)
+target_compile_options(savanxp-sxfs3-vfs-test PRIVATE -O1 -Wall -Wextra)
+set_target_properties(savanxp-sxfs3-vfs-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES
+    C_STANDARD 11 C_STANDARD_REQUIRED YES)
 
 # The filesystem registry: which driver may mount what, and where.
 add_executable(savanxp-fs-registry-test
@@ -1587,7 +1642,7 @@ target_link_options(savanxp-compositor-effects-test PRIVATE -Wl,--gc-sections)
 add_test(NAME compositor-effects-test COMMAND savanxp-compositor-effects-test)
 
 add_custom_target(savanxp_tests
-    DEPENDS savanxp-screen-capture-test savanxp-rndis-network-test savanxp-file-copy-error-test savanxp-file-paste-test savanxp-sxgui-menu-test savanxp-sxgui-textedit-test savanxp-sxgui-completion-test savanxp-sxgui-propgrid-test savanxp-sxgui-iconview-test savanxp-sxgui-design-test savanxp-imgview-test savanxp-console-complete-test savanxp-webview-favorites-test savanxp-sxndns-message-test savanxp-sxnhttp-message-test savanxp-tzrule-test savanxp-webengine-test savanxp-webengine-layout-test savanxp-webengine-script-test savanxp-sxbasic-test savanxp-sxbide-complete-test savanxp-sxjpeg-test savanxp-compositor-effects-test savanxp-cursor-cur-test savanxp-audio-preference-io-test savanxp-kernel-memory-compare-test savanxp-random-crypto-test savanxp-pointer-motion-test savanxp-keyboard-layout-test savanxp-region-list-test savanxp-framebuffer-layout-test savanxp-device-inventory-test savanxp-lifecycle-test savanxp-audio-preferences-test savanxp-audio-peak-meter-test savanxp-audio-devices-test savanxp-azalia-capture-test savanxp-jack-policy-test savanxp-sxmidi-fm-test savanxp-azalia-test savanxp-gfx2d-test savanxp-sxgl-test savanxp-sxgl-conformance-test savanxp-audio-test savanxp-partition-test savanxp-acpi-tables-test savanxp-iommu-tables-test savanxp-amd-vi-tables-test savanxp-sxdisk-test savanxp-block-writeback-test savanxp-sxfs-volume-test savanxp-sxfs-namespace-test savanxp-sxfs-vfs-test savanxp-sxfs-recovery-test savanxp-sxfs3-fixture-test savanxp-sxfs3-writer-test savanxp-fs-registry-test savanxp-fat-volume-test savanxp-fat-vfs-test savanxp-kernel-audio-gain-test savanxp-ccleste-wav-test savanxp-sxmidi-test savanxp-doom-mus-test savanxp-sximg-test savanxp-sxfont-test savanxp-pixels-text-test savanxp-ui-face-files-test savanxp-sxfont-ui-test
+    DEPENDS savanxp-screen-capture-test savanxp-rndis-network-test savanxp-file-copy-error-test savanxp-file-paste-test savanxp-sxgui-menu-test savanxp-sxgui-textedit-test savanxp-sxgui-completion-test savanxp-sxgui-propgrid-test savanxp-sxgui-iconview-test savanxp-sxgui-design-test savanxp-imgview-test savanxp-console-complete-test savanxp-webview-favorites-test savanxp-sxndns-message-test savanxp-sxnhttp-message-test savanxp-tzrule-test savanxp-webengine-test savanxp-webengine-layout-test savanxp-webengine-script-test savanxp-sxbasic-test savanxp-sxbide-complete-test savanxp-sxjpeg-test savanxp-compositor-effects-test savanxp-cursor-cur-test savanxp-audio-preference-io-test savanxp-kernel-memory-compare-test savanxp-random-crypto-test savanxp-pointer-motion-test savanxp-keyboard-layout-test savanxp-region-list-test savanxp-framebuffer-layout-test savanxp-device-inventory-test savanxp-lifecycle-test savanxp-audio-preferences-test savanxp-audio-peak-meter-test savanxp-audio-devices-test savanxp-azalia-capture-test savanxp-jack-policy-test savanxp-sxmidi-fm-test savanxp-azalia-test savanxp-gfx2d-test savanxp-sxgl-test savanxp-sxgl-conformance-test savanxp-audio-test savanxp-partition-test savanxp-acpi-tables-test savanxp-iommu-tables-test savanxp-amd-vi-tables-test savanxp-sxdisk-test savanxp-block-writeback-test savanxp-sxfs-volume-test savanxp-sxfs-namespace-test savanxp-sxfs-vfs-test savanxp-sxfs-recovery-test savanxp-sxfs3-fixture-test savanxp-sxfs3-writer-test savanxp-sxfs3-scale-test savanxp-sxfs3-vfs-test savanxp-fs-registry-test savanxp-fat-volume-test savanxp-fat-vfs-test savanxp-kernel-audio-gain-test savanxp-ccleste-wav-test savanxp-sxmidi-test savanxp-doom-mus-test savanxp-sximg-test savanxp-sxfont-test savanxp-pixels-text-test savanxp-ui-face-files-test savanxp-sxfont-ui-test
     COMMENT "Building SavanXP host tests")
 add_test(NAME gfx2d-test COMMAND savanxp-gfx2d-test)
 add_test(NAME sxgl-test COMMAND savanxp-sxgl-test)
@@ -1619,6 +1674,8 @@ add_test(NAME sxfs3-writer-test
     COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/tests/host/sxfs3_format_test.py"
             --writer "$<TARGET_FILE:savanxp-sxfs3-writer-test>")
+add_test(NAME sxfs3-scale-test COMMAND savanxp-sxfs3-scale-test)
+add_test(NAME sxfs3-vfs-test COMMAND savanxp-sxfs3-vfs-test)
 add_test(NAME fs-registry-test COMMAND savanxp-fs-registry-test)
 add_test(NAME fat-volume-test COMMAND savanxp-fat-volume-test)
 add_test(NAME fat-vfs-test COMMAND savanxp-fat-vfs-test)
@@ -1632,13 +1689,24 @@ add_custom_command(OUTPUT "${SAVANXP_SXFS_CLI}"
             -std=c11 -O2 -Wall -Wextra
             -I "${CMAKE_SOURCE_DIR}/include"
             -I "${CMAKE_SOURCE_DIR}/libsxfs"
+            -I "${CMAKE_SOURCE_DIR}/libsxfs3"
             "${CMAKE_SOURCE_DIR}/libsxfs/sxfs_core.c"
             "${CMAKE_SOURCE_DIR}/libsxfs/sxfs_cli.c"
+            "${CMAKE_SOURCE_DIR}/libsxfs3/sxfs3.c"
+            "${CMAKE_SOURCE_DIR}/libsxfs3/sxfs3_cli.c"
+            "${CMAKE_SOURCE_DIR}/libsxfs3/sxfs3_validator.c"
             -o "${SAVANXP_SXFS_CLI}"
     DEPENDS
         "${CMAKE_SOURCE_DIR}/libsxfs/sxfs_core.c"
         "${CMAKE_SOURCE_DIR}/libsxfs/sxfs_cli.c"
         "${CMAKE_SOURCE_DIR}/libsxfs/sxfs_core.h"
+        "${CMAKE_SOURCE_DIR}/libsxfs3/sxfs3.c"
+        "${CMAKE_SOURCE_DIR}/libsxfs3/sxfs3.h"
+        "${CMAKE_SOURCE_DIR}/libsxfs3/sxfs3_cli.c"
+        "${CMAKE_SOURCE_DIR}/libsxfs3/sxfs3_cli.h"
+        "${CMAKE_SOURCE_DIR}/libsxfs3/sxfs3_validator.c"
+        "${CMAKE_SOURCE_DIR}/libsxfs3/sxfs3_validator.h"
+        "${CMAKE_SOURCE_DIR}/include/sxfs/sxfs3_format.h"
         "${CMAKE_SOURCE_DIR}/include/sxfs/sxfs_format.h"
         "${CMAKE_SOURCE_DIR}/include/sxfs/sxfs_ownership.h"
     COMMENT "Building sxfs-cli"
@@ -1691,6 +1759,17 @@ add_test(NAME sxfs-compaction-test
             "${CMAKE_SOURCE_DIR}/tests/host/sxfs_compaction_test.py"
             --cli "${SAVANXP_SXFS_CLI}"
             --sync "${CMAKE_SOURCE_DIR}/tools/sxfs_sync.py")
+add_test(NAME sxfs-migration-test
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_SOURCE_DIR}/tests/host/sxfs_migration_test.py"
+            --cli "${SAVANXP_SXFS_CLI}"
+            --migrate "${CMAKE_SOURCE_DIR}/tools/migrate_disk.py"
+            --sync "${CMAKE_SOURCE_DIR}/tools/sxfs_sync.py")
+add_test(NAME sxfs-cli-v3-test
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_SOURCE_DIR}/tests/host/sxfs_cli_v3_test.py"
+            --cli "${SAVANXP_SXFS_CLI}"
+            --reader "${CMAKE_SOURCE_DIR}/tests/host/sxfs3_reader.py")
 add_test(NAME iso-volume-test
     COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/tests/host/iso_volume_test.py"

@@ -13,6 +13,7 @@
 #include "kernel/sx.hpp"
 #include "kernel/vfs.hpp"
 #include "sxfs/sxfs_format.h"
+#include "kernel/sxfs3.hpp"
 
 namespace {
 
@@ -148,6 +149,11 @@ void detect(size_t device_index, char* out, size_t capacity) {
     if (!block::read(device_index, 0, 1, sector)) {
         return;
     }
+    // v3 shares v2's magic; the version after it tells them apart.
+    if (sxfs3::is_superblock(sector)) {
+        copy_string(out, capacity, "sxfs3");
+        return;
+    }
     if (memcmp(sector, sxfs_superblock_magic, sizeof(sxfs_superblock_magic)) == 0) {
         copy_string(out, capacity, "sxfs");
         return;
@@ -219,7 +225,9 @@ int mount(uint32_t id, const char* path, const fs::Owner& owner, bool read_only)
     }
     const vfs::Vnode* parent = vfs::resolve(kMountParent);
     if (parent == nullptr) {
-        parent = vfs::mkdir(cred::system(), kMountParent, 0755);
+        vfs::Vnode* made = nullptr;
+        (void)vfs::mkdir(cred::system(), kMountParent, 0755, made);
+        parent = made;
     }
     if (parent == nullptr || parent->type != vfs::NodeType::directory) {
         return sx::negative_error(SX_EIO);

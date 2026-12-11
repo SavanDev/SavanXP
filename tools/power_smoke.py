@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import os
 import struct
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -49,8 +50,35 @@ def wait_for_status(qmp: QmpClient, wanted: str, limit: float) -> str:
     return status
 
 
+# SxFS v3: the version after the magic v2 shares, and the superblock's flags
+# word (docs/fs/SXFS_V3_FORMAT.md, "Superblock").
+V3_FLAGS_OFFSET = 92
+
+
+def check_volume_v3(image: Path) -> str:
+    """The same for a v3 root: CLEAN set by the shutdown's sync, and nothing
+    left in the journal to replay, as sxfs-cli check reads it."""
+    with image.open("rb") as disk:
+        head = disk.read(512)
+    flags = struct.unpack_from("<I", head, V3_FLAGS_OFFSET)[0]
+    cli = os.environ.get("SAVANXP_SMOKE_SXFS_CLI", "")
+    checked = subprocess.run([cli, "check", str(image)], text=True, capture_output=True, check=False)
+    print(f"power-smoke: v3 flags={flags:#x}; {checked.stdout.strip()}", flush=True)
+    if checked.returncode != 0:
+        return f"sxfs-cli check refused the volume: {checked.stderr.strip()}"
+    if (flags & FLAG_CLEAN) == 0:
+        return "the volume was not marked clean"
+    if "pending" in checked.stdout or "orphan" in checked.stdout:
+        return f"the volume still needs recovery: {checked.stdout.strip()}"
+    return ""
+
+
 def check_volume(image: Path) -> str:
     """What is wrong with the volume as it was left, or "" when it came down clean."""
+    with image.open("rb") as disk:
+        head = disk.read(12)
+    if head[:8] == b"SXFS\0\0\0\0" and int.from_bytes(head[8:12], "little") == 3:
+        return check_volume_v3(image)
     with image.open("rb") as disk:
         superblocks = []
         for lba in (0, 1):

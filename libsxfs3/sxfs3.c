@@ -22,11 +22,12 @@
  *   extents    a file's extent tree is read into a flat sorted list, changed
  *              there, and written back as a balanced tree, reusing its node
  *              blocks. Simple and always canonical; it costs a rewrite of the
- *              tree's nodes per change, which the kernel driver will not copy.
+ *              tree's nodes per change.
  *   dirs       leaves of variable records; an index of depth 0 or 1 once a
  *              directory needs a second block, split by hash.
  *
- * Host only: malloc, no memory budget beyond the cache trim, no locking.
+ * Freestanding C11 plus malloc, memcpy and qsort, so the kernel can compile
+ * it (kernel/sxfs3/ stands in for the C library there). No locking.
  */
 #include "sxfs3.h"
 
@@ -47,6 +48,8 @@
 #define STEP_BLOCKS 2048u
 /* Extents one step of a truncate releases. */
 #define STEP_EXTENTS 256u
+/* Clean blocks kept between operations, unless sxfs3_set_cache_budget says
+ * otherwise. */
 #define CACHE_BUDGET 16384u
 
 #define TRY(expression)               \
@@ -194,6 +197,10 @@ struct sxfs3_volume {
     int op_depth;
     int batch;
     int first_fit;
+    size_t cache_budget;
+    int marking_clean; /* the transaction sxfs3_sync commits to set CLEAN */
+    int (*held)(void* cookie, uint64_t ino);
+    void* held_cookie;
 
     uint64_t next_sequence;
     uint32_t ring_head;
@@ -356,7 +363,7 @@ static void cache_remove(struct sxfs3_volume* v, struct entry* target) {
 /* Drops clean, unpinned blocks once the table is past its budget. Only
  * between operations: inside one, callers hold pointers into the cache. */
 static void cache_trim(struct sxfs3_volume* v) {
-    if (v->entry_count <= CACHE_BUDGET || v->op_depth > 0) {
+    if (v->entry_count <= v->cache_budget || v->op_depth > 0) {
         return;
     }
     for (size_t i = 0; i < v->bucket_count; ++i) {
@@ -733,6 +740,11 @@ static int commit(struct sxfs3_volume* v) {
     uint32_t ns;
     sb->sequence = sequence;
     sb->last_write = (uint64_t)now(v, &ns);
+    /* A change after sxfs3_sync marked the volume clean makes it dirty again
+     * in the same transaction. */
+    if (!v->marking_clean) {
+        sb->flags &= ~SXFS3_FLAG_CLEAN;
+    }
     TRY(seal(v, sequence));
 
     const size_t count = v->tx_count;
@@ -2671,6 +2683,225 @@ int sxfs3_readdir(struct sxfs3_volume* v, uint64_t ino, sxfs3_readdir_fn visit, 
 }
 
 /* ===================================================================== */
+/* The consistency check                                                  */
+/* ===================================================================== */
+
+struct check {
+    struct sxfs3_volume* v;
+    struct sxfs3_check_report* report;
+    uint8_t* claimed; /* a bit per block */
+    uint64_t* queue;  /* directories still to walk */
+    size_t queue_count;
+    size_t queue_capacity;
+};
+
+static void check_claim(struct check* c, uint64_t block, uint64_t count) {
+    const uint64_t total = SB(c->v)->total_blocks;
+    for (uint64_t i = 0; i < count; ++i) {
+        const uint64_t b = block + i;
+        if (b >= total) {
+            ++c->report->bad;
+            return;
+        }
+        if ((c->claimed[b / 8u] >> (b % 8u)) & 1u) {
+            ++c->report->double_claimed;
+        } else {
+            c->claimed[b / 8u] |= (uint8_t)(1u << (b % 8u));
+            ++c->report->claimed_blocks;
+        }
+    }
+}
+
+static int check_queue(struct check* c, uint64_t ino) {
+    if (c->queue_count == c->queue_capacity) {
+        const size_t capacity = c->queue_capacity == 0 ? 64 : c->queue_capacity * 2;
+        uint64_t* grown = realloc(c->queue, capacity * sizeof(*grown));
+        if (grown == NULL) {
+            return SXFS3_ERR_NO_MEMORY;
+        }
+        c->queue = grown;
+        c->queue_capacity = capacity;
+    }
+    c->queue[c->queue_count++] = ino;
+    return SXFS3_OK;
+}
+
+/* Claims what one allocated inode owns and counts it. */
+static int check_inode(struct check* c, uint64_t ino) {
+    struct entry* e;
+    struct sxfs3_inode* rec;
+    if (inode_load(c->v, ino, &e, &rec) != SXFS3_OK) {
+        ++c->report->bad;
+        return SXFS3_OK;
+    }
+    struct sxfs3_check_report* r = c->report;
+    ++r->inodes;
+    const uint32_t type = sxfs3_mode_type(rec->mode);
+    if (type == SXFS3_MODE_DIRECTORY) {
+        ++r->directories;
+    } else {
+        ++r->files;
+        if (rec->link_count != 0) {
+            r->names_expected += rec->link_count;
+        }
+    }
+    if (type == SXFS3_MODE_DIRECTORY && ino != SB(c->v)->root_ino) {
+        r->names_expected += 1;
+    }
+    const uint64_t xattr = rec->xattr_block;
+    struct elist list;
+    const int rc = elist_load(c->v, ino, rec, &list);
+    if (rc == SXFS3_ERR_NO_MEMORY) {
+        return rc;
+    }
+    if (rc != SXFS3_OK) {
+        ++r->bad;
+        return SXFS3_OK;
+    }
+    for (size_t i = 0; i < list.node_count; ++i) {
+        check_claim(c, list.nodes[i], 1);
+    }
+    for (size_t i = 0; i < list.count; ++i) {
+        check_claim(c, list.v[i].physical, list.v[i].length);
+    }
+    elist_free(&list);
+    if (xattr != 0) {
+        check_claim(c, xattr, 1);
+    }
+    return SXFS3_OK;
+}
+
+static int check_record(void* cookie, const struct sxfs3_dir_record* record) {
+    struct check* c = (struct check*)cookie;
+    ++c->report->names;
+    if (record->type == SXFS3_DT_DIRECTORY) {
+        return check_queue(c, record->ino) == SXFS3_OK ? 0 : SXFS3_ERR_NO_MEMORY;
+    }
+    return 0;
+}
+
+int sxfs3_check(struct sxfs3_volume* v, struct sxfs3_check_report* report) {
+    memset(report, 0, sizeof(*report));
+    const struct sxfs3_superblock* sb = SB(v);
+    struct check c = {v, report, NULL, NULL, 0, 0};
+    report->total_blocks = sb->total_blocks;
+    report->sequence = sb->sequence;
+    c.claimed = calloc((size_t)(sb->total_blocks / 8u + 1u), 1);
+    if (c.claimed == NULL) {
+        return SXFS3_ERR_NO_MEMORY;
+    }
+    int rc = SXFS3_OK;
+
+    /* The fixed metadata, as the format places it. */
+    for (int i = 0; i < 2; ++i) {
+        if (sb->backup_superblock[i] != 0) {
+            check_claim(&c, sb->backup_superblock[i], i == 0 ? 1u + sb->gdt_blocks : 1u);
+        }
+    }
+    check_claim(&c, 0, 1);
+    check_claim(&c, sb->gdt_block, sb->gdt_blocks);
+    check_claim(&c, sb->journal_block, sb->journal_blocks);
+
+    /* Every allocated inode, through each group's chunk tables. */
+    for (uint32_t g = 0; rc == SXFS3_OK && g < sb->group_count; ++g) {
+        const struct sxfs3_group_desc* gd = GD(v, g);
+        check_claim(&c, gd->block_bitmap, 1);
+        uint64_t guard = 0;
+        for (uint64_t table = gd->chunk_table; rc == SXFS3_OK && table != 0; ++guard) {
+            struct entry* e;
+            if (guard > sb->total_blocks || load_meta(v, table, SXFS3_KIND_CHUNK_TABLE, 0, &e) != SXFS3_OK) {
+                ++report->bad;
+                break;
+            }
+            check_claim(&c, table, 1);
+            struct sxfs3_chunk_table ct;
+            memcpy(&ct, e->data, sizeof(ct));
+            if (ct.count > SXFS3_CHUNK_TABLE_ENTRIES) {
+                ++report->bad;
+                break;
+            }
+            for (uint32_t i = 0; rc == SXFS3_OK && i < ct.count; ++i) {
+                const uint64_t first = (uint64_t)g * BPG + ct.entries[i].first_block;
+                check_claim(&c, first, SXFS3_CHUNK_BLOCKS);
+                for (uint32_t slot = 0; rc == SXFS3_OK && slot < SXFS3_CHUNK_INODES; ++slot) {
+                    if ((ct.entries[i].free_mask >> slot) & 1u) {
+                        continue;
+                    }
+                    rc = check_inode(&c, sxfs3_ino_of(first, slot));
+                }
+                /* Nothing is held across chunks: keep the cache bounded. */
+                cache_trim(v);
+            }
+            table = ct.next;
+        }
+    }
+
+    /* The orphan list: files unlinked while held, or a release in progress. */
+    for (uint64_t ino = sb->orphan_head, guard = 0; rc == SXFS3_OK && ino != 0; ++guard) {
+        struct entry* e;
+        struct sxfs3_inode* rec;
+        if (guard > report->inodes || inode_load(v, ino, &e, &rec) != SXFS3_OK || rec->link_count != 0) {
+            ++report->bad;
+            break;
+        }
+        ++report->orphans;
+        ino = rec->parent;
+    }
+
+    /* Every name reachable from the root. */
+    if (rc == SXFS3_OK) {
+        rc = check_queue(&c, sb->root_ino);
+    }
+    for (size_t at = 0; rc == SXFS3_OK && at < c.queue_count; ++at) {
+        if (at > report->inodes) {
+            ++report->bad; /* a directory reached twice: a cycle */
+            break;
+        }
+        struct dir d;
+        int opened = dir_open(v, c.queue[at], &d);
+        if (opened == SXFS3_OK) {
+            opened = dir_each(v, &d, check_record, &c);
+        }
+        dir_close(&d);
+        if (opened == SXFS3_ERR_NO_MEMORY) {
+            rc = opened;
+        } else if (opened != SXFS3_OK) {
+            ++report->unreadable_dirs;
+        }
+        cache_trim(v);
+    }
+    if (report->names_expected > report->names) {
+        report->unreachable = report->names_expected - report->names;
+    }
+
+    /* The bitmaps against what the inodes claim. */
+    for (uint32_t g = 0; rc == SXFS3_OK && g < sb->group_count; ++g) {
+        struct entry* e;
+        if (group_bitmap(v, g, &e) != SXFS3_OK) {
+            ++report->bad;
+            continue;
+        }
+        const uint32_t blocks = sxfs3_group_blocks(sb->total_blocks, g);
+        for (uint32_t i = 0; i < blocks; ++i) {
+            const uint64_t b = (uint64_t)g * BPG + i;
+            const int marked = (e->data[i / 8u] >> (i % 8u)) & 1u;
+            const int claimed = (c.claimed[b / 8u] >> (b % 8u)) & 1u;
+            if (marked) {
+                ++report->used_blocks;
+            }
+            if (marked && !claimed) {
+                ++report->leaked;
+            } else if (!marked && claimed) {
+                ++report->lost;
+            }
+        }
+    }
+    free(c.queue);
+    free(c.claimed);
+    return rc;
+}
+
+/* ===================================================================== */
 /* Paths and the namespace                                                */
 /* ===================================================================== */
 
@@ -2978,6 +3209,21 @@ static int release_inode(struct sxfs3_volume* v, uint64_t ino) {
     return orphan_release(v, ino);
 }
 
+/* An inode lost its last name while its holder still has it open: it goes
+ * on the orphan list with its contents, and sxfs3_release frees it. */
+static int keep_orphan(struct sxfs3_volume* v, uint64_t ino) {
+    struct entry* e;
+    struct sxfs3_inode* rec;
+    TRY(inode_load(v, ino, &e, &rec));
+    TRY(touch_inode(v, e));
+    TRY(touch_sb(v));
+    rec->link_count = 0;
+    rec->parent = SB(v)->orphan_head;
+    SB(v)->orphan_head = ino;
+    stamp(v, rec, 0);
+    return SXFS3_OK;
+}
+
 static int drop_link(struct sxfs3_volume* v, uint64_t ino) {
     struct entry* e;
     struct sxfs3_inode* rec;
@@ -2988,6 +3234,9 @@ static int drop_link(struct sxfs3_volume* v, uint64_t ino) {
     }
     if (is_type(rec, SXFS3_MODE_DIRECTORY) || rec->link_count == 1) {
         rec->link_count = 1;
+        if (!is_type(rec, SXFS3_MODE_DIRECTORY) && v->held != NULL && v->held(v->held_cookie, ino)) {
+            return keep_orphan(v, ino);
+        }
         return release_inode(v, ino);
     }
     rec->link_count -= 1;
@@ -3089,6 +3338,33 @@ static int remove_name(struct sxfs3_volume* v, const char* path, int directory) 
         rc = drop_link(v, f.ino);
     }
     return op_end(v, rc);
+}
+
+int sxfs3_release(struct sxfs3_volume* v, uint64_t ino) {
+    if (!v->writable) {
+        return SXFS3_ERR_READ_ONLY;
+    }
+    op_begin(v);
+    struct entry* e;
+    struct sxfs3_inode* rec;
+    int rc = inode_load(v, ino, &e, &rec);
+    if (rc == SXFS3_OK && rec->link_count != 0) {
+        rc = SXFS3_ERR_INVALID;
+    }
+    if (rc == SXFS3_OK) {
+        rc = orphan_release(v, ino);
+    }
+    return op_end(v, rc);
+}
+
+void sxfs3_set_holder(struct sxfs3_volume* v, int (*held)(void* cookie, uint64_t ino), void* cookie) {
+    v->held = held;
+    v->held_cookie = cookie;
+}
+
+void sxfs3_set_cache_budget(struct sxfs3_volume* v, size_t blocks) {
+    v->cache_budget = blocks;
+    cache_trim(v);
 }
 
 int sxfs3_unlink(struct sxfs3_volume* v, const char* path) {
@@ -3547,6 +3823,7 @@ static struct sxfs3_volume* volume_new(const struct sxfs3_backend* backend) {
     v->bucket_count = 1024;
     v->buckets = calloc(v->bucket_count, sizeof(*v->buckets));
     v->op_gen = 1;
+    v->cache_budget = CACHE_BUDGET;
     if (v->buckets == NULL) {
         free(v);
         return NULL;
@@ -4048,6 +4325,22 @@ int sxfs3_sync(struct sxfs3_volume* v) {
         return SXFS3_OK;
     }
     TRY(commit(v));
+    /* Nothing left to replay: the volume is marked clean, as a close leaves
+     * it, until the next change commits. */
+    if ((SB(v)->flags & SXFS3_FLAG_CLEAN) == 0) {
+        op_begin(v);
+        int rc = touch_sb(v);
+        if (rc == SXFS3_OK) {
+            SB(v)->flags |= SXFS3_FLAG_CLEAN;
+        }
+        v->marking_clean = 1;
+        rc = op_end(v, rc);
+        if (rc == SXFS3_OK) {
+            rc = commit(v); /* inside a batch op_end leaves it pending */
+        }
+        v->marking_clean = 0;
+        TRY(rc);
+    }
     return checkpoint(v);
 }
 
@@ -4062,7 +4355,9 @@ int sxfs3_close(struct sxfs3_volume* v) {
             if (step_rc == SXFS3_OK) {
                 SB(v)->flags |= SXFS3_FLAG_CLEAN;
             }
+            v->marking_clean = 1;
             rc = op_end(v, step_rc);
+            v->marking_clean = 0;
         }
         if (rc == SXFS3_OK) {
             rc = checkpoint(v);

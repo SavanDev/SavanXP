@@ -155,6 +155,11 @@ the user says so. `check-commit-test` covers each rule.
 
 ### Preparing an installed disk
 
+`build/disk.img` is created as SxFS v3 when it does not exist; an existing
+image keeps its format. `./build.sh migrate-disk` moves a v2 one to v3,
+keeping the original as `build/disk.img.v2-backup`, and `./build.sh
+rollback-disk` puts it back ([`SXFS_MIGRATION.md`](../fs/SXFS_MIGRATION.md)).
+
 `prepare-disk` builds a fresh GPT disk with a FAT32 EFI partition and a 1 GiB
 SxFS root. The EFI partition contains Limine, the kernel and the initramfs.
 The installed boot entry identifies its root by GPT partition UUID. The

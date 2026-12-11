@@ -3100,6 +3100,42 @@ Status driver_set_ownership(vfs::Vnode& node, uint32_t uid, uint32_t gid, uint16
     return Status::ok;
 }
 
+// futimens and SetFileTime: the new time in the inode, in one journalled
+// commit. v2 stores seconds in 64 bits.
+Status driver_set_mtime(vfs::Vnode& node, uint64_t mtime) {
+    Volume* volume = nullptr;
+    uint32_t inode_id = 0;
+    if (FileRecord* record = file_from_vnode(node)) {
+        volume = volume_for_id(record->volume);
+        inode_id = record->inode_id;
+    } else {
+        for (Volume& candidate : g_volumes) {
+            if (candidate.in_use && candidate.root_vnode == &node) {
+                volume = &candidate;
+                inode_id = kRootInodeId;
+            }
+        }
+    }
+    if (volume == nullptr) {
+        return Status::invalid;
+    }
+    if (volume->status != MountStatus::mounted) {
+        return Status::read_only;
+    }
+    MutationGuard guard(*volume);
+    Inode* inode = inode_for_id(*volume, inode_id);
+    if (inode == nullptr) {
+        return Status::invalid;
+    }
+    snapshot_metadata(*volume);
+    inode->mtime = mtime;
+    if (!commit_metadata(*volume)) {
+        restore_metadata(*volume);
+        return Status::io_error;
+    }
+    return Status::ok;
+}
+
 Status driver_rename(VolumeId, const char* old_path, const char* new_path, bool keep_replaced_open) {
     return rename_status(old_path, new_path, keep_replaced_open);
 }
@@ -3154,6 +3190,7 @@ const fs::Driver kDriver = {
     .sync_deferred = &sync_deferred,
     .populate = &driver_populate,
     .forget = &driver_forget,
+    .set_mtime = &driver_set_mtime,
 };
 
 } // namespace

@@ -24,6 +24,7 @@ static void file_copy_io_fill(const struct sxn_file_info *raw, struct file_copy_
     out->type = file_copy_io_type(raw->type);
     out->mode = raw->mode & 07777u;
     out->size = out->type == SHELL_IO_DIRECTORY ? 0 : raw->size;
+    out->mtime = raw->mtime;
 }
 
 long file_copy_io_query(const char *path, struct file_copy_io_info *out)
@@ -249,6 +250,11 @@ long file_copy_io_revision(long handle, uint64_t *out)
         return result;
     *out = (uint64_t)result;
     return 0;
+}
+
+long file_copy_io_set_time(long handle, uint64_t mtime)
+{
+    return sxn_set_file_time(handle, mtime);
 }
 
 long file_copy_io_sync(long handle)

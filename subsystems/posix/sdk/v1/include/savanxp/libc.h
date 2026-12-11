@@ -56,6 +56,13 @@ int savanxp_settings_path(const char* name, int for_write, char* out, size_t cap
 long savanxp_chmod(const char* path, unsigned long permissions);
 long savanxp_chown(const char* path, unsigned long uid, unsigned long gid);
 long savanxp_fchmod(int fd, unsigned long permissions);
+/* The modification time of an open file or directory, seconds since 1970
+ * UTC (SAVANXP_SYS_FUTIMES). 0 or -errno. */
+long savanxp_futimes(int fd, unsigned long long mtime);
+/* Symbolic links: the target (no terminator; its length), a new link, and
+ * stat of a link itself. 0 or a length, or -errno. */
+long savanxp_readlink(const char* path, char* buffer, unsigned long capacity);
+long savanxp_symlink(const char* target, const char* path);
 long savanxp_rmdir(const char* path);
 long savanxp_truncate(const char* path, unsigned long size);
 long savanxp_rename(const char* old_path, const char* new_path);
@@ -231,6 +238,8 @@ long savanxp_fstat_ex(int fd, struct savanxp_stat_ex* info);
 /* With a 64-bit size (struct savanxp_stat64); the two above answer -EOVERFLOW
  * for a file past 4 GiB - 1. */
 long savanxp_stat64(const char* path, struct savanxp_stat64* info);
+/* stat of a symbolic link itself (SAVANXP_SYS_LSTAT64). */
+long savanxp_lstat64(const char* path, struct savanxp_stat64* info);
 long savanxp_fstat64(int fd, struct savanxp_stat64* info);
 long savanxp_chdir(const char* path);
 long savanxp_getcwd(char* buffer, size_t count);

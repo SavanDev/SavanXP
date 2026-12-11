@@ -20,6 +20,7 @@
 #include "kernel/fb_gpu.hpp"
 #include "kernel/framebuffer_layout.hpp"
 #include "kernel/fat.hpp"
+#include "kernel/sxfs3.hpp"
 #include "kernel/fs.hpp"
 #include "kernel/gpu_device.hpp"
 #include "kernel/heap.hpp"
@@ -455,6 +456,7 @@ namespace
     fs::initialize();
     sxfs::initialize();
     fs::register_driver(sxfs::driver());
+    fs::register_driver(sxfs3::driver());
     fs::register_driver(fat::driver());
     size_t root_length = 0;
     const char* root = boot::option_value(boot_info.cmdline, "root", root_length);

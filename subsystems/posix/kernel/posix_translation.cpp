@@ -91,6 +91,10 @@ void fill_stat_for_vnode(const vfs::Vnode& node, savanxp_stat64& stat) {
         stat.st_mode = SAVANXP_S_IFCHR | permissions;
     } else if (node.type == vfs::NodeType::directory) {
         stat.st_mode = SAVANXP_S_IFDIR | permissions;
+    } else if (node.type == vfs::NodeType::symlink) {
+        // Only lstat sees a link: its size is the target's length.
+        stat.st_mode = SAVANXP_S_IFLNK | 0777u;
+        stat.st_size = static_cast<uint64_t>(node.size);
     } else {
         stat.st_mode = SAVANXP_S_IFREG | permissions;
         stat.st_size = static_cast<uint64_t>(node.size);
@@ -558,42 +562,43 @@ int64_t seek_fd(process::Process& proc, uint64_t fd, int64_t offset, uint64_t wh
     return static_cast<int64_t>(position);
 }
 
+// The path operations below take their failure from what the VFS call
+// returns (VFS-A), never from vfs::last_error().
+int path_error(int error) {
+    return error == 0 ? 0 : sx::negative_error(static_cast<savanxp_error_code>(error));
+}
+
 int unlink_path(process::Process& proc, const char* path) {
-    const vfs::Vnode* node = vfs::resolve(path);
-    if (node == nullptr) {
-        return sx::negative_error(SAVANXP_ENOENT);
+    // The name itself: a symbolic link goes, not what it leads to.
+    const vfs::Vnode* node = nullptr;
+    const int found = vfs::lookup_nofollow(path, node);
+    if (found != 0) {
+        return path_error(found);
     }
     if (node->type == vfs::NodeType::directory) {
         return sx::negative_error(SAVANXP_EISDIR);
     }
     // A file that is open loses its name and stays readable through its
     // handles until the last one closes (vfs::unlink).
-    if (!vfs::unlink(proc.credentials, path)) {
-        return sx::negative_error(static_cast<savanxp_error_code>(vfs::last_error()));
-    }
-    return 0;
+    return path_error(vfs::unlink(proc.credentials, path));
 }
 
 int mkdir_path(process::Process& proc, const char* path, uint16_t permissions) {
     if (path == nullptr || *path == '\0') {
         return sx::negative_error(SAVANXP_EINVAL);
     }
-    // vfs::mkdir hands back a directory already there, which the kernel's own
-    // callers want; a program asked for a new one (POSIX mkdir, SUN's
-    // CreateDirectory) and gets EEXIST.
-    if (vfs::resolve(path) != nullptr) {
-        return sx::negative_error(SAVANXP_EEXIST);
-    }
-    if (vfs::mkdir(proc.credentials, path, permissions) == nullptr) {
-        return sx::negative_error(static_cast<savanxp_error_code>(vfs::last_error()));
-    }
-    return 0;
+    // A directory already there is EEXIST: a program asked for a new one
+    // (POSIX mkdir, SUN's CreateDirectory).
+    vfs::Vnode* created = nullptr;
+    return path_error(vfs::mkdir(proc.credentials, path, permissions, created));
 }
 
 int rmdir_path(process::Process& proc, const char* path) {
-    const vfs::Vnode* node = vfs::resolve(path);
-    if (node == nullptr) {
-        return sx::negative_error(SAVANXP_ENOENT);
+    // A symbolic link, even to a directory, is ENOTDIR.
+    const vfs::Vnode* node = nullptr;
+    const int found = vfs::lookup_nofollow(path, node);
+    if (found != 0) {
+        return path_error(found);
     }
     if (node->type != vfs::NodeType::directory) {
         return sx::negative_error(SAVANXP_ENOTDIR);
@@ -601,37 +606,31 @@ int rmdir_path(process::Process& proc, const char* path) {
     if (vfs::is_held(*node)) {
         return sx::negative_error(SAVANXP_EBUSY);
     }
-    if (!vfs::rmdir(proc.credentials, path)) {
-        return sx::negative_error(static_cast<savanxp_error_code>(vfs::last_error()));
-    }
-    return 0;
+    return path_error(vfs::rmdir(proc.credentials, path));
 }
 
 int truncate_path(process::Process& proc, const char* path, uint64_t size) {
-    const vfs::Vnode* node = vfs::resolve(path);
-    if (node == nullptr) {
-        return sx::negative_error(SAVANXP_ENOENT);
+    const vfs::Vnode* node = nullptr;
+    const int found = vfs::lookup(path, node);
+    if (found != 0) {
+        return path_error(found);
     }
     if (node->type != vfs::NodeType::file) {
         return sx::negative_error(SAVANXP_EISDIR);
     }
-    if (!vfs::truncate(proc.credentials, path, static_cast<size_t>(size))) {
-        return sx::negative_error(static_cast<savanxp_error_code>(vfs::last_error()));
-    }
-    return 0;
+    return path_error(vfs::truncate(proc.credentials, path, static_cast<size_t>(size)));
 }
 
 int rename_path(process::Process& proc, const char* old_path, const char* new_path, bool replace) {
-    const vfs::Vnode* node = vfs::resolve(old_path);
-    if (node == nullptr) {
-        return sx::negative_error(SAVANXP_ENOENT);
+    // A symbolic link moves itself, dangling or not.
+    const vfs::Vnode* node = nullptr;
+    const int found = vfs::lookup_nofollow(old_path, node);
+    if (found != 0) {
+        return path_error(found);
     }
     // A held directory (an open handle, some process's current directory)
     // can be renamed: holders keep the vnode, and its path follows the move.
-    if (!vfs::rename(proc.credentials, old_path, new_path, replace)) {
-        return sx::negative_error(static_cast<savanxp_error_code>(vfs::last_error()));
-    }
-    return 0;
+    return path_error(vfs::rename(proc.credentials, old_path, new_path, replace));
 }
 
 namespace {
@@ -663,18 +662,61 @@ int write_stat(process::Process& proc, uint64_t user_stat_address, const savanxp
 } // namespace
 
 int stat_path(process::Process& proc, const char* path, uint64_t user_stat_address, StatLayout layout) {
-    const vfs::Vnode* node = vfs::resolve(path);
-    if (node == nullptr) {
-        return sx::negative_error(SAVANXP_ENOENT);
+    const vfs::Vnode* node = nullptr;
+    const int found = vfs::lookup(path, node);
+    if (found != 0) {
+        return path_error(found);
     }
     // stat needs no permission on the file, only to reach it.
-    if (!vfs::may_access(proc.credentials, path, 0)) {
-        return sx::negative_error(static_cast<savanxp_error_code>(vfs::last_error()));
+    const int reachable = vfs::check_access(proc.credentials, path, 0);
+    if (reachable != 0) {
+        return path_error(reachable);
     }
 
     savanxp_stat64 stat = {};
     fill_stat_for_vnode(*node, stat);
     return write_stat(proc, user_stat_address, stat, layout);
+}
+
+int lstat_path(process::Process& proc, const char* path, uint64_t user_stat_address, StatLayout layout) {
+    const vfs::Vnode* node = nullptr;
+    const int found = vfs::lookup_nofollow(proc.credentials, path, node);
+    if (found != 0) {
+        return path_error(found);
+    }
+    savanxp_stat64 stat = {};
+    fill_stat_for_vnode(*node, stat);
+    return write_stat(proc, user_stat_address, stat, layout);
+}
+
+int readlink_path(process::Process& proc, const char* path, uint64_t user_buffer, size_t capacity) {
+    if (capacity == 0) {
+        return sx::negative_error(SAVANXP_EINVAL);
+    }
+    if (capacity > vfs::kMaxPathLength) {
+        capacity = vfs::kMaxPathLength;
+    }
+    if (!vm::is_user_range_accessible(proc.address_space, user_buffer, capacity, true)) {
+        return sx::negative_error(SAVANXP_EINVAL);
+    }
+    vfs::PathBuffer target;
+    if (target == nullptr) {
+        return sx::negative_error(SAVANXP_ENOMEM);
+    }
+    size_t length = 0;
+    const int read = vfs::readlink(proc.credentials, path, target, capacity, length);
+    if (read != 0) {
+        return path_error(read);
+    }
+    if (!write_to_process_memory(proc, user_buffer, target, length)) {
+        return sx::negative_error(SAVANXP_EINVAL);
+    }
+    return static_cast<int>(length);
+}
+
+int symlink_path(process::Process& proc, const char* target, const char* path) {
+    vfs::Vnode* created = nullptr;
+    return path_error(vfs::symlink(proc.credentials, target, path, created));
 }
 
 int fstat_fd(process::Process& proc, uint64_t fd, uint64_t user_stat_address, StatLayout layout) {
@@ -689,15 +731,17 @@ int fstat_fd(process::Process& proc, uint64_t fd, uint64_t user_stat_address, St
 }
 
 int chdir_path(process::Process& proc, const char* path) {
-    const vfs::Vnode* node = vfs::resolve(path);
-    if (node == nullptr) {
-        return sx::negative_error(SAVANXP_ENOENT);
+    const vfs::Vnode* node = nullptr;
+    const int found = vfs::lookup(path, node);
+    if (found != 0) {
+        return path_error(found);
     }
     if (node->type != vfs::NodeType::directory) {
         return sx::negative_error(SAVANXP_ENOTDIR);
     }
-    if (!vfs::may_access(proc.credentials, path, vfs::kAccessExecute)) {
-        return sx::negative_error(static_cast<savanxp_error_code>(vfs::last_error()));
+    const int searchable = vfs::check_access(proc.credentials, path, vfs::kAccessExecute);
+    if (searchable != 0) {
+        return path_error(searchable);
     }
     posix::ProcessState* const owned = posix::state(proc);
     if (owned == nullptr) {
@@ -752,17 +796,11 @@ int set_identity(process::Process& proc, uint32_t field, uint32_t value) {
 }
 
 int chmod_path(process::Process& proc, const char* path, uint16_t permissions) {
-    if (!vfs::chmod(proc.credentials, path, permissions)) {
-        return sx::negative_error(static_cast<savanxp_error_code>(vfs::last_error()));
-    }
-    return 0;
+    return path_error(vfs::chmod(proc.credentials, path, permissions));
 }
 
 int chown_path(process::Process& proc, const char* path, uint32_t uid, uint32_t gid) {
-    if (!vfs::chown(proc.credentials, path, uid, gid)) {
-        return sx::negative_error(static_cast<savanxp_error_code>(vfs::last_error()));
-    }
-    return 0;
+    return path_error(vfs::chown(proc.credentials, path, uid, gid));
 }
 
 int fchmod_fd(process::Process& proc, uint64_t fd, uint16_t permissions) {
@@ -770,10 +808,15 @@ int fchmod_fd(process::Process& proc, uint64_t fd, uint16_t permissions) {
     if (file == nullptr || file->node == nullptr) {
         return sx::negative_error(SAVANXP_EBADF);
     }
-    if (!vfs::chmod_node(proc.credentials, *file->node, permissions)) {
-        return sx::negative_error(static_cast<savanxp_error_code>(vfs::last_error()));
+    return path_error(vfs::chmod_node(proc.credentials, *file->node, permissions));
+}
+
+int set_mtime_fd(process::Process& proc, uint64_t fd, uint64_t mtime) {
+    object::IoObject* file = detail::fd_to_io_object(proc, fd, object::access_query);
+    if (file == nullptr || file->node == nullptr) {
+        return sx::negative_error(SAVANXP_EBADF);
     }
-    return 0;
+    return path_error(vfs::set_mtime(proc.credentials, *file->node, mtime));
 }
 
 int fsync_target(process::Process& proc, uint64_t fd) {
@@ -789,10 +832,7 @@ int access_path(process::Process& proc, const char* path, uint32_t want) {
     if ((want & ~(vfs::kAccessRead | vfs::kAccessWrite | vfs::kAccessExecute)) != 0) {
         return sx::negative_error(SAVANXP_EINVAL);
     }
-    if (!vfs::may_access(cred::as_real(proc.credentials), path, want)) {
-        return sx::negative_error(static_cast<savanxp_error_code>(vfs::last_error()));
-    }
-    return 0;
+    return path_error(vfs::check_access(cred::as_real(proc.credentials), path, want));
 }
 
 int getcwd_path(process::Process& proc, uint64_t user_buffer, size_t capacity) {
@@ -824,11 +864,8 @@ sx_status resolve_process_path_status(const process::Process& proc, const char* 
     if (!posix::current_directory(proc, cwd, cwd.capacity())) {
         return SX_EINVAL;
     }
-    // normalize_path leaves why it failed in last_error.
-    if (!vfs::normalize_path(cwd, input, output, capacity)) {
-        return vfs::last_error() == SX_ENAMETOOLONG ? SX_ENAMETOOLONG : SX_EINVAL;
-    }
-    return sx::kStatusOk;
+    const int normalized = vfs::normalize(cwd, input, output, capacity);
+    return normalized == 0 ? sx::kStatusOk : static_cast<sx_status>(normalized);
 }
 
 bool resolve_process_path(const process::Process& proc, const char* input, char* output, size_t capacity) {
@@ -845,17 +882,19 @@ int readdir_node(process::Process& proc, uint64_t fd, uint64_t user_buffer, size
         return sx::negative_error(SAVANXP_EINVAL);
     }
 
-    const vfs::Vnode* child = vfs::next_entry(file->cursor);
+    const vfs::Vnode* child = nullptr;
+    const char* child_name = nullptr;
+    const int listed = vfs::next_entry(file->cursor, child, child_name);
     if (child == nullptr) {
-        if (vfs::last_error() != 0) return -vfs::last_error();
+        if (listed != 0) return -listed;
         char zero = '\0';
         (void)write_to_process_memory(proc, user_buffer, &zero, 1);
         return 0;
     }
 
-    const size_t length = strlen(child->name);
+    const size_t length = strlen(child_name);
     const size_t to_copy = length < (capacity - 1) ? length : (capacity - 1);
-    if (!write_to_process_memory(proc, user_buffer, child->name, to_copy)) {
+    if (!write_to_process_memory(proc, user_buffer, child_name, to_copy)) {
         return sx::negative_error(SAVANXP_EINVAL);
     }
     char zero = '\0';

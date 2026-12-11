@@ -544,6 +544,19 @@ static int streq(const char* a, const char* b) {
     return *a == *b;
 }
 
+/* Whether the system disk (the volume at "/") is SxFS v3. */
+static int root_is_sxfs3(void) {
+    struct sxn_storage_device device;
+    unsigned long index;
+    for (index = 0; sxn_storage_snapshot(index, &device) == 1; ++index) {
+        if ((device.flags & SXN_STORAGE_MOUNTED) != 0u && device.mount_point[0] == '/' &&
+            device.mount_point[1] == '\0') {
+            return device.fs_name[0] == 's' && device.fs_name[4] == '3';
+        }
+    }
+    return 0;
+}
+
 static void itoau(long value, char* buffer) {
     char reversed[24];
     int length = 0;
@@ -2827,16 +2840,20 @@ static void test_file_positions(void) {
         check(sxn_query_file(handle, &info) == 0 && info.size == 4u);
         check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == 21);
         /* 64-bit positions (VFS-A step 2): past the signed 32-bit range they
-         * round-trip, up to what SxFS v2 stores (4 GiB - 1); past it a seek
-         * is -EINVAL, a size -EFBIG and a write -EFBIG, never narrowed. */
-        check(sxn_seek_file(handle, 0xC0000000L, SXN_SEEK_START) == 0xC0000000L);
-        check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == 0xC0000000L);
-        check(sxn_seek_file(handle, 0x3fffffffL, SXN_SEEK_CURRENT) == 0xffffffffL);
-        check(sxn_seek_file(handle, 1, SXN_SEEK_CURRENT) == -SAVANXP_EINVAL);
-        check(sxn_seek_file(handle, 0x100000000L, SXN_SEEK_START) == -SAVANXP_EINVAL);
-        check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == 0xffffffffL);
-        check(sxn_write(handle, "x", 1) == -SAVANXP_EFBIG);
-        check(sxn_set_file_size(handle, 0x100000000L) == -SAVANXP_EFBIG);
+         * round-trip, up to what the root's format stores (SxFS v2: 4 GiB - 1;
+         * v3: 16 TiB); past it a seek is -EINVAL, a size -EFBIG and a write
+         * -EFBIG, never narrowed. */
+        {
+            const long limit = root_is_sxfs3() ? (long)(1ull << 44) : 0xffffffffL;
+            check(sxn_seek_file(handle, 0xC0000000L, SXN_SEEK_START) == 0xC0000000L);
+            check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == 0xC0000000L);
+            check(sxn_seek_file(handle, limit - 0xC0000000L, SXN_SEEK_CURRENT) == limit);
+            check(sxn_seek_file(handle, 1, SXN_SEEK_CURRENT) == -SAVANXP_EINVAL);
+            check(sxn_seek_file(handle, limit + 1, SXN_SEEK_START) == -SAVANXP_EINVAL);
+            check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == limit);
+            check(sxn_write(handle, "x", 1) == -SAVANXP_EFBIG);
+            check(sxn_set_file_size(handle, (uint64_t)limit + 1u) == -SAVANXP_EFBIG);
+        }
         check(sxn_query_file(handle, &info) == 0 && info.size == 4u);
         check(sxn_seek_file(handle, 21, SXN_SEEK_START) == 21);
         check(sxn_trap(SXN_SYS_QUERY_FILE, (unsigned long)handle, (unsigned long)&info,
@@ -2882,6 +2899,16 @@ static void test_file_positions(void) {
         check(sxn_close(handle) == 0);
     }
     check(sxn_query_path("/users/native-seek-test", &info) == 0 && info.size == 4u);
+    /* SET_FILE_TIME: the last-write time, stored by the volume (SxFS v2). */
+    handle = sxn_open_file("/users/native-seek-test", 0);
+    check(handle >= 0);
+    if (handle >= 0) {
+        check(sxn_set_file_time(handle, 1234567890u) == 0);
+        check(sxn_query_file(handle, &info) == 0 && info.mtime == 1234567890u);
+        (void)sxn_close(handle);
+    }
+    check(sxn_query_path("/users/native-seek-test", &info) == 0 && info.mtime == 1234567890u);
+    check(sxn_set_file_time(-1, 1u) == -SAVANXP_EBADF);
     /* An existing file opened to write keeps its bytes. */
     handle = sxn_open_file("/users/native-seek-test", SXN_FILE_READ | SXN_FILE_WRITE);
     check(handle >= 0);
@@ -4849,6 +4876,396 @@ static void run_session_end(void) {
  * to be cancelled by the client, the second has to end the session, the
  * client's mark included, before the power goes. On the second boot the mark
  * has to be there. */
+/* The SxFS v3 driver (docs/fs/SXFS3_DRIVER.md), on the v3 disk the
+ * sxfs3-smoke scenario attaches: what the host put there reads back, and
+ * every change a program can make goes through and is there after a
+ * read-only remount. The host checks the image with sxfs-cli afterwards. */
+static int sxfs3_read_all(const char* path, char* out, long capacity) {
+    long handle = sxn_open_file(path, SXN_FILE_READ);
+    long total = 0;
+    if (handle < 0) {
+        return (int)handle;
+    }
+    for (;;) {
+        long got = sxn_read(handle, out + total, (unsigned long)(capacity - total));
+        if (got <= 0) {
+            break;
+        }
+        total += got;
+    }
+    (void)sxn_close(handle);
+    return (int)total;
+}
+
+static void run_sxfs3(void) {
+    static char buffer[256 * 1024];
+    static char pattern[200 * 1024];
+    struct sxn_storage_device device;
+    struct sxn_file_info info;
+    uint32_t id = 0;
+    int found = 0;
+    unsigned long index;
+    long handle;
+    long held;
+    char small[64];
+    const uint64_t far = (5ull << 30) + 17u;
+
+    for (index = 0; sxn_storage_snapshot(index, &device) == 1; ++index) {
+        if (streq(device.fs_name, "sxfs3") && (device.flags & SXN_STORAGE_MOUNTED) == 0u) {
+            id = device.id;
+            found = 1;
+        }
+    }
+    check(found);
+    if (!found) {
+        sxn_log("NATIVE SXFS3 FAIL");
+        sxn_exit(1);
+    }
+    check(sxn_storage_mount(id, "/mnt/v3") == 0);
+
+    /* What sxfs-cli put on the image. */
+    check(sxfs3_read_all("/mnt/v3/hello.txt", buffer, (long)sizeof(buffer)) == 12 &&
+          memcmp(buffer, "sxfs3-hello\n", 12) == 0);
+    check(sxn_query_path("/mnt/v3/dir", &info) == 0 && info.type == SXN_FILE_TYPE_DIRECTORY);
+    check(sxfs3_read_all("/mnt/v3/dir/digits.txt", buffer, (long)sizeof(buffer)) == 100000);
+    for (index = 0; index < 100000u; ++index) {
+        if (buffer[index] != (char)('0' + index % 10u)) {
+            check(0);
+            break;
+        }
+    }
+    check(sxn_query_path("/mnt/v3/dir/digits.txt", &info) == 0 && info.uid == 1000u && info.mode == 0640u);
+    /* Hard links (VFS-B): three names, one file. */
+    {
+        struct sxn_file_id first;
+        struct sxn_file_id second;
+        long one = sxn_open_file("/mnt/v3/hello.txt", 0);
+        long two = sxn_open_file("/mnt/v3/dir/hard.txt", SXN_FILE_READ | SXN_FILE_WRITE);
+        check(one >= 0 && two >= 0);
+        if (one >= 0 && two >= 0) {
+            check(sxn_query_file_id(one, &first) == 0 && sxn_query_file_id(two, &second) == 0 &&
+                  first.node == second.node);
+            check(sxn_seek_file(two, 0, SXN_SEEK_END) == 12 && sxn_write(two, "+", 1) == 1);
+        }
+        if (one >= 0) (void)sxn_close(one);
+        if (two >= 0) (void)sxn_close(two);
+        check(sxfs3_read_all("/mnt/v3/other-hard.txt", buffer, (long)sizeof(buffer)) == 13 &&
+              memcmp(buffer, "sxfs3-hello\n+", 13) == 0);
+        check(sxn_delete_path("/mnt/v3/hello.txt") == 0);
+        check(sxn_query_path("/mnt/v3/hello.txt", &info) == -SAVANXP_ENOENT);
+        check(sxfs3_read_all("/mnt/v3/dir/hard.txt", buffer, (long)sizeof(buffer)) == 13);
+    }
+    /* Symbolic links: the one sxfs-cli made, then new ones. */
+    {
+        long length;
+        check(sxn_query_link("/mnt/v3/dir/link", &info) == 0 && info.type == SXN_FILE_TYPE_LINK &&
+              info.size == 10u);
+        check(sxn_query_path("/mnt/v3/dir/link", &info) == 0 && info.type == SXN_FILE_TYPE_FILE &&
+              info.size == 100000u);
+        length = sxn_read_link("/mnt/v3/dir/link", small, sizeof(small));
+        check(length == 10 && memcmp(small, "digits.txt", 10) == 0);
+        check(sxn_read_link("/mnt/v3/dir/digits.txt", small, sizeof(small)) == -SAVANXP_EINVAL);
+        check(sxfs3_read_all("/mnt/v3/dir/link", buffer, (long)sizeof(buffer)) == 100000 && buffer[0] == '0' &&
+              buffer[99999] == '9');
+        /* An absolute link to the directory, used mid-path. */
+        check(sxn_make_link("/mnt/v3/dir", "/mnt/v3/dirlink") == 0);
+        check(sxn_make_link("x", "/mnt/v3/dirlink") == -SAVANXP_EEXIST);
+        check(sxn_query_link("/mnt/v3/dirlink", &info) == 0 && info.type == SXN_FILE_TYPE_LINK);
+        check(sxn_query_path("/mnt/v3/dirlink", &info) == 0 && info.type == SXN_FILE_TYPE_DIRECTORY);
+        check(sxfs3_read_all("/mnt/v3/dirlink/link", buffer, (long)sizeof(buffer)) == 100000);
+        /* A listing shows a link as what it leads to, a dangling one as a link. */
+        check(sxn_make_link("nowhere", "/mnt/v3/dir/broken") == 0);
+        {
+            struct sxn_directory_entry entry;
+            int seen = 0;
+            long folder = sxn_open_directory("/mnt/v3/dir");
+            check(folder >= 0);
+            while (folder >= 0 && sxn_read_directory(folder, &entry) == 1) {
+                if (streq(entry.name, "link") && entry.info.type == SXN_FILE_TYPE_FILE && entry.info.size == 100000u) {
+                    seen |= 1;
+                } else if (streq(entry.name, "broken") && entry.info.type == SXN_FILE_TYPE_LINK) {
+                    seen |= 2;
+                }
+            }
+            if (folder >= 0) (void)sxn_close(folder);
+            check(seen == 3);
+        }
+        check(sxn_delete_path("/mnt/v3/dir/broken") == 0);
+        /* A dangling one and a loop. */
+        check(sxn_make_link("missing.txt", "/mnt/v3/dangling") == 0);
+        check(sxn_open_file("/mnt/v3/dangling", SXN_FILE_READ) == -SAVANXP_ENOENT);
+        check(sxn_query_link("/mnt/v3/dangling", &info) == 0 && info.type == SXN_FILE_TYPE_LINK);
+        check(sxn_make_link("loop", "/mnt/v3/loop") == 0);
+        check(sxn_open_file("/mnt/v3/loop", SXN_FILE_READ) == -SAVANXP_ELOOP);
+        /* Removing and renaming a link leaves its target alone. */
+        check(sxn_rename_path("/mnt/v3/dangling", "/mnt/v3/dir/dangling") == 0);
+        check(sxn_query_link("/mnt/v3/dangling", &info) == -SAVANXP_ENOENT);
+        check(sxn_query_link("/mnt/v3/dir/dangling", &info) == 0 && info.type == SXN_FILE_TYPE_LINK);
+        check(sxn_delete_path("/mnt/v3/dir/dangling") == 0 && sxn_delete_path("/mnt/v3/loop") == 0);
+        check(sxn_delete_directory("/mnt/v3/dirlink") == -SAVANXP_ENOTDIR);
+        check(sxn_delete_path("/mnt/v3/dirlink") == 0);
+        check(sxn_query_link("/mnt/v3/dirlink", &info) == -SAVANXP_ENOENT);
+        check(sxn_query_path("/mnt/v3/dir/digits.txt", &info) == 0 && info.size == 100000u);
+        check(sxn_make_link("../a.txt", "/mnt/v3/dir/up") == 0);
+    }
+    {
+        struct sxn_volume_info volume;
+        long folder = sxn_open_directory("/mnt/v3");
+        check(folder >= 0);
+        if (folder >= 0) {
+            check(sxn_query_volume(folder, &volume) == 0 && (volume.flags & SXN_VOLUME_RECORDS_OWNERS) != 0u);
+            (void)sxn_close(folder);
+        }
+    }
+
+    /* A new file: 200 KiB, then a byte past 5 GiB. */
+    for (index = 0; index < sizeof(pattern); ++index) {
+        pattern[index] = (char)(index * 7u + (index >> 9));
+    }
+    handle = sxn_create_file("/mnt/v3/new.bin", SXN_CREATE_NEW | SXN_CREATE_READ);
+    check(handle >= 0);
+    if (handle >= 0) {
+        check(sxn_write(handle, pattern, sizeof(pattern)) == (long)sizeof(pattern));
+        check(sxn_seek_file(handle, (int64_t)far, SXN_SEEK_START) == (long)far);
+        check(sxn_write(handle, "far", 3) == 3);
+        check(sxn_query_file(handle, &info) == 0 && info.size == far + 3u);
+        check(sxn_seek_file(handle, 0, SXN_SEEK_START) == 0);
+        check(sxn_read(handle, buffer, sizeof(pattern)) == (long)sizeof(pattern) &&
+              memcmp(buffer, pattern, sizeof(pattern)) == 0);
+        check(sxn_seek_file(handle, (int64_t)(4ull << 30), SXN_SEEK_START) == (long)(4ull << 30));
+        check(sxn_read(handle, small, 8) == 8 && small[0] == 0 && small[7] == 0);
+        check(sxn_set_file_mode(handle, 0600u) == 0);
+        check(sxn_set_file_time(handle, 1700000000u) == 0);
+        check(sxn_flush_file(handle) == 0);
+        check(sxn_close(handle) == 0);
+    }
+    check(sxn_create_file("/mnt/v3/new.bin", SXN_CREATE_NEW) == -SAVANXP_EEXIST);
+    check(sxn_query_path("/mnt/v3/new.bin", &info) == 0 && info.mtime == 1700000000u);
+    check(sxn_query_path("/mnt/v3/new.bin", &info) == 0 && info.mode == 0600u);
+
+    /* A rename over a file someone holds: the holder keeps the old one. */
+    check(sxn_write_file("/mnt/v3/a.txt", "first", 5) == 0);
+    check(sxn_write_file("/mnt/v3/b.txt", "second", 6) == 0);
+    held = sxn_open_file("/mnt/v3/a.txt", SXN_FILE_READ);
+    check(held >= 0);
+    check(sxn_rename_path("/mnt/v3/b.txt", "/mnt/v3/a.txt") == 0);
+    check(sxn_query_path("/mnt/v3/b.txt", &info) == -SAVANXP_ENOENT);
+    check(sxfs3_read_all("/mnt/v3/a.txt", small, (long)sizeof(small)) == 6 && memcmp(small, "second", 6) == 0);
+    if (held >= 0) {
+        check(sxn_read(held, small, sizeof(small)) == 5 && memcmp(small, "first", 5) == 0);
+        check(sxn_close(held) == 0);
+    }
+
+    /* Unlinked while open: still readable and writable through the handle. */
+    check(sxn_write_file("/mnt/v3/held.txt", "kept", 4) == 0);
+    held = sxn_open_file("/mnt/v3/held.txt", SXN_FILE_READ | SXN_FILE_WRITE);
+    check(held >= 0);
+    check(sxn_delete_path("/mnt/v3/held.txt") == 0);
+    check(sxn_query_path("/mnt/v3/held.txt", &info) == -SAVANXP_ENOENT);
+    if (held >= 0) {
+        check(sxn_seek_file(held, 0, SXN_SEEK_END) == 4);
+        check(sxn_write(held, "!", 1) == 1);
+        check(sxn_seek_file(held, 0, SXN_SEEK_START) == 0);
+        check(sxn_read(held, small, sizeof(small)) == 5 && memcmp(small, "kept!", 5) == 0);
+        check(sxn_close(held) == 0);
+    }
+
+    /* Directories: made, filled, renamed with what is inside, emptied. */
+    check(sxn_make_directory("/mnt/v3/sub") == 0);
+    check(sxn_write_file("/mnt/v3/sub/inner.txt", "inner", 5) == 0);
+    check(sxn_delete_directory("/mnt/v3/sub") == -SAVANXP_ENOTEMPTY);
+    check(sxn_rename_path("/mnt/v3/sub", "/mnt/v3/moved") == 0);
+    check(sxfs3_read_all("/mnt/v3/moved/inner.txt", small, (long)sizeof(small)) == 5 &&
+          memcmp(small, "inner", 5) == 0);
+    check(sxn_delete_path("/mnt/v3/moved/inner.txt") == 0);
+    check(sxn_delete_directory("/mnt/v3/moved") == 0);
+    check(sxn_query_path("/mnt/v3/moved", &info) == -SAVANXP_ENOENT);
+    check(sxn_log("nativetest: sxfs3 changes done") == 0);
+    check(sxn_storage_unmount("/mnt/v3") == 0);
+
+    /* Read-only, after the unmount synced it: everything is on the disk. */
+    check(sxn_storage_mount_flags(id, "/mnt/v3ro", SXN_STORAGE_MOUNT_READ_ONLY) == 0);
+    check(sxn_query_path("/mnt/v3ro/new.bin", &info) == 0 && info.size == far + 3u && info.mtime == 1700000000u);
+    check(sxfs3_read_all("/mnt/v3ro/a.txt", small, (long)sizeof(small)) == 6 && memcmp(small, "second", 6) == 0);
+    check(sxn_query_path("/mnt/v3ro/held.txt", &info) == -SAVANXP_ENOENT);
+    check(sxn_query_path("/mnt/v3ro/hello.txt", &info) == -SAVANXP_ENOENT);
+    check(sxn_query_path("/mnt/v3ro/other-hard.txt", &info) == 0 && info.size == 13u);
+    check(sxn_read_link("/mnt/v3ro/dir/up", small, sizeof(small)) == 8 && memcmp(small, "../a.txt", 8) == 0);
+    check(sxfs3_read_all("/mnt/v3ro/dir/up", small, (long)sizeof(small)) == 6 && memcmp(small, "second", 6) == 0);
+    check(sxn_make_link("x", "/mnt/v3ro/nope-link") == -SAVANXP_EROFS);
+    handle = sxn_open_file("/mnt/v3ro/new.bin", SXN_FILE_READ);
+    check(handle >= 0);
+    if (handle >= 0) {
+        check(sxn_seek_file(handle, (int64_t)far, SXN_SEEK_START) == (long)far);
+        check(sxn_read(handle, small, 8) == 3 && memcmp(small, "far", 3) == 0);
+        check(sxn_seek_file(handle, 100000, SXN_SEEK_START) == 100000);
+        check(sxn_read(handle, buffer, 1000) == 1000 && memcmp(buffer, pattern + 100000, 1000) == 0);
+        (void)sxn_close(handle);
+    }
+    check(sxn_create_file("/mnt/v3ro/nope", SXN_CREATE_NEW) == -SAVANXP_EROFS);
+    handle = sxn_open_file("/mnt/v3ro/a.txt", 0);
+    check(handle >= 0);
+    if (handle >= 0) {
+        check(sxn_set_file_time(handle, 5u) == -SAVANXP_EROFS);
+        (void)sxn_close(handle);
+    }
+    check(sxn_delete_path("/mnt/v3ro/a.txt") == -SAVANXP_EROFS);
+    check(sxn_storage_unmount("/mnt/v3ro") == 0);
+    sxn_log(g_failures ? "NATIVE SXFS3 FAIL" : "NATIVE SXFS3 PASS");
+    sxn_exit(g_failures ? 1 : 0);
+}
+
+/* sxfs3-cut-smoke: a workload the host cuts by freezing and resetting the
+ * machine (tools/sxfs3_cut_smoke.py), then, on the boot after, what the
+ * mount recovered must be a state the workload went through. */
+static uint8_t sxfs3_cut_byte(unsigned long n, unsigned long i) {
+    return (uint8_t)(n * 131u + i * 7u + (i >> 11));
+}
+
+static unsigned long sxfs3_cut_size(unsigned long n) {
+    return 1000u + (n * 7919u) % 250000u;
+}
+
+static void sxfs3_cut_name(char* out, const char* prefix, unsigned long n) {
+    char digits[24];
+    size_t length = strlen(prefix);
+    memcpy(out, prefix, length);
+    itoau((long)n, digits);
+    memcpy(out + length, digits, strlen(digits) + 1);
+}
+
+static void run_sxfs3_cut(void) {
+    static uint8_t data[260 * 1024];
+    struct sxn_storage_device device;
+    struct sxn_file_info info;
+    uint32_t id = 0;
+    int found = 0;
+    unsigned long index;
+    unsigned long n;
+    char path[96];
+    char previous[96];
+    long handle;
+
+    for (index = 0; sxn_storage_snapshot(index, &device) == 1; ++index) {
+        if (streq(device.fs_name, "sxfs3") && (device.flags & SXN_STORAGE_MOUNTED) == 0u) {
+            id = device.id;
+            found = 1;
+        }
+    }
+    check(found && sxn_storage_mount(id, "/mnt/v3") == 0);
+    if (!found || g_failures) {
+        sxn_log("NATIVE SXFS3 CUT FAIL");
+        sxn_exit(1);
+    }
+
+    if (sxn_query_path("/mnt/v3/w", &info) == 0) {
+        /* The boot after the cut: the mount replayed the journal and freed
+         * the orphans. Every file holds a prefix of what was written to it,
+         * and `current`, replaced by write, flush, rename, is whole. */
+        struct sxn_directory_entry entry;
+        unsigned long files = 0;
+        long folder = sxn_open_directory("/mnt/v3/w");
+        check(folder >= 0);
+        while (folder >= 0 && sxn_read_directory(folder, &entry) == 1) {
+            unsigned long number = 0;
+            const char* c = entry.name;
+            long got;
+            unsigned long at = 0;
+            while (*c >= '0' && *c <= '9') {
+                number = number * 10u + (unsigned long)(*c++ - '0');
+            }
+            check(*c == '\0' && entry.info.size <= sxfs3_cut_size(number));
+            sxfs3_cut_name(path, "/mnt/v3/w/", number);
+            handle = sxn_open_file(path, SXN_FILE_READ);
+            check(handle >= 0);
+            while (handle >= 0 && (got = sxn_read(handle, data, sizeof(data))) > 0) {
+                long i;
+                for (i = 0; i < got; ++i) {
+                    if (data[i] != sxfs3_cut_byte(number, at + (unsigned long)i)) {
+                        check(0);
+                        break;
+                    }
+                }
+                at += (unsigned long)got;
+            }
+            check(at == entry.info.size);
+            if (handle >= 0) {
+                (void)sxn_close(handle);
+            }
+            ++files;
+        }
+        if (folder >= 0) {
+            (void)sxn_close(folder);
+        }
+        check(files > 0);
+        if (sxn_query_path("/mnt/v3/current", &info) == 0) {
+            unsigned long k;
+            check(info.size == 4096u);
+            check(sxfs3_read_all("/mnt/v3/current", (char*)data, 8192) == 4096);
+            k = (unsigned long)data[0] | ((unsigned long)data[1] << 8) | ((unsigned long)data[2] << 16);
+            for (index = 4; index < 4096u; ++index) {
+                if (data[index] != sxfs3_cut_byte(k, index)) {
+                    check(0);
+                    break;
+                }
+            }
+        }
+        /* And the volume takes changes again. */
+        check(sxn_write_file("/mnt/v3/after-cut.txt", "after", 5) == 0);
+        check(sxn_storage_unmount("/mnt/v3") == 0);
+        sxn_log(g_failures ? "NATIVE SXFS3 CUT FAIL" : "NATIVE SXFS3 CUT PASS");
+        sxn_exit(g_failures ? 1 : 0);
+    }
+
+    check(sxn_make_directory("/mnt/v3/w") == 0);
+    for (n = 1; n < 200000u && !g_failures; ++n) {
+        unsigned long size = sxfs3_cut_size(n);
+        for (index = 0; index < size; ++index) {
+            data[index] = sxfs3_cut_byte(n, index);
+        }
+        sxfs3_cut_name(path, "/mnt/v3/w/", n);
+        handle = sxn_create_file(path, SXN_CREATE_NEW);
+        check(handle >= 0);
+        if (handle >= 0) {
+            check(sxn_write(handle, data, size) == (long)size);
+            (void)sxn_close(handle);
+        }
+        if (n > 4) {
+            sxfs3_cut_name(previous, "/mnt/v3/w/", n - 4);
+            check(sxn_delete_path(previous) == 0);
+        }
+        data[0] = (uint8_t)n;
+        data[1] = (uint8_t)(n >> 8);
+        data[2] = (uint8_t)(n >> 16);
+        data[3] = 0;
+        for (index = 4; index < 4096u; ++index) {
+            data[index] = sxfs3_cut_byte(n, index);
+        }
+        handle = sxn_create_file("/mnt/v3/tmp", SXN_CREATE_ALWAYS);
+        check(handle >= 0);
+        if (handle >= 0) {
+            check(sxn_write(handle, data, 4096) == 4096);
+            check(sxn_flush_file(handle) == 0);
+            (void)sxn_close(handle);
+        }
+        check(sxn_rename_path("/mnt/v3/tmp", "/mnt/v3/current") == 0);
+        if (n % 5u == 0) {
+            sxfs3_cut_name(path, "/mnt/v3/d", n);
+            check(sxn_make_directory(path) == 0);
+            if (n > 5) {
+                sxfs3_cut_name(previous, "/mnt/v3/d", n - 5);
+                check(sxn_delete_directory(previous) == 0);
+            }
+        }
+        if (n == 20) {
+            sxn_log("NATIVE SXFS3 CUT READY");
+        }
+    }
+    /* The host cuts long before this. */
+    sxn_log("NATIVE SXFS3 CUT FAIL");
+    sxn_exit(1);
+}
+
 static void run_power_button(void) {
     char* client_argv[] = {"/bin/nativetest.sxe", "session-end-client", "mark", 0};
     struct sxn_file_info info;
@@ -5104,6 +5521,12 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && streq(argv[1], "power")) {
         run_power();
+    }
+    if (argc > 1 && streq(argv[1], "sxfs3")) {
+        run_sxfs3();
+    }
+    if (argc > 1 && streq(argv[1], "sxfs3-cut")) {
+        run_sxfs3_cut();
     }
     if (argc > 1 && streq(argv[1], "session-end")) {
         run_session_end();
@@ -5777,7 +6200,7 @@ int main(int argc, char** argv) {
         check(count >= 1ul && (count == 32ul || result == 0));
         check(root >= 0);
         if (root >= 0) {
-            check(streq(devices[root].fs_name, "sxfs"));
+            check(streq(devices[root].fs_name, "sxfs") || streq(devices[root].fs_name, "sxfs3"));
             check((devices[root].flags & (SXN_STORAGE_MOUNTED | SXN_STORAGE_SYSTEM)) ==
                 (SXN_STORAGE_MOUNTED | SXN_STORAGE_SYSTEM));
             check(devices[root].total_bytes > 0u &&

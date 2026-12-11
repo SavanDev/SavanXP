@@ -1,17 +1,19 @@
 # libsxfs3 — the host writer of SxFS v3
 
-> **Status: V3-B slice 1, host only.** `libsxfs3/` formats, opens, reads and
-> changes v3 volumes ([`SXFS_V3_FORMAT.md`](SXFS_V3_FORMAT.md)) on the host.
-> No tool uses it yet: `sxfs-cli` still speaks v2, and there is no kernel
-> driver or migration. Those are the next slices of
+> **Status: V3-B, host.** `libsxfs3/` formats, opens, reads and changes v3
+> volumes ([`SXFS_V3_FORMAT.md`](SXFS_V3_FORMAT.md)) on the host, and
+> `sxfs-cli` runs its commands on v3 images through it ("sxfs-cli" below).
+> The kernel compiles it into its v3 driver ([`SXFS3_DRIVER.md`](SXFS3_DRIVER.md)).
+> The migration of the system disk is the next slice of
 > [`SXFS_ROADMAP.md`](../roadmaps/open/SXFS_ROADMAP.md#v3-b--implement-storage-and-complete-shared-contracts).
 
 The API is `libsxfs3/sxfs3.h`. Block I/O goes through four callbacks (read,
 write, flush, and an optional clock), so the same code runs over an image
-file, a memory buffer, or the recorder the power-cut tests use. It mallocs
-freely and keeps a block cache with no hard budget. The kernel driver will
-share `include/sxfs/sxfs3_format.h`, not this library: its memory has to be
-bounded per volume, as the format page's last table says.
+file, a memory buffer, the recorder the power-cut tests use, or the kernel's
+block layer. It allocates with malloc (the kernel maps it onto its heap) and
+keeps a block cache whose budget the caller sets (`sxfs3_set_cache_budget`).
+A holder callback (`sxfs3_set_holder`) keeps a file that loses its last name
+while open on the orphan list until `sxfs3_release`.
 
 ## Transactions
 
@@ -151,13 +153,61 @@ returns `SXFS3_ERR_CORRUPT`.
 superblocks and group 1's copy of the GDT. Backups are written there and by
 `sxfs3_mkfs` only, never by a transaction, as the format says.
 
+## Checking and clean
+
+`sxfs3_check` checks a mounted volume without writing: every allocated
+inode's blocks (found through the chunk tables) against the bitmaps, the
+orphan list, and the names reachable from the root against the link counts.
+It keeps a bit per block and the directories still to walk, and trims the
+cache as it goes, so a million inodes cost what the cache budget allows. The
+writer test runs it on every final image (it must agree with the validator
+and find nothing) and on one with a planted leaked block (it must find it);
+the scale test runs it on a million inodes.
+
+`sxfs3_sync` commits, checkpoints and marks the superblock CLEAN, as
+`sxfs3_close` does; the next commit clears CLEAN in its own transaction.
+
+## sxfs-cli
+
+`sxfs-cli create --v3 <image> <total_sectors>` formats a v3 volume (a
+sparse file, a random UUID and hash seed, the root owned as v2's policy
+says). Every other command looks at the image first: one that starts with
+the superblock magic followed by version 3 runs its v3 version
+(`libsxfs3/sxfs3_cli.c`), with the same arguments, output shapes and exit
+codes as on v2, so build scripts drive either format alike.
+
+- `apply` takes the v2 manifest (`mkdir`, `file`, `owner`) plus
+  `symlink <path>\t<target>` and `link <path>\t<existing path>` (a hard
+  link). It runs as one batch, which the library
+  commits in pieces as it grows. Missing parents are created, a `file` on an
+  existing file replaces its contents, and new inodes get the owner and
+  permissions of `sxfs_ownership.h`, as on v2. Out of space is exit code 3.
+- `extract` writes symbolic links as host links, and its owner lines carry
+  the type bits, so `apply` of the extracted tree rebuilds the same one.
+- `check` runs the validator (`libsxfs3/sxfs3_validator.c`) over a private
+  mapping of the image: the journal is replayed into the mapping, never into
+  the file, and only the blocks it reads are paged in. Pending transactions
+  and orphans are reported, not errors; unreachable inodes and leaked blocks
+  are.
+- `recover` is a writable open and close: the journal replayed home, the
+  orphan list released, the volume marked clean.
+- `migrate [--accept-findings] <v2> <candidate>` copies a v2 image into a
+  new v3 one and compares every entry ([`SXFS_MIGRATION.md`](SXFS_MIGRATION.md)).
+- `repair` has no v3 version. A v3 volume recovers itself at open; what the
+  validator calls corrupt is reported.
+
+`sxfs-cli-v3-test` (`tests/host/sxfs_cli_v3_test.py`) builds an image from a
+manifest, extracts it, rebuilds a second image from the extracted tree and
+its owner lines and compares both through the Python reader; it also runs
+`rm`, a full volume, a damaged directory leaf and a v2 image.
+
 ## What the tests check
 
 `sxfs3-writer-test` (`tests/host/sxfs3_writer_test.c`, through
 `tests/host/sxfs3_format_test.py --writer`):
 
 - **Scenarios.** Each builds a volume with the library while a model tracks
-  every path. The C validator (`tests/host/sxfs3_validator.c`) must say `ok`,
+  every path. The C validator (`libsxfs3/sxfs3_validator.c`) must say `ok`,
   with nothing orphaned, unreachable or leaked, and list exactly the model's
   tree, down to each file's contents checksum. The Python reader must then
   give the same report for the image. The scenarios cover:
@@ -194,6 +244,15 @@ Each of these breaks is caught by at least one check:
 - the continuation bit left out;
 - the read-only check left out.
 
-**Not covered yet:** the scale targets in "Limits" (a million inodes, 100 000
-entries in one directory, a 64 GiB volume), and anything concurrent. The
-library has no locking.
+`sxfs3-scale-test` (`tests/host/sxfs3_scale_test.c`) pins the scale targets
+of the format page's "Limits" on a sparse 64 GiB file under `$TMPDIR`: an
+8 GiB fallocate across groups and a write past 60 GiB, 100 000 names in one
+directory (every one found again, readdir counting them, half removed), and
+a million inodes, then a read-only reopen and the validator over a private
+mapping (verdict `ok`, a million inodes, nothing leaked or unreachable). It
+prints each phase's time; on the development machine the whole run takes
+about 20 seconds and writes some 600 MB to the scratch file. The Python
+reader is not run there: at a million inodes it would take minutes.
+
+**Not covered yet:** anything concurrent. The library has no locking; the
+kernel driver calls it under the kernel lock.

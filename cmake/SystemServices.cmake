@@ -163,11 +163,11 @@ savanxp_system_service(NAME nightwood SOURCES nightwood.c nightwood_world.c nigh
 savanxp_system_service(NAME sxgltest TEST SOURCES sxgltest.c)
 
 # Disk Management (docs/userland/DISK_MANAGEMENT.md): the consumer of the
-# storage calls. libsxdisk and the SxFS core are shared with setup and the
-# host tools.
+# storage calls. libsxdisk, the SxFS v2 core and libsxfs3 (its Format makes
+# v3 volumes) are shared with the host tools.
 savanxp_system_service(NAME diskmgmt LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} SOURCES diskmgmt.c
-    SHARED_SOURCES libsxdisk/sxdisk.c libsxfs/sxfs_core.c)
-target_include_directories(diskmgmt PRIVATE "${CMAKE_SOURCE_DIR}/libsxfs")
+    SHARED_SOURCES libsxdisk/sxdisk.c libsxfs/sxfs_core.c libsxfs3/sxfs3.c)
+target_include_directories(diskmgmt PRIVATE "${CMAKE_SOURCE_DIR}/libsxfs" "${CMAKE_SOURCE_DIR}/libsxfs3")
 
 # Device Manager (docs/userland/DEVICE_MANAGER.md): the consumer of the
 # hardware inventory, SXN_SYS_DEVICE_SNAPSHOT.

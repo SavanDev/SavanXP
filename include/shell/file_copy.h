@@ -93,6 +93,7 @@ struct file_copy {
     int root_started;
     int created_output;
     unsigned long long source_size;
+    uint64_t source_mtime; /* the source's modification time, 0 if none */
     unsigned long long file_bytes;
     uint64_t revisions[2];
     struct file_copy_entry *copied; /* children precede their parents */

@@ -16,6 +16,10 @@ int close(int fd);
 off_t lseek(int fd, off_t offset, int whence);
 int unlink(const char* path);
 int rmdir(const char* path);
+/* Symbolic links: a link's target (no terminator; its length), and a new link
+ * whose target is kept as given. */
+ssize_t readlink(const char* path, char* buffer, size_t capacity);
+int symlink(const char* target, const char* path);
 int access(const char* path, int mode);
 int isatty(int fd);
 int chdir(const char* path);

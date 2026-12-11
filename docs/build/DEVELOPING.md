@@ -135,6 +135,11 @@ for the device and port installation commands. `./build.sh update-disk` brings
 either one up to the current build without erasing it; see
 [Updating an installed disk](BUILD_CMAKE.md#updating-an-installed-disk).
 
+`build/disk.img` is SxFS v3 when the build creates it. An older v2 image is
+kept as it is until `./build.sh migrate-disk` moves it to v3 (the original
+stays as `build/disk.img.v2-backup`, `./build.sh rollback-disk` restores it);
+see [SXFS_MIGRATION.md](../fs/SXFS_MIGRATION.md).
+
 The QEMU machine is assembled with "base" hardware by default: standard VGA,
 PS/2 mouse and keyboard, AC'97 audio, an AHCI (SATA) disk and an rtl8139 NIC —
 the same set VirtualBox emulates. This way the kernel exercises the fallback

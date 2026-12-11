@@ -1,13 +1,14 @@
 # SxFS v3 on-disk format
 
-> **Status: specified (V3-A), with a host writer (V3-B slice 1).** The
+> **Status: specified (V3-A), implemented (V3-B) and migrated to (V3-C).** The
 > structures are in `include/sxfs/sxfs3_format.h`, and this text, a validator
 > built on that header and an independent reader agree on 42 valid and
 > invalid images ("Conformance"), which is V3-A's gate in
 > [`SXFS_ROADMAP.md`](../roadmaps/open/SXFS_ROADMAP.md#v3-a--specify-the-stable-storage-contract).
-> [`libsxfs3`](LIBSXFS3.md) formats and changes volumes on the host, and both
-> readers accept what it writes; no tool uses it yet, and there is no kernel
-> driver or migration (V3-B, V3-C). Until the first release that ships a v3
+> [`libsxfs3`](LIBSXFS3.md) formats and changes volumes, and both readers
+> accept what it writes; `sxfs-cli` and the kernel's driver
+> ([`SXFS3_DRIVER.md`](SXFS3_DRIVER.md)) run it, and images migrate to it
+> ([`SXFS_MIGRATION.md`](SXFS_MIGRATION.md)). Until the first release that ships a v3
 > writer, the baseline may still be corrected, in this page, the header,
 > both readers, the fixtures and libsxfs3 together; after that, only through
 > the feature classes. The decisions under "Decided" were taken on 2026-12-10.

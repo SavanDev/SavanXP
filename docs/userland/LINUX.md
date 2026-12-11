@@ -190,15 +190,17 @@ permission checks apply underneath. The test image has `/system/linux/work`,
 | `stat` (4), `fstat` (5) | Linux's `struct stat`: the type, the permission bits and owner SavanXP records, the size, 512-byte blocks, the modification time for all three times, and a node number (`vfs::node_number`) for `st_ino`. A pipe, socket or device handed to the process gives its type alone |
 | `ftruncate` (77) | Resizes a regular file open for writing through the native set-file-size, zero-filling growth. A negative length, a read-only descriptor, a socket, pipe or directory are `-EINVAL`, as on Linux; a closed descriptor is `-EBADF` |
 | `lseek` (8) | `SEEK_SET`, `SEEK_CUR` and `SEEK_END` on a file; `-ESPIPE` on a pipe, socket or device; before 0 is `-EINVAL` |
-| `lstat` (6) | As `stat`: the VFS has no symbolic links |
-| `getdents64` (217) | A directory cursor encoded as aligned Linux records, with node numbers, types and names. A record that does not fit remains for the next call; a buffer too small for one record is `-EINVAL` |
+| `lstat` (6) | As `stat`, without following a symbolic link in the last component: a link is `S_IFLNK`, its size the target's length |
+| `getdents64` (217) | A directory cursor encoded as aligned Linux records, with node numbers, types (`DT_LNK` for a symbolic link) and names. A record that does not fit remains for the next call; a buffer too small for one record is `-EINVAL` |
 | `getcwd` (79), `chdir` (80) | The guest working directory, confined to the guest root; changing it requires a searchable directory. `getcwd` returns the byte count including NUL; too small is `-ERANGE` |
 | `mkdir` (83), `umask` (95) | Directory creation through the VFS, with the per-process creation mask; `umask` returns the old mask |
 | `getuid` (102) | The real uid in the process credentials |
 | `setgroups` (116), `getgroups` (115) | Supplementary groups, kept per process in SSLX and inherited by `fork` and `exec`. Only euid 0 may set them (`-EPERM` otherwise, before the size check, as on Linux), up to musl's `NGROUPS_MAX` of 32; `getgroups` gives the count for size 0 and `-EINVAL` for a short list. SavanXP's credentials have no supplementary groups, so the list grants no access: a gap the platform cannot close without changing `cred::Credentials`. `initgroups` needs them, which xterm's child calls as root once `/etc/passwd` names the user |
 | `fcntl` (72) | Descriptor-local `F_GETFD`/`F_SETFD` for `FD_CLOEXEC`, plus `F_GETFL`/`F_SETFL` for nonblocking streams (L5 below). Other commands fail with `-EINVAL` |
 | `sendfile` (40) | A regular readable file to a writable handle, one page per call (a permitted short transfer). A full blocking pipe parks before transferring and retries when room is available; the file offset advances only by bytes written. The measured profile uses a null offset; explicit offsets are refused with `-EINVAL` and logged |
-| `unlink` (87) | Removes a file; a directory is `-EISDIR`, as on Linux |
+| `unlink` (87) | Removes a file, or a symbolic link itself and not what it leads to; a directory is `-EISDIR`, as on Linux |
+| `rename` (82) | Within one volume (`-EXDEV` across), replacing what is at the new name as `vfs::rename` does; a symbolic link moves itself |
+| `symlink` (88) | A symbolic link owned by the caller ([FILESYSTEMS.md](../kernel/FILESYSTEMS.md#symbolic-links)). The VFS follows links from the system's root, so an absolute target is stored under the guest root (`/system/linux/...`) and `readlink` gives it back as the guest wrote it. `-EEXIST`, `-EPERM` on a volume with no links |
 | `writev` (20) | On an open descriptor. The vector is read twice: every length first (`-EINVAL` past `SSIZE_MAX`, more than 1024 entries), then each segment is written. Only the first segment with bytes may block, since the waker completes the call with that segment's count; a later one that would block ends the call short, and the caller writes the rest, as musl's stdio does. A count is capped at `MAX_RW_COUNT`, as is `write`'s |
 | `ioctl` (16) | `FIONBIO` sets or clears `O_NONBLOCK` on any open descriptor. On a pseudo-terminal, the PTY and terminal requests of the [xterm profile](LINUX_XTERM_PROFILE.md). Otherwise `-ENOTTY` on an open descriptor, Linux's answer for a file or a pipe to `TCGETS` and `TIOCGWINSZ`, the two musl asks. `-EBADF` otherwise |
 | `mmap` (9) | Private anonymous memory and eager private file snapshots, through regions ([MEMORY_REGIONS.md](../kernel/MEMORY_REGIONS.md)). `MAP_FIXED` replaces the regions in the range; `MAP_FIXED_NOREPLACE` is `-EEXIST` over anything. A hint is taken when free. `MAP_DENYWRITE`, `MAP_EXECUTABLE`, `MAP_NORESERVE` and `MAP_STACK` change nothing here, as on Linux; another flag is refused. A shared mapping is `-EINVAL`, writable and executable memory `-EACCES` (W^X, a recorded difference from Linux), and a fixed mapping over memory that is not a region `-EINVAL` |
@@ -206,7 +208,7 @@ permission checks apply underneath. The test image has `/system/linux/work`,
 | `getrandom` (318) | Up to 256 bytes per call (a permitted short result) from the kernel generator ([RANDOM.md](../kernel/RANDOM.md)). `GRND_NONBLOCK` and `GRND_RANDOM` change nothing once it is seeded; before that the call is `-EAGAIN`, unless `GRND_INSECURE` asks for the CPU's unvetted source. An invalid destination is `-EFAULT`; other flags are refused and logged |
 | `gettid` (186) | The process id: a Linux process has one thread until `clone` |
 | `sysinfo` (99) | Uptime in seconds, total and free physical memory in pages (`mem_unit` is 4096) and the processes alive. Load averages, swap, shared and buffer memory are zero: SavanXP does not account them |
-| `readlink` (89) | The VFS has no links: `-EINVAL` for an existing path, the lookup error for a missing one |
+| `readlink` (89) | The target, cut to the buffer, with the guest root taken off an absolute one `symlink` stored; `-EINVAL` for a path that is not a link |
 | `munmap` (11) | Takes the range out of the regions and frees its pages. A range with no region is 0; one with memory that is not a region is `-EINVAL` |
 | `mremap` (25) | Inside one region: shrinks in place, grows in place when the pages after it are free, otherwise moves with `MREMAP_MAYMOVE` (`-ENOMEM` without). Outside one region `-EFAULT`. `MREMAP_FIXED` and `MREMAP_DONTUNMAP` are refused |
 | `brk` (12) | The break starts at the end of the image (`VmSpace::image_end`); growing maps a region exactly after it, shrinking unmaps. It answers where the break is, the old place when it could not move, as Linux's does |
@@ -236,6 +238,12 @@ it back, so a handler may edit what it returns to, and handlers nest: another
 unblocked signal is delivered on top of a running one. Linux's own fixture
 reference is the same file run natively (`signals` above).
 
+- **When.** On every return to user mode (`prepare_user_return` in
+  `kernel/process.cpp` calls the subsystem's `resume_for_signal`): the end of
+  a system call, a timer tick, and a switch to a thread that was asleep,
+  including the one a thread's exit or an idle core's reschedule makes. So a
+  parent woken in `wait4` by its child's exit runs its SIGCHLD handler before
+  `wait4` returns, as on Linux.
 - **Delivery.** Below the 128-byte red zone, or at the top of the
   `sigaltstack` area for `SA_ONSTACK` when the thread is not already on it.
   The handler runs under `mask | sa_mask | sig` (no `sig` with `SA_NODEFER`),
@@ -304,6 +312,7 @@ the same files, recorded by `subsystems/linux/profile/profile.sh`:
 | `inet` | Libc-free and with no network: IPv4 socket types and `SO_TYPE`, the `bind` refusals, `sendto` flags and destinations, a TCP socket that never connected (its `getsockname`, `getpeername`, `SO_ERROR`, `TCP_NODELAY` and `FIONBIO`), `clock_getres`, the process calls of Python's start-up (`gettid`, `sysinfo`, `getrandom` with `GRND_NONBLOCK`, `rt_sigaction` with `SA_ONSTACK` and on signals SSLX does not deliver), and `ftruncate` shrinking and growing a file in `/work` ([IPv4 socket calls](#ipv4-socket-calls)) |
 | `signals` | Libc-free: three-argument handlers and their siginfo (from `kill`, an interval timer, `SIGCHLD`), the handler's mask, `SA_NODEFER`, `SA_RESETHAND`, nested handlers, a `ucontext` the handler edits (a register, the mask, `xmm15` and MXCSR in the FPU image), `sigaltstack` with `SA_ONSTACK` and `SS_AUTODISARM`, `SA_RESTART` on `wait4` but not `nanosleep`, `wait4` by process group, and hostile frames ending in `SIGSEGV` ([Signals](#signals)) |
 | `files write`, `check`, `remove` | In `/work`: create a file, `write`, `writev`, close, then `fstat`, `lseek` from the start, the end and the current offset, a read in the middle and a short one at the end, end of file, `-EBADF` writing a read-only descriptor and reading a closed one, `stat`, `-ENOENT`, `-ENOTTY` from `tcgetattr` and `isatty`; read back; `unlink` and `stat` after it |
+| `files links` | In `/work`: relative and absolute symbolic links through `symlink`, `lstat`, `stat`, `readlink` (whole and cut), an open through a link, `-EEXIST`, `-EINVAL`, `rename` and `unlink` of a link leaving its target, `-ENOENT` through a dangling link and `-ELOOP` through a loop |
 
 Then it asks the kernel to start what it must refuse, and checks that the
 process count did not change: a bad header, an image cut after its ELF

@@ -11,9 +11,26 @@ changes not released yet; each released version has its own file in
 - **POSIX `lseek` and the `stat` family carry 64-bit offsets and sizes (SDK 2.1).** `struct stat`'s `st_size` is an
   `off_t`, filled by the new `SAVANXP_SYS_STAT64`/`FSTAT64` (`savanxp_stat64`, `savanxp_fstat64`); the older `STAT` and
   `STAT_EX` answer `EOVERFLOW` for a file past 4 GiB - 1. Programs already installed keep working.
+- **`sxfs-cli` reads and writes SxFS v3 images.** `sxfs-cli create --v3` formats one; `info`, `apply` (with new
+  `symlink` and `link` operations), `extract`, `rm`, `check` and `recover` detect a v3 image and work on it alike.
+  See [`docs/fs/LIBSXFS3.md`](docs/fs/LIBSXFS3.md).
+- **SxFS v3 volumes mount read-only and writable, the root included** (`sxfs3` driver; "SxFS v3" in Disk Management):
+  power-cut recovery, files past 4 GiB, unlinked files kept while open, hard links as one file under every name.
+  Scenarios `sxfs3-smoke`, `sxfs3-cut-smoke`. See [`docs/fs/SXFS3_DRIVER.md`](docs/fs/SXFS3_DRIVER.md).
+- **`./build.sh migrate-disk` moves `build/disk.img` from SxFS v2 to v3** (`sxfs-cli migrate`, `tools/migrate_disk.py`):
+  a verified candidate replaces the image, the original stays as `disk.img.v2-backup`, and `./build.sh rollback-disk`
+  restores it. `fscheck` reports on a v3 root. See [`docs/fs/SXFS_MIGRATION.md`](docs/fs/SXFS_MIGRATION.md).
+- **Symbolic links on SxFS v3, followed by every path lookup:** SUN's `sxn_make_link`, `sxn_read_link`, `sxn_query_link`;
+  POSIX's `symlink`, `readlink` and a real `lstat` (SDK 2.1); Linux's `symlink`, `readlink`, `lstat`, `DT_LNK` and `rename`.
+  Loops end in `ELOOP`. See [`docs/kernel/FILESYSTEMS.md`](docs/kernel/FILESYSTEMS.md#symbolic-links).
+- **A file's modification time can be set:** SUN's `sxn_set_file_time` and POSIX's `futimens` and `utimensat` (SDK 2.1),
+  on SxFS v2, v3 and FAT. Copies made by the desktop, Files and `cp` now keep their source's modification time.
 
 ### Changed
 
+- **New volumes are SxFS v3:** `build/disk.img` when the build creates it, an installation's root, Disk Management's
+  Format (v2 only below 16 MiB), and the LiveCD's volume when the image it comes from is v3. An existing image keeps
+  its format until it is migrated.
 - **A seek, size or write past what a file's volume can store is refused, in SUN and POSIX alike:** `EINVAL` for a
   seek, `EFBIG` for a size or a write (`fs::Driver::max_file_size`; 4 GiB - 1 on SxFS v2 and FAT, where an offset past
   it used to wrap modulo 2^32).

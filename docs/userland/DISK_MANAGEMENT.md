@@ -59,7 +59,7 @@ extents around them. These are in-memory limits; disk formats are unchanged.
 | --- | --- | --- |
 | Initialize Disk | a disk with no table and nothing on it | writes an empty GPT (protective MBR, both headers and arrays) |
 | New Partition | free space, or a GPT disk's box (its first free range) | adds a GPT entry, 1 MiB aligned; *Format as SxFS* (default) formats it and gives it the SxFS type, otherwise its type is Basic data |
-| Format | a partition | `sxfs_mkfs`, the root owned by the person who asked (uid, group `users`), the SxFS type, and the label as the GPT name |
+| Format | a partition | SxFS v3 (`sxfs3_mkfs`, libsxfs3 linked into the program; v2's `sxfs_mkfs` for a partition below v3's 16 MiB), the root owned by the person who asked (uid, group `users`), the SxFS type, and the label as the GPT name |
 | Delete Partition | a partition | empties its GPT entry |
 | Mount | an SxFS or FAT volume not mounted (not the ESP) | mounts it at `/mnt/<name>`, by default its label in lower case; with "Read-only" checked nothing is written to it and Properties shows `Access: Read-only` |
 | Unmount | a mounted volume but `/` and `/boot` | syncs and releases it; refused while a file of it is open |
@@ -123,9 +123,10 @@ partition name (36 UTF-16 units, kept as ASCII).
 - **Initialize** is offered only for a disk with no partition table and nothing
   on it. A disk past 2 TiB (`SXN_STORAGE_TRUNCATED`) is refused: its backup
   GPT would land in the wrong place.
-- SxFS v2 volumes stop at 1 GiB and 4096 files
-  ([SXFS_ROADMAP.md](../roadmaps/open/SXFS_ROADMAP.md)); a larger partition is formatted
-  to its first 1 GiB, and the dialog says so.
+- Format makes SxFS v3, which takes the whole partition
+  ([SXFS_V3_FORMAT.md](../fs/SXFS_V3_FORMAT.md)); only a partition below v3's
+  16 MiB minimum is formatted v2 (1 GiB and 4096 files at most), and the
+  dialog names the format.
 - Every confirmation has *Cancel* as its default button.
 - **A disk with a mounted partition is not repartitioned**, and a mounted
   partition is neither formatted nor deleted: unmount it first. The kernel

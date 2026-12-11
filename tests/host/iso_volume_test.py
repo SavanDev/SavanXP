@@ -50,30 +50,42 @@ def main() -> int:
             "owner\tusers/user/private.txt\t1000\t100\t100400\n",
             encoding="utf-8",
         )
-        run(cli, "create", str(image), "16384")
-        run(cli, "apply", str(image), str(manifest))
-        before_hash = digest(image)
-        before = root / "before"
-        before_owners = root / "before.owners"
-        run(cli, "extract", str(image), str(before), str(before_owners))
-        expected_owners = set(before_owners.read_text().splitlines())
-        for sectors in (16384, 8192):
-            output = root / f"iso-{sectors}.img"
-            run(sys.executable, stage, "--cli", cli, "--image", str(image),
-                "--output", str(output), "--sectors", str(sectors))
-            after = root / f"after-{sectors}"
-            after_owners = root / f"after-{sectors}.owners"
-            run(cli, "extract", str(output), str(after), str(after_owners))
-            assert output.stat().st_size == sectors * 512
-            assert set(after_owners.read_text().splitlines()) == expected_owners, (
-                f"ISO staging changed ownership or permissions at {sectors} sectors"
-            )
-            for path in before.rglob("*"):
-                if path.is_file():
-                    assert path.read_bytes() == (after / path.relative_to(before)).read_bytes()
-            assert digest(image) == before_hash, "ISO staging modified the source image"
+        for version in ("v2", "v3"):
+            image = root / f"source-{version}.img"
+            run(cli, "create", *(["--v3"] if version == "v3" else []), str(image), "65536")
+            run(cli, "apply", str(image), str(manifest))
+            check_staging(cli, stage, root / version, image, version)
     print("ISO volume contents and ownership: PASS")
     return 0
+
+
+def check_staging(cli: str, stage: str, root: Path, image: Path, version: str) -> None:
+    """Staged at the same size and smaller, the volume keeps every file, owner
+    and permission, keeps the source's format, and leaves the source alone."""
+    root.mkdir()
+    before_hash = digest(image)
+    before = root / "before"
+    before_owners = root / "before.owners"
+    run(cli, "extract", str(image), str(before), str(before_owners))
+    expected_owners = set(before_owners.read_text().splitlines())
+    for sectors in (65536, 32768):
+        output = root / f"iso-{sectors}.img"
+        run(sys.executable, stage, "--cli", cli, "--image", str(image),
+            "--output", str(output), "--sectors", str(sectors))
+        after = root / f"after-{sectors}"
+        after_owners = root / f"after-{sectors}.owners"
+        run(cli, "extract", str(output), str(after), str(after_owners))
+        assert output.stat().st_size == sectors * 512
+        assert set(after_owners.read_text().splitlines()) == expected_owners, (
+            f"ISO staging changed ownership or permissions at {sectors} sectors"
+        )
+        for path in before.rglob("*"):
+            if path.is_file():
+                assert path.read_bytes() == (after / path.relative_to(before)).read_bytes()
+        assert digest(image) == before_hash, "ISO staging modified the source image"
+        head = output.read_bytes()[:12]
+        staged_v3 = head[:8] == b"SXFS\0\0\0\0" and int.from_bytes(head[8:12], "little") == 3
+        assert staged_v3 == (version == "v3"), f"ISO staging changed the format of a {version} volume"
 
 
 if __name__ == "__main__":

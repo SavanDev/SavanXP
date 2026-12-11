@@ -973,6 +973,9 @@ int main(int argc, char **argv) {
         run("files-check", check, 3);
         char *remove[] = {"/fixtures/files", "remove", "/work"};
         run("files-remove", remove, 3);
+        /* Symbolic links, an absolute one under the guest root too. */
+        char *links[] = {"/fixtures/files", "links", "/work"};
+        run("files-links", links, 3);
     }
     if (have_fixture("heap")) {
         /* heap maps and unmaps some 25 MiB of blocks. Each unmapped page

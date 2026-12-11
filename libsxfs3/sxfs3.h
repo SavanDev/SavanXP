@@ -1,5 +1,5 @@
 /*
- * sxfs3.h -- libsxfs3, the host writer and reader of SxFS v3 volumes.
+ * sxfs3.h -- libsxfs3, the writer and reader of SxFS v3 volumes.
  *
  * The format is docs/fs/SXFS_V3_FORMAT.md, its structures
  * include/sxfs/sxfs3_format.h. This library formats a volume, opens one
@@ -10,11 +10,12 @@
  * and a block freed by a transaction is not handed out again until that
  * transaction is checkpointed.
  *
- * Host only. It allocates with malloc and keeps a block cache without a hard
- * memory budget; the kernel driver of V3-B has its own memory model and
- * shares the format header, not this file. Block I/O goes through the
- * callbacks of struct sxfs3_backend, so the same code runs over an image
- * file, a memory buffer or the power-cut recorder of the tests.
+ * The host tools and the kernel's v3 driver (docs/fs/SXFS3_DRIVER.md) run
+ * this same code. It allocates with malloc (the kernel maps it onto its
+ * heap) and keeps a block cache whose budget the caller sets. Block I/O goes
+ * through the callbacks of struct sxfs3_backend, so it runs over an image
+ * file, a memory buffer, the power-cut recorder of the tests or the kernel's
+ * block layer. It has no locking: one call at a time per volume.
  *
  * Paths are '/'-separated and relative to the root (a leading '/' is
  * accepted); every component is a valid v3 name. Symbolic links are stored
@@ -165,6 +166,49 @@ int sxfs3_link(struct sxfs3_volume* volume, const char* existing, const char* pa
  * transactions, so a power cut finishes the deletion at the next open. */
 int sxfs3_unlink(struct sxfs3_volume* volume, const char* path);
 int sxfs3_rmdir(struct sxfs3_volume* volume, const char* path);
+/* A file that loses its last name while `held` says something still has it
+ * open is not freed: it goes on the orphan list with its contents, readable
+ * and writable by inode number, until sxfs3_release. A power cut before that
+ * leaves it to the next writable open, which frees every orphan. NULL (the
+ * default) frees a file with its last name. Directories are always freed. */
+void sxfs3_set_holder(struct sxfs3_volume* volume, int (*held)(void* cookie, uint64_t ino), void* cookie);
+/* Frees an inode kept on the orphan list by the holder callback. */
+int sxfs3_release(struct sxfs3_volume* volume, uint64_t ino);
+
+/* What sxfs3_check found. A healthy volume has leaked, lost,
+ * double_claimed, unreachable, bad and unreadable_dirs all 0; orphans are
+ * files unlinked while held, or a release a power cut interrupted. */
+struct sxfs3_check_report {
+    uint64_t total_blocks;
+    uint64_t sequence;
+    uint64_t inodes;          /* allocated */
+    uint64_t files;           /* regular files and symbolic links */
+    uint64_t directories;
+    uint64_t orphans;
+    uint64_t names;           /* directory entries reachable from the root */
+    uint64_t names_expected;  /* what the link counts say there should be */
+    uint64_t unreachable;     /* names_expected - names, when positive */
+    uint64_t used_blocks;     /* marked in the bitmaps */
+    uint64_t claimed_blocks;  /* owned by the metadata or an inode */
+    uint64_t leaked;          /* marked, owned by nothing */
+    uint64_t lost;            /* owned, marked free */
+    uint64_t double_claimed;  /* owned twice */
+    uint64_t bad;             /* structures that failed their checks */
+    uint64_t unreadable_dirs;
+};
+
+/* Checks a mounted volume through the cache, without writing: every
+ * allocated inode's blocks against the bitmaps, the orphan list, and the
+ * names reachable from the root against the link counts. Memory: a bit per
+ * block, the directories waiting to be walked, and the cache's budget (it is
+ * trimmed as the walk goes). Between operations only. */
+int sxfs3_check(struct sxfs3_volume* volume, struct sxfs3_check_report* report);
+
+/* How many clean blocks the cache keeps between operations; past it they
+ * are dropped. The default suits the host; the kernel sets a smaller one.
+ * An operation in progress can hold more: every block of its transaction. */
+void sxfs3_set_cache_budget(struct sxfs3_volume* volume, size_t blocks);
+
 /* Moves a name, atomically. An existing target is replaced if it is of the
  * same kind (a file or symbolic link by either, a directory only by an empty
  * directory). A directory cannot move inside itself. */

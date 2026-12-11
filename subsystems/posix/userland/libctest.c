@@ -132,12 +132,13 @@ static void test_files(const struct file_ops* ops) {
         check(lseek(fd, 4, SEEK_SET) == 4, "lseek");
         check(fstat(fd, &info) == 0 && info.st_size == 9, "fstat");
         /* 64-bit offsets: past INT32_MAX lseek comes back whole, up to what
-         * the volume stores (SxFS v2: 4 GiB - 1), and EINVAL past it. */
+         * the volume stores (SxFS v2: 4 GiB - 1; v3: 16 TiB), and EINVAL past
+         * it. The refused seek is past both, so it holds on either root. */
         check(sizeof(info.st_size) == 8 && sizeof(off_t) == 8, "64-bit st_size and off_t");
         check(lseek(fd, (off_t)0xC0000000L, SEEK_SET) == (off_t)0xC0000000L, "lseek past INT32_MAX");
         check(lseek(fd, 0, SEEK_CUR) == (off_t)0xC0000000L, "lseek SEEK_CUR past INT32_MAX");
         errno = 0;
-        check(lseek(fd, (off_t)0x100000000L, SEEK_SET) == -1 && errno == EINVAL,
+        check(lseek(fd, (off_t)0x100000000001L, SEEK_SET) == -1 && errno == EINVAL,
               "lseek past the volume's limit is EINVAL");
         check(lseek(fd, 0, SEEK_CUR) == (off_t)0xC0000000L, "a refused lseek keeps the offset");
         check(ops->close(fd) == 0, "close del lector");
@@ -690,6 +691,82 @@ static void test_rand(void) {
     check(distinct == 3, "rand varies");
 }
 
+/* futimens and utimensat: the modification time, as stat reads it back. */
+static void test_file_times(void) {
+    const char* path = "/tmp/libctest-times.txt";
+    struct timespec times[2];
+    struct stat info;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+    check(fd >= 0, "times: create");
+    if (fd < 0) {
+        return;
+    }
+    times[0].tv_sec = 0;
+    times[0].tv_nsec = UTIME_OMIT;
+    times[1].tv_sec = 1234567890;
+    times[1].tv_nsec = 0;
+    check(futimens(fd, times) == 0, "futimens");
+    check(fstat(fd, &info) == 0 && info.st_mtime == 1234567890, "futimens: fstat sees it");
+    times[1].tv_nsec = UTIME_OMIT;
+    check(futimens(fd, times) == 0 && fstat(fd, &info) == 0 && info.st_mtime == 1234567890, "UTIME_OMIT keeps it");
+    times[1].tv_nsec = 1000000000;
+    check(futimens(fd, times) == -1 && errno == EINVAL, "futimens: bad nanoseconds is EINVAL");
+    close(fd);
+    times[1].tv_sec = 1500000000;
+    times[1].tv_nsec = 0;
+    check(utimensat(AT_FDCWD, path, times, 0) == 0, "utimensat");
+    check(stat(path, &info) == 0 && info.st_mtime == 1500000000, "utimensat: stat sees it");
+    check(utimensat(AT_FDCWD, "/tmp/libctest-no-such", times, 0) == -1 && errno == ENOENT, "utimensat: ENOENT");
+    check(futimens(-1, times) == -1 && errno == EBADF, "futimens: EBADF");
+    unlink(path);
+}
+
+/* symlink, readlink and lstat on /tmp, which is on the root volume. */
+static void test_symlinks(void) {
+    const char* file = "/tmp/libctest-link-target.txt";
+    const char* link = "/tmp/libctest-link";
+    struct stat info;
+    char buffer[64];
+    ssize_t length;
+    int fd = open(file, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+    check(fd >= 0 && write(fd, "linked", 6) == 6, "symlink: target created");
+    if (fd >= 0) {
+        close(fd);
+    }
+    unlink(link);
+    if (symlink("libctest-link-target.txt", link) == -1 && errno == EPERM) {
+        /* A root volume whose format has no links (SxFS v2). */
+        printf("libctest: symlink: the root volume has no symbolic links, skipped\n");
+        unlink(file);
+        return;
+    }
+    check(lstat(link, &info) == 0 && S_ISLNK(info.st_mode) && info.st_size == 24, "lstat sees the link");
+    check(stat(link, &info) == 0 && S_ISREG(info.st_mode) && info.st_size == 6, "stat follows it");
+    length = readlink(link, buffer, sizeof(buffer));
+    check(length == 24 && memcmp(buffer, "libctest-link-target.txt", 24) == 0, "readlink");
+    check(readlink(file, buffer, sizeof(buffer)) == -1 && errno == EINVAL, "readlink of a file is EINVAL");
+    fd = open(link, O_RDONLY);
+    check(fd >= 0 && read(fd, buffer, sizeof(buffer)) == 6 && memcmp(buffer, "linked", 6) == 0,
+          "open reads through the link");
+    if (fd >= 0) {
+        close(fd);
+    }
+    check(symlink("x", link) == -1 && errno == EEXIST, "symlink: EEXIST");
+    check(unlink(link) == 0 && lstat(link, &info) == -1 && errno == ENOENT, "unlink removes the link");
+    check(stat(file, &info) == 0 && info.st_size == 6, "and leaves the target");
+
+    check(symlink("/tmp/libctest-no-such", link) == 0, "a dangling link");
+    check(open(link, O_RDONLY) == -1 && errno == ENOENT, "open of a dangling link is ENOENT");
+    check(lstat(link, &info) == 0 && S_ISLNK(info.st_mode), "lstat still sees it");
+    unlink(link);
+    check(symlink("libctest-link", link) == 0, "a link to itself");
+    check(open(link, O_RDONLY) == -1 && errno == ELOOP, "open of a loop is ELOOP");
+    check(unlink(link) == 0, "unlink of the loop");
+    unlink(file);
+}
+
 int main(void) {
     const struct file_ops ops = {
         .close = close,
@@ -716,6 +793,8 @@ int main(void) {
     test_directories();
     test_random();
     test_wall_clock();
+    test_file_times();
+    test_symlinks();
 
     check(getpid() > 0, "getpid");
     check(strcmp(ops.remove, "campo llamado remove") == 0, "campo remove intacto");

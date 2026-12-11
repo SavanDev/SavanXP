@@ -677,6 +677,7 @@ process::SavedContext* linux_readv(process::Thread& self, process::SavedContext*
 }
 
 int64_t vfs_failure();
+int64_t vfs_failure(int error);
 
 // Lift only these exact, normalized names out of the guest tree. In
 // particular /dev/gpu0, other native devices, and arbitrary /dev paths stay
@@ -744,9 +745,10 @@ int64_t linux_open(process::Process& proc, const process::SavedContext* context)
     const char* const path = pty_path != nullptr ? pty_path : static_cast<const char*>(host);
     if (pty_path != nullptr && (flags & (abi::kOpenCreate | abi::kOpenTruncate)) != 0) return -abi::kEINVAL;
     if ((flags & abi::kOpenDirectory) != 0) {
-        const vfs::Vnode* node = vfs::open(proc.credentials, path, 0, 0);
-        if (node == nullptr) {
-            return vfs_failure();
+        vfs::Vnode* node = nullptr;
+        const int found = vfs::open(proc.credentials, path, 0, 0, node);
+        if (found != 0) {
+            return vfs_failure(found);
         }
         if (node->type != vfs::NodeType::directory) {
             return -abi::kENOTDIR;
@@ -887,11 +889,15 @@ int64_t linux_lseek(process::Process& proc, const process::SavedContext* context
     return static_cast<int64_t>(position);
 }
 
-// What the VFS said went wrong, as a negative Linux error; never a success,
-// even when it left no error behind.
-int64_t vfs_failure() {
-    const int error = vfs::last_error();
+// What a VFS path operation returned, as a negative Linux error; never a
+// success, even when it said nothing.
+int64_t vfs_failure(int error) {
     return error > 0 ? -static_cast<int64_t>(error) : -abi::kENOENT;
+}
+
+// The same for I/O, whose failure the VFS still leaves in last_error().
+int64_t vfs_failure() {
+    return vfs_failure(vfs::last_error());
 }
 
 // struct stat of a node. Times are the modification time, the only one
@@ -908,6 +914,9 @@ void stat_of_node(const vfs::Vnode& node, abi::Stat& out) {
     } else if (node.type == vfs::NodeType::directory) {
         out.mode = abi::kModeDirectory | permissions;
         out.nlink = 2;
+    } else if (node.type == vfs::NodeType::symlink) {
+        out.mode = abi::kModeLink | 0777u;
+        out.size = static_cast<int64_t>(node.size);
     } else {
         out.mode = abi::kModeRegular | permissions;
         out.size = static_cast<int64_t>(node.size);
@@ -978,9 +987,11 @@ int64_t linux_stat(process::Process& proc, const process::SavedContext* context)
     }
     // A query open: reaching the node is the whole check, as for stat.
     const char* const pty_path = host_pty_path(host);
-    const vfs::Vnode* node = vfs::open(proc.credentials, pty_path != nullptr ? pty_path : static_cast<const char*>(host), 0, 0);
-    if (node == nullptr) {
-        return vfs_failure();
+    vfs::Vnode* node = nullptr;
+    const int found =
+        vfs::open(proc.credentials, pty_path != nullptr ? pty_path : static_cast<const char*>(host), 0, 0, node);
+    if (found != 0) {
+        return vfs_failure(found);
     }
     abi::Stat value;
     stat_of_node(*node, value);
@@ -994,17 +1005,17 @@ int64_t linux_unlink(process::Process& proc, const process::SavedContext* contex
     if (resolved != 0) {
         return resolved;
     }
-    const vfs::Vnode* node = vfs::open(proc.credentials, host, 0, 0);
-    if (node == nullptr) {
-        return vfs_failure();
+    // The name itself: a symbolic link is removed, not what it points to.
+    const vfs::Vnode* node = nullptr;
+    const int found = vfs::lookup_nofollow(host, node);
+    if (found != 0) {
+        return vfs_failure(found);
     }
     if (node->type == vfs::NodeType::directory) {
         return -abi::kEISDIR;
     }
-    if (!vfs::unlink(proc.credentials, host)) {
-        return vfs_failure();
-    }
-    return 0;
+    const int removed = vfs::unlink(proc.credentials, host);
+    return removed == 0 ? 0 : vfs_failure(removed);
 }
 
 // getdents64 uses the VFS cursor; an undersized buffer must not consume an entry.
@@ -1024,11 +1035,13 @@ int64_t linux_getdents(process::Process& proc, const process::SavedContext* c) {
     size_t total = 0;
     for (;;) {
         const int saved = file->cursor.next;
-        const auto* node = vfs::next_entry(file->cursor);
+        const vfs::Vnode* node = nullptr;
+        const char* node_name = nullptr;
+        const int listed = vfs::next_entry(file->cursor, node, node_name);
         if (node == nullptr) {
-            return total ? static_cast<int64_t>(total) : (vfs::last_error() ? vfs_failure() : 0);
+            return total ? static_cast<int64_t>(total) : (listed != 0 ? vfs_failure(listed) : 0);
         }
-        const size_t length = strlen(node->name);
+        const size_t length = strlen(node_name);
         const size_t record = (abi::kDirentNameOffset + length + 1 + 7) & ~size_t(7);
         if (record > capacity - total) {
             file->cursor.next = saved;
@@ -1046,8 +1059,9 @@ int64_t linux_getdents(process::Process& proc, const process::SavedContext* c) {
         memcpy(bytes + 8, &offset, 8);
         memcpy(bytes + 16, &size, 2);
         bytes[18] = node->type == vfs::NodeType::directory ? abi::kDirentTypeDirectory
+                    : node->type == vfs::NodeType::symlink ? abi::kDirentTypeLink
                                                            : abi::kDirentTypeRegular;
-        memcpy(bytes + abi::kDirentNameOffset, node->name, length + 1);
+        memcpy(bytes + abi::kDirentNameOffset, node_name, length + 1);
         if (!sx::copy_to_user(c->rsi + total, bytes, record)) {
             file->cursor.next = saved;
             return total ? static_cast<int64_t>(total) : -abi::kEFAULT;
@@ -1063,9 +1077,10 @@ int64_t linux_chdir(process::Process& proc, const process::SavedContext* c) {
     if (result) {
         return result;
     }
-    const auto* node = vfs::open(proc.credentials, host, 0, 0);
-    if (!node) {
-        return vfs_failure();
+    vfs::Vnode* node = nullptr;
+    const int found = vfs::open(proc.credentials, host, 0, 0, node);
+    if (found != 0) {
+        return vfs_failure(found);
     }
     if (node->type != vfs::NodeType::directory) {
         return -abi::kENOTDIR;
@@ -1087,21 +1102,39 @@ int64_t linux_getcwd(process::Process& proc, const process::SavedContext* c) {
     return sx::copy_to_user(c->rdi, cwd, length) ? static_cast<int64_t>(length) : -abi::kEFAULT;
 }
 
+// rename(old, new): within one volume, replacing what is at the new name
+// (vfs::rename). A symbolic link moves itself, not what it leads to.
+int64_t linux_rename(process::Process& proc, const process::SavedContext* c) {
+    vfs::PathBuffer old_host;
+    vfs::PathBuffer new_host;
+    int64_t result = guest_path_from_user(proc, c->rdi, old_host);
+    if (result == 0) {
+        result = guest_path_from_user(proc, c->rsi, new_host);
+    }
+    if (result != 0) {
+        return result;
+    }
+    const int renamed = vfs::rename(proc.credentials, old_host, new_host, true);
+    return renamed == 0 ? 0 : vfs_failure(renamed);
+}
+
 int64_t linux_mkdir(process::Process& proc, const process::SavedContext* c) {
     vfs::PathBuffer host;
     int64_t result = guest_path_from_user(proc, c->rdi, host);
     if (result) {
         return result;
     }
-    if (vfs::open(proc.credentials, host, 0, 0)) {
+    vfs::Vnode* existing = nullptr;
+    const int found = vfs::open(proc.credentials, host, 0, 0, existing);
+    if (found == 0) {
         return -abi::kEEXIST;
     }
-    if (vfs::last_error() != SX_ENOENT) {
-        return vfs_failure();
+    if (found != SX_ENOENT) {
+        return vfs_failure(found);
     }
-    return vfs::mkdir(proc.credentials, host, c->rsi & 0777 & ~paths_of(proc)->mask)
-               ? 0
-               : vfs_failure();
+    vfs::Vnode* created = nullptr;
+    const int made = vfs::mkdir(proc.credentials, host, c->rsi & 0777 & ~paths_of(proc)->mask, created);
+    return made == 0 ? 0 : vfs_failure(made);
 }
 
 int64_t linux_dup(process::Process& proc, unsigned oldfd, int newfd, unsigned flags, unsigned minimum = 0);
@@ -1475,9 +1508,77 @@ int64_t linux_readlink(process::Process& proc, const process::SavedContext* c) {
     if (result) {
         return result;
     }
-    // The VFS has no links: existing paths are EINVAL, missing ones retain
-    // their lookup error. Never pretend a resolved regular file is a link.
-    return vfs::open(proc.credentials, host, 0, 0) ? -abi::kEINVAL : vfs_failure();
+    vfs::PathBuffer target;
+    if (target == nullptr) {
+        return -abi::kENOMEM;
+    }
+    size_t length = 0;
+    const int read = vfs::readlink(proc.credentials, host, target, target.capacity(), length);
+    if (read != 0) {
+        return vfs_failure(read);
+    }
+    // An absolute target the guest made was stored under its root
+    // (linux_symlink): it reads back as the guest wrote it.
+    static const char kGuestRoot[] = "/system/linux";
+    const char* shown = target;
+    if (length >= sizeof(kGuestRoot) - 1 && memcmp(shown, kGuestRoot, sizeof(kGuestRoot) - 1) == 0 &&
+        (length == sizeof(kGuestRoot) - 1 || shown[sizeof(kGuestRoot) - 1] == '/')) {
+        shown += sizeof(kGuestRoot) - 1;
+        length -= sizeof(kGuestRoot) - 1;
+        if (length == 0) {
+            shown = "/";
+            length = 1;
+        }
+    }
+    const size_t copied = length < c->rdx ? length : static_cast<size_t>(c->rdx);
+    return sx::copy_to_user(c->rsi, shown, copied) ? static_cast<int64_t>(copied) : -abi::kEFAULT;
+}
+
+// symlink(target, path). The VFS resolves links from the system's root, so a
+// guest's absolute target is stored under the guest root and readlink hands
+// it back without it.
+int64_t linux_symlink(process::Process& proc, const process::SavedContext* c) {
+    vfs::PathBuffer target;
+    vfs::PathBuffer stored;
+    vfs::PathBuffer host;
+    if (target == nullptr || stored == nullptr) {
+        return -abi::kENOMEM;
+    }
+    const sx_status copied = sx::copy_user_path_from(proc, c->rdi, target, target.capacity());
+    if (copied != sx::kStatusOk) {
+        return copied == SX_ENAMETOOLONG ? -abi::kENAMETOOLONG : -abi::kEFAULT;
+    }
+    const int64_t resolved = guest_path_from_user(proc, c->rsi, host);
+    if (resolved != 0) {
+        return resolved;
+    }
+    const char* kept = target;
+    if (target[0] == '/') {
+        if (!process::linux_guest_path(target, stored, stored.capacity())) {
+            return -abi::kENAMETOOLONG;
+        }
+        kept = stored;
+    }
+    vfs::Vnode* created = nullptr;
+    const int made = vfs::symlink(proc.credentials, kept, host, created);
+    return made == 0 ? 0 : vfs_failure(made);
+}
+
+// lstat(path): a symbolic link described as itself.
+int64_t linux_lstat(process::Process& proc, const process::SavedContext* context) {
+    vfs::PathBuffer host;
+    const int64_t resolved = guest_path_from_user(proc, context->rdi, host);
+    if (resolved != 0) {
+        return resolved;
+    }
+    const vfs::Vnode* node = nullptr;
+    const int found = vfs::lookup_nofollow(proc.credentials, host, node);
+    if (found != 0) {
+        return vfs_failure(found);
+    }
+    abi::Stat value;
+    stat_of_node(*node, value);
+    return copy_stat_out(context->rsi, value);
 }
 
 // getrandom(buffer, count, flags) over the kernel generator
@@ -2137,8 +2238,10 @@ int64_t linux_access(process::Process& proc, const process::SavedContext* c) {
     if (result) {
         return result;
     }
-    if (!vfs::open(proc.credentials, host, 0, 0)) {
-        return vfs_failure();
+    vfs::Vnode* node = nullptr;
+    const int found = vfs::open(proc.credentials, host, 0, 0, node);
+    if (found != 0) {
+        return vfs_failure(found);
     }
     return vfs::may_access(proc.credentials, host, c->rsi) ? 0 : -abi::kEACCES;
 }
@@ -2895,9 +2998,14 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
             state->mask = context->rdi & 0777;
             return context;
         }
-        case abi::kSysLstat:
         case abi::kSysStat:
             set_result(context, linux_stat(proc, context));
+            return context;
+        case abi::kSysLstat:
+            set_result(context, linux_lstat(proc, context));
+            return context;
+        case abi::kSysSymlink:
+            set_result(context, linux_symlink(proc, context));
             return context;
         case abi::kSysFstat:
             set_result(context, linux_fstat(proc, context));
@@ -2907,6 +3015,9 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
             return context;
         case abi::kSysUnlink:
             set_result(context, linux_unlink(proc, context));
+            return context;
+        case abi::kSysRename:
+            set_result(context, linux_rename(proc, context));
             return context;
         case abi::kSysClockGettime:
             set_result(context, linux_clock_gettime(proc, context));
@@ -3033,9 +3144,9 @@ bool linux_interpreter_source(void* credentials, const char* guest, elf::Interpr
         return false;
     }
     const auto& who = *static_cast<const cred::Credentials*>(credentials);
-    if (!vfs::may_execute(who, host)) {
-        failure = vfs::last_error() == SX_EACCES ? elf::LoadFailure::interpreter_denied
-                                                 : elf::LoadFailure::missing_interpreter;
+    const int runnable = vfs::check_execute(who, host);
+    if (runnable != 0) {
+        failure = runnable == SX_EACCES ? elf::LoadFailure::interpreter_denied : elf::LoadFailure::missing_interpreter;
         return false;
     }
     auto* node = vfs::open(who, host, SAVANXP_OPEN_READ, 0);

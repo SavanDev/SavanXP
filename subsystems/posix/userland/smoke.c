@@ -24,7 +24,8 @@ static int storage_lists_the_root(void) {
 
     while (index < 64ul && (result = storage_snapshot(index, &device)) == 1) {
         if ((device.flags & SAVANXP_STORAGE_MOUNTED) != 0 && strcmp(device.mount_point, "/") == 0) {
-            root_found = (device.flags & SAVANXP_STORAGE_SYSTEM) != 0 && strcmp(device.fs_name, "sxfs") == 0 &&
+            root_found = (device.flags & SAVANXP_STORAGE_SYSTEM) != 0 &&
+                (strcmp(device.fs_name, "sxfs") == 0 || strcmp(device.fs_name, "sxfs3") == 0) &&
                 device.total_bytes != 0 && device.free_bytes <= device.total_bytes &&
                 device.used_bytes <= device.total_bytes;
         }

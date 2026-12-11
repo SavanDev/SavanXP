@@ -84,7 +84,8 @@ What changed from 1.2 to 2.0 is listed in [`README.md`](README.md#breaking-chang
   `fork`, `kill`
 - descriptors: `pipe`, `dup`, `dup2`, `seek`, `fcntl`
 - filesystem: `unlink`, `mkdir`, `rmdir`, `truncate`, `rename`
-  and `savanxp_rename_noreplace` (raw `-EEXIST` if the destination is occupied)
+  and `savanxp_rename_noreplace` (raw `-EEXIST` if the destination is occupied);
+  `savanxp_symlink`, `savanxp_readlink` and `savanxp_lstat64` (SDK 2.1)
 - utilities: `yield`, `sleep_ms`, `uptime_ms`, `clear_screen`, `proc_info`,
   `system_info`, `poll`, `select`, `raise`
 - real time: `realtime`, `set_realtime` (sets the RTC in UTC, years
@@ -289,7 +290,14 @@ reached through the standard headers. Its practical limits:
   `EINTR` at once.
 - `termios`: `tcgetattr` reports a fixed canonical mode with echo, and
   `tcsetattr` is accepted and ignored. There is no job control.
-- `chmod`, `fchmod`, `chown` and `umask` exist.
+- `symlink`, `readlink` and `lstat` (`S_IFLNK`, `S_ISLNK`) exist (SDK 2.1),
+  on a volume that keeps symbolic links (SxFS v3; elsewhere `symlink` is
+  `EPERM`). Every other call follows a link; `readdir`'s `d_type` describes
+  what it leads to.
+- `chmod`, `fchmod`, `chown` and `umask` exist. `futimens` and `utimensat`
+  set the modification time (SDK 2.1); the access time they are given is not
+  stored, `UTIME_NOW` and `UTIME_OMIT` work, and `utimensat` takes
+  `AT_FDCWD` or an absolute path.
 - `stat` and `fstat` report the same device and inode for aliases of a live vnode.
   `O_CREAT | O_EXCL` reserves a new name. `ftruncate` resizes an open regular file.
   `savanxp/file_revision.h` exposes revision queries, checked writes and conditional
@@ -341,6 +349,6 @@ reached through the standard headers. Its practical limits:
 - signal delivery to handlers
 - a resolver API (`getaddrinfo`, `gethostbyname`)
 - job control and a configurable line discipline
-- `link`, `symlink`, `readlink`, `utime*`
+- `link`, `utime*`
 - mandatory locks, `flock` and `lockf` (record locks are `fcntl`'s, advisory)
 - audio capture and `mmap`/shared buffers for audio

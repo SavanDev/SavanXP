@@ -980,6 +980,7 @@ char* sx_strerror(int error_number) {
         case ENOPROTOOPT: return "protocol not available";
         case EFBIG: return "file too large";
         case EOVERFLOW: return "value too large for defined data type";
+        case ELOOP: return "too many levels of symbolic links";
         default: return "error";
     }
 }
@@ -2443,9 +2444,8 @@ int sx_select(int nfds, fd_set* readfds, fd_set* writefds, fd_set* exceptfds, st
     return ready_count;
 }
 
-int sx_stat(const char* path, struct stat* info) {
-    struct savanxp_stat64 raw = {};
-    long result = savanxp_stat64(path, &raw);
+static int sx_stat_result(long result, const struct savanxp_stat64* raw_pointer, struct stat* info) {
+    const struct savanxp_stat64 raw = *raw_pointer;
     if (result < 0) {
         sx_set_errno_from_result(result);
         return -1;
@@ -2466,6 +2466,12 @@ int sx_stat(const char* path, struct stat* info) {
         info->st_ctime = info->st_mtime;
     }
     return 0;
+}
+
+int sx_stat(const char* path, struct stat* info) {
+    struct savanxp_stat64 raw = {};
+    const long result = savanxp_stat64(path, &raw);
+    return sx_stat_result(result, &raw, info);
 }
 
 int sx_fstat(int fd, struct stat* info) {
@@ -2493,8 +2499,29 @@ int sx_fstat(int fd, struct stat* info) {
     return 0;
 }
 
+/* A symbolic link described as itself (S_IFLNK, its target's length). */
 int sx_lstat(const char* path, struct stat* info) {
-    return sx_stat(path, info);
+    struct savanxp_stat64 raw = {};
+    const long result = savanxp_lstat64(path, &raw);
+    return sx_stat_result(result, &raw, info);
+}
+
+ssize_t sx_readlink(const char* path, char* buffer, size_t capacity) {
+    const long result = savanxp_readlink(path, buffer, (unsigned long)capacity);
+    if (result < 0) {
+        sx_set_errno_from_result(result);
+        return -1;
+    }
+    return (ssize_t)result;
+}
+
+int sx_symlink(const char* target, const char* path) {
+    const long result = savanxp_symlink(target, path);
+    if (result < 0) {
+        sx_set_errno_from_result(result);
+        return -1;
+    }
+    return 0;
 }
 
 int sx_access(const char* path, int mode) {
@@ -4495,6 +4522,52 @@ int sx_fchmod(int fd, mode_t mode) {
     return sx_result_or_errno(savanxp_fchmod(fd, (unsigned long)(mode & 07777u)));
 }
 
+time_t sx_time(time_t* out_value);
+
+/* <sys/stat.h>'s values; this file keeps its own mirror of the header. */
+#ifndef AT_FDCWD
+#define AT_FDCWD (-100)
+#endif
+#ifndef AT_SYMLINK_NOFOLLOW
+#define AT_SYMLINK_NOFOLLOW 0x100
+#endif
+#define UTIME_NOW ((1l << 30) - 1l)
+#define UTIME_OMIT ((1l << 30) - 2l)
+
+int sx_futimens(int fd, const struct timespec times[2]) {
+    long long mtime;
+    if (times == NULL || times[1].tv_nsec == UTIME_NOW) {
+        mtime = (long long)sx_time(NULL);
+    } else if (times[1].tv_nsec == UTIME_OMIT) {
+        return 0;
+    } else if (times[1].tv_nsec < 0 || times[1].tv_nsec >= 1000000000l || times[1].tv_sec < 0) {
+        errno = EINVAL;
+        return -1;
+    } else {
+        mtime = (long long)times[1].tv_sec;
+    }
+    return sx_result_or_errno(savanxp_futimes(fd, (unsigned long long)mtime));
+}
+
+int sx_utimensat(int dirfd, const char* path, const struct timespec times[2], int flags) {
+    int fd;
+    int result;
+    int saved;
+    if (path == NULL || (flags & ~AT_SYMLINK_NOFOLLOW) != 0 || (dirfd != AT_FDCWD && path[0] != '/')) {
+        errno = EINVAL;
+        return -1;
+    }
+    fd = sx_open(path, O_RDONLY);
+    if (fd < 0) {
+        return -1;
+    }
+    result = sx_futimens(fd, times);
+    saved = errno;
+    (void)sx_close(fd);
+    errno = saved;
+    return result;
+}
+
 /* (uid_t)-1 and (gid_t)-1 keep that id, as POSIX says. */
 int sx_chown(const char* path, uid_t owner, gid_t group) {
     return sx_result_or_errno(savanxp_chown(path, (unsigned long)(uint32_t)owner, (unsigned long)(uint32_t)group));
@@ -6032,6 +6105,8 @@ __attribute__((weak, alias("sx_seteuid"))) int seteuid(uid_t uid);
 __attribute__((weak, alias("sx_setgid"))) int setgid(gid_t gid);
 __attribute__((weak, alias("sx_chmod"))) int chmod(const char* path, mode_t mode);
 __attribute__((weak, alias("sx_fchmod"))) int fchmod(int fd, mode_t mode);
+__attribute__((weak, alias("sx_futimens"))) int futimens(int fd, const struct timespec times[2]);
+__attribute__((weak, alias("sx_utimensat"))) int utimensat(int dirfd, const char* path, const struct timespec times[2], int flags);
 __attribute__((weak, alias("sx_chown"))) int chown(const char* path, uid_t owner, gid_t group);
 __attribute__((weak, alias("sx_sleep"))) unsigned sleep(unsigned seconds);
 __attribute__((weak, alias("sx_usleep"))) int usleep(unsigned long microseconds);
@@ -6063,6 +6138,8 @@ __attribute__((weak, alias("sx_waitpid"))) pid_t waitpid(pid_t pid, int* status,
 __attribute__((weak, alias("sx_stat"))) int stat(const char* path, struct stat* info);
 __attribute__((weak, alias("sx_fstat"))) int fstat(int fd, struct stat* info);
 __attribute__((weak, alias("sx_lstat"))) int lstat(const char* path, struct stat* info);
+__attribute__((weak, alias("sx_readlink"))) ssize_t readlink(const char* path, char* buffer, size_t capacity);
+__attribute__((weak, alias("sx_symlink"))) int symlink(const char* target, const char* path);
 __attribute__((weak, alias("sx_memchr"))) void* memchr(const void* block, int value, size_t count);
 __attribute__((weak, alias("sx_strnlen"))) size_t strnlen(const char* text, size_t limit);
 __attribute__((weak, alias("sx_strcat"))) char* strcat(char* destination, const char* source);

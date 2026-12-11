@@ -25,12 +25,14 @@ struct stat {
 #define S_IFMT 0170000u
 #define S_IFREG 0100000u
 #define S_IFDIR 0040000u
+#define S_IFLNK 0120000u
 #define S_IFCHR 0020000u
 #define S_IFIFO 0010000u
 #define S_IFSOCK 0140000u
 
 #define S_ISREG(mode) (((mode) & S_IFMT) == S_IFREG)
 #define S_ISDIR(mode) (((mode) & S_IFMT) == S_IFDIR)
+#define S_ISLNK(mode) (((mode) & S_IFMT) == S_IFLNK)
 #define S_ISCHR(mode) (((mode) & S_IFMT) == S_IFCHR)
 #define S_ISFIFO(mode) (((mode) & S_IFMT) == S_IFIFO)
 #define S_ISSOCK(mode) (((mode) & S_IFMT) == S_IFSOCK)
@@ -40,6 +42,21 @@ struct stat {
 int mkdir(const char* path, mode_t mode);
 int chmod(const char* path, mode_t mode);
 int fchmod(int fd, mode_t mode);
+
+/* futimens and utimensat. Only the modification time is stored: the access
+ * time (times[0]) is accepted and not kept. UTIME_NOW takes the clock's,
+ * UTIME_OMIT leaves it. utimensat takes AT_FDCWD (or an absolute path) and
+ * AT_SYMLINK_NOFOLLOW, which changes nothing: there are no symbolic links. */
+#ifndef AT_FDCWD
+#define AT_FDCWD (-100)
+#endif
+#ifndef AT_SYMLINK_NOFOLLOW
+#define AT_SYMLINK_NOFOLLOW 0x100
+#endif
+#define UTIME_NOW ((1l << 30) - 1l)
+#define UTIME_OMIT ((1l << 30) - 2l)
+int futimens(int fd, const struct timespec times[2]);
+int utimensat(int dirfd, const char* path, const struct timespec times[2], int flags);
 int stat(const char* path, struct stat* info);
 int fstat(int fd, struct stat* info);
 int lstat(const char* path, struct stat* info);

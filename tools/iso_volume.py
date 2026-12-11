@@ -99,6 +99,13 @@ def build_manifest(root: Path, ownership: Path) -> Path:
     return manifest
 
 
+def is_v3(image: Path) -> bool:
+    """The superblock magic v2 shares, then version 3."""
+    with image.open("rb") as handle:
+        head = handle.read(12)
+    return len(head) == 12 and head[:8] == b"SXFS\0\0\0\0" and int.from_bytes(head[8:12], "little") == 3
+
+
 def stage(cli: Path, image: Path, output: Path, sectors: int) -> None:
     source_sectors = total_sectors(cli, image)
     if source_sectors == sectors:
@@ -122,7 +129,10 @@ def stage(cli: Path, image: Path, output: Path, sectors: int) -> None:
         if result.returncode != 0:
             fail(f"extract failed: {(result.stderr or result.stdout).strip()}")
         manifest = build_manifest(extract, ownership)
-        result = run([str(cli), "create", str(rebuilt), str(sectors)])
+        # The LiveCD volume has the development image's format: v3 when the
+        # image was created or migrated as v3, v2 for one still on v2.
+        fmt = ["--v3"] if is_v3(image) else []
+        result = run([str(cli), "create", *fmt, str(rebuilt), str(sectors)])
         if result.returncode != 0:
             fail(f"create at {sectors} sectors failed: {(result.stderr or result.stdout).strip()}")
         result = run([str(cli), "apply", str(rebuilt), str(manifest)])

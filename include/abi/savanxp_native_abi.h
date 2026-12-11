@@ -565,6 +565,21 @@ enum sxn_syscall_number {
      * chip's own time), -EIO when the chip never leaves its update cycle.
      * POSIX's SET_REALTIME, as a UTC instant. */
     SXN_SYS_SET_SYSTEM_TIME = 0x105F,
+    /* rdi = handle of an open file or directory (query access is enough),
+     * rsi = the new modification time, seconds since 1970 UTC. Its owner or
+     * the system. 0, -EBADF, -EPERM, -EROFS (a read-only volume, or one that
+     * keeps no time it can change). SetFileTime's last-write time. */
+    SXN_SYS_SET_FILE_TIME = 0x1060,
+    /* Symbolic links (docs/kernel/FILESYSTEMS.md). READ_LINK: rdi = absolute
+     * path, rsi = buffer, rdx = its size; the target, no terminator, and its
+     * length; -EINVAL when the path is no link. MAKE_LINK: rdi = the target
+     * (kept as given: relative to the link), rsi = absolute path of the new
+     * link, owned by the caller; -EEXIST, -EPERM on a format with none.
+     * QUERY_LINK: as QUERY_PATH, a link described as itself
+     * (SXN_FILE_TYPE_LINK, size = the target's length). */
+    SXN_SYS_READ_LINK = 0x1061,
+    SXN_SYS_MAKE_LINK = 0x1062,
+    SXN_SYS_QUERY_LINK = 0x1063,
 };
 
 /* SXN_SYS_SET_OWNER: leave this id as it is. */
@@ -660,6 +675,11 @@ enum sxn_file_type {
     SXN_FILE_TYPE_FILE = 1,
     SXN_FILE_TYPE_DIRECTORY = 2,
     SXN_FILE_TYPE_DEVICE = 3,
+    /* A symbolic link: QUERY_LINK reports it. QUERY_PATH and the opens
+     * follow it, and so does a directory listing, which reports a link as
+     * what it leads to and as LINK only when it leads nowhere (a missing
+     * target, a loop). */
+    SXN_FILE_TYPE_LINK = 4,
 };
 
 struct sxn_file_info {
@@ -837,7 +857,7 @@ struct sxn_storage_device {
     char model[48];
     char serial[24];
     char label[40];          /* the GPT partition name, ASCII */
-    char fs_name[16];        /* "sxfs", "fat" or "" when unknown */
+    char fs_name[16];        /* "sxfs", "sxfs3", "fat" or "" when unknown */
     char mount_point[SXN_STORAGE_MOUNT_CAPACITY]; /* "" when not mounted */
     uint64_t total_bytes;    /* mounted volumes only */
     uint64_t used_bytes;

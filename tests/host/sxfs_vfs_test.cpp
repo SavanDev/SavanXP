@@ -31,6 +31,13 @@
 
 namespace {
 
+// mkdir as the tests use it: the node, or nullptr.
+[[maybe_unused]] vfs::Vnode* mkdir_node(const cred::Credentials& who, const char* path, uint16_t permissions) {
+    vfs::Vnode* created = nullptr;
+    (void)vfs::mkdir(who, path, permissions, created);
+    return created;
+}
+
 constexpr uint32_t kTotalSectors = 8192;
 constexpr size_t kImageBytes = static_cast<size_t>(kTotalSectors) * SXFS_SECTOR_SIZE;
 
@@ -168,21 +175,31 @@ void case_errors_are_precise(uint8_t* image) {
 
     check(create("/missing/new.txt") == nullptr && vfs::last_error() == SX_ENOENT,
           "create under a missing directory: ENOENT");
-    check(vfs::mkdir(kSystem, "/docs", 0755) != nullptr && vfs::last_error() == SX_EEXIST,
-          "mkdir of an existing directory: EEXIST");
-    check(!vfs::unlink(kSystem, "/docs") && vfs::last_error() == SX_EISDIR, "unlink of a directory: EISDIR");
-    check(!vfs::rmdir(kSystem, "/full") && vfs::last_error() == SX_ENOTEMPTY, "rmdir of a full directory: ENOTEMPTY");
-    check(!vfs::rmdir(kSystem, "/docs/hello.txt") && vfs::last_error() == SX_ENOTDIR, "rmdir of a file: ENOTDIR");
+    // Path operations return their failure (VFS-A): no last_error() needed.
+    vfs::Vnode* made = nullptr;
+    check(vfs::mkdir(kSystem, "/docs", 0755, made) == SX_EEXIST && made != nullptr,
+          "mkdir of an existing directory: EEXIST, with the directory");
+    check(vfs::unlink(kSystem, "/docs") == SX_EISDIR, "unlink of a directory: EISDIR");
+    check(vfs::rmdir(kSystem, "/full") == SX_ENOTEMPTY, "rmdir of a full directory: ENOTEMPTY");
+    check(vfs::rmdir(kSystem, "/docs/hello.txt") == SX_ENOTDIR, "rmdir of a file: ENOTDIR");
+    check(vfs::unlink(kSystem, "/docs/nothing-here") == SX_ENOENT, "unlink of a missing name: ENOENT");
+    const vfs::Vnode* looked = nullptr;
+    check(vfs::lookup("/docs/nothing-here", looked) == SX_ENOENT && looked == nullptr, "lookup of it: ENOENT");
     // 64 bytes: the VFS takes it, SxFS's format (63) does not.
     const char* kPastSxfs = "/docs/a-name-of-sixty-four-bytes-one-more-than-sxfs-can-store-xxxxxxxx";
     check(create(kPastSxfs) == nullptr && vfs::last_error() == SX_ENAMETOOLONG,
           "create of a name past SxFS's 63 bytes: ENAMETOOLONG");
-    check(!vfs::rename(kSystem, "/docs/hello.txt", kPastSxfs) && vfs::last_error() == SX_ENAMETOOLONG,
-          "rename to it: ENAMETOOLONG");
-    check(vfs::mkdir(kSystem, kPastSxfs, 0755) == nullptr && vfs::last_error() == SX_ENAMETOOLONG,
+    check(vfs::rename(kSystem, "/docs/hello.txt", kPastSxfs) == SX_ENAMETOOLONG, "rename to it: ENAMETOOLONG");
+    check(vfs::mkdir(kSystem, kPastSxfs, 0755, made) == SX_ENAMETOOLONG && made == nullptr,
           "mkdir of it: ENAMETOOLONG");
-    check(!vfs::rename(kSystem, "/docs/hello.txt", "/rescue/hello.txt") && vfs::last_error() == SX_EXDEV,
-          "rename out of the volume: EXDEV");
+    check(vfs::rename(kSystem, "/docs/hello.txt", "/rescue/hello.txt") == SX_EXDEV, "rename out of the volume: EXDEV");
+    // A new modification time, kept by the inode (futimens, SetFileTime).
+    vfs::Vnode* timed = vfs::open(kSystem, "/docs/hello.txt", 0, 0);
+    check(timed != nullptr && vfs::set_mtime(kSystem, *timed, 1234567890u) == 0 && timed->mtime == 1234567890u,
+          "set_mtime on a file");
+    const cred::Credentials stranger = {4242u, 4242u, 4242u};
+    check(timed != nullptr && vfs::set_mtime(stranger, *timed, 1u) == SX_EPERM && timed->mtime == 1234567890u,
+          "set_mtime by someone else: EPERM");
 
     // A full volume is ENOSPC, with nothing written.
     vfs::Vnode* big = create("/big.bin");
@@ -194,7 +211,7 @@ void case_errors_are_precise(uint8_t* image) {
         offset += wrote;
     }
     check(big != nullptr && wrote == 0 && vfs::last_error() == SX_ENOSPC, "write on a full volume: ENOSPC");
-    check(vfs::unlink(kSystem, "/big.bin"), "the file that filled it can be deleted");
+    check((vfs::unlink(kSystem, "/big.bin") == 0), "the file that filled it can be deleted");
 
     // A device that stops writing is EIO, not "no space".
     vfs::Vnode* file = create("/io.txt");
@@ -224,23 +241,23 @@ void case_rename_replaces(uint8_t* image) {
         return;
     }
 
-    check(vfs::rename(kSystem, "/docs/hello.txt", "/docs/other.txt"), "a file over a file");
+    check((vfs::rename(kSystem, "/docs/hello.txt", "/docs/other.txt") == 0), "a file over a file");
     check(gone("/docs/hello.txt") && path_reads("/docs/other.txt", kHello, sizeof(kHello) - 1u),
           "the new name has the moved file's contents, the old name is gone");
 
-    check(!vfs::rename(kSystem, "/docs/other.txt", "/empty") && vfs::last_error() == SX_EISDIR,
+    check((vfs::rename(kSystem, "/docs/other.txt", "/empty") != 0) && vfs::last_error() == SX_EISDIR,
           "a file over a directory: EISDIR");
-    check(!vfs::rename(kSystem, "/empty", "/docs/other.txt") && vfs::last_error() == SX_ENOTDIR,
+    check((vfs::rename(kSystem, "/empty", "/docs/other.txt") != 0) && vfs::last_error() == SX_ENOTDIR,
           "a directory over a file: ENOTDIR");
-    check(!vfs::rename(kSystem, "/empty", "/full") && vfs::last_error() == SX_ENOTEMPTY,
+    check((vfs::rename(kSystem, "/empty", "/full") != 0) && vfs::last_error() == SX_ENOTEMPTY,
           "a directory over a directory with entries: ENOTEMPTY");
-    check(vfs::rename(kSystem, "/full", "/empty"), "a directory over an empty directory");
+    check((vfs::rename(kSystem, "/full", "/empty") == 0), "a directory over an empty directory");
     check(gone("/full") && path_reads("/empty/inside.txt", "x", 1), "its contents came with it");
 
     // The temporary-file update: write beside, then rename over.
     vfs::Vnode* temporary = create("/docs/other.txt.tmp");
     check(temporary != nullptr && vfs::write(*temporary, 0, "v2\n", 3, false) == 3, "the new version is written beside");
-    check(vfs::rename(kSystem, "/docs/other.txt.tmp", "/docs/other.txt"), "and renamed over the old one");
+    check((vfs::rename(kSystem, "/docs/other.txt.tmp", "/docs/other.txt") == 0), "and renamed over the old one");
     check(path_reads("/docs/other.txt", "v2\n", 3) && gone("/docs/other.txt.tmp"), "one name, the new contents");
 
     check(volume_is_clean() && report_of().pending_deletions == 0, "nothing leaked, nothing pending");
@@ -261,7 +278,7 @@ void case_unlinked_file_lives_while_held(uint8_t* image) {
 
     vfs::Vnode* handle = open_read("/docs/hello.txt");
     hold(handle);
-    check(vfs::unlink(kSystem, "/docs/hello.txt"), "unlink of an open file succeeds");
+    check((vfs::unlink(kSystem, "/docs/hello.txt") == 0), "unlink of an open file succeeds");
     check(gone("/docs/hello.txt"), "the name is gone");
     check(node_reads(handle, kHello, sizeof(kHello) - 1u), "the handle still reads the contents");
     check(handle != nullptr && vfs::write(*handle, 0, "HELLO", 5, false) == 5 &&
@@ -285,7 +302,7 @@ void case_unlinked_file_lives_while_held(uint8_t* image) {
     // Replaced by a rename while held: the same rule.
     vfs::Vnode* victim = open_read("/docs/other.txt");
     hold(victim);
-    check(vfs::rename(kSystem, "/docs/hello.txt", "/docs/other.txt"), "rename over an open file succeeds");
+    check((vfs::rename(kSystem, "/docs/hello.txt", "/docs/other.txt") == 0), "rename over an open file succeeds");
     check(node_reads(victim, kOther, sizeof(kOther) - 1u), "the replaced file's handle still reads it");
     check(path_reads("/docs/other.txt", "new", 3), "the name has the new contents");
     check(report_of().pending_deletions == 1, "one pending deletion");
@@ -295,9 +312,9 @@ void case_unlinked_file_lives_while_held(uint8_t* image) {
     // A directory someone has open is not removed from under them.
     vfs::Vnode* directory = vfs::open(kSystem, "/empty", SAVANXP_OPEN_READ, 0);
     hold(directory);
-    check(!vfs::rmdir(kSystem, "/empty") && vfs::last_error() == SX_EBUSY, "rmdir of an open directory: EBUSY");
+    check((vfs::rmdir(kSystem, "/empty") != 0) && vfs::last_error() == SX_EBUSY, "rmdir of an open directory: EBUSY");
     let_go(directory);
-    check(vfs::rmdir(kSystem, "/empty"), "and it goes once closed");
+    check((vfs::rmdir(kSystem, "/empty") == 0), "and it goes once closed");
     hoststub::detach_device();
 }
 
@@ -316,7 +333,7 @@ void case_holders_are_counted(uint8_t* image) {
     hold(file);
     hold(file);
     check(vfs::is_held(*file) && file->references == 2, "two holders, two references");
-    check(vfs::unlink(kSystem, "/docs/hello.txt") && report_of().pending_deletions == 1, "unlinked while held");
+    check((vfs::unlink(kSystem, "/docs/hello.txt") == 0) && report_of().pending_deletions == 1, "unlinked while held");
     let_go(file);
     check(report_of().pending_deletions == 1 && node_reads(file, kHello, sizeof(kHello) - 1u),
           "one holder left: still pending, still readable");
@@ -426,7 +443,7 @@ void case_power_cut_with_an_unlinked_file_open(uint8_t* image) {
     const sxfs::CheckReport start = report_of();
     vfs::Vnode* handle = open_read("/docs/hello.txt");
     hold(handle);
-    check(vfs::unlink(kSystem, "/docs/hello.txt") && report_of().pending_deletions == 1, "unlinked and held");
+    check((vfs::unlink(kSystem, "/docs/hello.txt") == 0) && report_of().pending_deletions == 1, "unlinked and held");
 
     // No close, no shutdown: the machine just stops. The next mount finds a
     // doomed inode nothing names and frees it.
@@ -454,10 +471,10 @@ void case_churn_reuses_nodes(uint8_t* image) {
         }
         // Alternate the two ways a name goes: unlink, and a replacing rename.
         if ((done & 1) == 0) {
-            if (!vfs::unlink(kSystem, "/churn.tmp")) {
+            if ((vfs::unlink(kSystem, "/churn.tmp") != 0)) {
                 break;
             }
-        } else if (!vfs::rename(kSystem, "/churn.tmp", "/docs/other.txt")) {
+        } else if ((vfs::rename(kSystem, "/churn.tmp", "/docs/other.txt") != 0)) {
             break;
         }
     }
@@ -480,13 +497,13 @@ void case_content_generation_moves(uint8_t* image) {
     uint32_t generation = node->content_generation;
     check(vfs::write(*node, 0, "J", 1, false) == 1 && node->content_generation != generation, "a write moves it");
     generation = node->content_generation;
-    check(vfs::truncate(kSystem, "/docs/hello.txt", 2) && node->content_generation != generation, "a truncate moves it");
+    check((vfs::truncate(kSystem, "/docs/hello.txt", 2) == 0) && node->content_generation != generation, "a truncate moves it");
     generation = node->content_generation;
     char buffer[4] = {};
     check(vfs::read(*node, 0, buffer, 2) == 2 && node->content_generation == generation, "a read does not");
 
     // A slot that is reused does not start over at a generation it had.
-    check(vfs::unlink(kSystem, "/docs/hello.txt"), "the file is deleted");
+    check((vfs::unlink(kSystem, "/docs/hello.txt") == 0), "the file is deleted");
     vfs::Vnode* next = create("/docs/next.txt");
     check(next != node || next->content_generation > generation,
           "the next file in the same slot has a generation the old one never had");
@@ -511,7 +528,7 @@ void case_file_size_limit(uint8_t* image) {
           "a write that starts at the limit is EFBIG");
     check(vfs::write(*node, 0x100000005ull, "x", 1, false) == 0 && vfs::last_error() == SX_EFBIG,
           "a write past 4 GiB is EFBIG, not a write at offset 5");
-    check(!vfs::truncate(kSystem, "/docs/hello.txt", 0x100000000ull) && vfs::last_error() == SX_EFBIG,
+    check((vfs::truncate(kSystem, "/docs/hello.txt", 0x100000000ull) != 0) && vfs::last_error() == SX_EFBIG,
           "a size past the limit is EFBIG");
     char buffer[8] = {};
     check(node->size == size && vfs::read(*node, 0, buffer, 5) == 5 && memcmp(buffer, "hello", 5) == 0,
@@ -530,7 +547,7 @@ int durable_update() {
     if (!fs::sync_all_deferred()) {
         return 1;
     }
-    if (!vfs::rename(kSystem, "/docs/hello.tmp", "/docs/hello.txt")) {
+    if ((vfs::rename(kSystem, "/docs/hello.tmp", "/docs/hello.txt") != 0)) {
         return 2;
     }
     return fs::sync_all_deferred() ? 4 : 3;
@@ -897,7 +914,7 @@ void case_cursors_survive_changes(uint8_t* image) {
     }
     const char* names[] = {"a", "b", "c", "d", "e"};
     char path[32] = {};
-    bool made = vfs::mkdir(kSystem, "/list", 0755) != nullptr;
+    bool made = mkdir_node(kSystem, "/list", 0755) != nullptr;
     for (const char* name : names) {
         snprintf(path, sizeof(path), "/list/%s", name);
         made = made && create(path) != nullptr;
@@ -913,8 +930,8 @@ void case_cursors_survive_changes(uint8_t* image) {
 
     const vfs::Vnode* first = vfs::next_entry(cursor);
     check(first != nullptr && strcmp(first->name, "a") == 0, "the first entry");
-    check(vfs::unlink(kSystem, "/list/a"), "deleting the entry just read");
-    check(vfs::unlink(kSystem, "/list/b"), "and the one the cursor would return next");
+    check((vfs::unlink(kSystem, "/list/a") == 0), "deleting the entry just read");
+    check((vfs::unlink(kSystem, "/list/b") == 0), "and the one the cursor would return next");
     const vfs::Vnode* after = vfs::next_entry(cursor);
     check(after != nullptr && strcmp(after->name, "c") == 0, "the listing goes on with the one after them");
     check(create("/list/f") != nullptr, "an entry added while listing");

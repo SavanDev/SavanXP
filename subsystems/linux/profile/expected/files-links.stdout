@@ -1,0 +1,24 @@
+target written ok
+symlink relative ok
+lstat sees the link ok
+stat follows it ok
+readlink ok
+readlink truncates ok
+open through the link ok
+symlink absolute ok
+readlink absolute as written ok
+stat through the absolute link ok
+symlink existing EEXIST ok
+readlink of a file EINVAL ok
+rename the link ok
+the link moved, not the target ok
+symlink dangling ok
+open dangling ENOENT ok
+lstat dangling ok
+symlink to itself ok
+open loop ELOOP ok
+unlink the links ok
+lstat after unlink ENOENT ok
+the target stays ok
+unlink the target ok
+files links ok

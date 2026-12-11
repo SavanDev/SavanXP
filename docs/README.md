@@ -335,6 +335,12 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   becomes a journal transaction, the hold on freed blocks, rollback,
   allocation, the rebuilt extent trees, directory splits, the orphan path, and
   what its power-cut tests check.
+- [`SXFS3_DRIVER.md`](fs/SXFS3_DRIVER.md) — the kernel's v3 driver: libsxfs3
+  compiled freestanding over block::, how each fs::Driver operation maps onto
+  it, held files on the orphan list, memory, and its QEMU and power-cut tests.
+- [`SXFS_MIGRATION.md`](fs/SXFS_MIGRATION.md) — moving a disk image from v2 to
+  v3: the explicit `migrate-disk` and `rollback-disk`, the checks, the
+  candidate and the swap, and the defaults for what v2 does not record.
 - [`SXFS_V3_FORMAT.md`](fs/SXFS_V3_FORMAT.md) — the v3 on-disk format: 4 KiB
   blocks in groups, inodes allocated in chunks, extent trees, hashed
   directories, the address-logged journal, CRC32C, feature classes, limits,

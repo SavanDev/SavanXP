@@ -32,6 +32,7 @@
 #include "sxn/sxnelevate.h"
 #include "sxn/sxngui.h"
 #include "sxfs_core.h"
+#include "sxfs3.h"
 
 #include "diskmgmt.sunres.h"
 
@@ -315,6 +316,10 @@ static const char *fs_display_name(const struct sxn_storage_device *device)
     if (strcmp(device->fs_name, "sxfs") == 0)
     {
         return "SxFS";
+    }
+    if (strcmp(device->fs_name, "sxfs3") == 0)
+    {
+        return "SxFS v3";
     }
     if (strcmp(device->fs_name, "fat") == 0)
     {
@@ -789,11 +794,12 @@ static int can_modify_partition(const struct sxn_storage_device *partition)
     return parent >= 0 && can_partition(&g_devices[parent]);
 }
 
-/* A volume that may be mounted: SxFS or FAT, not mounted, not the ESP. */
+/* A volume that may be mounted: SxFS (v2 or v3) or FAT, not mounted, not the ESP. */
 static int can_mount(const struct sxn_storage_device *device)
 {
     return device != 0 && device->kind != SXN_STORAGE_MEMORY &&
-        (strcmp(device->fs_name, "sxfs") == 0 || strcmp(device->fs_name, "fat") == 0) &&
+        (strcmp(device->fs_name, "sxfs") == 0 || strcmp(device->fs_name, "sxfs3") == 0 ||
+         strcmp(device->fs_name, "fat") == 0) &&
         (device->flags & (SXN_STORAGE_MOUNTED | SXN_STORAGE_ESP)) == 0u &&
         (device->kind == SXN_STORAGE_PARTITION || device->scheme == SXN_STORAGE_SCHEME_NONE);
 }
@@ -1014,6 +1020,52 @@ static uint32_t real_uid(void)
 /* The user's group (docs/kernel/USERS_AND_PERMISSIONS.md, "users"). */
 #define DM_USERS_GID 100u
 
+/* libsxfs3's block I/O over the partition's sectors: 4 KiB blocks are eight
+ * sectors, and a storage write is durable when it returns, so there is
+ * nothing for a flush to order. */
+static int sxfs3_io_read(void *cookie, uint64_t block, uint32_t count, void *buffer)
+{
+    return io_read(cookie, block * 8u, count * 8u, buffer);
+}
+
+static int sxfs3_io_write(void *cookie, uint64_t block, uint32_t count, const void *buffer)
+{
+    return io_write(cookie, block * 8u, count * 8u, buffer);
+}
+
+static int64_t sxfs3_io_now(void *cookie, uint32_t *nanoseconds)
+{
+    struct sxn_clock_status clock;
+
+    (void)cookie;
+    *nanoseconds = 0;
+    return sxn_clock_status(&clock) == 0 && clock.valid ? (int64_t)clock.now : 0;
+}
+
+/* A new SxFS v3 volume over the whole partition (docs/fs/SXFS_V3_FORMAT.md),
+ * its root owned as v2's Format makes it. */
+static int format_partition_v3(uint32_t id, uint64_t sectors, uint32_t uid)
+{
+    struct sxfs3_backend backend = {&id, sxfs3_io_read, sxfs3_io_write, 0, sxfs3_io_now};
+    struct sxfs3_mkfs_options options;
+    int rc;
+
+    memset(&options, 0, sizeof(options));
+    options.total_blocks = sectors / 8u;
+    io_random(0, options.uuid, sizeof(options.uuid));
+    io_random(0, options.hash_seed, sizeof(options.hash_seed));
+    options.root_uid = uid;
+    options.root_gid = uid == 0u ? 0u : DM_USERS_GID;
+    options.root_mode = 0755;
+    g_io_error = 0;
+    rc = sxfs3_mkfs(&backend, &options);
+    if (rc == SXFS3_OK)
+    {
+        return 0;
+    }
+    return rc == SXFS3_ERR_IO ? io_status(SAVANXP_EIO) : SAVANXP_EINVAL;
+}
+
 static int format_partition(const struct sxn_storage_device *partition, const char *label)
 {
     struct sxfs_ctx *ctx;
@@ -1032,6 +1084,17 @@ static int format_partition(const struct sxn_storage_device *partition, const ch
         return SAVANXP_ENOENT;
     }
     disk_sectors = g_devices[parent].sector_count;
+    /* New volumes are v3, as new disk images are; only a partition below
+     * v3's 16 MiB minimum gets v2. */
+    if (sectors / 8u >= SXFS3_MIN_TOTAL_BLOCKS)
+    {
+        rc = format_partition_v3(id, sectors, uid);
+        if (rc != 0)
+        {
+            return rc;
+        }
+        return retag_partition(disk_id, disk_sectors, number, start, label);
+    }
     if (sectors > SXFS_MAX_TOTAL_SECTORS)
     {
         sectors = SXFS_MAX_TOTAL_SECTORS;
@@ -2146,8 +2209,8 @@ static void begin_new_partition(void)
     snprintf(g_new_size, sizeof(g_new_size), "%lu", (unsigned long)megabytes);
     snprintf(g_new_label, sizeof(g_new_label), "%s", "New Volume");
     format_bytes(sectors_to_bytes(segment->sectors), size, sizeof(size));
-    snprintf(g_new_note, sizeof(g_new_note), "Free space: %lu MB. SxFS uses at most %u MB of a partition.",
-             (unsigned long)megabytes, (unsigned)(SXFS_MAX_TOTAL_SECTORS / SXDISK_ALIGN_SECTORS));
+    snprintf(g_new_note, sizeof(g_new_note), "Free space: %lu MB. Formatted as SxFS v3 (v2 below 16 MB).",
+             (unsigned long)megabytes);
     g_new_widgets[1].caret = (int)strlen(g_new_size);
     g_new_widgets[3].caret = (int)strlen(g_new_label);
     g_new_widgets[4].value = 1;
@@ -2222,18 +2285,10 @@ static void begin_format(void)
     snprintf(g_pending_name, sizeof(g_pending_name), "%s", partition->name);
     snprintf(g_format_label, sizeof(g_format_label), "%s",
              partition->label[0] != '\0' ? partition->label : "New Volume");
-    if (partition->sector_count > SXFS_MAX_TOTAL_SECTORS)
-    {
-        char size[24];
-
-        format_bytes(sectors_to_bytes(partition->sector_count), size, sizeof(size));
-        snprintf(g_format_note, sizeof(g_format_note), "SxFS uses its first %u MB of %s.",
-                 (unsigned)(SXFS_MAX_TOTAL_SECTORS / SXDISK_ALIGN_SECTORS), size);
-    }
-    else
-    {
-        snprintf(g_format_note, sizeof(g_format_note), "%s", "File system: SxFS.");
-    }
+    /* v3 takes the whole partition; only one below its 16 MiB minimum
+     * gets v2 (format_partition). */
+    snprintf(g_format_note, sizeof(g_format_note), "%s",
+             partition->sector_count / 8u >= SXFS3_MIN_TOTAL_BLOCKS ? "File system: SxFS v3." : "File system: SxFS v2.");
     g_format_widgets[1].caret = (int)strlen(g_format_label);
     memset(&g_format_dialog, 0, sizeof(g_format_dialog));
     g_format_dialog.title = "Format";
@@ -2711,8 +2766,8 @@ static int selftest_layout(void)
         {
             selftest_fail("the root volume is not flagged mounted and system");
         }
-        if (strcmp(device->fs_name, "sxfs") != 0 || device->total_bytes == 0u ||
-            device->used_bytes + device->free_bytes != device->total_bytes)
+        if ((strcmp(device->fs_name, "sxfs") != 0 && strcmp(device->fs_name, "sxfs3") != 0) ||
+            device->total_bytes == 0u || device->used_bytes + device->free_bytes != device->total_bytes)
         {
             selftest_fail("the root volume does not report SxFS usage that adds up");
         }
@@ -3184,7 +3239,7 @@ static void selftest_writes(void)
         return;
     }
     if (g_devices[part].start_lba != SXDISK_ALIGN_SECTORS || g_devices[part].sector_count != 32u * SXDISK_ALIGN_SECTORS ||
-        strcmp(g_devices[part].label, "SXTEST") != 0 || strcmp(g_devices[part].fs_name, "sxfs") != 0 ||
+        strcmp(g_devices[part].label, "SXTEST") != 0 || strcmp(g_devices[part].fs_name, "sxfs3") != 0 ||
         memcmp(g_devices[part].type_guid, sxdisk_type_sxfs, SXDISK_GUID_SIZE) != 0)
     {
         selftest_fail("the new partition is not a 32 MB SxFS named SXTEST at 1 MB");
@@ -3207,7 +3262,7 @@ static void selftest_writes(void)
     }
     (void)load_devices();
     if (partitions_of(disk_id, &part) != 1 || strcmp(g_devices[part].label, "RELABEL") != 0 ||
-        strcmp(g_devices[part].fs_name, "sxfs") != 0)
+        strcmp(g_devices[part].fs_name, "sxfs3") != 0)
     {
         selftest_fail("Format did not keep an SxFS partition with the new label");
         return;

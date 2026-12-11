@@ -23,6 +23,7 @@ static void file_copy_io_fill(const struct stat *raw, struct file_copy_io_info *
     out->type = S_ISDIR(raw->st_mode) ? SHELL_IO_DIRECTORY : S_ISREG(raw->st_mode) ? SHELL_IO_FILE : SHELL_IO_OTHER;
     out->mode = (uint32_t)(raw->st_mode & 07777);
     out->size = out->type == SHELL_IO_DIRECTORY ? 0 : (uint64_t)raw->st_size;
+    out->mtime = (uint64_t)raw->st_mtime;
 }
 
 long file_copy_io_query(const char *path, struct file_copy_io_info *out)
@@ -184,6 +185,17 @@ long file_copy_io_records_owners(long handle)
     if (flags < 0)
         return flags;
     return (flags & SAVANXP_VOLUME_RECORDS_OWNERS) != 0 ? 1 : 0;
+}
+
+long file_copy_io_set_time(long handle, uint64_t mtime)
+{
+    struct timespec times[2];
+
+    times[0].tv_sec = (time_t)mtime;
+    times[0].tv_nsec = UTIME_OMIT;
+    times[1].tv_sec = (time_t)mtime;
+    times[1].tv_nsec = 0;
+    return futimens((int)handle, times) == 0 ? 0 : -errno;
 }
 
 long file_copy_io_sync(long handle)

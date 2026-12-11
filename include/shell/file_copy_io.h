@@ -28,6 +28,7 @@ struct file_copy_io_info
     uint32_t type;
     uint32_t mode; /* permission bits (07777) */
     uint64_t size; /* bytes; 0 for a directory */
+    uint64_t mtime; /* seconds since 1970 UTC; 0 when nothing recorded one */
 };
 
 /* Which file a path or handle is. Equal ids, the same file, while both are
@@ -87,6 +88,9 @@ long file_copy_io_revision(long handle, uint64_t *out);
 /* 1 when the volume holding the handle keeps each file's owner and bits, 0
  * when they are made up (FAT), -errno. */
 long file_copy_io_records_owners(long handle);
+/* Gives an open file the modification time `mtime` (seconds since 1970
+ * UTC), as the copy's source had. 0, or -errno. */
+long file_copy_io_set_time(long handle, uint64_t mtime);
 /* The file's data on the disk. 0 for a directory (making one is already
  * durable). 0, or -errno. */
 long file_copy_io_sync(long handle);

@@ -22,9 +22,18 @@ constexpr size_t kMaxNormalizedPathComponents = 64;
 // short, and 2048 slots of 256 bytes each would be half a megabyte.
 constexpr size_t kInlineNameLength = 48;
 
+// A slot is an entry of the tree: a name, its place under a parent, and the
+// object it names. The object is the slot's own vnode, unless `target` says
+// the entry is another name for the file in slot `target` (a hard link on a
+// volume that keeps them, VFS-B). The root (slot 0) is never a target, so 0
+// means "its own". Lookups and holders work on the object; only unlink,
+// rename and enumeration care which name was used.
 struct NodeSlot {
     vfs::Vnode vnode;
     char name[kInlineNameLength];
+    int target;
+    // The entries that name this slot's vnode besides the slot itself.
+    uint32_t aliases;
 };
 
 struct DynamicFile {
@@ -277,21 +286,105 @@ bool add_entry(int parent, const char* path, vfs::NodeType type, const void* dat
     }
 }
 
-int resolve_index(const char* path) {
+int object_of(int index);
+
+// Symbolic links followed in one resolution before it gives up (ELOOP), as
+// Linux's MAXSYMLINKS.
+constexpr int kMaxLinkHops = 40;
+
+// The absolute path of the entry in slot `index`, from its parents.
+bool slot_path(int index, char* out, size_t capacity) {
+    const char* names[kMaxNormalizedPathComponents];
+    size_t depth = 0;
+    for (; index > 0; index = g_nodes[index].vnode.parent) {
+        if (depth == kMaxNormalizedPathComponents) {
+            return false;
+        }
+        names[depth++] = g_nodes[index].vnode.name;
+    }
+    size_t written = 0;
+    out[written++] = '/';
+    for (size_t level = depth; level > 0; --level) {
+        const size_t length = strlen(names[level - 1]);
+        if (written + length + 2 > capacity) {
+            return false;
+        }
+        if (written > 1) {
+            out[written++] = '/';
+        }
+        memcpy(out + written, names[level - 1], length);
+        written += length;
+    }
+    out[written] = '\0';
+    return true;
+}
+
+// A link's target into `out` (NUL-terminated), from its driver or, in the
+// in-memory tree, from the node.
+bool read_link_target(const vfs::Vnode& link, char* out, size_t capacity, size_t& length) {
+    length = 0;
+    if (link.type != vfs::NodeType::symlink || capacity == 0) {
+        return false;
+    }
+    if (link.backend == vfs::Backend::volume) {
+        if (link.volume_driver == nullptr || link.volume_driver->read_link == nullptr) {
+            g_last_error = SX_EIO;
+            return false;
+        }
+        const fs::Status status =
+            link.volume_driver->read_link(const_cast<vfs::Vnode&>(link), out, capacity - 1, length);
+        if (!fs::ok(status)) {
+            g_last_error = fs::error_of(status);
+            return false;
+        }
+    } else {
+        if (link.data == nullptr || link.size >= capacity) {
+            g_last_error = SX_EIO;
+            return false;
+        }
+        length = link.size;
+        memcpy(out, link.data, length);
+    }
+    out[length] = '\0';
+    return length != 0;
+}
+
+// The entry a normalized path names. Symbolic links met on the way are
+// followed, the last component's too when `follow_last` (stat, open) and not
+// otherwise (lstat, readlink, unlink, rename: the link itself). A link's
+// target is relative to the directory holding the link unless it starts
+// with '/'. More than kMaxLinkHops links is ELOOP. For a second name of a
+// file the result is that name's slot (object_of gives the file).
+int resolve_path(const char* path, bool follow_last) {
     if (!g_ready || path == nullptr || g_node_count == 0) {
         return -1;
     }
-
     if (strcmp(path, "/") == 0 || *path == '\0') {
         return 0;
     }
-
+    // Two buffers in turn: the path being walked and the one a link
+    // rewrites it into. On the heap: a path is 1 KiB.
+    vfs::PathBuffer first;
+    vfs::PathBuffer second;
+    vfs::PathBuffer target;
+    if (first == nullptr || second == nullptr || target == nullptr) {
+        g_last_error = SX_ENOMEM;
+        return -1;
+    }
+    char* walking = first;
+    char* spare = second;
+    const size_t capacity = first.capacity();
+    if (strlen(path) >= capacity) {
+        return -1;
+    }
+    memcpy(walking, path, strlen(path) + 1);
+    int hops = 0;
+restart:
     int current = 0;
-    const char* cursor = path;
+    const char* cursor = walking;
     while (*cursor == '/') {
         ++cursor;
     }
-
     char component[kMaxNameLength] = {};
     while (*cursor != '\0') {
         size_t length = 0;
@@ -302,17 +395,73 @@ int resolve_index(const char* path) {
             ++length;
         }
         component[length < sizeof(component) ? length : (sizeof(component) - 1)] = '\0';
-        current = find_child(current, component);
-        if (current < 0) {
+        const int next = find_child(current, component);
+        if (next < 0) {
             return -1;
         }
         cursor += length;
         while (*cursor == '/') {
             ++cursor;
         }
+        const bool last = *cursor == '\0';
+        const vfs::Vnode& object = g_nodes[object_of(next)].vnode;
+        if (object.type == vfs::NodeType::symlink && (!last || follow_last)) {
+            if (++hops > kMaxLinkHops) {
+                g_last_error = SX_ELOOP;
+                return -1;
+            }
+            size_t target_length = 0;
+            if (!read_link_target(object, target, target.capacity(), target_length)) {
+                return -1;
+            }
+            // spare = (the link's directory, for a relative target) + target
+            // + what is left of the path; then normalized back into walking.
+            size_t used = 0;
+            if (target[0] != '/') {
+                if (!slot_path(current, spare, capacity)) {
+                    return -1;
+                }
+                used = strlen(spare);
+                if (used + 1 >= capacity) {
+                    return -1;
+                }
+                spare[used++] = '/';
+            }
+            const size_t rest = strlen(cursor);
+            if (used + target_length + 1 + rest + 1 > capacity) {
+                g_last_error = SX_ENAMETOOLONG;
+                return -1;
+            }
+            memcpy(spare + used, target, target_length);
+            used += target_length;
+            spare[used++] = '/';
+            memcpy(spare + used, cursor, rest + 1);
+            if (!vfs::normalize_path("/", spare, walking, capacity)) {
+                return -1;
+            }
+            goto restart;
+        }
+        current = next;
     }
-
     return current;
+}
+
+// The entry a path names, its last component not followed.
+int resolve_entry(const char* path) {
+    return resolve_path(path, false);
+}
+
+// The object a path names: every symbolic link followed, and for a second
+// name of a file, the file.
+int resolve_index(const char* path) {
+    const int entry = resolve_path(path, true);
+    return entry < 0 ? entry : object_of(entry);
+}
+
+// The same with the last component not followed: a link names itself.
+int resolve_index_nofollow(const char* path) {
+    const int entry = resolve_path(path, false);
+    return entry < 0 ? entry : object_of(entry);
 }
 
 DynamicFile* allocate_dynamic_file() {
@@ -538,6 +687,24 @@ int index_of(const vfs::Vnode& node) {
     return static_cast<int>(reinterpret_cast<const NodeSlot*>(&node) - g_nodes);
 }
 
+// The slot whose vnode the entry `index` names: itself, or its target.
+int object_of(int index) {
+    return index > 0 && g_nodes[index].target > 0 ? g_nodes[index].target : index;
+}
+
+// Another entry that names the object in slot `index`, or -1.
+int alias_of(int index) {
+    if (g_nodes[index].aliases == 0) {
+        return -1;
+    }
+    for (size_t other = 1; other < g_node_count; ++other) {
+        if (g_nodes[other].target == index && g_nodes[other].vnode.type != vfs::NodeType::invalid) {
+            return static_cast<int>(other);
+        }
+    }
+    return -1;
+}
+
 bool node_has_valid_children(const vfs::Vnode& node) {
     // An unpublished directory is not known to be empty until it is looked
     // into; if that fails, it is not taken for empty either.
@@ -556,6 +723,10 @@ bool node_has_valid_children(const vfs::Vnode& node) {
 
 // A slot cleared for reuse. Its content generation is kept and moved on.
 void clear_slot(int index) {
+    const int target = g_nodes[index].target;
+    if (target > 0 && g_nodes[target].aliases > 0) {
+        --g_nodes[target].aliases;
+    }
     const uint32_t generation = g_nodes[index].vnode.content_generation + 1u;
     release_name(g_nodes[index]);
     memset(&g_nodes[index], 0, sizeof(g_nodes[index]));
@@ -575,6 +746,10 @@ void retire_node(vfs::Vnode& node) {
     const int index = static_cast<int>(reinterpret_cast<NodeSlot*>(&node) - g_nodes);
     if (index <= 0 || static_cast<size_t>(index) >= g_node_count) {
         return;
+    }
+    if (node.backend == vfs::Backend::memory && node.type == vfs::NodeType::symlink && node.data != nullptr) {
+        heap::free(node.data);
+        node.data = nullptr;
     }
     if (node.backend == vfs::Backend::memory && node.data != nullptr) {
         for (DynamicFile& file : g_dynamic_files) {
@@ -663,6 +838,9 @@ Ownership ownership_of(const Vnode& node) {
         return {node.uid, node.gid, node.mode};
     }
     const bool directory = node.type == NodeType::directory;
+    if (node.type == NodeType::symlink) {
+        return {cred::kSystemUid, cred::kSystemGid, static_cast<uint16_t>(kModeSymlink | 0777)};
+    }
     return {cred::kSystemUid, cred::kSystemGid,
             static_cast<uint16_t>(directory ? (kModeDirectory | kDefaultDirectoryPermissions)
                                             : (kModeFile | kDefaultFilePermissions))};
@@ -713,6 +891,27 @@ bool spelled_path(int parent, const char* leaf, char* out, size_t capacity) {
     }
     memcpy(out + length, leaf, leaf_length + 1);
     return true;
+}
+
+// `path` (normalized) with the directories above its last component resolved
+// through symbolic links: the name as the tree holds it, which is what picks
+// the volume and what its driver is told. The last component is left alone,
+// so an operation on a link still names the link. A path whose parent does
+// not resolve is left as it is: the operation fails on it later.
+void physical_path(char* path, size_t capacity) {
+    const int saved_error = g_last_error;
+    PathBuffer parent;
+    PathBuffer spelled;
+    char leaf[kMaxNameLength] = {};
+    if (parent != nullptr && spelled != nullptr &&
+        split_parent_path(path, parent, parent.capacity(), leaf, sizeof(leaf))) {
+        const int index = resolve_index(parent);
+        if (index >= 0 && g_nodes[index].vnode.type == NodeType::directory &&
+            spelled_path(index, leaf, spelled, spelled.capacity()) && strlen(spelled) < capacity) {
+            memcpy(path, spelled, strlen(spelled) + 1);
+        }
+    }
+    g_last_error = saved_error;
 }
 
 } // namespace
@@ -1001,7 +1200,7 @@ const Vnode* resolve(const char* path) {
     return &g_nodes[index].vnode;
 }
 
-Vnode* open(const cred::Credentials& who, const char* path, uint32_t flags, uint16_t create_permissions) {
+static Vnode* do_open(const cred::Credentials& who, const char* path, uint32_t flags, uint16_t create_permissions) {
     g_last_error = SX_ENOENT;
     if (!g_ready || path == nullptr || *path == '\0') {
         g_last_error = SX_EINVAL;
@@ -1021,6 +1220,7 @@ Vnode* open(const cred::Credentials& who, const char* path, uint32_t flags, uint
         return nullptr;
     }
     g_last_error = entry_error;
+    physical_path(normalized, normalized.capacity());
 
     const bool wants_write = (flags & SAVANXP_OPEN_WRITE) != 0;
     const bool wants_create = (flags & SAVANXP_OPEN_CREATE) != 0;
@@ -1081,6 +1281,17 @@ Vnode* open(const cred::Credentials& who, const char* path, uint32_t flags, uint
     }
 
     if (!wants_write || !wants_create) {
+        return nullptr;
+    }
+    // The name is there but leads nowhere: a symbolic link to a missing
+    // target, or a loop. O_CREAT does not make the target through the link
+    // (docs/kernel/FILESYSTEMS.md#symbolic-links).
+    const int failure = g_last_error;
+    if (resolve_entry(normalized) >= 0) {
+        g_last_error = (flags & SAVANXP_OPEN_EXCLUSIVE) != 0 ? SX_EEXIST : failure;
+        return nullptr;
+    }
+    if (g_last_error == SX_ELOOP) {
         return nullptr;
     }
 
@@ -1253,7 +1464,7 @@ bool detach_subtree(const char* path, bool (*referenced)(const Vnode& node)) {
     return true;
 }
 
-Vnode* mkdir(const cred::Credentials& who, const char* path, uint16_t permissions) {
+static Vnode* do_mkdir(const cred::Credentials& who, const char* path, uint16_t permissions) {
     g_last_error = SX_ENOENT;
     if (!g_ready || path == nullptr || *path == '\0') {
         g_last_error = SX_EINVAL;
@@ -1273,6 +1484,7 @@ Vnode* mkdir(const cred::Credentials& who, const char* path, uint16_t permission
         return nullptr;
     }
     g_last_error = entry_error;
+    physical_path(normalized, normalized.capacity());
 
     const int existing = resolve_index(normalized);
     if (existing >= 0) {
@@ -1281,6 +1493,15 @@ Vnode* mkdir(const cred::Credentials& who, const char* path, uint16_t permission
             return &g_nodes[existing].vnode;
         }
         g_last_error = SX_EEXIST;
+        return nullptr;
+    }
+    // A symbolic link whose target is missing, or a loop, still takes the
+    // name.
+    if (resolve_entry(normalized) >= 0) {
+        g_last_error = SX_EEXIST;
+        return nullptr;
+    }
+    if (g_last_error == SX_ELOOP) {
         return nullptr;
     }
 
@@ -1417,6 +1638,15 @@ Vnode* install_volume_file(const char* path, const fs::Driver& driver, void* dat
     return node;
 }
 
+Vnode* install_volume_symlink(const char* path, const fs::Driver& driver, void* data, size_t target_length) {
+    Vnode* node = install_external_file(path, Backend::volume, data, target_length, false);
+    if (node != nullptr) {
+        node->type = NodeType::symlink;
+        node->volume_driver = &driver;
+    }
+    return node;
+}
+
 Vnode* install_volume_directory(const char* path, const fs::Driver& driver) {
     Vnode* node = ensure_directory(path);
     if (node != nullptr && node->volume_driver != &driver) {
@@ -1435,7 +1665,87 @@ Vnode* publish_volume_directory(const char* path, const fs::Driver& driver) {
     return node;
 }
 
-bool unlink(const cred::Credentials& who, const char* path) {
+// The object in slot `primary` loses the name its own slot gives it, and
+// keeps the others: the entry `alias` hands its place in the tree and its
+// name to the primary slot, then goes. The vnode does not move, so handles
+// and caches that have it are unaffected.
+void promote_alias(int primary, int alias) {
+    char* storage = reserve_name(primary, g_nodes[alias].vnode.name);
+    if (storage == nullptr) {
+        // No room for the name: the primary slot keeps its own and stays
+        // hidden from lookups until the alias goes instead.
+        return;
+    }
+    const int parent = g_nodes[alias].vnode.parent;
+    detach_node(primary);
+    adopt_name(primary, storage, g_nodes[alias].vnode.name);
+    detach_node(alias);
+    clear_slot(alias);
+    attach_node(primary, parent);
+}
+
+// Takes the entry `entry` of a file with several names out of the tree,
+// after its driver removed that name: a second name goes, a primary one
+// hands its place to another name.
+void drop_link_entry(int entry) {
+    const int object = object_of(entry);
+    if (object != entry) {
+        detach_node(entry);
+        clear_slot(entry);
+        return;
+    }
+    const int alias = alias_of(object);
+    if (alias >= 0) {
+        promote_alias(object, alias);
+    }
+}
+
+Vnode* install_volume_link(const char* path, Vnode& target) {
+    g_last_error = SX_EINVAL;
+    const int object = index_of(target);
+    if (object <= 0 || static_cast<size_t>(object) >= g_node_count || target.type != NodeType::file ||
+        g_nodes[object].target > 0 || target.unlinked) {
+        return nullptr;
+    }
+    PathBuffer parent_path;
+    if (parent_path == nullptr) {
+        g_last_error = SX_ENOMEM;
+        return nullptr;
+    }
+    char leaf[kMaxNameLength] = {};
+    if (!split_parent_path(path, parent_path, parent_path.capacity(), leaf, sizeof(leaf))) {
+        return nullptr;
+    }
+    const int parent = resolve_index(parent_path);
+    if (parent < 0 || g_nodes[parent].vnode.type != NodeType::directory) {
+        g_last_error = SX_ENOENT;
+        return nullptr;
+    }
+    // Not find_child: this runs from the parent's own populate.
+    for (int child = g_nodes[parent].vnode.first_child; child >= 0; child = g_nodes[child].vnode.next_sibling) {
+        if (node_is_named(g_nodes[child].vnode) && strcmp(g_nodes[child].vnode.name, leaf) == 0) {
+            if (object_of(child) == object) {
+                return &target;
+            }
+            g_last_error = SX_EEXIST;
+            return nullptr;
+        }
+    }
+    const int entry = add_node(NodeType::file, leaf, parent);
+    if (entry < 0) {
+        g_last_error = SX_ENOSPC;
+        return nullptr;
+    }
+    g_nodes[entry].target = object;
+    // The entry carries the object's driver, so the cache's trim sees it as
+    // part of that volume.
+    g_nodes[entry].vnode.volume_driver = target.volume_driver;
+    ++g_nodes[object].aliases;
+    g_last_error = 0;
+    return &target;
+}
+
+static bool do_unlink(const cred::Credentials& who, const char* path) {
     g_last_error = SX_ENOENT;
     if (!g_ready || path == nullptr || *path == '\0' || strcmp(path, "/") == 0) {
         g_last_error = SX_EINVAL;
@@ -1455,20 +1765,47 @@ bool unlink(const cred::Credentials& who, const char* path) {
         return false;
     }
     g_last_error = entry_error;
+    physical_path(normalized, normalized.capacity());
 
-    const int index = resolve_index(normalized);
-    if (index < 0) {
+    const int entry = resolve_entry(normalized);
+    if (entry < 0) {
         return false;
     }
+    const int index = object_of(entry);
 
     Vnode& node = g_nodes[index].vnode;
+    const int entry_parent = g_nodes[entry].vnode.parent;
     if (node.type == NodeType::directory) {
         g_last_error = SX_EISDIR;
         return false;
     }
-    if (!may_change_directory(who, node.parent) || !sticky_allows(who, node.parent, node)) {
+    if (!may_change_directory(who, entry_parent) || !sticky_allows(who, entry_parent, node)) {
         g_last_error = SX_EACCES;
         return false;
+    }
+
+    // A file with another name keeps it: only this name goes (VFS-B). The
+    // driver is told which name goes and which one the file keeps.
+    const int other = entry != index ? index : alias_of(index);
+    if (other >= 0) {
+        const fs::Driver* driver = node.backend == Backend::volume ? node.volume_driver : nullptr;
+        PathBuffer kept;
+        if (kept == nullptr) {
+            g_last_error = SX_ENOMEM;
+            return false;
+        }
+        if (driver == nullptr || driver->unlink_name == nullptr || path_is_read_only(normalized) ||
+            !path_of_node(g_nodes[other].vnode, kept, kept.capacity())) {
+            g_last_error = kNoWriteOperation;
+            return false;
+        }
+        const fs::Status removed = driver->unlink_name(node, normalized, kept);
+        if (!fs::ok(removed)) {
+            g_last_error = fs::error_of(removed);
+            return false;
+        }
+        drop_link_entry(entry);
+        return true;
     }
 
     // A file something holds loses its name and keeps its contents for
@@ -1559,7 +1896,7 @@ void release_deferred() {
     }
 }
 
-bool rmdir(const cred::Credentials& who, const char* path) {
+static bool do_rmdir(const cred::Credentials& who, const char* path) {
     g_last_error = SX_ENOENT;
     if (!g_ready || path == nullptr || *path == '\0' || strcmp(path, "/") == 0) {
         g_last_error = SX_EINVAL;
@@ -1575,12 +1912,17 @@ bool rmdir(const cred::Credentials& who, const char* path) {
     // it succeeds, the error this function started with stands.
     const int entry_error = g_last_error;
     g_last_error = SX_EINVAL;
-    if (!normalize_path("/", path, normalized, normalized.capacity()) || is_mount_point(normalized)) {
+    if (!normalize_path("/", path, normalized, normalized.capacity())) {
+        return false;
+    }
+    physical_path(normalized, normalized.capacity());
+    if (is_mount_point(normalized)) {
         return false;
     }
     g_last_error = entry_error;
 
-    const int index = resolve_index(normalized);
+    // The name itself: rmdir of a symbolic link is ENOTDIR, never its target.
+    const int index = resolve_entry(normalized);
     if (index < 0) {
         return false;
     }
@@ -1622,7 +1964,7 @@ bool rmdir(const cred::Credentials& who, const char* path) {
     return true;
 }
 
-bool truncate(const cred::Credentials& who, const char* path, size_t size) {
+static bool do_truncate(const cred::Credentials& who, const char* path, size_t size) {
     g_last_error = SX_ENOENT;
     if (!g_ready || path == nullptr || *path == '\0') {
         g_last_error = SX_EINVAL;
@@ -1642,6 +1984,7 @@ bool truncate(const cred::Credentials& who, const char* path, size_t size) {
         return false;
     }
     g_last_error = entry_error;
+    physical_path(normalized, normalized.capacity());
 
     const int index = resolve_index(normalized);
     if (index < 0) {
@@ -1702,7 +2045,7 @@ bool truncate(const cred::Credentials& who, const char* path, size_t size) {
     }
 }
 
-bool rename(const cred::Credentials& who, const char* old_path, const char* new_path, bool replace) {
+static bool do_rename(const cred::Credentials& who, const char* old_path, const char* new_path, bool replace) {
     g_last_error = SX_ENOENT;
     if (!g_ready || old_path == nullptr || new_path == nullptr ||
         *old_path == '\0' || *new_path == '\0' ||
@@ -1727,13 +2070,17 @@ bool rename(const cred::Credentials& who, const char* old_path, const char* new_
     const int entry_error = g_last_error;
     g_last_error = SX_EINVAL;
     if (!normalize_path("/", old_path, normalized_old, normalized_old.capacity()) ||
-        !normalize_path("/", new_path, normalized_new, normalized_new.capacity()) ||
-        is_mount_point(normalized_old) || is_mount_point(normalized_new)) {
+        !normalize_path("/", new_path, normalized_new, normalized_new.capacity())) {
+        return false;
+    }
+    physical_path(normalized_old, normalized_old.capacity());
+    physical_path(normalized_new, normalized_new.capacity());
+    if (is_mount_point(normalized_old) || is_mount_point(normalized_new)) {
         return false;
     }
     g_last_error = entry_error;
 
-    const int node_index = resolve_index(normalized_old);
+    const int node_index = resolve_entry(normalized_old);
     if (node_index < 0) {
         return false;
     }
@@ -1747,7 +2094,11 @@ bool rename(const cred::Credentials& who, const char* old_path, const char* new_
         g_last_error = SX_EINVAL;
         return false;
     }
-    int replaced_index = resolve_index(normalized_new);
+    int replaced_index = resolve_entry(normalized_new);
+    if (replaced_index >= 0 && replaced_index != node_index && object_of(replaced_index) == object_of(node_index)) {
+        // Two names of one file: POSIX says nothing happens.
+        return true;
+    }
     if (replaced_index == node_index) {
         // Two spellings of one name: the /disk alias, nothing to do; or, on
         // a volume that folds case, a new case for the same name, which is
@@ -1773,7 +2124,8 @@ bool rename(const cred::Credentials& who, const char* old_path, const char* new_
         g_last_error = SX_EINVAL;
         return false;
     }
-    if (!may_change_directory(who, node.parent) || !sticky_allows(who, node.parent, node) ||
+    if (!may_change_directory(who, node.parent) ||
+        !sticky_allows(who, node.parent, g_nodes[object_of(node_index)].vnode) ||
         !may_change_directory(who, new_parent)) {
         g_last_error = SX_EACCES;
         return false;
@@ -1798,7 +2150,10 @@ bool rename(const cred::Credentials& who, const char* old_path, const char* new_
 
     // What is at the new name is replaced, if the two agree in type and the
     // caller could have removed it.
-    Vnode* replaced = replaced_index >= 0 ? &g_nodes[replaced_index].vnode : nullptr;
+    // The object at the new name; it keeps living when it has another name.
+    Vnode* replaced = replaced_index >= 0 ? &g_nodes[object_of(replaced_index)].vnode : nullptr;
+    const bool replaced_has_other_names =
+        replaced_index >= 0 && (object_of(replaced_index) != replaced_index || g_nodes[replaced_index].aliases > 0);
     bool keep_replaced = false;
     if (replaced != nullptr) {
         if (node.type == NodeType::directory && replaced->type != NodeType::directory) {
@@ -1834,7 +2189,7 @@ bool rename(const cred::Credentials& who, const char* old_path, const char* new_
             g_last_error = SX_EBUSY;
             return false;
         }
-        keep_replaced = held;
+        keep_replaced = held && !replaced_has_other_names;
     }
 
     // Everything the tree needs is checked, and the new name's room taken:
@@ -1874,7 +2229,9 @@ bool rename(const cred::Credentials& who, const char* old_path, const char* new_
     }
 
     if (replaced != nullptr) {
-        if (keep_replaced) {
+        if (replaced_has_other_names) {
+            drop_link_entry(replaced_index);
+        } else if (keep_replaced) {
             replaced->unlinked = true;
         } else {
             retire_node(*replaced);
@@ -2093,7 +2450,7 @@ int resolve_reachable(const cred::Credentials& who, const char* path) {
 
 } // namespace
 
-bool chmod_node(const cred::Credentials& who, Vnode& node, uint16_t permissions) {
+static bool do_chmod_node(const cred::Credentials& who, Vnode& node, uint16_t permissions) {
     Ownership owner = ownership_of(node);
     if (!cred::acts_as_system(who) && who.euid != owner.uid) {
         g_last_error = SX_EPERM;
@@ -2101,6 +2458,46 @@ bool chmod_node(const cred::Credentials& who, Vnode& node, uint16_t permissions)
     }
     owner.mode = static_cast<uint16_t>((owner.mode & kModeTypeMask) | (permissions & kModePermissions));
     return store_ownership(node, owner);
+}
+
+// A new modification time, by the node's owner or the system (utimensat
+// with an explicit time, SetFileTime). The volume's driver records it; the
+// in-memory tree keeps it on the node.
+static bool do_set_mtime(const cred::Credentials& who, Vnode& node, uint64_t mtime) {
+    const Ownership owner = ownership_of(node);
+    if (!cred::acts_as_system(who) && who.euid != owner.uid) {
+        g_last_error = SX_EPERM;
+        return false;
+    }
+    PathBuffer path;
+    if (path == nullptr) {
+        g_last_error = SX_ENOMEM;
+        return false;
+    }
+    VolumeRef volume = {};
+    bool on_volume = path_of_node(node, path, path.capacity()) && volume_for_path(path, volume);
+    if (on_volume && fs::read_only(volume.mount)) {
+        g_last_error = kNoWriteOperation;
+        return false;
+    }
+    if (node.backend == Backend::volume && node.volume_driver != nullptr) {
+        // A file carries its driver, also one whose name is gone.
+        volume.driver = node.volume_driver;
+        on_volume = true;
+    }
+    if (on_volume) {
+        if (volume.driver->set_mtime == nullptr) {
+            g_last_error = kNoWriteOperation;
+            return false;
+        }
+        const fs::Status stored = volume.driver->set_mtime(node, mtime);
+        if (!fs::ok(stored)) {
+            g_last_error = fs::error_of(stored);
+            return false;
+        }
+    }
+    node.mtime = mtime;
+    return true;
 }
 
 bool records_owners(const Vnode& node) {
@@ -2117,12 +2514,12 @@ bool records_owners(const Vnode& node) {
     return volume.driver->set_ownership != nullptr;
 }
 
-bool chmod(const cred::Credentials& who, const char* path, uint16_t permissions) {
+static bool do_chmod(const cred::Credentials& who, const char* path, uint16_t permissions) {
     const int index = resolve_reachable(who, path);
-    return index >= 0 && chmod_node(who, g_nodes[index].vnode, permissions);
+    return index >= 0 && do_chmod_node(who, g_nodes[index].vnode, permissions);
 }
 
-bool chown(const cred::Credentials& who, const char* path, uint32_t uid, uint32_t gid) {
+static bool do_chown(const cred::Credentials& who, const char* path, uint32_t uid, uint32_t gid) {
     const int index = resolve_reachable(who, path);
     if (index < 0) {
         return false;
@@ -2151,7 +2548,7 @@ const Vnode* child_at(const Vnode& directory, size_t index) {
     while (child >= 0) {
         if (node_is_named(g_nodes[child].vnode)) {
             if (current == index) {
-                return &g_nodes[child].vnode;
+                return &g_nodes[object_of(child)].vnode;
             }
             ++current;
         }
@@ -2179,8 +2576,11 @@ bool path_of(const Vnode& node, char* out, size_t capacity) {
     return node.type != NodeType::invalid && !node.unlinked && path_of_node(node, out, capacity);
 }
 
+// A cursor holds its directory (VFS-B): the directory cannot be removed,
+// trimmed or unmounted while something is listing it.
 void open_cursor(DirCursor& cursor, Vnode& directory) {
     close_cursor(cursor);
+    retain(directory);
     cursor.directory = &directory;
     cursor.next = kCursorAtStart;
     cursor.open = true;
@@ -2198,10 +2598,17 @@ void close_cursor(DirCursor& cursor) {
             break;
         }
     }
+    Vnode* directory = cursor.directory;
     cursor = {};
+    if (directory != nullptr) {
+        release(*directory);
+    }
 }
 
-const Vnode* next_entry(DirCursor& cursor) {
+// The next entry's object, and the name it has there: a file with several
+// names is listed once per name, as the same object.
+static const Vnode* next_named(DirCursor& cursor, const char*& name) {
+    name = nullptr;
     if (!cursor.open || cursor.directory == nullptr) {
         g_last_error = SX_EBADF;
         return nullptr;
@@ -2216,14 +2623,21 @@ const Vnode* next_entry(DirCursor& cursor) {
         cursor.next = cursor.directory->first_child;
     }
     while (cursor.next >= 0) {
-        const Vnode& entry = g_nodes[cursor.next].vnode;
+        const int index = cursor.next;
+        const Vnode& entry = g_nodes[index].vnode;
         cursor.next = entry.next_sibling;
         if (node_is_named(entry)) {
-            return &entry;
+            name = entry.name;
+            return &g_nodes[object_of(index)].vnode;
         }
     }
     g_last_error = 0;
     return nullptr;
+}
+
+const Vnode* next_entry(DirCursor& cursor) {
+    const char* name = nullptr;
+    return next_named(cursor, name);
 }
 
 void rewind_cursor(DirCursor& cursor) {
@@ -2291,7 +2705,9 @@ bool subtree_can_go(int index, size_t& count) {
     }
     for (size_t at = 0; at < count; ++at) {
         const Vnode& node = g_nodes[g_subtree[at]].vnode;
-        if (node_is_held(node) || node.unlinked || node.volume_driver != directory.volume_driver) {
+        if (node_is_held(node) || node.unlinked || node.volume_driver != directory.volume_driver ||
+            g_nodes[g_subtree[at]].aliases > 0 ||
+            (g_nodes[g_subtree[at]].target > 0 && node_is_held(g_nodes[g_nodes[g_subtree[at]].target].vnode))) {
             return false;
         }
         if (at != 0 && node.type == NodeType::directory) {
@@ -2362,4 +2778,248 @@ void trim_if_low() {
     g_trim_stalled_at = g_use_clock;
 }
 
+/* --- Path operations with their result -------------------------------------
+ *
+ * Each returns 0 or the sx_status that says why it failed, so a caller never
+ * reads it back from last_error() (VFS-A). last_error() is still set the
+ * same way, for the code that has not moved yet. */
+
+namespace {
+
+int result_of(bool ok) {
+    if (ok) {
+        return 0;
+    }
+    return g_last_error != 0 ? g_last_error : SX_EIO;
+}
+
+} // namespace
+
+int open(const cred::Credentials& who, const char* path, uint32_t flags, uint16_t create_permissions,
+         Vnode*& opened) {
+    g_last_error = 0;
+    opened = do_open(who, path, flags, create_permissions);
+    return result_of(opened != nullptr);
+}
+
+Vnode* open(const cred::Credentials& who, const char* path, uint32_t flags, uint16_t create_permissions) {
+    Vnode* opened = nullptr;
+    (void)open(who, path, flags, create_permissions, opened);
+    return opened;
+}
+
+int mkdir(const cred::Credentials& who, const char* path, uint16_t permissions, Vnode*& created) {
+    g_last_error = 0;
+    created = do_mkdir(who, path, permissions);
+    if (created != nullptr && g_last_error == SX_EEXIST) {
+        // The directory was already there: handed back, and said so.
+        return SX_EEXIST;
+    }
+    return result_of(created != nullptr);
+}
+
+int unlink(const cred::Credentials& who, const char* path) {
+    g_last_error = 0;
+    return result_of(do_unlink(who, path));
+}
+
+int rmdir(const cred::Credentials& who, const char* path) {
+    g_last_error = 0;
+    return result_of(do_rmdir(who, path));
+}
+
+int truncate(const cred::Credentials& who, const char* path, size_t size) {
+    g_last_error = 0;
+    return result_of(do_truncate(who, path, size));
+}
+
+int rename(const cred::Credentials& who, const char* old_path, const char* new_path, bool replace) {
+    g_last_error = 0;
+    return result_of(do_rename(who, old_path, new_path, replace));
+}
+
+int chmod(const cred::Credentials& who, const char* path, uint16_t permissions) {
+    g_last_error = 0;
+    return result_of(do_chmod(who, path, permissions));
+}
+
+int chown(const cred::Credentials& who, const char* path, uint32_t uid, uint32_t gid) {
+    g_last_error = 0;
+    return result_of(do_chown(who, path, uid, gid));
+}
+
+int chmod_node(const cred::Credentials& who, Vnode& node, uint16_t permissions) {
+    g_last_error = 0;
+    return result_of(do_chmod_node(who, node, permissions));
+}
+
+int set_mtime(const cred::Credentials& who, Vnode& node, uint64_t mtime) {
+    g_last_error = 0;
+    return result_of(do_set_mtime(who, node, mtime));
+}
+
+// Symbolic links: the link itself, its target, and making one.
+
+int lookup_nofollow(const char* path, const Vnode*& found) {
+    g_last_error = 0;
+    found = nullptr;
+    PathBuffer normalized;
+    if (normalized == nullptr) {
+        return SX_ENOMEM;
+    }
+    if (!normalize_path("/", path != nullptr ? path : "", normalized, normalized.capacity())) {
+        return g_last_error == SX_ENAMETOOLONG ? SX_ENAMETOOLONG : SX_EINVAL;
+    }
+    const int index = resolve_index_nofollow(normalized);
+    if (index < 0) {
+        return g_last_error != 0 ? g_last_error : SX_ENOENT;
+    }
+    refresh_external_node(g_nodes[index].vnode);
+    found = &g_nodes[index].vnode;
+    return 0;
+}
+
+int lookup_nofollow(const cred::Credentials& who, const char* path, const Vnode*& found) {
+    const int looked = lookup_nofollow(path, found);
+    if (looked != 0) {
+        return looked;
+    }
+    if (!ancestors_searchable(who, index_of(*found))) {
+        found = nullptr;
+        return SX_EACCES;
+    }
+    return 0;
+}
+
+int readlink(const cred::Credentials& who, const char* path, char* out, size_t capacity, size_t& length) {
+    length = 0;
+    const Vnode* link = nullptr;
+    const int found = lookup_nofollow(who, path, link);
+    if (found != 0) {
+        return found;
+    }
+    if (link->type != NodeType::symlink) {
+        return SX_EINVAL;
+    }
+    PathBuffer target;
+    if (target == nullptr) {
+        return SX_ENOMEM;
+    }
+    g_last_error = 0;
+    if (!read_link_target(*link, target, target.capacity(), length)) {
+        return g_last_error != 0 ? g_last_error : SX_EIO;
+    }
+    // readlink(2): as much as fits, no terminator.
+    if (length > capacity) {
+        length = capacity;
+    }
+    memcpy(out, target, length);
+    return 0;
+}
+
+int symlink(const cred::Credentials& who, const char* target, const char* path, Vnode*& created) {
+    created = nullptr;
+    g_last_error = 0;
+    const size_t target_length = target != nullptr ? strlen(target) : 0;
+    if (target_length == 0 || path == nullptr) {
+        return target_length == 0 ? SX_ENOENT : SX_EINVAL;
+    }
+    if (target_length >= kMaxPathLength) {
+        return SX_ENAMETOOLONG;
+    }
+    PathBuffer normalized;
+    PathBuffer parent_path;
+    if (normalized == nullptr || parent_path == nullptr) {
+        return SX_ENOMEM;
+    }
+    if (!normalize_path("/", path, normalized, normalized.capacity())) {
+        return g_last_error == SX_ENAMETOOLONG ? SX_ENAMETOOLONG : SX_EINVAL;
+    }
+    physical_path(normalized, normalized.capacity());
+    if (resolve_entry(normalized) >= 0) {
+        return SX_EEXIST;
+    }
+    char leaf[kMaxNameLength] = {};
+    if (!split_parent_path(normalized, parent_path, parent_path.capacity(), leaf, sizeof(leaf))) {
+        return SX_EINVAL;
+    }
+    const int parent = resolve_index(parent_path);
+    if (parent < 0) {
+        return SX_ENOENT;
+    }
+    if (g_nodes[parent].vnode.type != NodeType::directory) {
+        return SX_ENOTDIR;
+    }
+    if (!ancestors_searchable(who, parent) || !may_change_directory(who, parent)) {
+        return SX_EACCES;
+    }
+    const Ownership owner = {who.euid, who.gid, static_cast<uint16_t>(kModeSymlink | 0777)};
+    VolumeRef volume = {};
+    if (volume_for_path(normalized, volume)) {
+        if (fs::read_only(volume.mount)) {
+            return SX_EROFS;
+        }
+        if (volume.driver->create_symlink == nullptr) {
+            return SX_EPERM; // a format with no symbolic links, as Linux answers
+        }
+        const fs::Status made = volume.driver->create_symlink(volume.volume, normalized, target, owner, created);
+        return fs::ok(made) ? 0 : fs::error_of(made);
+    }
+    // The in-memory tree keeps the target on the node. It is /dev and
+    // /rescue: the system's in every case, as do_open says.
+    if (!cred::acts_as_system(who)) {
+        return SX_EACCES;
+    }
+    char* copy = static_cast<char*>(heap::allocate(target_length + 1, 1));
+    if (copy == nullptr) {
+        return SX_ENOMEM;
+    }
+    memcpy(copy, target, target_length + 1);
+    const int index = add_node(NodeType::symlink, leaf, parent);
+    if (index < 0) {
+        heap::free(copy);
+        return SX_ENOSPC;
+    }
+    Vnode& node = g_nodes[index].vnode;
+    node.data = copy;
+    node.size = target_length;
+    set_ownership(node, owner.uid, owner.gid, owner.mode);
+    created = &node;
+    return 0;
+}
+
+int lookup(const char* path, const Vnode*& found) {
+    g_last_error = 0;
+    found = resolve(path);
+    if (found != nullptr) {
+        return 0;
+    }
+    return g_last_error != 0 ? g_last_error : SX_ENOENT;
+}
+
+int check_access(const cred::Credentials& who, const char* path, uint32_t want) {
+    g_last_error = 0;
+    return result_of(may_access(who, path, want));
+}
+
+int check_execute(const cred::Credentials& who, const char* path) {
+    g_last_error = 0;
+    return result_of(may_execute(who, path));
+}
+
+int normalize(const char* cwd, const char* input, char* output, size_t capacity) {
+    g_last_error = 0;
+    if (normalize_path(cwd, input, output, capacity)) {
+        return 0;
+    }
+    return g_last_error == SX_ENAMETOOLONG ? SX_ENAMETOOLONG : SX_EINVAL;
+}
+
+int next_entry(DirCursor& cursor, const Vnode*& entry, const char*& name) {
+    g_last_error = 0;
+    entry = next_named(cursor, name);
+    return entry != nullptr ? 0 : g_last_error;
+}
+
 } // namespace vfs
+

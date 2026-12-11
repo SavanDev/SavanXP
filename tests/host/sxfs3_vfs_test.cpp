@@ -1,0 +1,381 @@
+/*
+ * sxfs3_vfs_test.cpp -- the real VFS over the real SxFS v3 driver
+ * (kernel/sxfs3.cpp, which runs libsxfs3) on the host.
+ *
+ * A volume made with libsxfs3 carries a file with three names: two in one
+ * directory, one in another. The VFS must show them as one object (VFS-B):
+ * every name resolves to the same vnode, a write through one is seen through
+ * the others, enumeration lists each name, unlink and rename take away one
+ * name and leave the file to the rest, and the last name of a held file
+ * keeps it until the holder lets go.
+ *
+ * It also carries symbolic links: relative and absolute ones, one to a
+ * directory, one dangling and two that point at each other. Lookups follow
+ * them (a link to a directory mid-path too), the dangling one is ENOENT, the
+ * loop ELOOP; readlink, lookup_nofollow, unlink and rename act on the link
+ * itself, and vfs::symlink makes new ones. At the end the validator must
+ * accept the image with nothing leaked, orphaned or unreachable.
+ */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "abi/savanxp_abi.h"
+#include "kernel/block.hpp"
+#include "kernel/credentials.hpp"
+#include "kernel/fs.hpp"
+#include "kernel/sxfs3.hpp"
+#include "kernel/vfs.hpp"
+#include "sxfs3.h"
+#include "sxfs3_validator.h"
+#include "sxfs_host_stubs.hpp"
+
+namespace console {
+void vprintf(const char* format, va_list args) { ::vprintf(format, args); }
+void printf(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    ::vprintf(format, args);
+    va_end(args);
+}
+} // namespace console
+
+namespace block {
+// One device: draining it is flushing it.
+bool sync(size_t index) { return flush(index); }
+} // namespace block
+
+namespace {
+
+constexpr uint64_t kBlocks = SXFS3_MIN_TOTAL_BLOCKS;
+constexpr uint32_t kSectors = static_cast<uint32_t>(kBlocks * (SXFS3_BLOCK_SIZE / 512u));
+const cred::Credentials kSystem = cred::system();
+
+int g_failures = 0;
+
+bool check(bool ok, const char* what) {
+    if (!ok) {
+        ++g_failures;
+        printf("  FAIL %s\n", what);
+    } else {
+        printf("  ok   %s\n", what);
+    }
+    return ok;
+}
+
+uint8_t* g_image = nullptr;
+
+int mem_read(void*, uint64_t block, uint32_t count, void* buffer) {
+    memcpy(buffer, g_image + block * SXFS3_BLOCK_SIZE, static_cast<size_t>(count) * SXFS3_BLOCK_SIZE);
+    return 0;
+}
+
+int mem_write(void*, uint64_t block, uint32_t count, const void* buffer) {
+    memcpy(g_image + block * SXFS3_BLOCK_SIZE, buffer, static_cast<size_t>(count) * SXFS3_BLOCK_SIZE);
+    return 0;
+}
+
+bool build_image() {
+    sxfs3_backend backend = {nullptr, mem_read, mem_write, nullptr, nullptr};
+    sxfs3_mkfs_options options = {};
+    options.total_blocks = kBlocks;
+    for (int i = 0; i < 16; ++i) {
+        options.uuid[i] = static_cast<uint8_t>(i + 1);
+        options.hash_seed[i] = static_cast<uint8_t>(0x40 + i);
+    }
+    if (sxfs3_mkfs(&backend, &options) != SXFS3_OK) {
+        return false;
+    }
+    sxfs3_volume* volume = nullptr;
+    if (sxfs3_open(&backend, SXFS3_OPEN_WRITE, &volume, nullptr) != SXFS3_OK) {
+        return false;
+    }
+    uint64_t ino = 0;
+    bool ok = sxfs3_mkdir(volume, "docs", 0755, 0, 0, nullptr) == SXFS3_OK &&
+              sxfs3_mkdir(volume, "other", 0755, 0, 0, nullptr) == SXFS3_OK &&
+              sxfs3_mkdir(volume, "empty", 0755, 0, 0, nullptr) == SXFS3_OK &&
+              sxfs3_create(volume, "docs/a.txt", 0644, 0, 0, &ino) == SXFS3_OK &&
+              sxfs3_write(volume, ino, 0, "alpha", 5) == SXFS3_OK &&
+              sxfs3_link(volume, "docs/a.txt", "docs/b.txt") == SXFS3_OK &&
+              sxfs3_link(volume, "docs/a.txt", "other/c.txt") == SXFS3_OK &&
+              sxfs3_create(volume, "docs/solo.txt", 0644, 0, 0, &ino) == SXFS3_OK &&
+              sxfs3_write(volume, ino, 0, "solo", 4) == SXFS3_OK &&
+              sxfs3_create(volume, "docs/held.txt", 0644, 0, 0, &ino) == SXFS3_OK &&
+              sxfs3_write(volume, ino, 0, "held", 4) == SXFS3_OK &&
+              sxfs3_link(volume, "docs/held.txt", "other/held-too.txt") == SXFS3_OK &&
+              sxfs3_create(volume, "docs/target.txt", 0644, 0, 0, &ino) == SXFS3_OK &&
+              sxfs3_write(volume, ino, 0, "target", 6) == SXFS3_OK;
+    // Symbolic links: relative, absolute, to a directory, dangling, a loop.
+    const struct {
+        const char* path;
+        const char* target;
+    } links[] = {
+        {"docs/rel", "target.txt"},
+        {"other/abs", "/docs/target.txt"},
+        {"other/up", "../docs/target.txt"},
+        {"dirlink", "docs"},
+        {"docs/dangling", "missing.txt"},
+        {"loop-a", "loop-b"},
+        {"loop-b", "loop-a"},
+    };
+    for (const auto& link : links) {
+        ok = ok && sxfs3_symlink(volume, link.path, link.target, strlen(link.target), 0, 0, nullptr) == SXFS3_OK;
+    }
+    return sxfs3_close(volume) == SXFS3_OK && ok;
+}
+
+const char kEmptyArchive[] =
+    "070701" "00000000" "00000000" "00000000" "00000000" "00000001" "00000000"
+    "00000000" "00000000" "00000000" "00000000" "00000000" "0000000B" "00000000"
+    "TRAILER!!!\0\0\0\0";
+
+size_t g_mount = fs::kInvalidMount;
+
+bool mount_image() {
+    hoststub::attach_device(g_image, kSectors, true);
+    vfs::initialize(kEmptyArchive, sizeof(kEmptyArchive) - 1u);
+    fs::initialize();
+    (void)fs::register_driver(sxfs3::driver());
+    g_mount = fs::mount_any(fs::kRootMountPoint);
+    return vfs::ready() && g_mount != fs::kInvalidMount && fs::attach(g_mount);
+}
+
+vfs::Vnode* open_path(const char* path, uint32_t flags = SAVANXP_OPEN_READ) {
+    return vfs::open(kSystem, path, flags, 0);
+}
+
+bool reads(vfs::Vnode* node, const char* expected) {
+    char buffer[64] = {};
+    const size_t length = strlen(expected);
+    return node != nullptr && node->size == length && vfs::read(*node, 0, buffer, sizeof(buffer)) == length &&
+           memcmp(buffer, expected, length) == 0;
+}
+
+// The names `directory` lists, comma-separated in listing order.
+void names_of(const char* directory, char* out, size_t capacity) {
+    out[0] = 0;
+    vfs::Vnode* dir = open_path(directory);
+    if (dir == nullptr) {
+        return;
+    }
+    vfs::DirCursor cursor = {};
+    vfs::open_cursor(cursor, *dir);
+    const vfs::Vnode* node = nullptr;
+    const char* name = nullptr;
+    while (vfs::next_entry(cursor, node, name) == 0 && node != nullptr) {
+        if (out[0] != 0) {
+            strncat(out, ",", capacity - strlen(out) - 1);
+        }
+        strncat(out, name, capacity - strlen(out) - 1);
+    }
+    vfs::close_cursor(cursor);
+}
+
+bool lists(const char* directory, const char* name) {
+    char names[512];
+    names_of(directory, names, sizeof(names));
+    const size_t length = strlen(name);
+    for (const char* at = names; (at = strstr(at, name)) != nullptr; at += length) {
+        const bool starts = at == names || at[-1] == ',';
+        const bool ends = at[length] == 0 || at[length] == ',';
+        if (starts && ends) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether readlink gives `expected` for `path`.
+bool link_reads(const char* path, const char* expected) {
+    char target[256] = {};
+    size_t length = 0;
+    const int read = vfs::readlink(kSystem, path, target, sizeof(target) - 1, length);
+    return read == 0 && length == strlen(expected) && memcmp(target, expected, length) == 0;
+}
+
+void run_symlinks() {
+    printf("symbolic links through the VFS\n");
+    vfs::Vnode* target = open_path("/docs/target.txt");
+    check(target != nullptr && open_path("/docs/rel") == target && reads(open_path("/docs/rel"), "target"),
+          "a relative link opens its target");
+    check(open_path("/other/abs") == target, "an absolute link opens its target");
+    check(open_path("/other/up") == target, "a relative link with .. opens its target");
+    check(open_path("/dirlink/target.txt") == target, "a link to a directory works mid-path");
+    check(open_path("/dirlink/rel") == target, "a link reached through a link is followed");
+    check(lists("/", "dirlink") && lists("/docs", "rel"), "enumeration lists the links");
+
+    const vfs::Vnode* looked = nullptr;
+    check(vfs::lookup("/docs/rel", looked) == 0 && looked == target, "lookup follows the link");
+    check(vfs::lookup_nofollow("/docs/rel", looked) == 0 && looked != nullptr &&
+              looked->type == vfs::NodeType::symlink && looked->size == strlen("target.txt"),
+          "lookup_nofollow gives the link itself, sized as its target");
+    check(vfs::lookup_nofollow("/dirlink/target.txt", looked) == 0 && looked == target,
+          "lookup_nofollow still follows links before the last component");
+    check(vfs::ownership_of(*looked).mode != 0, "the link has an owner and mode");
+    check(link_reads("/docs/rel", "target.txt") && link_reads("/other/abs", "/docs/target.txt") &&
+              link_reads("/dirlink", "docs"),
+          "readlink gives each target as stored");
+    char small[4] = {};
+    size_t length = 0;
+    check(vfs::readlink(kSystem, "/other/abs", small, sizeof(small), length) == 0 && length == 4 &&
+              memcmp(small, "/doc", 4) == 0,
+          "readlink truncates to the buffer");
+    check(vfs::readlink(kSystem, "/docs/target.txt", small, sizeof(small), length) == SX_EINVAL,
+          "readlink of a file is EINVAL");
+    check(vfs::readlink(kSystem, "/docs/nothing", small, sizeof(small), length) == SX_ENOENT,
+          "readlink of nothing is ENOENT");
+
+    // A dangling link: the name is there, the target is not.
+    vfs::Vnode* opened = nullptr;
+    check(vfs::open(kSystem, "/docs/dangling", SAVANXP_OPEN_READ, 0, opened) == SX_ENOENT && opened == nullptr,
+          "opening a dangling link is ENOENT");
+    check(vfs::lookup("/docs/dangling", looked) == SX_ENOENT, "lookup of a dangling link is ENOENT");
+    check(vfs::lookup_nofollow("/docs/dangling", looked) == 0 && looked->type == vfs::NodeType::symlink,
+          "lstat still sees the dangling link");
+    check(vfs::open(kSystem, "/docs/dangling", SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE | SAVANXP_OPEN_EXCLUSIVE,
+                    0644, opened) == SX_EEXIST,
+          "O_CREAT|O_EXCL on a dangling link is EEXIST");
+    check(vfs::open(kSystem, "/docs/dangling", SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE, 0644, opened) ==
+                  SX_ENOENT &&
+              vfs::resolve("/docs/missing.txt") == nullptr,
+          "O_CREAT on a dangling link makes nothing");
+    vfs::Vnode* made = nullptr;
+    check(vfs::mkdir(kSystem, "/docs/dangling", 0755, made) == SX_EEXIST, "mkdir over a dangling link is EEXIST");
+
+    // A loop.
+    check(vfs::open(kSystem, "/loop-a", SAVANXP_OPEN_READ, 0, opened) == SX_ELOOP, "opening a loop is ELOOP");
+    check(vfs::lookup("/loop-b/x", looked) == SX_ELOOP, "a loop mid-path is ELOOP");
+    check(vfs::open(kSystem, "/loop-a", SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE, 0644, opened) == SX_ELOOP,
+          "O_CREAT on a loop is ELOOP");
+    check(link_reads("/loop-a", "loop-b"), "readlink of a loop still reads it");
+
+    // vfs::symlink.
+    vfs::Vnode* created = nullptr;
+    check(vfs::symlink(kSystem, "../docs/target.txt", "/other/made", created) == 0 && created != nullptr &&
+              created->type == vfs::NodeType::symlink,
+          "vfs::symlink makes a link");
+    check(open_path("/other/made") == target && link_reads("/other/made", "../docs/target.txt"),
+          "the new link opens its target and reads back");
+    check(vfs::symlink(kSystem, "x", "/other/made", created) == SX_EEXIST, "a taken name is EEXIST");
+    check(vfs::symlink(kSystem, "x", "/docs/dangling", created) == SX_EEXIST, "a dangling link's name is taken");
+    check(vfs::symlink(kSystem, "x", "/nowhere/link", created) == SX_ENOENT, "a missing parent is ENOENT");
+    check(vfs::symlink(kSystem, "", "/other/empty-target", created) == SX_ENOENT, "an empty target is ENOENT");
+    check(vfs::symlink(kSystem, "/docs/target.txt", "/dirlink/through", created) == 0 &&
+              open_path("/docs/through") == target,
+          "a link made through a link to a directory lands in the directory");
+
+    // Rename and unlink act on the link, not on its target.
+    check(vfs::rename(kSystem, "/docs/rel", "/other/rel-moved") == 0, "rename of a link");
+    check(vfs::resolve("/docs/rel") == nullptr && link_reads("/other/rel-moved", "target.txt"),
+          "the link moved with its target text unchanged");
+    check(vfs::resolve("/other/rel-moved") == nullptr, "moved elsewhere, the relative link now dangles");
+    check(open_path("/docs/target.txt") == target && reads(target, "target"), "the target did not move");
+    check(vfs::rename(kSystem, "/other/made", "/docs/through") == 0 && link_reads("/docs/through", "../docs/target.txt"),
+          "a link renamed over another link replaces it");
+    check(vfs::rmdir(kSystem, "/dirlink") == SX_ENOTDIR && open_path("/docs/target.txt") == target,
+          "rmdir of a link to a directory is ENOTDIR and leaves the directory");
+    check(vfs::rename(kSystem, "/dirlink/through", "/dirlink/through2") == 0 &&
+              link_reads("/docs/through2", "../docs/target.txt") && vfs::resolve("/docs/through") == nullptr,
+          "a rename through a link to a directory renames in the directory");
+    check(vfs::unlink(kSystem, "/dirlink/through2") == 0 && vfs::lookup_nofollow("/docs/through2", looked) == SX_ENOENT,
+          "an unlink through a link to a directory");
+    check(vfs::unlink(kSystem, "/dirlink") == 0, "unlink of a link to a directory");
+    check(vfs::lookup_nofollow("/dirlink", looked) == SX_ENOENT && open_path("/docs/target.txt") == target,
+          "the link went, the directory stays");
+    check(vfs::unlink(kSystem, "/other/abs") == 0 && vfs::unlink(kSystem, "/docs/dangling") == 0 &&
+              vfs::unlink(kSystem, "/loop-a") == 0,
+          "unlink of a file link, a dangling link and a loop");
+    check(open_path("/docs/target.txt") == target && reads(target, "target"), "the target survives them all");
+    check(!lists("/other", "abs") && !lists("/docs", "dangling") && !lists("/", "loop-a") && lists("/", "loop-b"),
+          "the listings show only what is left");
+
+    // After a trim the links come back from the disk.
+    (void)vfs::trim(1u << 20);
+    check(open_path("/other/up") == open_path("/docs/target.txt") && link_reads("/other/up", "../docs/target.txt"),
+          "a link reloaded from the volume still works");
+}
+
+void run() {
+    printf("hard links through the VFS\n");
+    vfs::Vnode* a = open_path("/docs/a.txt");
+    vfs::Vnode* b = open_path("/docs/b.txt");
+    vfs::Vnode* c = open_path("/other/c.txt");
+    check(a != nullptr && a == b && a == c, "three names, one object");
+    check(reads(c, "alpha"), "the file reads through every name");
+    check(lists("/docs", "a.txt") && lists("/docs", "b.txt") && lists("/other", "c.txt"),
+          "enumeration lists each name");
+    const vfs::Vnode* looked = nullptr;
+    check(vfs::lookup("/docs/b.txt", looked) == 0 && looked == a, "lookup finds the object");
+
+    vfs::Vnode* writer = open_path("/docs/b.txt", SAVANXP_OPEN_WRITE);
+    check(writer == a && vfs::write(*writer, 0, "ALPHA-LONGER", 12, true) == 12, "a write through one name");
+    check(reads(open_path("/other/c.txt"), "ALPHA-LONGER"), "is seen through another");
+
+    // A rename over one name of the file: the file keeps its others.
+    check(vfs::rename(kSystem, "/docs/solo.txt", "/docs/b.txt") == 0, "rename over one name");
+    check(reads(open_path("/docs/b.txt"), "solo"), "the new file has that name");
+    check(open_path("/docs/a.txt") == a && open_path("/other/c.txt") == a && reads(a, "ALPHA-LONGER"),
+          "the old file keeps its other names");
+    check(vfs::rename(kSystem, "/docs/a.txt", "/other/c.txt") == 0 && open_path("/docs/a.txt") == a,
+          "a rename between two names of one file changes nothing");
+
+    // Unlink takes one name at a time.
+    check(vfs::unlink(kSystem, "/docs/a.txt") == 0, "unlink of one name");
+    check(vfs::resolve("/docs/a.txt") == nullptr && !lists("/docs", "a.txt"), "that name is gone");
+    check(open_path("/other/c.txt") == a && reads(a, "ALPHA-LONGER"), "the file lives under the last");
+    check(vfs::unlink(kSystem, "/other/c.txt") == 0 && vfs::resolve("/other/c.txt") == nullptr,
+          "unlink of the last name");
+
+    // The last name of a held file: the holder keeps it.
+    vfs::Vnode* held = open_path("/docs/held.txt");
+    check(held != nullptr && held == open_path("/other/held-too.txt"), "a second file with two names");
+    vfs::retain(*held);
+    check(vfs::unlink(kSystem, "/docs/held.txt") == 0 && !held->unlinked, "one name goes, the file is not unlinked");
+    check(vfs::unlink(kSystem, "/other/held-too.txt") == 0 && held->unlinked, "the last one goes while held");
+    check(reads(held, "held"), "the holder still reads it");
+    vfs::release(*held);
+
+    // Trim the cache: a file with several names never goes with only one.
+    vfs::Vnode* d = open_path("/docs/b.txt");
+    (void)vfs::trim(1u << 20);
+    check(open_path("/docs/b.txt") != nullptr && reads(open_path("/docs/b.txt"), "solo") && d != nullptr,
+          "the tree still answers after a trim");
+
+    run_symlinks();
+
+    check(fs::sync(g_mount), "sync");
+    sxfs3_text report = {};
+    const char* why = nullptr;
+    sxfs3_validate(g_image, kBlocks, &report, &why);
+    const char* wanted[] = {"verdict ok", nullptr, "orphans 0", "unreachable 0", "leaked 0"};
+    bool valid = report.count >= 5;
+    for (size_t i = 0; valid && i < 5; ++i) {
+        valid = wanted[i] == nullptr || strcmp(report.lines[i], wanted[i]) == 0;
+    }
+    check(valid, "the validator accepts the image: nothing leaked, orphaned or unreachable");
+    if (!valid) {
+        for (size_t i = 0; i < report.count && i < 8; ++i) {
+            printf("    %s\n", report.lines[i]);
+        }
+        printf("    (%s)\n", why != nullptr ? why : "-");
+    }
+    sxfs3_text_free(&report);
+}
+
+} // namespace
+
+int main() {
+    g_image = static_cast<uint8_t*>(calloc(kBlocks, SXFS3_BLOCK_SIZE));
+    if (g_image == nullptr || !build_image()) {
+        printf("sxfs3-vfs-test: could not build the image\n");
+        return 1;
+    }
+    if (!mount_image()) {
+        printf("sxfs3-vfs-test: the volume did not mount\n");
+        return 1;
+    }
+    run();
+    printf("sxfs3-vfs-test: %s\n", g_failures == 0 ? "ok" : "FAILED");
+    return g_failures == 0 ? 0 : 1;
+}

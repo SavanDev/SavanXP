@@ -92,6 +92,9 @@ enum sx_status {
     // not fit the structure an older call returns it in.
     SX_EFBIG = 27,
     SX_EOVERFLOW = 75,
+    // Symbolic links (docs/kernel/FILESYSTEMS.md): too many followed in one
+    // path, a loop most likely.
+    SX_ELOOP = 40,
 };
 
 // El nombre de POSIX para los mismos numeros, para userland. El kernel nunca
@@ -131,6 +134,7 @@ typedef enum sx_status savanxp_error_code;
 #define SAVANXP_ENOLCK SX_ENOLCK
 #define SAVANXP_EFBIG SX_EFBIG
 #define SAVANXP_EOVERFLOW SX_EOVERFLOW
+#define SAVANXP_ELOOP SX_ELOOP
 
 
 struct savanxp_stat {
@@ -465,7 +469,7 @@ struct savanxp_storage_device {
     char model[48];
     char serial[24];
     char label[40];            /* the GPT partition name, ASCII */
-    char fs_name[16];          /* "sxfs", "fat" or "" when unknown */
+    char fs_name[16];          /* "sxfs", "sxfs3", "fat" or "" when unknown */
     char mount_point[SAVANXP_STORAGE_MOUNT_CAPACITY]; /* "" when not mounted */
     uint64_t total_bytes;      /* mounted volumes only */
     uint64_t used_bytes;

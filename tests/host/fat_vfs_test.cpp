@@ -60,6 +60,13 @@ bool sync(size_t) { return true; }
 
 namespace {
 
+// mkdir as the tests use it: the node, or nullptr.
+[[maybe_unused]] vfs::Vnode* mkdir_node(const cred::Credentials& who, const char* path, uint16_t permissions) {
+    vfs::Vnode* created = nullptr;
+    (void)vfs::mkdir(who, path, permissions, created);
+    return created;
+}
+
 int g_failures = 0;
 int g_checks = 0;
 
@@ -180,16 +187,16 @@ void names_fold_case(uint8_t* image) {
     check(spelled(created, "/boot/Docs/Sub/New.txt"), "a new name keeps the directories' spelling");
     check(created != nullptr && vfs::write(*created, 0, "new", 3, false) == 3 && reads("/boot/docs/sub/new.txt", "new"),
           "and is written and read through any spelling");
-    check(vfs::mkdir(kSystem, "/boot/docs/SUB/Deeper", 0755) != nullptr &&
+    check(mkdir_node(kSystem, "/boot/docs/SUB/Deeper", 0755) != nullptr &&
               spelled(vfs::resolve("/boot/docs/sub/deeper"), "/boot/Docs/Sub/Deeper"),
           "mkdir too");
 
-    check(vfs::rename(kSystem, "/boot/docs/readme.txt", "/boot/DOCS/README.TXT"), "a rename that only changes case");
+    check((vfs::rename(kSystem, "/boot/docs/readme.txt", "/boot/DOCS/README.TXT") == 0), "a rename that only changes case");
     check(named("/boot/Docs/readme.txt", "README.TXT") && reads("/boot/Docs/README.TXT", kReadme),
           "renames the file, keeping its bytes");
-    check(vfs::rename(kSystem, "/boot/docs/README.TXT", "/boot/Docs/README.TXT") && named("/boot/docs/readme.txt", "README.TXT"),
+    check((vfs::rename(kSystem, "/boot/docs/README.TXT", "/boot/Docs/README.TXT") == 0) && named("/boot/docs/readme.txt", "README.TXT"),
           "the same leaf through other directory spellings is no change");
-    check(vfs::rename(kSystem, "/boot/docs", "/boot/DOCS"), "a directory's case changes");
+    check((vfs::rename(kSystem, "/boot/docs", "/boot/DOCS") == 0), "a directory's case changes");
     check(named("/boot/docs", "DOCS") && reads("/boot/DOCS/Sub/New.txt", "new") && reads("/boot/docs/sub/x", "x"),
           "with what is below it still reachable");
     check(fs::sync(g_mount), "sync");
@@ -217,7 +224,7 @@ void long_paths(uint8_t* image) {
     for (int depth = 0; depth < 6 && made; ++depth) {
         snprintf(level, sizeof(level), "/level-%d-%052d", depth, 0);
         strcat(path, level);
-        made = vfs::mkdir(kSystem, path, 0755) != nullptr;
+        made = mkdir_node(kSystem, path, 0755) != nullptr;
     }
     check(made && strlen(path) > 300, "six directories deep, past 300 bytes");
     strcat(path, "/bottom.txt");
@@ -228,7 +235,7 @@ void long_paths(uint8_t* image) {
     snprintf(level, sizeof(level), "/level-%d-%052d", 0, 0);
     char top[96] = "/boot";
     strcat(top, level);
-    check(vfs::rename(kSystem, top, "/boot/a-longer-top-directory-name-so-that-every-path-below-it-grows-x"),
+    check((vfs::rename(kSystem, top, "/boot/a-longer-top-directory-name-so-that-every-path-below-it-grows-x") == 0),
           "renaming the top directory");
     char moved[vfs::kMaxPathLength] = "/boot/a-longer-top-directory-name-so-that-every-path-below-it-grows-x";
     strcat(moved, path + strlen(top));
@@ -271,15 +278,15 @@ void long_names(uint8_t* image) {
           "a 256-byte name is refused, ENAMETOOLONG");
 
     const char* kMiddle = "/boot/Docs/a directory whose name runs well past the sixty-three bytes the VFS once held";
-    check(vfs::mkdir(kSystem, kMiddle, 0755) != nullptr, "a long directory name");
+    check(mkdir_node(kSystem, kMiddle, 0755) != nullptr, "a long directory name");
     snprintf(path, sizeof(path), "%s/inside.txt", kMiddle);
     vfs::Vnode* inside = vfs::open(kSystem, path, SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE, 0644);
     check(inside != nullptr && vfs::write(*inside, 0, "in", 2, false) == 2, "with a file inside");
 
-    check(vfs::rename(kSystem, "/boot/Docs/ReadMe.txt",
-                      "/boot/Docs/ReadMe, renamed to a name far longer than the slot keeps in place.txt"),
+    check((vfs::rename(kSystem, "/boot/Docs/ReadMe.txt",
+                      "/boot/Docs/ReadMe, renamed to a name far longer than the slot keeps in place.txt") == 0),
           "a short name renamed long");
-    check(vfs::rename(kSystem, kMiddle, "/boot/Docs/short"), "and a long one renamed short");
+    check((vfs::rename(kSystem, kMiddle, "/boot/Docs/short") == 0), "and a long one renamed short");
     check(reads("/boot/Docs/short/inside.txt", "in"), "with what is below it reachable");
     check(fs::sync(g_mount), "sync");
     unmount_image();

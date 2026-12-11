@@ -262,8 +262,9 @@ int native_open_file(Process& proc, uint64_t user_path, uint32_t access) {
     if ((access & SXN_FILE_WRITE) != 0) {
         // The type before the write open, which would give a memory node
         // storage of its own.
-        const vfs::Vnode* existing = vfs::open(proc.credentials, path, 0, 0);
-        if (existing == nullptr) return sx::negative_error(static_cast<sx_status>(vfs::last_error()));
+        vfs::Vnode* existing = nullptr;
+        const int found = vfs::open(proc.credentials, path, 0, 0, existing);
+        if (found != 0) return sx::negative_error(static_cast<sx_status>(found));
         if (existing->type == vfs::NodeType::directory) return sx::negative_error(SX_EISDIR);
         if (existing->type != vfs::NodeType::file || existing->backend == vfs::Backend::device)
             return sx::negative_error(SX_EINVAL);
@@ -317,15 +318,20 @@ int native_write_file(Thread& self, uint64_t user_path, uint64_t user_bytes, siz
         return sx::negative_error(SX_EINVAL);
     }
     // Check type before a write open can mutate a device or directory.
-    vfs::Vnode* node = vfs::open(proc.credentials, path, 0, 0);
+    vfs::Vnode* node = nullptr;
+    int found = vfs::open(proc.credentials, path, 0, 0, node);
     if (node && node->type == vfs::NodeType::directory) return sx::negative_error(SX_EISDIR);
     if (node && (node->type != vfs::NodeType::file || node->backend == vfs::Backend::device))
         return sx::negative_error(SX_EINVAL);
-    if (!node && vfs::last_error() != SX_ENOENT)
-        return sx::negative_error(static_cast<sx_status>(vfs::last_error()));
-    node = vfs::open(proc.credentials, path, SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE, 0600);
-    if (!node) return sx::negative_error(static_cast<sx_status>(vfs::last_error()));
-    if (count ? vfs::write(*node, 0, bytes, count, true) != count : !vfs::truncate(proc.credentials, path, 0)) {
+    if (!node && found != SX_ENOENT)
+        return sx::negative_error(static_cast<sx_status>(found));
+    found = vfs::open(proc.credentials, path, SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE, 0600, node);
+    if (found != 0) return sx::negative_error(static_cast<sx_status>(found));
+    if (count == 0) {
+        const int emptied = vfs::truncate(proc.credentials, path, 0);
+        if (emptied != 0) return sx::negative_error(static_cast<sx_status>(emptied));
+    } else if (vfs::write(*node, 0, bytes, count, true) != count) {
+        // A write is I/O: its failure is still read from last_error().
         const int error = vfs::last_error();
         return sx::negative_error(static_cast<sx_status>(error != 0 ? error : SX_EIO));
     }
@@ -355,6 +361,10 @@ void fill_file_info(const vfs::Vnode& node, sxn_file_info& info) {
         info.type = SXN_FILE_TYPE_DEVICE;
     } else if (node.type == vfs::NodeType::directory) {
         info.type = SXN_FILE_TYPE_DIRECTORY;
+    } else if (node.type == vfs::NodeType::symlink) {
+        info.type = SXN_FILE_TYPE_LINK;
+        info.mode = 0777u;
+        info.size = node.size;
     } else {
         info.type = SXN_FILE_TYPE_FILE;
         info.size = node.size;
@@ -385,13 +395,59 @@ int native_query_path(Process& proc, uint64_t user_path, uint64_t user_out, size
         return sx::negative_error(SX_EINVAL);
     }
     // A query open: reaching the node is the whole check, as for stat.
-    const vfs::Vnode* node = vfs::open(proc.credentials, path, 0, 0);
-    if (node == nullptr) {
-        return sx::negative_error(static_cast<sx_status>(vfs::last_error()));
+    vfs::Vnode* node = nullptr;
+    const int found = vfs::open(proc.credentials, path, 0, 0, node);
+    if (found != 0) {
+        return sx::negative_error(static_cast<sx_status>(found));
     }
     sxn_file_info info;
     fill_file_info(*node, info);
     return copy_versioned_out(proc, user_out, size, info);
+}
+
+int native_query_link(Process& proc, uint64_t user_path, uint64_t user_out, size_t size) {
+    vfs::PathBuffer path;
+    const sx_status status = native_absolute_path(proc, user_path, path);
+    if (status != sx::kStatusOk) {
+        return sx::negative_error(status);
+    }
+    if (size < SXN_FILE_INFO_V1_SIZE) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    const vfs::Vnode* node = nullptr;
+    const int found = vfs::lookup_nofollow(proc.credentials, path, node);
+    if (found != 0) {
+        return sx::negative_error(static_cast<sx_status>(found));
+    }
+    sxn_file_info info;
+    fill_file_info(*node, info);
+    return copy_versioned_out(proc, user_out, size, info);
+}
+
+int native_read_link(Process& proc, uint64_t user_path, uint64_t user_buffer, size_t capacity) {
+    vfs::PathBuffer path;
+    const sx_status status = native_absolute_path(proc, user_path, path);
+    if (status != sx::kStatusOk) {
+        return sx::negative_error(status);
+    }
+    // The same call and checks as POSIX's readlink.
+    return process::readlink_path(proc, path, user_buffer, capacity);
+}
+
+int native_make_link(Process& proc, uint64_t user_target, uint64_t user_path) {
+    vfs::PathBuffer target;
+    vfs::PathBuffer path;
+    if (target == nullptr) {
+        return sx::negative_error(SX_ENOMEM);
+    }
+    sx_status status = sx::copy_user_path_from(proc, user_target, target, vfs::kMaxPathLength);
+    if (status == sx::kStatusOk) {
+        status = native_absolute_path(proc, user_path, path);
+    }
+    if (status != sx::kStatusOk) {
+        return sx::negative_error(status);
+    }
+    return process::symlink_path(proc, target, path);
 }
 
 int native_open_directory(Process& proc, uint64_t user_path) {
@@ -400,9 +456,10 @@ int native_open_directory(Process& proc, uint64_t user_path) {
     if (status != sx::kStatusOk) {
         return sx::negative_error(status);
     }
-    const vfs::Vnode* node = vfs::open(proc.credentials, path, 0, 0);
-    if (node == nullptr) {
-        return sx::negative_error(static_cast<sx_status>(vfs::last_error()));
+    vfs::Vnode* node = nullptr;
+    const int found = vfs::open(proc.credentials, path, 0, 0, node);
+    if (found != 0) {
+        return sx::negative_error(static_cast<sx_status>(found));
     }
     if (node->type != vfs::NodeType::directory || node->backend == vfs::Backend::device) {
         return sx::negative_error(SX_ENOTDIR);
@@ -428,9 +485,11 @@ int native_read_directory(Process& proc, uint64_t handle, uint64_t user_out, siz
     if (size < SXN_DIRECTORY_ENTRY_V1_SIZE) {
         return sx::negative_error(SX_EINVAL);
     }
-    const vfs::Vnode* child = vfs::next_entry(directory->cursor);
+    const vfs::Vnode* child = nullptr;
+    const char* child_name = nullptr;
+    const int listed = vfs::next_entry(directory->cursor, child, child_name);
     if (child == nullptr) {
-        return -vfs::last_error();
+        return -listed;
     }
     // On the heap: the entry carries a 256-byte name.
     sxn_directory_entry* entry = static_cast<sxn_directory_entry*>(heap::allocate(sizeof(sxn_directory_entry)));
@@ -438,9 +497,32 @@ int native_read_directory(Process& proc, uint64_t handle, uint64_t user_out, siz
         return sx::negative_error(SX_ENOMEM);
     }
     fill_file_info(*child, entry->info);
+    // A symbolic link is listed as what it leads to, as QUERY_PATH sees it,
+    // so a listing's types stay file and directory; only one that leads
+    // nowhere (dangling, a loop) is listed as SXN_FILE_TYPE_LINK.
+    if (child->type == vfs::NodeType::symlink) {
+        vfs::PathBuffer link_path;
+        const vfs::Vnode* target = nullptr;
+        if (link_path != nullptr && vfs::path_of(*directory->node, link_path, link_path.capacity())) {
+            const size_t used = strlen(link_path);
+            const size_t name_length = strlen(child_name);
+            if (used + 1 + name_length < link_path.capacity()) {
+                size_t at = used;
+                if (at > 1) {
+                    link_path[at++] = '/';
+                }
+                memcpy(link_path + at, child_name, name_length + 1);
+                // As for stat: the caller must be able to reach the target.
+                if (vfs::lookup(link_path, target) == 0 && target != nullptr &&
+                    vfs::check_access(proc.credentials, link_path, 0) == 0) {
+                    fill_file_info(*target, entry->info);
+                }
+            }
+        }
+    }
     memset(entry->name, 0, sizeof(entry->name));
-    const size_t length = strlen(child->name);
-    memcpy(entry->name, child->name, length < sizeof(entry->name) ? length : sizeof(entry->name) - 1);
+    const size_t length = strlen(child_name);
+    memcpy(entry->name, child_name, length < sizeof(entry->name) ? length : sizeof(entry->name) - 1);
     const int copied = copy_versioned_out(proc, user_out, size, *entry);
     heap::free(entry);
     return copied == 0 ? 1 : copied;
@@ -459,14 +541,15 @@ int native_create_file(Process& proc, uint64_t user_path, uint64_t disposition) 
         return sx::negative_error(SX_EINVAL);
     }
     // The type is checked before the write open, which would empty the node.
-    const vfs::Vnode* existing = vfs::open(proc.credentials, path, 0, 0);
+    vfs::Vnode* existing = nullptr;
+    const int found = vfs::open(proc.credentials, path, 0, 0, existing);
     if (existing != nullptr) {
         if (existing->type == vfs::NodeType::directory) return sx::negative_error(SX_EISDIR);
         if (existing->type != vfs::NodeType::file || existing->backend == vfs::Backend::device)
             return sx::negative_error(SX_EINVAL);
         if (disposition == SXN_CREATE_NEW) return sx::negative_error(SX_EEXIST);
-    } else if (vfs::last_error() != SX_ENOENT) {
-        return sx::negative_error(static_cast<sx_status>(vfs::last_error()));
+    } else if (found != SX_ENOENT) {
+        return sx::negative_error(static_cast<sx_status>(found));
     }
     object::IoObject* file = nullptr;
     const sx_status opened = sx::open_file(proc.credentials, path,
@@ -556,15 +639,17 @@ int native_delete_if_unchanged(Process& proc, uint64_t user_path, uint64_t user_
     vfs::PathBuffer path;
     sx_status status = native_absolute_path(proc, user_path, path);
     if (status != sx::kStatusOk) return sx::negative_error(status);
-    const vfs::Vnode* node = vfs::open(proc.credentials, path, 0, 0);
-    if (!node) return -vfs::last_error();
+    vfs::Vnode* node = nullptr;
+    int found = vfs::open(proc.credentials, path, 0, 0, node);
+    if (found != 0) return -found;
     if (file_revision(*node) != revisions[0]) return -SX_EBUSY;
     if (user_witness) {
         vfs::PathBuffer witness;
         status = native_absolute_path(proc, user_witness, witness);
         if (status != sx::kStatusOk) return sx::negative_error(status);
-        const vfs::Vnode* copy = vfs::open(proc.credentials, witness, 0, 0);
-        if (!copy) return -vfs::last_error();
+        vfs::Vnode* copy = nullptr;
+        found = vfs::open(proc.credentials, witness, 0, 0, copy);
+        if (found != 0) return -found;
         if (copy == node || file_revision(*copy) != revisions[1]) return -SX_EBUSY;
     }
     // The checks and the normal permission-checked removal share the kernel lock.
@@ -588,11 +673,8 @@ int native_set_file_size(Process& proc, uint64_t handle, uint64_t size) {
     if (!vfs::path_of(*file->node, path, path.capacity())) {
         return sx::negative_error(SX_EBADF);
     }
-    if (!vfs::truncate(proc.credentials, path, static_cast<size_t>(size))) {
-        const int error = vfs::last_error();
-        return sx::negative_error(static_cast<sx_status>(error != 0 ? error : SX_EIO));
-    }
-    return 0;
+    const int truncated = vfs::truncate(proc.credentials, path, static_cast<size_t>(size));
+    return truncated == 0 ? 0 : sx::negative_error(static_cast<sx_status>(truncated));
 }
 
 int native_query_file(Process& proc, uint64_t handle, uint64_t user_out, size_t size) {
@@ -633,6 +715,14 @@ int native_set_file_mode(Process& proc, uint64_t handle, uint64_t mode) {
     }
     // POSIX's fchmod underneath: the owner's check and the volume's store.
     return process::fchmod_fd(proc, handle, static_cast<uint16_t>(mode));
+}
+
+int native_set_file_time(Process& proc, uint64_t handle, uint64_t mtime) {
+    if (file_handle(proc, handle, object::access_query) == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    // POSIX's futimens underneath: the owner's check and the volume's store.
+    return process::set_mtime_fd(proc, handle, mtime);
 }
 
 int native_query_file_id(Process& proc, uint64_t handle, uint64_t user_out, size_t size) {
@@ -2126,6 +2216,18 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             return context;
         case SXN_SYS_SET_FILE_MODE:
             context->rax = static_cast<uint64_t>(native_set_file_mode(*caller, context->rdi, context->rsi));
+            return context;
+        case SXN_SYS_READ_LINK:
+            context->rax = static_cast<uint64_t>(native_read_link(*caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx)));
+            return context;
+        case SXN_SYS_MAKE_LINK:
+            context->rax = static_cast<uint64_t>(native_make_link(*caller, context->rdi, context->rsi));
+            return context;
+        case SXN_SYS_QUERY_LINK:
+            context->rax = static_cast<uint64_t>(native_query_link(*caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx)));
+            return context;
+        case SXN_SYS_SET_FILE_TIME:
+            context->rax = static_cast<uint64_t>(native_set_file_time(*caller, context->rdi, context->rsi));
             return context;
         case SXN_SYS_QUERY_FILE_ID:
             context->rax = static_cast<uint64_t>(native_query_file_id(*caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx)));

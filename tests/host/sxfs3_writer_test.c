@@ -18,6 +18,9 @@
  *                      directories) leave the volume valid
  *   writer-large       offsets past 4 GiB (read back through the library;
  *                      the validator would checksum gigabytes of zeros)
+ *   writer-held        files unlinked or replaced while a holder has them:
+ *                      kept on the orphan list, readable and writable, freed
+ *                      by sxfs3_release or by the open after a power cut
  *   power cuts         a workload recorded write by write; every prefix of
  *                      it, and reordered tails within an ordering point,
  *                      must validate as the state after some prefix of the
@@ -606,6 +609,28 @@ static void verify(struct world* w, const char* name) {
             }
         }
     }
+    /* libsxfs3's own check must agree: nothing wrong, the same inodes. */
+    {
+        struct sxfs3_backend b = backend_of(&w->dev);
+        struct sxfs3_volume* ro = NULL;
+        struct sxfs3_check_report check;
+        char inodes[48];
+        if (sxfs3_open(&b, 0, &ro, NULL) != SXFS3_OK || sxfs3_check(ro, &check) != SXFS3_OK) {
+            fail("%s: sxfs3_check did not run", name);
+        } else {
+            snprintf(inodes, sizeof(inodes), "inodes %" PRIu64, check.inodes);
+            if (check.leaked || check.lost || check.double_claimed || check.unreachable || check.bad ||
+                check.unreadable_dirs || check.orphans || strcmp(find_line(&report, "inodes "), inodes) != 0) {
+                fail("%s: sxfs3_check: %s, leaked %" PRIu64 ", lost %" PRIu64 ", double %" PRIu64
+                     ", unreachable %" PRIu64 ", bad %" PRIu64 ", unreadable %" PRIu64 ", orphans %" PRIu64,
+                     name, inodes, check.leaked, check.lost, check.double_claimed, check.unreachable, check.bad,
+                     check.unreadable_dirs, check.orphans);
+            }
+        }
+        if (ro != NULL) {
+            sxfs3_close(ro);
+        }
+    }
     if (out_dir != NULL) {
         char path[4096];
         snprintf(path, sizeof(path), "%s/%s.img", out_dir, name);
@@ -1178,6 +1203,149 @@ static void scenario_large(void) {
     world_end(&w);
 }
 
+/* Files unlinked while held: the holder callback keeps them on the orphan
+ * list with their contents until sxfs3_release, and a writable open after a
+ * power cut frees them. */
+struct held_set {
+    uint64_t ino[4];
+    int count;
+};
+
+static int held_fn(void* cookie, uint64_t ino) {
+    const struct held_set* set = cookie;
+    for (int i = 0; i < set->count; ++i) {
+        if (set->ino[i] == ino) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void expect_counts(const char* name, const uint8_t* data, uint64_t blocks, const char* orphans) {
+    struct sxfs3_text report = {0};
+    const char* why = NULL;
+    sxfs3_validate(data, blocks, &report, &why);
+    if (report.count == 0 || strcmp(report.lines[0], "verdict ok") != 0 ||
+        strcmp(find_line(&report, "orphans "), orphans) != 0 ||
+        strcmp(find_line(&report, "leaked "), "leaked 0") != 0 ||
+        strcmp(find_line(&report, "unreachable "), "unreachable 0") != 0) {
+        fail("%s: %s, %s, %s (%s), wanted %s", name, report.count ? report.lines[0] : "-",
+             find_line(&report, "orphans "), find_line(&report, "leaked "), why ? why : "", orphans);
+    }
+    sxfs3_text_free(&report);
+}
+
+/* sxfs3_check finds what is wrong: a block marked used that nothing owns. */
+static void scenario_check_finds(void) {
+    struct world w;
+    world_begin(&w, SXFS3_MIN_TOTAL_BLOCKS, 0);
+    w_create(&w, "/x", 0644, 0, 0);
+    w_fill(&w, "/x", 0, 3 * BS, 4);
+    CHECK(sxfs3_close(w.v));
+    w.v = NULL;
+    /* Mark the last free block of group 0 used behind the library's back, with
+     * the bitmap's checksum and the group's count made to agree. */
+    struct sxfs3_superblock sb;
+    memcpy(&sb, w.dev.data, sizeof(sb));
+    struct sxfs3_group_desc* gd = (struct sxfs3_group_desc*)(w.dev.data + sb.gdt_block * BS);
+    uint8_t* bitmap = w.dev.data + gd->block_bitmap * BS;
+    uint32_t last = sxfs3_group_blocks(sb.total_blocks, 0) - 1u;
+    while (last > 0 && ((bitmap[last / 8u] >> (last % 8u)) & 1u)) {
+        --last;
+    }
+    bitmap[last / 8u] |= (uint8_t)(1u << (last % 8u));
+    const uint32_t seed = sxfs3_volume_seed(&sb);
+    gd->bitmap_checksum = sxfs3_bitmap_checksum(seed, bitmap);
+    gd->free_blocks -= 1u;
+    gd->largest_free_run = 0;
+    gd->checksum = sxfs3_group_desc_checksum(seed, 0, gd);
+    struct sxfs3_backend b = backend_of(&w.dev);
+    struct sxfs3_volume* ro = NULL;
+    struct sxfs3_check_report check;
+    CHECK(sxfs3_open(&b, 0, &ro, NULL));
+    CHECK(sxfs3_check(ro, &check));
+    if (check.leaked != 1 || check.lost != 0 || check.bad != 0 || check.inodes != 2) {
+        fail("writer-check: leaked %" PRIu64 ", lost %" PRIu64 ", bad %" PRIu64 ", inodes %" PRIu64, check.leaked,
+             check.lost, check.bad, check.inodes);
+    }
+    sxfs3_close(ro);
+    printf("writer-check: %s\n", failures == 0 ? "ok" : "checked");
+    world_end(&w);
+}
+
+static void scenario_held(void) {
+    struct world w;
+    world_begin(&w, 8192, 0);
+    w_create(&w, "/keep", 0644, 0, 0);
+    w_fill(&w, "/keep", 0, 50000, 7);
+    w_create(&w, "/inline", 0644, 0, 0);
+    w_write(&w, "/inline", 0, "small and inline", 16);
+    w_create(&w, "/other", 0644, 0, 0);
+    w_write(&w, "/other", 0, "replacement", 11);
+    w_create(&w, "/plain", 0644, 0, 0);
+    w_fill(&w, "/plain", 0, 9000, 2);
+
+    struct held_set set = {{0}, 0};
+    const uint64_t keep = ino_of(&w, "/keep");
+    const uint64_t inline_ino = ino_of(&w, "/inline");
+    set.ino[set.count++] = keep;
+    set.ino[set.count++] = inline_ino;
+    sxfs3_set_holder(w.v, held_fn, &set);
+
+    w_unlink(&w, "/keep");             /* held: kept */
+    w_rename(&w, "/other", "/inline"); /* replaces a held file: kept */
+    w_unlink(&w, "/plain");            /* not held: freed now */
+    EXPECT_RC(sxfs3_release(w.v, ino_of(&w, "/inline")), SXFS3_ERR_INVALID);
+
+    /* The kept files read and write by inode number. */
+    uint8_t* want = xmalloc(50000);
+    uint8_t* got = xmalloc(50000);
+    pattern(want, 50000, 7);
+    size_t n = 0;
+    CHECK(sxfs3_read(w.v, keep, 0, got, 50000, &n));
+    if (n != 50000 || memcmp(got, want, 50000) != 0) {
+        fail("writer-held: an unlinked, held file does not read back");
+    }
+    CHECK(sxfs3_write(w.v, keep, 60000, "more", 4));
+    struct sxfs3_stat st;
+    CHECK(sxfs3_stat(w.v, keep, &st));
+    if (st.link_count != 0 || st.size != 60004) {
+        fail("writer-held: kept file has %u links, size %" PRIu64, st.link_count, st.size);
+    }
+    CHECK(sxfs3_read(w.v, inline_ino, 0, got, 64, &n));
+    if (n != 16 || memcmp(got, "small and inline", 16) != 0) {
+        fail("writer-held: the replaced, held file does not read back");
+    }
+    free(want);
+    free(got);
+
+    /* On the medium: two orphans. A power cut here leaves them to the next
+     * writable open, which frees both. */
+    CHECK(sxfs3_sync(w.v));
+    expect_counts("writer-held (synced)", w.dev.data, w.dev.blocks, "orphans 2");
+    struct device cut;
+    device_init(&cut, w.dev.blocks);
+    memcpy(cut.data, w.dev.data, (size_t)w.dev.blocks * BS);
+    struct sxfs3_backend b = backend_of(&cut);
+    struct sxfs3_volume* after = NULL;
+    struct sxfs3_open_report report;
+    CHECK(sxfs3_open(&b, SXFS3_OPEN_WRITE, &after, &report));
+    if (report.orphans_freed != 2) {
+        fail("writer-held: the open after a cut freed %u orphans, expected 2", report.orphans_freed);
+    }
+    CHECK(sxfs3_close(after));
+    expect_counts("writer-held (after a cut)", cut.data, cut.blocks, "orphans 0");
+    device_free(&cut);
+
+    /* The holder lets go. */
+    CHECK(sxfs3_release(w.v, keep));
+    CHECK(sxfs3_release(w.v, inline_ino));
+    sxfs3_set_holder(w.v, NULL, NULL);
+    read_back(&w, "writer-held");
+    verify(&w, "writer-held");
+    world_end(&w);
+}
+
 /* ===================================================================== */
 /* Power cuts                                                             */
 /* ===================================================================== */
@@ -1487,6 +1655,8 @@ int main(int argc, char** argv) {
     scenario_multigroup();
     scenario_full();
     scenario_large();
+    scenario_held();
+    scenario_check_finds();
     scenario_power_cuts();
     if (manifest != NULL) {
         fclose(manifest);

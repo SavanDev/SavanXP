@@ -115,6 +115,11 @@ struct Driver {
     // through it until release() is called. Only passed to a driver that has
     // release; without one the VFS refuses to unlink a held file (EBUSY).
     Status (*unlink)(vfs::Vnode& node, bool keep_open);
+    // Removes one name of a file that has another (VFS-B, hard links): the
+    // name at `removed_path` goes, and `kept_path` names the file afterwards.
+    // The file itself stays. nullptr: the format has one name per file, and
+    // the VFS never publishes a second one for it.
+    Status (*unlink_name)(vfs::Vnode& node, const char* removed_path, const char* kept_path) = nullptr;
     // The directory is empty (the VFS checked).
     Status (*remove_directory)(vfs::Vnode& node);
     // Re-reads size and writability into a vnode about to be used.
@@ -183,6 +188,19 @@ struct Driver {
     // driver is called, so a driver never sees an offset it would have to
     // narrow (docs/kernel/FILESYSTEMS.md, "Capacity").
     uint64_t max_file_size = 0;
+    // Records a new modification time (seconds since 1970 UTC) for a vnode
+    // the driver published, file or directory; the VFS has checked the caller
+    // owns it. nullptr: the format keeps none it can change, and the VFS
+    // refuses (EROFS).
+    Status (*set_mtime)(vfs::Vnode& node, uint64_t mtime) = nullptr;
+    // Symbolic links (docs/kernel/FILESYSTEMS.md). read_link copies the
+    // target of a link the driver published (vfs::install_volume_symlink)
+    // into `out`, at most `capacity` bytes, and says how long it is.
+    // create_symlink makes one at `path`, owned as `owner` says, and publishes
+    // it. nullptr: the format has none (creating one is EPERM).
+    Status (*read_link)(vfs::Vnode& node, char* out, size_t capacity, size_t& length) = nullptr;
+    Status (*create_symlink)(VolumeId volume, const char* path, const char* target, const vfs::Ownership& owner,
+                             vfs::Vnode*& created) = nullptr;
 };
 
 // The driver's max_file_size, with 0 read as the 32-bit default.

@@ -1,9 +1,10 @@
 /*
  * sxfs3_validator.c -- the C validator of SxFS v3 volumes (sxfs3_validator.h).
  *
- * It holds the whole image and a byte per block in memory, which is right for
- * test images and wrong for a real volume; libsxfs3's own checker, when there
- * is one, is the scalable version.
+ * It reads the whole image from memory and keeps a byte per block. The tests
+ * hand it a copy; sxfs-cli check hands it a private mapping of the image file
+ * (sxfs3_validate_in_place), so the journal replay never reaches the file and
+ * only the blocks it reads are paged in.
  */
 #define _GNU_SOURCE
 #include "sxfs3_validator.h"
@@ -386,8 +387,12 @@ static uint32_t content_crc(struct vctx* c, struct vinode* vi) {
     return crc;
 }
 
+/* Paths are bounded by the 4096 bytes the VFS allows; the walker refuses
+ * deeper ones rather than truncate them. */
+#define VPATH_MAX 4096u
+
 static void emit(struct vctx* c, const char* path, struct vinode* vi) {
-    char line[1400];
+    char line[VPATH_MAX + 256u];
     const uint32_t type = sxfs3_mode_type(vi->rec.mode);
     char crc[16] = "-";
     if (type != SXFS3_MODE_DIRECTORY) {
@@ -471,12 +476,18 @@ static int walk_leaf(struct vctx* c, struct vinode* dir, const char* path, uint6
         if (record->type != sxfs3_dirent_type_of(target->rec.mode)) {
             return FAIL(c, "an entry whose type is not its inode's");
         }
-        char child[1400];
-        if (strlen(path) + record->name_length + 2u > sizeof(child)) {
+        char child[VPATH_MAX];
+        const size_t parent_length = strlen(path);
+        if (parent_length + record->name_length + 2u > sizeof(child)) {
             return FAIL(c, "a path too deep for the walker");
         }
-        snprintf(child, sizeof(child), "%s%s%.*s", path, strcmp(path, "/") == 0 ? "" : "/", (int)record->name_length,
-                 name);
+        memcpy(child, path, parent_length);
+        size_t at = parent_length;
+        if (strcmp(path, "/") != 0) {
+            child[at++] = '/';
+        }
+        memcpy(child + at, name, record->name_length);
+        child[at + record->name_length] = '\0';
         if (record->type == SXFS3_DT_DIRECTORY) {
             if (target->reached) {
                 return FAIL(c, "a directory with two names");
@@ -672,13 +683,13 @@ static int line_order(const void* a, const void* b) {
     return strcmp(*(char* const*)a, *(char* const*)b);
 }
 
-/* Validates an image and appends its report to `out`. */
-void sxfs3_validate(const uint8_t* data, uint64_t blocks, struct sxfs3_text* out, const char** why) {
+/* Validates the image at `work`, replaying its journal into it, and appends
+ * the report to `out`. `owned` says whether `work` is a copy to free. */
+static void validate(uint8_t* work, int owned, uint64_t blocks, struct sxfs3_text* out, const char** why) {
     struct vctx context;
     struct vctx* c = &context;
     memset(c, 0, sizeof(*c));
-    c->img = xcalloc(blocks, BS);
-    memcpy(c->img, data, blocks * BS);
+    c->img = work;
     c->img_blocks = blocks;
     const char* verdict = NULL;
 
@@ -856,7 +867,19 @@ done : {
     }
     free(c->inodes);
     free(c->claimed);
-    free(c->img);
+    if (owned) {
+        free(c->img);
+    }
+}
+
+void sxfs3_validate(const uint8_t* data, uint64_t blocks, struct sxfs3_text* out, const char** why) {
+    uint8_t* copy = xcalloc(blocks, BS);
+    memcpy(copy, data, blocks * BS);
+    validate(copy, 1, blocks, out, why);
+}
+
+void sxfs3_validate_in_place(uint8_t* data, uint64_t blocks, struct sxfs3_text* out, const char** why) {
+    validate(data, 0, blocks, out, why);
 }
 
 void sxfs3_text_add(struct sxfs3_text* text, const char* line) {

@@ -151,6 +151,18 @@ enum savanxp_syscall_number {
      * older STAT and STAT_EX answer -EOVERFLOW for a file past 4 GiB - 1. */
     SAVANXP_SYS_STAT64 = 83,
     SAVANXP_SYS_FSTAT64 = 84,
+    /* FUTIMES(fd, mtime): the modification time of an open file or
+     * directory, seconds since 1970 UTC. Its owner or the system; as SUN's
+     * SXN_SYS_SET_FILE_TIME. 0, -EBADF, -EPERM, -EROFS. */
+    SAVANXP_SYS_FUTIMES = 85,
+    /* Symbolic links (docs/kernel/FILESYSTEMS.md). READLINK(path, buffer,
+     * capacity): the target, no terminator; its length, -EINVAL for a path
+     * that is no link. SYMLINK(target, path): a link at path, owned by the
+     * caller; -EEXIST, -EPERM on a format with none. LSTAT64(path, stat): as
+     * STAT64, a link described as itself. */
+    SAVANXP_SYS_READLINK = 86,
+    SAVANXP_SYS_SYMLINK = 87,
+    SAVANXP_SYS_LSTAT64 = 88,
 };
 enum savanxp_identity_field {
     SAVANXP_IDENTITY_UID = 0,
@@ -166,6 +178,7 @@ enum savanxp_mode_bits {
     SAVANXP_S_IFMT = 0170000u,
     SAVANXP_S_IFREG = 0100000u,
     SAVANXP_S_IFDIR = 0040000u,
+    SAVANXP_S_IFLNK = 0120000u,
     SAVANXP_S_IFCHR = 0020000u,
     SAVANXP_S_IFIFO = 0010000u,
     SAVANXP_S_IFSOCK = 0140000u,

@@ -146,7 +146,8 @@ def make_smoke_copy(source: Path, destination: Path, sxfs_cli: Path) -> None:
 
 
 def run_qmp_callback(callback: Path, qmp_path: Path, log_dir: Path, run_tag: str, usb_host: str,
-                     disk_image: Path, limit: float = 60.0, tls_port: int = 0) -> None:
+                     disk_image: Path, limit: float = 60.0, tls_port: int = 0,
+                     sxfs3_image: Path | None = None, sxfs_cli: Path | None = None) -> None:
     """Run a port-owned one-shot QMP action at the guest ready token."""
     output_dir = log_dir / f"{run_tag}-callback"
     command = [
@@ -167,6 +168,9 @@ def run_qmp_callback(callback: Path, qmp_path: Path, log_dir: Path, run_tag: str
         SAVANXP_SMOKE_USB_BUS=usb_host_devices(usb_host)[1],
         SAVANXP_SMOKE_DISK_IMAGE=str(disk_image),
         SAVANXP_SMOKE_TLS_PORT=str(tls_port),
+        # The SxFS v3 disk of a scenario that has one, and the tool to check it.
+        SAVANXP_SMOKE_SXFS3_IMAGE=str(sxfs3_image or ""),
+        SAVANXP_SMOKE_SXFS_CLI=str(sxfs_cli or ""),
     )
     try:
         result = subprocess.run(
@@ -258,6 +262,8 @@ def main() -> int:
     parser.add_argument("--second-ahci", action="store_true",
                         help="Put the extra disks on a second AHCI controller instead of "
                              "the board's: a machine with two HBAs.")
+    parser.add_argument("--sxfs3-disk-mib", type=int, default=0,
+                        help="attach an SxFS v3 disk of this size, made with sxfs-cli and checked with it after the run")
     parser.add_argument("--fat-disk-mib", type=int, default=0,
                         help="Attach a FAT disk of this size (serial SXFAT0), built by "
                              "--fat-image with /hello.txt on it: Disk Management's.")
@@ -453,6 +459,28 @@ def main() -> int:
         subprocess.run([tool, "create", str(fat_disk), str(args.fat_disk_mib)], check=True)
         subprocess.run([tool, "put", str(fat_disk), str(hello), "/hello.txt"], check=True)
         extra_disks = extra_disks + ((fat_disk, "SXFAT0"),)
+    sxfs3_disk: Path | None = None
+    if args.sxfs3_disk_mib > 0:
+        cli = str(args.sxfs_cli.resolve())
+        sxfs3_disk = log_dir / f"{run_tag}.sxfs3.img"
+        stage = log_dir / f"{run_tag}.sxfs3-stage"
+        sxfs3_disk.unlink(missing_ok=True)
+        shutil.rmtree(stage, ignore_errors=True)
+        stage.mkdir(parents=True)
+        (stage / "hello.txt").write_text("sxfs3-hello\n")
+        (stage / "digits.txt").write_text("".join(str(i % 10) for i in range(100000)))
+        (stage / "manifest.txt").write_text(
+            f"file\thello.txt\t{stage / 'hello.txt'}\n"
+            f"file\tdir/digits.txt\t{stage / 'digits.txt'}\n"
+            "owner\tdir/digits.txt\t1000\t100\t100640\n"
+            "symlink\tdir/link\tdigits.txt\n"
+            "link\tdir/hard.txt\thello.txt\n"
+            "link\tother-hard.txt\thello.txt\n")
+        subprocess.run([cli, "create", "--v3", str(sxfs3_disk), str(args.sxfs3_disk_mib * 2048)],
+                       check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([cli, "apply", str(sxfs3_disk), str(stage / "manifest.txt")], check=True)
+        shutil.rmtree(stage, ignore_errors=True)
+        extra_disks = extra_disks + ((sxfs3_disk, "SXFS3D0"),)
     usb_stick: Path | None = None
     if args.usb_stick_mib > 0:
         if args.fat_image is None:
@@ -612,6 +640,7 @@ def main() -> int:
                                         run_qmp_callback(
                                             args.qmp_callback.resolve(), qmp_path, log_dir, run_tag,
                                             args.usb_host, run_disk, max(60.0, deadline - time.monotonic()), tls_port,
+                                            sxfs3_disk, args.sxfs_cli.resolve(),
                                         )
                                     else:
                                         with QmpClient(qmp_path) as client:
@@ -677,6 +706,16 @@ def main() -> int:
         if not verify_image(run_disk, args.sxfs_cli.resolve()):
             status = 1
             reason = "Xeyes runtime disappeared after guest restart"
+    if status == 0 and sxfs3_disk is not None:
+        # What the guest left on the v3 disk, judged by the host's validator.
+        checked = subprocess.run([str(args.sxfs_cli.resolve()), "check", str(sxfs3_disk)],
+                                 text=True, capture_output=True, check=False)
+        print(checked.stdout.strip(), flush=True)
+        if checked.returncode != 0:
+            status = 1
+            reason = f"sxfs-cli check refused the v3 disk: {checked.stderr.strip()}"
+    if sxfs3_disk is not None and status == 0:
+        sxfs3_disk.unlink(missing_ok=True)
     run_disk.unlink(missing_ok=True)
     blank_disk.unlink(missing_ok=True)
     if usb_stick is not None:

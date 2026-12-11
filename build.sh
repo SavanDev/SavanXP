@@ -27,6 +27,7 @@ QEMU_DISK_OPTION=()
 QEMU_DISK_WRITE=0
 PREPARE_DISK_OPTION=()
 PREPARE_ERASE=()
+MIGRATE_OPTIONS=()
 SMOKE_SCENARIO=""
 SMOKE_TIMEOUT=120
 SMOKE_TIMEOUT_SET=0
@@ -150,6 +151,10 @@ while [[ $# -gt 0 ]]; do
             SMOKE_GPU_SOAK_ITERATIONS=$2
             shift 2
             ;;
+        --accept-findings)
+            MIGRATE_OPTIONS+=(--accept-findings)
+            shift
+            ;;
         --list)
             SMOKE_LIST=1
             shift
@@ -272,6 +277,7 @@ SMOKE_REQUIRES_VIRTIO=False
 SMOKE_NO_DISK=False
 SMOKE_EXTRA_DISK_MIB=0
 SMOKE_FAT_DISK_MIB=0
+SMOKE_SXFS3_DISK_MIB=0
 if [[ "$COMMAND" == smoke ]]; then
     [[ -n "$SMOKE_SCENARIO" ]] || SMOKE_SCENARIO=smoke
     if [[ -n "$SMOKE_COMMAND_OVERRIDE" ]]; then
@@ -309,6 +315,7 @@ if [[ "$COMMAND" == smoke ]]; then
         SMOKE_EXTRA_DISK_MIB=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field extra_disk_mib)
         SMOKE_SECOND_AHCI=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field second_ahci)
         SMOKE_FAT_DISK_MIB=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field fat_disk_mib)
+        SMOKE_SXFS3_DISK_MIB=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field sxfs3_disk_mib)
         SMOKE_USB=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field usb)
         SMOKE_USB_STICK_MIB=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field usb_stick_mib)
         SMOKE_NO_PS2=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field no_ps2)
@@ -355,7 +362,7 @@ if [[ "$COMMAND" != smoke && -n "$SMOKE_GPU_SOAK_ITERATIONS" ]]; then
 fi
 
 case "$COMMAND" in
-    build|configure|kernel|userland|iso|prepare-disk|update-disk|run|debug|smoke|test|clean) ;;
+    build|configure|kernel|userland|iso|prepare-disk|update-disk|migrate-disk|rollback-disk|run|debug|smoke|test|clean) ;;
     *)
         echo "build.sh: unknown command '$COMMAND'" >&2
         exit 2
@@ -658,6 +665,7 @@ case "$COMMAND" in
             build_target savanxp_fat_image
             SMOKE_ARGS+=(--fat-disk-mib "$SMOKE_FAT_DISK_MIB" --fat-image "$OUTPUT_ROOT/tools/fat-image")
         fi
+        [[ "$SMOKE_SXFS3_DISK_MIB" == 0 ]] || SMOKE_ARGS+=(--sxfs3-disk-mib "$SMOKE_SXFS3_DISK_MIB")
         [[ "$SMOKE_USB" == True || "$USB" == ON ]] && SMOKE_ARGS+=(--usb --usb-pointer "$SMOKE_USB_POINTER")
         [[ "$SMOKE_NO_PS2" == True ]] && SMOKE_ARGS+=(--no-ps2)
         [[ "$SMOKE_USB_HUB" == True ]] && SMOKE_ARGS+=(--usb-hub)
@@ -724,6 +732,19 @@ case "$COMMAND" in
         configure
         build_target savanxp_tests
         run_ctest ctest ctest.log
+        ;;
+    migrate-disk)
+        # Explicit only: build never changes an existing image's format
+        # (docs/fs/SXFS_MIGRATION.md). The v2 original stays as
+        # disk.img.v2-backup for rollback-disk.
+        configure
+        build_target savanxp_sxfs_cli
+        exec python3 "$ROOT/tools/migrate_disk.py" --image "$OUTPUT_ROOT/disk.img" \
+            --cli "$OUTPUT_ROOT/tools/sxfs-cli" "${MIGRATE_OPTIONS[@]}"
+        ;;
+    rollback-disk)
+        exec python3 "$ROOT/tools/migrate_disk.py" --image "$OUTPUT_ROOT/disk.img" \
+            --cli "$OUTPUT_ROOT/tools/sxfs-cli" --rollback
         ;;
     clean)
         # CMake removes generated outputs it owns, but the persistent image is
