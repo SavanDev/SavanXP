@@ -59,6 +59,10 @@ long savanxp_fchmod(int fd, unsigned long permissions);
 /* The modification time of an open file or directory, seconds since 1970
  * UTC (SAVANXP_SYS_FUTIMES). 0 or -errno. */
 long savanxp_futimes(int fd, unsigned long long mtime);
+/* A read or a write at `offset`, the descriptor's own offset untouched
+ * (SAVANXP_SYS_PREAD, PWRITE). The bytes moved, or -errno. */
+long savanxp_pread(int fd, void* buffer, unsigned long count, long long offset);
+long savanxp_pwrite(int fd, const void* buffer, unsigned long count, long long offset);
 /* Symbolic links: the target (no terminator; its length), a new link, and
  * stat of a link itself. 0 or a length, or -errno. */
 long savanxp_readlink(const char* path, char* buffer, unsigned long capacity);

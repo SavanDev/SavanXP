@@ -103,6 +103,26 @@ int native_read(Thread& self, uint64_t handle, uint64_t user_buffer, size_t coun
     return kBlockedResult;
 }
 
+// SXN_SYS_READ_FILE_AT / WRITE_FILE_AT: a read or write at `position` that
+// leaves the handle's offset alone (docs/kernel/KERNEL_NATIVE_API.md, slice
+// 38). The handle needs the access the plain call needs; `append` says what
+// a write does on a handle opened for append (sx::AppendHandle).
+int native_transfer_at(Process& proc, uint64_t handle, uint64_t user_buffer, size_t count, uint64_t position,
+                       bool write, sx::AppendHandle append) {
+    object::IoObject* file =
+        detail::fd_to_io_object(proc, handle, write ? object::access_write : object::access_read);
+    if (file == nullptr || (file->open_flags & (write ? open_write : open_read)) == 0) {
+        return sx::negative_error(SX_EBADF);
+    }
+    if (count != 0 && !sx::validate_user_range(user_buffer, count, !write)) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    const size_t capped = count < sx::kMaxIoCount ? count : sx::kMaxIoCount;
+    const sx::IoResult result = write ? sx::write_file_at(proc, *file, position, user_buffer, capped, append)
+                                      : sx::read_file_at(proc, *file, position, user_buffer, capped);
+    return sx::io_result_value(result);
+}
+
 int native_write(Thread& self, uint64_t handle, uint64_t user_buffer, size_t count, bool may_block = true) {
     Process& proc = *self.process;
     object::IoObject* file = detail::fd_to_io_object(proc, handle, object::access_write);
@@ -1494,6 +1514,11 @@ int native_read_handle(Thread& self, uint64_t handle, uint64_t user_buffer, size
     return native_read(self, handle, user_buffer, count);
 }
 
+int native_transfer_at_handle(Process& proc, uint64_t handle, uint64_t user_buffer, size_t count,
+                              uint64_t position, bool write, sx::AppendHandle append) {
+    return native_transfer_at(proc, handle, user_buffer, count, position, write, append);
+}
+
 int set_file_size_handle(Process& proc, uint64_t handle, uint64_t size) {
     return native_set_file_size(proc, handle, size);
 }
@@ -2196,6 +2221,12 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             return context;
         case SXN_SYS_SEEK_FILE:
             context->rax = static_cast<uint64_t>(native_seek_file(*caller, context->rdi, context->rsi, context->rdx));
+            return context;
+        case SXN_SYS_READ_FILE_AT:
+        case SXN_SYS_WRITE_FILE_AT:
+            context->rax = static_cast<uint64_t>(native_transfer_at(*caller, context->rdi, context->rsi,
+                static_cast<size_t>(context->rdx), context->r10, context->rax == SXN_SYS_WRITE_FILE_AT,
+                sx::AppendHandle::write_at_position));
             return context;
         case SXN_SYS_WRITE_IF_UNCHANGED:
             context->rax = native_write_if_unchanged(*self, context->rdi, context->rsi, context->rdx, context->r10);

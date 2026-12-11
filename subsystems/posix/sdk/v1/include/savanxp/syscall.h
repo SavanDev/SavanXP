@@ -163,6 +163,12 @@ enum savanxp_syscall_number {
     SAVANXP_SYS_READLINK = 86,
     SAVANXP_SYS_SYMLINK = 87,
     SAVANXP_SYS_LSTAT64 = 88,
+    /* PREAD/PWRITE(fd, buffer, count, offset): read or write at offset,
+     * leaving the descriptor's offset where it was; as SUN's
+     * SXN_SYS_READ_FILE_AT and WRITE_FILE_AT. -ESPIPE on a pipe, socket or
+     * device, -EINVAL for a negative offset. */
+    SAVANXP_SYS_PREAD = 89,
+    SAVANXP_SYS_PWRITE = 90,
 };
 enum savanxp_identity_field {
     SAVANXP_IDENTITY_UID = 0,

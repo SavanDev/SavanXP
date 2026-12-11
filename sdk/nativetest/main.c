@@ -2679,6 +2679,91 @@ static const char g_exclusive_path[] = "/users/native-exclusive-race";
 static volatile uint32_t g_exclusive_go;
 static long g_exclusive_results[SXN_EXCLUSIVE_THREADS];
 
+/* Positioned I/O (slice 38): reads and writes at a position leave the
+ * handle's own where it was, and threads sharing one handle each read their
+ * own part of the file at once. */
+#define SXN_AT_THREADS 4
+#define SXN_AT_PART 1500
+static long g_at_handle;
+static char g_at_parts[SXN_AT_THREADS][SXN_AT_PART];
+static long g_at_results[SXN_AT_THREADS];
+
+static void at_reader(void* argument) {
+    const long index = (long)argument;
+
+    g_at_results[index] = sxn_read_at(g_at_handle, g_at_parts[index], SXN_AT_PART, (uint64_t)(index * SXN_AT_PART));
+    sxn_thread_exit(0);
+}
+
+static void check_positioned_io(void) {
+    static const char path[] = "/users/native-at-test";
+    int32_t handles[SXN_AT_THREADS];
+    int32_t pipe[2];
+    char small[8];
+    long handle;
+    long index;
+
+    handle = sxn_create_file(path, SXN_CREATE_ALWAYS | SXN_CREATE_READ);
+    check(handle >= 0);
+    if (handle < 0) {
+        return;
+    }
+    check(sxn_write(handle, g_big_file, sizeof(g_big_file)) == (long)sizeof(g_big_file));
+    check(sxn_seek_file(handle, 10, SXN_SEEK_START) == 10);
+    check(sxn_write_at(handle, "XYZ", 3, 100) == 3);
+    check(sxn_read_at(handle, small, 3, 100) == 3 && small[0] == 'X' && small[2] == 'Z');
+    check(sxn_read_at(handle, small, 4, 0) == 4 && small[0] == 'a' && small[3] == 'd');
+    check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == 10);
+    check(sxn_read(handle, small, 1) == 1 && small[0] == g_big_file[10]);
+    check(sxn_read_at(handle, small, 8, sizeof(g_big_file) - 2u) == 2);
+    check(sxn_read_at(handle, small, 8, sizeof(g_big_file)) == 0);
+    check(sxn_read_at(handle, small, 1, 0x8000000000000000ull) == -SAVANXP_EINVAL);
+    check(sxn_write_at(handle, g_big_file + 100, 3, 100) == 3);
+    check(sxn_seek_file(handle, 0, SXN_SEEK_CURRENT) == 11);
+    check(sxn_close(handle) == 0);
+    /* On an append handle a positioned write still goes where it asks
+     * (sx::AppendHandle::write_at_position), and the file does not grow. */
+    handle = sxn_open_file(path, SXN_FILE_WRITE | SXN_FILE_APPEND);
+    check(handle >= 0);
+    if (handle >= 0) {
+        struct sxn_file_info info;
+
+        check(sxn_write_at(handle, "QR", 2, 200) == 2);
+        check(sxn_query_file(handle, &info) == 0 && info.size == sizeof(g_big_file));
+        check(sxn_write_at(handle, g_big_file + 200, 2, 200) == 2);
+        check(sxn_close(handle) == 0);
+    }
+
+    g_at_handle = sxn_open_file(path, SXN_FILE_READ);
+    check(g_at_handle >= 0);
+    check(sxn_write_at(g_at_handle, "no", 2, 0) == -SAVANXP_EBADF);
+    for (index = 0; index < SXN_AT_THREADS; ++index) {
+        void* stack = thread_stack();
+
+        g_at_results[index] = -1;
+        check(stack != 0);
+        handles[index] = (int32_t)sxn_thread_create(at_reader, (void*)index, stack, 0);
+        check(handles[index] >= 0);
+    }
+    for (index = 0; index < SXN_AT_THREADS; ++index) {
+        if (handles[index] >= 0) {
+            check(sxn_wait_one(handles[index], 10000) == 0);
+            (void)sxn_close(handles[index]);
+        }
+        check(g_at_results[index] == SXN_AT_PART &&
+              file_bytes_equal(g_at_parts[index], g_big_file + index * SXN_AT_PART, SXN_AT_PART));
+    }
+    check(sxn_seek_file(g_at_handle, 0, SXN_SEEK_CURRENT) == 0);
+    (void)sxn_close(g_at_handle);
+    check(sxn_delete_path(path) == 0);
+
+    check(sxn_pipe_create(pipe) == 0);
+    check(sxn_read_at(pipe[0], small, 1, 0) == -SAVANXP_ESPIPE);
+    check(sxn_write_at(pipe[1], "x", 1, 0) == -SAVANXP_ESPIPE);
+    (void)sxn_close(pipe[0]);
+    (void)sxn_close(pipe[1]);
+}
+
 static void exclusive_creator(void* argument) {
     const long index = (long)argument;
 
@@ -2963,6 +3048,7 @@ static void test_file_listing(void) {
     check(sxn_query_path("/users/native-create-exe", &info) == 0 && (info.mode & 0777u) == 0700u);
     check_exclusive_race();
     check_append();
+    check_positioned_io();
 
     /* A new folder, and a save made safe by a rename over the old file
      * (what SxBASIC's IDE does on New Project and Save). */

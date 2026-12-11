@@ -6,6 +6,7 @@
  *   files links DIR   symbolic links in DIR, made and removed again
  *   files exclusive DIR  O_CREAT | O_EXCL in DIR, its files removed again
  *   files append DIR  O_APPEND in DIR, its file removed again
+ *   files positioned DIR pread and pwrite in DIR, the file removed again
  *
  * Covers open, read, write, writev, lseek, fstat, stat, close, short reads,
  * the end of file, and the errors ENOENT, EBADF and ENOTTY; "links" covers
@@ -13,13 +14,17 @@
  * dangling one, ELOOP and EINVAL; "exclusive" covers O_EXCL with O_CREAT on a
  * new name, an existing file, a directory and a dangling link, and without it;
  * "append" covers O_APPEND through two openings, after a seek, with writev,
- * with O_RDWR, and set and cleared by fcntl F_SETFL.
+ * with O_RDWR, and set and cleared by fcntl F_SETFL;
+ * "positioned" covers pread and pwrite, the offset they leave, the end of
+ * file, pwrite (musl's, through pwritev2) and the bare pwrite64 on an O_APPEND
+ * descriptor, EINVAL, EBADF and ESPIPE.
  */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/uio.h>
 #include <termios.h>
 #include <unistd.h>
@@ -230,11 +235,66 @@ static void append(const char *dir)
     expect(unlink(path) == 0, "unlink");
 }
 
+static void positioned(const char *dir)
+{
+    char path[512], buf[16];
+    int pipe_fds[2];
+    join(path, sizeof path, dir, "vd-at.dat");
+
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    expect(fd >= 0 && write(fd, "0123456789", 10) == 10, "file written");
+    expect(lseek(fd, 2, SEEK_SET) == 2, "seek to 2");
+    expect(pwrite(fd, "AB", 2, 6) == 2, "pwrite at 6");
+    expect(pread(fd, buf, 4, 5) == 4 && memcmp(buf, "5AB8", 4) == 0, "pread sees it");
+    expect(lseek(fd, 0, SEEK_CUR) == 2, "the offset stays at 2");
+    expect(read(fd, buf, 1) == 1 && buf[0] == '2', "read goes on from it");
+    expect(pread(fd, buf, sizeof buf, 8) == 2, "short pread at the end");
+    expect(pread(fd, buf, sizeof buf, 10) == 0, "pread at the end of file");
+    expect(pwrite(fd, "Z", 1, 12) == 1, "pwrite past the end");
+    struct stat st;
+    expect(fstat(fd, &st) == 0 && st.st_size == 13, "the file grew to 13");
+    expect(pread(fd, buf, 3, 10) == 3 && buf[0] == 0 && buf[1] == 0 && buf[2] == 'Z', "the gap reads as zeros");
+    errno = 0;
+    expect(pread(fd, buf, 1, -1) == -1 && errno == EINVAL, "negative offset EINVAL");
+    if (fd >= 0) {
+        close(fd);
+    }
+    fd = open(path, O_RDONLY);
+    errno = 0;
+    expect(fd >= 0 && pwrite(fd, "x", 1, 0) == -1 && errno == EBADF, "pwrite read-only EBADF");
+    if (fd >= 0) {
+        close(fd);
+    }
+    /* musl's pwrite asks pwritev2 for RWF_NOAPPEND, so it writes at its
+     * offset on an O_APPEND descriptor, as POSIX states, where the bare
+     * pwrite64 system call would write at the end. */
+    fd = open(path, O_RDWR | O_APPEND);
+    expect(fd >= 0 && pwrite(fd, "Q", 1, 0) == 1, "pwrite on O_APPEND");
+    expect(fstat(fd, &st) == 0 && st.st_size == 13 && pread(fd, buf, 1, 0) == 1 && buf[0] == 'Q',
+           "it went to its offset");
+    expect(lseek(fd, 0, SEEK_CUR) == 0, "and left the offset");
+    expect(syscall(SYS_pwrite64, fd, "R", 1, 0) == 1, "bare pwrite64 on O_APPEND");
+    expect(fstat(fd, &st) == 0 && st.st_size == 14 && pread(fd, buf, 1, 13) == 1 && buf[0] == 'R' &&
+               pread(fd, buf, 1, 0) == 1 && buf[0] == 'Q',
+           "it went to the end, as Linux does");
+    if (fd >= 0) {
+        close(fd);
+    }
+    expect(pipe(pipe_fds) == 0, "pipe");
+    errno = 0;
+    expect(pread(pipe_fds[0], buf, 1, 0) == -1 && errno == ESPIPE, "pread on a pipe ESPIPE");
+    errno = 0;
+    expect(pwrite(pipe_fds[1], "x", 1, 0) == -1 && errno == ESPIPE, "pwrite on a pipe ESPIPE");
+    close(pipe_fds[0]);
+    close(pipe_fds[1]);
+    expect(unlink(path) == 0, "unlink");
+}
+
 int main(int argc, char **argv)
 {
     char path[512];
     if (argc != 3) {
-        fprintf(stderr, "usage: files write|check|remove|links|exclusive|append DIR\n");
+        fprintf(stderr, "usage: files write|check|remove|links|exclusive|append|positioned DIR\n");
         return 2;
     }
     snprintf(path, sizeof path, "%s/l2-files.dat", argv[2]);
@@ -272,6 +332,8 @@ int main(int argc, char **argv)
         exclusive(argv[2]);
     } else if (strcmp(argv[1], "append") == 0) {
         append(argv[2]);
+    } else if (strcmp(argv[1], "positioned") == 0) {
+        positioned(argv[2]);
     } else if (strcmp(argv[1], "remove") == 0) {
         expect(unlink(path) == 0, "unlink");
         errno = 0;

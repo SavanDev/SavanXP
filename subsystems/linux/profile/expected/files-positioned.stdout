@@ -1,0 +1,23 @@
+file written ok
+seek to 2 ok
+pwrite at 6 ok
+pread sees it ok
+the offset stays at 2 ok
+read goes on from it ok
+short pread at the end ok
+pread at the end of file ok
+pwrite past the end ok
+the file grew to 13 ok
+the gap reads as zeros ok
+negative offset EINVAL ok
+pwrite read-only EBADF ok
+pwrite on O_APPEND ok
+it went to its offset ok
+and left the offset ok
+bare pwrite64 on O_APPEND ok
+it went to the end, as Linux does ok
+pipe ok
+pread on a pipe ESPIPE ok
+pwrite on a pipe ESPIPE ok
+unlink ok
+files positioned ok

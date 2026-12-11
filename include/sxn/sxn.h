@@ -175,6 +175,20 @@ static inline long sxn_seek_file(long handle, int64_t offset, unsigned origin) {
     return sxn_trap(SXN_SYS_SEEK_FILE, (unsigned long)handle, (unsigned long)offset, origin);
 }
 
+/* Reads or writes `count` bytes at `position` from the start of an open
+ * file, leaving its handle's position where it is (SXN_SYS_READ_FILE_AT,
+ * SXN_SYS_WRITE_FILE_AT). The bytes moved, 0 at the end, or -errno: -ESPIPE
+ * for a pipe, socket or device. */
+static inline long sxn_read_at(long handle, void* buffer, unsigned long count, uint64_t position) {
+    return sxn_trap4(SXN_SYS_READ_FILE_AT, (unsigned long)handle, (unsigned long)buffer, count,
+                     (unsigned long)position);
+}
+
+static inline long sxn_write_at(long handle, const void* buffer, unsigned long count, uint64_t position) {
+    return sxn_trap4(SXN_SYS_WRITE_FILE_AT, (unsigned long)handle, (unsigned long)buffer, count,
+                     (unsigned long)position);
+}
+
 /* A live file or directory revision, or a negative error. */
 static inline long sxn_file_revision(long handle) {
     return sxn_trap(SXN_SYS_FILE_REVISION, (unsigned long)handle, 0, 0);

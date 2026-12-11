@@ -23,6 +23,12 @@ constexpr uint64_t kSysStat = 4;
 constexpr uint64_t kSysFstat = 5;
 constexpr uint64_t kSysLstat = 6;
 constexpr uint64_t kSysLseek = 8;
+constexpr uint64_t kSysPread64 = 17;
+constexpr uint64_t kSysPwrite64 = 18;
+// pwritev2 and its one flag SSLX honours: write at the offset given even on
+// an O_APPEND descriptor, which musl's pwrite asks for to follow POSIX.
+constexpr uint64_t kSysPwritev2 = 328;
+constexpr uint64_t kRwfNoAppend = 0x20;
 constexpr uint64_t kSysMmap = 9;
 constexpr uint64_t kSysMprotect = 10;
 constexpr uint64_t kSysMunmap = 11;

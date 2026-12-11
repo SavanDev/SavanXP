@@ -25,6 +25,9 @@ changes not released yet; each released version has its own file in
   Loops end in `ELOOP`. See [`docs/kernel/FILESYSTEMS.md`](docs/kernel/FILESYSTEMS.md#symbolic-links).
 - **A file's modification time can be set:** SUN's `sxn_set_file_time` and POSIX's `futimens` and `utimensat` (SDK 2.1),
   on SxFS v2, v3 and FAT. Copies made by the desktop, Files and `cp` now keep their source's modification time.
+- **Reads and writes at a position that leave a handle's offset alone:** SUN's `sxn_read_at` and `sxn_write_at`, POSIX's
+  `pread` and `pwrite` (SDK 2.1), Linux's `pread64`, `pwrite64` and `pwritev2`; `-ESPIPE` on a pipe, socket or device. See
+  [`docs/kernel/KERNEL_NATIVE_API.md`](docs/kernel/KERNEL_NATIVE_API.md#slice-38-reading-and-writing-at-a-position).
 - **Linux programs can create a file exclusively with `O_CREAT | O_EXCL`:** `-EEXIST` when the name exists, a directory
   or a dangling link included, where SSLX refused the flag with `-EINVAL`.
 

@@ -328,6 +328,11 @@ position starts at 0 and a seek still moves it for reads
 ([the file contract](../kernel/FILESYSTEMS.md#the-file-contract)).
 `sxn_set_file_size` cuts or
 grows a file open for writing and leaves its position unchanged.
+`sxn_read_at` and `sxn_write_at` read and write at a position given in the
+call and leave the handle's own position where it was, so threads sharing a
+handle, or a program that keeps its own positions, need no seek first
+(`-ESPIPE` on a pipe, socket or device); `winhost` serves Win32 file reads
+and writes with them ([slice 38](../kernel/KERNEL_NATIVE_API.md#slice-38-reading-and-writing-at-a-position)).
 `sxn_query_file` answers what
 `sxn_query_path` does for an open handle. `sxn_set_file_mode` changes the
 permission bits of an open file or directory (its owner only, as `fchmod`), and

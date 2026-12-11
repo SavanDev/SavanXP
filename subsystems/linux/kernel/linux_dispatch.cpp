@@ -859,6 +859,109 @@ int64_t linux_ftruncate(process::Process& proc, const process::SavedContext* con
     return process::set_file_size_handle(proc, d->handle_plus_one - 1, context->rsi);
 }
 
+// pread64/pwrite64(fd, buffer, count, offset): at offset, the descriptor's
+// own offset untouched; on an O_APPEND descriptor pwrite64 writes at the end
+// whatever the offset, as Linux does (its man page lists it as a bug).
+// -ESPIPE on a socket, pipe or device, -EINVAL for a negative offset,
+// -EFAULT for a buffer the process cannot reach.
+int64_t linux_transfer_at(process::Process& proc, const process::SavedContext* context, bool write) {
+    if (auto* d = descriptor_of(proc, context->rdi); d && (d->flags & kDescriptorSocket)) {
+        return -abi::kESPIPE;
+    }
+    uint64_t handle = 0;
+    if (!handle_of(proc, context->rdi, handle)) {
+        return -abi::kEBADF;
+    }
+    const int64_t offset = static_cast<int64_t>(context->r10);
+    if (offset < 0) {
+        return -abi::kEINVAL;
+    }
+    size_t count = static_cast<size_t>(context->rdx);
+    if (count > abi::kMaxRwCount) {
+        count = abi::kMaxRwCount;
+    }
+    if (count != 0 && !sx::validate_user_range(context->rsi, count, !write)) {
+        return -abi::kEFAULT;
+    }
+    return process::native_transfer_at_handle(proc, handle, context->rsi, count, static_cast<uint64_t>(offset), write,
+                                              sx::AppendHandle::write_at_end);
+}
+
+// pwritev2(fd, iov, iovcnt, pos_l, pos_h, flags): pwrite64 over a vector,
+// pos_l being the whole offset on x86-64. RWF_NOAPPEND writes at the offset
+// even on an O_APPEND descriptor; without it such a descriptor writes at the
+// end, as pwrite64 does. musl's pwrite is its consumer. Other flags, and an
+// offset of -1 (the descriptor's own), are refused rather than half done.
+int64_t linux_pwritev2(process::Process& proc, const process::SavedContext* context) {
+    if (auto* d = descriptor_of(proc, context->rdi); d && (d->flags & kDescriptorSocket)) {
+        return -abi::kESPIPE;
+    }
+    const uint64_t flags = context->r9;
+    if ((flags & ~abi::kRwfNoAppend) != 0) {
+        report_unsupported(proc, abi::kSysPwritev2, "flag");
+        return -abi::kEOPNOTSUPP;
+    }
+    const int64_t offset = static_cast<int64_t>(context->r10);
+    if (offset == -1) {
+        report_unsupported(proc, abi::kSysPwritev2, "offset -1");
+        return -abi::kEINVAL;
+    }
+    if (offset < 0) {
+        return -abi::kEINVAL;
+    }
+    uint64_t handle = 0;
+    if (!handle_of(proc, context->rdi, handle)) {
+        return -abi::kEBADF;
+    }
+    const uint64_t count = context->rdx;
+    if (count > abi::kIovMax) {
+        return -abi::kEINVAL;
+    }
+    // Every length is checked before a byte moves, as for writev.
+    abi::Iovec iov[32];
+    uint64_t total = 0;
+    for (uint64_t first = 0; first < count; first += 32) {
+        const uint64_t n = count - first < 32 ? count - first : 32;
+        if (!sx::copy_from_user(iov, context->rsi + first * sizeof(abi::Iovec), n * sizeof(abi::Iovec))) {
+            return -abi::kEFAULT;
+        }
+        for (uint64_t index = 0; index < n; ++index) {
+            if (static_cast<int64_t>(iov[index].length) < 0 || iov[index].length > abi::kMaxRwCount - total) {
+                return -abi::kEINVAL;
+            }
+            total += iov[index].length;
+        }
+    }
+    const sx::AppendHandle append =
+        (flags & abi::kRwfNoAppend) != 0 ? sx::AppendHandle::write_at_position : sx::AppendHandle::write_at_end;
+    uint64_t done = 0;
+    for (uint64_t first = 0; first < count; first += 32) {
+        const uint64_t n = count - first < 32 ? count - first : 32;
+        if (!sx::copy_from_user(iov, context->rsi + first * sizeof(abi::Iovec), n * sizeof(abi::Iovec))) {
+            return done != 0 ? static_cast<int64_t>(done) : -abi::kEFAULT;
+        }
+        for (uint64_t index = 0; index < n; ++index) {
+            const size_t length = static_cast<size_t>(iov[index].length);
+            if (length == 0) {
+                continue;
+            }
+            if (!sx::validate_user_range(iov[index].base, length, false)) {
+                return done != 0 ? static_cast<int64_t>(done) : -abi::kEFAULT;
+            }
+            const int result = process::native_transfer_at_handle(
+                proc, handle, iov[index].base, length, static_cast<uint64_t>(offset) + done, true, append);
+            if (result < 0) {
+                return done != 0 ? static_cast<int64_t>(done) : result;
+            }
+            done += static_cast<uint64_t>(result);
+            if (static_cast<size_t>(result) < length) {
+                return static_cast<int64_t>(done);
+            }
+        }
+    }
+    return static_cast<int64_t>(done);
+}
+
 int64_t linux_lseek(process::Process& proc, const process::SavedContext* context) {
     if (auto* d = descriptor_of(proc, context->rdi); d && (d->flags & kDescriptorSocket)) {
         return -abi::kESPIPE;
@@ -3024,6 +3127,13 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
             return context;
         case abi::kSysLseek:
             set_result(context, linux_lseek(proc, context));
+            return context;
+        case abi::kSysPread64:
+        case abi::kSysPwrite64:
+            set_result(context, linux_transfer_at(proc, context, context->rax == abi::kSysPwrite64));
+            return context;
+        case abi::kSysPwritev2:
+            set_result(context, linux_pwritev2(proc, context));
             return context;
         case abi::kSysUnlink:
             set_result(context, linux_unlink(proc, context));

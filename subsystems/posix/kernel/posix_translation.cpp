@@ -547,6 +547,26 @@ int recvfrom_fd(process::Process& proc, uint64_t fd, uint64_t user_buffer, size_
         (file->open_flags & process::open_nonblock) != 0);
 }
 
+int transfer_fd_at(process::Process& proc, uint64_t fd, uint64_t user_buffer, size_t count, int64_t offset,
+                   bool write) {
+    object::IoObject* file =
+        detail::fd_to_io_object(proc, fd, write ? object::access_write : object::access_read);
+    if (file == nullptr || (file->open_flags & (write ? process::open_write : process::open_read)) == 0) {
+        return sx::negative_error(SAVANXP_EBADF);
+    }
+    if (offset < 0) {
+        return sx::negative_error(SAVANXP_EINVAL);
+    }
+    if (count != 0 && !vm::is_user_range_accessible(proc.address_space, user_buffer, count, !write)) {
+        return sx::negative_error(SAVANXP_EINVAL);
+    }
+    const size_t capped = count < sx::kMaxIoCount ? count : sx::kMaxIoCount;
+    const uint64_t position = static_cast<uint64_t>(offset);
+    return sx::io_result_value(write ? sx::write_file_at(proc, *file, position, user_buffer, capped,
+                                                         sx::AppendHandle::write_at_position)
+                                     : sx::read_file_at(proc, *file, position, user_buffer, capped));
+}
+
 int64_t seek_fd(process::Process& proc, uint64_t fd, int64_t offset, uint64_t whence) {
     object::IoObject* file = detail::fd_to_io_object(proc, fd, object::access_query);
     if (file == nullptr || file->kind != process::HandleKind::vnode || file->node == nullptr) {

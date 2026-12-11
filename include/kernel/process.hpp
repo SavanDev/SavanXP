@@ -21,6 +21,10 @@ struct Socket;
 
 namespace elf { struct InterpreterSource; enum class LoadFailure : uint8_t; }
 
+namespace sx {
+enum class AppendHandle; // kernel/sx.hpp
+}
+
 namespace process {
 
 constexpr size_t kMaxProcesses = 64;
@@ -404,6 +408,8 @@ int sendto_fd(Process& proc, uint64_t fd, uint64_t user_buffer, size_t count, ui
 int recvfrom_fd(Process& proc, uint64_t fd, uint64_t user_buffer, size_t count, uint64_t user_address, uint32_t timeout_ms);
 // The new position, 64 bits wide, or a negative errno.
 int64_t seek_fd(Process& proc, uint64_t fd, int64_t offset, uint64_t whence);
+// pread/pwrite: at `offset`, the descriptor's offset untouched.
+int transfer_fd_at(Process& proc, uint64_t fd, uint64_t user_buffer, size_t count, int64_t offset, bool write);
 int unlink_path(Process& proc, const char* path);
 int mkdir_path(Process& proc, const char* path, uint16_t permissions);
 int rmdir_path(Process& proc, const char* path);
@@ -493,6 +499,11 @@ bool handle_is_open(const Process& proc, uint64_t handle);
 // write: the byte count, a negative error, or kBlockedResult when the thread
 // parked on a pipe (the waker completes the call, as for SXN_SYS_READ).
 int native_read_handle(Thread& self, uint64_t handle, uint64_t user_buffer, size_t count);
+// SXN_SYS_READ_FILE_AT / WRITE_FILE_AT on a handle, for the subsystems that
+// translate onto them (Linux pread64, pwrite64), with what a write does on a
+// handle opened for append.
+int native_transfer_at_handle(Process& proc, uint64_t handle, uint64_t user_buffer, size_t count,
+                              uint64_t position, bool write, sx::AppendHandle append);
 // The native SXN_SYS_SET_FILE_SIZE on handle `handle`, published for the Linux
 // layer's ftruncate: 0 or a negative error.
 int set_file_size_handle(Process& proc, uint64_t handle, uint64_t size);

@@ -166,6 +166,19 @@ sx_status open_file(const cred::Credentials& who, const char* path, uint32_t fla
 // is in `proc` and has already been checked.
 IoResult read_file(process::Process& proc, object::IoObject& file, uint64_t user_buffer, size_t count);
 IoResult write_file(process::Process& proc, object::IoObject& file, uint64_t user_buffer, size_t count);
+// The same at `position`, leaving the handle's offset where it is (pread,
+// pwrite): what a reader shared by several threads, or a caller that keeps
+// its own positions, needs. SX_ESPIPE for a pipe, socket or device,
+// SX_EISDIR for a directory, SX_EINVAL for a position past INT64_MAX.
+IoResult read_file_at(process::Process& proc, object::IoObject& file, uint64_t position,
+                      uint64_t user_buffer, size_t count);
+// What a positioned write does on a handle opened for append: SUN and POSIX
+// write at the position asked for, as POSIX states for pwrite; Linux writes
+// at the end, as Linux's own pwrite does. Either way the handle's offset
+// does not move.
+enum class AppendHandle { write_at_position, write_at_end };
+IoResult write_file_at(process::Process& proc, object::IoObject& file, uint64_t position,
+                       uint64_t user_buffer, size_t count, AppendHandle append);
 
 enum class SeekOrigin : uint8_t {
     start,

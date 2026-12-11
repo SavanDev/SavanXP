@@ -227,6 +227,17 @@ second name with `vfs::install_volume_link` and removes one with
 
 **Symbolic links** are followed by the VFS ([below](#symbolic-links)).
 
+**A read or write can name its position** (`sx::read_file_at`,
+`sx::write_file_at`: SUN's `sxn_read_at` and `sxn_write_at`, POSIX `pread`
+and `pwrite`, Linux `pread64` and `pwrite64`). It moves the same bytes the
+plain call would from there and leaves the handle's offset, which its
+duplicates share, untouched. Only a regular file has a position: a pipe,
+socket or device is `ESPIPE`. On a handle opened for append, SUN and POSIX
+write at the position asked for, as POSIX states for `pwrite`; Linux's
+`pwrite64` writes at the end, as Linux does, and `pwritev2` with
+`RWF_NOAPPEND` (what musl's `pwrite` uses) at the position
+(`sx::AppendHandle`).
+
 **An unlinked file lives while something holds it.** `unlink`, or a rename
 over it, removes the name at once: it is in no lookup and no listing, and the
 name can be created again. Handles and sections that had the file keep

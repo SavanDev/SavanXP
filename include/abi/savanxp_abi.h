@@ -95,6 +95,9 @@ enum sx_status {
     // Symbolic links (docs/kernel/FILESYSTEMS.md): too many followed in one
     // path, a loop most likely.
     SX_ELOOP = 40,
+    // Positioned I/O (docs/kernel/FILESYSTEMS.md): a handle with no
+    // position to read or write at, a pipe, socket or device.
+    SX_ESPIPE = 29,
 };
 
 // El nombre de POSIX para los mismos numeros, para userland. El kernel nunca
@@ -133,6 +136,7 @@ typedef enum sx_status savanxp_error_code;
 #define SAVANXP_EDEADLK SX_EDEADLK
 #define SAVANXP_ENOLCK SX_ENOLCK
 #define SAVANXP_EFBIG SX_EFBIG
+#define SAVANXP_ESPIPE SX_ESPIPE
 #define SAVANXP_EOVERFLOW SX_EOVERFLOW
 #define SAVANXP_ELOOP SX_ELOOP
 

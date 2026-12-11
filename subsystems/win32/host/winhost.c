@@ -492,15 +492,13 @@ static int fs_open(void *context, const char *path, uint32_t mode, long *file) {
     return SXW_FS_OK;
 }
 
+/* The loader keeps each file object's position, so a read or a write goes
+ * where it says and leaves the handle's own position alone. */
 static int fs_read(void *context, long file, uint64_t position, void *buffer, uint32_t count, uint32_t *done) {
     (void)context;
     *done = 0;
-    const long at = sxn_seek_file(file, (int64_t)position, SXN_SEEK_START);
-    if (at < 0) {
-        return fs_status(at);
-    }
     while (*done < count) {
-        const long n = sxn_read(file, (uint8_t *)buffer + *done, count - *done);
+        const long n = sxn_read_at(file, (uint8_t *)buffer + *done, count - *done, position + *done);
         if (n < 0) {
             return fs_status(n);
         }
@@ -516,12 +514,8 @@ static int fs_write(void *context, long file, uint64_t position, const void *buf
                     uint32_t *done) {
     (void)context;
     *done = 0;
-    const long at = sxn_seek_file(file, (int64_t)position, SXN_SEEK_START);
-    if (at < 0) {
-        return fs_status(at);
-    }
     while (*done < count) {
-        const long n = sxn_write(file, (const uint8_t *)buffer + *done, count - *done);
+        const long n = sxn_write_at(file, (const uint8_t *)buffer + *done, count - *done, position + *done);
         if (n <= 0) {
             return n < 0 ? fs_status(n) : SXW_FS_IO;
         }

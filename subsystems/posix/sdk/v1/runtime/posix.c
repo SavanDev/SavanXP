@@ -2103,6 +2103,24 @@ ssize_t sx_write(int fd, const void* buffer, size_t count) {
     return result;
 }
 
+ssize_t sx_pread(int fd, void* buffer, size_t count, off_t offset) {
+    long result = savanxp_pread(fd, buffer, count, (long long)offset);
+    if (result < 0) {
+        sx_set_errno_from_result(result);
+        return -1;
+    }
+    return result;
+}
+
+ssize_t sx_pwrite(int fd, const void* buffer, size_t count, off_t offset) {
+    long result = savanxp_pwrite(fd, buffer, count, (long long)offset);
+    if (result < 0) {
+        sx_set_errno_from_result(result);
+        return -1;
+    }
+    return result;
+}
+
 int sx_close(int fd) {
     long result = savanxp_close(fd);
     if (result < 0) {
@@ -6073,6 +6091,8 @@ __attribute__((weak, alias("sx_clock_gettime"))) int clock_gettime(int clock_id,
 __attribute__((weak, alias("sx_read"))) ssize_t read(int fd, void* buffer, size_t count);
 __attribute__((weak, alias("sx_write"))) ssize_t write(int fd, const void* buffer, size_t count);
 __attribute__((weak, alias("sx_close"))) int close(int fd);
+__attribute__((weak, alias("sx_pread"))) ssize_t pread(int fd, void* buffer, size_t count, off_t offset);
+__attribute__((weak, alias("sx_pwrite"))) ssize_t pwrite(int fd, const void* buffer, size_t count, off_t offset);
 __attribute__((weak, alias("sx_lseek"))) off_t lseek(int fd, off_t offset, int whence);
 __attribute__((weak, alias("sx_unlink"))) int unlink(const char* path);
 __attribute__((weak, alias("sx_rmdir"))) int rmdir(const char* path);

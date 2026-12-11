@@ -982,6 +982,9 @@ int main(int argc, char **argv) {
         /* O_APPEND: every write at the end (VFS-D append per write). */
         char *append[] = {"/fixtures/files", "append", "/work"};
         run("files-append", append, 3);
+        /* pread and pwrite (VFS-D positioned I/O). */
+        char *positioned[] = {"/fixtures/files", "positioned", "/work"};
+        run("files-positioned", positioned, 3);
     }
     if (have_fixture("heap")) {
         /* heap maps and unmaps some 25 MiB of blocks. Each unmapped page

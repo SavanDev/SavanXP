@@ -82,7 +82,9 @@ What changed from 1.2 to 2.0 is listed in [`README.md`](README.md#breaking-chang
   `seek`/`lseek` return the whole 64-bit position (SDK 2.1)
 - processes: `spawn`, `spawn_fd`, `spawn_fds`, `exec`, `waitpid`, `exit`,
   `fork`, `kill`
-- descriptors: `pipe`, `dup`, `dup2`, `seek`, `fcntl`
+- descriptors: `pipe`, `dup`, `dup2`, `seek`, `fcntl`; `savanxp_pread` and
+  `savanxp_pwrite` (SDK 2.1), under `pread` and `pwrite`, read and write at
+  an offset and leave the descriptor's own (`-ESPIPE` on a pipe or socket)
 - filesystem: `unlink`, `mkdir`, `rmdir`, `truncate`, `rename`
   and `savanxp_rename_noreplace` (raw `-EEXIST` if the destination is occupied);
   `savanxp_symlink`, `savanxp_readlink` and `savanxp_lstat64` (SDK 2.1)

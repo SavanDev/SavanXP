@@ -722,6 +722,46 @@ static void test_file_times(void) {
     unlink(path);
 }
 
+/* pread and pwrite: at an offset, the descriptor's own offset untouched. */
+static void test_positioned_io(void) {
+    const char* path = "/tmp/libctest-at.txt";
+    char buffer[16];
+    int pipe_fds[2];
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+
+    check(fd >= 0 && write(fd, "0123456789", 10) == 10, "pread: file written");
+    if (fd < 0) {
+        return;
+    }
+    check(lseek(fd, 2, SEEK_SET) == 2, "pread: seek to 2");
+    check(pwrite(fd, "AB", 2, 6) == 2, "pwrite");
+    check(pread(fd, buffer, 4, 5) == 4 && memcmp(buffer, "5AB8", 4) == 0, "pread sees the pwrite");
+    check(lseek(fd, 0, SEEK_CUR) == 2, "pread and pwrite leave the offset");
+    check(read(fd, buffer, 1) == 1 && buffer[0] == '2', "read goes on from the offset");
+    check(pread(fd, buffer, sizeof(buffer), 8) == 2, "pread: short at the end");
+    check(pread(fd, buffer, sizeof(buffer), 10) == 0, "pread: 0 at the end");
+    check(pread(fd, buffer, 1, -1) == -1 && errno == EINVAL, "pread: negative offset is EINVAL");
+    close(fd);
+    fd = open(path, O_RDONLY);
+    check(fd >= 0 && pwrite(fd, "x", 1, 0) == -1 && errno == EBADF, "pwrite on a read-only descriptor: EBADF");
+    if (fd >= 0) {
+        close(fd);
+    }
+    fd = open(path, O_RDWR | O_APPEND);
+    check(fd >= 0 && pwrite(fd, "Q", 1, 0) == 1, "pwrite on O_APPEND");
+    check(fd >= 0 && pread(fd, buffer, 2, 0) == 2 && buffer[0] == 'Q' && lseek(fd, 0, SEEK_END) == 10,
+          "pwrite on O_APPEND writes at its offset, as POSIX states");
+    if (fd >= 0) {
+        close(fd);
+    }
+    check(pipe(pipe_fds) == 0, "pread: pipe");
+    check(pread(pipe_fds[0], buffer, 1, 0) == -1 && errno == ESPIPE, "pread on a pipe: ESPIPE");
+    check(pwrite(pipe_fds[1], "x", 1, 0) == -1 && errno == ESPIPE, "pwrite on a pipe: ESPIPE");
+    close(pipe_fds[0]);
+    close(pipe_fds[1]);
+    unlink(path);
+}
+
 /* symlink, readlink and lstat on /tmp, which is on the root volume. */
 static void test_symlinks(void) {
     const char* file = "/tmp/libctest-link-target.txt";
@@ -794,6 +834,7 @@ int main(void) {
     test_random();
     test_wall_clock();
     test_file_times();
+    test_positioned_io();
     test_symlinks();
 
     check(getpid() > 0, "getpid");

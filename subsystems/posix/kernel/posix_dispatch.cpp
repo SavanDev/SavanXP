@@ -361,6 +361,12 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
             context->rax = 1;
             return context;
         }
+        case SAVANXP_SYS_PREAD:
+        case SAVANXP_SYS_PWRITE:
+            context->rax = static_cast<uint64_t>(transfer_fd_at(caller, context->rdi, context->rsi,
+                static_cast<size_t>(context->rdx), static_cast<int64_t>(context->r10),
+                context->rax == SAVANXP_SYS_PWRITE));
+            return context;
         case SAVANXP_SYS_SEEK:
             context->rax = static_cast<uint64_t>(seek_fd(caller, context->rdi, static_cast<int64_t>(context->rsi), context->rdx));
             return context;

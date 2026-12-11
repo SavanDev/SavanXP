@@ -581,6 +581,15 @@ enum sxn_syscall_number {
     SXN_SYS_READ_LINK = 0x1061,
     SXN_SYS_MAKE_LINK = 0x1062,
     SXN_SYS_QUERY_LINK = 0x1063,
+    /* Positioned I/O (docs/kernel/KERNEL_NATIVE_API.md, slice 38): rdi =
+     * handle of an open file, rsi = buffer, rdx = count, r10 = position from
+     * the start. Reads or writes there as SXN_SYS_READ and SXN_SYS_WRITE do
+     * at the handle's position, and leaves that position where it was. The
+     * bytes moved; 0 at the end of the file. -EBADF without the access,
+     * -ESPIPE for a pipe, socket or device, -EISDIR, -EINVAL for a position
+     * past INT64_MAX, -EFBIG for a write past what the volume stores. */
+    SXN_SYS_READ_FILE_AT = 0x1064,
+    SXN_SYS_WRITE_FILE_AT = 0x1065,
 };
 
 /* SXN_SYS_SET_OWNER: leave this id as it is. */

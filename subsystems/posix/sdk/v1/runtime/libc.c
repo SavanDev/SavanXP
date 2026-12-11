@@ -195,6 +195,14 @@ long savanxp_futimes(int fd, unsigned long long mtime) {
     return syscall2(SAVANXP_SYS_FUTIMES, (unsigned long)fd, (unsigned long)mtime);
 }
 
+long savanxp_pread(int fd, void* buffer, unsigned long count, long long offset) {
+    return syscall5(SAVANXP_SYS_PREAD, (unsigned long)fd, (unsigned long)buffer, count, (unsigned long)offset, 0);
+}
+
+long savanxp_pwrite(int fd, const void* buffer, unsigned long count, long long offset) {
+    return syscall5(SAVANXP_SYS_PWRITE, (unsigned long)fd, (unsigned long)buffer, count, (unsigned long)offset, 0);
+}
+
 long savanxp_rmdir(const char* path) {
     return syscall1(SAVANXP_SYS_RMDIR, (unsigned long)path);
 }

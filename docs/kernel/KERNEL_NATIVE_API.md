@@ -271,6 +271,38 @@ Two things stayed on purpose, and the guard says so:
   inverted; renaming 345 call sites to a name nobody else uses would be
   cosmetics, not isolation.
 
+## Slice 38: reading and writing at a position
+
+What lets `winhost` serve a Win32 program's file reads and writes, whose
+positions the loader keeps per file object, without moving the handle's own
+position first: one call where it made two, and nothing for another user of
+the handle to see. POSIX gains it at the same time, as `pread` and `pwrite`
+(`SAVANXP_SYS_PREAD` 89, `PWRITE` 90), and Linux as `pread64` (17) and
+`pwrite64` (18).
+
+- `SXN_SYS_READ_FILE_AT` (`0x1064`), `SXN_SYS_WRITE_FILE_AT` (`0x1065`):
+  rdi = handle, rsi = buffer, rdx = count, r10 = position from the start.
+  `sx::read_file_at` and `sx::write_file_at` underneath: the same transfer
+  as `SXN_SYS_READ` and `SXN_SYS_WRITE`, from a position the call owns, so
+  the handle's offset, shared by its duplicates, stays where it was. The
+  bytes moved, 0 at the end of the file; a write past the end leaves zeros
+  in the gap. `-EBADF` without the read or write access, `-ESPIPE` for a
+  pipe, socket or device (new in `enum sx_status`), `-EISDIR`, `-EINVAL`
+  for a position past `INT64_MAX`, `-EFBIG` for a write past what the
+  volume stores. Two calls on one handle at once each get their own
+  position, which is what threads sharing a handle need. On a handle
+  opened with `SXN_FILE_APPEND` a positioned write still goes where it
+  asks, as POSIX states for `pwrite`; Linux's `pwrite64`, which writes at
+  the end there, passes `sx::AppendHandle::write_at_end` instead.
+
+`nativetest` writes and reads at positions while the handle's offset stays
+put, reads short at the end and 0 past it, refuses a position past
+`INT64_MAX`, a write on a read-only handle and both calls on a pipe, and has
+four threads read their own quarter of one file through one handle.
+`libctest` covers `pread` and `pwrite`, and the Linux `files positioned`
+fixture `pread64`, `pwrite64` and `pwritev2`; all three, and `nativetest`,
+include a write on an append handle.
+
 ## Slice 37: symbolic links
 
 What SxFS v3's symbolic links need to be reached from SUN, as POSIX reaches

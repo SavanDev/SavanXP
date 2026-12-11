@@ -95,7 +95,12 @@ sx_status open_file(const cred::Credentials& who, const char* path, uint32_t fla
     return kStatusOk;
 }
 
-IoResult read_file(process::Process& proc, object::IoObject& file, uint64_t user_buffer, size_t count) {
+namespace {
+
+// A read from `position`, which moves on with the bytes read; the handle's
+// offset is the caller's to keep or not.
+IoResult read_from(process::Process& proc, object::IoObject& file, size_t& position, uint64_t user_buffer,
+                   size_t count) {
     IoResult result = {kStatusOk, 0};
     if (!is_open_regular_file(file)) {
         result.status = SX_EBADF;
@@ -114,7 +119,7 @@ IoResult read_file(process::Process& proc, object::IoObject& file, uint64_t user
     while (result.length < count) {
         const size_t remaining = count - result.length;
         const size_t step = remaining < scratch_size ? remaining : scratch_size;
-        const vfs::Transfer transfer = vfs::read(*file.node, file.offset, scratch, step);
+        const vfs::Transfer transfer = vfs::read(*file.node, position, scratch, step);
         const size_t consumed = transfer.length;
         if (consumed == 0) {
             // The end of the file, or the failure the read returned.
@@ -125,7 +130,7 @@ IoResult read_file(process::Process& proc, object::IoObject& file, uint64_t user
             result.status = SX_EINVAL;
             break;
         }
-        file.offset += consumed;
+        position += consumed;
         result.length += consumed;
         if (consumed < step) {
             break;
@@ -135,7 +140,10 @@ IoResult read_file(process::Process& proc, object::IoObject& file, uint64_t user
     return result;
 }
 
-IoResult write_file(process::Process& proc, object::IoObject& file, uint64_t user_buffer, size_t count) {
+// A write at `position`, which moves on with the bytes written; with
+// `at_end`, each chunk goes to the end of the file instead (append).
+IoResult write_to(process::Process& proc, object::IoObject& file, size_t& position, bool at_end,
+                  uint64_t user_buffer, size_t count) {
     IoResult result = {kStatusOk, 0};
     if (!is_open_regular_file(file)) {
         result.status = SX_EBADF;
@@ -158,22 +166,22 @@ IoResult write_file(process::Process& proc, object::IoObject& file, uint64_t use
             result.status = SX_EINVAL;
             break;
         }
-        if ((file.open_flags & process::open_append) != 0) {
+        if (at_end) {
             // Append is decided at each write, not at open: the end is
             // wherever the last writer, through any handle, left it. No other
             // storage call runs between two chunks of this call (the kernel
             // lock, and the doors while a read waits without it), so the
             // whole call lands in one piece (FILESYSTEMS.md, the file
             // contract).
-            file.offset = file.node->size;
+            position = file.node->size;
         }
-        const vfs::Transfer written = vfs::write(*file.node, file.offset, scratch, step, false);
+        const vfs::Transfer written = vfs::write(*file.node, position, scratch, step, false);
         const size_t produced = written.length;
         if (produced == 0) {
             result.status = written.error != 0 ? static_cast<sx_status>(written.error) : SX_EIO;
             break;
         }
-        file.offset += produced;
+        position += produced;
         result.length += produced;
         if (produced < step || written.error != 0) {
             // A short write; a failure after some bytes stays with them.
@@ -183,6 +191,50 @@ IoResult write_file(process::Process& proc, object::IoObject& file, uint64_t use
     }
     heap::free(heap_scratch);
     return result;
+}
+
+// Why a positioned read or write cannot run, or kStatusOk: a pipe, socket or
+// device has no position (ESPIPE), a directory is EISDIR.
+sx_status positioned_refusal(const object::IoObject& file, uint64_t position) {
+    if (file.kind != process::HandleKind::vnode || file.node == nullptr) {
+        return SX_ESPIPE;
+    }
+    if (file.node->type == vfs::NodeType::directory) {
+        return SX_EISDIR;
+    }
+    return position > 0x7fffffffffffffffull ? SX_EINVAL : kStatusOk;
+}
+
+} // namespace
+
+IoResult read_file(process::Process& proc, object::IoObject& file, uint64_t user_buffer, size_t count) {
+    return read_from(proc, file, file.offset, user_buffer, count);
+}
+
+IoResult write_file(process::Process& proc, object::IoObject& file, uint64_t user_buffer, size_t count) {
+    return write_to(proc, file, file.offset, (file.open_flags & process::open_append) != 0, user_buffer, count);
+}
+
+IoResult read_file_at(process::Process& proc, object::IoObject& file, uint64_t position,
+                      uint64_t user_buffer, size_t count) {
+    const sx_status refused = positioned_refusal(file, position);
+    if (refused != kStatusOk) {
+        return {refused, 0};
+    }
+    size_t at = static_cast<size_t>(position);
+    return read_from(proc, file, at, user_buffer, count);
+}
+
+IoResult write_file_at(process::Process& proc, object::IoObject& file, uint64_t position,
+                       uint64_t user_buffer, size_t count, AppendHandle append) {
+    const sx_status refused = positioned_refusal(file, position);
+    if (refused != kStatusOk) {
+        return {refused, 0};
+    }
+    size_t at = static_cast<size_t>(position);
+    const bool at_end =
+        append == AppendHandle::write_at_end && (file.open_flags & process::open_append) != 0;
+    return write_to(proc, file, at, at_end, user_buffer, count);
 }
 
 sx_status seek_file(object::IoObject& file, int64_t offset, SeekOrigin origin, uint64_t& position) {

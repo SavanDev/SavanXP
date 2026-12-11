@@ -199,6 +199,7 @@ cmd_trace() {
     trace_one files-remove /fixtures/files remove /work
     trace_one files-exclusive /fixtures/files exclusive /work
     trace_one files-append /fixtures/files append /work
+    trace_one files-positioned /fixtures/files positioned /work
 
     # L3: the BusyBox applets of the profile, on a prepared tree.
     guest /bin/sh -c 'mkdir -p /work/tree/a/b && printf "one\ntwo three\n" >/work/tree/a/f.txt && printf "x\n" >/work/tree/z'

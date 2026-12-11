@@ -71,7 +71,7 @@ starts. A driver test that stubs the VFS does not qualify the real VFS path.
 | VFS-A | `fs::Status` from every driver operation; read errors distinct from EOF; `sxn_open_file`/`sxn_read` and `sxn_write_file` with their consumers and `nativetest` assertions; one open/read/write/seek/close path in `sx::` (`kernel/sx_file.cpp`) with `sx::IoResult`, called by native dispatch and POSIX translation (step 1); the native seek, size, query and rmdir (slice 31); 64-bit positions and sizes through seek and stat, with each driver's limit reported (step 2); path operations return their result (step 4); a file's modification time (`sxn_set_file_time`, `futimens`, step 5); SxFS v3 stores sizes past 32 bits; reads and writes return their result (`vfs::Transfer`, step 6) | Nothing: done |
 | VFS-B | Unlink while open; `release` for the last holder; generation-checked slot reuse, held over 5000 create/delete rounds by `sxfs-vfs-test`; references counted on the vnode by handles and file-backed sections, replacing the holder probe; driver `open`/`close` at the first and last holder, with FAT keeping its file open; the POSIX current directory held; entries apart from file identity (hard links: several entries name one vnode, `vfs::install_volume_link`, `fs::Driver::unlink_name`), with SxFS v3 publishing its links and `sxfs3-vfs-test` over the real VFS; directory cursors hold their directory | Creating a hard link from a program (no SUN or POSIX consumer yet) |
 | VFS-C | Slice 1: directories published on demand (`vfs::install_volume_directory`, `fs::Driver::populate`/`forget`), FAT first. Slice 2: the bounded cache (`vfs::trim`). Slice 3: SxFS on demand; an SxFS tree larger than the pool is read whole in `sxfs-vfs-test`. Slice 4: name comparison by the driver, FAT case-insensitive; 1023-byte paths and 255-byte names (`fat-vfs-test`); `ENAMETOOLONG`. Slice 5a: enumeration cursors. Slice 6: symbolic links (`NodeType::symlink`, follow/no-follow, `ELOOP`; SxFS v3; SUN, POSIX and Linux calls) | Directory-relative resolution (5b) |
-| VFS-D | Replacing rename, `EXDEV`, `fsync` as the global barrier, the durable-update protocol cut at every sector on SxFS; exclusive create in every subsystem (Linux `O_EXCL`), with a race in `nativetest`; append per write, the whole call as its unit (SUN `SXN_FILE_APPEND`, POSIX and Linux `O_APPEND`), with a race in `nativetest` | Win32 append-only handles, positioned I/O, per-file barriers, errors delivered to the writer, validation before every driver mutation |
+| VFS-D | Replacing rename, `EXDEV`, `fsync` as the global barrier, the durable-update protocol cut at every sector on SxFS; exclusive create in every subsystem (Linux `O_EXCL`), with a race in `nativetest`; append per write, the whole call as its unit (SUN `SXN_FILE_APPEND`, POSIX and Linux `O_APPEND`), with a race in `nativetest`; positioned I/O (`sxn_read_at`/`sxn_write_at`, `pread`/`pwrite`, `pread64`/`pwrite64`) | Win32 append-only handles, per-file barriers, errors delivered to the writer, validation before every driver mutation |
 | VFS-E | Read-only mounts from attach; a `probe` that writes nothing; root eligibility (`can_be_root`); absent write callbacks answered with `EROFS`; unmount that refuses held nodes | Remount and policy on open handles; device removal; coherent mappings; lock order and I/O outside the global lock |
 
 ## The object and driver contracts to establish
@@ -403,8 +403,14 @@ cannot be followed by an in-memory tree update failure: rename still calls the
 driver first. A copy-and-delete utility across volumes is a separate operation,
 not atomic rename.
 
-Add positioned I/O that
-does not change a shared opening's offset, and handle-based metadata/truncation
+Positioned I/O that does not change a shared opening's offset is done:
+`sx::read_file_at` and `write_file_at` under SUN's `sxn_read_at`/`sxn_write_at`
+(slice 38 of [KERNEL_NATIVE_API.md](../../kernel/KERNEL_NATIVE_API.md),
+`winhost` its consumer), POSIX `pread`/`pwrite` and Linux
+`pread64`/`pwrite64`, with threads reading one handle at once in
+`nativetest`. On a handle opened for append, SUN and POSIX write at the
+position asked for, as POSIX states for `pwrite`, and Linux at the end, as
+Linux's own `pwrite` does (`sx::AppendHandle`). Add handle-based metadata/truncation
 operations where consumers need them. Define how open-file offsets and directory
 cursors behave across dup, inheritance, seek, replacement and truncation.
 
