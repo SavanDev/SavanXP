@@ -1133,7 +1133,28 @@ races, fixed with it; no test reproduces either:
 - a native spawn's start directory is set once the child can run, so a disk
   read in that lookup let it run meanwhile. That lookup reads under the lock.
 
-The 4 MB copy has not been measured again since those fixes.
+**The 4 MB copy on an SxFS v3 root: writes fill the queue.** Measured again
+on 2026-12-11 (00f79b60, KVM, the same `cp` as the tables above), one kernel
+booted on the migrated v3 image and on its v2 backup, interleaved:
+
+| Root | Copy takes | `held` | Ticks lost, worst window | Longest hold |
+| --- | --- | --- | --- | --- |
+| v2, 2 and 4 cores (3 runs) | 0-1 s | 10-14% | 20-22 ms | 4.1-5.1 ms, `SXN_SYS_WRITE_IF_UNCHANGED` |
+| v3, 2 cores (3 runs) | 10 s | 45-47%, then 19-28% | 1.3-2.0 s | 95-135 ms, the same call |
+| v3, 4 cores (2 runs) | 10 s | 50-52%, then 17-26% | 1.9-4.7 s | 101-135 ms, the same call |
+
+`cp` writes through the copy engine in 16 KiB calls. A temporary probe in
+the `sxfs3` driver's backend found no reads and under a millisecond of the
+library's own work per call: on v3 each call commits, queuing 11 writes and 2
+flushes, so the copy outgrows the queue's 8 MiB budget and `make_room` drains
+it in the writer, under the lock (50-110 ms a call, up to 1.7 s). On v2 the
+same copy stays under the budget. This is the `make_room` of the first cut,
+which the plan meant to park the writer instead (item 2 below).
+
+Two v2 runs, one in each core count, misbehaved apart from this: the whole
+guest froze 11.4 s with the lock held 2% of the window (item 5's unknown),
+and `cp` stopped writing for about 8 s with the lock free and no ticks lost.
+Neither recurred in the other runs.
 
 **Still owed in 5.2:**
 1. *A call off the list waits for a whole run of reads.* Every read wakes
@@ -1154,7 +1175,9 @@ The 4 MB copy has not been measured again since those fixes.
    are elsewhere: `azalia::poll` reading the emulated HDA's registers took
    20-325 ms on master and on audiod's SUN port alike, with drops. The tick
    polls devices with the kernel lock held, so a slow device stops every
-   core. Not addressed. The copy's writes are not remeasured.
+   core. Not addressed. The copy's writes: on a v3 root they fill the queue
+   and `make_room` drains it under the lock (measured above); the writer has
+   to park instead.
 3. *`audio-preferences` itself.* Without any of this it fails about one run in
    three under TCG, mostly on a gap of 22-43 ms with no underrun in the guest.
 4. *A writer starved beside a continuous reader; a read now carries the
