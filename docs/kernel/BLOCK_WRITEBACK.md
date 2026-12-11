@@ -164,9 +164,24 @@ direct-mapped cache, for the devices that queue their writes.
   command and ran it in the tick, interrupts off, for as long as the disk took
   (232 ms for a flush on a loaded host). The timer's own steps do not count as
   progress, so a queue only the timer drains keeps its 100 ms pace.
+- **Room, at the door.** Once 4 MiB are queued, a system call that may reach
+  storage (any call its subsystem has not declared storage-free, the same list
+  as [below](#reads-outside-the-kernel-lock)) parks at the door before it
+  starts (`WaitReason::queue_room`, `block::storage_callers_should_wait`), and
+  the tick lets it start again from its `syscall` once the queue is back under
+  2 MiB (`storage_callers_may_resume`). Meanwhile the idle cores drain it
+  without the lock, so a fast writer is slowed to the disk's pace with the
+  other cores still running. Readers and openers park with it: the door cannot
+  tell a write from a read, and they would have waited behind the writer's
+  drain before. A queue whose device failed parks nobody. Known limit: with
+  every core busy and no read, only the tick's forced step moves the queue, as
+  for a parked `fsync`.
 - **Budget.** The queue holds at most 8 MiB. A writer that would exceed it
-  drains the queue itself until its data fits, so a fast writer is slowed to the
-  disk's pace instead of exhausting kernel memory.
+  drains the queue itself, under the lock, until its data fits. With the door
+  parking callers at 4 MiB this is the fallback for one call that queues more
+  than the 4 MiB between the two; before the door did, an SxFS v3 root reached
+  it on every large copy (each 16 KiB write commits), holding the lock 50-110
+  ms a call ([SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md), slice 5.2).
 - **No heap.** A write whose copy cannot be allocated drains the whole queue
   and goes through directly, which keeps the order because nothing is left in
   front of it.

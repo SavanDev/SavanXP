@@ -948,6 +948,16 @@ void recheck_parked_threads(uint64_t current_tick, bool honour_deadline) {
             thread.wait_reason == process::WaitReason::storage) {
             continue;
         }
+        // A call parked at the door for room in the writeback queue starts
+        // again from its `syscall`: nothing to complete, only to run it.
+        if (thread.wait_reason == process::WaitReason::queue_room) {
+            if (block::storage_callers_may_resume()) {
+                thread.wait_reason = process::WaitReason::none;
+                thread.state = process::State::ready;
+                process::detail::reset_time_slice(thread);
+            }
+            continue;
+        }
         // The queue's progress signals nobody: the tick looks, as it does for
         // POSIX's sync.
         if (thread.wait_reason == process::WaitReason::writeback) {
@@ -3447,6 +3457,25 @@ SavedContext* park_for_storage(Thread& self, SavedContext* context) {
     return choose_next_context(context);
 }
 
+// A call that may reach storage while the writeback queue is past its park
+// mark waits here, before it has done anything, instead of draining the queue
+// itself under the kernel lock from inside the filesystem (make_room). It
+// starts again from its `int 0x80` or `syscall` once the queue is under its
+// resume mark; the idle cores drain it meanwhile without the lock.
+bool must_wait_for_queue_room(const Thread* caller, subsystem::Id id, const SavedContext& context) {
+    return caller != nullptr && !caller->process->idle && block::storage_callers_should_wait() &&
+           !subsystem::runs_without_storage(id, *caller->process, context);
+}
+
+SavedContext* park_for_queue_room(Thread& self, SavedContext* context) {
+    context->rip -= 2;
+    clear_wait_state(self);
+    self.wait_reason = WaitReason::queue_room;
+    self.wake_deadline_ms = 0;
+    self.state = State::blocked_wait;
+    return choose_next_context(context);
+}
+
 // No code is halfway through storage here: no read owns it, and every other
 // path into it runs to the end under the lock. What was put off while one did
 // runs now.
@@ -3512,6 +3541,9 @@ SavedContext* handle_syscall(SavedContext* context) {
         // here when the tree runs low (docs/roadmaps/open/VFS_ROADMAP.md,
         // VFS-C). Not while a read owns storage: its lookup may be one.
         vfs::trim_if_low();
+        if (must_wait_for_queue_room(caller, id, *context)) {
+            return park_for_queue_room(*caller, context);
+        }
     }
     return prepare_user_return(finish_user_call(caller, subsystem::dispatch(id, context)));
 }
@@ -3544,6 +3576,9 @@ SavedContext* handle_invalid_opcode(SavedContext* context) {
             } else {
                 storage_safe_point();
                 vfs::trim_if_low();
+                if (must_wait_for_queue_room(caller, proc.subsystem_id, *context)) {
+                    return park_for_queue_room(*caller, context);
+                }
             }
             return prepare_user_return(finish_user_call(caller, trap(context)));
         }

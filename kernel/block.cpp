@@ -75,8 +75,17 @@ struct Pending {
 };
 
 // Beyond this a writer waits, draining the queue itself, so a fast writer
-// cannot fill kernel memory faster than the disk empties it.
+// cannot fill kernel memory faster than the disk empties it. It is the
+// fallback: the system call door parks callers that may reach storage well
+// before it (kParkCallersBytes), so only a call that queues more than the gap
+// between the two drains under the lock.
 constexpr uint64_t kMaxQueuedBytes = 8u * 1024u * 1024u;
+// The door's throttle: past kParkCallersBytes a system call that may reach
+// storage parks before it starts, and the queue lets it go again once it is
+// back under kResumeCallersBytes. The gap between the two is what a writer
+// gets to queue per turn.
+constexpr uint64_t kParkCallersBytes = 4u * 1024u * 1024u;
+constexpr uint64_t kResumeCallersBytes = 2u * 1024u * 1024u;
 // One step moves at most this much, so an idle CPU hands the processor back
 // within one device command.
 constexpr uint32_t kStepSectors = 128;
@@ -917,6 +926,14 @@ void writeback_tick(uint64_t now_ms) {
 
 bool writeback_pending() {
     return g_queue_head != nullptr && !g_devices[g_queue_head->device].failed;
+}
+
+bool storage_callers_should_wait() {
+    return writeback_pending() && g_stats.queued_bytes >= kParkCallersBytes;
+}
+
+bool storage_callers_may_resume() {
+    return !writeback_pending() || g_stats.queued_bytes <= kResumeCallersBytes;
 }
 
 WritebackStats writeback_stats() {

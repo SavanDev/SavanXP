@@ -48,6 +48,9 @@ changes not released yet; each released version has its own file in
 - **A Linux program's signal handler runs before the call that a child's exit woke returns.** A parent waiting in
   `wait4` sometimes got its child before its SIGCHLD handler had run: a thread resumed by another's exit, or by an idle
   core's reschedule, reached user mode without its pending signals delivered (`linux-hello`'s `signals` case).
+- **A fast writer no longer freezes every core while the writeback queue drains.** Past 4 MiB queued, calls that may
+  reach storage park at the system call door until it is under 2 MiB, instead of the writer draining it under the
+  kernel lock; on an SxFS v3 root a 4 MB `cp` held it 95-135 ms at a time ([BLOCK_WRITEBACK.md](docs/kernel/BLOCK_WRITEBACK.md#draining)).
 
 ## Previous versions
 

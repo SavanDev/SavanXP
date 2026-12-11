@@ -180,6 +180,14 @@ void run_writeback_step();
 void finish_writeback_step(uint64_t command);
 void writeback_tick(uint64_t now_ms);
 bool writeback_pending();
+// The system call door's throttle (docs/kernel/BLOCK_WRITEBACK.md,
+// "Draining"): while the queue is past its park mark, a call that may reach
+// storage parks before it starts, and it starts again once the queue is back
+// under its resume mark. The queue drains meanwhile without the kernel lock,
+// from the idle cores, instead of from the writer under it. A queue that
+// cannot move (its device failed) holds back nobody.
+bool storage_callers_should_wait();
+bool storage_callers_may_resume();
 
 struct WritebackStats {
     uint64_t queued_bytes;      // waiting in the queue now

@@ -132,6 +132,10 @@ enum class WaitReason : uint8_t {
     pty_read,
     pty_write,
     linux_child,
+    // Parked at the system call door while the writeback queue was past its
+    // park mark (block::storage_callers_should_wait); the call starts again
+    // from the beginning once the queue has room.
+    queue_room,
 };
 
 struct HandleEntry {

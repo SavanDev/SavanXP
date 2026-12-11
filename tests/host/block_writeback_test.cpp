@@ -294,6 +294,48 @@ void case_queue_has_a_budget() {
     free(data);
 }
 
+void case_door_throttle_has_two_marks() {
+    printf("case: callers park past 4 MiB queued and resume under 2 MiB\n");
+    reset();
+    uint8_t* data = static_cast<uint8_t*>(malloc(128 * kSectorSize));
+    fill(data, 0x2c, 128);
+    const block::WritebackStats before = block::writeback_stats();
+    check(!block::storage_callers_should_wait() && block::storage_callers_may_resume(),
+          "an empty queue holds back nobody");
+    // 64 writes of 64 KiB: exactly 4 MiB, at the park mark and under the budget.
+    bool ok = true;
+    for (uint32_t index = 0; index < 63 && ok; ++index) {
+        ok = block::write_cached(0, index * 128, 128, data);
+    }
+    check(ok && !block::storage_callers_should_wait(), "just under 4 MiB, callers still run");
+    check(block::write_cached(0, 63 * 128, 128, data), "the write that reaches 4 MiB");
+    const block::WritebackStats queued = block::writeback_stats();
+    check(queued.forced_drains == before.forced_drains && block::storage_callers_should_wait(),
+          "at 4 MiB callers park, before any writer drained the queue itself");
+    check(!block::storage_callers_may_resume(), "and they may not resume yet");
+    // Each step moves one 64 KiB record; 32 steps leave 2 MiB.
+    for (uint32_t index = 0; index < 31; ++index) {
+        (void)block::writeback_step();
+    }
+    check(!block::storage_callers_may_resume(), "above 2 MiB they still wait");
+    check(block::writeback_step() && block::storage_callers_may_resume(),
+          "at 2 MiB they resume");
+    check(!block::storage_callers_should_wait(), "and nobody new parks");
+    // A queue that cannot move holds back nobody, or they would park for ever.
+    for (uint32_t index = 0; index < 40 && ok; ++index) {
+        ok = block::write_cached(0, index * 128, 128, data);
+    }
+    check(ok && block::storage_callers_should_wait(), "past the mark again");
+    g_disk.fail_writes = true;
+    (void)block::writeback_step();
+    check(!block::storage_callers_should_wait() && block::storage_callers_may_resume(),
+          "a failed device's queue parks nobody and releases the parked");
+    g_disk.fail_writes = false;
+    (void)block::probe_all();
+    check(block::sync(0), "after recovery the kept writes drain");
+    free(data);
+}
+
 void case_failure_stops_the_queue() {
     printf("case: a failed background write stops the queue\n");
     reset();
@@ -622,6 +664,7 @@ int main() {
     case_steps_merge_and_split();
     case_write_is_durable();
     case_queue_has_a_budget();
+    case_door_throttle_has_two_marks();
     case_failure_stops_the_queue();
     case_memory_and_partitions_write_through();
     case_aging_drains_without_idle();

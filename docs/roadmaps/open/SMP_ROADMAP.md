@@ -1151,6 +1151,27 @@ it in the writer, under the lock (50-110 ms a call, up to 1.7 s). On v2 the
 same copy stays under the budget. This is the `make_room` of the first cut,
 which the plan meant to park the writer instead (item 2 below).
 
+**The writer parks at the door now.** Past 4 MiB queued, a call that may
+reach storage parks before it starts and resumes under 2 MiB, while the idle
+cores drain the queue without the lock
+([BLOCK_WRITEBACK.md](../../kernel/BLOCK_WRITEBACK.md#draining)). The same
+copy on the v3 root, same day, with the host shared with another session's
+smoke runs:
+
+| | Copy takes | `held` | Ticks lost, worst window | Longest hold |
+| --- | --- | --- | --- | --- |
+| 2 cores (2 runs) | 22 s, then 70 s | 1-13% | 1.3 s, then 6.0 s | 1.4 ms, then 13.9 ms, the timer |
+| 4 cores (2 runs) | 20-21 s | 5-10% | 1.8-2.1 s | 1.5-2.6 ms |
+
+The lock is at an idle desktop's level for the length of the copy, and the
+compositor at its idle 1.9 frames a second, the console printing nothing.
+The copy is now as slow as the disk: each 16 KiB `write` on v3 commits with
+two flushes, each an `fsync` of the image on the host, and the writer waits
+for them instead of running ahead into the queue. That is SxFS v3's cost per
+operation (5.1, "Commits per operation"), not the lock's. The ticks lost come
+in windows where the lock is free, item 5's unknown; it now shows on every
+run of the copy.
+
 Two v2 runs, one in each core count, misbehaved apart from this: the whole
 guest froze 11.4 s with the lock held 2% of the window (item 5's unknown),
 and `cp` stopped writing for about 8 s with the lock free and no ticks lost.
@@ -1176,8 +1197,9 @@ Neither recurred in the other runs.
    20-325 ms on master and on audiod's SUN port alike, with drops. The tick
    polls devices with the kernel lock held, so a slow device stops every
    core. Not addressed. The copy's writes: on a v3 root they fill the queue
-   and `make_room` drains it under the lock (measured above); the writer has
-   to park instead.
+   and `make_room` drained it under the lock; the writer now parks at the
+   door (measured above), and `make_room` is only the fallback for one call
+   that queues more than 4 MiB. `sync` still waits under the lock.
 3. *`audio-preferences` itself.* Without any of this it fails about one run in
    three under TCG, mostly on a gap of 22-43 ms with no underrun in the guest.
 4. *A writer starved beside a continuous reader; a read now carries the
