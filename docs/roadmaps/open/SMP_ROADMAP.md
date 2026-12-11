@@ -526,7 +526,9 @@ smp-stats: top held ms/max us/calls: native#4117=702/4156/48324 posix#39=391/577
 - The third line, added when phase 5 was planned, names the four syscalls that
   held the lock the most **in total**: milliseconds held, their longest hold
   in microseconds, and how many calls. `native#4117` is `SXN_SYS_DEVICE_CONTROL`
-  (`0x1015`), `posix#39` is `SAVANXP_SYS_POLL`. This is the line that says
+  (`0x1015`), `posix#39` is `SAVANXP_SYS_POLL`. A native call is `native#N`
+  whichever subsystem's process makes it (a POSIX program's
+  `SXN_SYS_WRITE_IF_UNCHANGED` included). This is the line that says
   which subsystem a split would relieve; the longest hold only says who froze
   the others once.
 - Linux system calls (SSLX) appear as `linux#N`, with Linux's own numbers
@@ -954,7 +956,9 @@ queue stays consistent and readable meanwhile, and any path that needs a
 driver under the lock settles the command first
 ([BLOCK_WRITEBACK.md](../../kernel/BLOCK_WRITEBACK.md#draining)). Power-off
 waits for it the same way ([POWER.md](../../kernel/POWER.md#why-it-may-run-from-an-interrupt)).
-`make_room` and `sync` still wait under the lock.
+`make_room` is only the fallback for one call that queues more than 4 MiB
+(the writer parks at the door, below). What still drains the queue under the
+lock is listed in item 2 of "Still owed".
 
 Measured on 2026-11-20, 2-core TCG, the Ryzen 5 1600 host, `audio-preferences`:
 
@@ -1196,6 +1200,11 @@ Neither recurred in the other runs.
    turn, and waited about 1 ms each time. `SAVANXP_SYS_PROC_INFO`,
    `SXN_SYS_SET_THREAD_BASE`, `SXN_SYS_SET_NONBLOCKING` and opening files
    cost it more (2026-12-01, KVM, 2 cores, a temporary probe, host in use).
+   The first three are storage-free now (2026-12-11); opening a file is not
+   and cannot be. What is left is the turn itself: a call that must park
+   still waits for a reader that reads again before the woken call runs. A
+   fair turn (a read that finds callers it woke not yet back yields to
+   them) needs a count that a killed waiter cannot leave stuck; not done.
 2. *The tick's forced step,* above, and the copy's writes. The step was forced
    while an idle core was draining the queue: a temporary probe found the
    application processor waiting for the disk 99.8% of the time the queue
@@ -1209,7 +1218,18 @@ Neither recurred in the other runs.
    core. Not addressed. The copy's writes: on a v3 root they fill the queue
    and `make_room` drained it under the lock; the writer now parks at the
    door (measured above), and `make_room` is only the fallback for one call
-   that queues more than 4 MiB. `sync` still waits under the lock.
+   that queues more than 4 MiB. `sync` from user space no longer drains:
+   POSIX `SYS_SYNC`, `fsync` and the native calls that promise durability
+   park on a writeback ticket
+   ([BLOCK_WRITEBACK.md](../../kernel/BLOCK_WRITEBACK.md)). What still
+   drains the whole queue under the lock, found on 2026-12-11: every FAT
+   write, because `disk_write` is synchronous by decision (`block::write`
+   is write, flush and sync; FatFs's `CTRL_SYNC` drains again), so copying
+   to a FAT partition or stick holds the lock for each sector's drain;
+   saving the time settings (`rtc`'s `write_time_config` calls `fs::sync`,
+   rare); unmounting a volume and rescanning partitions; power-off, where
+   it is meant. FAT needs its writes queued with ordering points, a change
+   to its documented decision, before it can leave the lock.
 3. *`audio-preferences` itself.* Without any of this it fails about one run in
    three under TCG, mostly on a gap of 22-43 ms with no underrun in the guest.
 4. *A writer starved beside a continuous reader; a read now carries the

@@ -51,6 +51,10 @@ changes not released yet; each released version has its own file in
 - **A fast writer no longer freezes every core while the writeback queue drains.** Past 4 MiB queued, calls that may
   reach storage park at the system call door until it is under 2 MiB, instead of the writer draining it under the
   kernel lock; on an SxFS v3 root a 4 MB `cp` held it 95-135 ms at a time ([BLOCK_WRITEBACK.md](docs/kernel/BLOCK_WRITEBACK.md#draining)).
+- **`smp-stats:` names a native call made by a POSIX or Linux process as `native#N`.** It printed as that subsystem's
+  own call with the same low bits: `SXN_SYS_WRITE_IF_UNCHANGED` from `cp` showed as `posix#86`, POSIX's `READLINK`.
+- **`SAVANXP_SYS_PROC_INFO`, `SXN_SYS_SET_THREAD_BASE` and `SXN_SYS_SET_NONBLOCKING` no longer wait while a read owns
+  the disk.** They never reach storage, and `audiod` lost up to milliseconds parked behind a busy reader.
 
 ## Previous versions
 

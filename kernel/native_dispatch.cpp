@@ -1573,6 +1573,9 @@ bool native_call_avoids_storage(Process& proc, const SavedContext& context) {
         // Pipe ends into the caller's table, each slot found and filled at once.
         case SXN_SYS_PORT_ACCEPT:
         case SXN_SYS_PORT_ACCEPT_EX:
+        // A register of the thread, and a flag of a pipe or device handle.
+        case SXN_SYS_SET_THREAD_BASE:
+        case SXN_SYS_SET_NONBLOCKING:
             return true;
         case SXN_SYS_READ:
         case SXN_SYS_WRITE:

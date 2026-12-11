@@ -206,7 +206,8 @@ the tick, one core) it waits under it as before.
   its `rip` moved back over `int 0x80` or `syscall`, and starts again from the
   beginning when the read ends. The lists hold what the desktop and audio call
   in steady state: sleeping, the clock, waits and events, `poll`, sockets,
-  the display, accepting on a port, and reads, writes, requests and closes on
+  the display, accepting on a port, the process table, a thread's segment
+  bases, a pipe's non-blocking flag, and reads, writes, requests and closes on
   a handle that is no file, whose object a sibling's read may be using
   (`process::handle_avoids_storage`; `/dev/power` reaches storage and is out).
   The Linux subsystem registers none: its calls all park.
