@@ -1155,22 +1155,32 @@ which the plan meant to park the writer instead (item 2 below).
 reach storage parks before it starts and resumes under 2 MiB, while the idle
 cores drain the queue without the lock
 ([BLOCK_WRITEBACK.md](../../kernel/BLOCK_WRITEBACK.md#draining)). The same
-copy on the v3 root, same day, with the host shared with another session's
-smoke runs:
+copy on the v3 root, both kernels interleaved, with the run disks on an NVMe
+partition of their own and QEMU pinned to three physical cores, so another
+session's runs on the hard disk could not reach the measurement:
 
-| | Copy takes | `held` | Ticks lost, worst window | Longest hold |
-| --- | --- | --- | --- | --- |
-| 2 cores (2 runs) | 22 s, then 70 s | 1-13% | 1.3 s, then 6.0 s | 1.4 ms, then 13.9 ms, the timer |
-| 4 cores (2 runs) | 20-21 s | 5-10% | 1.8-2.1 s | 1.5-2.6 ms |
+| Kernel | Cores | Runs | Copy takes | `held` | Ticks lost in the copy's window | Longest hold |
+| --- | --- | --- | --- | --- | --- | --- |
+| Before (635787e3) | 2 | 4 | 1 s | 39-40% | 595-649 ms | 8.7-9.5 ms, `SXN_SYS_WRITE_IF_UNCHANGED` |
+| Parking at the door | 2 | 3 | 1-2 s | 13-16% | 25-78 ms | 1.5-2.0 ms |
+| Before (635787e3) | 4 | 4 | 1 s | 39-41% | 560-589 ms | 8.9-10.7 ms, the same call |
+| Parking at the door | 4 | 3 | 1 s | 15-17% | 16-83 ms | 1.3-1.7 ms; one run 38 ms, the tick |
 
-The lock is at an idle desktop's level for the length of the copy, and the
-compositor at its idle 1.9 frames a second, the console printing nothing.
-The copy is now as slow as the disk: each 16 KiB `write` on v3 commits with
-two flushes, each an `fsync` of the image on the host, and the writer waits
-for them instead of running ahead into the queue. That is SxFS v3's cost per
-operation (5.1, "Commits per operation"), not the lock's. The ticks lost come
-in windows where the lock is free, item 5's unknown; it now shows on every
-run of the copy.
+On the NVMe the old drain is short, so the copy held the lock in holds of
+under 11 ms rather than 100 ms, but for 40% of the window and with a third of
+its ticks lost; the hard disk only stretched each hold. Parking keeps the
+copy as fast and leaves the lock where the 64 KiB reads left it on v2. The
+38 ms tick hold showed once in six runs; whether it was the forced step or
+`azalia::poll` was not looked at.
+
+On the hard disk, with the host shared with another session's smoke runs,
+the parked copy took 20-22 s (one run 70 s) with `held` at an idle desktop's
+level: each 16 KiB `write` on v3 commits with two flushes, each an `fsync`
+of the image on the host, and the writer now waits for them instead of
+running ahead into the queue. That is SxFS v3's cost per operation (5.1,
+"Commits per operation"), not the lock's. Those runs also lost 1.3-6.0 s of
+ticks in windows where the lock was free, item 5's unknown, which the NVMe
+runs did not show.
 
 Two v2 runs, one in each core count, misbehaved apart from this: the whole
 guest froze 11.4 s with the lock held 2% of the window (item 5's unknown),
