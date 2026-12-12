@@ -105,6 +105,9 @@ struct window {
     /* Top-level only: the host window and the surface every window of the
      * tree draws on, its menu bar at the top of it. */
     u32 host;
+    /* Top-level only: the host asked to close the window (SXW_EVENT_CLOSE)
+     * and the WM_SYSCOMMAND(SC_CLOSE) it became is not handled yet. */
+    int host_close;
     sxw_surface surface;
     int surface_capacity; /* pixels */
     HMENU menu;

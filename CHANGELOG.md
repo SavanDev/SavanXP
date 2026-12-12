@@ -47,6 +47,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **A Win32 program that keeps its window when closed can be closed again:** a `WM_CLOSE` handled without
+  `DestroyWindow` is reported to the window manager (`SXW_SVC_WINDOW_CLOSE_DECLINED`), so the window is not
+  marked "not responding", the next click on the X reaches the program, and a session end is cancelled.
 - **A program that turned a close down answers the next one even when it comes at once:** `windowd` numbers each
   close request (`close.request` in the surface header, `sxnwm_close_request`, `gfx_close_request`), and the
   `on_close` frames answer each number once. A shutdown asked again right after a cancelled one used to leave

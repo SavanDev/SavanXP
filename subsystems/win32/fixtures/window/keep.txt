@@ -1,0 +1,4 @@
+wait 700
+close
+wait 1000
+close

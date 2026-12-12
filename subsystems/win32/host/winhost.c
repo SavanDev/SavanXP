@@ -647,7 +647,13 @@ static const sxw_file_platform g_file_platform = {
 typedef struct host_window {
     struct sxnwm_client client;
     int open;
+    /* A close request was handed to the guest (SXW_EVENT_CLOSE), and which
+     * one: windowd numbers them (sxnwm_close_request), so one that comes
+     * after the guest kept the window is told apart from the one it kept. */
     int close_sent;
+    uint32_t close_request;
+    /* The guest kept the window for that request (close_declined). */
+    int close_kept;
     /* The drag the window was last told about, which its answer is for
      * (docs/desktop/DRAG_AND_DROP.md); 0 for none. */
     uint32_t drag;
@@ -1028,8 +1034,12 @@ static int poll_window_events(sxw_event *event) {
         return simple_event(event, SXW_EVENT_RESIZE, 1u, wm->width, wm->height);
     }
     for (uint32_t i = 0; i < HOST_WINDOWS; ++i) {
-        if (g_hosts[i].open && !g_hosts[i].close_sent && sxnwm_close_requested(&g_hosts[i].client)) {
-            g_hosts[i].close_sent = 1;
+        host_window *h = &g_hosts[i];
+        if (h->open && sxnwm_close_requested(&h->client) &&
+            (!h->close_sent || sxnwm_close_request(&h->client) != h->close_request)) {
+            h->close_sent = 1;
+            h->close_kept = 0;
+            h->close_request = sxnwm_close_request(&h->client);
             return simple_event(event, SXW_EVENT_CLOSE, i + 1u, 0, 0);
         }
     }
@@ -1096,6 +1106,23 @@ static int drag_reply(void *context, uint32_t window, uint32_t effect) {
     return sxnwm_drag_reply(&host->client, host->drag, effect) == 0 ? 0 : -1;
 }
 
+/* The guest kept a window it was asked to close: WM_CLOSE without
+ * DestroyWindow, the user's Cancel to "save changes?". windowd takes a
+ * declined close from a main window only; an owned window's request stays
+ * until the window goes. */
+static int close_declined(void *context, uint32_t window) {
+    (void)context;
+    host_window *host = host_of(window);
+    if (host == NULL || host != &g_hosts[0] || !host->close_sent || host->close_kept ||
+        !sxnwm_close_requested(&host->client)) {
+        return -1;
+    }
+    /* close_sent stays: the request is withdrawn, not delivered again; the
+     * next one carries a new number. */
+    host->close_kept = 1;
+    return sxnwm_decline_close(&host->client) == 0 ? 0 : -1;
+}
+
 static const sxw_window_platform g_window_platform = {
     .ticks = ticks,
     .display = display,
@@ -1106,6 +1133,7 @@ static const sxw_window_platform g_window_platform = {
     .present = window_present,
     .wait_event = wait_event,
     .drag_reply = drag_reply,
+    .close_declined = close_declined,
 };
 
 /* ---- The clipboard ------------------------------------------------------------ */

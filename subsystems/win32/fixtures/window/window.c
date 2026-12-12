@@ -9,7 +9,9 @@
  * handle, time or screen position, and no message whose presence depends on
  * the window manager rather than on the program (the list is in
  * logged()). With the argument "all" it writes every message instead, which
- * is how that list was chosen.
+ * is how that list was chosen. With "keep" it keeps the window the first
+ * time it is closed, as a program whose user answers Cancel to "save
+ * changes?", and closes the second time (fixtures/window/keep.txt).
  *
  * Its client area is 320x240. The pixel at (0, 0) to (3, 3) is magenta, the
  * marker the input drivers find the client area by on a screenshot.
@@ -26,6 +28,7 @@
 #define TEXT_BOTTOM 240
 
 static int g_all;
+static int g_keep; /* closes still to be kept */
 static HWND g_main;
 static HWND g_child;
 static HBRUSH g_green;
@@ -135,8 +138,12 @@ static const struct {
  * messages of the frame the window manager draws (WM_NCPAINT, WM_GETICON,
  * WM_NCACTIVATE, the input method's), WM_MOVE (the window's position is the
  * window manager's), and the keys that close the window, which differ by
- * environment while the WM_SYSCOMMAND they produce does not. */
-static int logged(UINT message) {
+ * environment while the WM_SYSCOMMAND they produce does not: Alt's own
+ * WM_KEYUP too, which a window that kept its close still gets. */
+static int logged(UINT message, WPARAM wParam) {
+    if ((message == WM_KEYDOWN || message == WM_KEYUP) && wParam == VK_MENU) {
+        return 0;
+    }
     switch (message) {
     case WM_CREATE:
     case WM_DESTROY:
@@ -170,7 +177,7 @@ static int logged(UINT message) {
 
 /* who is the procedure's name, padded to six columns. */
 static void log_message(const char *who, UINT message, WPARAM wParam, LPARAM lParam) {
-    if (!g_all && !logged(message)) {
+    if (!g_all && !logged(message, wParam)) {
         return;
     }
     say(who);
@@ -423,6 +430,13 @@ static LRESULT WINAPI main_proc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         say("main  shift ");
         say((GetKeyState(VK_SHIFT) & 0x8000) != 0 ? "down\n" : "up\n");
         return 0;
+    case WM_CLOSE:
+        if (g_keep > 0) {
+            --g_keep;
+            say("main  close kept\n");
+            return 0;
+        }
+        break;
     case WM_DESTROY:
         PostQuitMessage(3);
         return 0;
@@ -460,6 +474,7 @@ static int run(void) {
         --n;
     }
     g_all = n >= 4 && same(line + n - 3, "all") && line[n - 4] == ' ';
+    g_keep = n >= 5 && same(line + n - 4, "keep") && line[n - 5] == ' ' ? 1 : 0;
 
     HINSTANCE instance = GetModuleHandleA(NULL);
     g_green = CreateSolidBrush(RGB(0, 128, 0));

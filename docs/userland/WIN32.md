@@ -467,7 +467,16 @@ The messages each call sends, and their order, are the ones Windows XP sent
   parents first and `WM_NCDESTROY` children first.
 - The frame's close (its button, or Alt+F4, which the window manager keeps)
   arrives as an input `WM_SYSCOMMAND(SC_CLOSE)`; `DefWindowProc` makes it
-  `WM_CLOSE`, and `WM_CLOSE` `DestroyWindow`.
+  `WM_CLOSE`, and `WM_CLOSE` `DestroyWindow`. A program that keeps the window
+  (`WM_CLOSE` without `DestroyWindow`, its user's Cancel to "save changes?")
+  is seen when `DispatchMessage` returns from that `WM_SYSCOMMAND` with the
+  window still there: user32 says so with `SXW_SVC_WINDOW_CLOSE_DECLINED`,
+  and winhost turns the close down with `sxnwm_decline_close`, so the window
+  is not shown as not responding, the next close reaches the program again
+  (winhost hands over each numbered request once), and a session that was
+  ending is not ended. windowd takes a declined close from a main window
+  only: an owned window that keeps its close still waits for the window to
+  go. `win32-window` closes `window.exe keep` twice.
 
 **Frames.** A child with `WS_BORDER` has a one-pixel `COLOR_WINDOWFRAME`
 border outside its client area, which `DefWindowProc` paints on

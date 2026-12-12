@@ -309,6 +309,9 @@ static uint32_t window_service(sxw_services *s, uint32_t thread, uint32_t servic
             w->destroy(s->context, a[0]);
         }
         return 0;
+    case SXW_SVC_WINDOW_CLOSE_DECLINED:
+        return w != 0 && w->close_declined != NULL && w->close_declined(s->context, a[0]) == 0 ? 0u
+                                                                                                : SXW_FAILED;
     case SXW_SVC_WINDOW_TITLE:
         return w != 0 && read_utf16(p, a[1], title) && w->set_title(s->context, a[0], title) == 0 ? 0u
                                                                                                  : SXW_FAILED;
@@ -385,7 +388,7 @@ uint32_t sxw_service(sxw_services *s, uint32_t thread, uint32_t guest_esp) {
                                                            5, 0, 1, 8, 1, 6, 2, 2, 2, 3, 1, 1, 2,
                                                            5, 4, 4, 5, 1, 2, 1, 2, 3, 4, 2, 1, 5,
                                                            1, 3, 2, 2, 5, 4, 5, 1, 1, 0, 2, 1, 3,
-                                                           4, 3, 3, 2, 3, 4, 2, 1, 4, 5, 2, 1, 1, 2};
+                                                           4, 3, 3, 2, 3, 4, 2, 1, 4, 5, 2, 1, 1, 2, 1};
     if (service >= sizeof(argument_count)) {
         write_text(s, "win32: unknown service\n");
         end_process(s, SXW_STATUS_INVALID_SYSTEM_SERVICE);

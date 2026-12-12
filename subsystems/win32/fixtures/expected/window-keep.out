@@ -1,0 +1,35 @@
+main  WM_NCCREATE
+main  WM_CREATE
+created
+child WM_NCCREATE
+child WM_CREATE
+child WM_SIZE 0 100x40
+main  WM_PARENTNOTIFY 0x0001
+child WM_SHOWWINDOW 1 0
+child created
+client 320x240
+main  WM_SHOWWINDOW 1 0
+main  WM_ACTIVATE 1
+main  WM_SETFOCUS
+main  WM_ERASEBKGND
+child WM_ERASEBKGND
+main  WM_SIZE 0 320x240
+shown
+main  WM_PAINT
+main  paint 0,0 320,240
+child WM_PAINT
+updated
+main  timer procedure 666 WM_TIMER
+main  WM_TIMER 7
+main  WM_SYSCOMMAND 0xf060
+main  WM_CLOSE
+main  close kept
+main  WM_SYSCOMMAND 0xf060
+main  WM_CLOSE
+main  WM_ACTIVATE 0
+main  WM_KILLFOCUS
+main  WM_DESTROY
+child WM_DESTROY
+child WM_NCDESTROY
+main  WM_NCDESTROY
+quit 3

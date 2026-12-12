@@ -295,7 +295,12 @@
  * Windows path of the user's profile folder, SavanXP's documents (UTF-16,
  * NUL-terminated), as SXW_SVC_PATH_FROM_HOST names it. */
 #define SXW_SVC_PROFILE 65u
-#define SXW_SVC_COUNT 66u
+/* (window) -> 0, or SXW_FAILED: the program kept the window the host asked
+ * it to close (SXW_EVENT_CLOSE), as WM_CLOSE without DestroyWindow does. The
+ * host withdraws that request, so the next close of the window comes as a
+ * new SXW_EVENT_CLOSE; a session that was ending is not ended. */
+#define SXW_SVC_WINDOW_CLOSE_DECLINED 66u
+#define SXW_SVC_COUNT 67u
 
 #define SXW_TZ_CAPACITY 64u
 #define SXW_TZ_ABBR_CAPACITY 16u

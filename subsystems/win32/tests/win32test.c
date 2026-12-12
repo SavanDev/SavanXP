@@ -14,7 +14,10 @@
  * compositord and windowd with no desktop, then runs
  * window.exe and logs "WIN32 WINDOW READY". The host plays the fixture's
  * input script over QMP and checks the pixels (tools/win32_window_smoke.py);
- * here the output and the status are compared with Windows XP's.
+ * here the output and the status are compared with Windows XP's. Then it
+ * runs "window.exe keep", logging "WIN32 WINDOW RUN 2", for the host to
+ * close it twice (fixtures/window/keep.txt): the first close is kept, and
+ * the second must still reach the program, which then exits.
  *
  * With --dialog it runs dialog.exe the same way for win32-dialog, logging
  * "WIN32 DIALOG READY" (tools/win32_dialog_smoke.py), and with --controls
@@ -161,6 +164,9 @@ static const fixture k_controls = {"controls.exe", "controls.out", 0u, 0, 0, CON
 #define RICHEDIT_READY "WIN32 RICHEDIT READY"
 static const fixture k_richedit_input = {"richedit.exe", "richedit-input.out", 0u, 0, 0, RICHEDIT_READY};
 static const fixture k_window = {"window.exe", "window.out", 3u, 0, 0, WINDOW_READY};
+#define WINDOW_KEEP "WIN32 WINDOW RUN 2"
+/* The harness's own: the first close kept, the second one taken. */
+static const fixture k_window_keep = {"window.exe", "window-keep.out", 3u, 0, 0, WINDOW_KEEP};
 static const fixture k_dialog = {"dialog.exe", "dialog.out", 5u, 0, 0, DIALOG_READY};
 /* Needs the user's cards.dll next to it, which only the win32-cards
  * scenario puts there. */
@@ -801,7 +807,10 @@ int main(int argc, char **argv) {
         sxn_exit(run_drop(argv[0]) ? 0 : 1);
     }
     if (option_is(argc, argv, "--window")) {
-        sxn_exit(run_window(&k_window) ? 0 : 1);
+        static char keep[] = "keep";
+        const int shown = run_window(&k_window);
+        const int kept = run_with(&k_window_keep, keep);
+        sxn_exit(shown && kept ? 0 : 1);
     }
     if (option_is(argc, argv, "--dialog")) {
         sxn_exit(run_window(&k_dialog) ? 0 : 1);

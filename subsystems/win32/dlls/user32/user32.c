@@ -2182,6 +2182,7 @@ static void close_event(const sxw_event *e) {
     }
     window *top = host_window(e->window);
     if (top != 0) {
+        top->host_close = 1;
         queue_input(top, WM_SYSCOMMAND, SC_CLOSE, MAKELPARAM(g_last_point.x, g_last_point.y), e->time, 0, 0);
     }
 }
@@ -2687,7 +2688,17 @@ LRESULT WINAPI DispatchMessageW(const MSG *lpMsg) {
     if (w == 0) {
         return 0;
     }
-    return call_proc(w, lpMsg->message, lpMsg->wParam, lpMsg->lParam);
+    const int host_close = lpMsg->message == WM_SYSCOMMAND && (lpMsg->wParam & 0xfff0u) == SC_CLOSE && w->host_close;
+    const LRESULT result = call_proc(w, lpMsg->message, lpMsg->wParam, lpMsg->lParam);
+    /* The host's close handled and the window still there: the program kept
+     * it (WM_CLOSE without DestroyWindow, Cancel to "save changes?"). The
+     * host is told, so the next close of the window reaches it again. */
+    if (host_close && window_of(lpMsg->hwnd) == w && !w->destroying && w->host != 0) {
+        w->host_close = 0;
+        u32 arguments[1] = {w->host};
+        SxwService(SXW_SVC_WINDOW_CLOSE_DECLINED, arguments);
+    }
+    return result;
 }
 
 short WINAPI GetKeyState(int nVirtKey) {

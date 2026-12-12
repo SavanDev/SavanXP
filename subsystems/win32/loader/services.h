@@ -51,6 +51,10 @@ typedef struct sxw_window_platform {
     /* The window's answer to the drag over it (SXW_SVC_DRAG_REPLY). 0 on
      * success; NULL for a host without drag and drop. */
     int (*drag_reply)(void *context, uint32_t window, uint32_t effect);
+    /* The program kept the window it was asked to close
+     * (SXW_SVC_WINDOW_CLOSE_DECLINED). 0 on success; NULL for a host whose
+     * closes need no answer. */
+    int (*close_declined)(void *context, uint32_t window);
 } sxw_window_platform;
 
 /* ---- Files (WP4) --------------------------------------------------------- */

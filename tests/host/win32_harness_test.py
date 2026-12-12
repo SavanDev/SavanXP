@@ -142,6 +142,8 @@ CASES = [
     ("startup.exe", STARTUP_ARGUMENTS, "startup-1.out", 0x5, None, True, None),
     ("startup.exe", STARTUP_ARGUMENTS, "startup-2.out", 0x5, None, True, None),
     ("window.exe", [], "window.out", 0x3, None, False, "window/input.txt"),
+    # The harness's own: the first close kept, the second one taken.
+    ("window.exe", ["keep"], "window-keep.out", 0x3, None, False, "window/keep.txt"),
     ("resource.exe", [], "resource.out", 0x0, None, False, None),
     ("dialog.exe", [], "dialog.out", 0x5, None, False, "dialog/input.txt"),
     ("wstartup.exe", STARTUP_ARGUMENTS, "wstartup.out", 0x5, None, True, None),
@@ -185,12 +187,12 @@ CORPUS = ["XPFMT.RTF", "XPMORE.RTF", "EDGE.RTF", "WP1.RTF"]
 # --clipboard file, as two programs share it on Windows XP.
 CLIPBOARD_RUNS = {("clip.exe", "put"), ("clip.exe", "get")}
 
-# The images a scripted fixture dumps, each with a golden NAME.ppm.gz.
+# The images an input script dumps, each with a golden NAME.ppm.gz.
 DUMPS = {
-    "window.exe": ["window"],
-    "dialog.exe": ["dialog-menu", "dialog-settings"],
-    "controls.exe": ["controls-dropdown", "controls-menu"],
-    "richedit.exe": ["richedit-selection"],
+    "window/input.txt": ["window"],
+    "dialog/input.txt": ["dialog-menu", "dialog-settings"],
+    "controls/input.txt": ["controls-dropdown", "controls-menu"],
+    "richedit/input.txt": ["richedit-selection"],
 }
 
 
@@ -488,7 +490,7 @@ def main():
                 problems.append(f"status {result.returncode} {errors!r}, expected {status_line}")
             if stderr_line is not None and stderr_line not in errors:
                 problems.append(f"stderr {errors!r} lacks {stderr_line!r}")
-            for stem in DUMPS.get(name, []) if script else []:
+            for stem in DUMPS.get(script, []):
                 dump = pathlib.Path(scratch) / f"{stem}.ppm"
                 golden = gzip.decompress((expected_dir / f"{stem}.ppm.gz").read_bytes())
                 if not dump.exists():
