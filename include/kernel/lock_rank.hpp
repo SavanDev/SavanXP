@@ -29,12 +29,18 @@ enum class Rank : uint8_t {
     // The big kernel lock (smp::lock_kernel).
     kernel = 0,
     // uACPI's spinlocks (uacpi_kernel_create_spinlock), taken inside it.
+    // uACPI logs through the console with them held.
     acpi = 1,
+    // The console and its serial queue (console::), slice 5.3. It feeds the
+    // system log and draws through the display driver with it held.
+    console = 2,
+    // The system log (klog::), slice 5.3.
+    klog = 3,
     // The kernel heap (heap::, operator new), slice 5.3. It takes pages from
     // the allocator below with it held.
-    heap = 2,
+    heap = 4,
     // The physical page allocator (memory::), a leaf (slice 5.3).
-    physical_memory = 3,
+    physical_memory = 5,
     count,
 };
 
@@ -61,6 +67,10 @@ constexpr const char* name(Rank rank) {
             return "kernel";
         case Rank::acpi:
             return "acpi";
+        case Rank::console:
+            return "console";
+        case Rank::klog:
+            return "klog";
         case Rank::heap:
             return "heap";
         case Rank::physical_memory:

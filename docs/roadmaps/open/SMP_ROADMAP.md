@@ -833,7 +833,7 @@ covers leaves the lock.
 | Ending a process that runs on another core is deferred to that core's next entry | `terminate_process`, `exit_requested` |
 | A process that reaps itself frees the stack it is running on | [THREADS_ROADMAP.md](../done/THREADS_ROADMAP.md), phase 0 |
 | No lost wake between reading a word and parking on it | `SXN_SYS_WAIT_ADDRESS` |
-| The console, the serial port and the system log are not interleaved, and take no lock of their own | [SYSTEM_LOG.md](../../kernel/SYSTEM_LOG.md) |
+| The console, the serial port and the system log are not interleaved. They have locks of their own since 5.3, still taken inside the kernel lock | [SYSTEM_LOG.md](../../kernel/SYSTEM_LOG.md) |
 | uACPI's locks never wait | `uacpi_glue.cpp` |
 | Drivers written as if alone: virtio-gpu's `AtomicSectionGuard` and recovery, RTL8139's ring, AC'97's feed loop, FatFs with `FF_FS_REENTRANT` 0 | each driver; [FAT_ROADMAP.md](FAT_ROADMAP.md) |
 | The lock's own counters, and every `*-stats:` line | `smp.cpp` |
@@ -1462,7 +1462,7 @@ first").
 The power-off path's reliance on the lock is answered in the same slice,
 not after it.
 
-**5.3 — leaf locks. Started 2026-12-12, by decision ([the verdict](#verdict-not-yet-for-the-split-now-for-storage)).** `physical_memory`, `heap`, and the console with the
+**5.3 — leaf locks. Done (2026-12-12); started by decision ([the verdict](#verdict-not-yet-for-the-split-now-for-storage)).** `physical_memory`, `heap`, and the console with the
 system log each get a lock of their own, still taken under the kernel lock,
 where they never wait. They buy nothing by themselves; they are what lets any
 later slice allocate or print without the kernel lock. Order from the global
@@ -1478,6 +1478,29 @@ counts of the original plan in [phase 4](#phase-4--the-debt-around-the-bkl-and-a
   taken by every entry the same way. The page allocator is the only thing
   called with it held, for a new arena or to give an empty one back.
   `tools/kvm_suite.sh`: 18 of 18.
+- *The console and the system log.* **Done (2026-12-12).** Two locks, not
+  one, because the log is read by system calls that never pass through the
+  console: rank `console` over the text screen, the serial queue and the
+  deferred output, and rank `klog` after it over the log. The console calls
+  the log and the display driver with its lock held, so the order is
+  kernel, acpi, console, klog, heap, physical_memory. Every entry takes them
+  through `sync::ScopedOutputLock`, which does not take the lock again on a
+  core already inside (a fault or a panic in the middle of a write), nor on
+  any core once a panic has stopped the others. The serial batch is taken out
+  under the console's lock and that lock is released before the kernel lock
+  is: releasing the kernel lock inside the console's would take it back out
+  of rank order, which the check would stop. The deferral of a core's output
+  while it runs without the kernel lock stays; with the console's lock it
+  could go, which is a change of behavior for its own commit.
+  `tools/kvm_suite.sh`: 18 of 18; `power-smoke` and `power-button-smoke`
+  pass. One `smoke` run failed in `libctest`'s date checks, not this change:
+  the POSIX runtime anchors `CLOCK_REALTIME` on whole seconds of the date
+  at an arbitrary point in a second, so it can trail `time()` by up to one
+  (`sx_epoch_ns`), reported apart. Three more runs passed.
+
+**What 5.3 leaves for 5.4.** The locks exist and keep their order; nothing
+runs without the kernel lock yet. The first code that does is 5.4's, and the
+rank check is what will catch a 5.4 path that takes them out of order.
 
 **5.4 — the scheduler's lock, and the TLB without the kernel lock.** The gate
 to every syscall that can block or wake. The thread table, the ready queue and

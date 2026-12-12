@@ -29,8 +29,19 @@ Not logged: the text console's echo of what is typed (`klog::ScopedMute` in
 
 The kernel side is `kernel/klog.cpp`. `console::write_char` and
 `console::serial_write` hand it each character; text is the kernel's unless a
-`klog::ScopedSource` names a process for the length of a write. Like the
-console, it runs under the kernel lock and takes no lock of its own.
+`klog::ScopedSource` names a process for the length of a write.
+
+The console and the log each have a lock of their own (slice 5.3 of
+[SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md)): rank `console` over the
+text screen, the serial queue and the deferred output, and rank `klog`, the
+next one, over the records, the pending lines, the source and the mute count.
+The console calls the log, and the display driver, with its lock held. Both
+are still taken inside the kernel lock, where they never wait. Every entry
+takes them through `sync::ScopedOutputLock`, which a core already inside goes
+through without taking the lock again (a fault while the console draws, a
+panic raised with it held), and so does every core once a panic has stopped
+the others: one of them may have halted while it held the lock, and the
+panic's message must still come out.
 
 ## The serial port
 
@@ -40,13 +51,13 @@ log keeps only complete, cleaned lines. Instead `kernel/console.cpp` queues
 the bytes it sends to COM1 and to QEMU's debug console (port `0xe9`), and
 feeds them to the UART in batches with the kernel lock released:
 
-- The queue holds 4 KiB. Writers and the code that takes a batch out run
-  under the kernel lock, which is all that keeps it consistent; it has no
-  lock of its own.
+- The queue holds 4 KiB. Writers and the code that takes a batch out hold
+  the console's lock, which keeps it consistent.
 - A batch is what an empty FIFO takes, at most 8 bytes: a 16550A takes 16,
   an 8250 or 16450 one (read from IIR when the port is set up). It is copied
-  out of the queue under the lock; then the lock is released
-  (`smp::run_quietly_without_kernel_lock`), and the core waits for the
+  out of the queue under the console's lock, which is released first; then
+  the kernel lock is (`smp::run_quietly_without_kernel_lock`), and the core
+  waits for the
   transmitter to be empty and writes the bytes. Under KVM each byte costs
   about 100 us of port exits, and QEMU sometimes keeps a single exit waiting
   for tens of milliseconds; under the lock that stopped every core.

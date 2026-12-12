@@ -17,8 +17,8 @@
  *
  * The console feeds it: console::write_char and console::serial_write hand it
  * every character they send. Text is the kernel's unless a ScopedSource says a
- * process is writing it. Like the console, it relies on the kernel lock and
- * takes none of its own.
+ * process is writing it. It has a lock of its own, rank klog, just after the
+ * console's (kernel/lock_rank.hpp).
  */
 namespace klog {
 

@@ -1,5 +1,6 @@
 #include "kernel/klog.hpp"
 
+#include "kernel/output_lock.hpp"
 #include "kernel/string.hpp"
 #include "kernel/timer.hpp"
 
@@ -54,6 +55,12 @@ size_t slot_of(uint64_t sequence) {
 
 Pending g_pending[kPendingSlots];
 uint64_t g_touch_clock = 0;
+
+// Every record, pending line, source and mute count here (SMP_ROADMAP.md,
+// slice 5.3), taken by each klog:: entry through sync::ScopedOutputLock, as
+// the console's is. The console calls in with its own lock held, the rank
+// before this one; nothing is called with this one held.
+constinit sync::SpinLock g_lock{lock_rank::Rank::klog};
 
 // Who writes now; pid 0 is the kernel.
 uint32_t g_source_pid = 0;
@@ -157,6 +164,7 @@ Pending& current_slot() {
 namespace klog {
 
 void write_char(char character) {
+    sync::ScopedOutputLock lock(g_lock);
     if (g_mute_depth != 0 || character == '\r') {
         return;
     }
@@ -193,33 +201,42 @@ void write(const char* text, size_t length) {
     if (text == nullptr) {
         return;
     }
+    sync::ScopedOutputLock lock(g_lock);
     for (size_t index = 0; index < length; ++index) {
         write_char(text[index]);
     }
 }
 
 ScopedSource::ScopedSource(uint32_t pid, uint32_t uid, const char* name)
-    : previous_pid_(g_source_pid), previous_uid_(g_source_uid), previous_name_(g_source_name) {
+    : previous_pid_(0), previous_uid_(0), previous_name_(nullptr) {
+    sync::ScopedOutputLock lock(g_lock);
+    previous_pid_ = g_source_pid;
+    previous_uid_ = g_source_uid;
+    previous_name_ = g_source_name;
     g_source_pid = pid;
     g_source_uid = uid;
     g_source_name = name;
 }
 
 ScopedSource::~ScopedSource() {
+    sync::ScopedOutputLock lock(g_lock);
     g_source_pid = previous_pid_;
     g_source_uid = previous_uid_;
     g_source_name = previous_name_;
 }
 
 ScopedMute::ScopedMute() {
+    sync::ScopedOutputLock lock(g_lock);
     ++g_mute_depth;
 }
 
 ScopedMute::~ScopedMute() {
+    sync::ScopedOutputLock lock(g_lock);
     --g_mute_depth;
 }
 
 bool next(const cred::Credentials& reader, uint64_t sequence, sxn_log_record& out) {
+    sync::ScopedOutputLock lock(g_lock);
     if (g_last_sequence == 0) {
         return false;
     }

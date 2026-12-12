@@ -8,6 +8,7 @@
 #include "arch/cpu.hpp"
 #include "kernel/display.hpp"
 #include "kernel/klog.hpp"
+#include "kernel/output_lock.hpp"
 #include "kernel/smp.hpp"
 #include "kernel/timer.hpp"
 #include "kernel/string.hpp"
@@ -36,10 +37,19 @@ constexpr size_t kMaxRows = 64;
 
 bool g_serial_ready = false;
 
+// Everything below: the text screen, the serial queue and the deferred
+// output (SMP_ROADMAP.md, slice 5.3). Every entry in the console namespace
+// takes it through sync::ScopedOutputLock, which a core already inside the
+// console, or a panic, goes through without taking it again. The system log
+// (klog, the next rank) and the display driver are called with it held.
+// Still taken inside the kernel lock, where it never waits, except by a core
+// that runs without that lock and prints (below).
+constinit sync::SpinLock g_console_lock{lock_rank::Rank::console};
+
 // Output of the one core that runs without the kernel lock (a disk wait,
-// smp::run_without_kernel_lock): the console, the system log and the serial
-// queue have no lock of their own, so its characters wait here until it holds
-// the kernel lock again. kNoCore when no core defers.
+// smp::run_without_kernel_lock): its characters wait here until it holds the
+// kernel lock again, so what it prints keeps its place among the lines of the
+// call it belongs to. kNoCore when no core defers.
 constexpr uint32_t kNoCore = 0xffffffffu;
 uint32_t g_deferring_core = kNoCore;
 char g_deferred[1024];
@@ -109,7 +119,7 @@ void uart_put(char value) {
 // (docs/kernel/SYSTEM_LOG.md#the-serial-port). An idle application processor
 // sends a batch from its idle loop; the BSP's tick only sends when nobody has
 // for a while, or when there is no other core. The queue itself is touched
-// only under the kernel lock.
+// only under the console lock.
 enum class SerialMode : uint8_t {
     // Until the first tick: nothing would drain the queue.
     synchronous_boot,
@@ -133,9 +143,10 @@ constexpr size_t kSerialBytesPerBatch = 8;
 // with no batch sent: every application processor is busy.
 constexpr uint64_t kSerialFallbackTicks = 20;
 // The core sending a batch without the kernel lock, or kNoCore. Set under the
-// lock and cleared by that core when its last byte is out, so a writer that
-// must send at once (a full queue, a flush) can wait for it while holding the
-// lock: bytes leave in the order they were queued.
+// console lock and cleared by that core when its last byte is out, so a
+// writer that must send at once (a full queue, a flush) can wait for it while
+// holding the console lock: bytes leave in the order they were queued. The
+// sender holds no lock while it sends.
 uint32_t g_serial_sender = kNoCore;
 uint64_t g_serial_last_batch_tick = 0;
 
@@ -180,22 +191,27 @@ void send_serial_batch(void* context) {
     __atomic_store_n(&g_serial_sender, kNoCore, __ATOMIC_RELEASE);
 }
 
-// Takes a batch out of the queue and sends it with the kernel lock released.
-// Called with the lock held; false when there was nothing to send or another
-// core is sending.
+// Takes a batch out of the queue under the console lock and sends it with the
+// kernel lock released and the console lock too. Called with the kernel lock
+// held and the console lock not held: releasing the kernel lock inside the
+// console's would take it back out of rank order. False when there was
+// nothing to send or another core is sending.
 bool send_serial_batch_unlocked() {
-    if (g_serial_mode != SerialMode::queued || g_serial_queue_head == g_serial_queue_tail ||
-        __atomic_load_n(&g_serial_sender, __ATOMIC_ACQUIRE) != kNoCore) {
-        return false;
-    }
     SerialBatch batch = {};
-    const size_t budget = g_uart_fifo_depth < kSerialBytesPerBatch ? g_uart_fifo_depth : kSerialBytesPerBatch;
-    while (batch.length < budget && g_serial_queue_tail != g_serial_queue_head) {
-        batch.bytes[batch.length++] = g_serial_queue[g_serial_queue_tail % kSerialQueueSize];
-        ++g_serial_queue_tail;
+    {
+        sync::ScopedOutputLock lock(g_console_lock);
+        if (g_serial_mode != SerialMode::queued || g_serial_queue_head == g_serial_queue_tail ||
+            __atomic_load_n(&g_serial_sender, __ATOMIC_ACQUIRE) != kNoCore) {
+            return false;
+        }
+        const size_t budget = g_uart_fifo_depth < kSerialBytesPerBatch ? g_uart_fifo_depth : kSerialBytesPerBatch;
+        while (batch.length < budget && g_serial_queue_tail != g_serial_queue_head) {
+            batch.bytes[batch.length++] = g_serial_queue[g_serial_queue_tail % kSerialQueueSize];
+            ++g_serial_queue_tail;
+        }
+        g_serial_last_batch_tick = timer::ticks();
+        __atomic_store_n(&g_serial_sender, arch::cpu_index(), __ATOMIC_RELEASE);
     }
-    g_serial_last_batch_tick = timer::ticks();
-    __atomic_store_n(&g_serial_sender, arch::cpu_index(), __ATOMIC_RELEASE);
     smp::run_quietly_without_kernel_lock(&send_serial_batch, &batch);
     return true;
 }
@@ -421,6 +437,7 @@ void write_signed(int64_t value) {
 namespace console {
 
 void early_init() {
+    sync::ScopedOutputLock lock(g_console_lock);
     out8(kCom1Port + 1, 0x00);
     out8(kCom1Port + 3, 0x80);
     out8(kCom1Port + 0, 0x03);
@@ -435,12 +452,15 @@ void early_init() {
 }
 
 void serial_tick() {
-    if (g_serial_mode == SerialMode::synchronous_final) {
-        return;
-    }
-    g_serial_mode = SerialMode::queued;
-    if (smp::online_count() > 1 && timer::ticks() - g_serial_last_batch_tick < kSerialFallbackTicks) {
-        return;
+    {
+        sync::ScopedOutputLock lock(g_console_lock);
+        if (g_serial_mode == SerialMode::synchronous_final) {
+            return;
+        }
+        g_serial_mode = SerialMode::queued;
+        if (smp::online_count() > 1 && timer::ticks() - g_serial_last_batch_tick < kSerialFallbackTicks) {
+            return;
+        }
     }
     (void)send_serial_batch_unlocked();
 }
@@ -453,6 +473,7 @@ bool serial_idle_step() {
 }
 
 void serial_flush_synchronous() {
+    sync::ScopedOutputLock lock(g_console_lock);
     g_serial_mode = SerialMode::synchronous_final;
     while (g_serial_queue_tail != g_serial_queue_head) {
         send_oldest_queued();
@@ -461,6 +482,7 @@ void serial_flush_synchronous() {
 }
 
 void init(const boot::BootInfo& boot_info) {
+    sync::ScopedOutputLock lock(g_console_lock);
     g_framebuffer = boot_info.framebuffer;
     g_boot_framebuffer = boot_info.framebuffer;
     forget_screen();
@@ -492,6 +514,7 @@ bool framebuffer_ready() {
 }
 
 void set_framebuffer_console_enabled(bool enabled) {
+    sync::ScopedOutputLock lock(g_console_lock);
     g_console_visible = enabled;
     // Hidden or shown, what is on screen is not the console's any more.
     forget_screen();
@@ -504,11 +527,13 @@ void set_framebuffer_console_enabled(bool enabled) {
 }
 
 void redraw() {
+    sync::ScopedOutputLock lock(g_console_lock);
     forget_screen();
     redraw_all();
 }
 
 void set_external_framebuffer(void* address, const savanxp_fb_info& info) {
+    sync::ScopedOutputLock lock(g_console_lock);
     if (address == nullptr || info.width == 0 || info.height == 0 || info.pitch == 0 || info.bpp != 32) {
         return;
     }
@@ -545,12 +570,14 @@ void set_external_framebuffer(void* address, const savanxp_fb_info& info) {
 }
 
 void detach_framebuffer() {
+    sync::ScopedOutputLock lock(g_console_lock);
     forget_screen();
     g_framebuffer.available = false;
     g_cursor_drawn = false;
 }
 
 bool present_pixels(const void* pixels, size_t byte_count) {
+    sync::ScopedOutputLock lock(g_console_lock);
     if (!framebuffer_ready() || pixels == nullptr) {
         return false;
     }
@@ -567,6 +594,7 @@ bool present_pixels(const void* pixels, size_t byte_count) {
 }
 
 bool present_region(const void* pixels, uint32_t source_pitch, uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
+    sync::ScopedOutputLock lock(g_console_lock);
     if (!framebuffer_ready() || pixels == nullptr || source_pitch == 0 || width == 0 || height == 0) {
         return false;
     }
@@ -595,6 +623,7 @@ bool present_region(const void* pixels, uint32_t source_pitch, uint32_t x, uint3
 }
 
 void clear() {
+    sync::ScopedOutputLock lock(g_console_lock);
     memset(g_cells, ' ', sizeof(g_cells));
     g_cursor_row = 0;
     g_cursor_column = 0;
@@ -603,6 +632,7 @@ void clear() {
 }
 
 void serial_write(const char* text, size_t length) {
+    sync::ScopedOutputLock lock(g_console_lock);
     if (text == nullptr) {
         return;
     }
@@ -618,12 +648,14 @@ void serial_write(const char* text, size_t length) {
 }
 
 void begin_deferred_output() {
+    sync::ScopedOutputLock lock(g_console_lock);
     g_deferred_length = 0;
     g_deferred_lost = false;
     __atomic_store_n(&g_deferring_core, arch::cpu_index(), __ATOMIC_RELEASE);
 }
 
 void end_deferred_output() {
+    sync::ScopedOutputLock lock(g_console_lock);
     __atomic_store_n(&g_deferring_core, kNoCore, __ATOMIC_RELEASE);
     for (size_t index = 0; index < g_deferred_length; ++index) {
         write_char(g_deferred[index]);
@@ -635,6 +667,7 @@ void end_deferred_output() {
 }
 
 void write_char(char character) {
+    sync::ScopedOutputLock lock(g_console_lock);
     if (character == '\r') {
         return;
     }
@@ -700,6 +733,7 @@ void write_char(char character) {
 }
 
 void write(const char* text) {
+    sync::ScopedOutputLock lock(g_console_lock);
     if (text == nullptr) {
         return;
     }
@@ -710,11 +744,13 @@ void write(const char* text) {
 }
 
 void write_line(const char* text) {
+    sync::ScopedOutputLock lock(g_console_lock);
     write(text);
     write_char('\n');
 }
 
 void vprintf(const char* format, va_list args) {
+    sync::ScopedOutputLock lock(g_console_lock);
     for (const char* cursor = format; *cursor != '\0'; ++cursor) {
         if (*cursor != '%') {
             write_char(*cursor);

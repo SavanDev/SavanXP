@@ -24,9 +24,9 @@ void clear();
 void write_char(char character);
 // Between these two, under the kernel lock at both ends, what THIS core
 // writes is kept (up to 1 KiB) instead of reaching the console, the system log
-// and the serial port, none of which has a lock of its own; the end writes it
-// out. For a core that runs without the kernel lock meanwhile
-// (smp::run_without_kernel_lock).
+// and the serial port; the end writes it out, so it lands among the lines of
+// the call it belongs to. For a core that runs without the kernel lock
+// meanwhile (smp::run_without_kernel_lock).
 void begin_deferred_output();
 void end_deferred_output();
 /* Solo al puerto serie, sin pasar por la consola de texto del framebuffer.
