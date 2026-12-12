@@ -1,6 +1,5 @@
 #include "savanxp_compat.h"
 
-#include <ctype.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,32 +27,6 @@ static void sx_run_shutdowns(void) {
             g_shutdown_callbacks[index]();
         }
     }
-}
-
-int sx_parse_int(const char *text, int *result) {
-    char *end = 0;
-    long value = 0;
-
-    if (text == 0 || result == 0) {
-        return 0;
-    }
-
-    errno = 0;
-    value = strtol(text, &end, 0);
-    if (end == text || errno != 0) {
-        return 0;
-    }
-
-    while (*end != '\0' && isspace((unsigned char)*end)) {
-        ++end;
-    }
-
-    if (*end != '\0') {
-        return 0;
-    }
-
-    *result = (int)value;
-    return 1;
 }
 
 int sx_make_dirs(const char *path) {

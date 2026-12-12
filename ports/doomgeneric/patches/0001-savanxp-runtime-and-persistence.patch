@@ -49,106 +49,10 @@ diff --git a/g_game.c b/g_game.c
      
      gameaction = ga_nothing;
      M_StringCopy(savedescription, "", sizeof(savedescription));
-@@ -2251,19 +2263,25 @@
- 	 
-     if (timingdemo) 
-     { 
--        float fps;
-         int realtics;
-+        int fps_whole;
-+        int fps_fraction;
- 
- 	endtime = I_GetTime (); 
-         realtics = endtime - starttime;
--        fps = ((float) gametic * TICRATE) / realtics;
-+        if (realtics <= 0)
-+        {
-+            realtics = 1;
-+        }
-+        fps_whole = (gametic * TICRATE) / realtics;
-+        fps_fraction = ((gametic * TICRATE * 100) / realtics) % 100;
- 
-         // Prevent recursive calls
-         timingdemo = false;
-         demoplayback = false;
- 
--	I_Error ("timed %i gametics in %i realtics (%f fps)",
--                 gametic, realtics, fps);
-+	I_Error ("timed %i gametics in %i realtics (%i.%02i fps)",
-+                 gametic, realtics, fps_whole, fps_fraction);
-     } 
- 	 
-     if (demoplayback) 
 diff --git a/m_config.c b/m_config.c
 --- a/m_config.c
 +++ b/m_config.c
-@@ -25,6 +25,7 @@
- #include <errno.h>
- 
- #include "config.h"
-+#include "savanxp_compat.h"
- 
- #include "doomtype.h"
- #include "doomkeys.h"
-@@ -105,6 +106,57 @@
-     CONFIG_VARIABLE_GENERIC(name, DEFAULT_FLOAT)
- #define CONFIG_VARIABLE_STRING(name) \
-     CONFIG_VARIABLE_GENERIC(name, DEFAULT_STRING)
-+
-+static uint32_t M_GetFloatBits(const float *value)
-+{
-+    uint32_t bits = 0;
-+    memcpy(&bits, value, sizeof(bits));
-+    return bits;
-+}
-+
-+static void M_SetFloatBits(float *value, uint32_t bits)
-+{
-+    memcpy(value, &bits, sizeof(bits));
-+}
-+
-+static const char *M_FloatBitsToText(uint32_t bits)
-+{
-+    switch (bits)
-+    {
-+        case 0x00000000u:
-+            return "0";
-+        case 0x3f000000u:
-+            return "0.5";
-+        case 0x3f800000u:
-+            return "1";
-+        case 0x40000000u:
-+            return "2";
-+        default:
-+            return "1";
-+    }
-+}
-+
-+static uint32_t M_ParseFloatBits(const char *value)
-+{
-+    if (strcmp(value, "0") == 0 || strcmp(value, "0.0") == 0)
-+    {
-+        return 0x00000000u;
-+    }
-+    if (strcmp(value, "0.5") == 0)
-+    {
-+        return 0x3f000000u;
-+    }
-+    if (strcmp(value, "1") == 0 || strcmp(value, "1.0") == 0)
-+    {
-+        return 0x3f800000u;
-+    }
-+    if (strcmp(value, "2") == 0 || strcmp(value, "2.0") == 0)
-+    {
-+        return 0x40000000u;
-+    }
-+
-+    return 0x3f800000u;
-+}
- 
- //! @begin_config_file default
- 
-@@ -1608,7 +1660,6 @@
+@@ -1608,7 +1608,6 @@
  
  static void SaveDefaultCollection(default_collection_t *collection)
  {
@@ -156,17 +60,7 @@ diff --git a/m_config.c b/m_config.c
      default_t *defaults;
      int i, v;
      FILE *f;
-@@ -1696,7 +1747,8 @@
-                 break;
- 
-             case DEFAULT_FLOAT:
--                fprintf(f, "%f", * (float *) defaults[i].location);
-+                fprintf(f, "%s",
-+                        M_FloatBitsToText(M_GetFloatBits((float *) defaults[i].location)));
-                 break;
- 
-             case DEFAULT_STRING:
-@@ -1708,20 +1760,14 @@
+@@ -1708,7 +1707,6 @@
      }
  
      fclose (f);
@@ -174,22 +68,7 @@ diff --git a/m_config.c b/m_config.c
  }
  
  // Parses integer values in the configuration file
- 
- static int ParseIntParameter(char *strparm)
- {
--    int parm;
--
--    if (strparm[0] == '0' && strparm[1] == 'x')
--        sscanf(strparm+2, "%x", &parm);
--    else
--        sscanf(strparm, "%i", &parm);
--
-+    int parm = 0;
-+    (void)sx_parse_int(strparm, &parm);
-     return parm;
- }
- 
-@@ -1755,7 +1801,9 @@
+@@ -1755,7 +1753,9 @@
              }
              else
              {
@@ -200,15 +79,7 @@ diff --git a/m_config.c b/m_config.c
              }
  
              def->original_translated = intparm;
-@@ -1763,16 +1811,16 @@
-             break;
- 
-         case DEFAULT_FLOAT:
--            * (float *) def->location = (float) atof(value);
-+            M_SetFloatBits((float *) def->location, M_ParseFloatBits(value));
-             break;
-     }
- }
+@@ -1770,9 +1770,9 @@
  
  static void LoadDefaultCollection(default_collection_t *collection)
  {
@@ -219,15 +90,14 @@ diff --git a/m_config.c b/m_config.c
      char defname[80];
      char strparm[100];
  
-@@ -1787,14 +1835,54 @@
+@@ -1787,15 +1787,55 @@
          return;
      }
  
 -    while (!feof(f))
--    {
--        if (fscanf(f, "%79s %99[^\n]\n", defname, strparm) != 2)
 +    while (fgets(line, sizeof(line), f) != NULL)
-+    {
+     {
+-        if (fscanf(f, "%79s %99[^\n]\n", defname, strparm) != 2)
 +        char *cursor = line;
 +        char *value;
 +        size_t defname_len = 0;
@@ -236,14 +106,13 @@ diff --git a/m_config.c b/m_config.c
 +        while (*cursor != '\0' && isspace((int)*cursor))
          {
 -            // This line doesn't match
--
 +            ++cursor;
 +        }
-+
+ 
 +        if (*cursor == '\0' || *cursor == '\n' || *cursor == '#')
 +        {
-             continue;
-         }
++            continue;
++        }
 +
 +        while (cursor[defname_len] != '\0'
 +            && !isspace((int)cursor[defname_len])
@@ -261,9 +130,9 @@ diff --git a/m_config.c b/m_config.c
 +        }
 +        if (*cursor == '\0')
 +        {
-+            continue;
-+        }
-+
+             continue;
+         }
+ 
 +        value = cursor;
 +        value_len = strlen(value);
 +        while (value_len > 0 && !isprint((unsigned char)value[value_len - 1]))
@@ -276,25 +145,26 @@ diff --git a/m_config.c b/m_config.c
 +        }
 +        memcpy(strparm, value, value_len);
 +        strparm[value_len] = '\0';
- 
++
          // Find the setting in the list
  
-@@ -1806,14 +1894,6 @@
-             // as unknown.
- 
+         def = SearchCollection(collection, defname);
+@@ -1808,14 +1848,6 @@
              continue;
--        }
--
+         }
+ 
 -        // Strip off trailing non-printable characters (\r characters
 -        // from DOS text files)
 -
 -        while (strlen(strparm) > 0 && !isprint(strparm[strlen(strparm)-1]))
 -        {
 -            strparm[strlen(strparm)-1] = '\0';
-         }
- 
+-        }
+-
          // Surrounded by quotes? If so, remove them.
-@@ -1828,7 +1908,6 @@
+         if (strlen(strparm) >= 2
+          && strparm[0] == '"' && strparm[strlen(strparm) - 1] == '"')
+@@ -1828,7 +1860,6 @@
      }
  
      fclose (f);
@@ -302,7 +172,7 @@ diff --git a/m_config.c b/m_config.c
  }
  
  // Set the default filenames to use for configuration files.
-@@ -1902,7 +1981,7 @@
+@@ -1902,7 +1933,7 @@
      else
      {
          doom_defaults.filename
@@ -311,7 +181,7 @@ diff --git a/m_config.c b/m_config.c
      }
  
      printf("saving config in %s\n", doom_defaults.filename);
-@@ -1925,7 +2004,7 @@
+@@ -1925,7 +1956,7 @@
      else
      {
          extra_defaults.filename
@@ -320,20 +190,19 @@ diff --git a/m_config.c b/m_config.c
      }
  
      LoadDefaultCollection(&doom_defaults);
-@@ -2042,11 +2121,19 @@
+@@ -2042,11 +2073,19 @@
  
  static char *GetDefaultConfigDir(void)
  {
 -    char *result = (char *)malloc(2);
 -    result[0] = '.';
 -    result[1] = '\0';
--
--    return result;
 +    // The player's settings and saves are theirs, in the profile: the game's
 +    // directory belongs to the system (docs/kernel/USERS_AND_PERMISSIONS.md).
 +    // The system itself, which has no profile, keeps them with the game.
 +    const char *home = getenv("HOME");
-+
+ 
+-    return result;
 +    if (home != NULL && strcmp(home, "/") != 0)
 +    {
 +        char *dir = M_StringJoin(home, DIR_SEPARATOR_S, "doom", NULL);
@@ -345,7 +214,7 @@ diff --git a/m_config.c b/m_config.c
  }
  
  // 
-@@ -2115,7 +2190,7 @@
+@@ -2115,7 +2154,7 @@
  
          free(topdir);
  #else
@@ -357,15 +226,15 @@ diff --git a/m_config.c b/m_config.c
 diff --git a/m_misc.c b/m_misc.c
 --- a/m_misc.c
 +++ b/m_misc.c
-@@ -23,6 +23,8 @@
- #include <string.h>
+@@ -24,6 +24,8 @@
  #include <ctype.h>
  #include <errno.h>
-+
-+#include "savanxp_compat.h"
  
++#include "savanxp_compat.h"
++
  #ifdef _WIN32
  #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
 @@ -55,9 +57,9 @@
  void M_MakeDirectory(char *path)
  {
@@ -378,15 +247,3 @@ diff --git a/m_misc.c b/m_misc.c
  #endif
  }
  
-@@ -189,10 +191,7 @@
- 
- boolean M_StrToInt(const char *str, int *result)
- {
--    return sscanf(str, " 0x%x", result) == 1
--        || sscanf(str, " 0X%x", result) == 1
--        || sscanf(str, " 0%o", result) == 1
--        || sscanf(str, " %d", result) == 1;
-+    return sx_parse_int(str, result);
- }
- 
- void M_ExtractFileBase(char *path, char *dest)
