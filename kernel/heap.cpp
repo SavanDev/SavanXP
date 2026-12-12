@@ -2,6 +2,7 @@
 
 #include "kernel/panic.hpp"
 #include "kernel/physical_memory.hpp"
+#include "kernel/spinlock.hpp"
 
 namespace {
 
@@ -41,6 +42,13 @@ Arena* g_first_arena = nullptr;
 uint64_t g_arena_count = 0;
 uint64_t g_used_bytes = 0;
 bool g_ready = false;
+
+// The arenas, their blocks and g_used_bytes (SMP_ROADMAP.md, slice 5.3).
+// Taken with interrupts saved and off by every entry below; the only thing
+// called with it held is the page allocator, whose rank comes after it. It
+// is still taken inside the kernel lock, where it never waits. g_ready is
+// set once by initialize(), before any other core starts.
+constinit sync::SpinLock g_lock{lock_rank::Rank::heap};
 
 uint64_t align_up(uint64_t value, uint64_t alignment) {
     const uint64_t mask = alignment - 1;
@@ -306,6 +314,7 @@ uint64_t sum_block_bytes(bool include_free, bool include_used) {
 namespace heap {
 
 void initialize() {
+    sync::ScopedInterruptsOffLock guard(g_lock);
     g_first_arena = nullptr;
     g_arena_count = 0;
     g_used_bytes = 0;
@@ -324,6 +333,7 @@ void* allocate(size_t size, size_t alignment) {
     const uint64_t normalized_alignment = normalize_alignment(alignment);
     const uint64_t normalized_size = align_up(size, kMinimumAlignment);
 
+    sync::ScopedInterruptsOffLock guard(g_lock);
     for (;;) {
         AllocationLayout layout = {};
         BlockHeader* block = find_allocated_block(normalized_size, normalized_alignment, layout);
@@ -344,6 +354,7 @@ void free(void* address) {
         return;
     }
 
+    sync::ScopedInterruptsOffLock guard(g_lock);
     BlockHeader* block = reinterpret_cast<BlockHeader*>(static_cast<uint8_t*>(address) - sizeof(BlockHeader));
     if (!block_is_valid(block) || block->free != 0u) {
         panic("heap: invalid free");
@@ -366,14 +377,17 @@ void free(void* address) {
 }
 
 uint64_t total_bytes() {
+    sync::ScopedInterruptsOffLock guard(g_lock);
     return sum_block_bytes(true, true);
 }
 
 uint64_t used_bytes() {
+    sync::ScopedInterruptsOffLock guard(g_lock);
     return g_used_bytes;
 }
 
 uint64_t free_bytes() {
+    sync::ScopedInterruptsOffLock guard(g_lock);
     return sum_block_bytes(true, false);
 }
 

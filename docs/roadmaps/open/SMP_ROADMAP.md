@@ -1473,6 +1473,11 @@ counts of the original plan in [phase 4](#phase-4--the-debt-around-the-bkl-and-a
   every entry with interrupts saved and off (`sync::ScopedInterruptsOffLock`,
   because boot code reaches the allocator with interrupts on). Nothing is
   called with it held. `tools/kvm_suite.sh`: 18 of 18.
+- *`heap`.* **Done (2026-12-12).** One lock, rank `heap`, just below
+  `physical_memory`, over the arenas, their blocks and the used count,
+  taken by every entry the same way. The page allocator is the only thing
+  called with it held, for a new arena or to give an empty one back.
+  `tools/kvm_suite.sh`: 18 of 18.
 
 **5.4 — the scheduler's lock, and the TLB without the kernel lock.** The gate
 to every syscall that can block or wake. The thread table, the ready queue and
