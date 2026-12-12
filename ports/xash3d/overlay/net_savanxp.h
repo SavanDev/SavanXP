@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <stdint.h>
 #include <sys/select.h>
@@ -10,7 +11,6 @@
 #include <unistd.h>
 
 /* Address records used internally by the engine's protocol and text parser. */
-#define AF_UNSPEC 0
 #define AF_INET6 10
 #define INADDR_BROADCAST ((in_addr_t)0xffffffffu)
 

@@ -44,32 +44,7 @@
  	int res = fcntl( socket_fd, F_GETFL, 0 );
  	if( NET_IsSocketError( res ))
  		return false;
-@@ -262,6 +262,16 @@
- */
- static qboolean NET_GetHostByName( const char *hostname, int family, struct sockaddr_storage *addr )
- {
-+#if XASH_SAVANXP
-+	if( family == AF_INET6 || Q_stricmp( hostname, "localhost" ))
-+		return false;
-+
-+	struct sockaddr_in *in = (struct sockaddr_in *)addr;
-+	memset( addr, 0, sizeof( *addr ));
-+	in->sin_family = AF_INET;
-+	in->sin_addr.s_addr = inet_addr( "127.0.0.1" );
-+	return true;
-+#else
- 	struct addrinfo *ai = NULL, *cur;
- 	qboolean ret = false;
- 
-@@ -292,6 +302,7 @@
- 	}
- 
- 	return ret;
-+#endif
- }
- 
- static void NET_ResolveThread( void );
-@@ -413,15 +424,20 @@
+@@ -413,15 +413,20 @@
  net_gai_state_t NET_StringToSockaddr( const char *s, struct sockaddr_storage *sadr, qboolean nonblocking, int family )
  {
  	int ret = 0;
@@ -92,7 +67,7 @@
  
  	// try to parse it as IPv6 first
  	if(( family == AF_UNSPEC || family == AF_INET6 ) && ParseIPv6Addr( s, ip6, &port, NULL ))
-@@ -432,6 +448,7 @@
+@@ -432,6 +437,7 @@
  
  		return NET_EAI_OK;
  	}
@@ -100,7 +75,7 @@
  
  	Q_strncpy( copy, s, sizeof( copy ));
  
-@@ -449,7 +466,12 @@
+@@ -449,7 +455,12 @@
  	if( copy[0] >= '0' && copy[0] <= '9' )
  	{
  		((struct sockaddr_in *)sadr)->sin_family = AF_INET;
@@ -113,7 +88,7 @@
  	}
  	else
  	{
-@@ -1392,7 +1414,9 @@
+@@ -1392,7 +1403,9 @@
  		case WSAEWOULDBLOCK:
  		case WSAECONNRESET:
  		case WSAECONNREFUSED:
@@ -123,7 +98,7 @@
  		case WSAETIMEDOUT:
  			break;
  		default:	// let's continue even after errors
-@@ -1550,15 +1574,21 @@
+@@ -1550,15 +1563,21 @@
  		if( err == WSAEWOULDBLOCK )
  			return;
  
@@ -146,7 +121,7 @@
  		{
  			Con_DPrintf( S_ERROR "%s: %s to %s\n", __func__, NET_ErrorString(), NET_AdrToString( to ));
  		}
-@@ -1587,6 +1617,41 @@
+@@ -1587,6 +1606,41 @@
  */
  static int NET_IPSocket( const char *net_iface, int port, int family )
  {
@@ -188,7 +163,7 @@
  	struct sockaddr_storage	addr = { 0 };
  	int		net_socket;
  	uint		optval = 1;
-@@ -1697,6 +1762,7 @@
+@@ -1697,6 +1751,7 @@
  	}
  
  	return net_socket;
@@ -196,7 +171,7 @@
  }
  
  /*
-@@ -1777,6 +1843,19 @@
+@@ -1777,6 +1832,19 @@
  */
  static void NET_DetermineLocalAddress( void )
  {
@@ -216,7 +191,7 @@
  	char		hostname[512];
  	char		buff[512];
  	struct sockaddr_storage	address;
-@@ -1839,6 +1918,7 @@
+@@ -1839,6 +1907,7 @@
  		}
  		else Con_DPrintf( S_ERROR "Could not get TCP/IPv6 address, Invalid hostname: '%s'\n", buff );
  	}
@@ -224,7 +199,7 @@
  }
  
  /*
-@@ -1874,6 +1954,10 @@
+@@ -1874,6 +1943,10 @@
  		if( Host_IsDedicated( ))
  		{
  			qboolean nov4 = net.allow_ip  && NET_IsSocketError( net.ip_sockets[NS_SERVER] );
@@ -235,7 +210,7 @@
  			qboolean nov6 = net.allow_ip6 && NET_IsSocketError( net.ip6_sockets[NS_SERVER] );
  
  			if( nov4 && nov6 )
-@@ -1882,6 +1966,7 @@
+@@ -1882,6 +1955,7 @@
  				Con_Printf( S_ERROR "Couldn't allocate IPv4 server port\n" );
  			else if( !nov4 && nov6 )
  				Con_Printf( S_ERROR "Couldn't allocate IPv6 server_port\n" );
@@ -243,7 +218,7 @@
  		}
  
  		// get our local address, if possible
-@@ -2016,7 +2101,11 @@
+@@ -2016,7 +2090,11 @@
  	NET_InitializeCriticalSections();
  
  	net.allow_ip = !Sys_CheckParm( "-noip" );

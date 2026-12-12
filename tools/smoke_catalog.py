@@ -1023,6 +1023,13 @@ SCENARIOS: dict[str, Scenario] = {
         300.0,
         host_server="tcp",
     ),
+    "posix-dns": _qemu_scenario(
+        "dnstest {port}",
+        "DNS SMOKE PASS",
+        "DNS SMOKE FAIL",
+        "POSIX getaddrinfo and gethostbyname against the DNS fixture: aliases, TCP retry, forged replies, failures",
+        host_server="tcp",
+    ),
     "float-smoke": _qemu_scenario(
         "floatsmoke",
         "FLOAT SMOKE PASS",

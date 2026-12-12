@@ -35,6 +35,9 @@ changes not released yet; each released version has its own file in
   `panic-lock-order` (`POWER_IOC_PANIC_LOCK_ORDER`, SDK 2.1; `panictest --lock-order`). See `include/kernel/lock_rank.hpp`.
 - **`tools/kvm_suite.sh` runs CI's QEMU scenarios, the desktop, both file systems and the panics under KVM** on two and
   four cores, with one `PASS`, `FAIL` or `NO BOOT` line each. See [`docs/build/DEVELOPING.md`](docs/build/DEVELOPING.md).
+- **POSIX programs resolve host names: `getaddrinfo`, `gethostbyname` and `<netdb.h>` (SDK 2.1).** IPv4, numeric
+  services, `localhost` without a question, the system DNS server or `SAVANXP_DNS_SERVER`; same wire module as SUN's
+  `sxndns`. The Xash3D port resolves names through it. Scenario `posix-dns`. See `docs/net/NETWORKING.md`.
 
 ### Changed
 

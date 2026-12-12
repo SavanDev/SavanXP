@@ -10,6 +10,7 @@ struct sockaddr {
     char sa_data[14];
 };
 
+#define AF_UNSPEC 0
 #define AF_INET 1
 
 #define SOCK_DGRAM 1

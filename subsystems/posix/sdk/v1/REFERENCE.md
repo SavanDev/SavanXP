@@ -184,6 +184,10 @@ Shared types:
 - `poll` and `select` cover sockets, pipes, TTY/input and regular files.
 - `fcntl(fd, F_GETFL/F_SETFL)` exposes `O_NONBLOCK`.
 - There is no TCP server: no `listen` and no `accept`.
+- Names: `getaddrinfo`, `freeaddrinfo`, `gai_strerror`, `gethostbyname`,
+  `h_errno` and `hstrerror` in `netdb.h` (SDK 2.1), IPv4 only, with numeric
+  services. `SAVANXP_DNS_SERVER=a.b.c.d[:port]` replaces the system's DNS
+  server ([NETWORKING.md](../../../../docs/net/NETWORKING.md#posix-netdbh)).
 
 Network diagnostics:
 
@@ -271,7 +275,8 @@ Standard headers in `include/`:
 - `unistd.h`, `fcntl.h`, `poll.h`, `sys/select.h`, `signal.h`, `errno.h`
 - `stdio.h`, `stdlib.h`, `string.h`, `strings.h`, `ctype.h`, `math.h`, `time.h`
 - `dirent.h`, `sys/types.h`, `sys/stat.h`, `sys/wait.h`, `termios.h`
-- `sys/socket.h`, `sys/mman.h`, `sys/random.h`, `netinet/in.h`, `arpa/inet.h`
+- `sys/socket.h`, `sys/mman.h`, `sys/random.h`, `netinet/in.h`, `arpa/inet.h`,
+  `netdb.h`
 - `pthread.h`, `sched.h`, `dlfcn.h`, `syslog.h`
 
 The layer lives in `runtime/posix.c` (threads in `runtime/pthread.c`) and is
@@ -349,7 +354,6 @@ reached through the standard headers. Its practical limits:
 - `listen` and `accept`
 - file-backed `mmap`, and partial `munmap` by range
 - signal delivery to handlers
-- a resolver API (`getaddrinfo`, `gethostbyname`)
 - job control and a configurable line discipline
 - `link`, `utime*`
 - mandatory locks, `flock` and `lockf` (record locks are `fcntl`'s, advisory)

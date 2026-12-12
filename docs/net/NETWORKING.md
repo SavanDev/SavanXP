@@ -400,9 +400,35 @@ address bar. `dns://auto` restores the system setting. Each request carries its
 DNS mode, including stylesheets, images and downloads. `ntpsync` and the other tools still want
 numeric IPv4.
 
-**Pending, POSIX parity:** the POSIX subsystem has no resolver at all, no
-`getaddrinfo` and no `gethostbyname`. It is to gain one over the same wire
-module when a port or tool needs it ([AGENTS.md](../../AGENTS.md#feature-parity-between-subsystems)).
+### POSIX: `<netdb.h>`
+
+POSIX programs resolve through `getaddrinfo` and `gethostbyname`
+(`subsystems/posix/sdk/v1/runtime/netdb.c`), the same resolver written against
+POSIX sockets. The wire module lives in the POSIX runtime's `core` group and
+its header in `include/shared/sxndns_message.h`: a SUN program links SUN's
+runtime on top of POSIX's, so both resolvers share one copy. What holds above
+holds here (numeric IPv4 first, two UDP attempts of two seconds, TCP after a
+truncated reply, CNAME chains, replies only from the server's address and
+port), with these differences:
+
+- **Nothing is cached.** Each call asks, as a C library does on other systems;
+  a POSIX resolver has no object for a cache to belong to.
+- **`localhost` is 127.0.0.1** without a question (RFC 6761). SUN's resolver
+  still asks the server about it.
+- **The server is `/dev/net0`'s** (`NET_IOC_GET_DNS`), waiting up to six seconds
+  for a DHCP lease. `SAVANXP_DNS_SERVER=a.b.c.d[:port]` in the environment
+  replaces it: the tests point it at the fixture, and it serves a network whose
+  DNS the stack does not know. A value it cannot read fails the call.
+- **A service is a port number.** There is no services database, so `"http"`
+  is `EAI_SERVICE`. The family is `AF_INET`; `AF_INET6` is `EAI_FAMILY`.
+- **Failures map to the standard codes:** a name that does not exist, has no
+  address or is not a host name is `EAI_NONAME` (`HOST_NOT_FOUND` or
+  `NO_DATA` for `gethostbyname`); a timeout or SERVFAIL is `EAI_AGAIN`
+  (`TRY_AGAIN`); malformed or looping replies and no network are `EAI_FAIL`
+  (`NO_RECOVERY`). `h_errno` is per thread; `gethostbyname`'s result is per
+  process, under a lock.
+
+`dnstest` checks it in the guest against the same fixture (`posix-dns`).
 
 ## What this does not do
 
@@ -412,7 +438,7 @@ Not defects — scope. In rough order of when each would start to hurt:
   server.
 - **No DNS in the syscall surface.** Addresses are numeric; `ntpsync` and every
   other tool still want numeric IPv4. Resolution lives in userland, in SUN's
-  `sxndns` (see [above](#name-resolution-sxndns)); POSIX has none yet.
+  `sxndns` and POSIX's `<netdb.h>` (see [above](#name-resolution-sxndns)).
 - **`setsockopt` understands only the two timeouts.** `SO_REUSEADDR` and
   `SO_BROADCAST` are accepted and ignored in userland; everything else is
   `ENOSYS`. `getsockopt` reads back a userland copy, not the kernel's.

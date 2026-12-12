@@ -8,7 +8,9 @@
 # Each line is "<group> <path from the repository root>". Each consumer asks
 # for the groups it links; the order is the link order (crt0 first).
 #
-#   core    what every program links
+#   core    what every program links; it carries the DNS wire format
+#           (system/runtime/sxndns_message.c) both resolvers share: <netdb.h>
+#           here and SUN's sxndns, linked on top of this runtime
 #   math    libm (needs SSE)
 #   gui     the SXGUI toolkit, the POSIX application frame and the loader of
 #           the interface faces from /system/fonts (include/sxfont/ui.h)
@@ -27,6 +29,8 @@ core    system/gfx/pixels.c
 core    subsystems/posix/sdk/v1/runtime/gfx_scaled.c
 core    system/gfx/gfx2d.c
 core    subsystems/posix/sdk/v1/runtime/sxe.c
+core    subsystems/posix/sdk/v1/runtime/netdb.c
+core    system/runtime/sxndns_message.c
 math    subsystems/posix/sdk/v1/runtime/math.c
 gui     system/gfx/sxchrome.c
 gui     system/gfx/sxgui.c

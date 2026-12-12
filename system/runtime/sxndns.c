@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-#include "sxndns_message.h"
+#include "shared/sxndns_message.h"
 
 /* The budgets sxn/sxndns.h promises, in nanoseconds. */
 #define SXNDNS_ROUTE_NS 6000000000ull

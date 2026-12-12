@@ -27,7 +27,9 @@ extern "C" {
 
 enum sxndns_outcome
 {
-    SXNDNS_OUTCOME_ADDRESS = 0,   /* `ipv4` holds the address, `ttl` its lifetime */
+    SXNDNS_OUTCOME_ADDRESS = 0,   /* `ipv4` holds the address, `ttl` its lifetime,
+                                     `alias` the name it belongs to (the end of
+                                     the chain, or the name asked) */
     SXNDNS_OUTCOME_ALIAS,         /* the name is an alias of `alias`, with no address here */
     SXNDNS_OUTCOME_NO_SUCH_NAME,  /* NXDOMAIN */
     SXNDNS_OUTCOME_NO_ADDRESS,    /* the name exists but has no A record */

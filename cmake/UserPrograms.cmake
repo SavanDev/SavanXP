@@ -513,6 +513,7 @@ savanxp_program(NAME udptest TEST SOURCES subsystems/posix/userland/udptest.c)
 savanxp_program(NAME nettest TEST SOURCES subsystems/posix/userland/nettest.c)
 savanxp_program(NAME tcpget SOURCES subsystems/posix/userland/tcpget.c)
 savanxp_program(NAME tcptest TEST SOURCES subsystems/posix/userland/tcptest.c)
+savanxp_program(NAME dnstest TEST SOURCES subsystems/posix/userland/dnstest.c)
 savanxp_program(NAME beep SOURCES subsystems/posix/userland/beep.c)
 savanxp_program(NAME volume SOURCES subsystems/posix/userland/volume.c)
 # audiod, the mixing daemon: cmake/SystemServices.cmake.

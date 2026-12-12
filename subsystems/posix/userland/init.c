@@ -147,6 +147,9 @@ static const char* automation_label_for_spec(const char* spec) {
     if (spec != 0 && text_contains(spec, "tcptest")) {
         return "TCP SMOKE";
     }
+    if (spec != 0 && text_contains(spec, "dnstest")) {
+        return "DNS SMOKE";
+    }
     if (spec != 0 && text_contains(spec, "mediaplayer-show")) {
         return "MEDIAPLAYER DISPLAY";
     }
@@ -282,6 +285,7 @@ static int run_automation_spec(const char* spec) {
     const char* nettest_argv[] = {"/bin/nettest", 0};
     const char* tcptest_argv[] = {"/bin/tcptest", 0, 0};
     const char* ntptest_argv[] = {"/bin/ntptest", 0, 0};
+    const char* dnstest_argv[] = {"/bin/dnstest", 0, 0};
     const char* floatsmoke_argv[] = {"/bin/floatsmoke", 0};
     /* An external PIE program from the SDK (sdk/piesmoke). */
     const char* piesmoke_argv[] = {"/bin/piesmoke", 0};
@@ -859,6 +863,18 @@ static int run_automation_spec(const char* spec) {
             path = "/bin/tcptest";
             tcptest_argv[1] = port;
             argv = tcptest_argv;
+            argc = 2;
+        } else if (text_starts_with(spec, "dnstest ")) {
+            /* The port of tools/tcp_echo_server.py's control channel, chosen
+             * by the host and substituted into the spec, as for tcptest. */
+            const char* port = skip_spaces(spec + strlen("dnstest"));
+            if (port[0] == '\0') {
+                printf("%s FAIL missing port\n", label);
+                return 1;
+            }
+            path = "/bin/dnstest";
+            dnstest_argv[1] = port;
+            argv = dnstest_argv;
             argc = 2;
         } else if (text_starts_with(spec, "ntptest ")) {
             /* Igual que tcptest: el puerto lo elige el host al levantar

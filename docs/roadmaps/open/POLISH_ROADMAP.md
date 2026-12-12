@@ -84,7 +84,7 @@ from the other side.
 | P-1 | The common Open and Save As dialog | POSIX | [FILE_DIALOG.md](../../desktop/FILE_DIALOG.md) |
 | P-2 | Modeless windows in the POSIX frame (`sxgui_app_run`) | POSIX | [OWNED_WINDOWS.md](../../desktop/OWNED_WINDOWS.md#modeless-windows) |
 | P-3 | `on_wake` for a background worker | POSIX | [PLATFORM_GRAPHICS.md](../../desktop/PLATFORM_GRAPHICS.md) |
-| P-4 | A name resolver (`getaddrinfo`, `gethostbyname`) | POSIX | [NETWORKING.md](../../net/NETWORKING.md) |
+| P-4 | ~~A name resolver (`getaddrinfo`, `gethostbyname`)~~ **Closed 2026-12-12:** `<netdb.h>` over sxndns's wire module, `posix-dns` | POSIX | [NETWORKING.md](../../net/NETWORKING.md#posix-netdbh) |
 | P-5 | An HTTP library over the shared module | POSIX | [HTTP.md](../../net/HTTP.md) |
 | P-6 | Raw sectors, rescan, mount and unmount | POSIX | [DISK_MANAGEMENT.md](../../userland/DISK_MANAGEMENT.md) |
 | P-7 | Changing a file's permission bits (`chmod`) | SUN | [SUN.md](../../userland/SUN.md) |

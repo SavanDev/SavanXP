@@ -3,7 +3,7 @@
  * whose bytes lie, cut at every length and fed over TCP one byte at a time.
  */
 
-#include "sxndns_message.h"
+#include "shared/sxndns_message.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -185,6 +185,7 @@ static void test_answers(void)
     CHECK(answer.outcome == SXNDNS_OUTCOME_ADDRESS);
     CHECK(answer.ipv4 == 0x0A000202u);
     CHECK(answer.ttl == 60);
+    CHECK(strcmp(answer.alias, "www.savanxp") == 0);
 
     /* An owner written uncompressed and in capitals is still ours. */
     begin_reply(&b, query, query_length, 0x8180, 1);
@@ -199,6 +200,7 @@ static void test_answers(void)
     CHECK(sxndns_parse_reply(b.bytes, b.length, query, query_length, &answer) == 0);
     CHECK(answer.outcome == SXNDNS_OUTCOME_ADDRESS && answer.ipv4 == 0x0A000203u);
     CHECK(answer.ttl == 20);
+    CHECK(strcmp(answer.alias, "real.savanxp") == 0);
 
     /* The same records in the other order. */
     begin_reply(&b, query, query_length, 0x8180, 2);

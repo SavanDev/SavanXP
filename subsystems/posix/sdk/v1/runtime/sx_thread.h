@@ -24,7 +24,7 @@ struct sx_tcb {
     uint64_t stack_guard;
     uint64_t pointer_guard;
     int errno_value;
-    int reserved_int;
+    int h_errno_value; /* <netdb.h>'s h_errno, per thread like errno */
     struct sx_pthread* thread;
 };
 

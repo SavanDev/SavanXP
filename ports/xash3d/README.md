@@ -168,8 +168,8 @@ SavanXP game DLL under `valve/dlls/`.
 
 The server listens on IPv4 UDP port 27015 by default. Use `-port` for another
 fixed port and `-ip` for a specific numeric IPv4 bind address. The POSIX
-stack currently limits UDP payloads to 1 KiB. IPv6, DNS, HTTP downloads and
-XRCON are pending. The smoke covers map activation and server discovery.
+stack currently limits UDP payloads to 1 KiB. Host names resolve to IPv4
+through the runtime's `getaddrinfo`. IPv6, HTTP downloads and XRCON are pending. The smoke covers map activation and server discovery.
 Joining with a client and running a session are future checks.
 
 The host smoke takes your own unpacked Half-Life `valve/` directory. It copies

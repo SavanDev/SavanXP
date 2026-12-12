@@ -1,4 +1,4 @@
-#include "sxndns_message.h"
+#include "shared/sxndns_message.h"
 
 #include <string.h>
 
@@ -323,6 +323,7 @@ int sxndns_parse_reply(const unsigned char *reply, size_t reply_length, const un
                 answer->outcome = SXNDNS_OUTCOME_ADDRESS;
                 answer->ipv4 = read_u32(reply + records[index].data);
                 answer->ttl = records[index].ttl < ttl ? records[index].ttl : ttl;
+                memcpy(answer->alias, current, sizeof(answer->alias)); /* the canonical name */
                 return 0;
             }
             if (records[index].type == SXNDNS_TYPE_CNAME)

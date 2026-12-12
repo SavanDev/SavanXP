@@ -1090,7 +1090,7 @@ add_test(NAME webview-favorites-test COMMAND savanxp-webview-favorites-test)
 # else, replies whose bytes lie, every cut of a good reply and TCP framing.
 add_executable(savanxp-sxndns-message-test system/runtime/sxndns_message.c
     tests/host/sxndns_message_test.c)
-target_include_directories(savanxp-sxndns-message-test PRIVATE "${CMAKE_SOURCE_DIR}/system/runtime")
+target_include_directories(savanxp-sxndns-message-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
 target_compile_options(savanxp-sxndns-message-test PRIVATE -O1 -Wall -Wextra)
 add_test(NAME sxndns-message-test COMMAND savanxp-sxndns-message-test)
 
