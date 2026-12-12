@@ -713,6 +713,16 @@ never under TCG:
   ([DRIVERS_ROADMAP.md](DRIVERS_ROADMAP.md), D4), a network server.
 - More than two cores by default.
 
+**5.3 starts by decision, not by a trigger (2026-12-12).** None of the
+triggers above is met. With 5.2 closed, the maintainer chose to go on with
+the split, its preconditions first: the rank check and the routine KVM run
+that slice 5.0 owed are in place, and 5.3 comes next. That does not answer
+the reasons above, it accepts them: 5.3 buys nothing by itself, and its
+locks are taken under the kernel lock where they never wait, so the risk the
+third reason names starts at 5.4, the first slice that runs code without the
+kernel lock. Whether 5.4 starts on a decision too is decided when 5.3 is
+done, with its measurements in front of it.
+
 ### What storage under the lock sounds like
 
 Measured on 2026-11-18, while finding out why `audio-preferences` fails. It
@@ -869,9 +879,9 @@ covers leaves the lock.
 
 **5.0 — the instrument. Done with the plan.** `smp-stats` names the syscalls
 that hold the lock the most in total (`top held`) and no longer counts its own
-print as the longest hold (`report=`). Still owed before the first split: a
-KVM run of the suite as routine. The rank check above was the other one; it
-is built (2026-12-12).
+print as the longest hold (`report=`). What it owed before the first split is
+in place since 2026-12-12: the rank check above, and a KVM run of the suite as
+routine ([`tools/kvm_suite.sh`](#verification)).
 
 **5.1 — shorter holds, no new lock. Start now.** Nothing here adds
 concurrency, so nothing here can add a race.
@@ -1452,7 +1462,7 @@ first").
 The power-off path's reliance on the lock is answered in the same slice,
 not after it.
 
-**5.3 — leaf locks.** `physical_memory`, `heap`, and the console with the
+**5.3 — leaf locks. Started 2026-12-12, by decision ([the verdict](#verdict-not-yet-for-the-split-now-for-storage)).** `physical_memory`, `heap`, and the console with the
 system log each get a lock of their own, still taken under the kernel lock,
 where they never wait. They buy nothing by themselves; they are what lets any
 later slice allocate or print without the kernel lock. Order from the global
@@ -1511,6 +1521,15 @@ being blind to every race introduced. Phases 0-3 need `--smp` variants:
 - TCG stays the accelerator for the smokes, for determinism — but note that TCG
   serializes far more than real hardware does, so a clean TCG run is weak
   evidence. A KVM run (`--accel kvm`) is where memory-ordering bugs surface.
+- **The KVM run is routine since 2026-12-12:** `tools/kvm_suite.sh` runs CI's
+  four scenarios, `taskbar-smoke`, `sxfs-smoke`, `sxfs3-smoke`, `panic-smoke`
+  and `panic-lock-order` under KVM on two and on four cores, one line each
+  (`PASS`, `FAIL`, or `NO BOOT`, tried once more). Every slice of the split
+  runs it before it lands, and its result goes into the slice's entry here.
+  It is a local script, not a CI job: CI's job runs in a container that is
+  not given `/dev/kvm`. First run, on aa80e344 (the rank check), the Ryzen 5
+  1600 host lightly loaded: 18 of 18 passed, and every boot reached the
+  kernel.
 - `panic-smoke` panics the kernel with every core running and fails unless the
   others acknowledge the stop. **Added in phase 4.**
 

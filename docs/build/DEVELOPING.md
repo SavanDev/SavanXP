@@ -195,6 +195,14 @@ Other available targets:
   image and external artifacts.
 - `tools/shoot.sh --scenario desktop` performs the native visual/QMP check on a
   disposable image copy.
+- `tools/kvm_suite.sh` runs CI's QEMU scenarios, the desktop, both file
+  systems and the two panics under KVM, on two and on four cores, and prints
+  one line per run: `PASS`, `FAIL`, or `NO BOOT` (a boot that stopped before
+  the kernel, tried once more). The smokes stay on TCG, which serializes far
+  more than hardware does; this is the run that can show a memory-ordering
+  race, and every change to the kernel lock runs it
+  ([SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md#verification)). It needs
+  a usable `/dev/kvm` and stops at once without one.
 
 While QEMU runs, a smoke's or `shoot.sh`'s serial log is written to a file in
 `/dev/shm`, and the usual path (`build/smoke-logs/*.serial.log`,

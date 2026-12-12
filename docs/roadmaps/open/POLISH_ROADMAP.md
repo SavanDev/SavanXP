@@ -43,7 +43,7 @@ items need the machine and are closed by its report, pass or a filed defect.
 | B-2 | **A Linux fixture is not rebuilt when the compiler changes.** Its custom command depends on its source only, so after a clang update the build keeps the old binary and `linux-fixture-hash-test` compares that one | `subsystems/linux/Linux.cmake` | The fixtures depend on the compiler's identity (version or path), and a compiler change rebuilds them |
 | B-3 | **A fresh build prints 17 compiler warnings** (seen in `verify_doom_persistence.sh`'s clean build, 2026-12-11), which an incremental build does not show | `build/build-logs/` of a clean build | Each warning is fixed in its source, or stated as accepted in the area's document; a clean build is warning-free or lists only those |
 | B-4 | **A bench that measures lock holds under KVM needs the serial port off the host disk.** Today that is the smokes' `/dev/shm` staging, or a ringbuf set up by hand | [SMP_ROADMAP.md](SMP_ROADMAP.md), slice 5.2 item 2 | `run_qemu.py` has an option for a ringbuf serial with its QMP drain, used by the slice 5.2 benches, or the tmpfs staging is written down there as enough |
-| B-5 | **A KVM run of the suite is not routine.** TCG stays the smokes' accelerator, and a clean TCG run is weak evidence for memory ordering | [SMP_ROADMAP.md](SMP_ROADMAP.md#verification), owed since phase 4 | The CI scenarios have a documented KVM run (a script or a CI job where the runner allows it) and its first result is recorded |
+| B-5 | ~~**A KVM run of the suite is not routine.**~~ **Closed 2026-12-12:** `tools/kvm_suite.sh`, first run 18 of 18 | [SMP_ROADMAP.md](SMP_ROADMAP.md#verification), owed since phase 4 | Done |
 
 ## 2. The kernel lock (slice 5.2)
 

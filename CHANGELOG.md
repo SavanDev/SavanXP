@@ -33,6 +33,8 @@ changes not released yet; each released version has its own file in
 - **The kernel checks the order its locks are taken in:** every spinlock has a rank, and a core that takes one while
   holding one of the same or a higher rank panics with `lock order: X taken while holding Y`. Scenario
   `panic-lock-order` (`POWER_IOC_PANIC_LOCK_ORDER`, SDK 2.1; `panictest --lock-order`). See `include/kernel/lock_rank.hpp`.
+- **`tools/kvm_suite.sh` runs CI's QEMU scenarios, the desktop, both file systems and the panics under KVM** on two and
+  four cores, with one `PASS`, `FAIL` or `NO BOOT` line each. See [`docs/build/DEVELOPING.md`](docs/build/DEVELOPING.md).
 
 ### Changed
 
