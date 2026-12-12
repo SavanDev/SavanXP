@@ -2,12 +2,13 @@
 
 > **Status: phases 0 to 4 done, on master. [Phase 5](#phase-5--taking-the-lock-apart--in-progress),
 > taking the big kernel lock apart, is in progress: 5.0 and most of 5.1 are
-> done, and slice 5.2 has writeback and reads outside the lock.** The
-> measurement it was waiting for is taken: on a desktop in use the lock is
-> free nine tenths of the time, so splitting it by subsystem waits. Storage is
-> the exception — a 4 MB copy holds the lock for most of a minute — and its
-> slice goes first. This document was the measurement: what the kernel already
-> had, what it was missing, and in what order to attack it so that every phase
+> done, and slice 5.2 is closed (2026-12-12): writeback and reads run outside
+> the lock, and its loose ends are in [POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52).**
+> The measurement it was waiting for is taken: on a desktop in use the lock is
+> free nine tenths of the time, so splitting it by subsystem waits. Storage was
+> the exception — a 4 MB copy held the lock for most of a minute; since 5.2 no
+> hold in it reaches 2 ms. This document was the measurement: what the
+> kernel already had, what it was missing, and in what order to attack it so that every phase
 > boots and can be verified on its own.
 >
 > Phase 0 landed as `smp::` ([smp.hpp](../../../include/kernel/smp.hpp),
@@ -920,9 +921,9 @@ concurrency, so nothing here can add a race.
   is what turns 50 s into about one, lock or no lock.
 - *`poll`.* 30 µs a call is the desktop's main loop; look for the scan.
 
-**5.2 — device waits leave the lock. Start after 5.1's serial slice, which
-makes it measurable.** The first split, and it is in time rather than in
-data: while a core waits for the disk it holds neither the kernel lock nor
+**5.2 — device waits leave the lock. Done (2026-12-12), by decision; see
+[closing it](#closing-52) for what that accepted and where its loose ends
+went.** The first split, and it is in time rather than in data: while a core waits for the disk it holds neither the kernel lock nor
 `IF=0`. `ahci::issue()`'s poll of `PxCI` is the one place where the default
 disk waits. What it must respect:
 
@@ -958,7 +959,7 @@ driver under the lock settles the command first
 waits for it the same way ([POWER.md](../../kernel/POWER.md#why-it-may-run-from-an-interrupt)).
 `make_room` is only the fallback for one call that queues more than 4 MiB
 (the writer parks at the door, below). What still drains the queue under the
-lock is listed in item 2 of "Still owed".
+lock is listed in item 2 of "Left open when 5.2 closed".
 
 Measured on 2026-11-20, 2-core TCG, the Ryzen 5 1600 host, `audio-preferences`:
 
@@ -1029,8 +1030,8 @@ loses no ticks.
 - *Not chased then:* the BSP tick's forced step ("Age" in
   [BLOCK_WRITEBACK.md](../../kernel/BLOCK_WRITEBACK.md#draining)) still runs
   under the lock; one run showed a 143 ms tick hold before the copy started.
-  It no longer steps while another core moves the queue (item 2 of "Still
-  owed in 5.2" below).
+  It no longer steps while another core moves the queue (item 2 of "Left
+  open when 5.2 closed" below).
 
 **Reads outside the lock: merged on 2026-12-01.** Built as branch
 `smp-storage-owner` (910fa017), it takes reads out the "single owner" way. A read
@@ -1192,7 +1193,10 @@ guest froze 11.4 s with the lock held 2% of the window (item 5's unknown),
 and `cp` stopped writing for about 8 s with the lock free and no ticks lost.
 Neither recurred in the other runs.
 
-**Still owed in 5.2:**
+**Left open when 5.2 closed.** These are the measurements and the loose ends
+the slice left; each one that is still open is an item of
+[POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52), which is
+where it is tracked and closed now:
 1. *A call off the list waits for a whole run of reads.* Every read wakes
    the parked calls and the next one parks them again: one call parked up to
    149 times in a row, for 29 ms, beside a process reading in a loop.
@@ -1387,8 +1391,22 @@ still doubles the idle `held`, and it loses up to 14 ms of ticks where an idle
 window loses none, so the letter of the criterion below is not met. How much
 of that is the copy's own work, which no lock split removes, is not measured.
 
-Done when the 4 MB copy of the table above leaves `held` and the compositor's
-frame rate where an idle desktop has them, and the tick clock loses no time.
+<a id="closing-52"></a>**Closing 5.2 (2026-12-12), by decision.** The slice
+is closed on these numbers, and the letter of the criterion below is not
+what closed it. No hold in the copy reached 2 ms, where it held the lock
+2.3 s before the slice, and the compositor kept the rate it has under
+typing; what the copy's window adds over an idle one (`held` doubled, up to
+14 ms of ticks lost) is accepted as the copy's own work. If a later
+measurement shows that part is the lock and not the work, it is a new item,
+not a reopened slice. What the slice leaves open (the items above that are
+not done, the tick's other device polls, the unexplained `SXN_SYS_WRITE`
+holds, FAT's drains, the ticks lost beside a paced reader, KVM boots that
+stop early, and the tick on hardware) moved to section 2 of
+[POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52). The
+future work under TCG stays here.
+
+The criterion the slice was planned with: done when the 4 MB copy of the
+table above leaves `held` and the compositor's frame rate where an idle desktop has them, and the tick clock loses no time.
 Done also when `audio-preferences` passes repeatedly under KVM with no HDA
 underrun ([what storage under the lock sounds like](#what-storage-under-the-lock-sounds-like)).
 The criterion was TCG until the measurements above; it moved to KVM because

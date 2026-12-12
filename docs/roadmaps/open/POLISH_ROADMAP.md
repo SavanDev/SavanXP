@@ -48,17 +48,22 @@ items need the machine and are closed by its report, pass or a filed defect.
 ## 2. The kernel lock (slice 5.2)
 
 Slice 5.2 of [SMP_ROADMAP.md](SMP_ROADMAP.md) moved device waits out of the
-big kernel lock. What it still owes is listed there under "Still owed in
-5.2"; these are the items that close it. Splitting the lock (5.3–5.7) stays
-behind the roadmap's measured triggers and is not polish.
+big kernel lock. It was closed on 2026-12-12 by decision
+([closing it](SMP_ROADMAP.md#closing-52)), and what it left open is listed
+there under "Left open when 5.2 closed"; these are the items that finish
+it. Splitting the lock (5.3–5.7) stays behind the roadmap's measured triggers
+and is not polish.
 
 | # | Item | Closed when |
 | --- | --- | --- |
-| K-1 | **Decide whether 5.2 is done.** The 4 MB copy, measured on 2026-12-11, holds under 2 ms with the compositor at its idle rate, but the copy's window doubles the idle desktop's `held` and loses up to 14 ms of ticks | The roadmap records the decision: closed with the copy's own work accepted, or the remaining cost named as an item below |
+| K-1 | ~~**Decide whether 5.2 is done.**~~ **Closed 2026-12-12:** 5.2 is done, with the copy's own work accepted (no hold over 2 ms, compositor at its typing rate; the window's doubled `held` and up to 14 ms of lost ticks are the copy's). Its loose ends are K-2 to K-8 | [Recorded](SMP_ROADMAP.md#closing-52) |
 | K-2 | **A parked call waits for a whole run of reads** (item 1): up to 149 parks in a row, 29 ms. A fair turn needs a count a killed waiter cannot leave stuck | A fair turn with its `nativetest` race and a kill-while-parked case, or the item moved to 5.3 by decision |
 | K-3 | **The tick still polls devices under the lock** (item 2). The HDA no longer stalls it; the others are not measured one by one | Every device the tick polls is listed with its cost under KVM, and each over a millisecond moves out of the tick or gets an item |
 | K-4 | **`SXN_SYS_WRITE` stopped holding the lock and nobody knows why** | The reason is found and written down, so it does not come back unnoticed |
 | K-5 | **The tick on hardware** (phase 5.1, measured under KVM only) and the **lock-rank check** owed before the first split | The tick measured on the Ryzen; the rank check in the build or written off by decision |
+| K-6 | **Every FAT write drains the whole writeback queue under the lock** (item 2): `disk_write` is synchronous by decision, so copying to a FAT partition or stick holds the lock for each sector's drain. Time settings, unmounting and rescanning drain too, rarely | FAT's writes are queued with ordering points (a change to its documented decision, written into its document first), or the cost is measured and accepted by decision |
+| K-7 | **Ticks lost beside a paced reader with nothing holding the lock** (item 5): 0.5-3.5 s in the worst window on the hard disk, the tick's handler under 0.6 ms and no `smp-stats` line covering it. The 11.4 s freeze and the copy's 1 s window lost with the lock free look like the same unknown | What holds the machine is found (for instance by sampling QEMU's threads, as the TCG future work describes) and either fixed or named as the host's |
+| K-8 | **KVM does not always boot** ("Pending" in 5.2): six of twelve runs stopped inside OVMF or as Limine began to draw, on a loaded host with the hard disk; 25 boots in a row on 2026-12-11 did not reproduce it | Reproduced and fixed, or a documented run of the conditions (hard disk, loaded host, `--keep-running`, QMP open) that boots every time |
 
 ## 3. Closing windows
 
