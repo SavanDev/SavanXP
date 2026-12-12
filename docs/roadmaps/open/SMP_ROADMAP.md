@@ -1302,11 +1302,18 @@ Neither recurred in the other runs.
    RTL8139's port accesses under KVM with the lock held. That is under a
    frame, so it does not reopen the split
    ([the verdict](#verdict-not-yet-for-the-split-now-for-storage)), and taking
-   it out of the lock is slice 5.7's work, not 5.2's. A bench that measures
-   holds under KVM sends the serial output to a ringbuf. With a file it
-   measures the host's disk as much as the kernel. Whether the copy finished
-   in each run was not checked: it was typed over QMP and its output was not
-   read.
+   it out of the lock is slice 5.7's work, not 5.2's. Whether the copy
+   finished in each run was not checked: it was typed over QMP and its output
+   was not read.
+
+   A file on tmpfs does as well as the ringbuf. Same bench, same day, the
+   serial file in `/dev/shm` against the ringbuf, three interleaved runs each,
+   all booted: the longest hold 11.9-15.0 ms against 4.7-16.4 ms, no window
+   with a hold over 20 ms on either, 12-36 ms of ticks lost a run against
+   15-34 ms. Three of the six tmpfs runs had a tick of 12-14 ms, one ringbuf
+   run had one of 9 ms. So a bench that measures holds under KVM keeps the
+   serial file off a disk: on a disk it measures the host's disk as much as
+   the kernel.
 
    The copy's writes: on a v3 root they fill the queue
    and `make_room` drained it under the lock; the writer now parks at the
@@ -1361,6 +1368,24 @@ Neither recurred in the other runs.
    is too few runs to say it helps. 04d80076 loses 1.7 and 3.6 s. The tick's
    own handler stays under 0.6 ms and no `smp-stats` line covers the window:
    what holds the machine is not known.
+
+**The 4 MB copy, measured again on 2026-12-11**, on ff944fbc, with the bench
+above (KVM, the HDA, the serial output in a ringbuf). The copy ran 30 s into a
+2-minute idle desktop, between two markers written to `/dev/serial`, three runs
+on 2 cores and three on 4. Every run copied its 4 MiB: `df` went from 627 to
+631 MiB used and `cp` printed no error. The whole copy fits one 2-second
+window:
+
+| Cores | `held` in the copy's window | Longest hold | Ticks lost in that window | `held`, idle median | Ticks lost, idle window |
+| --- | --- | --- | --- | --- | --- |
+| 2 | 13, 14, 13% | 1.4-1.8 ms | 4, 8, 1 ms | 6% | 0-2 ms |
+| 4 | 17, 15, 18% | 1.6-2.0 ms | 0, 6, 14 ms | 8-9% | 0 ms |
+
+The compositor drew 6.7-7.7 fps through the copy, the rate it keeps while the
+Command Prompt is being typed into. No hold reached 2 ms. The copy's window
+still doubles the idle `held`, and it loses up to 14 ms of ticks where an idle
+window loses none, so the letter of the criterion below is not met. How much
+of that is the copy's own work, which no lock split removes, is not measured.
 
 Done when the 4 MB copy of the table above leaves `held` and the compositor's
 frame rate where an idle desktop has them, and the tick clock loses no time.
