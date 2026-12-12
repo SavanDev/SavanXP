@@ -485,6 +485,13 @@ long system_info(struct savanxp_system_info* info) {
     return syscall1(SAVANXP_SYS_SYSTEM_INFO, (unsigned long)info);
 }
 
+/* The date in nanoseconds (savanxp/libc.h): the native call, which every
+ * subsystem's processes may make. Weak like the other clock hooks, though
+ * SUN's runtime has nothing different to say. */
+__attribute__((weak)) unsigned long long sx_clock_epoch_ns(void) {
+    return (unsigned long long)sxn_system_time_ns();
+}
+
 long realtime(struct savanxp_realtime* value) {
     return syscall1(SAVANXP_SYS_REALTIME, (unsigned long)value);
 }

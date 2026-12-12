@@ -641,6 +641,33 @@ static void test_wall_clock(void) {
     check(clock_gettime(CLOCK_REALTIME, &ts) == 0 && ts.tv_sec >= now && ts.tv_sec - now < 3,
           "CLOCK_REALTIME gives the date");
     check(clock_gettime(CLOCK_MONOTONIC, &ts) == 0 && ts.tv_sec < 1000000L, "CLOCK_MONOTONIC counts from boot");
+
+    /* One clock: for a little over a second, so the loop always crosses a
+     * second's edge, a reading of gettimeofday() or CLOCK_REALTIME taken after
+     * time() never gives an earlier second, and time() after them never an
+     * earlier one either. They once read two clocks a second apart. */
+    {
+        struct timespec start;
+        struct timespec current;
+        int ordered = 1;
+        long rounds = 0;
+
+        clock_gettime(CLOCK_MONOTONIC, &start);
+        do {
+            const time_t before = time(0);
+            time_t after;
+            gettimeofday(&tv, 0);
+            clock_gettime(CLOCK_REALTIME, &ts);
+            after = time(0);
+            if (tv.tv_sec < before || ts.tv_sec < tv.tv_sec || after < ts.tv_sec) {
+                ordered = 0;
+            }
+            ++rounds;
+            clock_gettime(CLOCK_MONOTONIC, &current);
+        } while (ordered && (current.tv_sec - start.tv_sec) * 1000L +
+                                    (current.tv_nsec - start.tv_nsec) / 1000000L < 1200L);
+        check(ordered && rounds > 10, "time, gettimeofday and CLOCK_REALTIME are one clock");
+    }
 }
 
 static void test_random(void) {

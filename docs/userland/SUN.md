@@ -204,7 +204,7 @@ the Win32 API belongs to the planned Win32 subsystem, not to this table.
 | `DuplicateHandle`, `CloseHandle` | `sxn_duplicate`, `sxn_close` | done |
 | ALPC ports | `sxn_port_*`, `sxn_pipe_send_handle` | done |
 | `QueryPerformanceCounter` | `sxn_clock_ns` | done |
-| `GetSystemTimeAsFileTime` (the date, UTC) | `sxn_system_time` (seconds since 1970) | done (consumer: `winhost`, for the C runtime's `time`) |
+| `GetSystemTimeAsFileTime` (the date, UTC) | `sxn_system_time` (seconds since 1970); `sxn_system_time_ns`, the same clock in nanoseconds ([slice 39](../kernel/KERNEL_NATIVE_API.md#slice-39-the-date-in-nanoseconds)) | done (consumers: `winhost`, for the C runtime's `time`; the C library's `time()`, `gettimeofday()` and `CLOCK_REALTIME` in every subsystem) |
 | `GetTimeZoneInformation` | `sxn_timezone_get` (the `TZ` string and RTC mode) | done (consumers: `winhost`, the taskbar clock, `tz`) |
 | `SetSystemTime` | `sxn_set_system_time` (seconds since 1970, UTC) | done (consumer: *Date and Time*, through `tz --time`) |
 | `CreateWindow` + message loop | `sxnwm_connect`, `sxnwm_poll_input` | done |

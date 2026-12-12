@@ -52,6 +52,10 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **`time()`, `gettimeofday()` and `CLOCK_REALTIME` read one clock, in POSIX and SUN programs alike:** the C library
+  carried its own copy of the date, up to a second behind `time()`, so a later reading could give an earlier second.
+  They now read the kernel's date with its nanoseconds, the new `SXN_SYS_SYSTEM_TIME_NS` (`sxn_system_time_ns`, SDK 2.1).
+
 - **A Win32 program that keeps its window when closed can be closed again:** a `WM_CLOSE` handled without
   `DestroyWindow` is reported to the window manager (`SXW_SVC_WINDOW_CLOSE_DECLINED`), so the window is not
   marked "not responding", the next click on the X reaches the program, and a session end is cancelled.

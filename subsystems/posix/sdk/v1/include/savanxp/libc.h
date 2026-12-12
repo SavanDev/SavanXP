@@ -130,11 +130,14 @@ void sx_loader_report(const char* text, unsigned long length);
  * same way: weak and POSIX in the runtime, the native calls in SUN's, so
  * time(), gettimeofday(), clock_gettime(), nanosleep(), getentropy(),
  * getrandom(), getpid() and getuid() mean the same in both subsystems.
- * epoch: seconds since 1970 UTC, 0 when the machine has no date. monotonic:
- * nanoseconds since boot. sleep: 0 or -1. entropy: the bytes written (at
- * most 4096) or a negative SAVANXP_E* code. pid: the process id. identity:
- * 0 or a negative code. */
+ * epoch: seconds since 1970 UTC, 0 when the machine has no date. epoch_ns:
+ * the same date in nanoseconds, from the kernel's one clock
+ * (SXN_SYS_SYSTEM_TIME_NS, a native call in both runtimes), which time(),
+ * gettimeofday() and CLOCK_REALTIME read. monotonic: nanoseconds since boot.
+ * sleep: 0 or -1. entropy: the bytes written (at most 4096) or a negative
+ * SAVANXP_E* code. pid: the process id. identity: 0 or a negative code. */
 unsigned long long sx_clock_epoch_seconds(void);
+unsigned long long sx_clock_epoch_ns(void);
 unsigned long long sx_clock_monotonic_ns(void);
 int sx_clock_sleep_ms(unsigned long milliseconds);
 long sx_entropy_fill(void* buffer, unsigned long length);

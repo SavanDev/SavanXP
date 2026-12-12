@@ -352,6 +352,13 @@ static inline uint64_t sxn_system_time(void) {
     return (uint64_t)sxn_trap(SXN_SYS_SYSTEM_TIME, 0, 0, 0);
 }
 
+/* The same date in nanoseconds since 1970-01-01 UTC, or 0 when the machine
+ * has none (SXN_SYS_SYSTEM_TIME_NS). sxn_system_time() is this divided by
+ * 10^9. */
+static inline uint64_t sxn_system_time_ns(void) {
+    return (uint64_t)sxn_trap(SXN_SYS_SYSTEM_TIME_NS, 0, 0, 0);
+}
+
 static inline long sxn_port_create(const char* name) {
     return sxn_trap(SXN_SYS_PORT_CREATE, (unsigned long)name, 0, 0);
 }

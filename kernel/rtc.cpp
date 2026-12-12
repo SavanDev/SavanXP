@@ -167,11 +167,11 @@ bool convert_raw(const RtcRaw& raw, savanxp_realtime& value) {
     return true;
 }
 
-// epoch_seconds(): the chip's date at one moment, and the monotonic clock then.
+// epoch_seconds(): the chip's date at one moment, and the monotonic clock then
+// in nanoseconds. epoch_seconds() and epoch_ns() both count from it, so the
+// seconds are always the nanoseconds divided by 10^9.
 bool g_epoch_known = false;
 uint64_t g_epoch_base = 0;
-uint64_t g_epoch_base_ms = 0;
-// The same instant on the monotonic clock in nanoseconds, for epoch_ns().
 uint64_t g_epoch_base_ns = 0;
 // Someone set the date since boot (civil_status).
 bool g_set_since_boot = false;
@@ -526,11 +526,10 @@ uint64_t epoch_seconds() {
             return 0;
         }
         g_epoch_base = static_cast<uint64_t>(days) * 86400u + now.hour * 3600u + now.minute * 60u + now.second;
-        g_epoch_base_ms = timer::monotonic_ms();
         g_epoch_base_ns = timer::monotonic_ns();
         g_epoch_known = true;
     }
-    const uint64_t now_sec = g_epoch_base + (timer::monotonic_ms() - g_epoch_base_ms) / 1000u;
+    const uint64_t now_sec = g_epoch_base + (timer::monotonic_ns() - g_epoch_base_ns) / 1000000000ULL;
     // A transition only marks the rewrite as due; run_deferred() does it.
     if (g_rtc_mode == SAVANXP_RTC_MODE_LOCAL && g_rule.has_dst && !g_syncing_rtc &&
         !g_rtc_sync_pending) {

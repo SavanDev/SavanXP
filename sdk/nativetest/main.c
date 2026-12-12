@@ -395,6 +395,40 @@ static void test_libc_platform(void) {
     check(sxn_log("nativetest: libc clocks, sleep, entropy and identity") == 0);
 }
 
+/* SXN_SYS_SYSTEM_TIME_NS (slice 39): the date in nanoseconds, the same clock
+ * as SXN_SYS_SYSTEM_TIME, and what the C library's date stands on. For a
+ * little over a second, so the loop crosses a second's edge: the seconds
+ * call is the nanoseconds divided by 10^9, and no reading of the kernel's
+ * date, time(), gettimeofday() or CLOCK_REALTIME comes before an earlier
+ * reading of another. */
+static void test_system_time_ns(void) {
+    const uint64_t begin = sxn_clock_ns();
+    unsigned rounds = 0;
+    int ordered = 1;
+
+    do {
+        struct timeval tv;
+        struct timespec ts;
+        const uint64_t seconds = sxn_system_time();
+        const uint64_t nanoseconds = sxn_system_time_ns();
+        const uint64_t c_time = (uint64_t)time(0);
+        uint64_t last;
+
+        gettimeofday(&tv, 0);
+        clock_gettime(CLOCK_REALTIME, &ts);
+        last = sxn_system_time();
+        if (nanoseconds / 1000000000ull < seconds || c_time < nanoseconds / 1000000000ull ||
+            (uint64_t)tv.tv_sec < c_time || (uint64_t)ts.tv_sec < (uint64_t)tv.tv_sec ||
+            last < (uint64_t)ts.tv_sec || last - seconds > 1u) {
+            ordered = 0;
+        }
+        ++rounds;
+    } while (ordered && sxn_clock_ns() - begin < 1200ull * 1000000ull);
+    check(ordered);
+    check(rounds > 10u);
+    check(sxn_log("nativetest: one date clock in seconds, nanoseconds and the C library") == 0);
+}
+
 /* The pointer speed (sxn/sxnpointer.h, docs/kernel/INPUT.md#pointer-speed):
  * read and set through /dev/pointer, refused out of range and without write
  * access, and left as it was found. */
@@ -6834,6 +6868,7 @@ int main(int argc, char** argv) {
     test_timezone();
     test_set_system_time();
     test_libc_platform();
+    test_system_time_ns();
     test_clipboard();
     test_clipboard_calls();
     test_drag_calls();

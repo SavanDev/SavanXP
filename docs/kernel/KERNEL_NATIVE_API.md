@@ -271,6 +271,33 @@ Two things stayed on purpose, and the guard says so:
   inverted; renaming 345 call sites to a name nobody else uses would be
   cosmetics, not isolation.
 
+## Slice 39: the date in nanoseconds
+
+What lets the C library give `time()`, `gettimeofday()` and `CLOCK_REALTIME`
+one clock. It used to read the date in whole seconds and carry its own copy
+with the monotonic clock from wherever inside a second it first asked, so
+that copy trailed the seconds by up to one and a reading taken after `time()`
+could give an earlier second (`libctest` caught it about once in a few
+`smoke` runs).
+
+- `SXN_SYS_SYSTEM_TIME_NS` (`0x1066`): no arguments. `rtc::epoch_ns()`, the
+  date in nanoseconds since 1970 UTC, or 0 when the machine never gave one.
+  `SXN_SYS_SYSTEM_TIME` is now exactly it divided by 10^9: `epoch_seconds()`
+  counts from the same nanosecond anchor, where it used to count
+  milliseconds. Open to every subsystem, as the clock is, and storage-free.
+  `sxn_system_time_ns()` in `sxn/sxn.h`.
+- The C library's hook `sx_clock_epoch_ns` (`savanxp/libc.h`) makes the call
+  in both runtimes, POSIX's included, the way `syslog` makes `SXN_SYS_LOG`;
+  POSIX programs see it as `time()`, `gettimeofday()` and `CLOCK_REALTIME`,
+  which is POSIX's idiom for it, so it needs no POSIX number. Linux already
+  read `rtc::epoch_ns()` for its `CLOCK_REALTIME`.
+
+`nativetest` checks for a little over a second, across a second's edge, that
+the seconds call is the nanoseconds one divided by 10^9 and that no reading
+of the kernel's date, `time()`, `gettimeofday()` or `CLOCK_REALTIME` comes
+before an earlier reading of another; `libctest` the same for the C library.
+With the old carried copy both fail.
+
 ## Slice 38: reading and writing at a position
 
 What lets `winhost` serve a Win32 program's file reads and writes, whose

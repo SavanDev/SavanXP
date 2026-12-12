@@ -136,9 +136,13 @@ the writable range below ends where it does.
 
 ### File times read it once
 
-`rtc::epoch_seconds()` gives seconds since 1970 for file modification times.
-It reads the chip the first time it is asked and lets the monotonic clock
-carry it from there, because a read waits out the chip's update cycle and a
+`rtc::epoch_seconds()` gives seconds since 1970 for file modification times,
+and `rtc::epoch_ns()` the same clock in nanoseconds, from one anchor, so the
+seconds are always the nanoseconds divided by 10^9. Every subsystem's date
+reads it: `SXN_SYS_SYSTEM_TIME` and `SXN_SYS_SYSTEM_TIME_NS`, the C library's
+`time()`, `gettimeofday()` and `CLOCK_REALTIME`, and Linux's. It reads the
+chip the first time it is asked and lets the monotonic clock carry it from
+there, because a read waits out the chip's update cycle and a
 write path cannot pay that on every call. `write_time()` makes the next call
 read the chip again, so `date` and `ntpsync` reach file times too.
 

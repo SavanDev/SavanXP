@@ -590,6 +590,13 @@ enum sxn_syscall_number {
      * past INT64_MAX, -EFBIG for a write past what the volume stores. */
     SXN_SYS_READ_FILE_AT = 0x1064,
     SXN_SYS_WRITE_FILE_AT = 0x1065,
+    /* No arguments. The date in nanoseconds since 1970-01-01 UTC, or 0 when
+     * the machine never gave a date (docs/kernel/KERNEL_NATIVE_API.md, slice
+     * 39). The same clock as SXN_SYS_SYSTEM_TIME, which is this divided by
+     * 10^9, so a reading of either never comes before an earlier reading of
+     * the other. What the C library's time(), gettimeofday() and
+     * CLOCK_REALTIME stand on in every subsystem. */
+    SXN_SYS_SYSTEM_TIME_NS = 0x1066,
 };
 
 /* SXN_SYS_SET_OWNER: leave this id as it is. */

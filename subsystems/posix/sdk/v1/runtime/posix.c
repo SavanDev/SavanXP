@@ -5046,36 +5046,25 @@ __attribute__((weak)) long sx_identity_query(struct savanxp_identity* out) {
     return savanxp_get_identity(out);
 }
 
-/* The date in nanoseconds since 1970: the clock's second, carried by the
- * monotonic clock so it never steps back within a second and has a sub-second
- * part. It follows the date again when someone sets it (more than two
- * seconds apart). 0 when the machine has no date. */
 /* <time.h>'s CLOCK_REALTIME, which this file does not include. */
 #define SX_CLOCK_REALTIME 0
-static unsigned long long g_epoch_anchor_s;
-static unsigned long long g_epoch_anchor_ns;
 
+/* The date in nanoseconds since 1970, 0 when the machine has none: the
+ * kernel's clock, read whole. time(), gettimeofday() and CLOCK_REALTIME all
+ * stand on it, so a later reading of any of them never gives an earlier
+ * second than an earlier reading of another. The C library once carried its
+ * own copy of the date from a whole second read at any point inside it, and
+ * that copy trailed time() by up to a second. */
 static unsigned long long sx_epoch_ns(void) {
-    const unsigned long long now_ns = sx_clock_monotonic_ns();
-    const unsigned long long seconds = sx_clock_epoch_seconds();
-    unsigned long long carried;
-
-    if (seconds == 0) {
-        return 0;
-    }
-    carried = g_epoch_anchor_s + (now_ns - g_epoch_anchor_ns) / 1000000000ULL;
-    if (g_epoch_anchor_s == 0 || carried + 2u < seconds || carried > seconds + 2u) {
-        g_epoch_anchor_s = seconds;
-        g_epoch_anchor_ns = now_ns;
-    }
-    return g_epoch_anchor_s * 1000000000ULL + (now_ns - g_epoch_anchor_ns);
+    return sx_clock_epoch_ns();
 }
 
 /* The Unix date; the uptime when the machine has none, as before there was a
  * date to give. */
 time_t sx_time(time_t* out_value) {
-    const unsigned long long seconds = sx_clock_epoch_seconds();
-    const time_t value = seconds != 0 ? (time_t)seconds : (time_t)(sx_clock_monotonic_ns() / 1000000000ULL);
+    const unsigned long long nanoseconds = sx_epoch_ns();
+    const time_t value = nanoseconds != 0 ? (time_t)(nanoseconds / 1000000000ULL)
+                                          : (time_t)(sx_clock_monotonic_ns() / 1000000000ULL);
 
     if (out_value != 0) {
         *out_value = value;

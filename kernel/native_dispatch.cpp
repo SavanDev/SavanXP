@@ -1563,6 +1563,7 @@ bool native_call_avoids_storage(Process& proc, const SavedContext& context) {
         case SXN_SYS_THREAD_ID:
         case SXN_SYS_CLOCK:
         case SXN_SYS_SYSTEM_TIME:
+        case SXN_SYS_SYSTEM_TIME_NS:
         case SXN_SYS_GFX_INFO:
         case SXN_SYS_GFX_ACQUIRE:
         case SXN_SYS_GFX_RELEASE:
@@ -1624,6 +1625,7 @@ bool native_call_open_to_all_subsystems(uint64_t number) {
         case SXN_SYS_DEVICE_CONTROL:
         case SXN_SYS_CLOCK:
         case SXN_SYS_SYSTEM_TIME:
+        case SXN_SYS_SYSTEM_TIME_NS:
         case SXN_SYS_PORT_CREATE:
         case SXN_SYS_PORT_CONNECT:
         case SXN_SYS_PORT_ACCEPT:
@@ -2280,6 +2282,9 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             return context;
         case SXN_SYS_SYSTEM_TIME:
             context->rax = rtc::epoch_seconds();
+            return context;
+        case SXN_SYS_SYSTEM_TIME_NS:
+            context->rax = rtc::epoch_ns();
             return context;
         case SXN_SYS_PORT_CREATE:
             context->rax = static_cast<uint64_t>(native_port_create(*caller, context->rdi));
