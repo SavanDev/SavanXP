@@ -1276,12 +1276,37 @@ Neither recurred in the other runs.
    The tick is clean, but the 30-39 ms holds moved into two native calls,
    `SXN_SYS_SOCKET_RECVFROM` (the RTL8139's ports, about 400 calls a
    window) and `SXN_SYS_WRITE` (the HDA), so the longest hold did not drop.
-   The likely reason, not yet checked: every emulated device is served under
-   QEMU's own global lock, so a serial write QEMU delays, now made without
-   the kernel lock, still delays the core that touches the NIC or the HDA
-   at that moment with the kernel lock held. The check owed is the same
-   bench with QEMU's serial output sent to `null`. Either way the longest
-   hold drops only when those calls stop touching devices under the lock.
+   The reason: every emulated device is served under QEMU's own global
+   lock, so a serial write QEMU delays, now made without the kernel lock,
+   still delays the core that touches the NIC or the HDA at that moment
+   with the kernel lock held.
+
+   **The long holds were QEMU's serial file, not the kernel.** Same bench on
+   ff944fbc, 2026-12-11, three interleaved runs each, all booted. The serial
+   output went either to a file on the NVMe, as `shoot.sh` sends it, or to an
+   in-memory `ringbuf` chardev read back over QMP (`ringbuf-read`) at the end.
+   The ringbuf costs what `null` would, and the run keeps its `smp-stats:`
+   lines, which go out only through the serial port:
+
+   | Cores | Serial | Longest hold | Windows with a hold over 20 ms | Ticks lost, a run | `held`, median |
+   | --- | --- | --- | --- | --- | --- |
+   | 2 | file | 46.8, 50.0, 50.8 ms | 1, 5, 1 | 53, 193, 59 ms | 6% |
+   | 2 | ringbuf | 7.5, 12.6, 7.7 ms | 0, 0, 0 | 15, 30, 22 ms | 6% |
+   | 4 | file | 27.2, 15.2, 44.6 ms | 1, 0, 4 | 62, 23, 145 ms | 8-9% |
+   | 4 | ringbuf | 10.5, 13.0, 12.4 ms | 0, 0, 0 | 23, 19, 11 ms | 8-9% |
+
+   The longest hold was `SXN_SYS_SOCKET_RECVFROM` in every run but one,
+   whose longest was the tick (50.8 ms, file). `SXN_SYS_WRITE` stayed under
+   0.5 ms in both modes this time; why it held 30-39 ms in the earlier runs is
+   not known. What is left with the ringbuf, 7.5-13 ms in `RECVFROM`, is the
+   RTL8139's port accesses under KVM with the lock held. That is under a
+   frame, so it does not reopen the split
+   ([the verdict](#verdict-not-yet-for-the-split-now-for-storage)), and taking
+   it out of the lock is slice 5.7's work, not 5.2's. A bench that measures
+   holds under KVM sends the serial output to a ringbuf. With a file it
+   measures the host's disk as much as the kernel. Whether the copy finished
+   in each run was not checked: it was typed over QMP and its output was not
+   read.
 
    The copy's writes: on a v3 root they fill the queue
    and `make_room` drained it under the lock; the writer now parks at the
