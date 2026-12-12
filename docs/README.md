@@ -383,6 +383,10 @@ all its phases have landed; the links to it move with it.
 
 ### Open — `roadmaps/open/`
 
+- [`POLISH_ROADMAP.md`](roadmaps/open/POLISH_ROADMAP.md) — the loose ends to close before
+  0.5.0, gathered from every open roadmap and "Pending" section: CI and tooling, slice 5.2,
+  closing windows, the parity gaps, Win32, Linux, Azalia's backlog, the checks owed on
+  hardware, small application defects and audit evidence, each pointing at its document.
 - [`SYSTEM_LIMITS_ROADMAP.md`](roadmaps/open/SYSTEM_LIMITS_ROADMAP.md) — how many windows,
   descriptors and kernel objects fit today, the chain of limits from the owned windows
   per process down to the kernel tables, a process's memory and the heap, which limits

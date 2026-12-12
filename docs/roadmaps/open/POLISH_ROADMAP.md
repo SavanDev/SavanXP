@@ -1,0 +1,168 @@
+# Polish before 0.5.0
+
+> **Status: open, gathered on 2026-12-12 from every open roadmap and the
+> documents' "Pending" sections.** The loose ends of work that is otherwise
+> done: checks that were owed and never run, parity gaps written down as
+> pending, small defects found on the way, and tooling that drifted. Version
+> 0.5.0 is released when every item here is either closed or moved, by a
+> stated decision, to the roadmap that owns its area.
+
+This is not a new plan of features. Each item already lives in an area's
+document, which keeps the details, the measurements and the reasons; the
+item here says where, what closes it, and how that is checked. When an item
+closes, both places say so in the same commit. A new phase, a new driver or a
+new program is not polish and stays in its own roadmap
+([Not in this roadmap](#not-in-this-roadmap)).
+
+Each item is closed by an assertion that asks the system (a host test, a
+`nativetest` assertion, a smoke scenario), a recorded measurement, or a
+recorded result on hardware, as the root `AGENTS.md` requires. "Run on metal"
+items need the machine and are closed by its report, pass or a filed defect.
+
+## Order
+
+1. [Build, CI and tooling](#1-build-ci-and-tooling) first: a red CI or a
+   reference that cannot be rebuilt hides every other result.
+2. [The kernel lock](#2-the-kernel-lock-slice-52) and
+   [closing windows](#3-closing-windows): both decide what the desktop does
+   when the machine is busy or ending a session.
+3. The parity gaps ([4](#4-parity-between-subsystems)) and the subsystems'
+   own ends ([5](#5-win32), [6](#6-linux)), in any order, each with its
+   consumer.
+4. Drivers and hardware ([7](#7-audio-azalia), [8](#8-real-hardware)) when a
+   machine is at hand.
+5. [Applications](#9-applications-and-the-desktop) and
+   [audit evidence](#10-audit-evidence) last; the second may move items into
+   the others.
+
+## 1. Build, CI and tooling
+
+| # | Item | Recorded in | Closed when |
+| --- | --- | --- | --- |
+| B-1 | **The pinned Linux profile cannot be fetched whole.** `profile.sh setup` stops at a 404: `python3-pyc-3.14.10-r2` left the Alpine mirror. The libc-free fixtures can still be checked (the `errors` hash moved with clang 23.1.7 that way), but no reference that needs the root can be taken again | [AUDIT_REPORT.md](../../audits/AUDIT_REPORT.md#pending-evidence-and-areas-still-requiring-audit), `subsystems/linux/profile/` | The locks point at artifacts that exist (a hash-matched archive or mirror, or the packages updated and every reference taken again), and `profile.sh all` runs to the end |
+| B-2 | **A Linux fixture is not rebuilt when the compiler changes.** Its custom command depends on its source only, so after a clang update the build keeps the old binary and `linux-fixture-hash-test` compares that one | `subsystems/linux/Linux.cmake` | The fixtures depend on the compiler's identity (version or path), and a compiler change rebuilds them |
+| B-3 | **A fresh build prints 17 compiler warnings** (seen in `verify_doom_persistence.sh`'s clean build, 2026-12-11), which an incremental build does not show | `build/build-logs/` of a clean build | Each warning is fixed in its source, or stated as accepted in the area's document; a clean build is warning-free or lists only those |
+| B-4 | **A bench that measures lock holds under KVM needs the serial port off the host disk.** Today that is the smokes' `/dev/shm` staging, or a ringbuf set up by hand | [SMP_ROADMAP.md](SMP_ROADMAP.md), slice 5.2 item 2 | `run_qemu.py` has an option for a ringbuf serial with its QMP drain, used by the slice 5.2 benches, or the tmpfs staging is written down there as enough |
+| B-5 | **A KVM run of the suite is not routine.** TCG stays the smokes' accelerator, and a clean TCG run is weak evidence for memory ordering | [SMP_ROADMAP.md](SMP_ROADMAP.md#verification), owed since phase 4 | The CI scenarios have a documented KVM run (a script or a CI job where the runner allows it) and its first result is recorded |
+
+## 2. The kernel lock (slice 5.2)
+
+Slice 5.2 of [SMP_ROADMAP.md](SMP_ROADMAP.md) moved device waits out of the
+big kernel lock. What it still owes is listed there under "Still owed in
+5.2"; these are the items that close it. Splitting the lock (5.3–5.7) stays
+behind the roadmap's measured triggers and is not polish.
+
+| # | Item | Closed when |
+| --- | --- | --- |
+| K-1 | **Decide whether 5.2 is done.** The 4 MB copy, measured on 2026-12-11, holds under 2 ms with the compositor at its idle rate, but the copy's window doubles the idle desktop's `held` and loses up to 14 ms of ticks | The roadmap records the decision: closed with the copy's own work accepted, or the remaining cost named as an item below |
+| K-2 | **A parked call waits for a whole run of reads** (item 1): up to 149 parks in a row, 29 ms. A fair turn needs a count a killed waiter cannot leave stuck | A fair turn with its `nativetest` race and a kill-while-parked case, or the item moved to 5.3 by decision |
+| K-3 | **The tick still polls devices under the lock** (item 2). The HDA no longer stalls it; the others are not measured one by one | Every device the tick polls is listed with its cost under KVM, and each over a millisecond moves out of the tick or gets an item |
+| K-4 | **`SXN_SYS_WRITE` stopped holding the lock and nobody knows why** | The reason is found and written down, so it does not come back unnoticed |
+| K-5 | **The tick on hardware** (phase 5.1, measured under KVM only) and the **lock-rank check** owed before the first split | The tick measured on the Ryzen; the rank check in the build or written off by decision |
+
+## 3. Closing windows
+
+| # | Item | Recorded in | Closed when |
+| --- | --- | --- | --- |
+| C-1 | **An owned window cannot turn its close down.** `windowd` takes `close_declined` from main windows only, so a dialog whose program keeps it after a close keeps its request up: the next click on its X brings nothing, in SUN and Win32 alike | [WIN32.md](../../userland/WIN32.md#user32-and-gdi32), [DESKTOP_ARCHITECTURE.md](../../desktop/DESKTOP_ARCHITECTURE.md) | `windowd` withdraws a declined close of an owned window too (without ending a session for it), with a `nativetest` assertion and the Win32 case in `win32-dialog` |
+| C-2 | **audiod starts the stream before it can feed it** | [AUDIO_DAEMON.md](../../media/AUDIO_DAEMON.md) | The device is claimed when the mixing loop is about to write, and `audio-preferences` under KVM shows no underrun at start |
+
+## 4. Parity between subsystems
+
+Each gap is closed in the subsystem that lacks it, with its first consumer,
+as the root `AGENTS.md` requires. Polish means each gap has a named consumer
+or is stated as waiting for one; a gap is not closed by removing anything
+from the other side.
+
+| # | Gap | Lacking | Recorded in |
+| --- | --- | --- | --- |
+| P-1 | The common Open and Save As dialog | POSIX | [FILE_DIALOG.md](../../desktop/FILE_DIALOG.md) |
+| P-2 | Modeless windows in the POSIX frame (`sxgui_app_run`) | POSIX | [OWNED_WINDOWS.md](../../desktop/OWNED_WINDOWS.md#modeless-windows) |
+| P-3 | `on_wake` for a background worker | POSIX | [PLATFORM_GRAPHICS.md](../../desktop/PLATFORM_GRAPHICS.md) |
+| P-4 | A name resolver (`getaddrinfo`, `gethostbyname`) | POSIX | [NETWORKING.md](../../net/NETWORKING.md) |
+| P-5 | An HTTP library over the shared module | POSIX | [HTTP.md](../../net/HTTP.md) |
+| P-6 | Raw sectors, rescan, mount and unmount | POSIX | [DISK_MANAGEMENT.md](../../userland/DISK_MANAGEMENT.md) |
+| P-7 | Changing a file's permission bits (`chmod`) | SUN | [SUN.md](../../userland/SUN.md) |
+| P-8 | A start directory for a Linux child (`workdir=` from the SUN desktop) | Linux | [KERNEL_NATIVE_API.md](../../kernel/KERNEL_NATIVE_API.md) |
+| P-9 | `fcntl` and `LockFileEx` reaching the lock table | Linux, Win32 | [FILE_LOCKS.md](../../kernel/FILE_LOCKS.md#pending) |
+| P-10 | Append-only handles (`FILE_APPEND_DATA`) | Win32 | [WIN32.md](../../userland/WIN32.md), VFS-D in [VFS_ROADMAP.md](VFS_ROADMAP.md) |
+| P-11 | `SetSystemTime`, `SetLocalTime`, `SetTimeZoneInformation` | Win32 | [WIN32.md](../../userland/WIN32.md) |
+| P-12 | Creating a hard link from a program | SUN, POSIX | VFS-B in [VFS_ROADMAP.md](VFS_ROADMAP.md) |
+
+**Closed when:** each row is closed with its consumer and assertion, or its
+document names the consumer it waits for. A gap with no possible consumer
+before 0.5.0 is stated as such there, not left to be found again.
+
+## 5. Win32
+
+| # | Item | Recorded in | Closed when |
+| --- | --- | --- | --- |
+| W-1 | C-1's Win32 half: an owned window kept after its close | [WIN32.md](../../userland/WIN32.md) | With C-1 |
+| W-2 | The fixture-backed matrix (`win32-cards`, `win32-solitaire`, `win32-wordpad`, the `win32-*-test` host tests) runs only where `SAVANXP_WIN32_FIXTURES` is set | [AUDIT_REPORT.md](../../audits/AUDIT_REPORT.md#pending-evidence-and-areas-still-requiring-audit) | One full run with the fixtures is recorded against the 0.5.0 candidate |
+
+## 6. Linux
+
+| # | Item | Recorded in | Closed when |
+| --- | --- | --- | --- |
+| L-1 | P-8: the start directory of a Linux program | [KERNEL_NATIVE_API.md](../../kernel/KERNEL_NATIVE_API.md) | The launcher passes it and SSLX keeps it, with a `linux-*` scenario |
+| L-2 | The SUN file dialog shows a Linux ELF with the generic executable icon (it resolves icons by name only) | [LINUX.md](../../userland/LINUX.md) | The dialog reads the header as Files does |
+| L-3 | The reference tests that need the profile (`linux-x11-xlib-test`, `linux-transport-reference-test`, `linux-x11-xeyes-test`) are skipped wherever the profile is missing | B-1 | One run with the profile is recorded against the 0.5.0 candidate |
+
+## 7. Audio (Azalia)
+
+From the "Software backlog" and "Closing this roadmap" of
+[AZALIA_ROADMAP.md](AZALIA_ROADMAP.md#software-backlog). Polish is the part
+that roadmap names as needed to close it.
+
+| # | Item | Closed when |
+| --- | --- | --- |
+| A-1 | AZ-2: a converter with a format override and no PCM fails the whole codec | The widget is disabled instead, with a host test |
+| A-2 | AZ-3: busy waits under the kernel lock (blocking `capture_read`, a stop on `poll()`'s error path) | Both waits leave the lock or become bounded parks, measured with `smp-stats:` |
+| A-3 | AZ-4: selecting the connector already selected restarts DMA | It returns at once, with a test |
+| A-4 | AZ-7: the adapter (`kernel/azalia.cpp`) has no host test | `submit`/`poll` arithmetic and the rollbacks have one |
+| A-5 | P-1 to P-4 on the Ryzen (connectors by hand, jack sense, line-in and gain, restart with preferences) | Recorded results, as [8](#8-real-hardware) |
+
+AZ-1, AZ-5, AZ-6, AZ-8 to AZ-10 stay with HW-6 and the drivers roadmap.
+
+## 8. Real hardware
+
+Owed runs on machines that are already targets
+([REAL_HARDWARE.md](../../hardware/REAL_HARDWARE.md)). Each is closed by its
+report: pass, or a filed defect with the serial log.
+
+| # | Check | Recorded in |
+| --- | --- | --- |
+| H-1 | NVMe write test with `nvme-rw` on a partition that can be lost (HW-5; read-only passed on the Ryzen 2026-11-20) | [RYZEN5_1600_VEGA56.md](../../hardware/RYZEN5_1600_VEGA56.md) |
+| H-2 | RTL8111/8168 (HW-1): never run on metal; link, `rx_frames`, `tx_errors`, the resumable bring-up and the non-blocking transmit | [REAL_HARDWARE.md](../../hardware/REAL_HARDWARE.md) |
+| H-3 | IOMMU M1 on every other verified target with the firmware setting on; the Ryzen's boot time with queued commands; the default-on decision | [IOMMU.md](../../kernel/IOMMU.md#pending) |
+| H-4 | The framebuffer phases whose code is done and whose physical run is pending (FB1 and FB4) | [FRAMEBUFFER_ROADMAP.md](FRAMEBUFFER_ROADMAP.md) |
+| H-5 | Azalia P-1 to P-6 | [AZALIA_ROADMAP.md](AZALIA_ROADMAP.md#physical-checks-still-owed) |
+| H-6 | The tick's cost (K-5) | [SMP_ROADMAP.md](SMP_ROADMAP.md) |
+
+## 9. Applications and the desktop
+
+| # | Item | Recorded in | Closed when |
+| --- | --- | --- | --- |
+| D-1 | **Edit on a JPEG opens Paint, which cannot read it.** The association is shipped on purpose; Paint reads through `libsximg`, which decodes JPEG | [IMAGE_VIEWER_ROADMAP.md](IMAGE_VIEWER_ROADMAP.md#later-unordered), [PAINT.md](../../desktop/PAINT.md) | Paint opens a JPEG (and decides what its 512x384 canvas does with a larger one), or the Edit association is withdrawn until it can |
+| D-2 | **Add to Favorites blocks Web Viewer's UI thread** on `sxn_write_file`, which syncs the whole volume; once a click was handled late enough to look lost | `tools/shoot_session.py` (webview) | The write leaves the UI thread, or its duration is measured and stated as acceptable |
+| D-3 | Device Manager: Scan for hardware changes waits for a bus rescan; a live plug-and-pull scenario with the window open | [DEVICE_MANAGER.md](../../userland/DEVICE_MANAGER.md#pending) | The scenario exists; Scan stays disabled until the rescan exists, and says so |
+
+## 10. Audit evidence
+
+The [audit report](../../audits/AUDIT_REPORT.md#pending-evidence-and-areas-still-requiring-audit)
+lists areas whose evidence is incomplete. Before 0.5.0 each row has either the
+run it asks for or a statement of why it waits: the Files duplicate-name cap
+through the UI, recovery under competing writers on a disposable device, and
+the hardware rows above.
+
+## Not in this roadmap
+
+Open phases that are new work, not loose ends, and stay where they are:
+the lock split (SMP 5.3–5.7), SxFS v3 qualification and the v2 backlog,
+VFS-C 5b and VFS-E, the Web Viewer's scripting and content process (E7, E8),
+WordPad's Word documents (WP11), Linux profiles after L6 (L7), the driver
+framework and the IOMMU's VT-d, the drivers roadmap (D3–D7), native display
+drivers, VirGL and VMSVGA, SxGL versions, removable media, FAT, time zone
+rules, portability, the Recycle Bin and Undo in Files, the system limits,
+and the security work in
+[KERNEL_SECURITY.md](../../kernel/KERNEL_SECURITY.md#required-follow-up-work).
