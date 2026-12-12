@@ -1468,6 +1468,12 @@ where they never wait. They buy nothing by themselves; they are what lets any
 later slice allocate or print without the kernel lock. Order from the global
 counts of the original plan in [phase 4](#phase-4--the-debt-around-the-bkl-and-a-way-to-measure-it--done).
 
+- *`physical_memory`.* **Done (2026-12-12).** One lock, rank
+  `physical_memory`, over the free-region list and its counts, taken by
+  every entry with interrupts saved and off (`sync::ScopedInterruptsOffLock`,
+  because boot code reaches the allocator with interrupts on). Nothing is
+  called with it held. `tools/kvm_suite.sh`: 18 of 18.
+
 **5.4 — the scheduler's lock, and the TLB without the kernel lock.** The gate
 to every syscall that can block or wake. The thread table, the ready queue and
 the wait state get one lock; "released after the stack switch" becomes that

@@ -1,5 +1,6 @@
 #include "kernel/physical_memory.hpp"
 
+#include "kernel/spinlock.hpp"
 #include "kernel/string.hpp"
 
 namespace {
@@ -17,6 +18,13 @@ size_t g_region_count = 0;
 uint64_t g_hhdm_offset = 0;
 uint64_t g_total_pages = 0;
 bool g_ready = false;
+
+// Every region and count above, from initialize() on. A leaf: nothing is
+// called with it held (SMP_ROADMAP.md, slice 5.3). Still taken inside the
+// kernel lock, where it never waits; it is what lets a later slice allocate
+// without that lock. g_hhdm_offset, g_total_pages and g_ready do not change
+// after initialize(), which runs before any other core starts.
+constinit sync::SpinLock g_lock{lock_rank::Rank::physical_memory};
 
 uint64_t align_up(uint64_t value, uint64_t alignment) {
     const uint64_t mask = alignment - 1;
@@ -105,6 +113,7 @@ bool add_free_region(uint64_t base, uint64_t end) {
 namespace memory {
 
 void initialize(const boot::BootInfo& boot_info) {
+    sync::ScopedInterruptsOffLock guard(g_lock);
     reset_state();
     g_hhdm_offset = boot_info.hhdm_offset;
 
@@ -156,6 +165,7 @@ bool allocate_contiguous_pages_below(uint64_t page_count, uint64_t limit, PageAl
     }
 
     const uint64_t byte_count = page_count * kPageSize;
+    sync::ScopedInterruptsOffLock guard(g_lock);
     for (size_t index = 0; index < g_region_count; ++index) {
         FreeRegion& region = g_regions[index];
         if (region.base >= limit || region.base + byte_count > limit) {
@@ -187,6 +197,7 @@ bool free_pages(uint64_t physical_address, uint64_t page_count) {
     if (byte_count == 0) {
         return false;
     }
+    sync::ScopedInterruptsOffLock guard(g_lock);
     return add_free_region(physical_address, physical_address + byte_count);
 }
 
@@ -204,6 +215,7 @@ uint64_t free_page_count() {
     }
 
     uint64_t pages = 0;
+    sync::ScopedInterruptsOffLock guard(g_lock);
     for (size_t index = 0; index < g_region_count; ++index) {
         pages += (g_regions[index].end - g_regions[index].base) / kPageSize;
     }

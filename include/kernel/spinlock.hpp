@@ -73,4 +73,25 @@ inline void release(SpinLock& lock) {
     __atomic_add_fetch(&lock.now_serving, 1u, __ATOMIC_ACQ_REL);
 }
 
+// Holds `lock` for its scope with interrupts saved and turned off: for the
+// leaf locks (slice 5.3), which boot code reaches with interrupts on and an
+// interrupt handler on the same core could otherwise want while it spins.
+class ScopedInterruptsOffLock {
+public:
+    explicit ScopedInterruptsOffLock(SpinLock& lock)
+        : lock_(lock), flags_(arch::save_and_disable_interrupts()) {
+        (void)acquire(lock_);
+    }
+    ~ScopedInterruptsOffLock() {
+        release(lock_);
+        arch::restore_interrupts(flags_);
+    }
+    ScopedInterruptsOffLock(const ScopedInterruptsOffLock&) = delete;
+    ScopedInterruptsOffLock& operator=(const ScopedInterruptsOffLock&) = delete;
+
+private:
+    SpinLock& lock_;
+    uint64_t flags_;
+};
+
 } // namespace sync

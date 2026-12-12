@@ -30,6 +30,8 @@ enum class Rank : uint8_t {
     kernel = 0,
     // uACPI's spinlocks (uacpi_kernel_create_spinlock), taken inside it.
     acpi = 1,
+    // The physical page allocator (memory::), a leaf (slice 5.3).
+    physical_memory = 2,
     count,
 };
 
@@ -56,6 +58,8 @@ constexpr const char* name(Rank rank) {
             return "kernel";
         case Rank::acpi:
             return "acpi";
+        case Rank::physical_memory:
+            return "physical_memory";
         case Rank::count:
             break;
     }
