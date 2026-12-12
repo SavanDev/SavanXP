@@ -845,6 +845,10 @@ enum savanxp_power_ioctl {
      * read from that descriptor as one savanxp_power_event. One watcher at a
      * time: the last caller wins. */
     POWER_IOC_WATCH_BUTTON = SAVANXP_IOCTL(SAVANXP_IOCTL_GROUP_POWER, 4),
+    /* Takes two kernel locks of the same rank, one inside the other, so the
+     * lock order check panics and names them (kernel/lock_rank.hpp). For the
+     * smoke that checks the check. System identity only, as POWER_IOC_PANIC. */
+    POWER_IOC_PANIC_LOCK_ORDER = SAVANXP_IOCTL(SAVANXP_IOCTL_GROUP_POWER, 5),
 };
 
 /* What a read of /dev/power returns to the button's watcher. */

@@ -845,7 +845,18 @@ covers leaves the lock.
 - **One written order.** Every lock has a rank in one header, the kernel lock
   first; a debug build checks on each acquisition that this core holds nothing
   of a higher rank. Converted code called from unconverted code takes its own
-  lock inside the kernel lock, never the reverse.
+  lock inside the kernel lock, never the reverse. **Built on 2026-12-12**
+  ([`lock_rank.hpp`](../../../include/kernel/lock_rank.hpp)): a
+  `sync::SpinLock` cannot be made without naming its rank, and the check
+  runs in every build, not only a debug one, because the releases are built
+  like a development tree and it costs a load and a compare. Taking a rank
+  already held is refused too, since two locks of one rank have no order. A
+  violation panics before the lock spins, with `lock order: X taken while
+  holding Y`; `panic-lock-order` makes one on purpose and `lock-rank-test`
+  holds the rule on the host. Ranked today: the kernel lock and uACPI's
+  spinlocks. SxFS's mutation guard, virtio-gpu's lock words and uACPI's
+  mutexes are not `sync::SpinLock`s yet; the header names the slice that
+  ranks each.
 - **New locks spin with `arch::lock_spin_hint()`** ([known traps](#known-traps)),
   and each one reports like the kernel lock does, or it cannot be shown to be
   the next bottleneck.
@@ -858,8 +869,9 @@ covers leaves the lock.
 
 **5.0 — the instrument. Done with the plan.** `smp-stats` names the syscalls
 that hold the lock the most in total (`top held`) and no longer counts its own
-print as the longest hold (`report=`). Still owed before the first split: the
-rank check above, and a KVM run of the suite as routine.
+print as the longest hold (`report=`). Still owed before the first split: a
+KVM run of the suite as routine. The rank check above was the other one; it
+is built (2026-12-12).
 
 **5.1 — shorter holds, no new lock. Start now.** Nothing here adds
 concurrency, so nothing here can add a race.

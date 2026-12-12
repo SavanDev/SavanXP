@@ -15,6 +15,7 @@
 #include "kernel/object.hpp"
 #include "kernel/panic.hpp"
 #include "kernel/process.hpp"
+#include "kernel/spinlock.hpp"
 #include "abi/savanxp_abi.h"
 
 namespace {
@@ -100,6 +101,23 @@ int power_ioctl(uint64_t request, uint64_t /*argument*/, uint32_t granted_access
             }
             (void)block::sync_all();
             panic("power: panic requested through /dev/power");
+        }
+        case POWER_IOC_PANIC_LOCK_ORDER: {
+            const process::Process* caller = process::current();
+            if (caller == nullptr || !cred::acts_as_system(caller->credentials)) {
+                return -static_cast<int>(SX_EPERM);
+            }
+            (void)block::sync_all();
+            // Two locks of one rank have no order between them, so taking the
+            // second inside the first is the violation the check exists for.
+            // Neither is ever released: the check panics on the second.
+            static sync::SpinLock first{lock_rank::Rank::acpi};
+            static sync::SpinLock second{lock_rank::Rank::acpi};
+            const uint64_t flags = arch::save_and_disable_interrupts();
+            (void)sync::acquire(first);
+            (void)sync::acquire(second);
+            arch::restore_interrupts(flags);
+            panic("power: the lock order check let two locks of one rank nest");
         }
         default:
             return -static_cast<int>(SX_ENOSYS);

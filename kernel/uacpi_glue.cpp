@@ -449,10 +449,11 @@ void uacpi_kernel_restore_interrupts(uacpi_interrupt_state state) {
 // Ticket spinlocks (sync::SpinLock) that clear IF first, as the API asks.
 // Today every uACPI call already runs under the big kernel lock or during the
 // single-core part of boot, so these never wait; they are what keeps uACPI
-// correct the day it runs outside that lock (SMP_ROADMAP.md, phase 4).
+// correct the day it runs outside that lock (SMP_ROADMAP.md, phase 4). Their
+// rank, acpi, comes right after the kernel lock's (kernel/lock_rank.hpp).
 uacpi_handle uacpi_kernel_create_spinlock(void) {
     auto* lock = static_cast<sync::SpinLock*>(heap::allocate(sizeof(sync::SpinLock)));
-    if (lock != nullptr) *lock = sync::SpinLock{};
+    if (lock != nullptr) *lock = sync::SpinLock{lock_rank::Rank::acpi};
     return lock;
 }
 void uacpi_kernel_free_spinlock(uacpi_handle handle) { heap::free(handle); }

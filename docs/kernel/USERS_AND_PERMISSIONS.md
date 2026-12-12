@@ -232,8 +232,9 @@ chain is outside this model ([`KERNEL_SECURITY.md`](KERNEL_SECURITY.md)).
 
 `device::register_node` gains an owner and a mode. Most nodes stay open to the
 user (`/dev/gpu0` through `windowd`, `/dev/audio0` through `audiod`, the
-clipboard, `/dev/power` for shutting down -- its `POWER_IOC_PANIC`, which
-crashes the kernel on purpose for `panic-smoke`, answers only the system). Two
+clipboard, `/dev/power` for shutting down -- its `POWER_IOC_PANIC` and
+`POWER_IOC_PANIC_LOCK_ORDER`, which crash the kernel on purpose for
+`panic-smoke` and `panic-lock-order`, answer only the system). Two
 more ioctls on open nodes answer only the system: `GPU_IOC_ACQUIRE`, because
 whoever holds the display session owns the screen (`compositord` takes it, and
 a user process draws through `windowd` or makes a 3D context of its own), and

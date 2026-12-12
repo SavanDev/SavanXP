@@ -1,0 +1,87 @@
+/*
+ * lock_rank_test.cpp -- the lock order rule (kernel/lock_rank.hpp).
+ *
+ * A core may take a lock only while every lock it holds has a lower rank.
+ * conflict() is the whole rule; the kernel calls it on every acquisition and
+ * panics on what it returns, so each case here is one a core can be in.
+ */
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+#include "kernel/lock_rank.hpp"
+
+namespace {
+
+using lock_rank::bit;
+using lock_rank::conflict;
+using lock_rank::Rank;
+
+int g_failures = 0;
+
+#define CHECK(condition)                                                    \
+    do {                                                                    \
+        if (!(condition)) {                                                 \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); \
+            ++g_failures;                                                   \
+        }                                                                   \
+    } while (0)
+
+// The kernel lock comes first and the leaves after it.
+static_assert(static_cast<uint32_t>(Rank::kernel) == 0, "the kernel lock is the lowest rank");
+static_assert(conflict(0, Rank::kernel) == Rank::count, "the rule is constexpr");
+
+void nothing_held_allows_every_rank() {
+    CHECK(conflict(0, Rank::kernel) == Rank::count);
+    CHECK(conflict(0, Rank::acpi) == Rank::count);
+}
+
+void a_higher_rank_inside_a_lower_one_is_allowed() {
+    CHECK(conflict(bit(Rank::kernel), Rank::acpi) == Rank::count);
+}
+
+void a_lower_rank_inside_a_higher_one_is_refused() {
+    CHECK(conflict(bit(Rank::acpi), Rank::kernel) == Rank::acpi);
+    CHECK(conflict(bit(Rank::kernel) | bit(Rank::acpi), Rank::kernel) == Rank::acpi);
+}
+
+void the_same_rank_twice_is_refused() {
+    // Two locks of one rank have no order between them, and the kernel lock
+    // taken again on its own core would never come undone.
+    CHECK(conflict(bit(Rank::kernel), Rank::kernel) == Rank::kernel);
+    CHECK(conflict(bit(Rank::kernel) | bit(Rank::acpi), Rank::acpi) == Rank::acpi);
+}
+
+void the_highest_blocking_rank_is_named() {
+    // Ranks above the ones defined today: what the report names is the top
+    // one held, whichever rank is being taken.
+    const uint32_t held = bit(Rank::kernel) | (1u << 5) | (1u << 9);
+    CHECK(static_cast<uint32_t>(conflict(held, Rank::acpi)) == 9u);
+    CHECK(static_cast<uint32_t>(conflict(1u << 31, Rank::kernel)) == 31u);
+}
+
+void every_rank_has_a_name() {
+    for (uint32_t index = 0; index < static_cast<uint32_t>(Rank::count); ++index) {
+        CHECK(std::strcmp(lock_rank::name(static_cast<Rank>(index)), "unknown") != 0);
+    }
+    CHECK(std::strcmp(lock_rank::name(Rank::kernel), "kernel") == 0);
+    CHECK(std::strcmp(lock_rank::name(Rank::acpi), "acpi") == 0);
+}
+
+} // namespace
+
+int main() {
+    nothing_held_allows_every_rank();
+    a_higher_rank_inside_a_lower_one_is_allowed();
+    a_lower_rank_inside_a_higher_one_is_refused();
+    the_same_rank_twice_is_refused();
+    the_highest_blocking_rank_is_named();
+    every_rank_has_a_name();
+    if (g_failures != 0) {
+        std::printf("lock-rank-test: %d failures\n", g_failures);
+        return 1;
+    }
+    std::printf("lock-rank-test: ok\n");
+    return 0;
+}

@@ -342,8 +342,8 @@ fixes them and marks them in the table above.
   target's uid) and never reach init or idle. An elevated process keeps the
   user's uid, so the user may end it, as POSIX allows; nothing else reaches into
   it.
-- `INPUT_IOC_CLAIM`, `POWER_IOC_PANIC`, `SET_REALTIME` and `chown` require the
-  system; `chmod` requires the owner; the sticky bit holds for unlink and
+- `INPUT_IOC_CLAIM`, `POWER_IOC_PANIC`, `POWER_IOC_PANIC_LOCK_ORDER`,
+  `SET_REALTIME` and `chown` require the system; `chmod` requires the owner; the sticky bit holds for unlink and
   rename.
 - `MAP_VIEW_AT` requires page alignment and a free, canonical range below the
   stack guard; W^X is refused per view in both places `SECTIONS.md` names.

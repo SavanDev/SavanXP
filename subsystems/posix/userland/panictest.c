@@ -23,6 +23,10 @@
  * The frame it shows is solid magenta: any of it left on screen after the
  * panic means the console drew where nobody looks.
  *
+ * With `--lock-order` it asks for POWER_IOC_PANIC_LOCK_ORDER instead: the
+ * kernel nests two locks of one rank, and panic-lock-order waits for the
+ * lock order check's line, which names them (kernel/lock_rank.hpp).
+ *
  * It needs the system identity, so the smoke runs it straight from init.
  * Returning at all is the failure.
  */
@@ -139,6 +143,13 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (argc >= 3 && strcmp(argv[1], "--display") == 0 && prepare_display(argv[2]) != 0) {
+        return 1;
+    }
+    if (argc >= 2 && strcmp(argv[1], "--lock-order") == 0) {
+        printf("PANICTEST requesting a lock order violation\n");
+        result = savanxp_ioctl((int)fd, POWER_IOC_PANIC_LOCK_ORDER, 0);
+        printf("PANICTEST FAIL the kernel did not panic (%ld)\n", result);
+        savanxp_close((int)fd);
         return 1;
     }
     printf("PANICTEST requesting a kernel panic\n");

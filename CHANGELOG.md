@@ -30,6 +30,9 @@ changes not released yet; each released version has its own file in
   [`docs/kernel/KERNEL_NATIVE_API.md`](docs/kernel/KERNEL_NATIVE_API.md#slice-38-reading-and-writing-at-a-position).
 - **Linux programs can create a file exclusively with `O_CREAT | O_EXCL`:** `-EEXIST` when the name exists, a directory
   or a dangling link included, where SSLX refused the flag with `-EINVAL`.
+- **The kernel checks the order its locks are taken in:** every spinlock has a rank, and a core that takes one while
+  holding one of the same or a higher rank panics with `lock order: X taken while holding Y`. Scenario
+  `panic-lock-order` (`POWER_IOC_PANIC_LOCK_ORDER`, SDK 2.1; `panictest --lock-order`). See `include/kernel/lock_rank.hpp`.
 
 ### Changed
 

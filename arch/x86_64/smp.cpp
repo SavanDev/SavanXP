@@ -58,7 +58,7 @@ volatile uint64_t g_ping_count = 0;
 bool g_ipi_ok = false;
 
 // The big kernel lock. See smp.hpp.
-constinit sync::SpinLock g_kernel_lock;
+constinit sync::SpinLock g_kernel_lock{lock_rank::Rank::kernel};
 
 // The kernel lock's contention counters, per door (smp::Door). Every field is
 // written only by the core holding the lock, so the lock itself protects them.

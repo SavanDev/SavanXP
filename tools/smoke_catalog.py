@@ -179,6 +179,16 @@ SCENARIOS: dict[str, Scenario] = {
         "A kernel panic halts every core",
         120.0,
     ),
+    # The kernel nests two locks of one rank on purpose
+    # (POWER_IOC_PANIC_LOCK_ORDER); the lock order check must panic and name
+    # them (kernel/lock_rank.hpp).
+    "panic-lock-order": _qemu_scenario(
+        "panictest-lock-order",
+        "lock order: acpi taken while holding acpi",
+        "PANICTEST FAIL",
+        "Taking two locks of one rank, one inside the other, panics",
+        120.0,
+    ),
     # IOMMU discovery (M1, docs/kernel/IOMMU.md): the kernel reads the
     # firmware's IVRS or DMAR at boot and names what it found. The token is
     # the boot log line, so the guest command is only something to run.
