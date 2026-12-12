@@ -33,6 +33,9 @@ changes not released yet; each released version has its own file in
 
 ### Changed
 
+- **The smokes and `shoot.sh` write QEMU's serial log to `/dev/shm` while the machine runs** and move it back to
+  `build/smoke-logs/` (or the shoot's directory) when it stops. `SAVANXP_SERIAL_IN_PLACE=1` keeps the old behavior
+  ([DEVELOPING.md](docs/build/DEVELOPING.md#running-in-qemu)).
 - **New volumes are SxFS v3:** `build/disk.img` when the build creates it, an installation's root, Disk Management's
   Format (v2 only below 16 MiB), and the LiveCD's volume when the image it comes from is v3. An existing image keeps
   its format until it is migrated.

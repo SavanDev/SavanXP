@@ -23,7 +23,8 @@ from smoke_profile import reset_display_preferences, reset_audio_preferences
 from shoot_session import run_scenario as run_shoot_scenario
 from taskbar_smoke import run_taskbar_actions
 from audio_wav import verify_tone, verify_duplex, verify_recording, verify_preferences
-from run_qemu import IOMMUS, USB_HOSTS, USB_POINTERS, build_qemu_args, usb_host_devices, find_qemu, prepare_image
+from run_qemu import (IOMMUS, USB_HOSTS, USB_POINTERS, build_qemu_args, finish_serial_log, find_qemu,
+                      prepare_image, stage_serial_log, usb_host_devices)
 
 
 def quiet_output() -> bool:
@@ -566,6 +567,9 @@ def main() -> int:
         # (VREND_DEBUG=err). Silent by default.
         stderr_path = os.environ.get("SAVANXP_QEMU_STDERR")
         stderr_target = open(stderr_path, "wb") if stderr_path else subprocess.DEVNULL
+        # The serial log is written to /dev/shm while QEMU runs and comes
+        # back to log_path when it stops (run_qemu.stage_serial_log).
+        staged_serial = stage_serial_log(log_path)
         process = subprocess.Popen(
             qemu_args,
             stdin=subprocess.DEVNULL,
@@ -700,6 +704,7 @@ def main() -> int:
             stop_process(process, monitor_path)
             if host_thread is not None and host_thread.is_alive():
                 host_thread.join(timeout=2.0)
+            finish_serial_log(log_path, staged_serial)
 
     if status == 0 and args.scenario == "linux-xeyes":
         from linux_xeyes_smoke import verify_image

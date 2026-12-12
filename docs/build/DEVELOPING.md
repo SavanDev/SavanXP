@@ -196,6 +196,17 @@ Other available targets:
 - `tools/shoot.sh --scenario desktop` performs the native visual/QMP check on a
   disposable image copy.
 
+While QEMU runs, a smoke's or `shoot.sh`'s serial log is written to a file in
+`/dev/shm`, and the usual path (`build/smoke-logs/*.serial.log`,
+`shoot-serial.log`) is a symbolic link to it. When QEMU stops, the file moves
+back to that path. QEMU writes the serial port under its global lock, and a
+write that waits for the host's disk stalls every emulated device as long:
+under KVM that showed up as kernel lock holds of 30-50 ms
+([SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md), slice 5.2). A log already
+on tmpfs is left where it is, and `SAVANXP_SERIAL_IN_PLACE=1` writes it in
+place. A runner killed with `SIGKILL` leaves the link dangling, and the log is
+then in `/dev/shm/savanxp-serial-*`.
+
 A scenario in `tools/shoot_session.py` reads the screen to find where to click;
 whether something worked it asks the system. `Session.wait_serial` waits for a
 line a program writes to the serial log (the desktop's `desktop: copied ...`,

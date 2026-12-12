@@ -8,6 +8,7 @@ import fcntl
 import os
 import secrets
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -123,6 +124,70 @@ def qemu_display_arg(*, headless: bool, gl: bool) -> str:
 # included. Past that QEMU exits with "UNIX socket path ... is too long",
 # which a smoke run only reports as QEMU exiting with status 1.
 UNIX_SOCKET_PATH_MAX = 107
+
+
+# Where a serial log is written while QEMU runs. QEMU writes its serial file
+# backend from its main loop, under its global lock: a write that waits for
+# the host's disk stalls every emulated device for as long, and under KVM a
+# guest core touching the NIC or the HDA at that moment waits with the
+# kernel lock held (docs/roadmaps/open/SMP_ROADMAP.md, slice 5.2). On tmpfs
+# the write never waits for a disk.
+SERIAL_TMPFS = Path("/dev/shm")
+TMPFS_TYPES = frozenset(("tmpfs", "ramfs"))
+
+
+def on_tmpfs(path: Path) -> bool:
+    """Whether path (an existing directory) lives on tmpfs or ramfs."""
+    target = str(path.resolve())
+    best, best_type = "", ""
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8") as mounts:
+            for line in mounts:
+                fields = line.split()
+                if " - " not in line or len(fields) < 5:
+                    continue
+                point = fields[4].replace("\\040", " ")
+                fstype = line.split(" - ", 1)[1].split()[0]
+                inside = target == point or target.startswith(point.rstrip("/") + "/")
+                if inside and len(point) >= len(best):
+                    best, best_type = point, fstype
+    except OSError:
+        return False
+    return best_type in TMPFS_TYPES
+
+
+def stage_serial_log(path: Path | None) -> Path | None:
+    """Points the serial log at a file in /dev/shm while QEMU runs.
+
+    path becomes a symbolic link to the staged file, so whoever reads it
+    while the machine runs (the smoke runner, a shoot scenario, a person
+    with tail -f) reads the same bytes. finish_serial_log puts the file back
+    at path. Returns the staged file, or None when there is nothing to do:
+    no log, no /dev/shm, a log that is already on tmpfs, or
+    SAVANXP_SERIAL_IN_PLACE=1.
+    """
+    if path is None or os.environ.get("SAVANXP_SERIAL_IN_PLACE") == "1":
+        return None
+    if not SERIAL_TMPFS.is_dir() or not on_tmpfs(SERIAL_TMPFS):
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if on_tmpfs(path.parent):
+        return None
+    staged = SERIAL_TMPFS / f"savanxp-serial-{secrets.token_hex(6)}-{path.name}"
+    staged.touch()
+    path.unlink(missing_ok=True)
+    path.symlink_to(staged)
+    return staged
+
+
+def finish_serial_log(path: Path | None, staged: Path | None) -> None:
+    """Moves a serial log staged by stage_serial_log back to path."""
+    if path is None or staged is None:
+        return
+    if path.is_symlink():
+        path.unlink()
+    if staged.exists():
+        shutil.move(str(staged), str(path))
 
 
 def check_socket_path(path: Path | None) -> None:
@@ -648,7 +713,15 @@ def launch_qemu(qemu: str, args: argparse.Namespace, image_root: Path,
     args_list[0] = qemu
 
     print("qemu:", " ".join(args_list), flush=True)
-    return subprocess.run(args_list, pass_fds=disk_fds, check=False).returncode
+    serial_log = args.serial_log.resolve() if args.serial_log is not None else None
+    staged = stage_serial_log(serial_log)
+    # shoot.sh stops QEMU with SIGTERM to the whole group, this script
+    # included: exit through the finally, which puts the serial log back.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
+    try:
+        return subprocess.run(args_list, pass_fds=disk_fds, check=False).returncode
+    finally:
+        finish_serial_log(serial_log, staged)
 
 
 if __name__ == "__main__":

@@ -136,5 +136,42 @@ class QemuDiskTest(unittest.TestCase):
         self.assertIn(str(too_long), str(refused.exception))
 
 
+class SerialLogTest(unittest.TestCase):
+    """The serial log is written on tmpfs while QEMU runs, then moved back."""
+
+    def setUp(self):
+        for name in ("shm", "logs"):
+            directory = tempfile.TemporaryDirectory(prefix=f"serial-{name}.")
+            self.addCleanup(directory.cleanup)
+            setattr(self, name, Path(directory.name))
+        tmpfs = lambda path: Path(path).resolve() == self.shm.resolve()
+        for patcher in (patch.object(run_qemu, "SERIAL_TMPFS", self.shm),
+                        patch.object(run_qemu, "on_tmpfs", side_effect=tmpfs),
+                        patch.dict(os.environ, {"SAVANXP_SERIAL_IN_PLACE": ""})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_log_is_staged_on_tmpfs_and_moved_back(self):
+        log = self.logs / "run.serial.log"
+        log.write_text("an earlier run\n")
+        staged = run_qemu.stage_serial_log(log)
+        self.assertEqual(staged.parent, self.shm)
+        self.assertTrue(log.is_symlink())
+        self.assertEqual(log.read_text(), "")
+        staged.write_text("handoff: starting /bin/init\n")
+        self.assertEqual(log.read_text(), "handoff: starting /bin/init\n")
+        run_qemu.finish_serial_log(log, staged)
+        self.assertFalse(log.is_symlink())
+        self.assertEqual(log.read_text(), "handoff: starting /bin/init\n")
+        self.assertEqual(list(self.shm.iterdir()), [])
+
+    def test_log_already_on_tmpfs_or_asked_in_place_is_left_alone(self):
+        self.assertIsNone(run_qemu.stage_serial_log(self.shm / "run.serial.log"))
+        with patch.dict(os.environ, {"SAVANXP_SERIAL_IN_PLACE": "1"}):
+            self.assertIsNone(run_qemu.stage_serial_log(self.logs / "run.serial.log"))
+        self.assertIsNone(run_qemu.stage_serial_log(None))
+        self.assertEqual(list(self.logs.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()
