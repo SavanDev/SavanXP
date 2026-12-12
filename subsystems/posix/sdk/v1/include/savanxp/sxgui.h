@@ -66,7 +66,9 @@ struct sxgui_app {
     struct savanxp_gfx_context popup_gfx;
     int popup_window_open;
 
-    /* Owned by the frame: on_close was called for the request now standing. */
+    /* Owned by the frame: the number of the close request on_close was
+     * called for (gfx_close_request; the WM's numbers start at 1), 0 for
+     * none. */
     int close_pending;
 
     /* Drag and drop (docs/desktop/DRAG_AND_DROP.md); leave NULL to skip.

@@ -1689,6 +1689,16 @@ struct savanxp_wm_drag {
     uint32_t reply_effect;   /* a target: the effect it would take, 0 for none */
 };
 
+/* The WM's close requests, counted. windowd adds one to `request` each time
+ * it asks the window to close, before SAVANXP_GPU_CLIENT_SURFACE_FLAG_SHUTDOWN
+ * goes from clear to set. A client that turned a close down tells the next
+ * request from the one it answered by this number, even when the WM dropped
+ * the flag and set it again before the client looked. Written only by the WM. */
+struct savanxp_wm_close {
+    uint32_t request;
+    uint32_t reserved;
+};
+
 struct savanxp_gpu_client_surface_header {
     uint32_t magic;
     uint32_t pixels_offset;
@@ -1714,6 +1724,8 @@ struct savanxp_gpu_client_surface_header {
     struct savanxp_wm_long_title long_title;
     /* Appended after the long title, the same way. */
     struct savanxp_wm_drag drag;
+    /* Appended after the drag, the same way. */
+    struct savanxp_wm_close close;
 };
 
 enum savanxp_mouse_button {

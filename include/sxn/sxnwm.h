@@ -528,6 +528,17 @@ static inline int sxnwm_close_requested(const struct sxnwm_client* ctx) {
         (ctx->header->flags & SAVANXP_GPU_CLIENT_SURFACE_FLAG_SHUTDOWN) != 0u;
 }
 
+/* Which close request stands: the WM counts them (savanxp_wm_close), so a
+ * program that turned one close down knows the next one when it comes, even
+ * if sxnwm_close_requested never read 0 between the two. Meaningful only
+ * while sxnwm_close_requested is 1. */
+static inline uint32_t sxnwm_close_request(const struct sxnwm_client* ctx) {
+    if (ctx == 0 || ctx->header == 0) {
+        return 0u;
+    }
+    return ((const volatile struct savanxp_gpu_client_surface_header*)ctx->header)->close.request;
+}
+
 /* Turns down the close the WM asked for: the user answered Cancel to "save
  * changes?". The WM withdraws the request, so sxnwm_close_requested drops
  * back to 0 and the window is not shown as not responding; a session that

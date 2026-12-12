@@ -282,12 +282,15 @@ long sxgui_app_decline_close(struct sxgui_app *app)
 
 /* The main window's close (on_close). The request stands until the WM drops
  * it -- the process ends, or it turned the close down -- so the hook runs
- * once per request, not once per pass. Without the hook the runtime's default
- * close ends the process; with it, a WM that went away still quits, since
- * there is nothing left to show a question on. */
+ * once per request, not once per pass. The WM numbers each request
+ * (gfx_close_request), so one that comes right after a close the app turned
+ * down is answered too, even if the flag never read 0 in between. Without the
+ * hook the runtime's default close ends the process; with it, a WM that went
+ * away still quits, since there is nothing left to show a question on. */
 static void sxgui_app_service_close(struct sxgui_app *app)
 {
     int requested;
+    uint32_t request;
 
     if (app->on_close == 0)
     {
@@ -305,9 +308,10 @@ static void sxgui_app_service_close(struct sxgui_app *app)
         app->close_pending = 0;
         return;
     }
-    if (!app->close_pending)
+    request = gfx_close_request(&app->gfx);
+    if ((uint32_t)app->close_pending != request)
     {
-        app->close_pending = 1;
+        app->close_pending = (int)request;
         app->on_close(app);
         app->needs_repaint = 1;
     }

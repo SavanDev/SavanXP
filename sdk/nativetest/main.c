@@ -5052,6 +5052,7 @@ static void run_session_end_client(int mark) {
     struct sxnwm_client window;
     long sleeper = sxn_event_create(SXN_EVENT_MANUAL_RESET);
     int declined = 0;
+    uint32_t declined_request = 0;
 
     /* The shell role is the session's to give, to a process sessiond
      * started: this one is nativetest's child, so windowd refuses it and the
@@ -5075,6 +5076,19 @@ static void run_session_end_client(int mark) {
     }
     for (;;) {
         if (sxnwm_close_requested(&window)) {
+            uint32_t request = sxnwm_close_request(&window);
+            if (request == 0u) {
+                (void)sxn_log("nativetest: session-end: the close request carries no number");
+                sxn_exit(1);
+            }
+            /* The request this client turned down stands until windowd drops
+             * it; the next one carries a new number, which is how it is told
+             * apart when windowd drops the flag and sets it again before this
+             * loop looks. */
+            if (declined && request == declined_request) {
+                (void)sxn_wait_one(sleeper, 20);
+                continue;
+            }
             if (declined) {
                 (void)sxn_log("nativetest: session-end: the client closes");
                 if (mark) {
@@ -5089,12 +5103,9 @@ static void run_session_end_client(int mark) {
                 sxn_exit(0);
             }
             declined = 1;
+            declined_request = request;
             (void)sxn_log("nativetest: session-end: the client turns the close down");
             (void)sxnwm_decline_close(&window);
-            /* The request stands until windowd drops it. */
-            while (sxnwm_close_requested(&window)) {
-                (void)sxn_wait_one(sleeper, 20);
-            }
         }
         (void)sxn_wait_one(sleeper, 20);
     }

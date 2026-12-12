@@ -1621,6 +1621,26 @@ static void position_client_window(
     }
 }
 
+/* Asks a window to close: one more request in the header's count, then the
+ * flag, then the wake. The count moves only when the flag was clear, so a
+ * client that turned one close down sees the next one as a new request even
+ * if the flag was dropped and set again before it looked. In this order, a
+ * client that resets the event and looks at the header again misses
+ * neither. */
+static void ask_client_to_close(struct savanxp_gpu_client_surface_header *header, int wake_event_fd)
+{
+    if (header != 0 && (header->flags & SAVANXP_GPU_CLIENT_SURFACE_FLAG_SHUTDOWN) == 0u)
+    {
+        header->close.request += 1u;
+        __asm__ volatile("" ::: "memory");
+        header->flags |= SAVANXP_GPU_CLIENT_SURFACE_FLAG_SHUTDOWN;
+    }
+    if (wake_event_fd >= 0)
+    {
+        (void)event_set(wake_event_fd);
+    }
+}
+
 static void destroy_client_instance(struct windowd_client *client, int terminate_client)
 {
     int status = 0;
@@ -1633,16 +1653,7 @@ static void destroy_client_instance(struct windowd_client *client, int terminate
     /* Out of compositord first: it stops reading the section before it goes. */
     detach_client_surface(client);
 
-    /* Shutdown request: the flag first, then the wake. In that order, a client
-     * that resets the event and looks at the header again does not miss it. */
-    if (client->header != 0)
-    {
-        client->header->flags |= SAVANXP_GPU_CLIENT_SURFACE_FLAG_SHUTDOWN;
-    }
-    if (client->wake_event_fd >= 0)
-    {
-        (void)event_set(client->wake_event_fd);
-    }
+    ask_client_to_close(client->header, client->wake_event_fd);
     /* A slot still waiting for the process windowd spawned: that process is
      * windowd's child, so it is killed (when asked) and reaped like a window's. */
     if (client->reserved_pid > 0)
@@ -2541,14 +2552,7 @@ static int close_overlay_window(struct windowd_session *session, struct windowd_
     }
     if (overlay_client_owned(client))
     {
-        if (client->header != 0)
-        {
-            client->header->flags |= SAVANXP_GPU_CLIENT_SURFACE_FLAG_SHUTDOWN;
-        }
-        if (client->wake_event_fd >= 0)
-        {
-            (void)event_set(client->wake_event_fd);
-        }
+        ask_client_to_close(client->header, client->wake_event_fd);
         return 1;
     }
 
@@ -2560,14 +2564,7 @@ static int close_overlay_window(struct windowd_session *session, struct windowd_
     {
         exit_overlay_fullscreen(session, dirty);
     }
-    if (client->header != 0)
-    {
-        client->header->flags |= SAVANXP_GPU_CLIENT_SURFACE_FLAG_SHUTDOWN;
-    }
-    if (client->wake_event_fd >= 0)
-    {
-        (void)event_set(client->wake_event_fd);
-    }
+    ask_client_to_close(client->header, client->wake_event_fd);
     if (client->close_requested_ms == 0 || client->not_responding)
     {
         /* Asking again after "not responding" starts the wait over: the shell
@@ -3842,14 +3839,7 @@ static void close_desktop_window(struct windowd_session *session, struct windowd
  * the event and looks at the header again cannot miss it. */
 static void request_popup_dismiss(struct windowd_client *popup)
 {
-    if (popup->header != 0)
-    {
-        popup->header->flags |= SAVANXP_GPU_CLIENT_SURFACE_FLAG_SHUTDOWN;
-    }
-    if (popup->wake_event_fd >= 0)
-    {
-        (void)event_set(popup->wake_event_fd);
-    }
+    ask_client_to_close(popup->header, popup->wake_event_fd);
     popup->dismiss_requested = 1;
 }
 

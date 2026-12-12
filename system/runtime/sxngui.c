@@ -1071,17 +1071,22 @@ int sxngui_app_run(struct sxngui_app *app)
         (void)sxn_event_reset(app->wm.wake_fd);
 
         /* The main window's close: the app's to answer when it has on_close,
-         * once per request -- the request stands until the WM drops it. */
+         * once per request. The request stands until the WM drops it, and the
+         * WM numbers each one, so a request that comes right after one the
+         * app turned down is answered too, even if the flag never read 0 in
+         * between. */
         if (sxnwm_close_requested(&app->wm))
         {
+            uint32_t request = sxnwm_close_request(&app->wm);
+
             if (app->on_close == 0)
             {
                 sxngui_app_quit(app, 0);
                 break;
             }
-            if (!app->close_pending)
+            if ((uint32_t)app->close_pending != request)
             {
-                app->close_pending = 1;
+                app->close_pending = (int)request;
                 app->on_close(app);
                 app->needs_repaint = 1;
             }

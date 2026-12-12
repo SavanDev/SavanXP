@@ -355,6 +355,11 @@ void gfx_handle_close(int handled);
  * responding; a session that was ending is not ended (a cancelled
  * shutdown). 0 or a negative error. */
 long gfx_decline_close(const struct savanxp_gfx_context* context);
+/* Which close request stands on the MAIN window: the WM counts them, so a
+ * program that turned one close down knows the next one when it comes, even
+ * if the request never read as dropped between the two. Meaningful only while
+ * a close is requested. */
+uint32_t gfx_close_request(const struct savanxp_gfx_context* context);
 /* Starts a program; it opens its own window by connecting to the WM (protocol
  * v5). The caller does the spawn, the WM is not involved: the new process
  * gets only stdio and is reaped by the runtime once it exits. Returns the pid

@@ -87,7 +87,9 @@ struct sxngui_app {
     void (*watched_closed)(struct sxngui_app *app, struct sxgui_dialog *dialog, void *user);
     void *watched_user;
 
-    /* Owned by the frame: on_close was called for the request now standing. */
+    /* Owned by the frame: the number of the close request on_close was
+     * called for (sxnwm_close_request; the WM's numbers start at 1), 0 for
+     * none. */
     int close_pending;
 
     /* Owned by the frame: what sxngui_app_wake sets. The event lives until

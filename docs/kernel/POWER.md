@@ -156,7 +156,9 @@ the reboot. A change that breaks this sequence should fail this scenario.
      `sxngui_app` frames) asks "save changes?" (Notepad does), then quits;
    - if the user answers Cancel, the program turns the close down
      (`gfx_decline_close`, `sxnwm_decline_close`, the
-     `close_declined` word in the surface header);
+     `close_declined` word in the surface header). A shutdown asked again
+     right after a cancelled one comes as a request with a new number
+     (`close.request`), so the program asks again;
    - a window that does not close becomes "not responding", and the shell
      offers End Now. Nothing ends it behind the user's back, so a shutdown
      waits for the user as long as it takes, as Windows does by default.

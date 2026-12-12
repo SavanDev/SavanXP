@@ -398,6 +398,13 @@ where `SXN_SYS_TERMINATE` reaches only a caller's own children.
   adds one to `close_declined` in the surface header, and `windowd` withdraws
   the request: the flag clears, the not-responding wait stops, and the next
   X asks again. While the session is ending, that cancels the shutdown.
+- **Each close request has a number.** `windowd` adds one to `close.request`
+  in the surface header every time it asks a window to close, before the flag
+  goes from clear to set. A program reads it with `sxnwm_close_request` or
+  `gfx_close_request`, and the `on_close` frames answer each number once. A
+  request that follows a declined one at once is answered too, even when the
+  program never saw the flag clear between them: `windowd` can drop the
+  request and set it again within one pass of the program's loop.
 - **Taking a client down is dropping its connection.** A client that sends a
   malformed batch, or the session ending, has its event pipe closed: the
   hang-up ends a well-behaved process the same way. Only a process `windowd`

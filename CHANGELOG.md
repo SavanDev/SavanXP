@@ -44,6 +44,10 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **A program that turned a close down answers the next one even when it comes at once:** `windowd` numbers each
+  close request (`close.request` in the surface header, `sxnwm_close_request`, `gfx_close_request`), and the
+  `on_close` frames answer each number once. A shutdown asked again right after a cancelled one used to leave
+  the program "not responding".
 - **`ports/tinycc/build.sh` builds again.** Its `-run` support included `abi/savanxp_abi.h`, whose
   `storage_snapshot` field `total_bytes` TinyCC's own `tcc.h` defines as a macro.
 - **A file opened for appending is written at its end by every write, not only where the end was at open:** POSIX

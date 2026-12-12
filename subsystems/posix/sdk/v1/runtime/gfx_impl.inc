@@ -1263,6 +1263,13 @@ int gfx_should_close(const struct savanxp_gfx_context* context) {
     return gfx_shutdown_requested(context) || (context != 0 && context->header != 0 && gfx_check_wm_gone(context));
 }
 
+uint32_t gfx_close_request(const struct savanxp_gfx_context* context) {
+    if (context == 0 || context->header == 0) {
+        return 0u;
+    }
+    return ((const volatile struct savanxp_gpu_client_surface_header*)context->header)->close.request;
+}
+
 long gfx_decline_close(const struct savanxp_gfx_context* context) {
     if (context == 0 || context->header == 0) {
         return -SAVANXP_EINVAL;
