@@ -3,6 +3,8 @@
 #include "arch/x86/io.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/lifecycle.hpp"
+#include "kernel/lifecycle_selftest.hpp"
 #include "kernel/pci.hpp"
 
 #include <stddef.h>
@@ -458,60 +460,262 @@ constexpr PortRange kPortRanges[] = {
     {kSecondaryControlBase, 1},
 };
 
+void register_drive(size_t index) {
+    (void)block::register_device(kOps, &g_slots[index], g_slots[index].sector_count,
+        /*writable=*/true, kSlotNames[index], &g_slots[index].identity);
+    console::printf("ata: %s %u sectors, \"%s\" serial \"%s\"\n", kSlotNames[index],
+        static_cast<unsigned>(g_slots[index].sector_count),
+        g_slots[index].identity.model, g_slots[index].identity.serial);
+}
+
+/* ---- start and stop (docs/kernel/DRIVER_LIFECYCLE.md) ---------------------
+ *
+ * Only when a PCI IDE function owns the legacy ports: start() takes it in
+ * stages, each pushing onto g_acquired how to give back what it took, and
+ * stop() unwinds the rest once quiesce() has masked the drives' interrupts
+ * and turned bus mastering off. Without such a function (an ISA-era board,
+ * QEMU's isa-ide) there is nothing to claim or give back, and enumerate()
+ * probes the ports as before. enumerate() registers the drives with block::
+ * after start(); block:: cannot take a disk back yet, so only the self-test,
+ * which runs before block:: probes, ever stops the function. */
+
+constexpr char kDriverName[] = "ata";
+// claim, ports, drives.
+constexpr unsigned kStartStages = 3;
+constexpr uint8_t kPciCommandOffset = 4;
+constexpr uint16_t kPciCommandIo = 1u << 0, kPciCommandBusMaster = 1u << 2;
+// Device control: interrupts from the selected channel's drives masked.
+constexpr uint8_t kControlNien = 0x02;
+
+lifecycle::Acquired g_acquired;
+pci::DeviceInfo g_function = {};
+bool g_started = false;
+// Set while a failed start unwinds: the function is then given back as a
+// failed start, not as a clean stop.
+bool g_start_failing = false;
+// Set when no drive answered: the function is given back clean, as one this
+// driver has no use for, as before.
+bool g_no_drives = false;
+// The port ranges are claimed: quiesce() may write to them.
+bool g_ports_held = false;
+
+uint16_t pci_command() {
+    return pci::read_config_u16(g_function.bus, g_function.slot, g_function.function, kPciCommandOffset);
+}
+
+void set_pci_command(uint16_t value) {
+    pci::write_config_u16(g_function.bus, g_function.slot, g_function.function, kPciCommandOffset, value);
+}
+
+void release_function(void*) {
+    g_ports_held = false;
+    if (g_start_failing && !g_no_drives) {
+        (void)inventory::pci_release_failed(g_function, kDriverName);
+    } else {
+        (void)inventory::pci_release(g_function, kDriverName);
+    }
+}
+
+// Nothing to free: the slots only forget the drives they found.
+void release_drives(void*) {
+    for (Slot& slot : g_slots) {
+        slot.sector_count = 0;
+        slot.identity = {};
+    }
+}
+
+bool stage_failed(unsigned stage, const char* name) {
+    if (!lifecycle::injected(kDriverName, stage)) {
+        return false;
+    }
+    console::printf("ata: start stage %u (%s) failed by injection\n", stage, name);
+    return true;
+}
+
+// Requests are polled to completion, so none is in flight here. Each
+// channel's drives have their interrupts masked (nIEN; the device control
+// register cannot be read back), each drive found is checked not busy, and
+// bus mastering is turned off and read back. The driver never starts the
+// function's bus master engine: transfers are PIO.
+bool quiesce() {
+    bool quiet = true;
+    for (const Slot& slot : g_slots) {
+        if (!g_ports_held) {
+            break;
+        }
+        if (slot.drive_select == 0) {
+            out8(slot.control_base, kControlNien);
+        }
+        if (slot.sector_count != 0) {
+            select_drive(slot, 0);
+            quiet = quiet && (in8(slot.control_base) & kStatusBsy) == 0;
+        }
+    }
+    set_pci_command(static_cast<uint16_t>(pci_command() & ~kPciCommandBusMaster));
+    return quiet && (pci_command() & kPciCommandBusMaster) == 0;
+}
+
+// The function, its four legacy port ranges and the drives behind them, in
+// that order. False with everything given back; the function is left alone
+// if another driver holds it, and given back clean if no drive answers.
+bool start(const pci::DeviceInfo& ide) {
+    g_function = ide;
+    g_no_drives = false;
+
+    unsigned stage = 1;
+    if (stage_failed(stage, "claim") || !inventory::pci_claim(ide, kDriverName)) {
+        return false;
+    }
+    bool ok = g_acquired.push("claim", &release_function, nullptr);
+    if (ok) {
+        // Each channel's command block and control port, claimed against the
+        // function (the release of the claim drops them); port decoding on.
+        ++stage;
+        ok = !stage_failed(stage, "ports");
+        for (const PortRange& range : kPortRanges) {
+            ok = ok && inventory::pci_claim_resource(ide, SXN_DEVICE_RESOURCE_IO_PORT, range.start, range.length);
+        }
+        if (ok) {
+            g_ports_held = true;
+            set_pci_command(static_cast<uint16_t>(pci_command() | kPciCommandIo));
+        }
+    }
+    if (ok) {
+        // IDENTIFY on the four slots. A function with no drive is not
+        // started.
+        ++stage;
+        ok = !stage_failed(stage, "drives") && g_acquired.push("drives", &release_drives, nullptr);
+        bool found = false;
+        for (size_t index = 0; ok && index < kSlotCount; ++index) {
+            found = identify(g_slots[index]) || found;
+            io_wait();
+        }
+        if (ok && !found) {
+            g_no_drives = true;
+            ok = false;
+        }
+    }
+    if (!ok) {
+        if (!g_no_drives) {
+            console::printf("ata: could not start at %x:%x.%u (stage %u); everything it took is given back\n",
+                static_cast<unsigned>(ide.bus), static_cast<unsigned>(ide.slot),
+                static_cast<unsigned>(ide.function), stage);
+        }
+        if (!quiesce()) {
+            console::write_line("ata: a drive is still busy; the function keeps what it took");
+            g_no_drives = false;
+            inventory::pci_failed(ide);
+            return false;
+        }
+        g_start_failing = true;
+        g_acquired.unwind();
+        g_start_failing = false;
+        g_no_drives = false;
+        return false;
+    }
+    g_started = true;
+    inventory::pci_started(ide);
+    return true;
+}
+
+// Quiet, then everything start() took given back. A function whose drives
+// will not quiesce keeps all of it and is listed as failed.
+bool stop(const pci::DeviceInfo&) {
+    if (!g_started) {
+        return true;
+    }
+    if (!quiesce()) {
+        console::write_line("ata: a drive is still busy; the function keeps what it took");
+        inventory::pci_failed(g_function);
+        return false;
+    }
+    g_acquired.unwind();
+    g_started = false;
+    return true;
+}
+
+bool idle(const pci::DeviceInfo&) {
+    if (g_started || g_acquired.count() != 0) {
+        return false;
+    }
+    for (const Slot& slot : g_slots) {
+        if (slot.sector_count != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool find_function(size_t nth, pci::DeviceInfo& found) {
+    return nth == 0 && pci::ready() && find_ide_function(found) && inventory::pci_available(found, kDriverName);
+}
+
+// Sector 0 of every drive found, read as block:: would.
+bool bring_up(const pci::DeviceInfo&) {
+    static uint8_t sector[block::kSectorSize];
+    bool any = false;
+    for (Slot& slot : g_slots) {
+        if (slot.sector_count != 0) {
+            if (!rw_sectors(slot, 0, 1, sector, /*write=*/false)) {
+                return false;
+            }
+            any = true;
+        }
+    }
+    return any;
+}
+
+const lifecycle::Subject kSubject = {
+    kDriverName,
+    kStartStages,
+    &find_function,
+    &start,
+    &bring_up,
+    &stop,
+    &idle,
+    nullptr,
+};
+
 void enumerate() {
-    // The ports are the function's, so it is taken, with them, before they
-    // are probed, and given back when no disk answers on them.
+    // The ports are the function's when there is one: it is started, which
+    // takes it and them before they are probed, and its drives registered.
     pci::DeviceInfo ide = {};
-    const bool has_ide = find_ide_function(ide);
-    if (has_ide) {
-        if (!inventory::pci_claim(ide, "ata")) {
+    if (find_ide_function(ide)) {
+        if (!inventory::pci_available(ide, kDriverName) || !start(ide)) {
             return;
         }
-        for (const PortRange& range : kPortRanges) {
-            if (!inventory::pci_claim_resource(ide, SXN_DEVICE_RESOURCE_IO_PORT, range.start, range.length)) {
-                // Nothing was touched yet: give it back whole.
-                (void)inventory::pci_release(ide, "ata");
-                return;
-            }
-        }
-    }
-    bool found = false;
-    for (size_t index = 0; index < kSlotCount; ++index) {
-        if (identify(g_slots[index])) {
-            (void)block::register_device(kOps, &g_slots[index], g_slots[index].sector_count,
-                /*writable=*/true, kSlotNames[index], &g_slots[index].identity);
-            console::printf("ata: %s %u sectors, \"%s\" serial \"%s\"\n", kSlotNames[index],
-                static_cast<unsigned>(g_slots[index].sector_count),
-                g_slots[index].identity.model, g_slots[index].identity.serial);
-            found = true;
-        }
-        io_wait();
-    }
-    if (!has_ide) {
-        // Nothing on PCI owns the ports (an ISA-era board, QEMU's isa-ide):
-        // the channels are listed as a device of their own once a disk
-        // answered, and its ports recorded against it.
-        if (found) {
-            inventory::PlatformDevice device = {};
-            device.device_class = SXN_DEVICE_CLASS_STORAGE;
-            device.state = SXN_DEVICE_STARTED;
-            device.reason = SXN_DEVICE_REASON_NONE;
-            device.name = "ATA channels";
-            device.driver = "ata";
-            device.location = "Legacy ports";
-            const uint32_t id = inventory::platform_add(device);
-            for (const PortRange& range : kPortRanges) {
-                if (id != 0) {
-                    (void)inventory::claim_resource(id, SXN_DEVICE_RESOURCE_IO_PORT, range.start, range.length);
-                }
+        for (size_t index = 0; index < kSlotCount; ++index) {
+            if (g_slots[index].sector_count != 0) {
+                register_drive(index);
             }
         }
         return;
     }
+    bool found = false;
+    for (size_t index = 0; index < kSlotCount; ++index) {
+        if (identify(g_slots[index])) {
+            register_drive(index);
+            found = true;
+        }
+        io_wait();
+    }
+    // Nothing on PCI owns the ports (an ISA-era board, QEMU's isa-ide): the
+    // channels are listed as a device of their own once a disk answered, and
+    // its ports recorded against it.
     if (found) {
-        inventory::pci_started(ide);
-    } else {
-        (void)inventory::pci_release(ide, "ata");
+        inventory::PlatformDevice device = {};
+        device.device_class = SXN_DEVICE_CLASS_STORAGE;
+        device.state = SXN_DEVICE_STARTED;
+        device.reason = SXN_DEVICE_REASON_NONE;
+        device.name = "ATA channels";
+        device.driver = "ata";
+        device.location = "Legacy ports";
+        const uint32_t id = inventory::platform_add(device);
+        for (const PortRange& range : kPortRanges) {
+            if (id != 0) {
+                (void)inventory::claim_resource(id, SXN_DEVICE_RESOURCE_IO_PORT, range.start, range.length);
+            }
+        }
     }
 }
 
@@ -573,5 +777,7 @@ const block::Driver kDriver = {
 namespace ata {
 
 const block::Driver& driver() { return kDriver; }
+
+const lifecycle::Subject& lifecycle_subject() { return kSubject; }
 
 } // namespace ata

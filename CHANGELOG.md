@@ -55,10 +55,11 @@ changes not released yet; each released version has its own file in
   it used to wrap modulo 2^32).
 - **`ports/xash3d/build.sh --valve` installs Half-Life's sounds loose on an SxFS v3 image** and removes the
   `savanxp-sounds.pak` an earlier install left; a v2 image still gets the PAK, for lack of inodes.
-- **The AHCI, NVMe and HD Audio (azalia) drivers start and stop on the driver lifecycle contracts, one controller at a
-  time** (`lifecycle-selftest=ahci`, `=nvme`, `=azalia`; scenarios `lifecycle-ahci`, `lifecycle-nvme`, `lifecycle-azalia`,
-  `lifecycle-azalia-multi`). An NVMe stop is a normal shutdown. An HD Audio controller with no analog codec now gives
-  its command rings back. A smoke scenario can name its disk controller (`disk_bus`).
+- **The ATA, AHCI, NVMe and HD Audio (azalia) drivers start and stop on the driver lifecycle contracts, one controller
+  at a time** (`lifecycle-selftest=ata`, `=ahci`, `=nvme`, `=azalia`; scenarios `lifecycle-ata`, `lifecycle-ahci`,
+  `lifecycle-nvme`, `lifecycle-azalia`, `lifecycle-azalia-multi`). An NVMe stop is a normal shutdown. An HD Audio
+  controller with no analog codec now gives its command rings back. A smoke scenario can name its disk controller
+  (`disk_bus`), and `SAVANXP_DISK_BUS=pci-ide` puts the disk on QEMU's PIIX3 PCI IDE function.
   See [`docs/kernel/DRIVER_LIFECYCLE.md`](docs/kernel/DRIVER_LIFECYCLE.md#drivers-on-the-contracts).
 
 ### Fixed

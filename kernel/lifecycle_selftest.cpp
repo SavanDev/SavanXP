@@ -5,6 +5,7 @@
 #include "arch/cpu.hpp"
 #include "kernel/ac97.hpp"
 #include "kernel/ahci.hpp"
+#include "kernel/ata.hpp"
 #include "kernel/azalia.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
@@ -39,6 +40,7 @@ const Entry kSubjects[] = {
     {"virtio-input", &virtio_input::lifecycle_subject},
     {"virtio-gpu", &virtio_gpu::lifecycle_subject},
     {"ahci", &ahci::lifecycle_subject},
+    {"ata", &ata::lifecycle_subject},
     {"azalia", &azalia::lifecycle_subject},
     {"nvme", &nvme::lifecycle_subject},
 };

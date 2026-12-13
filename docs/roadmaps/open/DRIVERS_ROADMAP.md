@@ -7,7 +7,7 @@
 > **D3 is in progress (2026-11-24/25)**: exclusive PCI ownership, several
 > instances per driver, resource claims, and the start/quiesce/stop contracts
 > ([DRIVER_LIFECYCLE.md](../../kernel/DRIVER_LIFECYCLE.md)) with the RTL8139,
-> the AC'97, every virtio driver, AHCI, NVMe and HD Audio on them; the other drivers, references,
+> the AC'97, every virtio driver, ATA, AHCI, NVMe and HD Audio on them; the other drivers, references,
 > `remove` and `recover` are still open ([D3](#d3--instance-binding-resources-and-lifecycle)).
 > D4-D7 are planned, not implemented. The application is a SUN program
 > inspired by Windows XP's Device Manager; it does not depend on the Win32
@@ -238,7 +238,7 @@ guarantee that none runs afterwards; the RTL8139 is the first driver on them
 1. Every other driver on the same contracts, one at a time, and their
    interrupt claims made to fail a start as the RTL8139's does. Done: the
    RTL8139, the AC'97, the whole virtio family (rng, net, blk, sound,
-   input, gpu), AHCI, NVMe and HD Audio (azalia), one controller at a time
+   input, gpu), ATA, AHCI, NVMe and HD Audio (azalia), one controller at a time
    ([the list](../../kernel/DRIVER_LIFECYCLE.md#drivers-on-the-contracts)), on one
    shared self-test; register windows are
    kept across a stop (`vm::map_device_registers`), and the virtio transport

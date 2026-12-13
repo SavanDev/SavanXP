@@ -542,6 +542,19 @@ SCENARIOS: dict[str, Scenario] = {
         disk_bus="nvme",
         boot_options="lifecycle-selftest=nvme",
     ),
+    # ATA on the PCI IDE function that owns the legacy ports (QEMU's PIIX3
+    # IDE on the q35 machine, the scenario's disk_bus); smoke then runs on the
+    # system disk over PIO.
+    "lifecycle-ata": _qemu_scenario(
+        "smoke",
+        "SMOKE PASS",
+        "lifecycle: selftest failed",
+        "ATA start and stop on the PCI IDE function: injected failures and repeated cycles, one reading the "
+        "disk, leave nothing behind; then the system disk mounts from it and smoke passes",
+        300.0,
+        disk_bus="pci-ide",
+        boot_options="lifecycle-selftest=ata",
+    ),
     "diskmgmt-smoke": _qemu_scenario(
         "diskmgmt-selftest",
         "DISKMGMT SMOKE PASS",

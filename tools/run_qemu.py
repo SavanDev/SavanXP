@@ -45,7 +45,7 @@ def find_ovmf(name: str) -> Path | None:
     return None
 
 
-DISK_BUSES = ("ahci", "ide", "nvme")
+DISK_BUSES = ("ahci", "ide", "pci-ide", "nvme")
 SXFS_SECTOR_SIZE = 512
 SXFS_SUPERBLOCK_MAGIC = b"SXFS\0\0\0\0"
 
@@ -240,8 +240,10 @@ def build_qemu_args(
     """Build the common QEMU command used by normal and smoke launches.
 
     Without --virtio the disk image goes on the q35 AHCI controller (DMA), on
-    isa-ide (PIO) when disk_bus or SAVANXP_DISK_BUS is "ide", or on an NVMe
-    controller when it is "nvme" (docs/kernel/NVME.md). With no disk
+    isa-ide (PIO) when disk_bus or SAVANXP_DISK_BUS is "ide", on the PIIX3's
+    PCI IDE function in compatibility mode (the same legacy ports, owned by a
+    PCI function) when it is "pci-ide", or on an NVMe controller when it is
+    "nvme" (docs/kernel/NVME.md). With no disk
     image the machine has no disk at all, which is how the rescue system boots.
 
     gl implies virtio and swaps virtio-vga for virtio-vga-gl, which offers
@@ -370,6 +372,13 @@ def build_qemu_args(
                 "-device",
                 "ide-hd,drive=svdisk,bus=svide.0",
             ]
+        elif disk_bus == "pci-ide":
+            disk_devices = [
+                "-device",
+                "piix3-ide,id=svpide",
+                "-device",
+                "ide-hd,drive=svdisk,bus=svpide.0",
+            ]
         elif disk_bus == "nvme":
             disk_devices = [
                 "-device",
@@ -386,8 +395,8 @@ def build_qemu_args(
             disk_devices = []
         else:
             disk_devices = ["-drive", drive, *disk_devices]
-        if extra_disks and disk_bus == "ide":
-            raise SystemExit("extra disks go on the AHCI controller: run without SAVANXP_DISK_BUS=ide")
+        if extra_disks and disk_bus in ("ide", "pci-ide"):
+            raise SystemExit(f"extra disks go on the AHCI controller: run without SAVANXP_DISK_BUS={disk_bus}")
         if second_ahci and extra_disks:
             disk_devices += ["-device", "ahci,id=svahci"]
         for index, (path, serial) in enumerate(extra_disks):

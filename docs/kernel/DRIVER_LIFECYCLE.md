@@ -20,6 +20,7 @@ the inventory's ownership and claims ([DEVICE_INVENTORY.md](DEVICE_INVENTORY.md)
 | `virtio-gpu` | transport, features, interrupt (MSI-X), queues, driver ok (INTx fallback), capset | `GET_DISPLAY_INFO` through the control queue | `lifecycle-virtio-gpu` (`--virtio`) |
 | `ahci` | claim, registers, controller, buffers, ports; each HBA | sector 0 of every disk read | `lifecycle-ahci` (two HBAs) |
 | `nvme` | claim, registers, buffers, admin queue, I/O queue, namespaces; each controller | sector 0 of every namespace read | `lifecycle-nvme` (`disk_bus="nvme"`) |
+| `ata` | claim, ports, drives; the PCI IDE function owning the legacy ports | sector 0 of every drive read | `lifecycle-ata` (`disk_bus="pci-ide"`) |
 | `azalia` | claim, registers, controller, rings, codecs; each controller | every codec playing silence and recording | `lifecycle-azalia`, `lifecycle-azalia-multi` (two controllers) |
 
 The whole virtio family is on the contracts.
@@ -278,6 +279,37 @@ ever stops a controller.
 controller (the scenario's `disk_bus`); then the system disk mounts from it
 and `smoke` passes.
 
+## ATA
+
+The legacy IDE ports belong to a PCI IDE function when its primary channel
+is in compatibility mode, and that function is what `ata` starts. `start()`
+has three stages:
+
+1. **claim**: `inventory::pci_claim`.
+2. **ports**: each channel's command block and control port claimed against
+   the function; I/O decoding on.
+3. **drives**: IDENTIFY on the four slots. Nothing to give back; the slots
+   forget their drives. A function with no drive is not started and is given
+   back clean (`NOT_CLAIMED`), as before.
+
+Transfers are PIO and polled to completion, so `quiesce()` has no engine to
+stop: it sets nIEN on both channels, which masks the drives' interrupts (the
+device control register cannot be read back), checks that every drive found
+is not busy, and turns bus mastering off and reads it back; the driver never
+starts the function's bus master engine. The drives are registered with
+`block::` by `enumerate()` after `start()`, with the names they had
+(`ata0` to `ata3`); as with AHCI, only the self-test, before
+`block::probe_all()`, ever stops the function.
+
+A machine with no such function (an ISA-era board, QEMU's `isa-ide`) has
+nothing to claim or give back: `enumerate()` probes the ports and lists the
+channels as a platform device, as before, and the self-test finds nothing
+to test there.
+
+`smoke lifecycle-ata` runs it with the system disk on QEMU's PIIX3 IDE on the
+q35 machine (`disk_bus="pci-ide"`); then the system disk mounts from `ata0`
+and `smoke` passes.
+
 ## HD Audio (azalia)
 
 Each controller is an instance with its own record. `start()` has five
@@ -366,7 +398,7 @@ generator was seeded from it. The pure part has `lifecycle-test` on the host.
   the RTL8139 did. Drivers that touch shared state at start (USB host
   controllers and their children, the block devices `partition` hangs off)
   need their class core's help to stop.
-- **Devices a class core holds.** `vblk0`, the AHCI and NVMe disks, the HD
+- **Devices a class core holds.** `vblk0`, the ATA, AHCI and NVMe disks, the HD
   Audio codecs and the virtio-gpu display stay started once `block::`,
   `audio::` and `display::` take them: none of these cores can give a
   device back yet. Stopping them needs that, and the display a way to map

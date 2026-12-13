@@ -145,8 +145,9 @@ PS/2 mouse and keyboard, AC'97 audio, an AHCI (SATA) disk and an rtl8139 NIC —
 the same set VirtualBox emulates. This way the kernel exercises the fallback
 backends (`fb_gpu`, `ps2`, `ac97`, `ahci`, `rtl8139`) without leaving QEMU.
 `SAVANXP_DISK_BUS=ide` puts the disk on legacy IDE instead, for the `ata`
-driver, and `SAVANXP_DISK_BUS=nvme` on an NVMe controller, for the `nvme`
-driver. A smoke scenario that needs one of them says so in the catalog
+driver; `SAVANXP_DISK_BUS=pci-ide` on the same legacy ports behind QEMU's PIIX3
+PCI IDE function, which `ata` starts and stops as a PCI device; and
+`SAVANXP_DISK_BUS=nvme` on an NVMe controller, for the `nvme` driver. A smoke scenario that needs one of them says so in the catalog
 (`disk_bus`, as `lifecycle-nvme` does), which wins over the variable. Bringing the machine up with paravirtualized devices (virtio-vga,
 virtio-tablet, virtio-keyboard, virtio-sound, virtio-blk, virtio-net) has to
 be asked for explicitly:
