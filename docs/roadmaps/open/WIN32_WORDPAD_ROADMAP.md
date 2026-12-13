@@ -3,7 +3,8 @@
 > **Status: WP1 to WP10 complete (WP10 on 2026-12-09). The user's WordPad
 > plays a recorded session in the harness and on SavanXP whose captures
 > equal Windows XP's outside text, and opens from the Start menu and from
-> Files; WP11, Word documents, is optional.** This is the plan of
+> Files; WP11, Word documents, and WP12, the English release's WordPad, are
+> optional.** This is the plan of
 > [W7](WIN32_SUBSYSTEM_ROADMAP.md#w7--later-profiles)'s first named profile.
 > Its inventory, the W0 record taken before any code, is
 > [WIN32_WORDPAD_PROFILE.md](../../userland/WIN32_WORDPAD_PROFILE.md); every
@@ -203,8 +204,8 @@ is skipped without them.
 
 ```text
 WP1 ─► WP2 ─┬─► WP3 ─┐
-            └─► WP4 ─┴─► WP5 ─► WP6 ─► WP7 ─► WP8 ─► WP9 ─► WP10 ─► WP11
-RTF reader and writer (host only) ─────────┘
+            └─► WP4 ─┴─► WP5 ─► WP6 ─► WP7 ─► WP8 ─► WP9 ─► WP10 ─┬─► WP11
+RTF reader and writer (host only) ─────────┘                       └─► WP12
 ```
 
 The RTF reader and writer of WP7 are portable C tested on the build host and
@@ -733,6 +734,42 @@ converters do with an embedded object then is measured.
 
 **Done when:** a Word 97 document opens with its text and formats, and a
 document saved as Word 6 opens on Windows XP.
+
+### WP12 — the English release's WordPad
+
+Size M. After WP10, and only if wanted; independent of WP11.
+
+WP1 to WP10 were measured against the user's Spanish WordPad from Windows
+XP SP3 (`wordpad.exe` 5.1.2600.7297, a 2017 update, with `mfc42loc.dll`'s
+Spanish MFC strings). WP10's references were taken on the English XP RTM
+VM, but running that Spanish binary from the transfer image: the RTM's own
+English `wordpad.exe` (5.1.2600.0) and its MFC were never used. This phase
+makes the English RTM's WordPad the profile's reference.
+
+The language is not only in the resources. The WP10 session
+(`fixtures/wordpad/session.py`) uses the Spanish menu mnemonics and
+accelerators (`Ctrl+N` bold, `Ctrl+K` italic, `Ctrl+T` select all, `Ctrl+A`
+open) and the dialogs' Spanish access keys; `fixtures/wordpad/input.txt`
+clicks at coordinates set by the Spanish menu bar's widths; the harness
+expects `Documento.rtf` and requires `mfc42loc.dll`. In order:
+
+1. Copy the RTM's `wordpad.exe`, `mfc42u.dll` and RichEdit files off the
+   VM's disk, read-only, and redo the W0 record for them in
+   [WIN32_WORDPAD_PROFILE.md](../../userland/WIN32_WORDPAD_PROFILE.md):
+   versions, hashes, resources, accelerators, and the imports compared with
+   the SP3 binaries'. An import SSW lacks is closed in SSW first.
+2. Rewrite the session and `input.txt` for the English menus, accelerators
+   and dialogs, and the harness's file names and required files.
+3. Take new references on the RTM VM and replace
+   `expected/wordpad.sha256` and `expected/wordpad-session.txt`.
+
+Whether the Spanish binary stays supported beside the English one, as a
+second set of scripts, is decided when the phase starts.
+
+**Done when:** the English RTM's `wordpad.exe`, with its own MFC, plays the
+WP10 session in the harness and on SavanXP with captures equal to Windows
+XP RTM's outside text, and `win32-wordpad` and `win32-wordpad-shell` pass
+with it.
 
 ## Not promised
 

@@ -165,9 +165,9 @@ the hardware rows above.
 Open phases that are new work, not loose ends, and stay where they are:
 the lock split (SMP 5.3–5.7), SxFS v3 qualification and the v2 backlog,
 VFS-C 5b and VFS-E, the Web Viewer's scripting and content process (E7, E8),
-WordPad's Word documents (WP11), Linux profiles after L6 (L7), the driver
-framework and the IOMMU's VT-d, the drivers roadmap (D3–D7), native display
-drivers, VirGL and VMSVGA, SxGL versions, removable media, FAT, time zone
-rules, portability, the Recycle Bin and Undo in Files, the system limits,
-and the security work in
+WordPad's Word documents (WP11) and English release (WP12), Linux profiles
+after L6 (L7), the driver framework and the IOMMU's VT-d, the drivers
+roadmap (D3–D7), native display drivers, VirGL and VMSVGA, SxGL versions,
+removable media, FAT, time zone rules, portability, the Recycle Bin and Undo
+in Files, the system limits, and the security work in
 [KERNEL_SECURITY.md](../../kernel/KERNEL_SECURITY.md#required-follow-up-work).
