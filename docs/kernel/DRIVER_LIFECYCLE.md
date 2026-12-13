@@ -23,6 +23,7 @@ the inventory's ownership and claims ([DEVICE_INVENTORY.md](DEVICE_INVENTORY.md)
 | `ata` | claim, ports, drives; the PCI IDE function owning the legacy ports | sector 0 of every drive read | `lifecycle-ata` (`disk_bus="pci-ide"`) |
 | `uhci` | claim, registers, controller, buffers, schedule; each controller | frame counter advancing, root ports with a device reset | `lifecycle-uhci` (`usb_host="uhci"`) |
 | `ohci` | claim, registers, buffers, controller, schedule; each controller | HCCA frame number advancing, root ports with a device reset | `lifecycle-ohci` (`usb_host="ohci"`) |
+| `ehci` | claim, registers, buffers, controller, schedule; each controller | frame index advancing, root ports with a device reset (or handed to a companion) | `lifecycle-ehci` (three UHCI companions), `lifecycle-ehci-ohci` (two OHCI) |
 | `azalia` | claim, registers, controller, rings, codecs; each controller | every codec playing silence and recording | `lifecycle-azalia`, `lifecycle-azalia-multi` (two controllers) |
 
 The whole virtio family is on the contracts.
@@ -359,24 +360,33 @@ the self-test, which runs before `usb::initialize()`, ever stops one. All
 four are polled: interrupts stay off in the controller and in the PCI
 command register.
 
-| | UHCI | OHCI |
-| --- | --- | --- |
-| registers | I/O BAR 4; legacy keyboard emulation off (`LEGSUP`) | BAR 0, mapped with `vm::map_device_registers`; firmware handoff in **controller** |
-| controller | global reset and host controller reset; root ports counted | taken from the firmware, interrupts off, reset |
-| buffers | the transfer descriptors and the control and bulk buffers every controller of the kind shares: the first to start allocates them, the last to stop frees them | the same |
-| schedule | the frame list and queue heads, then Run | the HCCA page, the lists, operational, the ports powered |
-| `quiesce()` | Run off, waits for HCHalted, interrupts off, bus mastering off; reads back HCHalted, Run and the interrupt enables | functional state back to reset with every list disabled, interrupts off, bus mastering off; reads back `HcControl` and `HcInterruptEnable` |
+| | UHCI | OHCI | EHCI |
+| --- | --- | --- | --- |
+| registers | I/O BAR 4; legacy keyboard emulation off (`LEGSUP`) | BAR 0, mapped with `vm::map_device_registers` | BAR 0, mapped the same way; root ports counted |
+| controller | global reset and host controller reset; root ports counted | taken from the firmware, interrupts off, reset | taken from the firmware (`USBLEGSUP`), interrupts off, halted, reset |
+| buffers | the transfer descriptors and the control and bulk buffers every controller of the kind shares: the first to start allocates them, the last to stop frees them | the same | the same |
+| schedule | the frame list and queue heads, then Run | the HCCA page, the lists, operational, the ports powered | the frame list and queue heads, both schedules running, `CONFIGFLAG` set, the ports powered |
+| `quiesce()` | Run off, waits for HCHalted, interrupts off, bus mastering off; reads back HCHalted, Run and the interrupt enables | functional state back to reset with every list disabled, interrupts off, bus mastering off; reads back `HcControl` and `HcInterruptEnable` | Run and both schedules off, waits for HCHalted, interrupts off, `CONFIGFLAG` cleared, bus mastering off; reads back all of it |
 
-OHCI's buffers come before its controller stage: once reset, the controller
-has 2 ms to be made operational, so nothing slow sits between the two.
+OHCI's and EHCI's buffers come before their controller stage, so nothing
+slow sits between the reset and the schedule (an OHCI has 2 ms to be made
+operational). A stopped EHCI clears `CONFIGFLAG`, which hands every port
+back to its companions; its next start takes them again.
 `bring_up` goes as far as the hub scan goes before a device is addressed:
 the frame counter (UHCI's register, OHCI's HCCA word, which the controller
 writes) seen to advance, then every root port with a device reset and
 enabled. A stop leaves the ports as they are.
 
+QEMU's EHCI, idle, moves its frame index only every few tens of
+milliseconds, so `bring_up` gives it up to 200 ms; real hardware moves it
+every microframe.
+
 `smoke lifecycle-uhci` and `lifecycle-ohci` run it on QEMU's PIIX3 UHCI
-and `pci-ohci`; then the keyboard behind a full-speed hub on that
-controller types `kbd-smoke`'s keys.
+and `pci-ohci`; `lifecycle-ehci` on the ICH9 EHCI and its three UHCI
+companions (`lifecycle-selftest=ehci,uhci`), `lifecycle-ehci-ohci` on the
+EHCI with two OHCI companions. Then the keyboard behind a full-speed hub
+types `kbd-smoke`'s keys; on the EHCI machines the hub is handed to a
+companion.
 
 ## The self-test
 

@@ -29,7 +29,7 @@ driver fills a `ControllerOps` with its functions and adds each controller it
 started with `hc::add_controller(ops, local)`; `Device::controller` is the
 index in that table, and a driver finds its own controller with
 `hc::local_index()`, the index of the controller's slot in the driver.
-UHCI and OHCI start and stop on the driver lifecycle contracts and are added
+UHCI, OHCI and EHCI start and stop on the driver lifecycle contracts and are added
 to the table after their start
 ([DRIVER_LIFECYCLE.md](DRIVER_LIFECYCLE.md#usb-host-controllers)). Per kind there is room for 4 xHCI or EHCI and 8 UHCI or
 OHCI, which covers a 2008 south bridge: six UHCI and two EHCI on ICH9 and

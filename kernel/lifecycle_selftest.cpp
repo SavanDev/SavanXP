@@ -46,6 +46,7 @@ const Entry kSubjects[] = {
     {"nvme", &nvme::lifecycle_subject},
     {"uhci", &usb::uhci::lifecycle_subject},
     {"ohci", &usb::ohci::lifecycle_subject},
+    {"ehci", &usb::ehci::lifecycle_subject},
 };
 
 constexpr unsigned kCycles = 4;
