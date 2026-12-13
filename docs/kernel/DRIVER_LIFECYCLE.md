@@ -3,7 +3,8 @@
 Status: **D3 of [DRIVERS_ROADMAP.md](../roadmaps/open/DRIVERS_ROADMAP.md)
 (2026-11-24).** The contracts below are common; the drivers written to them
 are listed under [Drivers on the contracts](#drivers-on-the-contracts).
-Every other driver still starts once at boot and never stops. It builds on
+Every other driver (the RTL8168, and those with no PCI function to claim)
+still starts once at boot and never stops. It builds on
 the inventory's ownership and claims ([DEVICE_INVENTORY.md](DEVICE_INVENTORY.md)).
 
 ## Drivers on the contracts
@@ -451,10 +452,10 @@ generator was seeded from it. The pure part has `lifecycle-test` on the host.
   stops its card. Counting them, and refusing or waiting on a stop while any
   are held, comes with the first management action that stops a device in
   use.
-- **The other drivers.** Each moves to these contracts on its own, the way
-  the RTL8139 did. What hangs off a started device (the USB devices on a
-  host controller, the block devices `partition` hangs off) needs its class
-  core's help to stop.
+- **The RTL8168**, the one driver left that claims a PCI function. QEMU
+  does not emulate it, so it moves when it can be run on a machine. What
+  hangs off a started device (the USB devices on a host controller, the
+  block devices `partition` hangs off) needs its class core's help to stop.
 - **Devices a class core holds.** `vblk0`, the ATA, AHCI and NVMe disks, the HD
   Audio codecs, the USB host controllers and the virtio-gpu display stay
   started once `block::`, `audio::`, `usb::` and `display::` take them: none
