@@ -480,6 +480,10 @@ all its phases have landed; the links to it move with it.
   for BMP, PNG and JPEG and the decoders under it in `libsximg`: what exists, the
   decisions (memory-only decoders, caller-owned pixels, JPEG written from T.81,
   size limits, who opens an image by default) and phases I1-I7.
+- [`MIDI_ROADMAP.md`](roadmaps/open/MIDI_ROADMAP.md) — `libsxmidi` from Doom's
+  music to a system synthesizer: an event engine split from the SMF player, s16
+  stereo output, the OPL voice in the library and DMX sequencing in the port,
+  then SUN and `winmm` consumers, and phases M0-M6.
 - [`REMOVABLE_MEDIA_ROADMAP.md`](roadmaps/open/REMOVABLE_MEDIA_ROADMAP.md) — CD and DVD
   drives, USB first: 2048-byte media over `umass`, discs that come and go, an
   ISO9660/Joliet driver written from ECMA-119, automount by a SUN service (discs

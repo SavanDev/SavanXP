@@ -106,6 +106,10 @@ levels and scalings), not a cycle-counted YM3812. No streaming callback into the
 mixer, no stereo pan, no reverb or chorus, and no SMPTE division. A program
 that needs block streaming can still call `render` in a loop; Doom does not.
 
+What would close these gaps, and make the library the system's synthesizer
+rather than Doom's, is planned in
+[MIDI_ROADMAP.md](../roadmaps/open/MIDI_ROADMAP.md).
+
 ## How Doom uses it
 
 `ports/doomgeneric` is the reference consumer. Its music module
