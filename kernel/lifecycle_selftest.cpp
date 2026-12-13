@@ -8,6 +8,7 @@
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
 #include "kernel/lifecycle.hpp"
+#include "kernel/nvme.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/rtl8139.hpp"
@@ -37,6 +38,7 @@ const Entry kSubjects[] = {
     {"virtio-input", &virtio_input::lifecycle_subject},
     {"virtio-gpu", &virtio_gpu::lifecycle_subject},
     {"ahci", &ahci::lifecycle_subject},
+    {"nvme", &nvme::lifecycle_subject},
 };
 
 constexpr unsigned kCycles = 4;

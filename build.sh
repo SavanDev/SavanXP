@@ -270,6 +270,7 @@ SMOKE_USB_POINTER=mouse
 SMOKE_USB_HUB=False
 SMOKE_USB_HOST=xhci
 SMOKE_IOMMU=none
+SMOKE_DISK_BUS=""
 SMOKE_BOOT_OPTIONS=""
 # Also read from the catalog, so --smoke-command (which skips it) needs them too.
 SMOKE_UNSUPPORTED=""
@@ -314,6 +315,7 @@ if [[ "$COMMAND" == smoke ]]; then
         SMOKE_NO_DISK=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field no_disk)
         SMOKE_EXTRA_DISK_MIB=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field extra_disk_mib)
         SMOKE_SECOND_AHCI=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field second_ahci)
+        SMOKE_DISK_BUS=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field disk_bus)
         SMOKE_FAT_DISK_MIB=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field fat_disk_mib)
         SMOKE_SXFS3_DISK_MIB=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field sxfs3_disk_mib)
         SMOKE_USB=$(python3 "$ROOT/tools/smoke_catalog.py" "$SMOKE_SCENARIO" --field usb)
@@ -661,6 +663,7 @@ case "$COMMAND" in
         [[ "$SMOKE_NO_DISK" == True ]] && SMOKE_ARGS+=(--no-disk)
         [[ "$SMOKE_EXTRA_DISK_MIB" == 0 ]] || SMOKE_ARGS+=(--extra-disk-mib "$SMOKE_EXTRA_DISK_MIB")
         [[ "$SMOKE_SECOND_AHCI" == True ]] && SMOKE_ARGS+=(--second-ahci)
+        [[ -z "$SMOKE_DISK_BUS" ]] || SMOKE_ARGS+=(--disk-bus "$SMOKE_DISK_BUS")
         if [[ "$SMOKE_FAT_DISK_MIB" != 0 ]]; then
             build_target savanxp_fat_image
             SMOKE_ARGS+=(--fat-disk-mib "$SMOKE_FAT_DISK_MIB" --fat-image "$OUTPUT_ROOT/tools/fat-image")

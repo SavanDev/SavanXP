@@ -41,6 +41,9 @@ class Scenario:
     no_disk: bool = False
     extra_disk_mib: int = 0
     second_ahci: bool = False
+    # The controller build/disk.img goes on (run_qemu.DISK_BUSES); empty for
+    # SAVANXP_DISK_BUS or AHCI. The virtio machine ignores it.
+    disk_bus: str = ""
     fat_disk_mib: int = 0
     # An SxFS v3 disk made with sxfs-cli (run_smoke.py, --sxfs3-disk-mib),
     # checked with sxfs-cli after the run.
@@ -92,6 +95,7 @@ def _qemu_scenario(
     no_disk: bool = False,
     extra_disk_mib: int = 0,
     second_ahci: bool = False,
+    disk_bus: str = "",
     fat_disk_mib: int = 0,
     sxfs3_disk_mib: int = 0,
     usb: bool = False,
@@ -132,6 +136,7 @@ def _qemu_scenario(
         no_disk=no_disk,
         extra_disk_mib=extra_disk_mib,
         second_ahci=second_ahci,
+        disk_bus=disk_bus,
         fat_disk_mib=fat_disk_mib,
         sxfs3_disk_mib=sxfs3_disk_mib,
         usb=usb,
@@ -493,6 +498,19 @@ SCENARIOS: dict[str, Scenario] = {
         extra_disk_mib=16,
         second_ahci=True,
         boot_options="lifecycle-selftest=ahci",
+    ),
+    # NVMe with the system disk on QEMU's controller: every stop is a normal
+    # shutdown and a disable, one cycle reads sector 0 of the namespace;
+    # then the system disk mounts from it.
+    "lifecycle-nvme": _qemu_scenario(
+        "smoke",
+        "SMOKE PASS",
+        "lifecycle: selftest failed",
+        "NVMe start and stop: injected failures and repeated cycles, one reading the namespace, leave "
+        "nothing behind; then the system disk mounts from it and smoke passes",
+        180.0,
+        disk_bus="nvme",
+        boot_options="lifecycle-selftest=nvme",
     ),
     "diskmgmt-smoke": _qemu_scenario(
         "diskmgmt-selftest",
@@ -1885,6 +1903,7 @@ def main() -> int:
             "no_disk",
             "extra_disk_mib",
             "second_ahci",
+            "disk_bus",
             "fat_disk_mib",
             "sxfs3_disk_mib",
             "usb",

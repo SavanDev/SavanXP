@@ -23,7 +23,7 @@ from smoke_profile import reset_display_preferences, reset_audio_preferences
 from shoot_session import run_scenario as run_shoot_scenario
 from taskbar_smoke import run_taskbar_actions
 from audio_wav import verify_tone, verify_duplex, verify_recording, verify_preferences
-from run_qemu import (IOMMUS, USB_HOSTS, USB_POINTERS, build_qemu_args, finish_serial_log, find_qemu,
+from run_qemu import (DISK_BUSES, IOMMUS, USB_HOSTS, USB_POINTERS, build_qemu_args, finish_serial_log, find_qemu,
                       prepare_image, stage_serial_log, usb_host_devices)
 
 
@@ -263,6 +263,8 @@ def main() -> int:
     parser.add_argument("--second-ahci", action="store_true",
                         help="Put the extra disks on a second AHCI controller instead of "
                              "the board's: a machine with two HBAs.")
+    parser.add_argument("--disk-bus", choices=DISK_BUSES,
+                        help="The controller build/disk.img goes on (default: SAVANXP_DISK_BUS or ahci).")
     parser.add_argument("--sxfs3-disk-mib", type=int, default=0,
                         help="attach an SxFS v3 disk of this size, made with sxfs-cli and checked with it after the run")
     parser.add_argument("--fat-disk-mib", type=int, default=0,
@@ -524,6 +526,7 @@ def main() -> int:
         wav_path=wav_path,
         extra_disks=extra_disks,
         second_ahci=args.second_ahci,
+        disk_bus=args.disk_bus,
         usb=args.usb,
         usb_stick=usb_stick,
         ps2=not args.no_ps2,

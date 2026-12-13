@@ -19,6 +19,7 @@ the inventory's ownership and claims ([DEVICE_INVENTORY.md](DEVICE_INVENTORY.md)
 | `virtio-input` | transport, classify, features, ranges, queue, driver ok; tablet and keyboard each | none | `lifecycle-virtio-input` (`--virtio`) |
 | `virtio-gpu` | transport, features, interrupt (MSI-X), queues, driver ok (INTx fallback), capset | `GET_DISPLAY_INFO` through the control queue | `lifecycle-virtio-gpu` (`--virtio`) |
 | `ahci` | claim, registers, controller, buffers, ports; each HBA | sector 0 of every disk read | `lifecycle-ahci` (two HBAs) |
+| `nvme` | claim, registers, buffers, admin queue, I/O queue, namespaces; each controller | sector 0 of every namespace read | `lifecycle-nvme` (`disk_bus="nvme"`) |
 
 The whole virtio family is on the contracts.
 
@@ -242,6 +243,40 @@ if its engines do not stop. The disks are registered with `block::` by
 disks, and on a second one holding a blank disk (the `ahci-two-hba` machine);
 then the system disk mounts from it and `smoke` passes.
 
+## NVMe
+
+Each controller is an instance with its own record. `start()` has six
+stages:
+
+1. **claim**: `inventory::pci_claim`.
+2. **registers**: BAR0, claimed and mapped with `vm::map_device_registers`
+   (kept across a stop); memory decoding on, INTx off; `VS` and `CAP` read
+   and checked.
+3. **buffers**: the bounce buffer, the PRP list and the Identify page, which
+   every controller shares: the first to start allocates them, the last to
+   stop frees them.
+4. **admin queue**: bus mastering on, the controller disabled, the admin
+   queue pair allocated and the controller enabled on it, interrupts masked
+   (`INTMS`), Identify Controller.
+5. **I/O queue**: the queue pair allocated and created on the controller.
+6. **namespaces**: Identify Namespace for the first eight; nothing to give
+   back. A controller with no usable namespace still starts.
+
+`quiesce()` is the orderly path a drive wants before it loses power: the I/O
+queues deleted and a normal shutdown notification (`CC.SHN`, up to 4 s for
+`CSTS.SHST`), as `block::shutdown_all()` does, then the controller disabled,
+which drops every queue, its interrupts masked and bus mastering off. It
+reads back `CC.EN`, `CSTS.RDY` and the bus master bit. A shutdown that does
+not complete is logged and the disable still runs. A failed start quiesces
+before it unwinds, so a queue the controller may still use is never freed.
+The namespaces are registered with `block::` by `enumerate()` after
+`start()`; as with AHCI, only the self-test, before `block::probe_all()`,
+ever stops a controller.
+
+`smoke lifecycle-nvme` runs it with the system disk on QEMU's NVMe
+controller (the scenario's `disk_bus`); then the system disk mounts from it
+and `smoke` passes.
+
 ## The self-test
 
 One test for every driver written to the contracts
@@ -296,7 +331,7 @@ generator was seeded from it. The pure part has `lifecycle-test` on the host.
   the RTL8139 did. Drivers that touch shared state at start (USB host
   controllers and their children, the block devices `partition` hangs off)
   need their class core's help to stop.
-- **Devices a class core holds.** `vblk0`, the AHCI disks and the
+- **Devices a class core holds.** `vblk0`, the AHCI and NVMe disks and the
   virtio-gpu display stay started once `block::` and `display::` take them: neither core can give a
   device back yet. Stopping them needs that, and the display a way to map
   and unmap surfaces without growing the kernel's mapping window.

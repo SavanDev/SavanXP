@@ -27,6 +27,8 @@
 #include "arch/cpu.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/lifecycle.hpp"
+#include "kernel/lifecycle_selftest.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/string.hpp"
@@ -170,19 +172,7 @@ struct Queue {
     uint32_t cq_doorbell;
 };
 
-struct Controller {
-    volatile uint8_t* registers;
-    uint32_t doorbell_stride;
-    uint64_t ready_timeout_ms;
-    uint32_t max_sectors;
-    uint16_t next_cid;
-    // A command timed out or the controller reported a fatal status: the
-    // queues can no longer be trusted, so every later request fails.
-    bool failed;
-    bool io_queue_created;
-    Queue admin;
-    Queue io;
-};
+struct Controller;
 
 struct Disk {
     Controller* controller;
@@ -192,13 +182,44 @@ struct Disk {
     block::DeviceIdentity identity;
 };
 
+// One controller, from its start to its stop (docs/kernel/DRIVER_LIFECYCLE.md).
+struct Controller {
+    pci::DeviceInfo pci;
+    volatile uint8_t* registers;
+    uint32_t doorbell_stride;
+    uint64_t ready_timeout_ms;
+    uint32_t max_entries;
+    uint32_t max_sectors;
+    uint16_t next_cid;
+    // A command timed out or the controller reported a fatal status: the
+    // queues can no longer be trusted, so every later request fails.
+    bool failed;
+    bool io_queue_created;
+    Queue admin;
+    Queue io;
+    // The slot is taken: started, or failed with what it took kept.
+    bool in_use;
+    bool started;
+    // Set while a failed start unwinds: the function is then given back as
+    // a failed start, not as a clean stop.
+    bool start_failing;
+    // This controller counts among the users of the shared DMA buffers.
+    bool holds_buffers;
+    lifecycle::Acquired acquired;
+    char model[sizeof(block::DeviceIdentity::model)];
+    char serial[sizeof(block::DeviceIdentity::serial)];
+    Disk disks[kMaxDisks];
+    size_t disk_count;
+};
+
 Controller g_controllers[kMaxControllers] = {};
-size_t g_controller_count = 0;
-Disk g_disks[kMaxDisks] = {};
-size_t g_disk_count = 0;
+// The bounce buffer, the PRP list and the Identify page, shared by every
+// controller: a command is polled to completion before the next one starts.
+// Allocated by the first controller to start, freed when the last one stops.
 memory::PageAllocation g_bounce = {};
 memory::PageAllocation g_prp_list = {};
 memory::PageAllocation g_identify = {};
+size_t g_buffer_users = 0;
 bool g_writable = false;
 
 uint32_t read32(const Controller& controller, uint32_t offset) {
@@ -514,8 +535,21 @@ const block::DeviceOps kOps = {
     /*deferred_writes=*/true,
 };
 
+// Disks found on every controller in use other than `self`: the names and
+// the four-disk limit run across all of them.
+size_t disks_elsewhere(const Controller* self) {
+    size_t count = 0;
+    for (const Controller& controller : g_controllers) {
+        if (&controller != self && controller.in_use) {
+            count += controller.disk_count;
+        }
+    }
+    return count;
+}
+
 void add_namespace(Controller& controller, uint32_t nsid) {
-    if (g_disk_count == kMaxDisks || !identify(controller, kIdentifyNamespace, nsid)) {
+    const size_t number = disks_elsewhere(&controller) + controller.disk_count;
+    if (number >= kMaxDisks || !identify(controller, kIdentifyNamespace, nsid)) {
         return;
     }
     const auto* data = static_cast<const uint8_t*>(g_identify.virtual_address);
@@ -540,7 +574,7 @@ void add_namespace(Controller& controller, uint32_t nsid) {
         return;
     }
 
-    Disk& disk = g_disks[g_disk_count];
+    Disk& disk = controller.disks[controller.disk_count];
     disk = {};
     disk.controller = &controller;
     disk.nsid = nsid;
@@ -548,209 +582,473 @@ void add_namespace(Controller& controller, uint32_t nsid) {
     // to its first 2 TiB, as in ahci.cpp.
     disk.sector_count = sectors > 0xffffffffu ? 0xffffffffu : static_cast<uint32_t>(sectors);
     disk.identity.full_sectors = sectors;
+    memcpy(disk.identity.model, controller.model, sizeof(disk.identity.model));
+    memcpy(disk.identity.serial, controller.serial, sizeof(disk.identity.serial));
     disk.name[0] = 'n';
     disk.name[1] = 'v';
     disk.name[2] = 'm';
     disk.name[3] = 'e';
-    disk.name[4] = static_cast<char>('0' + g_disk_count);
+    disk.name[4] = static_cast<char>('0' + number);
     disk.name[5] = 0;
-    ++g_disk_count;
+    ++controller.disk_count;
 }
 
-void finish_disks(size_t first, const char* model, const char* serial) {
-    for (size_t index = first; index < g_disk_count; ++index) {
-        Disk& disk = g_disks[index];
-        memcpy(disk.identity.model, model, sizeof(disk.identity.model));
-        memcpy(disk.identity.serial, serial, sizeof(disk.identity.serial));
-        (void)block::register_device(kOps, &disk, disk.sector_count, g_writable, disk.name, &disk.identity);
-        console::printf("nvme: %s namespace %u, %u sectors, \"%s\" serial \"%s\"%s\n", disk.name,
-            static_cast<unsigned>(disk.nsid), static_cast<unsigned>(disk.sector_count),
-            disk.identity.model, disk.identity.serial, g_writable ? "" : ", read-only");
-    }
-}
-
-// nvme_attach(), without the SCSI bus, the sensors and the interrupt.
-void attach(const pci::DeviceInfo& device) {
-    // Taken from here on; started once its I/O queue exists.
-    if (!inventory::pci_claim(device, "nvme")) {
-        return;
-    }
-    pci::BarInfo bar = {};
-    if (!pci::bar_info(device, kBarIndex, bar) || bar.io_space || bar.base == 0) {
-        console::write_line("nvme: controller without a memory BAR0");
-        return;
-    }
-    if (!inventory::pci_claim_bar(device, bar)) {
-        return;
-    }
-    void* registers = nullptr;
-    if (!vm::map_kernel_mmio(bar.base, static_cast<size_t>(bar.size),
-            vm::kPageWriteThrough | vm::kPageCacheDisable, &registers)) {
-        console::write_line("nvme: cannot map BAR0");
-        return;
-    }
-    uint16_t pci_command = pci::read_config_u16(device.bus, device.slot, device.function, kPciCommandOffset);
-    pci_command = static_cast<uint16_t>(pci_command | kPciCommandMemory | kPciCommandBusMaster |
-        kPciCommandInterruptDisable);
-    pci::write_config_u16(device.bus, device.slot, device.function, kPciCommandOffset, pci_command);
-
-    Controller& controller = g_controllers[g_controller_count];
-    controller = {};
-    controller.registers = static_cast<volatile uint8_t*>(registers);
-
-    const uint32_t version = read32(controller, kRegVs);
-    if (version == 0xffffffffu) {
-        console::write_line("nvme: BAR0 reads all ones");
-        return;
-    }
-    const uint64_t cap = read64(controller, kRegCap);
-    controller.doorbell_stride = 4u << ((cap >> 32) & 0xfu);
-    controller.ready_timeout_ms = 500u * ((cap >> 24) & 0xffu);
-    if (controller.ready_timeout_ms == 0) {
-        controller.ready_timeout_ms = 500;
-    }
-    const uint32_t max_entries = static_cast<uint32_t>(cap & 0xffffu) + 1u;
-    if (((cap >> 48) & 0xfu) != 0) {
-        console::printf("nvme: minimum page size %u is above 4096\n", 1u << (12 + ((cap >> 48) & 0xfu)));
-        return;
-    }
-    if (((cap >> 37) & 1u) == 0) {
-        console::write_line("nvme: controller does not support the NVM command set");
-        return;
-    }
-    console::printf("nvme: controller %x:%x, NVMe %u.%u\n", static_cast<unsigned>(device.vendor_id),
-        static_cast<unsigned>(device.device_id), static_cast<unsigned>(version >> 16),
-        static_cast<unsigned>((version >> 8) & 0xffu));
-
-    if (!disable(controller)) {
-        console::write_line("nvme: controller does not disable");
-        return;
-    }
-    const uint16_t admin_entries = static_cast<uint16_t>(max_entries < kAdminQueueEntries ? max_entries : kAdminQueueEntries);
-    const uint16_t io_entries = static_cast<uint16_t>(max_entries < kIoQueueEntries ? max_entries : kIoQueueEntries);
-    if (!allocate_queue(controller, controller.admin, 0, admin_entries)) {
-        console::write_line("nvme: no memory for the admin queue");
-        return;
-    }
-    if (!enable(controller)) {
-        console::printf("nvme: controller does not become ready, csts=%x\n",
-            static_cast<unsigned>(read32(controller, kRegCsts)));
-        (void)disable(controller);
-        free_queue(controller.admin);
-        return;
-    }
-    // Interrupts masked as well as off at the PCI level.
-    write32(controller, kRegIntms, 0xffffffffu);
-
-    if (!identify(controller, kIdentifyController, 0)) {
-        console::write_line("nvme: Identify Controller failed");
-        (void)disable(controller);
-        free_queue(controller.admin);
-        return;
-    }
-    const auto* data = static_cast<const uint8_t*>(g_identify.virtual_address);
-    char model[sizeof(block::DeviceIdentity::model)] = {};
-    char serial[sizeof(block::DeviceIdentity::serial)] = {};
-    char firmware[9] = {};
-    copy_identify_string(data + kIdCtrlModel, 40, model, sizeof(model));
-    copy_identify_string(data + kIdCtrlSerial, 20, serial, sizeof(serial));
-    copy_identify_string(data + kIdCtrlFirmware, 8, firmware, sizeof(firmware));
-    const uint8_t mdts = data[kIdCtrlMdts];
-    uint32_t namespaces = load32(data + kIdCtrlNn);
-    console::printf("nvme: \"%s\", firmware %s, %u namespace(s), mdts %u\n", model, firmware,
-        static_cast<unsigned>(namespaces), static_cast<unsigned>(mdts));
-
-    // MDTS is a power of two in units of the minimum page size (4 KiB here);
-    // 0 means no limit.
-    controller.max_sectors = kMaxSectorsPerCommand;
-    if (mdts != 0 && mdts < 20) {
-        const uint64_t limit = (static_cast<uint64_t>(memory::kPageSize) << mdts) / block::kSectorSize;
-        if (limit < controller.max_sectors) {
-            controller.max_sectors = static_cast<uint32_t>(limit);
+// nvme_shutdown() for one controller: delete the I/O queues, then a normal
+// shutdown notification, so the drive commits its cache and does not count
+// an unsafe shutdown. True once the controller reports it done.
+bool notify_shutdown(Controller& controller) {
+    if (!controller.failed && controller.io_queue_created) {
+        SubmissionEntry command = {};
+        command.opcode = kAdminDeleteSq;
+        command.cdw10 = kIoQueueId;
+        if (admin(controller, command)) {
+            command.opcode = kAdminDeleteCq;
+            (void)admin(controller, command);
         }
     }
-
-    if (!allocate_queue(controller, controller.io, kIoQueueId, io_entries) || !create_io_queue(controller)) {
-        console::write_line("nvme: cannot create the I/O queue");
-        free_queue(controller.io);
-        (void)disable(controller);
-        free_queue(controller.admin);
-        return;
+    controller.io_queue_created = false;
+    uint32_t cc = read32(controller, kRegCc);
+    cc = (cc & ~kCcShnMask) | kCcShnNormal;
+    write32(controller, kRegCc, cc);
+    Deadline deadline(kShutdownTimeoutMs);
+    for (;;) {
+        if ((read32(controller, kRegCsts) & kCstsShstMask) == kCstsShstDone) {
+            return true;
+        }
+        if (deadline.expired()) {
+            return false;
+        }
     }
-    controller.io_queue_created = true;
-    ++g_controller_count;
-    inventory::pci_name(device, model);
-    inventory::pci_started(device);
-
-    const size_t first_disk = g_disk_count;
-    if (namespaces > kMaxNamespacesScanned) {
-        namespaces = kMaxNamespacesScanned;
-    }
-    for (uint32_t nsid = 1; nsid <= namespaces; ++nsid) {
-        add_namespace(controller, nsid);
-    }
-    finish_disks(first_disk, model, serial);
 }
 
+/* ---- start and stop (docs/kernel/DRIVER_LIFECYCLE.md) ---------------------
+ *
+ * start() takes one controller in stages, each pushing onto its record how to
+ * give back what it took; a failed stage quiesces the controller and unwinds
+ * exactly that, and stop() unwinds the rest once quiesce() has proved it
+ * quiet. enumerate() registers the namespaces with block:: after start();
+ * block:: cannot take a disk back yet, so only the self-test, which runs
+ * before block:: probes, ever stops a controller. */
+
+constexpr char kDriverName[] = "nvme";
+// claim, registers, buffers, admin queue, I/O queue, namespaces.
+constexpr unsigned kStartStages = 6;
+
+void release_function(void* context) {
+    Controller& controller = *static_cast<Controller*>(context);
+    if (controller.start_failing) {
+        (void)inventory::pci_release_failed(controller.pci, kDriverName);
+    } else {
+        (void)inventory::pci_release(controller.pci, kDriverName);
+    }
+    // The register window stays mapped for the next start
+    // (vm::map_device_registers).
+    controller.registers = nullptr;
+}
+
+void free_buffers() {
+    memory::PageAllocation* const allocations[] = {&g_bounce, &g_prp_list, &g_identify};
+    for (memory::PageAllocation* allocation : allocations) {
+        if (allocation->physical_address != 0) {
+            (void)memory::free_allocation(*allocation);
+            *allocation = {};
+        }
+    }
+}
+
+void release_buffers(void* context) {
+    Controller& controller = *static_cast<Controller*>(context);
+    if (!controller.holds_buffers) {
+        return;
+    }
+    controller.holds_buffers = false;
+    if (--g_buffer_users == 0) {
+        free_buffers();
+    }
+}
+
+// The controller is disabled already (quiesce): its queues go.
+void release_admin_queue(void* context) {
+    free_queue(static_cast<Controller*>(context)->admin);
+}
+
+void release_io_queue(void* context) {
+    Controller& controller = *static_cast<Controller*>(context);
+    free_queue(controller.io);
+    controller.io_queue_created = false;
+}
+
+bool stage_failed(unsigned stage, const char* name) {
+    if (!lifecycle::injected(kDriverName, stage)) {
+        return false;
+    }
+    console::printf("nvme: start stage %u (%s) failed by injection\n", stage, name);
+    return true;
+}
+
+void set_bus_master(const pci::DeviceInfo& device, bool on) {
+    const uint16_t command = pci::read_config_u16(device.bus, device.slot, device.function, kPciCommandOffset);
+    pci::write_config_u16(device.bus, device.slot, device.function, kPciCommandOffset,
+        static_cast<uint16_t>(on ? (command | kPciCommandBusMaster) : (command & ~kPciCommandBusMaster)));
+}
+
+// A normal shutdown when the controller is running, then disabled (which
+// drops every queue), its interrupts masked, bus mastering off, and read
+// back: true only when the controller can neither interrupt nor reach memory.
+bool quiesce(Controller& controller) {
+    bool quiet = true;
+    if (controller.registers != nullptr) {
+        if ((read32(controller, kRegCc) & kCcEnable) != 0 && !controller.failed &&
+            !notify_shutdown(controller)) {
+            console::write_line("nvme: shutdown did not complete, disabling");
+        }
+        quiet = disable(controller);
+        write32(controller, kRegIntms, 0xffffffffu);
+        quiet = quiet && (read32(controller, kRegCc) & kCcEnable) == 0 &&
+            (read32(controller, kRegCsts) & kCstsReady) == 0;
+    }
+    set_bus_master(controller.pci, false);
+    const uint16_t command = pci::read_config_u16(controller.pci.bus, controller.pci.slot,
+        controller.pci.function, kPciCommandOffset);
+    return quiet && (command & kPciCommandBusMaster) == 0;
+}
+
+Controller* controller_of(const pci::DeviceInfo& device) {
+    for (Controller& controller : g_controllers) {
+        if (controller.in_use && controller.pci.bus == device.bus && controller.pci.slot == device.slot &&
+            controller.pci.function == device.function) {
+            return &controller;
+        }
+    }
+    return nullptr;
+}
+
+// nvme_attach(), without the SCSI bus, the sensors and the interrupt: the
+// registers, the shared DMA buffers, the admin queue and Identify Controller,
+// the I/O queue, then the namespaces. False with everything given back; the
+// controller is left alone if another driver holds it.
+bool start(const pci::DeviceInfo& device) {
+    Controller* slot = nullptr;
+    for (Controller& candidate : g_controllers) {
+        if (!candidate.in_use) {
+            slot = &candidate;
+            break;
+        }
+    }
+    if (slot == nullptr || controller_of(device) != nullptr) {
+        console::write_line("nvme: no controller slot left");
+        return false;
+    }
+    Controller& controller = *slot;
+    controller.pci = device;
+    controller.registers = nullptr;
+    controller.next_cid = 0;
+    controller.failed = false;
+    controller.io_queue_created = false;
+    controller.admin = {};
+    controller.io = {};
+    controller.started = false;
+    controller.start_failing = false;
+    controller.holds_buffers = false;
+    controller.model[0] = 0;
+    controller.serial[0] = 0;
+    controller.disk_count = 0;
+
+    unsigned stage = 1;
+    if (stage_failed(stage, "claim") || !inventory::pci_claim(device, kDriverName)) {
+        return false;
+    }
+    controller.in_use = true;
+    bool ok = controller.acquired.push("claim", &release_function, &controller);
+
+    if (ok) {
+        // BAR0, claimed and mapped for the rest of the boot, memory decoding
+        // on and INTx off; then what CAP says, checked.
+        ++stage;
+        ok = !stage_failed(stage, "registers");
+        pci::BarInfo bar = {};
+        if (ok && (!pci::bar_info(device, kBarIndex, bar) || bar.io_space || bar.base == 0)) {
+            console::write_line("nvme: controller without a memory BAR0");
+            ok = false;
+        }
+        ok = ok && inventory::pci_claim_bar(device, bar);
+        void* registers = nullptr;
+        if (ok && !vm::map_device_registers(bar.base, static_cast<size_t>(bar.size),
+                vm::kPageWriteThrough | vm::kPageCacheDisable, &registers)) {
+            console::write_line("nvme: cannot map BAR0");
+            ok = false;
+        }
+        if (ok) {
+            controller.registers = static_cast<volatile uint8_t*>(registers);
+            const uint16_t command = pci::read_config_u16(device.bus, device.slot, device.function,
+                kPciCommandOffset);
+            pci::write_config_u16(device.bus, device.slot, device.function, kPciCommandOffset,
+                static_cast<uint16_t>(command | kPciCommandMemory | kPciCommandInterruptDisable));
+        }
+        uint32_t version = 0;
+        if (ok) {
+            version = read32(controller, kRegVs);
+            if (version == 0xffffffffu) {
+                console::write_line("nvme: BAR0 reads all ones");
+                ok = false;
+            }
+        }
+        if (ok) {
+            const uint64_t cap = read64(controller, kRegCap);
+            controller.doorbell_stride = 4u << ((cap >> 32) & 0xfu);
+            controller.ready_timeout_ms = 500u * ((cap >> 24) & 0xffu);
+            if (controller.ready_timeout_ms == 0) {
+                controller.ready_timeout_ms = 500;
+            }
+            controller.max_entries = static_cast<uint32_t>(cap & 0xffffu) + 1u;
+            if (((cap >> 48) & 0xfu) != 0) {
+                console::printf("nvme: minimum page size %u is above 4096\n", 1u << (12 + ((cap >> 48) & 0xfu)));
+                ok = false;
+            } else if (((cap >> 37) & 1u) == 0) {
+                console::write_line("nvme: controller does not support the NVM command set");
+                ok = false;
+            }
+        }
+        if (ok) {
+            console::printf("nvme: controller %x:%x, NVMe %u.%u\n", static_cast<unsigned>(device.vendor_id),
+                static_cast<unsigned>(device.device_id), static_cast<unsigned>(version >> 16),
+                static_cast<unsigned>((version >> 8) & 0xffu));
+        }
+    }
+    if (ok) {
+        // The shared buffers, recorded first so a failed allocation is undone
+        // too.
+        ++stage;
+        ok = !stage_failed(stage, "buffers") && controller.acquired.push("buffers", &release_buffers, &controller);
+        if (ok && g_buffer_users == 0 &&
+            (!memory::allocate_contiguous_pages(kBouncePages, g_bounce) || !memory::allocate_page(g_prp_list) ||
+                !memory::allocate_page(g_identify))) {
+            console::write_line("nvme: no memory for the DMA buffers");
+            free_buffers();
+            ok = false;
+        }
+        if (ok) {
+            ++g_buffer_users;
+            controller.holds_buffers = true;
+        }
+    }
+    if (ok) {
+        // Disabled, pointed at a new admin queue pair, enabled with its
+        // interrupts masked, and identified. The queue is recorded first.
+        ++stage;
+        ok = !stage_failed(stage, "admin queue") &&
+            controller.acquired.push("admin queue", &release_admin_queue, &controller);
+        if (ok) {
+            set_bus_master(device, true);
+            if (!disable(controller)) {
+                console::write_line("nvme: controller does not disable");
+                ok = false;
+            }
+        }
+        const uint16_t admin_entries = static_cast<uint16_t>(
+            controller.max_entries < kAdminQueueEntries ? controller.max_entries : kAdminQueueEntries);
+        if (ok && !allocate_queue(controller, controller.admin, 0, admin_entries)) {
+            console::write_line("nvme: no memory for the admin queue");
+            ok = false;
+        }
+        if (ok && !enable(controller)) {
+            console::printf("nvme: controller does not become ready, csts=%x\n",
+                static_cast<unsigned>(read32(controller, kRegCsts)));
+            ok = false;
+        }
+        if (ok) {
+            // Interrupts masked as well as off at the PCI level.
+            write32(controller, kRegIntms, 0xffffffffu);
+            if (!identify(controller, kIdentifyController, 0)) {
+                console::write_line("nvme: Identify Controller failed");
+                ok = false;
+            }
+        }
+    }
+    uint32_t namespaces = 0;
+    if (ok) {
+        const auto* data = static_cast<const uint8_t*>(g_identify.virtual_address);
+        char firmware[9] = {};
+        copy_identify_string(data + kIdCtrlModel, 40, controller.model, sizeof(controller.model));
+        copy_identify_string(data + kIdCtrlSerial, 20, controller.serial, sizeof(controller.serial));
+        copy_identify_string(data + kIdCtrlFirmware, 8, firmware, sizeof(firmware));
+        const uint8_t mdts = data[kIdCtrlMdts];
+        namespaces = load32(data + kIdCtrlNn);
+        console::printf("nvme: \"%s\", firmware %s, %u namespace(s), mdts %u\n", controller.model, firmware,
+            static_cast<unsigned>(namespaces), static_cast<unsigned>(mdts));
+
+        // MDTS is a power of two in units of the minimum page size (4 KiB
+        // here); 0 means no limit.
+        controller.max_sectors = kMaxSectorsPerCommand;
+        if (mdts != 0 && mdts < 20) {
+            const uint64_t limit = (static_cast<uint64_t>(memory::kPageSize) << mdts) / block::kSectorSize;
+            if (limit < controller.max_sectors) {
+                controller.max_sectors = static_cast<uint32_t>(limit);
+            }
+        }
+
+        // One I/O queue pair, recorded first.
+        ++stage;
+        ok = !stage_failed(stage, "I/O queue") &&
+            controller.acquired.push("I/O queue", &release_io_queue, &controller);
+        const uint16_t io_entries = static_cast<uint16_t>(
+            controller.max_entries < kIoQueueEntries ? controller.max_entries : kIoQueueEntries);
+        if (ok && (!allocate_queue(controller, controller.io, kIoQueueId, io_entries) ||
+                !create_io_queue(controller))) {
+            console::write_line("nvme: cannot create the I/O queue");
+            ok = false;
+        }
+        controller.io_queue_created = ok;
+    }
+    if (ok) {
+        // Every active namespace with 512-byte blocks among the first eight,
+        // up to four disks across all controllers. Nothing to give back.
+        ++stage;
+        ok = !stage_failed(stage, "namespaces");
+        if (ok) {
+            if (namespaces > kMaxNamespacesScanned) {
+                namespaces = kMaxNamespacesScanned;
+            }
+            for (uint32_t nsid = 1; nsid <= namespaces; ++nsid) {
+                add_namespace(controller, nsid);
+            }
+        }
+    }
+    if (!ok) {
+        console::printf("nvme: could not start at %x:%x.%u (stage %u); everything it took is given back\n",
+            static_cast<unsigned>(device.bus), static_cast<unsigned>(device.slot),
+            static_cast<unsigned>(device.function), stage);
+        // Quiet first: a queue the controller may still use is never freed.
+        if (!quiesce(controller)) {
+            console::write_line("nvme: the controller did not quiesce; it keeps what it took");
+            inventory::pci_failed(device);
+            return false;
+        }
+        controller.disk_count = 0;
+        controller.start_failing = true;
+        controller.acquired.unwind();
+        controller.start_failing = false;
+        controller.in_use = false;
+        return false;
+    }
+    controller.started = true;
+    inventory::pci_name(device, controller.model);
+    inventory::pci_started(device);
+    return true;
+}
+
+// Shut down, disabled and quiet, then everything start() took given back. A
+// controller that will not quiesce keeps all of it and is listed as failed.
+bool stop(const pci::DeviceInfo& device) {
+    Controller* controller = controller_of(device);
+    if (controller == nullptr || !controller->started) {
+        return true;
+    }
+    if (!quiesce(*controller)) {
+        console::write_line("nvme: the controller did not quiesce; it keeps its queues");
+        inventory::pci_failed(device);
+        return false;
+    }
+    controller->acquired.unwind();
+    controller->disk_count = 0;
+    controller->started = false;
+    controller->in_use = false;
+    return true;
+}
+
+bool idle(const pci::DeviceInfo& device) {
+    return controller_of(device) == nullptr;
+}
+
+bool is_nvme(const pci::DeviceInfo& info) {
+    return info.class_code == kClassMassStorage && info.subclass == kSubclassNvm && info.prog_if == kProgIfNvme;
+}
+
+// The nth NVMe function no other driver holds, in PCI scan order.
+bool find_controller(size_t nth, pci::DeviceInfo& found) {
+    if (!pci::ready()) {
+        return false;
+    }
+    const size_t count = pci::device_count();
+    for (size_t index = 0; index < count; ++index) {
+        pci::DeviceInfo info = {};
+        if (pci::device_info(index, info) && is_nvme(info) && inventory::pci_available(info, kDriverName)) {
+            if (nth == 0) {
+                found = info;
+                return true;
+            }
+            --nth;
+        }
+    }
+    return false;
+}
+
+// Sector 0 of every namespace, read through the I/O queue as block:: would.
+bool bring_up(const pci::DeviceInfo& device) {
+    Controller* controller = controller_of(device);
+    if (controller == nullptr) {
+        return false;
+    }
+    static uint8_t sector[block::kSectorSize];
+    for (size_t index = 0; index < controller->disk_count; ++index) {
+        if (!rw_sectors(&controller->disks[index], 0, 1, sector, false)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+const lifecycle::Subject kSubject = {
+    kDriverName,
+    kStartStages,
+    &find_controller,
+    &start,
+    &bring_up,
+    &stop,
+    &idle,
+    nullptr,
+};
+
+// Every NVMe function no other driver holds, each started and its namespaces
+// registered, in PCI scan order.
 void enumerate() {
-    g_controller_count = 0;
-    g_disk_count = 0;
     if (!pci::ready()) {
         return;
     }
     const size_t count = pci::device_count();
-    for (size_t index = 0; index < count && g_controller_count < kMaxControllers; ++index) {
+    for (size_t index = 0; index < count; ++index) {
         pci::DeviceInfo info = {};
-        if (!pci::device_info(index, info) || info.class_code != kClassMassStorage ||
-            info.subclass != kSubclassNvm || info.prog_if != kProgIfNvme) {
+        if (!pci::device_info(index, info) || !is_nvme(info) || !inventory::pci_available(info, kDriverName) ||
+            !start(info)) {
             continue;
         }
-        if (g_bounce.virtual_address == nullptr) {
-            if (!memory::allocate_contiguous_pages(kBouncePages, g_bounce) ||
-                !memory::allocate_page(g_prp_list) || !memory::allocate_page(g_identify)) {
-                console::write_line("nvme: no memory for the DMA buffers");
-                return;
-            }
+        Controller& controller = *controller_of(info);
+        for (size_t disk_index = 0; disk_index < controller.disk_count; ++disk_index) {
+            Disk& disk = controller.disks[disk_index];
+            (void)block::register_device(kOps, &disk, disk.sector_count, g_writable, disk.name, &disk.identity);
+            console::printf("nvme: %s namespace %u, %u sectors, \"%s\" serial \"%s\"%s\n", disk.name,
+                static_cast<unsigned>(disk.nsid), static_cast<unsigned>(disk.sector_count),
+                disk.identity.model, disk.identity.serial, g_writable ? "" : ", read-only");
         }
-        attach(info);
     }
 }
 
-// nvme_shutdown(): delete the I/O queues, then a normal shutdown notification,
-// so the drive commits its cache and does not count an unsafe shutdown.
+// block::shutdown_all(): every started controller told it is losing power.
+// One that does not finish in time is disabled; nothing is submitted after.
 void shutdown() {
-    for (size_t index = 0; index < g_controller_count; ++index) {
-        Controller& controller = g_controllers[index];
-        if (controller.registers == nullptr) {
+    size_t number = 0;
+    for (Controller& controller : g_controllers) {
+        if (!controller.started) {
             continue;
         }
-        if (!controller.failed && controller.io_queue_created) {
-            SubmissionEntry command = {};
-            command.opcode = kAdminDeleteSq;
-            command.cdw10 = kIoQueueId;
-            if (admin(controller, command)) {
-                command.opcode = kAdminDeleteCq;
-                (void)admin(controller, command);
-            }
-            controller.io_queue_created = false;
-        }
-        uint32_t cc = read32(controller, kRegCc);
-        cc = (cc & ~kCcShnMask) | kCcShnNormal;
-        write32(controller, kRegCc, cc);
-        Deadline deadline(kShutdownTimeoutMs);
-        bool done = false;
-        while (!(done = (read32(controller, kRegCsts) & kCstsShstMask) == kCstsShstDone)) {
-            if (deadline.expired()) {
-                break;
-            }
-        }
-        if (done) {
-            console::printf("nvme: controller %u shut down\n", static_cast<unsigned>(index));
+        if (notify_shutdown(controller)) {
+            console::printf("nvme: controller %u shut down\n", static_cast<unsigned>(number));
         } else {
             console::write_line("nvme: shutdown did not complete, disabling");
             (void)disable(controller);
         }
         controller.failed = true; // nothing is submitted after this
+        ++number;
     }
 }
 
@@ -773,5 +1071,7 @@ namespace nvme {
 void set_writable(bool writable) { g_writable = writable; }
 
 const block::Driver& driver() { return kDriver; }
+
+const lifecycle::Subject& lifecycle_subject() { return kSubject; }
 
 } // namespace nvme

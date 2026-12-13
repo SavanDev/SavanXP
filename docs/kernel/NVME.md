@@ -49,7 +49,9 @@ The driver's priority (107) is between virtio-blk (110) and AHCI (105).
 
 ## How it works
 
-Bring-up per controller, in `nvme_attach()`'s order:
+Bring-up per controller, in `nvme_attach()`'s order; each step belongs to a
+stage of the driver's `start()`, which a stop gives back
+([DRIVER_LIFECYCLE.md](DRIVER_LIFECYCLE.md#nvme)):
 
 1. Map BAR0 uncached, enable memory decoding and bus mastering, disable INTx.
 2. Read `CAP`: the doorbell stride, the ready timeout (`CAP.TO`, in 500 ms
@@ -66,7 +68,7 @@ Bring-up per controller, in `nvme_attach()`'s order:
 Every command is submitted alone and its completion polled through the phase
 bit, like every other storage driver here: the kernel's syscalls cannot sleep
 on a kernel stack. Data goes through a 128 KiB physically contiguous bounce
-buffer. A request of more than two pages points PRP2 at a one-page PRP list.
+buffer, shared by every controller and freed when the last one stops. A request of more than two pages points PRP2 at a one-page PRP list.
 `block::flush` is the NVM `Flush` command.
 
 A command that times out, or a controller that sets `CSTS.CFS`, marks the
