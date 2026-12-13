@@ -21,6 +21,7 @@ the inventory's ownership and claims ([DEVICE_INVENTORY.md](DEVICE_INVENTORY.md)
 | `ahci` | claim, registers, controller, buffers, ports; each HBA | sector 0 of every disk read | `lifecycle-ahci` (two HBAs) |
 | `nvme` | claim, registers, buffers, admin queue, I/O queue, namespaces; each controller | sector 0 of every namespace read | `lifecycle-nvme` (`disk_bus="nvme"`) |
 | `ata` | claim, ports, drives; the PCI IDE function owning the legacy ports | sector 0 of every drive read | `lifecycle-ata` (`disk_bus="pci-ide"`) |
+| `xhci` | claim, registers, controller, memory, running; each controller | microframe index advancing, a No Op answered, root ports with a device reset | `lifecycle-xhci` |
 | `uhci` | claim, registers, controller, buffers, schedule; each controller | frame counter advancing, root ports with a device reset | `lifecycle-uhci` (`usb_host="uhci"`) |
 | `ohci` | claim, registers, buffers, controller, schedule; each controller | HCCA frame number advancing, root ports with a device reset | `lifecycle-ohci` (`usb_host="ohci"`) |
 | `ehci` | claim, registers, buffers, controller, schedule; each controller | frame index advancing, root ports with a device reset (or handed to a companion) | `lifecycle-ehci` (three UHCI companions), `lifecycle-ehci-ohci` (two OHCI) |
@@ -368,6 +369,18 @@ command register.
 | schedule | the frame list and queue heads, then Run | the HCCA page, the lists, operational, the ports powered | the frame list and queue heads, both schedules running, `CONFIGFLAG` set, the ports powered |
 | `quiesce()` | Run off, waits for HCHalted, interrupts off, bus mastering off; reads back HCHalted, Run and the interrupt enables | functional state back to reset with every list disabled, interrupts off, bus mastering off; reads back `HcControl` and `HcInterruptEnable` | Run and both schedules off, waits for HCHalted, interrupts off, `CONFIGFLAG` cleared, bus mastering off; reads back all of it |
 
+xHCI keeps everything per controller. Its stages: **registers** (BAR 0,
+mapped with `vm::map_device_registers`, the register blocks and limits
+read), **controller** (taken from the firmware, halted, reset, 4 KiB pages
+checked), **memory** (the device context array, the scratchpad, the
+command and event rings and the bounce buffers, the release recorded first)
+and **running** (Run, a No Op answered, Intel's switchable ports moved
+here, every port powered). `quiesce()` turns Run and `USBCMD.INTE` off,
+waits for HCHalted, which stops every ring, turns the interrupter's enable
+and bus mastering off, and reads all of it back. Before, a start that
+failed kept what it had allocated. The ports Intel's chipsets switch from
+EHCI stay switched after a stop.
+
 OHCI's and EHCI's buffers come before their controller stage, so nothing
 slow sits between the reset and the schedule (an OHCI has 2 ms to be made
 operational). A stopped EHCI clears `CONFIGFLAG`, which hands every port
@@ -381,8 +394,8 @@ QEMU's EHCI, idle, moves its frame index only every few tens of
 milliseconds, so `bring_up` gives it up to 200 ms; real hardware moves it
 every microframe.
 
-`smoke lifecycle-uhci` and `lifecycle-ohci` run it on QEMU's PIIX3 UHCI
-and `pci-ohci`; `lifecycle-ehci` on the ICH9 EHCI and its three UHCI
+`smoke lifecycle-xhci` runs it on QEMU's `qemu-xhci`, `lifecycle-uhci` and
+`lifecycle-ohci` on its PIIX3 UHCI and `pci-ohci`; `lifecycle-ehci` on the ICH9 EHCI and its three UHCI
 companions (`lifecycle-selftest=ehci,uhci`), `lifecycle-ehci-ohci` on the
 EHCI with two OHCI companions. Then the keyboard behind a full-speed hub
 types `kbd-smoke`'s keys; on the EHCI machines the hub is handed to a

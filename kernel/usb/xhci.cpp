@@ -10,10 +10,13 @@
 #include "arch/cpu.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/lifecycle.hpp"
+#include "kernel/lifecycle_selftest.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/string.hpp"
 #include "kernel/timer.hpp"
+#include "kernel/usb.hpp"
 #include "kernel/vmm.hpp"
 #include "usb_internal.hpp"
 
@@ -51,6 +54,7 @@ constexpr uint32_t kPortBase = 0x400;
 constexpr uint32_t kPortStride = 0x10;
 constexpr uint32_t kCmdRun = 1u << 0;
 constexpr uint32_t kCmdReset = 1u << 1;
+constexpr uint32_t kCmdInterruptEnable = 1u << 2;
 constexpr uint32_t kStsHalted = 1u << 0;
 constexpr uint32_t kStsNotReady = 1u << 11;
 
@@ -225,10 +229,18 @@ struct Controller {
     memory::PageAllocation bulk_buffer;
     Device* slot_device[kMaxSlots + 1];
     bool draining;
+    // The slot is taken: started, or failed with what it took kept
+    // (docs/kernel/DRIVER_LIFECYCLE.md). Its index in g_controllers is the
+    // local index hc.cpp's table knows it by.
+    bool in_use;
+    bool started;
+    // Set while a failed start unwinds: the function is then given back as
+    // a failed start, not as a clean stop.
+    bool start_failing;
+    lifecycle::Acquired acquired;
 };
 
 Controller g_controllers[kMaxControllers] = {};
-size_t g_controller_count = 0;
 DeviceState g_states[usb::kMaxDevices] = {};
 
 uint32_t read32(volatile uint8_t* base, uint32_t offset) {
@@ -696,94 +708,6 @@ void route_intel_ports(const pci::DeviceInfo& info) {
         pci::read_config_u32(info.bus, info.slot, info.function, kIntelXusb2prm));
 }
 
-bool start_controller(const pci::DeviceInfo& info, Controller& controller) {
-    controller = {};
-    controller.pci = info;
-    // Before bar_info(), which sizes the BAR on the device itself.
-    if (!usb::hc::claim_pci(info, "xhci")) {
-        return false;
-    }
-    pci::BarInfo bar = {};
-    if (!pci::bar_info(info, 0, bar) || bar.io_space || bar.base == 0) {
-        console::write_line("xhci: controller without a memory BAR");
-        return false;
-    }
-    if (!inventory::pci_claim_bar(info, bar)) {
-        return false;
-    }
-    void* base = nullptr;
-    if (!vm::map_kernel_mmio(bar.base, static_cast<size_t>(bar.size), vm::kPageWriteThrough | vm::kPageCacheDisable,
-            &base)) {
-        console::write_line("xhci: cannot map the registers");
-        return false;
-    }
-    usb::hc::prepare_pci(info, "xhci", false);
-
-    controller.cap = static_cast<volatile uint8_t*>(base);
-    if (read32(controller.cap, kHccParams1) == 0xffffffffu) {
-        console::printf("xhci: %x:%x.%u does not answer\n", static_cast<unsigned>(info.bus),
-            static_cast<unsigned>(info.slot), static_cast<unsigned>(info.function));
-        return false;
-    }
-    controller.op = controller.cap + (read32(controller.cap, kCapLength) & 0xff);
-    controller.rt = controller.cap + (read32(controller.cap, kRtsOff) & ~0x1fu);
-    controller.db = controller.cap + (read32(controller.cap, kDbOff) & ~0x3u);
-    const uint32_t params1 = read32(controller.cap, kHcsParams1);
-    const uint32_t hcc = read32(controller.cap, kHccParams1);
-    controller.slots = static_cast<uint8_t>((params1 & 0xff) < kMaxSlots ? (params1 & 0xff) : kMaxSlots);
-    controller.ports = static_cast<uint8_t>(params1 >> 24);
-    if (controller.ports > kMaxPorts) {
-        console::printf("xhci: %u ports, only the first %u are used\n", static_cast<unsigned>(controller.ports),
-            static_cast<unsigned>(kMaxPorts));
-        controller.ports = kMaxPorts;
-    }
-    controller.context_size = (hcc & kHccContextSize) != 0 ? 64 : 32;
-    controller.ac64 = (hcc & kHccAc64) != 0;
-
-    take_from_firmware(controller);
-    if (!reset_controller(controller)) {
-        return false;
-    }
-    if ((read32(controller.op, kPageSizeReg) & 1u) == 0) {
-        console::write_line("xhci: the controller does not do 4 KiB pages");
-        return false;
-    }
-    if (!set_up_memory(controller)) {
-        console::write_line("xhci: out of memory for the controller");
-        return false;
-    }
-    read_protocols(controller);
-    write32(controller.op, kUsbCmd, kCmdRun);
-    if (!wait_status(controller, kStsHalted, false, 100)) {
-        console::write_line("xhci: the controller does not start");
-        return false;
-    }
-    if (command(controller, 0, kTrbNoOp << 10) != kCodeSuccess) {
-        console::write_line("xhci: no answer to a No Op command");
-        return false;
-    }
-    route_intel_ports(info);
-    // Ports without power (no Port Power Control, or the firmware left it
-    // off) get it now; a device needs 20 ms after power to connect.
-    bool powered = false;
-    for (uint8_t port = 1; port <= controller.ports; ++port) {
-        const uint32_t portsc = read_port(controller, port);
-        if ((portsc & kPortPower) == 0) {
-            write_port(controller, port, portsc, kPortPower);
-            powered = true;
-        }
-    }
-    if (powered) {
-        usb::delay_ms(20);
-    }
-    console::printf("xhci: %x:%x.%u %x:%x, %u ports, %u slots, %u-byte contexts\n",
-        static_cast<unsigned>(info.bus), static_cast<unsigned>(info.slot), static_cast<unsigned>(info.function),
-        static_cast<unsigned>(info.vendor_id), static_cast<unsigned>(info.device_id),
-        static_cast<unsigned>(controller.ports), static_cast<unsigned>(controller.slots),
-        static_cast<unsigned>(controller.context_size));
-    return true;
-}
-
 uint16_t default_max_packet(Speed speed) {
     switch (speed) {
     case Speed::low:
@@ -845,7 +769,7 @@ using hc::kMaxBulkBytes;
 void disable_device(Device& device);
 
 size_t port_count(uint8_t controller) {
-    return controller < g_controller_count ? g_controllers[controller].ports : 0;
+    return controller < kMaxControllers && g_controllers[controller].started ? g_controllers[controller].ports : 0;
 }
 
 bool port_connected(uint8_t controller, uint8_t port) {
@@ -1256,20 +1180,365 @@ const hc::ControllerOps kOps = {
     &submit_bulk,
 };
 
-size_t start() {
-    g_controller_count = 0;
-    for (size_t index = 0; index < pci::device_count() && g_controller_count < kMaxControllers; ++index) {
-        pci::DeviceInfo info = {};
-        if (!pci::device_info(index, info) || info.class_code != hc::kClassSerialBus ||
-            info.subclass != hc::kSubclassUsb || info.prog_if != hc::kProgIfXhci) {
-            continue;
-        }
-        if (start_controller(info, g_controllers[g_controller_count]) &&
-            hc::add_controller(kOps, static_cast<uint8_t>(g_controller_count), info)) {
-            ++g_controller_count;
+/* ---- start and stop (docs/kernel/DRIVER_LIFECYCLE.md) ---------------------
+ *
+ * Each controller is an instance: start_controller() takes it in stages, each
+ * pushing onto the controller's own record how to give back what it took; a
+ * failed stage halts the controller and unwinds exactly that, and
+ * stop_controller() unwinds the rest once quiesce() has proved it halted. The
+ * controller is added to hc.cpp's table by start(), after its start; the
+ * table cannot take one back yet, so only the self-test, which runs before
+ * usb:: starts, ever stops a controller. */
+namespace {
+
+constexpr char kDriverName[] = "xhci";
+// claim, registers, controller, memory, running.
+constexpr unsigned kStartStages = 5;
+constexpr uint8_t kPciCommandOffset = 0x04;
+constexpr uint16_t kPciCommandBusMaster = 1u << 2;
+// Runtime registers: the microframe index, and the interrupter's enable.
+constexpr uint32_t kMfindex = 0x00;
+constexpr uint32_t kImanEnable = 1u << 1;
+
+bool is_xhci(const pci::DeviceInfo& info) {
+    return info.class_code == hc::kClassSerialBus && info.subclass == hc::kSubclassUsb &&
+        info.prog_if == hc::kProgIfXhci;
+}
+
+Controller* started_at(const pci::DeviceInfo& info) {
+    for (Controller& controller : g_controllers) {
+        if (controller.in_use && controller.pci.bus == info.bus && controller.pci.slot == info.slot &&
+            controller.pci.function == info.function) {
+            return &controller;
         }
     }
-    return g_controller_count;
+    return nullptr;
 }
+
+void release_function(void* context) {
+    Controller& controller = *static_cast<Controller*>(context);
+    if (controller.start_failing) {
+        (void)inventory::pci_release_failed(controller.pci, kDriverName);
+    } else {
+        (void)inventory::pci_release(controller.pci, kDriverName);
+    }
+    // The register window stays mapped for the next start
+    // (vm::map_device_registers).
+    controller.cap = controller.op = controller.rt = controller.db = nullptr;
+}
+
+// The controller is halted (quiesce): the device context array, the
+// scratchpad, the command and event rings and the bounce buffers go.
+void release_memory(void* context) {
+    Controller& controller = *static_cast<Controller*>(context);
+    release(controller.dcbaa);
+    release(controller.scratch_array);
+    release(controller.scratch);
+    release(controller.commands.page);
+    controller.commands = {};
+    release(controller.event_page);
+    release(controller.erst);
+    release(controller.control_buffer);
+    release(controller.bulk_buffer);
+    controller.events = nullptr;
+}
+
+bool stage_failed(unsigned stage, const char* name) {
+    if (!lifecycle::injected(kDriverName, stage)) {
+        return false;
+    }
+    console::printf("xhci: start stage %u (%s) failed by injection\n", stage, name);
+    return true;
+}
+
+uint16_t pci_command(const pci::DeviceInfo& info) {
+    return pci::read_config_u16(info.bus, info.slot, info.function, kPciCommandOffset);
+}
+
+// Run off and the controller halted, which stops its command and transfer
+// rings, its interrupts off (USBCMD.INTE and the interrupter's enable), bus
+// mastering off, and all of it read back: true only when it neither walks a
+// ring nor reaches memory.
+bool quiesce(Controller& controller) {
+    bool quiet = true;
+    if (controller.op != nullptr) {
+        write32(controller.op, kUsbCmd, read32(controller.op, kUsbCmd) & ~(kCmdRun | kCmdInterruptEnable));
+        // At most 16 microframes (xHCI 1.2, 5.4.1); a ring being walked
+        // finishes its TRB first.
+        (void)wait_status(controller, kStsHalted, true, 100);
+        write32(controller.rt, kInterrupter0 + kIman, 1u);
+        quiet = (read32(controller.op, kUsbSts) & kStsHalted) != 0 &&
+            (read32(controller.op, kUsbCmd) & (kCmdRun | kCmdInterruptEnable)) == 0 &&
+            (read32(controller.rt, kInterrupter0 + kIman) & kImanEnable) == 0;
+    }
+    const pci::DeviceInfo& info = controller.pci;
+    pci::write_config_u16(info.bus, info.slot, info.function, kPciCommandOffset,
+        static_cast<uint16_t>(pci_command(info) & ~kPciCommandBusMaster));
+    return quiet && (pci_command(info) & kPciCommandBusMaster) == 0;
+}
+
+// The function, its registers, the controller taken from the firmware and
+// reset, its memory (contexts, scratchpad, rings, bounce buffers), and the
+// controller running with a No Op answered and its ports powered, in that
+// order. False with everything given back; the function is left alone if
+// another driver holds it.
+bool start_controller(const pci::DeviceInfo& info) {
+    Controller* free_slot = nullptr;
+    for (Controller& candidate : g_controllers) {
+        if (!candidate.in_use) {
+            free_slot = &candidate;
+            break;
+        }
+    }
+    if (free_slot == nullptr || started_at(info) != nullptr) {
+        console::write_line("xhci: no controller slot left");
+        return false;
+    }
+    Controller& controller = *free_slot;
+    // A free slot's record is empty, so it starts over blank.
+    controller = {};
+    controller.pci = info;
+
+    unsigned stage = 1;
+    // Before bar_info(), which sizes the BAR on the device itself.
+    if (stage_failed(stage, "claim") || !hc::claim_pci(info, kDriverName)) {
+        return false;
+    }
+    controller.in_use = true;
+    bool ok = controller.acquired.push("claim", &release_function, &controller);
+    if (ok) {
+        // BAR 0, claimed and mapped for the rest of the boot; memory
+        // decoding, bus mastering on and INTx off; the register blocks and
+        // the controller's limits read.
+        ++stage;
+        ok = !stage_failed(stage, "registers");
+        pci::BarInfo bar = {};
+        if (ok && (!pci::bar_info(info, 0, bar) || bar.io_space || bar.base == 0)) {
+            console::write_line("xhci: controller without a memory BAR");
+            ok = false;
+        }
+        ok = ok && inventory::pci_claim_bar(info, bar);
+        void* base = nullptr;
+        if (ok && !vm::map_device_registers(bar.base, static_cast<size_t>(bar.size),
+                vm::kPageWriteThrough | vm::kPageCacheDisable, &base)) {
+            console::write_line("xhci: cannot map the registers");
+            ok = false;
+        }
+        if (ok) {
+            hc::prepare_pci(info, kDriverName, false);
+            controller.cap = static_cast<volatile uint8_t*>(base);
+            if (read32(controller.cap, kHccParams1) == 0xffffffffu) {
+                console::printf("xhci: %x:%x.%u does not answer\n", static_cast<unsigned>(info.bus),
+                    static_cast<unsigned>(info.slot), static_cast<unsigned>(info.function));
+                ok = false;
+            }
+        }
+        if (ok) {
+            controller.op = controller.cap + (read32(controller.cap, kCapLength) & 0xff);
+            controller.rt = controller.cap + (read32(controller.cap, kRtsOff) & ~0x1fu);
+            controller.db = controller.cap + (read32(controller.cap, kDbOff) & ~0x3u);
+            const uint32_t params1 = read32(controller.cap, kHcsParams1);
+            const uint32_t hcc = read32(controller.cap, kHccParams1);
+            controller.slots = static_cast<uint8_t>((params1 & 0xff) < kMaxSlots ? (params1 & 0xff) : kMaxSlots);
+            controller.ports = static_cast<uint8_t>(params1 >> 24);
+            if (controller.ports > kMaxPorts) {
+                console::printf("xhci: %u ports, only the first %u are used\n",
+                    static_cast<unsigned>(controller.ports), static_cast<unsigned>(kMaxPorts));
+                controller.ports = kMaxPorts;
+            }
+            controller.context_size = (hcc & kHccContextSize) != 0 ? 64 : 32;
+            controller.ac64 = (hcc & kHccAc64) != 0;
+        }
+    }
+    if (ok) {
+        // Taken from the firmware, halted and reset. Nothing to give back:
+        // quiesce() halts it.
+        ++stage;
+        ok = !stage_failed(stage, "controller");
+        if (ok) {
+            take_from_firmware(controller);
+            ok = reset_controller(controller);
+        }
+        if (ok && (read32(controller.op, kPageSizeReg) & 1u) == 0) {
+            console::write_line("xhci: the controller does not do 4 KiB pages");
+            ok = false;
+        }
+    }
+    if (ok) {
+        // The device context array, the scratchpad, the command and event
+        // rings and the bounce buffers, recorded first so a half-done set-up
+        // is undone too.
+        ++stage;
+        ok = !stage_failed(stage, "memory") && controller.acquired.push("memory", &release_memory, &controller);
+        if (ok && !set_up_memory(controller)) {
+            console::write_line("xhci: out of memory for the controller");
+            ok = false;
+        }
+    }
+    if (ok) {
+        // Running, a No Op answered through the command and event rings,
+        // Intel's switchable ports moved here, every port powered.
+        ++stage;
+        ok = !stage_failed(stage, "running");
+        if (ok) {
+            read_protocols(controller);
+            write32(controller.op, kUsbCmd, kCmdRun);
+            if (!wait_status(controller, kStsHalted, false, 100)) {
+                console::write_line("xhci: the controller does not start");
+                ok = false;
+            }
+        }
+        if (ok && command(controller, 0, kTrbNoOp << 10) != kCodeSuccess) {
+            console::write_line("xhci: no answer to a No Op command");
+            ok = false;
+        }
+        if (ok) {
+            route_intel_ports(info);
+            // Ports without power (no Port Power Control, or the firmware
+            // left it off) get it now; a device needs 20 ms after power to
+            // connect.
+            bool powered = false;
+            for (uint8_t port = 1; port <= controller.ports; ++port) {
+                const uint32_t portsc = read_port(controller, port);
+                if ((portsc & kPortPower) == 0) {
+                    write_port(controller, port, portsc, kPortPower);
+                    powered = true;
+                }
+            }
+            if (powered) {
+                usb::delay_ms(20);
+            }
+        }
+    }
+    if (!ok) {
+        console::printf("xhci: could not start at %x:%x.%u (stage %u); everything it took is given back\n",
+            static_cast<unsigned>(info.bus), static_cast<unsigned>(info.slot), static_cast<unsigned>(info.function),
+            stage);
+        // Halted first: a ring the controller may still walk is never freed.
+        if (!quiesce(controller)) {
+            console::write_line("xhci: the controller does not halt; it keeps what it took");
+            inventory::pci_failed(info);
+            return false;
+        }
+        controller.start_failing = true;
+        controller.acquired.unwind();
+        controller.start_failing = false;
+        controller.in_use = false;
+        return false;
+    }
+    controller.started = true;
+    inventory::pci_started(info);
+    console::printf("xhci: %x:%x.%u %x:%x, %u ports, %u slots, %u-byte contexts\n",
+        static_cast<unsigned>(info.bus), static_cast<unsigned>(info.slot), static_cast<unsigned>(info.function),
+        static_cast<unsigned>(info.vendor_id), static_cast<unsigned>(info.device_id),
+        static_cast<unsigned>(controller.ports), static_cast<unsigned>(controller.slots),
+        static_cast<unsigned>(controller.context_size));
+    return true;
+}
+
+// Halted, then everything start_controller() took given back. A controller
+// that will not halt keeps all of it and is listed as failed.
+bool stop_controller(const pci::DeviceInfo& info) {
+    Controller* controller = started_at(info);
+    if (controller == nullptr || !controller->started) {
+        return true;
+    }
+    if (!quiesce(*controller)) {
+        console::write_line("xhci: the controller does not halt; it keeps what it took");
+        inventory::pci_failed(info);
+        return false;
+    }
+    controller->acquired.unwind();
+    controller->started = false;
+    controller->in_use = false;
+    return true;
+}
+
+bool idle(const pci::DeviceInfo& info) {
+    return started_at(info) == nullptr;
+}
+
+// The nth xHCI function no other driver holds, in PCI scan order.
+bool find_controller(size_t nth, pci::DeviceInfo& found) {
+    if (!pci::ready()) {
+        return false;
+    }
+    for (size_t index = 0; index < pci::device_count(); ++index) {
+        pci::DeviceInfo info = {};
+        if (pci::device_info(index, info) && is_xhci(info) && inventory::pci_available(info, kDriverName)) {
+            if (nth == 0) {
+                found = info;
+                return true;
+            }
+            --nth;
+        }
+    }
+    return false;
+}
+
+// As far as the hub scan takes a controller before a device gets a slot:
+// the microframe index seen to advance, a No Op answered through the
+// command and event rings, and every root port with a device reset.
+bool bring_up(const pci::DeviceInfo& info) {
+    Controller* controller = started_at(info);
+    if (controller == nullptr) {
+        return false;
+    }
+    const uint32_t frame = read32(controller->rt, kMfindex);
+    const uint64_t deadline = now_ms() + 200;
+    while (read32(controller->rt, kMfindex) == frame && now_ms() < deadline) {
+        arch::cpu_relax();
+    }
+    if (read32(controller->rt, kMfindex) == frame) {
+        console::write_line("xhci: the microframe index does not advance");
+        return false;
+    }
+    if (command(*controller, 0, kTrbNoOp << 10) != kCodeSuccess) {
+        console::write_line("xhci: no answer to a No Op command");
+        return false;
+    }
+    const uint8_t local = static_cast<uint8_t>(controller - g_controllers);
+    for (uint8_t port = 1; port <= controller->ports; ++port) {
+        if (port_connected(local, port)) {
+            (void)reset_port(local, port);
+        }
+    }
+    return true;
+}
+
+const lifecycle::Subject kSubject = {
+    kDriverName,
+    kStartStages,
+    &find_controller,
+    &start_controller,
+    &bring_up,
+    &stop_controller,
+    &idle,
+    nullptr,
+};
+
+} // namespace
+
+// Every xHCI function no other driver holds, started in PCI scan order and
+// added to hc.cpp's table under its slot's index.
+size_t start() {
+    size_t started = 0;
+    for (size_t index = 0; index < pci::device_count(); ++index) {
+        pci::DeviceInfo info = {};
+        if (!pci::device_info(index, info) || !is_xhci(info) || !inventory::pci_available(info, kDriverName) ||
+            !start_controller(info)) {
+            continue;
+        }
+        Controller* controller = started_at(info);
+        if (hc::add_controller(kOps, static_cast<uint8_t>(controller - g_controllers), info)) {
+            ++started;
+        } else {
+            (void)stop_controller(info);
+        }
+    }
+    return started;
+}
+
+const lifecycle::Subject& lifecycle_subject() { return kSubject; }
 
 } // namespace usb::xhci

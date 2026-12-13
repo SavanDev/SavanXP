@@ -61,9 +61,10 @@ changes not released yet; each released version has its own file in
   controller with no analog codec now gives its command rings back. A smoke scenario can name its disk controller
   (`disk_bus`), and `SAVANXP_DISK_BUS=pci-ide` puts the disk on QEMU's PIIX3 PCI IDE function.
   See [`docs/kernel/DRIVER_LIFECYCLE.md`](docs/kernel/DRIVER_LIFECYCLE.md#drivers-on-the-contracts).
-- **The UHCI, OHCI and EHCI USB host controller drivers start and stop on the driver lifecycle contracts, one
-  controller at a time** (`lifecycle-selftest=uhci`, `=ohci`, `=ehci`; scenarios `lifecycle-uhci`, `lifecycle-ohci`,
-  `lifecycle-ehci`, `lifecycle-ehci-ohci`). A stopped EHCI hands every port back to its companions.
+- **The four USB host controller drivers (xHCI, EHCI, UHCI, OHCI) start and stop on the driver lifecycle contracts,
+  one controller at a time** (`lifecycle-selftest=xhci`, `=ehci`, `=uhci`, `=ohci`; scenarios `lifecycle-xhci`,
+  `lifecycle-ehci`, `lifecycle-ehci-ohci`, `lifecycle-uhci`, `lifecycle-ohci`). A stopped EHCI hands every port back
+  to its companions; an xHCI whose start fails now gives back the memory it allocated.
   See [`docs/kernel/DRIVER_LIFECYCLE.md`](docs/kernel/DRIVER_LIFECYCLE.md#usb-host-controllers).
 
 ### Fixed

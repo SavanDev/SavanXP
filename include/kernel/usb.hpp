@@ -53,5 +53,8 @@ const lifecycle::Subject& lifecycle_subject();
 namespace ehci {
 const lifecycle::Subject& lifecycle_subject();
 }
+namespace xhci {
+const lifecycle::Subject& lifecycle_subject();
+}
 
 } // namespace usb

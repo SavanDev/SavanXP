@@ -879,7 +879,8 @@ SCENARIOS: dict[str, Scenario] = {
             usb_host=host,
             boot_options=f"lifecycle-selftest={drivers}",
         )
-        for host, drivers in (("uhci", "uhci"), ("ohci", "ohci"), ("ehci", "ehci,uhci"), ("ehci-ohci", "ehci,ohci"))
+        for host, drivers in (("xhci", "xhci"), ("uhci", "uhci"), ("ohci", "ohci"), ("ehci", "ehci,uhci"),
+                              ("ehci-ohci", "ehci,ohci"))
     },
     # diskmgmt-smoke's FAT stick on the same controllers: bulk transfers. On
     # ehci the stick stays on the EHCI, at high speed.
