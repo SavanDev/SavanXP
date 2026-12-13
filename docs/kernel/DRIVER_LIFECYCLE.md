@@ -41,7 +41,8 @@ run rather than pass.
 | `start` | Takes the device in stages. Each stage that acquires something records how to give it back; a stage that fails gives back exactly what the stages before it took, last taken first, and the start returns false |
 | `quiesce` | Stops new work, masks the device's interrupts at the device, stops its DMA engines and turns bus mastering off, then **reads all of it back**. It returns true only when the device can neither interrupt nor reach memory |
 | `stop` | `quiesce`, then gives back everything `start` took, in the same reverse order. A device that does not quiesce keeps everything and is listed as `FAILED`: memory it may still write is never freed. Asked for from outside the driver (`lifecycle::request_stop`), it is refused while the device has [holders](#references), before the driver is called |
-| `remove`, `recover` | Not defined yet (D5 and later). A driver without them says so; nothing pretends |
+| `recover` | For a device its driver holds `FAILED`, everything it took kept: the driver's strongest reset, then the quiesce read back. Quiet, everything is given back and the device started anew; still not quiet, it keeps everything and stays `FAILED`. Asked for through `lifecycle::request_recover`, refused while the device has holders. [Recover](#recover) |
+| `remove` | Not defined yet (D5). A driver without it says so; nothing pretends |
 
 A start and a stop leave the inventory in a known state:
 
@@ -448,6 +449,47 @@ The snapshot shows the count: version 2 of `sxn_device_info` (and POSIX's
 `callbacks` ([DEVICE_INVENTORY.md](DEVICE_INVENTORY.md#the-call)), and
 Device Manager's General tab says **In use** with the holders by kind.
 
+## Recover
+
+A device is `FAILED` when its driver could not make it quiet: a stop or a
+failed start whose quiesce did not read back, or a device that failed while
+running (an RTL8139 that does not come up). It keeps everything it took,
+since memory it may still write is never freed, and nothing could use it
+again until the reboot. `recover` is the way back.
+
+**`lifecycle::request_recover(subject, device)`** is how anything but the
+driver asks for it. It refuses, without calling the driver, when the driver
+has no `recover` (`unsupported`), when the device is not `FAILED` with this
+driver holding it (`not_failed`: a working device is stopped and started,
+not recovered), and while the device has [holders](#references) (`busy`).
+Otherwise the driver's `recover` (`lifecycle::Subject::recover`):
+
+1. resets the device with the strongest reset the driver has, the one that
+   puts its registers back to their power-on values;
+2. quiesces it again and reads it back;
+3. quiet: gives back everything its record holds, in reverse, and starts the
+   device anew (`recovered`, `STARTED`; a start that fails gives everything
+   back as any failed start does);
+4. still not quiet: keeps everything and stays `FAILED` (`failed`).
+
+The log says `lifecycle: <driver> <bus:slot.fn>: recovered`, `recover
+failed`, or `recover refused, <why>`.
+
+A class core holding a device that failed keeps it from being recovered,
+as from being stopped: recovering it under the core would pull the device
+from under its sessions. Taking it back first is the class core's part, and
+comes with the management action that recovers a device in use (D6). So
+today, outside the self-test, nothing recovers a device.
+
+**Drivers with `recover`:** the RTL8139, whose reset is `CR.RST` (every
+register back to its power-on value, receive and transmit off, the
+interrupt mask cleared). The others move to it one at a time, as they moved
+to start and stop; until then `request_recover` answers `unsupported`.
+
+`lifecycle::inject_quiesce_failure(driver)` makes the next quiesce of that
+driver report the device not quiet, once; a driver with `recover` asks
+`lifecycle::quiesce_injected` after it reads the device back.
+
 ## The self-test
 
 One test for every driver written to the contracts
@@ -479,6 +521,13 @@ returns is tested, each left free before the next is looked for:
   held: with a `session` reference taken, `request_stop` must be refused
   with the claims, the free pages and the state as they were; let go, the
   same request stops it.
+- For a driver with `recover`: `request_recover` is refused on a free and on
+  a working device; the device, started and held, then fails its stop (an
+  injected quiesce failure) and must be `FAILED` with its claims and pages
+  kept; recover is refused while it is held; let go, a recover whose
+  quiesce fails again (injected) keeps everything, and the next one brings
+  it back `STARTED`; a stop then leaves nothing behind. The log line of the
+  device adds `recovered from a failed stop`.
 - The device is then taken by its class core as usual, and the scenario
   must pass over it: `netsmoke` for the RTL8139, interrupts included.
 

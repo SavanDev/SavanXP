@@ -574,7 +574,19 @@ bool quiesce() {
     const bool masked = in16(static_cast<uint16_t>(g_io_base + kRegImr)) == 0;
     const bool no_master = (pci::read_config_u16(g_pci_device.bus, g_pci_device.slot, g_pci_device.function,
         kPciCommandOffset) & kPciCommandBusMaster) == 0;
-    return engines_off && masked && no_master;
+    return engines_off && masked && no_master && !lifecycle::quiesce_injected(kDriverName);
+}
+
+// What a start and the bring-up leave behind once everything is given back.
+void forget() {
+    g_started = false;
+    g_present = false;
+    g_phase = 0;
+    g_cur_rx = 0;
+    g_tx_index = 0;
+    for (bool& busy : g_tx_busy) {
+        busy = false;
+    }
 }
 
 // Quiet, then everything start() took given back. A card that will not
@@ -590,15 +602,32 @@ bool stop() {
         return false;
     }
     g_acquired.unwind();
-    g_started = false;
-    g_present = false;
-    g_phase = 0;
-    g_cur_rx = 0;
-    g_tx_index = 0;
-    for (bool& busy : g_tx_busy) {
-        busy = false;
-    }
+    forget();
     return true;
+}
+
+// A card listed FAILED with everything kept (docs/kernel/DRIVER_LIFECYCLE.md#recover):
+// its own reset (CR.RST puts every register back to its power-on value,
+// receive and transmit off, IMR 0), then quiesce read back. Quiet, everything
+// is given back and the card started anew; still not quiet, it keeps it all.
+bool recover(const pci::DeviceInfo& card) {
+    if (!g_started) {
+        return false;
+    }
+    out8(static_cast<uint16_t>(g_io_base + kRegCommand), kCommandReset);
+    const uint64_t deadline = timer::monotonic_ns() + 100000000ull;
+    while ((in8(static_cast<uint16_t>(g_io_base + kRegCommand)) & kCommandReset) != 0 &&
+        timer::monotonic_ns() < deadline) {
+        arch::cpu_relax();
+    }
+    if (!quiesce()) {
+        console::write_line("rtl8139: the card is still not quiet after its reset; it keeps its buffers");
+        inventory::pci_failed(g_pci_device);
+        return false;
+    }
+    g_acquired.unwind();
+    forget();
+    return start(card);
 }
 
 // Recognizes the card and takes it, without bringing the link up: NET_IOC_UP
@@ -683,6 +712,7 @@ const lifecycle::Subject kSubject = {
     &subject_stop,
     &subject_idle,
     &subject_vector,
+    &recover,
 };
 
 } // namespace

@@ -82,6 +82,17 @@ void test_injection() {
 
 } // namespace
 
+void test_quiesce_injection() {
+    check(!lifecycle::quiesce_injected("rtl8139"), "no quiesce fails unasked");
+    lifecycle::inject_quiesce_failure("rtl8139");
+    check(!lifecycle::quiesce_injected("ac97"), "another driver's quiesce is untouched");
+    check(lifecycle::quiesce_injected("rtl8139"), "the named driver's next quiesce fails");
+    check(!lifecycle::quiesce_injected("rtl8139"), "once");
+    lifecycle::inject_quiesce_failure("rtl8139");
+    lifecycle::inject_quiesce_failure(nullptr);
+    check(!lifecycle::quiesce_injected("rtl8139"), "nullptr clears it");
+}
+
 void test_references() {
     lifecycle::References references;
     check(!references.held() && references.total() == 0, "a started device begins with no holder");
@@ -106,6 +117,7 @@ int main() {
     test_full();
     test_injection();
     test_references();
+    test_quiesce_injection();
     std::printf("lifecycle-test: %d checks passed\n", g_checks);
     return 0;
 }

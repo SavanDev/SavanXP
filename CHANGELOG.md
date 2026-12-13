@@ -43,6 +43,10 @@ changes not released yet; each released version has its own file in
   the devices it keeps, and `lifecycle::request_stop` refuses with `stop refused`. `lifecycle-selftest` checks both. The
   device snapshot ends in the counts (`sxn_device_info` v2, POSIX's too, SDK 2.1) and Device Manager shows **In use**.
   See [`docs/kernel/DRIVER_LIFECYCLE.md`](docs/kernel/DRIVER_LIFECYCLE.md#references).
+- **A device that failed to quiesce can be recovered:** `lifecycle::request_recover` resets it with its driver's
+  strongest reset, proves it quiet, gives everything back and starts it anew, refused while the device is held. The
+  RTL8139 is the first driver with it; `lifecycle-selftest` drives a failed stop through it
+  (`lifecycle::inject_quiesce_failure`). See [`docs/kernel/DRIVER_LIFECYCLE.md`](docs/kernel/DRIVER_LIFECYCLE.md#recover).
 
 ### Changed
 

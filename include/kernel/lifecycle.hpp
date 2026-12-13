@@ -82,4 +82,12 @@ void inject_failure(const char* driver, unsigned stage);
 // that stage must fail now. A hit clears the injection, so it fails once.
 bool injected(const char* driver, unsigned stage);
 
+// The next quiesce of `driver` reports that the device did not go quiet,
+// once; nullptr clears it. For the self-tests of recover: a device stuck
+// like that is listed FAILED and keeps everything it took.
+void inject_quiesce_failure(const char* driver);
+// Asked by a quiesce once it has read the device back: true when it must
+// report failure now. A hit clears the injection.
+bool quiesce_injected(const char* driver);
+
 } // namespace lifecycle

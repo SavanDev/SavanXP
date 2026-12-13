@@ -89,6 +89,73 @@ bool nothing_left(const lifecycle::Subject& subject, const pci::DeviceInfo& devi
     return true;
 }
 
+// A device stuck in a failed stop, brought back by recover. A class core
+// holds it while it works; then the driver's own stop finds it will not
+// quiesce (injected): it keeps everything, FAILED, the claims and the pages
+// still taken, and its holder still holds it. recover is refused on a device
+// that is not failed and while the holder holds it; let go, a recover whose
+// reset does not quiet the device (injected) keeps everything, and the next
+// brings it back started; a stop then leaves nothing behind.
+bool run_recover(const lifecycle::Subject& subject, const pci::DeviceInfo& device, uint64_t free_pages) {
+    if (lifecycle::request_recover(subject, device) != lifecycle::RecoverResult::not_failed) {
+        return fail(subject, "a device that is not failed was recovered");
+    }
+    if (!subject.start(device)) {
+        return fail(subject, "the device did not start");
+    }
+    if (lifecycle::request_recover(subject, device) != lifecycle::RecoverResult::not_failed) {
+        return fail(subject, "a working device was recovered");
+    }
+    if (!inventory::pci_reference(device, lifecycle::Holder::session)) {
+        return fail(subject, "a started device could not be held");
+    }
+    const size_t claims = inventory::pci_claim_count(device);
+    const uint64_t pages = memory::free_page_count();
+    lifecycle::inject_quiesce_failure(subject.driver);
+    const bool stopped = subject.stop(device);
+    lifecycle::inject_quiesce_failure(nullptr);
+    if (stopped) {
+        return fail(subject, "a stop that did not quiesce went through");
+    }
+    const char* holder = nullptr;
+    uint32_t state = 0;
+    uint32_t reason = 0;
+    if (!inventory::pci_holder(device, holder, state, reason) || state != SXN_DEVICE_FAILED ||
+        inventory::pci_claim_count(device) != claims || memory::free_page_count() != pages ||
+        subject.idle(device)) {
+        return fail(subject, "a device that did not quiesce gave something back");
+    }
+    if (lifecycle::request_recover(subject, device) != lifecycle::RecoverResult::busy) {
+        return fail(subject, "a held device was recovered");
+    }
+    if (!inventory::pci_unreference(device, lifecycle::Holder::session)) {
+        return fail(subject, "the holder could not let go of a failed device");
+    }
+    // A device still not quiet after the driver's reset keeps everything.
+    lifecycle::inject_quiesce_failure(subject.driver);
+    const lifecycle::RecoverResult stuck = lifecycle::request_recover(subject, device);
+    lifecycle::inject_quiesce_failure(nullptr);
+    if (stuck != lifecycle::RecoverResult::failed ||
+        !inventory::pci_holder(device, holder, state, reason) || state != SXN_DEVICE_FAILED ||
+        inventory::pci_claim_count(device) != claims || memory::free_page_count() != pages) {
+        return fail(subject, "a device still not quiet after its reset gave something back");
+    }
+    if (lifecycle::request_recover(subject, device) != lifecycle::RecoverResult::recovered) {
+        return fail(subject, "the failed device was not recovered");
+    }
+    if (!inventory::pci_holder(device, holder, state, reason) || state != SXN_DEVICE_STARTED ||
+        inventory::pci_claim_count(device) == 0) {
+        return fail(subject, "a recovered device is not started");
+    }
+    if (lifecycle::request_stop(subject, device) != lifecycle::StopResult::stopped) {
+        return fail(subject, "the recovered device did not stop");
+    }
+    if (!nothing_left(subject, device, free_pages, "", SXN_DEVICE_UNBOUND, SXN_DEVICE_REASON_NOT_CLAIMED)) {
+        return fail(subject, "a recovered device left something behind");
+    }
+    return true;
+}
+
 bool run_device(const lifecycle::Subject& subject, const pci::DeviceInfo& device) {
     // A first start and stop before counting: a driver may map register
     // windows it keeps for the rest of the boot (vm::map_device_registers),
@@ -169,9 +236,13 @@ bool run_device(const lifecycle::Subject& subject, const pci::DeviceInfo& device
             return fail(subject, "a stop left something behind");
         }
     }
-    console::printf("lifecycle: %s %x:%x.%u: %u injected failures and %u start/stop cycles, nothing left\n",
+    if (subject.recover != nullptr && !run_recover(subject, device, free_pages)) {
+        return false;
+    }
+    console::printf("lifecycle: %s %x:%x.%u: %u injected failures and %u start/stop cycles%s, nothing left\n",
         subject.driver, static_cast<unsigned>(device.bus), static_cast<unsigned>(device.slot),
-        static_cast<unsigned>(device.function), subject.stages, kCycles);
+        static_cast<unsigned>(device.function), subject.stages, kCycles,
+        subject.recover != nullptr ? ", recovered from a failed stop" : "");
     return true;
 }
 
@@ -219,6 +290,36 @@ StopResult request_stop(const Subject& subject, const pci::DeviceInfo& device) {
         return StopResult::busy;
     }
     return subject.stop(device) ? StopResult::stopped : StopResult::failed;
+}
+
+RecoverResult request_recover(const Subject& subject, const pci::DeviceInfo& device) {
+    const char* holder = nullptr;
+    uint32_t state = 0;
+    uint32_t reason = 0;
+    const char* why = nullptr;
+    RecoverResult result = RecoverResult::recovered;
+    if (subject.recover == nullptr) {
+        why = "the driver has no recover";
+        result = RecoverResult::unsupported;
+    } else if (!inventory::pci_holder(device, holder, state, reason) || strcmp(holder, subject.driver) != 0 ||
+        state != SXN_DEVICE_FAILED) {
+        why = "it is not a failed device of this driver";
+        result = RecoverResult::not_failed;
+    } else if (inventory::pci_references(device).held()) {
+        why = "it is in use";
+        result = RecoverResult::busy;
+    }
+    if (why != nullptr) {
+        console::printf("lifecycle: %s %x:%x.%u: recover refused, %s\n", subject.driver,
+            static_cast<unsigned>(device.bus), static_cast<unsigned>(device.slot),
+            static_cast<unsigned>(device.function), why);
+        return result;
+    }
+    const bool recovered = subject.recover(device);
+    console::printf("lifecycle: %s %x:%x.%u: %s\n", subject.driver, static_cast<unsigned>(device.bus),
+        static_cast<unsigned>(device.slot), static_cast<unsigned>(device.function),
+        recovered ? "recovered" : "recover failed");
+    return recovered ? RecoverResult::recovered : RecoverResult::failed;
 }
 
 void run_held_selftest() {

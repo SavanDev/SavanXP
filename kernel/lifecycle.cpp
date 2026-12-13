@@ -7,6 +7,7 @@ namespace {
 
 const char* g_injected_driver = nullptr;
 unsigned g_injected_stage = 0;
+const char* g_quiesce_driver = nullptr;
 
 bool same_name(const char* left, const char* right) {
     if (left == nullptr || right == nullptr) {
@@ -95,6 +96,18 @@ bool injected(const char* driver, unsigned stage) {
     }
     g_injected_driver = nullptr;
     g_injected_stage = 0;
+    return true;
+}
+
+void inject_quiesce_failure(const char* driver) {
+    g_quiesce_driver = driver;
+}
+
+bool quiesce_injected(const char* driver) {
+    if (g_quiesce_driver == nullptr || !same_name(driver, g_quiesce_driver)) {
+        return false;
+    }
+    g_quiesce_driver = nullptr;
     return true;
 }
 

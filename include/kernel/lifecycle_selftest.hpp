@@ -36,6 +36,12 @@ struct Subject {
     // The vector its interrupt is on while started, 0 when it polls;
     // nullptr when the driver never takes one.
     uint8_t (*vector)(const pci::DeviceInfo& device);
+    // A device of this driver listed FAILED, everything it took kept: its
+    // strongest reset, then the quiesce read back; quiet, everything given
+    // back and a new start (true once started again). Still not quiet, it
+    // keeps everything and stays FAILED (false). nullptr while the driver
+    // has none (docs/kernel/DRIVER_LIFECYCLE.md#recover).
+    bool (*recover)(const pci::DeviceInfo& device) = nullptr;
 };
 
 // What came of a stop asked for from outside the driver.
@@ -53,6 +59,26 @@ enum class StopResult {
 // driver is called, while the inventory counts any holder of the device.
 // Waiting for the holders to let go is not done yet.
 StopResult request_stop(const Subject& subject, const pci::DeviceInfo& device);
+
+// What came of a recovery asked for from outside the driver.
+enum class RecoverResult {
+    // Started again.
+    recovered,
+    // Refused, the driver not called: the device has holders.
+    busy,
+    // Refused: the device is not FAILED with this driver holding it.
+    not_failed,
+    // Refused: the driver has no recover yet.
+    unsupported,
+    // The driver tried: still not quiet (kept everything, FAILED), or quiet
+    // and given back but the new start failed.
+    failed,
+};
+
+// A recovery as anything but the driver itself asks for it, through the
+// same gate as request_stop(): refused while the device has holders, and
+// only for a device its driver holds in the FAILED state.
+RecoverResult request_recover(const Subject& subject, const pci::DeviceInfo& device);
 
 // Boot option `lifecycle-selftest=<driver>[,<driver>...]`, run right after
 // the inventory, before any class core takes a device. Each named driver
