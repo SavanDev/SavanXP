@@ -270,6 +270,9 @@ and restart behavior remains for the user's final hardware checks.
   must contain 2.0–3.5 seconds of approximately 440 Hz audio, RMS near 12000 or
   6000 respectively, and no internal silent gap longer than 20 ms. Startup and
   shutdown silence are excluded. Serial success alone does not pass the smoke.
+- `lifecycle-azalia` and `lifecycle-azalia-multi`: each controller's start
+  and stop ([DRIVER_LIFECYCLE.md](DRIVER_LIFECYCLE.md#hd-audio-azalia)), then
+  a stream on the WAV or the `audio-devices` assertions.
 - `./build.sh smoke ac97-stream`, normal boot, host tests and the persistence
   regression protect existing paths.
 

@@ -410,6 +410,36 @@ SCENARIOS: dict[str, Scenario] = {
         audio_device="ac97",
         boot_options="lifecycle-selftest=ac97",
     ),
+    # The HD Audio controller on the same contracts, its third cycle playing
+    # and recording when it stops; then a stream plays, checked on the WAV.
+    "lifecycle-azalia": _qemu_scenario(
+        "audiostream",
+        "AUDIO STREAM PASS",
+        "lifecycle: selftest failed",
+        "HD Audio start and stop: injected failures and repeated cycles, one streaming, leave nothing behind; "
+        "then a stream plays, asserted on recorded PCM",
+        120.0,
+        audio_device="hda",
+        wav_name="lifecycle-azalia.wav",
+        wav_check="tone",
+        boot_options="lifecycle-selftest=azalia",
+    ),
+    # Two HD Audio controllers, one with codecs at addresses 0 and 2, each
+    # tested in turn; then every codec plays and records as audio-devices asserts.
+    "lifecycle-azalia-multi": _qemu_scenario(
+        "nativedevices",
+        "NATIVE DEVICES PASS",
+        "lifecycle: selftest failed",
+        "HD Audio start and stop on two controllers and three codecs; then independent playback/capture "
+        "across them, AC97 and virtio",
+        audio_device="multi",
+        capture_fixture=True,
+        no_network=True,
+        wav_name="lifecycle-azalia-multi.wav",
+        wav_check="duplex",
+        boot_options="lifecycle-selftest=azalia",
+        prepare=("./tools/build-user.sh --source sdk/nativetest --name nativetest --native",),
+    ),
     # virtio-rng, the first virtio driver on the contracts: its transport
     # reset and its queue freed each cycle, one request filled in between.
     # smoke then finds it started again with its claimed range.

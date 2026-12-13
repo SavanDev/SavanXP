@@ -35,6 +35,8 @@
 #include "azalia/recovery.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/lifecycle.hpp"
+#include "kernel/lifecycle_selftest.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/process.hpp"
@@ -56,14 +58,22 @@ constexpr uint64_t kBytesPerSecond = 48000 * 4;
 // after which an unobserved lap stops the stream.
 constexpr uint64_t kTickPollNs = 32000000;
 constexpr size_t kMaxControllers = 4, kMaxCodecs = 8, kCodecsPerController = 4;
+// One controller, from its start to its stop (docs/kernel/DRIVER_LIFECYCLE.md).
 struct Controller {
+    pci::DeviceInfo pci = {};
     volatile uint8_t* mmio = nullptr;
     azalia_t az;
     memory::PageAllocation rings = {};
-    uint16_t capability = 0, bdf = 0;
+    uint16_t capability = 0, bdf = 0, codec_mask = 0;
     unsigned outputs = 0, inputs = 0, tags = 1, codecs = 0;
     bool needs_recovery = false, recovering = false;
     uint64_t retry_ns = 0;
+    // The slot is taken: started, or failed with what it took kept.
+    bool in_use = false, started = false;
+    // Set while a failed start unwinds: the function is then given back as a
+    // failed start (or as unsupported, with no analog codec), not as a stop.
+    bool start_failing = false, unsupported = false;
+    lifecycle::Acquired acquired;
 };
 bool ensure_controller(Controller&);
 uint32_t mmio_read(void* p, uint16_t offset, unsigned width) {
@@ -94,6 +104,8 @@ bool stop_commands(Controller& c) {
     return false;
 }
 struct Device {
+    // Published by a started controller; free slots are reused by the next.
+    bool in_use = false;
     Controller* ctrl = nullptr;
     codec_t codec;
     Path playback_path, input_route;
@@ -403,7 +415,6 @@ struct Device {
 };
 Controller g_controllers[kMaxControllers];
 Device g_devices[kMaxCodecs];
-size_t g_controller_count = 0, g_device_count = 0;
 bool g_probed = false;
 
 bool ensure_controller(Controller& c) {
@@ -414,8 +425,8 @@ bool ensure_controller(Controller& c) {
     RecoveryTarget targets[kCodecsPerController] = {};
     Device* devices[kCodecsPerController] = {};
     unsigned count = 0;
-    for (size_t i = 0; i < g_device_count; ++i) {
-        Device& d = g_devices[i]; if (d.ctrl != &c) continue;
+    for (Device& d : g_devices) {
+        if (!d.in_use || d.ctrl != &c) continue;
         d.online = d.prepared = d.capture_prepared = false;
         d.capture_fault = true;
         devices[count] = &d;
@@ -439,116 +450,394 @@ bool ensure_controller(Controller& c) {
     return restored;
 }
 
+/* ---- start and stop (docs/kernel/DRIVER_LIFECYCLE.md) ---------------------
+ *
+ * Each controller is an instance: start() takes it in stages, each pushing
+ * onto the controller's own record how to give back what it took; a failed
+ * stage quiesces the controller and unwinds exactly that, and stop() unwinds
+ * the rest once quiesce() has proved every DMA engine halted. Its codecs are
+ * published to audio:: in device slots that a stop frees. audio:: cannot
+ * take a backend back yet, so only the self-test, which runs before audio::
+ * probes, ever stops a controller. */
+
+constexpr char kDriverName[] = "azalia";
+// claim, registers, controller, rings, codecs.
+constexpr unsigned kStartStages = 5;
+constexpr uint8_t kPciCommandOffset = 4;
+constexpr uint16_t kPciCommandMemory = 1u << 1, kPciCommandBusMaster = 1u << 2;
+constexpr uint16_t kStreamControlActive = HDA_SD_CTL_RUN|HDA_SD_CTL_IOCE|HDA_SD_CTL_FEIE|HDA_SD_CTL_DEIE;
+
+bool is_controller(const pci::DeviceInfo& dev) { return dev.class_code == 4 && dev.subclass == 3; }
+
+bool any_device() {
+    for (const Device& d : g_devices) if (d.in_use) return true;
+    return false;
+}
+
+Controller* controller_of(const pci::DeviceInfo& dev) {
+    for (Controller& c : g_controllers)
+        if (c.in_use && c.pci.bus == dev.bus && c.pci.slot == dev.slot && c.pci.function == dev.function) return &c;
+    return nullptr;
+}
+
+uint16_t pci_command(const pci::DeviceInfo& dev) {
+    return pci::read_config_u16(dev.bus,dev.slot,dev.function,kPciCommandOffset);
+}
+void set_pci_command(const pci::DeviceInfo& dev, uint16_t set, uint16_t clear) {
+    pci::write_config_u16(dev.bus,dev.slot,dev.function,kPciCommandOffset,
+        static_cast<uint16_t>((pci_command(dev)|set)&~clear));
+}
+
+// A device slot made blank for the codec at `address`. Field by field: a
+// codec-sized stack temporary exceeds the physical machine's kernel stack.
+void reset_device(Device& d, Controller& c, unsigned address) {
+    for (auto& w : d.codec.w) w = {};
+    d.codec.audiofunc = -1; d.codec.wstart = d.codec.wend = 0;
+    d.codec.vid = d.codec.qrks = 0; d.codec.az = &c.az; d.codec.address = static_cast<int>(address);
+    d.ctrl = nullptr; d.playback_path = {}; d.input_route = {};
+    d.stream = {}; d.record_stream = {}; d.record_cursor = {};
+    d.pcm = {}; d.record_pcm = {};
+    d.online = d.prepared = d.playback_supported = false; d.playback_dma_stopped = true;
+    d.desired_output = d.desired_input = 0;
+    d.capture_supported = d.capture_prepared = d.capture_fault = false; d.capture_dma_stopped = true;
+    d.played = d.written = d.last_poll_ns = 0;
+    d.last_position = d.dropped = d.underruns = 0;
+    d.device_id = d.next_presence_ns = 0; d.device_name[0] = 0; d.adapter = {};
+}
+
+void release_function(void* p) {
+    Controller& c = *static_cast<Controller*>(p);
+    if (c.unsupported) inventory::pci_unsupported(c.pci);
+    else if (c.start_failing) (void)inventory::pci_release_failed(c.pci,kDriverName);
+    else (void)inventory::pci_release(c.pci,kDriverName);
+    // The register window stays mapped for the next start
+    // (vm::map_device_registers).
+    c.mmio = nullptr;
+}
+
+// The command rings are already stopped (quiesce): their pages go.
+void release_rings(void* p) {
+    Controller& c = *static_cast<Controller*>(p);
+    if (c.rings.physical_address) (void)memory::free_allocation(c.rings);
+    c.rings = {}; c.az.corb_dma = {}; c.az.rirb_dma = {};
+}
+
+// Every stream is already stopped (quiesce): the codecs' PCM and descriptor
+// pages go, capture's included, and their device slots are freed.
+void release_codecs(void* p) {
+    Controller& c = *static_cast<Controller*>(p);
+    for (Device& d : g_devices) {
+        if (!d.in_use || d.ctrl != &c) continue;
+        if (d.pcm.physical_address) (void)memory::free_allocation(d.pcm);
+        if (d.record_pcm.physical_address) (void)memory::free_allocation(d.record_pcm);
+        d.pcm = {}; d.record_pcm = {}; d.adapter = {};
+        d.online = d.prepared = d.capture_prepared = false;
+        d.in_use = false; d.ctrl = nullptr;
+    }
+    c.codecs = c.outputs = c.inputs = 0; c.tags = 1;
+}
+
+bool stage_failed(unsigned stage, const char* name) {
+    if (!lifecycle::injected(kDriverName,stage)) return false;
+    console::printf("azalia: start stage %u (%s) failed by injection\n",stage,name);
+    return true;
+}
+
+// Every stream descriptor halted with its interrupts off, the command rings
+// stopped, the controller's interrupts and position buffer off, bus mastering
+// off, and all of it read back: true only when the controller can neither
+// interrupt nor reach memory.
+bool quiesce(Controller& c) {
+    bool quiet = true;
+    if (c.mmio) {
+        for (Device& d : g_devices) {
+            if (!d.in_use || d.ctrl != &c) continue;
+            // Streams first through their own stop, which also takes the
+            // converter off the stream, then every descriptor below.
+            if (d.prepared || !d.playback_dma_stopped) (void)d.stop();
+            if (d.capture_prepared || !d.capture_dma_stopped) (void)d.capture_stop();
+            d.online = false;
+        }
+        const unsigned streams = HDA_GCAP_ISS(c.capability)+HDA_GCAP_OSS(c.capability)+HDA_GCAP_BSS(c.capability);
+        for (unsigned n = 0; n < streams; ++n) {
+            const uint16_t reg = static_cast<uint16_t>(HDA_SD_BASE+n*HDA_SD_SIZE+HDA_SD_CTL);
+            mmio_write(&c,reg,mmio_read(&c,reg,2)&~kStreamControlActive,2);
+            bool halted = false;
+            for (unsigned i = 0; i < 5000 && !halted; ++i) {
+                halted = !(mmio_read(&c,reg,2)&kStreamControlActive);
+                if (!halted) delay_us(&c,10);
+            }
+            quiet = quiet && halted;
+        }
+        quiet = stop_commands(c) && quiet;
+        mmio_write(&c,HDA_INTCTL,0,4);
+        mmio_write(&c,HDA_DPLBASE,0,4);
+        quiet = quiet && mmio_read(&c,HDA_INTCTL,4) == 0 && !(mmio_read(&c,HDA_DPLBASE,4)&HDA_DPLBASE_ENABLE);
+    }
+    set_pci_command(c.pci,0,kPciCommandBusMaster);
+    if (!quiet) return false;
+    for (Device& d : g_devices)
+        if (d.in_use && d.ctrl == &c) { d.playback_dma_stopped = d.capture_dma_stopped = true; d.prepared = d.capture_prepared = false; }
+    return !(pci_command(c.pci)&kPciCommandBusMaster);
+}
+
+// Every codec on the controller with an analog path, each in a free device
+// slot with its PCM pages, up to four per controller and eight in all.
+void publish_codecs(Controller& c) {
+    const pci::DeviceInfo& dev = c.pci;
+    for (unsigned address = 0; address < HDA_MAX_CODECS && c.codecs < kCodecsPerController; ++address) {
+        if (!(c.codec_mask&(1u<<address))) continue;
+        Device* slot = nullptr;
+        for (Device& candidate : g_devices) if (!candidate.in_use) { slot = &candidate; break; }
+        if (!slot) break;
+        Device& d = *slot;
+        reset_device(d,c,address);
+        const int error = probe_codec(&d.codec);
+        if (error) { console::printf("azalia: codec %u probe failed (%d)\n",address,error); continue; }
+        Path output, input;
+        const bool playback = c.outputs < HDA_GCAP_OSS(c.capability) && find_output(&d.codec,output);
+        const bool capture = c.inputs < HDA_GCAP_ISS(c.capability) && find_input(&d.codec,input);
+        if (!playback && !capture) continue;
+        d.ctrl = &c;
+        if (playback && switch_output(&d.codec,d.playback_path,output)) continue;
+        if (playback) {
+            if (!memory::allocate_contiguous_pages(1+kSlots,d.pcm)) continue;
+            if (!(c.capability&HDA_GCAP_64OK) && d.pcm.physical_address+(1+kSlots)*memory::kPageSize > 0x100000000ull) {
+                (void)memory::free_allocation(d.pcm); d.pcm = {}; continue;
+            }
+            d.stream = {&c.az,&d.codec,HDA_SD_BASE+static_cast<int>(HDA_GCAP_ISS(c.capability)+c.outputs)*HDA_SD_SIZE,
+                static_cast<int>(c.tags++),d.playback_path.nodes[d.playback_path.count-1],
+                {d.pcm.virtual_address,d.pcm.physical_address},
+                {static_cast<uint8_t*>(d.pcm.virtual_address)+memory::kPageSize,d.pcm.physical_address+memory::kPageSize},
+                kBytes,kPeriod,kFormat};
+            ++c.outputs;
+        }
+        d.playback_supported = playback; d.capture_supported = capture;
+        d.desired_output = playback ? output.nodes[0] : 0;
+        d.desired_input = capture ? input.nodes[input.count-1] : 0;
+        if (capture) {
+            d.input_route = input;
+            d.record_stream = {&c.az,&d.codec,HDA_SD_BASE+static_cast<int>(c.inputs)*HDA_SD_SIZE,
+                static_cast<int>(c.tags++),input.nodes[0],{},{},kBytes,kPeriod,kFormat};
+            ++c.inputs;
+            console::printf("azalia: capture pin=0x%x adc=0x%x descriptor=%u tag=%u\n",
+                input.nodes[input.count-1],input.nodes[0],c.inputs-1,d.record_stream.number);
+        }
+        d.device_id = (uint64_t{SAVANXP_AUDIO_BACKEND_HDA}<<56)|(static_cast<uint64_t>(c.bdf)<<16)|(static_cast<uint64_t>(address)<<8);
+        strcpy(d.device_name,d.codec.vid == 0x10ec0892 ? "Realtek ALC892 (HD Audio)" : "HD Audio analog codec");
+        char suffix[] = " [00:00.0/0]";
+        constexpr char digits[] = "0123456789abcdef";
+        suffix[2] = digits[dev.bus>>4]; suffix[3] = digits[dev.bus&15];
+        suffix[5] = digits[dev.slot>>4]; suffix[6] = digits[dev.slot&15];
+        suffix[8] = digits[dev.function]; suffix[10] = digits[address];
+        strcpy(d.device_name+strlen(d.device_name),suffix);
+        d.online = true; d.setup_adapter();
+        if (!c.codecs) inventory::pci_name(dev,d.codec.vid == 0x10ec0892 ? "Realtek ALC892 (HD Audio)" : "HD Audio analog codec");
+        d.in_use = true; ++c.codecs;
+        console::printf("azalia: ready %x:%x.%u codec=0x%x address=%u pin=0x%x dac=0x%x rings=%u/%u\n",
+            dev.bus,dev.slot,dev.function,d.codec.vid,address,playback ? d.playback_path.nodes[0] : 0,
+            playback ? d.stream.converter : 0,c.az.corb_entries,c.az.rirb_entries);
+    }
+}
+
+// The controller's registers, its reset, its command rings and its codecs,
+// in that order. False with everything given back; the controller is left
+// alone if another driver holds it. One with no analog codec is given back
+// as unsupported.
+bool start(const pci::DeviceInfo& dev) {
+    Controller* slot = nullptr;
+    for (Controller& candidate : g_controllers) if (!candidate.in_use) { slot = &candidate; break; }
+    if (!slot || controller_of(dev)) { console::write_line("azalia: no controller slot left"); return false; }
+    Controller& c = *slot;
+    c.pci = dev; c.mmio = nullptr; c.az = {}; c.rings = {};
+    c.capability = c.codec_mask = 0; c.bdf = static_cast<uint16_t>((dev.bus<<8)|(dev.slot<<3)|dev.function);
+    c.outputs = c.inputs = c.codecs = 0; c.tags = 1;
+    c.needs_recovery = c.recovering = false; c.retry_ns = 0;
+    c.started = c.start_failing = c.unsupported = false;
+
+    unsigned stage = 1;
+    if (stage_failed(stage,"claim") || !inventory::pci_claim(dev,kDriverName)) return false;
+    c.in_use = true;
+    bool ok = c.acquired.push("claim",&release_function,&c);
+    if (ok) {
+        // BAR0, claimed and mapped for the rest of the boot; memory decoding on.
+        ++stage;
+        ok = !stage_failed(stage,"registers");
+        pci::BarInfo bar = {};
+        if (ok && (!pci::bar_info(dev,0,bar) || !bar.present || bar.io_space || !bar.base)) {
+            console::write_line("azalia: controller without a memory BAR"); ok = false;
+        }
+        ok = ok && inventory::pci_claim_bar(dev,bar);
+        void* mapped = nullptr;
+        if (ok && !vm::map_device_registers(bar.base,bar.size ? static_cast<size_t>(bar.size) : 0x4000,
+                vm::kPageWriteThrough|vm::kPageCacheDisable,&mapped)) {
+            console::write_line("azalia: cannot map the controller's registers"); ok = false;
+        }
+        if (ok) {
+            c.mmio = static_cast<volatile uint8_t*>(mapped);
+            set_pci_command(dev,kPciCommandMemory,0);
+            // OpenBSD azalia_configure_pci: AMD Family 17h DMA snooping.
+            if (dev.vendor_id == 0x1022 && dev.device_id == 0x1457) {
+                const uint8_t value = pci::read_config_u8(dev.bus,dev.slot,dev.function,0x42);
+                pci::write_config_u8(dev.bus,dev.slot,dev.function,0x42,(value&0xf8)|0x02);
+            }
+            c.az.io = {&c,mmio_read,mmio_write,delay_us};
+        }
+    }
+    if (ok) {
+        // Bus mastering on and the controller out of reset, with the codecs
+        // that answered. Nothing to give back: quiesce() turns it off.
+        ++stage;
+        ok = !stage_failed(stage,"controller");
+        if (ok) {
+            set_pci_command(dev,kPciCommandBusMaster,0);
+            if (azalia_reset(&c.az)) { console::write_line("azalia: controller reset failed"); ok = false; }
+        }
+        if (ok) {
+            c.capability = mmio_read(&c,HDA_GCAP,2);
+            if (!HDA_GCAP_OSS(c.capability) && !HDA_GCAP_ISS(c.capability)) {
+                console::write_line("azalia: controller has no input or output stream"); ok = false;
+            }
+        }
+        if (ok) {
+            c.codec_mask = mmio_read(&c,HDA_STATESTS,2);
+            mmio_write(&c,HDA_STATESTS,c.codec_mask,2);
+        }
+    }
+    if (ok) {
+        // The CORB and RIRB pages, recorded first so a failed allocation is
+        // undone too, and the rings running on them.
+        ++stage;
+        ok = !stage_failed(stage,"rings") && c.acquired.push("rings",&release_rings,&c);
+        if (ok && !memory::allocate_contiguous_pages(2,c.rings)) {
+            console::write_line("azalia: no memory for the command rings"); ok = false;
+        }
+        if (ok && !(c.capability&HDA_GCAP_64OK) && c.rings.physical_address+2*memory::kPageSize > 0x100000000ull) {
+            console::write_line("azalia: controller cannot reach the command rings above 4 GiB"); ok = false;
+        }
+        if (ok) {
+            memset(c.rings.virtual_address,0,2*memory::kPageSize);
+            c.az.corb_dma = {c.rings.virtual_address,c.rings.physical_address};
+            c.az.rirb_dma = {static_cast<uint8_t*>(c.rings.virtual_address)+memory::kPageSize,c.rings.physical_address+memory::kPageSize};
+            if (azalia_init_rings(&c.az)) { console::write_line("azalia: command rings did not start"); ok = false; }
+        }
+    }
+    if (ok) {
+        ++stage;
+        ok = !stage_failed(stage,"codecs") && c.acquired.push("codecs",&release_codecs,&c);
+        if (ok) publish_codecs(c);
+        if (ok && !c.codecs) {
+            console::printf("azalia: %x:%x.%u no supported analog path, skipped\n",dev.bus,dev.slot,dev.function);
+            c.unsupported = true; ok = false;
+        }
+    }
+    if (!ok) {
+        if (!c.unsupported)
+            console::printf("azalia: could not start at %x:%x.%u (stage %u); everything it took is given back\n",
+                dev.bus,dev.slot,dev.function,stage);
+        // Quiet first: a page the controller may still read or write is never freed.
+        if (!quiesce(c)) {
+            console::write_line("azalia: the controller did not quiesce; it keeps what it took");
+            c.unsupported = false;
+            inventory::pci_failed(dev);
+            return false;
+        }
+        c.start_failing = true;
+        c.acquired.unwind();
+        c.start_failing = c.unsupported = false;
+        c.in_use = false;
+        return false;
+    }
+    c.started = true;
+    inventory::pci_started(dev);
+    return true;
+}
+
+// Quiet, then everything start() took given back. A controller that will not
+// quiesce keeps all of it and is listed as failed.
+bool stop(const pci::DeviceInfo& dev) {
+    Controller* c = controller_of(dev);
+    if (!c || !c->started) return true;
+    if (!quiesce(*c)) {
+        console::write_line("azalia: the controller did not quiesce; it keeps its buffers");
+        inventory::pci_failed(dev);
+        return false;
+    }
+    c->acquired.unwind();
+    c->started = false;
+    c->in_use = false;
+    return true;
+}
+
+bool idle(const pci::DeviceInfo& dev) {
+    if (controller_of(dev)) return false;
+    for (const Device& d : g_devices)
+        if (d.in_use && (!d.ctrl || !d.ctrl->in_use)) return false;
+    return true;
+}
+
+// The nth HD Audio function no other driver holds, in PCI scan order.
+bool find_controller(size_t nth, pci::DeviceInfo& found) {
+    if (!pci::ready()) return false;
+    for (size_t index = 0; index < pci::device_count(); ++index) {
+        pci::DeviceInfo dev;
+        if (!pci::device_info(index,dev) || !is_controller(dev) || !inventory::pci_available(dev,kDriverName)) continue;
+        if (nth-- == 0) { found = dev; return true; }
+    }
+    return false;
+}
+
+// Every codec's streams running as audio:: would set them up: playback
+// playing silence and capture recording.
+bool bring_up(const pci::DeviceInfo& dev) {
+    Controller* c = controller_of(dev);
+    if (!c || !c->codecs) return false;
+    for (Device& d : g_devices) {
+        if (!d.in_use || d.ctrl != c) continue;
+        if (d.playback_supported && !d.configure()) return false;
+        if (d.capture_supported && !d.capture_configure()) return false;
+    }
+    return true;
+}
+
+const lifecycle::Subject kSubject = {
+    kDriverName,
+    kStartStages,
+    &find_controller,
+    &start,
+    &bring_up,
+    &stop,
+    &idle,
+    nullptr,
+};
+
+// Every HD Audio function no other driver holds, started in PCI scan order.
 bool probe() {
-    if (g_probed) return g_device_count != 0;
+    if (g_probed) return any_device();
     g_probed = true;
     if (!pci::ready() || !timer::monotonic_ns()) return false;
-    for (size_t index = 0; index < pci::device_count() && g_controller_count < kMaxControllers && g_device_count < kMaxCodecs; ++index) {
+    for (size_t index = 0; index < pci::device_count(); ++index) {
         pci::DeviceInfo dev;
-        if (!pci::device_info(index,dev) || dev.class_code != 4 || dev.subclass != 3) continue;
-        // Taken from here on: started once its command rings run, released
-        // if no codec on it has an analog path.
-        if (!inventory::pci_claim(dev,"azalia")) continue;
-        pci::BarInfo bar;
-        if (!pci::bar_info(dev,0,bar) || !bar.present || bar.io_space || !bar.base) continue;
-        if (!inventory::pci_claim_bar(dev,bar)) continue;
-        void* mapped = nullptr;
-        if (!vm::map_kernel_mmio(bar.base,bar.size ? bar.size : 0x4000,
-            vm::kPageWriteThrough|vm::kPageCacheDisable,&mapped)) continue;
-        Controller& c = g_controllers[g_controller_count++];
-        c.mmio = static_cast<volatile uint8_t*>(mapped);
-        c.bdf = (dev.bus<<8)|(dev.slot<<3)|dev.function;
-        const uint16_t command = pci::read_config_u16(dev.bus,dev.slot,dev.function,4);
-        pci::write_config_u16(dev.bus,dev.slot,dev.function,4,command|6);
-        // OpenBSD azalia_configure_pci: AMD Family 17h DMA snooping.
-        if (dev.vendor_id == 0x1022 && dev.device_id == 0x1457) {
-            const uint8_t value = pci::read_config_u8(dev.bus,dev.slot,dev.function,0x42);
-            pci::write_config_u8(dev.bus,dev.slot,dev.function,0x42,(value&0xf8)|0x02);
-        }
-        c.az.io = {&c,mmio_read,mmio_write,delay_us};
-        if (azalia_reset(&c.az)) { console::write_line("azalia: controller reset failed"); continue; }
-        c.capability = mmio_read(&c,HDA_GCAP,2);
-        if (!HDA_GCAP_OSS(c.capability) && !HDA_GCAP_ISS(c.capability)) continue;
-        if (!memory::allocate_contiguous_pages(2,c.rings)) continue;
-        if (!(c.capability&HDA_GCAP_64OK) && c.rings.physical_address+2*memory::kPageSize > 0x100000000ull) continue;
-        memset(c.rings.virtual_address,0,2*memory::kPageSize);
-        c.az.corb_dma = {c.rings.virtual_address,c.rings.physical_address};
-        c.az.rirb_dma = {static_cast<uint8_t*>(c.rings.virtual_address)+memory::kPageSize,c.rings.physical_address+memory::kPageSize};
-        const uint16_t codecs = mmio_read(&c,HDA_STATESTS,2);
-        mmio_write(&c,HDA_STATESTS,codecs,2);
-        if (azalia_init_rings(&c.az)) { (void)stop_commands(c); continue; }
-        inventory::pci_started(dev);
-        for (unsigned address = 0; address < HDA_MAX_CODECS && c.codecs < kCodecsPerController && g_device_count < kMaxCodecs; ++address) {
-            if (!(codecs&(1u<<address))) continue;
-            Device& d = g_devices[g_device_count];
-            // Reset individually; a codec-sized stack temporary exceeds the
-            // physical machine's kernel stack. Unpublished slots can be reused.
-            for (auto& w : d.codec.w) w = {};
-            d.codec.audiofunc = -1; d.codec.wstart = d.codec.wend = 0;
-            d.codec.vid = d.codec.qrks = 0; d.codec.az = &c.az; d.codec.address = address;
-            const int error = probe_codec(&d.codec);
-            if (error) { console::printf("azalia: codec %u probe failed (%d)\n",address,error); continue; }
-            Path output, input;
-            const bool playback = c.outputs < HDA_GCAP_OSS(c.capability) && find_output(&d.codec,output);
-            const bool capture = c.inputs < HDA_GCAP_ISS(c.capability) && find_input(&d.codec,input);
-            if (!playback && !capture) continue;
-            d.ctrl = &c; d.playback_path = {}; d.input_route = {};
-            if (playback && switch_output(&d.codec,d.playback_path,output)) continue;
-            if (playback) {
-                if (!memory::allocate_contiguous_pages(1+kSlots,d.pcm)) continue;
-                if (!(c.capability&HDA_GCAP_64OK) && d.pcm.physical_address+(1+kSlots)*memory::kPageSize > 0x100000000ull) continue;
-                d.stream = {&c.az,&d.codec,HDA_SD_BASE+static_cast<int>(HDA_GCAP_ISS(c.capability)+c.outputs)*HDA_SD_SIZE,
-                    static_cast<int>(c.tags++),d.playback_path.nodes[d.playback_path.count-1],
-                    {d.pcm.virtual_address,d.pcm.physical_address},
-                    {static_cast<uint8_t*>(d.pcm.virtual_address)+memory::kPageSize,d.pcm.physical_address+memory::kPageSize},
-                    kBytes,kPeriod,kFormat};
-                ++c.outputs;
-            }
-            d.playback_supported = playback; d.capture_supported = capture;
-            d.desired_output = playback ? output.nodes[0] : 0;
-            d.desired_input = capture ? input.nodes[input.count-1] : 0;
-            if (capture) {
-                d.input_route = input;
-                d.record_stream = {&c.az,&d.codec,HDA_SD_BASE+static_cast<int>(c.inputs)*HDA_SD_SIZE,
-                    static_cast<int>(c.tags++),input.nodes[0],{},{},kBytes,kPeriod,kFormat};
-                ++c.inputs;
-                console::printf("azalia: capture pin=0x%x adc=0x%x descriptor=%u tag=%u\n",
-                    input.nodes[input.count-1],input.nodes[0],c.inputs-1,d.record_stream.number);
-            }
-            d.device_id = (uint64_t{SAVANXP_AUDIO_BACKEND_HDA}<<56)|(static_cast<uint64_t>(c.bdf)<<16)|(static_cast<uint64_t>(address)<<8);
-            strcpy(d.device_name,d.codec.vid == 0x10ec0892 ? "Realtek ALC892 (HD Audio)" : "HD Audio analog codec");
-            char suffix[] = " [00:00.0/0]";
-            constexpr char digits[] = "0123456789abcdef";
-            suffix[2] = digits[dev.bus>>4]; suffix[3] = digits[dev.bus&15];
-            suffix[5] = digits[dev.slot>>4]; suffix[6] = digits[dev.slot&15];
-            suffix[8] = digits[dev.function]; suffix[10] = digits[address];
-            strcpy(d.device_name+strlen(d.device_name),suffix);
-            d.online = true; d.setup_adapter();
-            if (!c.codecs) inventory::pci_name(dev,d.codec.vid == 0x10ec0892 ? "Realtek ALC892 (HD Audio)" : "HD Audio analog codec");
-            ++g_device_count; ++c.codecs;
-            console::printf("azalia: ready %x:%x.%u codec=0x%x address=%u pin=0x%x dac=0x%x rings=%u/%u\n",
-                dev.bus,dev.slot,dev.function,d.codec.vid,address,playback ? d.playback_path.nodes[0] : 0,
-                playback ? d.stream.converter : 0,c.az.corb_entries,c.az.rirb_entries);
-        }
-        if (!c.codecs) {
-            console::printf("azalia: %x:%x.%u no supported analog path, skipped\n",dev.bus,dev.slot,dev.function);
-            (void)stop_commands(c);
-            inventory::pci_unsupported(dev);
-        }
-        // MMIO has no unmap yet; command/stream allocations remain reserved for
-        // this controller for the boot, including failed-stop hardware.
+        if (pci::device_info(index,dev) && is_controller(dev) && inventory::pci_available(dev,kDriverName))
+            (void)start(dev);
     }
-    return g_device_count != 0;
+    return any_device();
 }
-const audio::Backend& backend() { return g_devices[0].adapter; }
-const audio::Backend* backend_at(uint32_t index) { return index < g_device_count ? &g_devices[index].adapter : nullptr; }
+const audio::Backend& backend() {
+    for (const Device& d : g_devices) if (d.in_use) return d.adapter;
+    return g_devices[0].adapter;
+}
+const audio::Backend* backend_at(uint32_t index) {
+    for (const Device& d : g_devices) if (d.in_use && index-- == 0) return &d.adapter;
+    return nullptr;
+}
 const audio::Driver g_driver = {"azalia",60,probe,backend,backend_at};
 } // namespace
 namespace azalia {
 const audio::Driver& driver() { return g_driver; }
 void poll() {
-    if (!g_device_count) return;
     const uint64_t now = timer::monotonic_ns();
-    for (size_t i = 0; i < g_device_count; ++i) g_devices[i].tick(now);
+    for (Device& d : g_devices) if (d.in_use) d.tick(now);
 }
+const lifecycle::Subject& lifecycle_subject() { return kSubject; }
 } // namespace azalia

@@ -20,6 +20,7 @@ the inventory's ownership and claims ([DEVICE_INVENTORY.md](DEVICE_INVENTORY.md)
 | `virtio-gpu` | transport, features, interrupt (MSI-X), queues, driver ok (INTx fallback), capset | `GET_DISPLAY_INFO` through the control queue | `lifecycle-virtio-gpu` (`--virtio`) |
 | `ahci` | claim, registers, controller, buffers, ports; each HBA | sector 0 of every disk read | `lifecycle-ahci` (two HBAs) |
 | `nvme` | claim, registers, buffers, admin queue, I/O queue, namespaces; each controller | sector 0 of every namespace read | `lifecycle-nvme` (`disk_bus="nvme"`) |
+| `azalia` | claim, registers, controller, rings, codecs; each controller | every codec playing silence and recording | `lifecycle-azalia`, `lifecycle-azalia-multi` (two controllers) |
 
 The whole virtio family is on the contracts.
 
@@ -277,6 +278,40 @@ ever stops a controller.
 controller (the scenario's `disk_bus`); then the system disk mounts from it
 and `smoke` passes.
 
+## HD Audio (azalia)
+
+Each controller is an instance with its own record. `start()` has five
+stages:
+
+1. **claim**: `inventory::pci_claim`.
+2. **registers**: BAR0, claimed and mapped with `vm::map_device_registers`
+   (kept across a stop); memory decoding on, and AMD's snooping bit set on
+   Family 17h as before.
+3. **controller**: bus mastering on, the controller out of reset (`CRST`),
+   its stream counts read and the codecs that answered (`STATESTS`) noted.
+   Nothing to give back: `quiesce()` turns it off.
+4. **rings**: the CORB and RIRB pages, the release recorded first, and the
+   command rings started on them.
+5. **codecs**: every codec with an analog path probed and published in a free
+   device slot with its PCM pages, up to four per controller and eight in
+   all. A controller with none fails here and is given back as
+   `UNSUPPORTED`, where before it stayed claimed and kept its rings.
+
+`quiesce()` stops each codec's playback and capture streams through their
+own stop, then clears RUN and the interrupt enables on every stream
+descriptor the controller has, stops the command rings, turns the
+controller's interrupts and DMA position buffer off and bus mastering off,
+and reads all of it back. A stop frees the capture pages a recording
+allocated, too. The device slots stay published to `audio::`, which cannot
+take a backend back yet, so only the self-test, before `audio::` probes, ever
+stops a controller.
+
+`smoke lifecycle-azalia` runs it on QEMU's HDA with one duplex codec, its
+third cycle playing and recording when it stops, then checks a stream on the
+recorded WAV. `smoke lifecycle-azalia-multi` runs it on the `audio-devices`
+machine, two controllers and three codecs (addresses 0 and 2 on the first),
+then asserts what `audio-devices` does.
+
 ## The self-test
 
 One test for every driver written to the contracts
@@ -331,8 +366,9 @@ generator was seeded from it. The pure part has `lifecycle-test` on the host.
   the RTL8139 did. Drivers that touch shared state at start (USB host
   controllers and their children, the block devices `partition` hangs off)
   need their class core's help to stop.
-- **Devices a class core holds.** `vblk0`, the AHCI and NVMe disks and the
-  virtio-gpu display stay started once `block::` and `display::` take them: neither core can give a
+- **Devices a class core holds.** `vblk0`, the AHCI and NVMe disks, the HD
+  Audio codecs and the virtio-gpu display stay started once `block::`,
+  `audio::` and `display::` take them: none of these cores can give a
   device back yet. Stopping them needs that, and the display a way to map
   and unmap surfaces without growing the kernel's mapping window.
 - **IOMMU interrupt entries.** `iommu::allow_interrupt` has no counterpart:
