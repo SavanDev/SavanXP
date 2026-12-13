@@ -684,6 +684,8 @@ void enumerate() {
         if (!inventory::pci_available(ide, kDriverName) || !start(ide)) {
             return;
         }
+        // block:: holds the function and its drives for good.
+        (void)inventory::pci_reference(ide, lifecycle::Holder::session);
         for (size_t index = 0; index < kSlotCount; ++index) {
             if (g_slots[index].sector_count != 0) {
                 register_drive(index);

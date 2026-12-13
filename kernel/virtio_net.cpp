@@ -423,7 +423,12 @@ const lifecycle::Subject kSubject = {
 // or a native socket's prepare step brings it up later.
 bool probe() {
     pci::DeviceInfo pci_device = {};
-    return find_device(pci_device) && start(pci_device);
+    if (!find_device(pci_device) || !start(pci_device)) {
+        return false;
+    }
+    // nic:: binds the first card that probes and keeps it for good.
+    (void)inventory::pci_reference(pci_device, lifecycle::Holder::session);
+    return true;
 }
 
 int prepare() { return bring_up() ? 0 : -SX_EIO; }

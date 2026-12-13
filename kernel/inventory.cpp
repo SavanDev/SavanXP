@@ -18,6 +18,8 @@ struct PciBinding {
     uint32_t device_class; // SXN_DEVICE_CLASS_UNKNOWN: from the class codes
     char driver[SXN_DEVICE_DRIVER_CAPACITY];
     char name[SXN_DEVICE_NAME_CAPACITY];
+    // Who uses it while it is started (pci_reference).
+    lifecycle::References references;
 };
 
 struct Platform {
@@ -371,6 +373,21 @@ void pci_started(const pci::DeviceInfo& device) {
     if (PciBinding* binding = binding_of(device)) {
         set_state(*binding, SXN_DEVICE_STARTED, SXN_DEVICE_REASON_NONE);
     }
+}
+
+bool pci_reference(const pci::DeviceInfo& device, lifecycle::Holder holder) {
+    PciBinding* binding = binding_of(device);
+    return binding != nullptr && binding->state == SXN_DEVICE_STARTED && binding->references.take(holder);
+}
+
+bool pci_unreference(const pci::DeviceInfo& device, lifecycle::Holder holder) {
+    PciBinding* binding = binding_of(device);
+    return binding != nullptr && binding->references.drop(holder);
+}
+
+lifecycle::References pci_references(const pci::DeviceInfo& device) {
+    const PciBinding* binding = binding_of(device);
+    return binding != nullptr ? binding->references : lifecycle::References{};
 }
 
 void pci_failed(const pci::DeviceInfo& device) {

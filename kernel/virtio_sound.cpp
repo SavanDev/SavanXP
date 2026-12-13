@@ -995,8 +995,9 @@ namespace virtio_sound {
 
 void initialize() {
     pci::DeviceInfo pci_device = {};
-    if (find_device(pci_device)) {
-        (void)start(pci_device);
+    if (find_device(pci_device) && start(pci_device)) {
+        // audio:: keeps every backend that probes.
+        (void)inventory::pci_reference(pci_device, lifecycle::Holder::session);
     }
 }
 

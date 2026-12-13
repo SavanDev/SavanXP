@@ -122,6 +122,9 @@ What it means for a driver:
   `initialize_device` clears its `Device` before claiming, so a
   `fail_device()` after a refusal reports nothing.
 - `pci_holder()` says who holds a function and in what state.
+- `pci_reference()`, `pci_unreference()` and `pci_references()` count who is
+  using a started function, by kind; a stop is refused while any does
+  ([DRIVER_LIFECYCLE.md](DRIVER_LIFECYCLE.md#references)).
 
 - **A driver looking for its device passes over held functions** with
   `pci_available()`, the claim's rule without claiming or logging, and goes on

@@ -1,7 +1,8 @@
 // Host tests of the common part of a driver's start and stop
 // (include/kernel/lifecycle.hpp, docs/kernel/DRIVER_LIFECYCLE.md): what a
-// start acquired is given back in reverse, exactly once, and an injected
-// failure hits one driver at one stage, once.
+// start acquired is given back in reverse, exactly once, an injected failure
+// hits one driver at one stage, once, and a device's holders are counted by
+// kind, never below zero.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -81,10 +82,30 @@ void test_injection() {
 
 } // namespace
 
+void test_references() {
+    lifecycle::References references;
+    check(!references.held() && references.total() == 0, "a started device begins with no holder");
+    check(!references.drop(lifecycle::Holder::session), "no holder to let go");
+    check(references.total() == 0, "a refused drop changes nothing");
+    check(references.take(lifecycle::Holder::session), "a class core takes it");
+    check(references.take(lifecycle::Holder::handle) && references.take(lifecycle::Holder::handle),
+        "two handles take it");
+    check(references.held() && references.total() == 3, "three holders in all");
+    check(references.count(lifecycle::Holder::handle) == 2 && references.count(lifecycle::Holder::request) == 0,
+        "counted by kind");
+    check(!references.drop(lifecycle::Holder::request), "a kind with no holder lets nothing go");
+    check(references.drop(lifecycle::Holder::handle) && references.drop(lifecycle::Holder::handle),
+        "the handles let go");
+    check(!references.drop(lifecycle::Holder::handle), "not more often than they took it");
+    check(references.drop(lifecycle::Holder::session) && !references.held(), "free once the last lets go");
+    check(std::strcmp(lifecycle::holder_name(lifecycle::Holder::callback), "callback") == 0, "each kind is named");
+}
+
 int main() {
     test_unwind();
     test_full();
     test_injection();
+    test_references();
     std::printf("lifecycle-test: %d checks passed\n", g_checks);
     return 0;
 }

@@ -555,6 +555,10 @@ namespace
     {
         inventory::selftest();
     }
+    // Every class core has taken its devices: those of the drivers the
+    // lifecycle self-test named are held, and refuse a stop
+    // (docs/kernel/DRIVER_LIFECYCLE.md#references).
+    lifecycle::run_held_selftest();
     console::printf(
         "handoff: starting %s (%s, root %s)\n",
         init_path,

@@ -661,8 +661,9 @@ namespace ac97 {
 
 void initialize() {
     pci::DeviceInfo controller = {};
-    if (pci::ready() && find_controller(controller)) {
-        (void)start(controller);
+    if (pci::ready() && find_controller(controller) && start(controller)) {
+        // audio:: keeps every backend that probes.
+        (void)inventory::pci_reference(controller, lifecycle::Holder::session);
     }
 }
 

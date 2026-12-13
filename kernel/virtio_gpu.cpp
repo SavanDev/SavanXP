@@ -4001,6 +4001,8 @@ void initialize(const boot::FramebufferInfo& framebuffer) {
     if (!start(pci_device)) {
         return;
     }
+    // display:: scans out from it for good.
+    (void)inventory::pci_reference(pci_device, lifecycle::Holder::session);
 
     // The display from here on: the scanout, the primary surface and the
     // console on it. Not part of start(): see DRIVER_LIFECYCLE.md.

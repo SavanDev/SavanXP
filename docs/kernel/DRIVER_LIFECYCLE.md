@@ -40,7 +40,7 @@ run rather than pass.
 | --- | --- |
 | `start` | Takes the device in stages. Each stage that acquires something records how to give it back; a stage that fails gives back exactly what the stages before it took, last taken first, and the start returns false |
 | `quiesce` | Stops new work, masks the device's interrupts at the device, stops its DMA engines and turns bus mastering off, then **reads all of it back**. It returns true only when the device can neither interrupt nor reach memory |
-| `stop` | `quiesce`, then gives back everything `start` took, in the same reverse order. A device that does not quiesce keeps everything and is listed as `FAILED`: memory it may still write is never freed |
+| `stop` | `quiesce`, then gives back everything `start` took, in the same reverse order. A device that does not quiesce keeps everything and is listed as `FAILED`: memory it may still write is never freed. Asked for from outside the driver (`lifecycle::request_stop`), it is refused while the device has [holders](#references), before the driver is called |
 | `remove`, `recover` | Not defined yet (D5 and later). A driver without them says so; nothing pretends |
 
 A start and a stop leave the inventory in a known state:
@@ -402,6 +402,48 @@ EHCI with two OHCI companions. Then the keyboard behind a full-speed hub
 types `kbd-smoke`'s keys; on the EHCI machines the hub is handed to a
 companion.
 
+## References
+
+A started device is in use while something holds it. The inventory, the
+common device core, counts its holders per PCI function by kind
+(`lifecycle::References`, `lifecycle::Holder`), as the roadmap names them:
+
+| Kind | Who |
+| --- | --- |
+| `handle` | an open handle on the device |
+| `session` | a class core keeping the device: a disk registered with `block::`, a backend `audio::` keeps, the card `nic::` bound, the display, input's devices, `random::`'s source, a controller in `usb::`'s table |
+| `request` | a request queued on the device |
+| `callback` | a callback the device may still run |
+
+A holder takes its reference with `inventory::pci_reference(device, kind)`
+while it uses the device and lets go with `pci_unreference`; a function that
+is not `STARTED` cannot be held, and a kind with no holder lets nothing go.
+`pci_references` reads the count.
+
+**A stop asked for from outside the driver goes through
+`lifecycle::request_stop(subject, device)`**: while the device has any
+holder it returns `busy` and logs `lifecycle: <driver> <bus:slot.fn> is in
+use (...); stop refused`, without calling the driver, so the device works
+as before. With none it is the driver's `stop()`: `stopped`, or `failed`
+when the device did not quiesce. A driver's own paths (a failed start
+unwinding, a function with nothing on it given back) are not requests and
+do not ask.
+
+Today the holders are the class cores, each taking a `session` reference
+on a device it keeps for good: the drivers take it on the core's behalf
+where they hand the device over (`enumerate()` for the disks, the probe
+`nic::`, `audio::`, `input::` and `random::` call, `virtio_gpu::initialize`,
+`usb::hc::add_controller`). None of these cores can give a device back yet,
+so the reference is never dropped and every such device refuses a stop:
+what was a limitation written down below is now enforced. Handles, queued
+requests and callbacks have no holder yet; they come with the consumers
+that need them (D4's requests, D5's removal).
+
+**Waiting is not done.** A stop that would wait for its holders to let go
+needs the caller to park instead of spinning under the kernel lock; it
+comes with the first management action that stops a device in use (D6).
+The snapshot does not show the count yet either.
+
 ## The self-test
 
 One test for every driver written to the contracts
@@ -429,12 +471,24 @@ returns is tested, each left free before the next is looked for:
   stage 2 on (stage 1 fails before the claim, so the device is as it was).
 - Four starts and stops, the third brought up when the driver can be: after
   each stop the pages, the claims and the state are back, the driver is
-  idle, and its vector's chain is one handler shorter.
+  idle, and its vector's chain is one handler shorter. The third is also
+  held: with a `session` reference taken, `request_stop` must be refused
+  with the claims, the free pages and the state as they were; let go, the
+  same request stops it.
 - The device is then taken by its class core as usual, and the scenario
   must pass over it: `netsmoke` for the RTL8139, interrupts included.
 
 The log ends in `lifecycle: selftest passed`, or `lifecycle: selftest failed:
 <driver>: <step>`.
+
+The same option runs a second half once every driver has started and the
+class cores have taken their devices, before `init`
+(`lifecycle::run_held_selftest`): every `STARTED` device of the named
+drivers must have a holder, and `request_stop` on it must be refused with
+the device still started and its claims intact. Each named driver needs at
+least one; the log adds `lifecycle: held selftest passed`. So every
+`lifecycle-*` scenario also proves its class core holds the device, and the
+scenario's own check that the device still works comes after the refusal.
 
 `smoke lifecycle-rtl8139` runs `lifecycle-selftest=rtl8139` on the default machine;
 `smoke lifecycle-rtl8139-iommu` with AMD-Vi translating, where each cycle
@@ -447,11 +501,8 @@ generator was seeded from it. The pure part has `lifecycle-test` on the host.
 
 ## Not covered yet
 
-- **References.** Nothing holds a stopped device: there are no handles,
-  class sessions or queued requests that outlive it, because `nic::` never
-  stops its card. Counting them, and refusing or waiting on a stop while any
-  are held, comes with the first management action that stops a device in
-  use.
+- **References** ([above](#references)): only class sessions hold devices
+  so far, a stop never waits, and the snapshot does not show the count.
 - **The RTL8168**, the one driver left that claims a PCI function. QEMU
   does not emulate it, so it moves when it can be run on a machine. What
   hangs off a started device (the USB devices on a host controller, the
@@ -459,7 +510,8 @@ generator was seeded from it. The pure part has `lifecycle-test` on the host.
 - **Devices a class core holds.** `vblk0`, the ATA, AHCI and NVMe disks, the HD
   Audio codecs, the USB host controllers and the virtio-gpu display stay
   started once `block::`, `audio::`, `usb::` and `display::` take them: none
-  of these cores can give a device back yet. Stopping them needs that, and the display a way to map
+  of these cores can give a device back yet, so their reference stays and a
+  stop is refused. Stopping them needs that, and the display a way to map
   and unmap surfaces without growing the kernel's mapping window.
 - **IOMMU interrupt entries.** `iommu::allow_interrupt` has no counterpart:
   an MSI-X vector a stopped device was allowed stays allowed in the

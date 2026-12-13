@@ -38,6 +38,22 @@ struct Subject {
     uint8_t (*vector)(const pci::DeviceInfo& device);
 };
 
+// What came of a stop asked for from outside the driver.
+enum class StopResult {
+    stopped,
+    // Refused: the device has holders (docs/kernel/DRIVER_LIFECYCLE.md#references).
+    // The driver was not called; the device works as before.
+    busy,
+    // The driver's stop failed: the device did not quiesce, kept what it
+    // took and is listed FAILED.
+    failed,
+};
+
+// A stop as anything but the driver itself asks for it: refused, before the
+// driver is called, while the inventory counts any holder of the device.
+// Waiting for the holders to let go is not done yet.
+StopResult request_stop(const Subject& subject, const pci::DeviceInfo& device);
+
 // Boot option `lifecycle-selftest=<driver>[,<driver>...]`, run right after
 // the inventory, before any class core takes a device. Each named driver
 // must have at least one device to test, and every one must pass; the log
@@ -45,5 +61,13 @@ struct Subject {
 // with the driver and the step. Every device is left free for its class
 // core to take as usual.
 void run_boot_selftest(const char* names, size_t length);
+
+// The same boot option's second half, once every driver has started and
+// every class core has taken its devices: each started device of the named
+// drivers must have a holder, and a stop asked for must be refused with the
+// device left as it was. Logs `lifecycle: held selftest passed` or
+// `lifecycle: selftest failed: <driver>: ...`. Nothing when the option was
+// not given.
+void run_held_selftest();
 
 } // namespace lifecycle

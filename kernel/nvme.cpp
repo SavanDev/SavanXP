@@ -1022,6 +1022,8 @@ void enumerate() {
             !start(info)) {
             continue;
         }
+        // block:: holds the controller and its namespaces for good.
+        (void)inventory::pci_reference(info, lifecycle::Holder::session);
         Controller& controller = *controller_of(info);
         for (size_t disk_index = 0; disk_index < controller.disk_count; ++disk_index) {
             Disk& disk = controller.disks[disk_index];

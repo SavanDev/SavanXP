@@ -693,6 +693,9 @@ void initialize(const boot::FramebufferInfo& framebuffer) {
     while (find_device(skipped, pci_device)) {
         if (!start(pci_device)) {
             ++skipped;
+        } else {
+            // input:: polls it for good.
+            (void)inventory::pci_reference(pci_device, lifecycle::Holder::session);
         }
     }
 

@@ -43,6 +43,47 @@ const char* Acquired::stage(size_t index) const {
     return index < count_ ? steps_[index].stage : nullptr;
 }
 
+const char* holder_name(Holder holder) {
+    switch (holder) {
+    case Holder::handle: return "handle";
+    case Holder::session: return "session";
+    case Holder::request: return "request";
+    case Holder::callback: return "callback";
+    }
+    return "?";
+}
+
+bool References::take(Holder holder) {
+    const size_t kind = static_cast<size_t>(holder);
+    if (kind >= kHolderKinds || counts_[kind] == UINT32_MAX) {
+        return false;
+    }
+    ++counts_[kind];
+    return true;
+}
+
+bool References::drop(Holder holder) {
+    const size_t kind = static_cast<size_t>(holder);
+    if (kind >= kHolderKinds || counts_[kind] == 0) {
+        return false;
+    }
+    --counts_[kind];
+    return true;
+}
+
+uint32_t References::count(Holder holder) const {
+    const size_t kind = static_cast<size_t>(holder);
+    return kind < kHolderKinds ? counts_[kind] : 0;
+}
+
+uint64_t References::total() const {
+    uint64_t total = 0;
+    for (uint32_t count : counts_) {
+        total += count;
+    }
+    return total;
+}
+
 void inject_failure(const char* driver, unsigned stage) {
     g_injected_driver = stage != 0 ? driver : nullptr;
     g_injected_stage = stage;

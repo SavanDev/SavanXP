@@ -425,6 +425,8 @@ void enumerate() {
     if (!find_device(pci_device) || !start(pci_device)) {
         return;
     }
+    // block:: holds vblk0 for good.
+    (void)inventory::pci_reference(pci_device, lifecycle::Holder::session);
 
     g_identity.full_sectors = g_capacity_sectors;
     (void)block::register_device(kOps, nullptr, static_cast<uint32_t>(g_capacity_sectors), !g_read_only, "vblk0",

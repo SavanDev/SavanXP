@@ -734,6 +734,8 @@ void enumerate() {
             !start(hba)) {
             continue;
         }
+        // block:: holds the HBA and its disks for good.
+        (void)inventory::pci_reference(hba, lifecycle::Holder::session);
         Controller& controller = *controller_of(hba);
         for (size_t disk_index = 0; disk_index < controller.disk_count; ++disk_index) {
             Disk& disk = controller.disks[disk_index];

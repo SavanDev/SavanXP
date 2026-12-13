@@ -131,7 +131,34 @@ bool run_device(const lifecycle::Subject& subject, const pci::DeviceInfo& device
         if (cycle == kBroughtUpCycle && subject.bring_up != nullptr && !subject.bring_up(device)) {
             return fail(subject, "the device did not come up");
         }
-        if (!subject.stop(device)) {
+        if (cycle == kBroughtUpCycle) {
+            // Held, as a class core would hold it: a stop asked for is
+            // refused before the driver sees it, and nothing of the device
+            // changes. Let go, the same request stops it.
+            const size_t claims = inventory::pci_claim_count(device);
+            const uint64_t pages = memory::free_page_count();
+            if (!inventory::pci_reference(device, lifecycle::Holder::session)) {
+                return fail(subject, "a started device could not be held");
+            }
+            if (lifecycle::request_stop(subject, device) != lifecycle::StopResult::busy) {
+                return fail(subject, "a held device was stopped");
+            }
+            const char* holder = nullptr;
+            uint32_t state = 0;
+            uint32_t reason = 0;
+            if (inventory::pci_claim_count(device) != claims || memory::free_page_count() != pages ||
+                !inventory::pci_holder(device, holder, state, reason) || state != SXN_DEVICE_STARTED ||
+                subject.idle(device)) {
+                return fail(subject, "a refused stop touched the device");
+            }
+            if (!inventory::pci_unreference(device, lifecycle::Holder::session) ||
+                inventory::pci_references(device).held()) {
+                return fail(subject, "the holder could not let go");
+            }
+            if (lifecycle::request_stop(subject, device) != lifecycle::StopResult::stopped) {
+                return fail(subject, "the device did not stop once let go");
+            }
+        } else if (!subject.stop(device)) {
             return fail(subject, "the device did not stop");
         }
         if (vector != 0 && arch::interrupt_handler_count(vector) != static_cast<uint8_t>(handlers - 1)) {
@@ -162,6 +189,10 @@ bool run(const lifecycle::Subject& subject) {
     return tested != 0 || fail(subject, "no device to test with");
 }
 
+// The names the boot option gave, kept for run_held_selftest().
+char g_names[128] = {};
+size_t g_names_length = 0;
+
 const lifecycle::Subject* subject_named(const char* name, size_t length) {
     for (const Entry& entry : kSubjects) {
         if (strlen(entry.name) == length && memcmp(entry.name, name, length) == 0) {
@@ -175,7 +206,75 @@ const lifecycle::Subject* subject_named(const char* name, size_t length) {
 
 namespace lifecycle {
 
+StopResult request_stop(const Subject& subject, const pci::DeviceInfo& device) {
+    const References references = inventory::pci_references(device);
+    if (references.held()) {
+        console::printf("lifecycle: %s %x:%x.%u is in use (%u handles, %u sessions, %u requests, %u callbacks); "
+                        "stop refused\n",
+            subject.driver, static_cast<unsigned>(device.bus), static_cast<unsigned>(device.slot),
+            static_cast<unsigned>(device.function), static_cast<unsigned>(references.count(Holder::handle)),
+            static_cast<unsigned>(references.count(Holder::session)),
+            static_cast<unsigned>(references.count(Holder::request)),
+            static_cast<unsigned>(references.count(Holder::callback)));
+        return StopResult::busy;
+    }
+    return subject.stop(device) ? StopResult::stopped : StopResult::failed;
+}
+
+void run_held_selftest() {
+    if (g_names_length == 0) {
+        return;
+    }
+    size_t begin = 0;
+    while (begin <= g_names_length) {
+        size_t end = begin;
+        while (end < g_names_length && g_names[end] != ',') {
+            ++end;
+        }
+        const Subject* subject = subject_named(g_names + begin, end - begin);
+        if (subject == nullptr) {
+            return;
+        }
+        size_t checked = 0;
+        for (size_t index = 0; index < pci::device_count(); ++index) {
+            pci::DeviceInfo device = {};
+            const char* holder = nullptr;
+            uint32_t state = 0;
+            uint32_t reason = 0;
+            if (!pci::device_info(index, device) || !inventory::pci_holder(device, holder, state, reason) ||
+                strcmp(holder, subject->driver) != 0 || state != SXN_DEVICE_STARTED) {
+                continue;
+            }
+            if (!inventory::pci_references(device).held()) {
+                (void)fail(*subject, "a started device has no holder");
+                return;
+            }
+            const size_t claims = inventory::pci_claim_count(device);
+            if (request_stop(*subject, device) != StopResult::busy) {
+                (void)fail(*subject, "a device its class core holds was stopped");
+                return;
+            }
+            if (!inventory::pci_holder(device, holder, state, reason) || state != SXN_DEVICE_STARTED ||
+                inventory::pci_claim_count(device) != claims) {
+                (void)fail(*subject, "a refused stop touched the device");
+                return;
+            }
+            ++checked;
+        }
+        if (checked == 0) {
+            (void)fail(*subject, "no started device to check");
+            return;
+        }
+        begin = end + 1;
+    }
+    console::write_line("lifecycle: held selftest passed");
+}
+
 void run_boot_selftest(const char* names, size_t length) {
+    g_names_length = length < sizeof(g_names) ? length : 0;
+    if (g_names_length != 0) {
+        memcpy(g_names, names, g_names_length);
+    }
     bool passed = length != 0;
     if (!passed) {
         console::write_line("lifecycle: selftest failed: lifecycle-selftest names no driver");

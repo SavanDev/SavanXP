@@ -607,6 +607,10 @@ bool stop() {
 bool probe() {
     pci::DeviceInfo card = {};
     g_present = find_card(card) && start(card);
+    if (g_present) {
+        // nic:: binds the first card that probes and keeps it for good.
+        (void)inventory::pci_reference(card, lifecycle::Holder::session);
+    }
     return g_present;
 }
 

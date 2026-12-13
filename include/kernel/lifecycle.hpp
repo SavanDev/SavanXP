@@ -2,7 +2,8 @@
 
 // What every driver's start and stop share (docs/kernel/DRIVER_LIFECYCLE.md):
 // a record of what a start acquired, given back in reverse when the start
-// fails or the device stops, and failure injection at each stage of a start.
+// fails or the device stops, failure injection at each stage of a start, and
+// the count of who is using a started device.
 // No hardware access and no kernel state beyond the injection, so the host
 // tests compile it as the kernel does.
 
@@ -41,6 +42,37 @@ private:
     };
     Step steps_[kMaxSteps] = {};
     size_t count_ = 0;
+};
+
+// Who can hold a started device, and so keep it from stopping: an open
+// handle, a class core's session (a disk registered with block::, a stream,
+// a controller in usb::'s table), a request queued on it, a callback it may
+// still run. docs/kernel/DRIVER_LIFECYCLE.md#references.
+enum class Holder : uint8_t {
+    handle,
+    session,
+    request,
+    callback,
+};
+constexpr size_t kHolderKinds = 4;
+// "handle", "session", "request", "callback".
+const char* holder_name(Holder holder);
+
+// How many of each hold one device. A device with any is in use: a stop is
+// refused until each holder has let go.
+class References {
+public:
+    // False, and nothing counted, past UINT32_MAX holders of one kind.
+    bool take(Holder holder);
+    // False, and nothing changes, when that kind has no holder to let go:
+    // a release with no matching take is the caller's bug, not a count.
+    bool drop(Holder holder);
+    uint32_t count(Holder holder) const;
+    uint64_t total() const;
+    bool held() const { return total() != 0; }
+
+private:
+    uint32_t counts_[kHolderKinds] = {};
 };
 
 // The next start of `driver` fails at stage `stage`, counting from 1; 0

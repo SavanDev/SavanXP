@@ -818,8 +818,10 @@ bool probe() {
     if (!pci::ready() || !timer::monotonic_ns()) return false;
     for (size_t index = 0; index < pci::device_count(); ++index) {
         pci::DeviceInfo dev;
-        if (pci::device_info(index,dev) && is_controller(dev) && inventory::pci_available(dev,kDriverName))
-            (void)start(dev);
+        // audio:: keeps every codec published, so it holds the controller.
+        if (pci::device_info(index,dev) && is_controller(dev) && inventory::pci_available(dev,kDriverName) &&
+            start(dev))
+            (void)inventory::pci_reference(dev,lifecycle::Holder::session);
     }
     return any_device();
 }

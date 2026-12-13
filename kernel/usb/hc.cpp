@@ -59,6 +59,9 @@ bool add_controller(const ControllerOps& ops, uint8_t local, const pci::DeviceIn
     g_controllers[g_count].pci_function = info.function;
     ++g_count;
     inventory::pci_started(info);
+    // In the table for good: usb:: cannot take a controller back yet
+    // (docs/kernel/DRIVER_LIFECYCLE.md#references).
+    (void)inventory::pci_reference(info, lifecycle::Holder::session);
     return true;
 }
 

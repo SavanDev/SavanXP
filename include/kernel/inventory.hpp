@@ -13,6 +13,7 @@
 
 #include "abi/savanxp_native_abi.h"
 #include "kernel/inventory_rules.hpp"
+#include "kernel/lifecycle.hpp"
 
 namespace pci {
 struct DeviceInfo;
@@ -87,6 +88,16 @@ void pci_name(const pci::DeviceInfo& device, const char* name);
 // Every unclaimed function of this class and subclass was kept from its
 // drivers by a boot option (`nousb`).
 void pci_boot_option(uint8_t class_code, uint8_t subclass);
+// Who is using a started function (docs/kernel/DRIVER_LIFECYCLE.md#references):
+// each holder counts itself while it uses the function, and a stop is
+// refused while any does. False, and nothing counted, when the function is
+// not STARTED: nobody can come to hold a device that is not working.
+bool pci_reference(const pci::DeviceInfo& device, lifecycle::Holder holder);
+// The holder lets go. False, and nothing changes, when no holder of that
+// kind holds it.
+bool pci_unreference(const pci::DeviceInfo& device, lifecycle::Holder holder);
+// Its holders; none for a function that was not scanned.
+lifecycle::References pci_references(const pci::DeviceInfo& device);
 // The id of the function at bus:slot.function; 0 when it was not scanned.
 uint32_t pci_id(uint8_t bus, uint8_t slot, uint8_t function);
 

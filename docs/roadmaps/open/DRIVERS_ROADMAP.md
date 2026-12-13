@@ -8,7 +8,8 @@
 > instances per driver, resource claims, and the start/quiesce/stop contracts
 > ([DRIVER_LIFECYCLE.md](../../kernel/DRIVER_LIFECYCLE.md)) with the RTL8139,
 > the AC'97, every virtio driver, ATA, AHCI, NVMe, HD Audio and the four USB
-> host controllers on them; the RTL8168, references,
+> host controllers on them, and a stop refused while a device has holders;
+> the RTL8168, the rest of the references,
 > `remove` and `recover` are still open ([D3](#d3--instance-binding-resources-and-lifecycle)).
 > D4-D7 are planned, not implemented. The application is a SUN program
 > inspired by Windows XP's Device Manager; it does not depend on the Win32
@@ -248,7 +249,13 @@ guarantee that none runs afterwards; the RTL8139 is the first driver on them
    claim a PCI function only the RTL8168 is left: QEMU does not emulate it,
    so its move waits for a machine to run it on.
 2. References held by handles, class sessions, queued operations and
-   callbacks, so a stop can refuse or wait while a device is in use.
+   callbacks, so a stop can refuse or wait while a device is in use. First
+   slice done: the inventory counts each function's holders by kind,
+   `lifecycle::request_stop` refuses a stop while any holds it, and every
+   class core holds the devices it keeps (a `session`); the self-test
+   checks both ([References](../../kernel/DRIVER_LIFECYCLE.md#references)).
+   Still open: holders for handles, queued requests and callbacks, a stop
+   that waits, and the count in the snapshot.
 3. `remove` (surprise removal, with D5) and `recover`.
 
 **The design the slices above follow; builds on D1, independent of the D2

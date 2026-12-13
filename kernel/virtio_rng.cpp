@@ -217,7 +217,12 @@ namespace virtio_rng {
 
 bool initialize() {
     pci::DeviceInfo pci_device = {};
-    return find_device(pci_device) && start(pci_device);
+    if (!find_device(pci_device) || !start(pci_device)) {
+        return false;
+    }
+    // random:: draws from it for the rest of the boot.
+    (void)inventory::pci_reference(pci_device, lifecycle::Holder::session);
+    return true;
 }
 
 const lifecycle::Subject& lifecycle_subject() { return kSubject; }

@@ -38,6 +38,10 @@ changes not released yet; each released version has its own file in
 - **POSIX programs resolve host names: `getaddrinfo`, `gethostbyname` and `<netdb.h>` (SDK 2.1).** IPv4, numeric
   services, `localhost` without a question, the system DNS server or `SAVANXP_DNS_SERVER`; same wire module as SUN's
   `sxndns`. The Xash3D port resolves names through it. Scenario `posix-dns`. See `docs/net/NETWORKING.md`.
+- **A stop asked for from outside a driver is refused while the device is in use:** the inventory counts each PCI
+  function's holders (handles, class sessions, requests, callbacks; `inventory::pci_reference`), every class core holds
+  the devices it keeps, and `lifecycle::request_stop` refuses with `stop refused`. `lifecycle-selftest` checks both.
+  See [`docs/kernel/DRIVER_LIFECYCLE.md`](docs/kernel/DRIVER_LIFECYCLE.md#references).
 
 ### Changed
 
