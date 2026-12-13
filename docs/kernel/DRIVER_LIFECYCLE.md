@@ -19,7 +19,7 @@ the inventory's ownership and claims ([DEVICE_INVENTORY.md](DEVICE_INVENTORY.md)
 | `virtio-sound` | transport, features, queues, driver ok, streams, events | a stream playing silence | `lifecycle-virtio-sound` |
 | `virtio-input` | transport, classify, features, ranges, queue, driver ok; tablet and keyboard each | none | `lifecycle-virtio-input` (`--virtio`) |
 | `virtio-gpu` | transport, features, interrupt (MSI-X), queues, driver ok (INTx fallback), capset | `GET_DISPLAY_INFO` through the control queue | `lifecycle-virtio-gpu` (`--virtio`) |
-| `ahci` | claim, registers, controller, buffers, ports; each HBA | sector 0 of every disk read | `lifecycle-ahci` (two HBAs) |
+| `ahci` | claim, registers, controller, buffers, ports; each HBA | sector 0 of every disk read; an HBA with no disk fails it | `lifecycle-ahci` (two HBAs) |
 | `nvme` | claim, registers, buffers, admin queue, I/O queue, namespaces; each controller | sector 0 of every namespace read | `lifecycle-nvme` (`disk_bus="nvme"`) |
 | `ata` | claim, ports, drives; the PCI IDE function owning the legacy ports | sector 0 of every drive read | `lifecycle-ata` (`disk_bus="pci-ide"`) |
 | `xhci` | claim, registers, controller, memory, running; each controller | microframe index advancing, a No Op answered, root ports with a device reset | `lifecycle-xhci` |
@@ -481,10 +481,24 @@ from under its sessions. Taking it back first is the class core's part, and
 comes with the management action that recovers a device in use (D6). So
 today, outside the self-test, nothing recovers a device.
 
-**Drivers with `recover`:** the RTL8139, whose reset is `CR.RST` (every
-register back to its power-on value, receive and transmit off, the
-interrupt mask cleared). The others move to it one at a time, as they moved
-to start and stop; until then `request_recover` answers `unsupported`.
+**Drivers with `recover`:** every driver on the contracts. Each one's reset:
+
+| Driver | Reset |
+| --- | --- |
+| RTL8139 | `CR.RST`: every register back to its power-on value, receive and transmit off, the interrupt mask cleared |
+| virtio (rng, net, blk, sound, input, gpu) | the device reset (status 0, read back), which is the strongest a virtio device has. `virtio_pci::reset_device` runs it whether or not the device already reads as quiet; `quiesce_device` leaves a device that did not read back `ready`, so the next try resets it again |
+| AC'97 | `GLOB_CNT`'s cold reset held (the AC-link and the codec); the quiesce then resets the PCM out engine's registers (`CR.RR`). `start()` lets the cold reset go |
+| ATA | SRST on each channel with nIEN set, then a bounded wait for BSY to clear |
+| AHCI | `GHC.HR`, read back within a second (AHCI 1.3.1, 10.4.3). It spins every port down and clears `PxSIG`; `start()` does not count on the firmware for either: it spins each port up and takes the signature with FIS receive on (10.1.1, 10.1.2) |
+| NVMe | `CC.EN` cleared even if the controller never became ready (a controller reset), with no shutdown asked of it |
+| HD Audio | `GCTL.CRST` cleared and read back. No verb goes to the codecs first: a controller that did not quiesce may not carry them. `start()` takes it out of reset |
+| UHCI | `USBCMD.HCRESET` |
+| OHCI | `HcCommandStatus.HCR` |
+| EHCI | Run off and halted, then `USBCMD.HCRESET` |
+| xHCI | Run off and halted, then `USBCMD.HCRST` and the wait for `CNR` to clear |
+
+A USB controller brought back is started outside `hc.cpp`'s table, like any
+controller its holder let go of: only one no holder holds can be recovered.
 
 `lifecycle::inject_quiesce_failure(driver)` makes the next quiesce of that
 driver report the device not quiet, once; a driver with `recover` asks
@@ -526,7 +540,8 @@ returns is tested, each left free before the next is looked for:
   injected quiesce failure) and must be `FAILED` with its claims and pages
   kept; recover is refused while it is held; let go, a recover whose
   quiesce fails again (injected) keeps everything, and the next one brings
-  it back `STARTED`; a stop then leaves nothing behind. The log line of the
+  it back `STARTED`, and its `bring_up`, when it has one, must work again;
+  a stop then leaves nothing behind. The log line of the
   device adds `recovered from a failed stop`.
 - The device is then taken by its class core as usual, and the scenario
   must pass over it: `netsmoke` for the RTL8139, interrupts included.

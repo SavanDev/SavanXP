@@ -3929,7 +3929,7 @@ bool stop() {
         return true;
     }
     g_ready = false;
-    if (!virtio_pci::quiesce_device(g_device)) {
+    if (!virtio_pci::quiesce_device(g_device) || lifecycle::quiesce_injected(kDriverName)) {
         console::write_line("virtio-gpu: the device did not reset; it keeps its queues");
         inventory::pci_failed(g_device.pci_device);
         return false;
@@ -3938,6 +3938,25 @@ bool stop() {
     g_started = false;
     reset_runtime();
     return true;
+}
+
+// A device listed FAILED with everything kept
+// (docs/kernel/DRIVER_LIFECYCLE.md#recover): the virtio reset again, which
+// is the strongest the device has, read back. Quiet, everything is given
+// back and the device started anew; still not quiet, it keeps it all.
+bool recover(const pci::DeviceInfo& pci_device) {
+    if (!g_started) {
+        return false;
+    }
+    if (!virtio_pci::reset_device(g_device) || lifecycle::quiesce_injected(kDriverName)) {
+        console::write_line("virtio-gpu: the device is still not reset; it keeps its queues");
+        inventory::pci_failed(g_device.pci_device);
+        return false;
+    }
+    g_acquired.unwind();
+    g_started = false;
+    reset_runtime();
+    return start(pci_device);
 }
 
 bool idle() {
@@ -3984,6 +4003,7 @@ const lifecycle::Subject kSubject = {
     &subject_stop,
     &subject_idle,
     &subject_vector,
+    &recover,
 };
 
 } // namespace

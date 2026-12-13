@@ -11,6 +11,7 @@
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/string.hpp"
+#include "kernel/timer.hpp"
 #include "kernel/vmm.hpp"
 
 namespace {
@@ -35,6 +36,7 @@ constexpr uint32_t kHbaBohc = 0x28;
 constexpr uint32_t kCapS64a = 1u << 31;
 constexpr uint32_t kGhcAhciEnable = 1u << 31;
 constexpr uint32_t kGhcInterruptEnable = 1u << 1;
+constexpr uint32_t kGhcHbaReset = 1u << 0;
 constexpr uint32_t kCap2BiosHandoff = 1u << 0;
 constexpr uint32_t kBohcBiosOwned = 1u << 0;
 constexpr uint32_t kBohcOsOwned = 1u << 1;
@@ -70,6 +72,7 @@ constexpr uint8_t kTfdDrq = 1u << 3;
 constexpr uint8_t kTfdBsy = 1u << 7;
 
 constexpr uint32_t kSstsDetPresent = 3;
+constexpr uint32_t kSstsDetNoPhy = 1;
 constexpr uint32_t kSigSataDisk = 0x00000101u;
 
 // ATA commands. All data commands use 48-bit LBA.
@@ -349,11 +352,33 @@ void abandon_port(volatile uint8_t* port, uint8_t port_index, memory::PageAlloca
     (void)memory::free_allocation(port_memory);
 }
 
-// Points the port at our command list and FIS area, and starts it. Returns
+// True once `offset` reads other than `value`, false at the deadline.
+bool wait_change(volatile uint8_t* port, uint32_t offset, uint32_t mask, uint32_t value, uint64_t timeout_ns) {
+    const uint64_t deadline = timer::monotonic_ns() + timeout_ns;
+    while ((read_reg(port, offset) & mask) == value) {
+        if (timer::monotonic_ns() >= deadline) {
+            return false;
+        }
+        arch::cpu_relax();
+    }
+    return true;
+}
+
+// Spins the port up, points it at our command list and FIS area, takes the
+// signature, and starts it. The link and the signature are not left to the
+// firmware: after an HBA reset (recover) the port is spun down and PxSIG
+// reads all ones until the device's first D2H FIS arrives, which the HBA
+// only takes with FIS receive on (AHCI 1.3.1, 10.1.1 and 10.1.2). Returns
 // false for anything that is not a SATA disk ready to take commands.
 bool bring_up_port(Controller& controller, uint8_t port_index, size_t disk_number, Disk& disk) {
     volatile uint8_t* port = controller.abar + kPortBase + static_cast<uint32_t>(port_index) * kPortStride;
-    if ((read_reg(port, kPxSsts) & 0x0fu) != kSstsDetPresent || read_reg(port, kPxSig) != kSigSataDisk) {
+    write_reg(port, kPxCmd, read_reg(port, kPxCmd) | kCmdSpinUp | kCmdPowerOn);
+    // A device seen with no link yet (DET 1) gets 10 ms to establish one; a
+    // port with nothing behind it (DET 0) is not waited for.
+    if ((read_reg(port, kPxSsts) & 0x0fu) == kSstsDetNoPhy) {
+        (void)wait_change(port, kPxSsts, 0x0fu, kSstsDetNoPhy, 10000000ull);
+    }
+    if ((read_reg(port, kPxSsts) & 0x0fu) != kSstsDetPresent) {
         return false;
     }
     if (!stop_port(port)) {
@@ -379,7 +404,12 @@ bool bring_up_port(Controller& controller, uint8_t port_index, size_t disk_numbe
     write_reg(port, kPxIe, 0);
     write_reg(port, kPxSerr, 0xffffffffu);
     write_reg(port, kPxIs, 0xffffffffu);
-    write_reg(port, kPxCmd, read_reg(port, kPxCmd) | kCmdSpinUp | kCmdPowerOn);
+    write_reg(port, kPxCmd, read_reg(port, kPxCmd) | kCmdFisReceiveEnable);
+    (void)wait_change(port, kPxSig, 0xffffffffu, 0xffffffffu, 500000000ull);
+    if (read_reg(port, kPxSig) != kSigSataDisk) {
+        abandon_port(port, port_index, port_memory);
+        return false;
+    }
     if (!start_port(port)) {
         console::printf("ahci: port %u does not start\n", static_cast<unsigned>(port_index));
         abandon_port(port, port_index, port_memory);
@@ -513,7 +543,7 @@ bool quiesce(Controller& controller) {
     set_bus_master(controller.pci, false);
     const uint16_t command = pci::read_config_u16(controller.pci.bus, controller.pci.slot,
         controller.pci.function, kPciCommandOffset);
-    return quiet && (command & kPciCommandBusMaster) == 0;
+    return quiet && (command & kPciCommandBusMaster) == 0 && !lifecycle::quiesce_injected(kDriverName);
 }
 
 Controller* controller_of(const pci::DeviceInfo& hba) {
@@ -672,6 +702,34 @@ bool stop(const pci::DeviceInfo& hba) {
     return true;
 }
 
+// An HBA listed FAILED with everything kept
+// (docs/kernel/DRIVER_LIFECYCLE.md#recover): its own reset (GHC.HR, which
+// stops every port's engines and puts the HBA's registers back to their
+// power-on values), a bounded wait for it to read back 0, then quiesce read
+// back. Quiet, everything is given back and the HBA started anew; still not
+// quiet, it keeps it all.
+bool recover(const pci::DeviceInfo& hba) {
+    Controller* controller = controller_of(hba);
+    if (controller == nullptr || !controller->started) {
+        return false;
+    }
+    write_reg(controller->abar, kHbaGhc, read_reg(controller->abar, kHbaGhc) | kGhcHbaReset);
+    // AHCI 1.3.1, 10.4.3: the HBA clears HR within a second.
+    const uint64_t deadline = timer::monotonic_ns() + 1000000000ull;
+    while ((read_reg(controller->abar, kHbaGhc) & kGhcHbaReset) != 0 && timer::monotonic_ns() < deadline) {
+        arch::cpu_relax();
+    }
+    if (!quiesce(*controller)) {
+        console::write_line("ahci: the HBA is still not quiet after its reset; it keeps its pages");
+        inventory::pci_failed(hba);
+        return false;
+    }
+    controller->acquired.unwind();
+    controller->started = false;
+    controller->in_use = false;
+    return start(hba);
+}
+
 bool idle(const pci::DeviceInfo& hba) {
     return controller_of(hba) == nullptr;
 }
@@ -695,10 +753,11 @@ bool find_hba(size_t nth, pci::DeviceInfo& found) {
     return false;
 }
 
-// Sector 0 of every disk the HBA found, read as block:: would.
+// Sector 0 of every disk the HBA found, read as block:: would. An HBA that
+// found none has nothing to come up: the self-test runs on HBAs with disks.
 bool bring_up(const pci::DeviceInfo& hba) {
     Controller* controller = controller_of(hba);
-    if (controller == nullptr) {
+    if (controller == nullptr || controller->disk_count == 0) {
         return false;
     }
     static uint8_t sector[block::kSectorSize];
@@ -719,6 +778,7 @@ const lifecycle::Subject kSubject = {
     &stop,
     &idle,
     nullptr,
+    &recover,
 };
 
 // Every AHCI function no other driver holds, each started with its own ports

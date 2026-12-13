@@ -176,9 +176,10 @@ bool initialize_device(const pci::DeviceInfo& pci_device, bool require_device_cf
 }
 
 bool quiesce_device(Device& device) {
-    if (!device.ready) {
-        return true;
-    }
+    return !device.ready || reset_device(device);
+}
+
+bool reset_device(Device& device) {
     // A reset stops every queue: the device uses no buffer after it reads
     // back 0 (virtio 1.x, 2.4 and 4.1.4.3.2).
     common_cfg(device)->device_status = 0;
@@ -193,8 +194,11 @@ bool quiesce_device(Device& device) {
         static_cast<uint16_t>(command & ~kPciCommandBusMaster));
     const bool no_master = (pci::read_config_u16(pci_device.bus, pci_device.slot, pci_device.function,
         kPciCommandOffset) & kPciCommandBusMaster) == 0;
-    device.ready = false;
-    return reset && no_master;
+    const bool quiet = reset && no_master;
+    if (quiet) {
+        device.ready = false;
+    }
+    return quiet;
 }
 
 void release_device(Device& device, const char* driver, bool failed) {

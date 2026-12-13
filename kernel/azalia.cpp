@@ -578,7 +578,7 @@ bool quiesce(Controller& c) {
     if (!quiet) return false;
     for (Device& d : g_devices)
         if (d.in_use && d.ctrl == &c) { d.playback_dma_stopped = d.capture_dma_stopped = true; d.prepared = d.capture_prepared = false; }
-    return !(pci_command(c.pci)&kPciCommandBusMaster);
+    return !(pci_command(c.pci)&kPciCommandBusMaster) && !lifecycle::quiesce_injected(kDriverName);
 }
 
 // Every codec on the controller with an analog path, each in a free device
@@ -769,6 +769,35 @@ bool stop(const pci::DeviceInfo& dev) {
     return true;
 }
 
+// A controller listed FAILED with everything kept
+// (docs/kernel/DRIVER_LIFECYCLE.md#recover): its own reset (GCTL.CRST
+// cleared and read back, which halts every stream and the command rings and
+// puts the registers back to their power-on values; start() takes it out of
+// reset), then quiesce read back. No verb is sent to the codecs first: a
+// controller that did not quiesce may not carry them. Quiet, everything is
+// given back and the controller started anew; still not quiet, it keeps it
+// all.
+bool recover(const pci::DeviceInfo& dev) {
+    Controller* c = controller_of(dev);
+    if (!c || !c->started) return false;
+    for (Device& d : g_devices) {
+        if (!d.in_use || d.ctrl != c) continue;
+        d.prepared = d.capture_prepared = false;
+        d.playback_dma_stopped = d.capture_dma_stopped = true;
+    }
+    mmio_write(c,HDA_GCTL,mmio_read(c,HDA_GCTL,4)&~HDA_GCTL_CRST,4);
+    for (unsigned i = 0; i < 5000 && (mmio_read(c,HDA_GCTL,4)&HDA_GCTL_CRST); ++i) delay_us(c,10);
+    if (!quiesce(*c)) {
+        console::write_line("azalia: the controller is still not quiet after its reset; it keeps its buffers");
+        inventory::pci_failed(dev);
+        return false;
+    }
+    c->acquired.unwind();
+    c->started = false;
+    c->in_use = false;
+    return start(dev);
+}
+
 bool idle(const pci::DeviceInfo& dev) {
     if (controller_of(dev)) return false;
     for (const Device& d : g_devices)
@@ -809,6 +838,7 @@ const lifecycle::Subject kSubject = {
     &stop,
     &idle,
     nullptr,
+    &recover,
 };
 
 // Every HD Audio function no other driver holds, started in PCI scan order.

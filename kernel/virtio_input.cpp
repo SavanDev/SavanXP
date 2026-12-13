@@ -586,7 +586,7 @@ bool stop(const pci::DeviceInfo& pci_device) {
         return true;
     }
     *role->ready = false;
-    if (!virtio_pci::quiesce_device(*role->device)) {
+    if (!virtio_pci::quiesce_device(*role->device) || lifecycle::quiesce_injected(kDriverName)) {
         console::printf("virtio-input: the %s did not reset; it keeps its queue\n", role->name);
         inventory::pci_failed(pci_device);
         return false;
@@ -594,6 +594,26 @@ bool stop(const pci::DeviceInfo& pci_device) {
     role->acquired.unwind();
     role->started = false;
     return true;
+}
+
+// A function listed FAILED with everything kept
+// (docs/kernel/DRIVER_LIFECYCLE.md#recover): the virtio reset again, which
+// is the strongest the device has, read back. Quiet, everything is given
+// back and the function started anew, finding its role again; still not
+// quiet, it keeps it all.
+bool recover(const pci::DeviceInfo& pci_device) {
+    Role* role = role_of(pci_device);
+    if (role == nullptr) {
+        return false;
+    }
+    if (!virtio_pci::reset_device(*role->device) || lifecycle::quiesce_injected(kDriverName)) {
+        console::printf("virtio-input: the %s is still not reset; it keeps its queue\n", role->name);
+        inventory::pci_failed(pci_device);
+        return false;
+    }
+    role->acquired.unwind();
+    role->started = false;
+    return start(pci_device);
 }
 
 bool idle(const pci::DeviceInfo& pci_device) {
@@ -610,6 +630,7 @@ const lifecycle::Subject kSubject = {
     &stop,
     &idle,
     nullptr,
+    &recover,
 };
 
 void poll_pointer_queue() {

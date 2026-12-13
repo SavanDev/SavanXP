@@ -595,7 +595,16 @@ bool quiesce() {
     const bool stopped = (in8(static_cast<uint16_t>(g_nabm_base + kPoCr)) & kCrRunPause) == 0;
     const bool halted = (in16(static_cast<uint16_t>(g_nabm_base + kPoSr)) & kSrDmaHalted) != 0;
     const bool no_master = (pci_command() & kPciCommandBusMaster) == 0;
-    return stopped && halted && no_master;
+    return stopped && halted && no_master && !lifecycle::quiesce_injected(kDriverName);
+}
+
+// Everything start() took given back, and what a stream leaves behind.
+void forget() {
+    g_acquired.unwind();
+    g_started = false;
+    g_head = 0;
+    g_tail = 0;
+    g_in_flight = 0;
 }
 
 // Quiet, then everything start() took given back. A controller that will
@@ -610,12 +619,33 @@ bool stop() {
         inventory::pci_failed(g_pci);
         return false;
     }
-    g_acquired.unwind();
-    g_started = false;
-    g_head = 0;
-    g_tail = 0;
-    g_in_flight = 0;
+    forget();
     return true;
+}
+
+// A controller listed FAILED with everything kept
+// (docs/kernel/DRIVER_LIFECYCLE.md#recover): its own reset (GLOB_CNT's cold
+// reset held, which resets the AC-link and the codec; start() lets it go),
+// then quiesce read back, which resets the PCM out engine's registers.
+// Quiet, everything is given back and the controller started anew; still
+// not quiet, it keeps it all.
+bool recover(const pci::DeviceInfo& controller) {
+    if (!g_started) {
+        return false;
+    }
+    const uint32_t control = in32(static_cast<uint16_t>(g_nabm_base + kGlobCnt));
+    out32(static_cast<uint16_t>(g_nabm_base + kGlobCnt), control & ~kGlobCntColdReset);
+    // The reset is held for at least 1 us; each port read takes about that.
+    for (uint32_t read = 0; read < 1000u; ++read) {
+        (void)in32(static_cast<uint16_t>(g_nabm_base + kGlobCnt));
+    }
+    if (!quiesce()) {
+        console::write_line("ac97: the controller is still not quiet after its reset; it keeps its buffers");
+        inventory::pci_failed(g_pci);
+        return false;
+    }
+    forget();
+    return start(controller);
 }
 
 bool idle() {
@@ -653,6 +683,7 @@ const lifecycle::Subject kSubject = {
     &subject_stop,
     &subject_idle,
     nullptr,
+    &recover,
 };
 
 } // namespace

@@ -44,8 +44,8 @@ changes not released yet; each released version has its own file in
   device snapshot ends in the counts (`sxn_device_info` v2, POSIX's too, SDK 2.1) and Device Manager shows **In use**.
   See [`docs/kernel/DRIVER_LIFECYCLE.md`](docs/kernel/DRIVER_LIFECYCLE.md#references).
 - **A device that failed to quiesce can be recovered:** `lifecycle::request_recover` resets it with its driver's
-  strongest reset, proves it quiet, gives everything back and starts it anew, refused while the device is held. The
-  RTL8139 is the first driver with it; `lifecycle-selftest` drives a failed stop through it
+  strongest reset, proves it quiet, gives everything back and starts it anew, refused while the device is held. Every
+  driver on the start/stop contracts has it; `lifecycle-selftest` drives a failed stop through it
   (`lifecycle::inject_quiesce_failure`). See [`docs/kernel/DRIVER_LIFECYCLE.md`](docs/kernel/DRIVER_LIFECYCLE.md#recover).
 
 ### Changed
@@ -77,6 +77,9 @@ changes not released yet; each released version has its own file in
   See [`docs/kernel/DRIVER_LIFECYCLE.md`](docs/kernel/DRIVER_LIFECYCLE.md#usb-host-controllers).
 
 ### Fixed
+
+- **AHCI finds a disk on a port the firmware left spun down:** each port is spun up and its signature taken with FIS
+  receive on (AHCI 1.3.1, 10.1.2), instead of trusting the link and `PxSIG` the firmware left behind.
 
 - **`time()`, `gettimeofday()` and `CLOCK_REALTIME` read one clock, in POSIX and SUN programs alike:** the C library
   carried its own copy of the date, up to a second behind `time()`, so a later reading could give an earlier second.

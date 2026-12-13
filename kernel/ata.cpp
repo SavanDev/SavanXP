@@ -1,5 +1,6 @@
 #include "kernel/ata.hpp"
 
+#include "arch/cpu.hpp"
 #include "arch/x86/io.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
@@ -552,7 +553,7 @@ bool quiesce() {
         }
     }
     set_pci_command(static_cast<uint16_t>(pci_command() & ~kPciCommandBusMaster));
-    return quiet && (pci_command() & kPciCommandBusMaster) == 0;
+    return quiet && (pci_command() & kPciCommandBusMaster) == 0 && !lifecycle::quiesce_injected(kDriverName);
 }
 
 // The function, its four legacy port ranges and the drives behind them, in
@@ -634,6 +635,38 @@ bool stop(const pci::DeviceInfo&) {
     return true;
 }
 
+// A function listed FAILED with everything kept
+// (docs/kernel/DRIVER_LIFECYCLE.md#recover): its own reset, SRST on each
+// channel with nIEN set, which puts both drives back to their power-on state,
+// a bounded wait for BSY to clear, then quiesce read back. Quiet, everything
+// is given back and the function started anew; still not quiet, it keeps it
+// all.
+bool recover(const pci::DeviceInfo& ide) {
+    if (!g_started) {
+        return false;
+    }
+    for (const Slot& slot : g_slots) {
+        if (slot.drive_select != 0) {
+            continue;
+        }
+        out8(slot.control_base, kControlSrstNien);
+        wait_400ns(slot);
+        out8(slot.control_base, kControlNien);
+        wait_400ns(slot);
+        for (uint32_t spin = 0; spin < kPollSpinBudget && (in8(slot.control_base) & kStatusBsy) != 0; ++spin) {
+            arch::cpu_relax();
+        }
+    }
+    if (!quiesce()) {
+        console::write_line("ata: a drive is still busy after its reset; the function keeps what it took");
+        inventory::pci_failed(g_function);
+        return false;
+    }
+    g_acquired.unwind();
+    g_started = false;
+    return start(ide);
+}
+
 bool idle(const pci::DeviceInfo&) {
     if (g_started || g_acquired.count() != 0) {
         return false;
@@ -674,6 +707,7 @@ const lifecycle::Subject kSubject = {
     &stop,
     &idle,
     nullptr,
+    &recover,
 };
 
 void enumerate() {

@@ -95,7 +95,8 @@ bool nothing_left(const lifecycle::Subject& subject, const pci::DeviceInfo& devi
 // still taken, and its holder still holds it. recover is refused on a device
 // that is not failed and while the holder holds it; let go, a recover whose
 // reset does not quiet the device (injected) keeps everything, and the next
-// brings it back started; a stop then leaves nothing behind.
+// brings it back started and coming up as far as its class core would take
+// it; a stop then leaves nothing behind.
 bool run_recover(const lifecycle::Subject& subject, const pci::DeviceInfo& device, uint64_t free_pages) {
     if (lifecycle::request_recover(subject, device) != lifecycle::RecoverResult::not_failed) {
         return fail(subject, "a device that is not failed was recovered");
@@ -146,6 +147,10 @@ bool run_recover(const lifecycle::Subject& subject, const pci::DeviceInfo& devic
     if (!inventory::pci_holder(device, holder, state, reason) || state != SXN_DEVICE_STARTED ||
         inventory::pci_claim_count(device) == 0) {
         return fail(subject, "a recovered device is not started");
+    }
+    // Started is not enough: it must work as it did before it failed.
+    if (subject.bring_up != nullptr && !subject.bring_up(device)) {
+        return fail(subject, "a recovered device did not come up");
     }
     if (lifecycle::request_stop(subject, device) != lifecycle::StopResult::stopped) {
         return fail(subject, "the recovered device did not stop");

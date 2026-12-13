@@ -954,7 +954,7 @@ bool quiesce(Controller& controller) {
     const pci::DeviceInfo& info = controller.pci;
     pci::write_config_u16(info.bus, info.slot, info.function, kPciCommandOffset,
         static_cast<uint16_t>(pci_command(info) & ~kPciCommandBusMaster));
-    return quiet && (pci_command(info) & kPciCommandBusMaster) == 0;
+    return quiet && (pci_command(info) & kPciCommandBusMaster) == 0 && !lifecycle::quiesce_injected(kDriverName);
 }
 
 // The function, its registers, the shared transfer buffers, the controller
@@ -1183,6 +1183,37 @@ bool stop_controller(const pci::DeviceInfo& info) {
     return true;
 }
 
+// A controller listed FAILED with everything kept
+// (docs/kernel/DRIVER_LIFECYCLE.md#recover): its own reset (Run off, halted, then USBCMD.HCRESET, which puts its
+// registers back to their power-on values), a bounded wait for it to read
+// back 0, then quiesce read back.
+// Quiet, everything is given back and the controller started anew, outside
+// hc.cpp's table like any controller a holder let go of; still not quiet,
+// it keeps it all.
+bool recover(const pci::DeviceInfo& info) {
+    Controller* controller = started_at(info);
+    if (controller == nullptr || !controller->started) {
+        return false;
+    }
+    write32(controller->op, kUsbIntr, 0);
+    write32(controller->op, kUsbCmd, read32(controller->op, kUsbCmd) & ~(kCmdRun | kCmdPeriodic | kCmdAsync));
+    (void)wait_status(*controller, kStsHalted, true, 20);
+    write32(controller->op, kUsbCmd, kCmdReset);
+    const uint64_t deadline = now_ms() + 250;
+    while ((read32(controller->op, kUsbCmd) & kCmdReset) != 0 && now_ms() < deadline) {
+        arch::cpu_relax();
+    }
+    if (!quiesce(*controller)) {
+        console::write_line("ehci: the controller still does not halt after its reset; it keeps what it took");
+        inventory::pci_failed(info);
+        return false;
+    }
+    controller->acquired.unwind();
+    controller->started = false;
+    controller->in_use = false;
+    return start_controller(info);
+}
+
 bool idle(const pci::DeviceInfo& info) {
     return started_at(info) == nullptr;
 }
@@ -1243,6 +1274,7 @@ const lifecycle::Subject kSubject = {
     &stop_controller,
     &idle,
     nullptr,
+    &recover,
 };
 
 } // namespace

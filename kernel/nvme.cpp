@@ -710,7 +710,7 @@ bool quiesce(Controller& controller) {
     set_bus_master(controller.pci, false);
     const uint16_t command = pci::read_config_u16(controller.pci.bus, controller.pci.slot,
         controller.pci.function, kPciCommandOffset);
-    return quiet && (command & kPciCommandBusMaster) == 0;
+    return quiet && (command & kPciCommandBusMaster) == 0 && !lifecycle::quiesce_injected(kDriverName);
 }
 
 Controller* controller_of(const pci::DeviceInfo& device) {
@@ -956,6 +956,32 @@ bool stop(const pci::DeviceInfo& device) {
     return true;
 }
 
+// A controller listed FAILED with everything kept
+// (docs/kernel/DRIVER_LIFECYCLE.md#recover): its own reset, CC.EN cleared
+// whether or not the controller ever became ready (a controller reset, which
+// drops every queue), with no shutdown asked of a controller that may not
+// answer, then quiesce read back. Quiet, everything is given back and the
+// controller started anew; still not quiet, it keeps it all.
+bool recover(const pci::DeviceInfo& device) {
+    Controller* controller = controller_of(device);
+    if (controller == nullptr || !controller->started) {
+        return false;
+    }
+    controller->failed = true;
+    write32(*controller, kRegCc, read32(*controller, kRegCc) & ~(kCcEnable | kCcShnMask));
+    (void)wait_ready(*controller, false);
+    if (!quiesce(*controller)) {
+        console::write_line("nvme: the controller is still not quiet after its reset; it keeps its queues");
+        inventory::pci_failed(device);
+        return false;
+    }
+    controller->acquired.unwind();
+    controller->disk_count = 0;
+    controller->started = false;
+    controller->in_use = false;
+    return start(device);
+}
+
 bool idle(const pci::DeviceInfo& device) {
     return controller_of(device) == nullptr;
 }
@@ -1007,6 +1033,7 @@ const lifecycle::Subject kSubject = {
     &stop,
     &idle,
     nullptr,
+    &recover,
 };
 
 // Every NVMe function no other driver holds, each started and its namespaces

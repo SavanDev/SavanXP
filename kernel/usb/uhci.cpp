@@ -817,7 +817,7 @@ bool quiesce(Controller& controller) {
     const pci::DeviceInfo& info = controller.pci;
     pci::write_config_u16(info.bus, info.slot, info.function, kPciCommandOffset,
         static_cast<uint16_t>(pci_command(info) & ~kPciCommandBusMaster));
-    return quiet && (pci_command(info) & kPciCommandBusMaster) == 0;
+    return quiet && (pci_command(info) & kPciCommandBusMaster) == 0 && !lifecycle::quiesce_injected(kDriverName);
 }
 
 // The function, its I/O registers, the controller reset, the shared
@@ -1021,6 +1021,35 @@ bool stop_controller(const pci::DeviceInfo& info) {
     return true;
 }
 
+// A controller listed FAILED with everything kept
+// (docs/kernel/DRIVER_LIFECYCLE.md#recover): its own reset (USBCMD.HCRESET, which halts it and puts its registers
+// back to their power-on values), a bounded wait for it to read back 0, then quiesce read back.
+// Quiet, everything is given back and the controller started anew, outside
+// hc.cpp's table like any controller a holder let go of; still not quiet,
+// it keeps it all.
+bool recover(const pci::DeviceInfo& info) {
+    Controller* controller = started_at(info);
+    if (controller == nullptr || !controller->started) {
+        return false;
+    }
+    const uint16_t io = controller->io;
+    out16(static_cast<uint16_t>(io + kCommand), 0);
+    out16(static_cast<uint16_t>(io + kCommand), kCommandHostReset);
+    const uint64_t deadline = now_ms() + 100;
+    while ((in16(static_cast<uint16_t>(io + kCommand)) & kCommandHostReset) != 0 && now_ms() < deadline) {
+        arch::cpu_relax();
+    }
+    if (!quiesce(*controller)) {
+        console::write_line("uhci: the controller still does not halt after its reset; it keeps what it took");
+        inventory::pci_failed(info);
+        return false;
+    }
+    controller->acquired.unwind();
+    controller->started = false;
+    controller->in_use = false;
+    return start_controller(info);
+}
+
 bool idle(const pci::DeviceInfo& info) {
     return started_at(info) == nullptr;
 }
@@ -1075,6 +1104,7 @@ const lifecycle::Subject kSubject = {
     &stop_controller,
     &idle,
     nullptr,
+    &recover,
 };
 
 } // namespace

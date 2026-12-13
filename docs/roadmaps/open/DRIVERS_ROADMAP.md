@@ -9,8 +9,8 @@
 > ([DRIVER_LIFECYCLE.md](../../kernel/DRIVER_LIFECYCLE.md)) with the RTL8139,
 > the AC'97, every virtio driver, ATA, AHCI, NVMe, HD Audio and the four USB
 > host controllers on them, and a stop refused while a device has holders;
-> `recover` defined, the RTL8139 first; the RTL8168, the rest of the
-> references, `remove` and the other drivers' `recover` are still open ([D3](#d3--instance-binding-resources-and-lifecycle)).
+> `recover` on every one of them; the RTL8168, the rest of the
+> references and `remove` are still open ([D3](#d3--instance-binding-resources-and-lifecycle)).
 > D4-D7 are planned, not implemented. The application is a SUN program
 > inspired by Windows XP's Device Manager; it does not depend on the Win32
 > subsystem, MMC or Windows driver compatibility.
@@ -258,10 +258,10 @@ guarantee that none runs afterwards; the RTL8139 is the first driver on them
    shows it. Still open: holders for handles, queued requests and
    callbacks, and a stop that waits.
 3. `remove` (surprise removal, with D5) and `recover`. `recover` is
-   defined, with the RTL8139 the first driver to have it: a `FAILED`
-   device is reset, proved quiet, given back and started anew, refused
-   while held ([Recover](../../kernel/DRIVER_LIFECYCLE.md#recover)). The
-   other drivers still answer `unsupported`.
+   done for every driver on the contracts, each with its own reset: a
+   `FAILED` device is reset, proved quiet, given back and started anew,
+   refused while held ([Recover](../../kernel/DRIVER_LIFECYCLE.md#recover)).
+   `remove` is still open.
 
 **The design the slices above follow; builds on D1, independent of the D2
 window.** What is still open in it is the list above, plus central binding:

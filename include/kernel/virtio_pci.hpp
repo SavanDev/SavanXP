@@ -162,6 +162,10 @@ bool initialize_device(const pci::DeviceInfo& pci_device, bool require_device_cf
 // queue, and turns bus mastering off; true only when both read back. A device
 // that never initialized is quiet already.
 bool quiesce_device(Device& device);
+// The same reset, whether or not the device reads as quiet already: what a
+// recover runs on a device whose stop failed. A device that does not read
+// back stays ready, so the next quiesce tries again.
+bool reset_device(Device& device);
 // Gives back the function initialize_device claimed, as a failed start when
 // `failed` (inventory::pci_release_failed), and clears `device`. Its register
 // windows stay mapped for the next start (vm::map_device_registers).
