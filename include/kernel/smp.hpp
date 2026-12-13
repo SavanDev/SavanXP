@@ -48,6 +48,13 @@ struct Cpu {
     // idle is current (a writeback step) or a system call's thread (a read).
     // Written by the core itself.
     bool waiting_on_device;
+    // 1 while this core runs kernel code that may touch kernel memory an
+    // unmap can take away; 0 while it is outside: in ring 3, asleep in
+    // wait_for_interrupt(), spinning for the kernel lock, or waiting for a
+    // device in run_without_kernel_lock(). Written by the core itself, read
+    // by a core that unmaps kernel pages (vm::wait_for_kernel_tlb), always
+    // with atomics. See enter_kernel().
+    uint32_t in_kernel;
 };
 
 // Una entrada por core posible, indexada por cpu_index(). Estatica y en cero
@@ -179,6 +186,31 @@ enum class Door : uint32_t {
 void lock_kernel(Door door = Door::other);
 void unlock_kernel();
 bool kernel_locked_here();
+
+/* --- entering and leaving the kernel (SMP slice 5.4) -------------------------
+ *
+ * Every door calls enter_kernel() before it takes the lock and leave_kernel()
+ * after it releases it: the stubs in context.S, dispatch_external_vector()
+ * for device vectors and handle_exception() for faults from ring 3. Entering
+ * marks this core inside (Cpu::in_kernel) and brings its TLB up to date with
+ * the kernel pages and the user pages other cores unmapped
+ * (vm::sync_kernel_tlb, vm::sync_user_tlb); leaving marks it outside.
+ *
+ * That is what lets kernel code run without the kernel lock and still touch
+ * memory an unmap can take away: an unmap of kernel pages waits until every
+ * other core is outside or synced since (vm::wait_for_kernel_tlb). The wait
+ * is bounded because an entry runs to completion with interrupts off. Every
+ * place where a core waits counts as outside, so nobody waits on a core that
+ * waits for the unmapper: spinning for the kernel lock (lock_kernel takes
+ * the core out while it spins and syncs it again once it holds the lock),
+ * asleep in wait_for_interrupt(), or waiting for a device in
+ * run_without_kernel_lock(). None of those touches unmappable memory, and
+ * each syncs when the lock is taken again.
+ */
+void enter_kernel();
+void leave_kernel();
+// Core `index` is inside the kernel (Cpu::in_kernel), read with acquire.
+bool inside_kernel(uint32_t index);
 
 // Prints the kernel lock's contention since the previous call, three lines
 // that start with `smp-stats:`, and starts a new window. The BSP's tick calls

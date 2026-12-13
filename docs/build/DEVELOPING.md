@@ -198,7 +198,7 @@ Other available targets:
 - `tools/shoot.sh --scenario desktop` performs the native visual/QMP check on a
   disposable image copy.
 - `tools/kvm_suite.sh` runs CI's QEMU scenarios, the desktop, both file
-  systems and the two panics under KVM, on two and on four cores, and prints
+  systems, the two panics and the kernel TLB's wait (`smp-tlb-wait`) under KVM, on two and on four cores, and prints
   one line per run: `PASS`, `FAIL`, or `NO BOOT` (a boot that stopped before
   the kernel, tried once more). The smokes stay on TCG, which serializes far
   more than hardware does; this is the run that can show a memory-ordering

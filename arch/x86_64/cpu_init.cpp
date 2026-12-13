@@ -588,9 +588,11 @@ void handle_exception(uint8_t vector, InterruptFrame* frame, uint64_t error_code
         // An exception from ring 3 enters the kernel like a syscall: it touches
         // the process, its page tables and, if it kills it, the scheduler.
         // Coming from ring 3, this core cannot already hold the lock.
+        smp::enter_kernel();
         smp::lock_kernel(smp::Door::exception);
         if (process::current() == nullptr) {
             smp::unlock_kernel();
+            smp::leave_kernel();
             stop_on_exception(vector, frame, error_code, has_error_code);
         }
         // A not-present #PF inside the stack's reserved range or inside an
@@ -604,6 +606,7 @@ void handle_exception(uint8_t vector, InterruptFrame* frame, uint64_t error_code
             // Back to the same process on the same stack: releasing the lock
             // here does not have the problem the context.S stub solves.
             smp::unlock_kernel();
+            smp::leave_kernel();
             return;
         }
         console::printf(
@@ -650,6 +653,7 @@ void dispatch_external_vector(uint8_t vector) {
     // not switch context, so releasing the lock here is safe.
     const bool takes_kernel_lock = vector < arch::kIpiPingVector;
     if (takes_kernel_lock) {
+        smp::enter_kernel();
         smp::lock_kernel(smp::Door::device_irq);
     }
 
@@ -679,6 +683,11 @@ void dispatch_external_vector(uint8_t vector) {
 
     if (takes_kernel_lock) {
         smp::unlock_kernel();
+        // Outside even when the vector came in ring 0: the only kernel code
+        // that runs with interrupts on is a core asleep in
+        // smp::wait_for_interrupt(), which is outside, or the boot before the
+        // other cores schedule.
+        smp::leave_kernel();
     }
 }
 

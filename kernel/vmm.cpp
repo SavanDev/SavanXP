@@ -3,6 +3,7 @@
 #include "arch/cpu.hpp"
 #include "kernel/console.hpp"
 #include "kernel/heap.hpp"
+#include "kernel/lock_rank.hpp"
 #include "kernel/object.hpp"
 #include "kernel/panic.hpp"
 #include "kernel/physical_memory.hpp"
@@ -34,14 +35,18 @@ uint64_t g_kernel_mmio_next = 0;
 uint64_t g_kernel_mmio_limit = 0;
 bool g_ready = false;
 
-// Cuantas veces se desmapeo una pagina del kernel. Sube con el lock del kernel
-// tomado. Ver sync_kernel_tlb() en vmm.hpp.
+// How many times a kernel page was unmapped. It goes up with the kernel lock
+// held and is read by every core as it enters the kernel, lock or not, so it
+// is only touched with atomics. See sync_kernel_tlb() in vmm.hpp.
 uint64_t g_kernel_tlb_generation = 0;
-// La generacion con la que quedo al dia la TLB de cada core.
+// The generation each core's TLB was last brought up to. Written by that
+// core, read by a core that unmaps (wait_for_kernel_tlb): atomics too.
 uint64_t g_kernel_tlb_synced[arch::kMaxCpus] = {};
 
 // User-half shootdown (see vmm.hpp). All of it changes with the kernel lock
-// held, and every core reads it with the lock held too.
+// held. g_flush_requested and g_flush_done are also read and written by a core
+// as it enters the kernel, before it takes the lock (vm::sync_user_tlb), so
+// those two go through atomics; the rest is read under the lock.
 static_assert(arch::kMaxCpus <= 32, "deferred_cpus is a 32-bit mask");
 // The user address space each core has in CR3 (its PML4), 0 for none yet.
 uint64_t g_loaded_pml4[arch::kMaxCpus] = {};
@@ -402,13 +407,17 @@ bool unmap_kernel_page(uint64_t virtual_address) {
     pt[entry_index] = 0;
     invalidate_page(virtual_address);
 
-    // Los demas cores se enteran al tomar el lock. Este ya invalido la pagina:
-    // si estaba al dia, sigue al dia.
+    // The other cores catch up as they enter the kernel, and the caller waits
+    // for the ones inside (wait_for_kernel_tlb). This one already invalidated
+    // the page: if it was up to date, it still is.
     const uint32_t cpu = arch::cpu_index();
-    const bool was_synced = g_kernel_tlb_synced[cpu] == g_kernel_tlb_generation;
-    g_kernel_tlb_generation += 1;
+    const uint64_t previous = __atomic_load_n(&g_kernel_tlb_generation, __ATOMIC_RELAXED);
+    const bool was_synced = __atomic_load_n(&g_kernel_tlb_synced[cpu], __ATOMIC_RELAXED) == previous;
+    // Sequentially consistent: a core entering stores in_kernel and then reads
+    // this, and the waiter stores this and then reads in_kernel.
+    __atomic_store_n(&g_kernel_tlb_generation, previous + 1, __ATOMIC_SEQ_CST);
     if (was_synced) {
-        g_kernel_tlb_synced[cpu] = g_kernel_tlb_generation;
+        __atomic_store_n(&g_kernel_tlb_synced[cpu], previous + 1, __ATOMIC_RELEASE);
     }
     return true;
 }
@@ -430,7 +439,7 @@ void note_user_unmap(const vm::VmSpace& space, uint64_t virtual_address) {
 
 bool flushed_since(uint32_t cpus, uint64_t sequence) {
     for (uint32_t cpu = 0; cpu < arch::kMaxCpus; ++cpu) {
-        if ((cpus & (1u << cpu)) != 0 && g_flush_done[cpu] < sequence) {
+        if ((cpus & (1u << cpu)) != 0 && __atomic_load_n(&g_flush_done[cpu], __ATOMIC_ACQUIRE) < sequence) {
             return false;
         }
     }
@@ -449,7 +458,7 @@ uint64_t finish_shootdown(uint32_t& cpus) {
     g_shootdown_sequence += 1;
     for (uint32_t cpu = 0; cpu < arch::kMaxCpus; ++cpu) {
         if ((cpus & (1u << cpu)) != 0) {
-            g_flush_requested[cpu] = g_shootdown_sequence;
+            __atomic_store_n(&g_flush_requested[cpu], g_shootdown_sequence, __ATOMIC_RELEASE);
             smp::kick(cpu);
         }
     }
@@ -1315,6 +1324,11 @@ bool unmap_kernel_pages(void* virtual_base, uint64_t page_count) {
     for (uint64_t page_index = 0; page_index < page_count; ++page_index) {
         unmapped_any = unmap_kernel_page(mapping_base + (page_index * memory::kPageSize)) || unmapped_any;
     }
+    if (unmapped_any) {
+        // One wait for the whole range: once it returns, no core can still
+        // reach these pages, and the caller may give them back.
+        vm::wait_for_kernel_tlb();
+    }
     return unmapped_any;
 }
 
@@ -1521,19 +1535,52 @@ bool add_user_page_flags(VmSpace& space, uint64_t address, uint64_t flags) {
 
 bool retarget_kernel_page(void* virtual_address, uint64_t physical_address, uint64_t flags) {
     const uint64_t address = reinterpret_cast<uint64_t>(virtual_address);
-    return unmap_kernel_page(address) &&
+    const bool unmapped = unmap_kernel_page(address);
+    if (unmapped) {
+        wait_for_kernel_tlb();
+    }
+    return unmapped &&
         map_kernel_page(address, physical_address,
                         (flags | vm::kPageWrite | vm::kPageNoExecute) & ~vm::kPageUser);
 }
 
 void sync_kernel_tlb() {
     const uint32_t cpu = arch::cpu_index();
-    const uint64_t generation = g_kernel_tlb_generation;
-    if (g_kernel_tlb_synced[cpu] == generation) {
+    const uint64_t generation = __atomic_load_n(&g_kernel_tlb_generation, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&g_kernel_tlb_synced[cpu], __ATOMIC_RELAXED) == generation) {
         return;
     }
     arch::flush_tlb();
-    g_kernel_tlb_synced[cpu] = generation;
+    __atomic_store_n(&g_kernel_tlb_synced[cpu], generation, __ATOMIC_RELEASE);
+}
+
+uint64_t kernel_tlb_generation() {
+    return __atomic_load_n(&g_kernel_tlb_generation, __ATOMIC_SEQ_CST);
+}
+
+bool kernel_tlb_behind(uint32_t cpu, uint64_t generation) {
+    return cpu < arch::kMaxCpus && smp::inside_kernel(cpu) &&
+        __atomic_load_n(&g_kernel_tlb_synced[cpu], __ATOMIC_ACQUIRE) < generation;
+}
+
+void wait_for_kernel_tlb() {
+    // The cores waited on run their entry to completion, and none of them
+    // may be waiting for a lock this core holds: the kernel lock does not
+    // count (a core spinning for it is outside), any other one would.
+    const uint32_t held = lock_rank::held_here() & ~lock_rank::bit(lock_rank::Rank::kernel);
+    if (held != 0) {
+        panic("vm: a kernel unmap waits for the TLB with a lock held");
+    }
+    const uint32_t self = arch::cpu_index();
+    const uint64_t generation = kernel_tlb_generation();
+    for (uint32_t cpu = 0; cpu < arch::kMaxCpus; ++cpu) {
+        if (cpu == self) {
+            continue;
+        }
+        while (kernel_tlb_behind(cpu, generation)) {
+            arch::lock_spin_hint();
+        }
+    }
 }
 
 void load_address_space(const VmSpace& space) {
@@ -1545,16 +1592,18 @@ void load_address_space(const VmSpace& space) {
     arch::load_page_table_root(space.pml4_physical);
     // Reloading CR3 drops every user translation: whatever shootdown was asked
     // of this core is done.
-    g_flush_done[cpu] = g_flush_requested[cpu];
+    __atomic_store_n(&g_flush_done[cpu], __atomic_load_n(&g_flush_requested[cpu], __ATOMIC_ACQUIRE),
+                     __ATOMIC_RELEASE);
 }
 
 void sync_user_tlb() {
     const uint32_t cpu = arch::cpu_index();
-    if (g_flush_done[cpu] == g_flush_requested[cpu]) {
+    const uint64_t requested = __atomic_load_n(&g_flush_requested[cpu], __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&g_flush_done[cpu], __ATOMIC_RELAXED) == requested) {
         return;
     }
     arch::load_page_table_root(read_page_table_root());
-    g_flush_done[cpu] = g_flush_requested[cpu];
+    __atomic_store_n(&g_flush_done[cpu], requested, __ATOMIC_RELEASE);
 }
 
 void reclaim_deferred_views() {

@@ -3,7 +3,9 @@
 > **Status: phases 0 to 4 done, on master. [Phase 5](#phase-5--taking-the-lock-apart--in-progress),
 > taking the big kernel lock apart, is in progress: 5.0 and most of 5.1 are
 > done, and slice 5.2 is closed (2026-12-12): writeback and reads run outside
-> the lock, and its loose ends are in [POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52).**
+> the lock, and its loose ends are in [POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52).
+> 5.3's leaf locks are in, and 5.4 has its TLB half: an unmap waits for the
+> cores inside the kernel (2026-12-13); the scheduler's lock is next.**
 > The measurement it was waiting for is taken: on a desktop in use the lock is
 > free nine tenths of the time, so splitting it by subsystem waits. Storage was
 > the exception — a 4 MB copy held the lock for most of a minute; since 5.2 no
@@ -825,7 +827,7 @@ covers leaves the lock.
 | What | Where it is written down |
 | --- | --- |
 | Exclusion over every mutable global in `kernel/` and `arch/`, none of which has an owner lock | the inventory above |
-| **Kernel TLB coherence.** A core flushes when it takes the lock; nobody waits for anybody | `vm::sync_kernel_tlb()`, [phase 3](#phase-3--tlb-shootdown--done) |
+| **Kernel TLB coherence.** A core flushes when it takes the lock; nobody waits for anybody. Since slice 5.4 it flushes at the door, and an unmap waits for the cores inside | `vm::sync_kernel_tlb()`, `vm::wait_for_kernel_tlb()`, [phase 3](#phase-3--tlb-shootdown--done) |
 | **User TLB coherence** for threads on several cores, and the late release of unmapped pages | `vm::sync_user_tlb()`, `vm::reclaim_deferred_views()` |
 | **A kernel stack has one user.** The lock is released only after the stack switch | `context.S`, `arch::resume_context` |
 | **A waker finishes the sleeper's syscall**, writing into another process's threads, objects and memory | `wake_blocked_readers_for_pipe()` and the other wakers in `process.cpp` |
@@ -871,7 +873,9 @@ covers leaves the lock.
   and each one reports like the kernel lock does, or it cannot be shown to be
   the next bottleneck.
 - **The phase 3 rule.** Code that touches unmappable kernel memory without the
-  kernel lock needs the TLB answer of 5.4 first.
+  kernel lock needs the TLB answer of 5.4 first. It exists since 2026-12-13
+  (slice 5.4): such code runs between a door's `smp::enter_kernel()` and its
+  `smp::leave_kernel()`, never in a wait that counts as outside.
 - **Verified under KVM on four cores**, not only under TCG, and with a stress
   program that hammers the converted subsystem from every core.
 
@@ -1502,7 +1506,8 @@ counts of the original plan in [phase 4](#phase-4--the-debt-around-the-bkl-and-a
 runs without the kernel lock yet. The first code that does is 5.4's, and the
 rank check is what will catch a 5.4 path that takes them out of order.
 
-**5.4 — the scheduler's lock, and the TLB without the kernel lock.** The gate
+**5.4 — the scheduler's lock, and the TLB without the kernel lock. In
+progress; started by decision, like 5.3.** The gate
 to every syscall that can block or wake. The thread table, the ready queue and
 the wait state get one lock; "released after the stack switch" becomes that
 lock's rule. The two TLB syncs move from `lock_kernel()` to the kernel's
@@ -1511,6 +1516,47 @@ is outside it. That wait is bounded because an entry runs to completion —
 with `smp::wait_for_interrupt()`'s sleepers counted as outside, since they
 sync when they wake. The design to evaluate first; if it does not hold, the
 IPI phase 3 set aside comes back, against cores that wait with interrupts on.
+
+- *The TLB at the doors.* **Done (2026-12-13).** The design held, with one
+  addition: a core spinning for the kernel lock counts as outside too, or
+  the unmapper (which holds the lock) would wait for a core that waits for
+  it, phase 3's deadlock again. Every door calls `smp::enter_kernel()`
+  before it takes the lock and `smp::leave_kernel()` after it releases it
+  (the stubs in `context.S`, `dispatch_external_vector`, `handle_exception`);
+  entering marks the core inside (`Cpu::in_kernel`) and runs both syncs.
+  `lock_kernel()` marks the core outside while it spins and enters again
+  once it holds the lock, so a core that spun is synced like one that just
+  came in. `run_without_kernel_lock()` and `wait_for_interrupt()` mark it
+  outside for their wait, which already touched no unmappable memory.
+  `unmap_kernel_pages()` and `retarget_kernel_page()` end in
+  `vm::wait_for_kernel_tlb()`, which spins while another core is inside with
+  a TLB older than the unmap (`vm::kernel_tlb_behind`), and panics if the
+  unmapper holds any lock but the kernel's: a core waited on could be
+  spinning for it. Entering stores `in_kernel` and then reads the
+  generation; unmapping stores the generation and then reads `in_kernel`;
+  both sequentially consistent, so either the entering core flushes or the
+  unmapper waits for it. The user half keeps its deferred release and gains
+  only the sync at the door; its counters became atomics, since a core now
+  reads them before it holds the lock. Nothing runs inside the kernel
+  without the kernel lock yet, so today the wait finds nobody but a core
+  between its door and its lock; it is there for the first converted
+  syscall. Proven at boot: an AP held inside by the ping counts as behind
+  the next unmap and stops counting once it leaves (`smp: TLB wait ok`,
+  scenario `smp-tlb-wait`, now in `tools/kvm_suite.sh`).
+  `tools/kvm_suite.sh`: 20 of 20, every boot reached the kernel; under TCG
+  `smoke`, `native-test`, `power-smoke` and `power-button-smoke` pass.
+- *The scheduler's lock.* Next. What it covers, read from the code: each
+  `Thread`'s `state`, `cpu`, `context` and `time_slice`, the wait fields
+  that `clear_wait_state()` resets, `g_schedule_cursor` and
+  `g_thread_bound`, and each `smp::Cpu`'s `current`, `retired`,
+  `resched_pending` and `kicked`. About fifty writes of a thread's state in
+  `process.cpp`, `native_dispatch.cpp`, `pty.cpp` and the three subsystems'
+  dispatchers, and every waker's walk of the thread table. Its rank goes
+  right after the kernel lock: the scheduler prints and allocates (console,
+  heap), and 5.5's objects will take it inside their own lock, so they rank
+  above it then. `choose_next_context()` takes it and the stubs release it
+  after the stack switch, beside the kernel lock. Like 5.3's locks it is
+  taken inside the kernel lock and buys nothing by itself.
 
 **5.5 — objects.** Handle tables per process; pipes, ports, events and
 sections per object. The wakers are the hard part: a waker that completes a

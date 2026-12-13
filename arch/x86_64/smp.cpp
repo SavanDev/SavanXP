@@ -130,6 +130,12 @@ volatile uint32_t g_scheduling_started = 0;
 volatile uint64_t g_probe_address = 0;
 volatile uint32_t g_probe_sync = 0;
 volatile uint32_t g_probe_value = 0;
+// The TLB wait's probe (selftest_tlb): with g_probe_enter set, the AP that
+// takes the ping enters the kernel as a door does (smp::enter_kernel), says
+// so in g_probe_inside, and stays inside until g_probe_leave is set.
+volatile uint32_t g_probe_enter = 0;
+volatile uint32_t g_probe_inside = 0;
+volatile uint32_t g_probe_leave = 0;
 
 // Fatal stop (smp::stop_other_cores). The claimant's index plus one, so 0
 // means no stop; and how many other cores have acknowledged it.
@@ -137,6 +143,17 @@ uint32_t g_stop_owner = 0;
 uint32_t g_stop_acks = 0;
 
 void ping_handler() {
+    if (__atomic_load_n(&g_probe_enter, __ATOMIC_ACQUIRE) != 0) {
+        smp::enter_kernel();
+        __atomic_store_n(&g_probe_inside, 1u, __ATOMIC_RELEASE);
+        for (uint64_t spin = 0; spin < kPingSpinLimit; ++spin) {
+            if (__atomic_load_n(&g_probe_leave, __ATOMIC_ACQUIRE) != 0) {
+                break;
+            }
+            asm volatile("pause");
+        }
+        smp::leave_kernel();
+    }
     const uint64_t address = __atomic_load_n(&g_probe_address, __ATOMIC_ACQUIRE);
     if (address != 0) {
         if (__atomic_load_n(&g_probe_sync, __ATOMIC_ACQUIRE) != 0) {
@@ -171,6 +188,50 @@ int probe_on(uint32_t lapic_id, uint64_t address, bool sync) {
 
 void spin_hint() {
     asm volatile("pause");
+}
+
+// The wait of vm::wait_for_kernel_tlb, on an AP held inside the kernel by the
+// ping (g_probe_enter). Inside and synced to the current generation it is not
+// behind; it would be behind the next unmap; once it leaves, it is behind
+// nothing. The predicate is asked without unmapping: an unmap would wait for
+// the AP, which waits for this core. Prints "smp: TLB wait ok" or FAILED.
+bool selftest_tlb_wait(uint32_t lapic_id, uint32_t ap_index) {
+    __atomic_store_n(&g_probe_inside, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_probe_leave, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_probe_enter, 1u, __ATOMIC_RELEASE);
+    const uint64_t before = __atomic_load_n(&g_ping_count, __ATOMIC_ACQUIRE);
+    bool inside = false;
+    if (arch::send_ipi(lapic_id, arch::kIpiPingVector)) {
+        for (uint64_t spin = 0; spin < kPingSpinLimit; ++spin) {
+            if (__atomic_load_n(&g_probe_inside, __ATOMIC_ACQUIRE) != 0) {
+                inside = true;
+                break;
+            }
+            spin_hint();
+        }
+    }
+    const uint64_t generation = vm::kernel_tlb_generation();
+    const bool synced = inside && !vm::kernel_tlb_behind(ap_index, generation);
+    const bool behind = inside && vm::kernel_tlb_behind(ap_index, generation + 1);
+    __atomic_store_n(&g_probe_leave, 1u, __ATOMIC_RELEASE);
+    bool acknowledged = false;
+    for (uint64_t spin = 0; spin < kPingSpinLimit; ++spin) {
+        if (__atomic_load_n(&g_ping_count, __ATOMIC_ACQUIRE) > before) {
+            acknowledged = true;
+            break;
+        }
+        spin_hint();
+    }
+    __atomic_store_n(&g_probe_enter, 0u, __ATOMIC_RELEASE);
+    const bool left = acknowledged && !vm::kernel_tlb_behind(ap_index, generation + 1);
+    const bool ok = synced && behind && left;
+    console::printf(
+        "smp: TLB wait %s (inside %s, behind the next unmap %s, outside after %s)\n",
+        ok ? "ok" : "FAILED",
+        synced ? "synced" : "NOT synced",
+        behind ? "yes" : "NO",
+        left ? "yes" : "NO");
+    return ok;
 }
 
 uint16_t expected_selector(uint32_t kernel_index) {
@@ -253,12 +314,14 @@ extern "C" void savanxp_ap_entry(void*) {
     process::run_secondary_core();
 }
 
-extern "C" void savanxp_kernel_lock_acquire(uint32_t door) {
+extern "C" void savanxp_kernel_enter(uint32_t door) {
+    smp::enter_kernel();
     smp::lock_kernel(door < kDoorCount ? static_cast<smp::Door>(door) : smp::Door::other);
 }
 
-extern "C" void savanxp_kernel_lock_release() {
+extern "C" void savanxp_kernel_leave() {
     smp::unlock_kernel();
+    smp::leave_kernel();
 }
 
 extern "C" process::SavedContext* savanxp_handle_reschedule_ipi(process::SavedContext* context) {
@@ -477,11 +540,13 @@ bool selftest_tlb() {
     }
 
     uint32_t lapic_id = 0;
+    uint32_t ap_index = kNoIndex;
     bool found = false;
     for (uint32_t index = 0; index < g_slot_count; ++index) {
         const BootSlot& slot = g_slots[index];
         if (slot.start_slot != nullptr && __atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) != 0) {
             lapic_id = slot.lapic_id;
+            ap_index = slot.kernel_index;
             found = true;
             break;
         }
@@ -533,7 +598,7 @@ bool selftest_tlb() {
 
     (void)memory::free_allocation(old_page);
     (void)memory::free_allocation(new_page);
-    return ok;
+    return selftest_tlb_wait(lapic_id, ap_index) && ok;
 }
 
 bool may_schedule(uint32_t index) {
@@ -692,6 +757,11 @@ void lock_kernel(Door door) {
         // that says what happened than a core spinning in silence.
         panic("smp: the kernel lock was taken twice on the same core");
     }
+    // Outside while it spins: a holder that unmaps kernel pages waits for the
+    // cores inside (vm::wait_for_kernel_tlb), and must not wait for this one,
+    // which waits for it. Spinning touches nothing an unmap can take away.
+    Cpu& self = this_cpu();
+    __atomic_store_n(&self.in_kernel, 0u, __ATOMIC_RELEASE);
     const uint64_t before = arch::read_timestamp_counter();
     const bool waited = sync::acquire(g_kernel_lock);
     const uint64_t now = arch::read_timestamp_counter();
@@ -713,10 +783,27 @@ void lock_kernel(Door door) {
     g_hold_tag = kNoTag;
 
     // Before touching anything: pages another core unmapped while this one
-    // did not hold the lock may still be in this core's TLB -- kernel pages,
-    // or user pages of the address space it shares with a thread over there.
+    // spun may still be in this core's TLB -- kernel pages, or user pages of
+    // the address space it shares with a thread over there.
+    enter_kernel();
+}
+
+void enter_kernel() {
+    // Inside first, then the generation: a core that unmaps bumps the
+    // generation first, then looks at who is inside. One of the two sees
+    // the other (both are sequentially consistent), so either this core
+    // flushes now or the unmapper waits for it to leave.
+    __atomic_store_n(&this_cpu().in_kernel, 1u, __ATOMIC_SEQ_CST);
     vm::sync_kernel_tlb();
     vm::sync_user_tlb();
+}
+
+void leave_kernel() {
+    __atomic_store_n(&this_cpu().in_kernel, 0u, __ATOMIC_RELEASE);
+}
+
+bool inside_kernel(uint32_t index) {
+    return index < kMaxCpus && __atomic_load_n(&g_cpu_state[index].in_kernel, __ATOMIC_SEQ_CST) != 0;
 }
 
 void unlock_kernel() {
@@ -949,6 +1036,10 @@ void run_without_kernel_lock(void (*work)(void*), void* context) {
     console::begin_deferred_output();
     this_cpu().waiting_on_device = true;
     unlock_kernel();
+    // A device wait touches no memory an unmap can take away: an unmapper
+    // need not wait for it (enter_kernel in smp.hpp). lock_kernel brings the
+    // core back inside, synced.
+    leave_kernel();
     work(context);
     lock_kernel(Door::wake);
     this_cpu().waiting_on_device = false;
@@ -965,6 +1056,7 @@ void run_quietly_without_kernel_lock(void (*work)(void*), void* context) {
     const uint32_t tag = g_hold_tag;
     this_cpu().waiting_on_device = true;
     unlock_kernel();
+    leave_kernel();
     work(context);
     lock_kernel(Door::wake);
     this_cpu().waiting_on_device = false;
@@ -994,6 +1086,8 @@ void wait_for_interrupt() {
     const bool held = kernel_locked_here();
     if (held) {
         unlock_kernel();
+        // Asleep it touches nothing; it syncs when it takes the lock again.
+        leave_kernel();
     }
     arch::enable_interrupts_and_halt();
     arch::disable_interrupts();

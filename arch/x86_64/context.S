@@ -6,19 +6,21 @@
 .global _ZN4arch14resume_contextEPN7process12SavedContextEm
 
 /*
- * Entrada con contexto: guarda los registros como un process::SavedContext,
- * llama al handler con el puntero y retoma el contexto que el handler devuelva,
- * que puede ser el de otro proceso sobre otra pila de kernel.
+ * Entry with a context: saves the registers as a process::SavedContext,
+ * calls the handler with a pointer to it and resumes whatever context the
+ * handler returns, which may be another process's on another kernel stack.
  *
- * El lock del kernel se toma antes del handler y se suelta DESPUES de
- * `movq %rax, %rsp`, ya sobre la pila del proceso que se retoma. Soltarlo antes,
- * todavia sobre la pila del saliente, dejaria que otro core lo retome: sus
- * syscalls aterrizarian en el tope de esa misma pila, encima de los frames que
- * este core todavia esta usando.
+ * savanxp_kernel_enter marks this core inside the kernel, syncs its TLB and
+ * takes the kernel lock before the handler (smp::enter_kernel). Its
+ * counterpart, savanxp_kernel_leave, releases the lock and marks the core
+ * outside AFTER `movq %rax, %rsp`, already on the stack of the process being
+ * resumed. Releasing it earlier, still on the outgoing process's stack, would
+ * let another core resume that process: its system calls would land at the
+ * top of that same stack, over the frames this core is still using.
  *
- * Con IF=0 de punta a punta (interrupt gates), asi que tomar y soltar el lock
- * aca no abre ninguna ventana en este core. Clobberear los registros volatiles
- * en las llamadas no importa: todos salen del frame.
+ * IF=0 from end to end (interrupt gates), so taking and releasing the lock
+ * here opens no window on this core. Clobbering the volatile registers in the
+ * calls does not matter: all of them come back from the frame.
  */
 .macro CONTEXT_ENTRY name, handler, door
 \name:
@@ -46,12 +48,12 @@
     pushq %r15
     subq $8, %rsp
     movl $\door, %edi
-    call savanxp_kernel_lock_acquire
+    call savanxp_kernel_enter
     leaq 8(%rsp), %rdi
     call \handler
     movq %rax, %rsp
     subq $8, %rsp
-    call savanxp_kernel_lock_release
+    call savanxp_kernel_leave
     addq $8, %rsp
     popq %r15
     popq %r14
@@ -103,7 +105,7 @@ _ZN4arch14resume_contextEPN7process12SavedContextEm:
     movq %rsi, %cr3
     movq %rdi, %rsp
     subq $8, %rsp
-    call savanxp_kernel_lock_release
+    call savanxp_kernel_leave
     addq $8, %rsp
     popq %r15
     popq %r14

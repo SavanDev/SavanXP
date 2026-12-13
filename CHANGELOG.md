@@ -33,8 +33,11 @@ changes not released yet; each released version has its own file in
 - **The kernel checks the order its locks are taken in:** every spinlock has a rank, and a core that takes one while
   holding one of the same or a higher rank panics with `lock order: X taken while holding Y`. Scenario
   `panic-lock-order` (`POWER_IOC_PANIC_LOCK_ORDER`, SDK 2.1; `panictest --lock-order`). See `include/kernel/lock_rank.hpp`.
-- **`tools/kvm_suite.sh` runs CI's QEMU scenarios, the desktop, both file systems and the panics under KVM** on two and
-  four cores, with one `PASS`, `FAIL` or `NO BOOT` line each. See [`docs/build/DEVELOPING.md`](docs/build/DEVELOPING.md).
+- **`tools/kvm_suite.sh` runs CI's QEMU scenarios, the desktop, both file systems, the panics and `smp-tlb-wait` under
+  KVM** on two and four cores, with one `PASS`, `FAIL` or `NO BOOT` line each. See [`docs/build/DEVELOPING.md`](docs/build/DEVELOPING.md).
+- **Unmapping kernel pages waits for every other core still inside the kernel with an older TLB** (cores in ring 3,
+  asleep, spinning for a lock or waiting for a device do not count), and each entry syncs its TLB at the door. Boot
+  self-test line `smp: TLB wait ok`, scenario `smp-tlb-wait`. See [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md), slice 5.4.
 - **POSIX programs resolve host names: `getaddrinfo`, `gethostbyname` and `<netdb.h>` (SDK 2.1).** IPv4, numeric
   services, `localhost` without a question, the system DNS server or `SAVANXP_DNS_SERVER`; same wire module as SUN's
   `sxndns`. The Xash3D port resolves names through it. Scenario `posix-dns`. See `docs/net/NETWORKING.md`.

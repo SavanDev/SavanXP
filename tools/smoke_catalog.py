@@ -194,6 +194,17 @@ SCENARIOS: dict[str, Scenario] = {
         "Taking two locks of one rank, one inside the other, panics",
         120.0,
     ),
+    # The boot self-test of the kernel TLB's wait (SMP slice 5.4): an AP held
+    # inside the kernel by an IPI counts as behind the next unmap, and stops
+    # counting once it leaves (vm::wait_for_kernel_tlb). The token is the
+    # boot log line, so the guest command is only something to run.
+    "smp-tlb-wait": _qemu_scenario(
+        "smoke",
+        "smp: TLB wait ok",
+        "smp: TLB wait FAILED",
+        "A kernel unmap waits for the cores inside the kernel, and only for them",
+        120.0,
+    ),
     # IOMMU discovery (M1, docs/kernel/IOMMU.md): the kernel reads the
     # firmware's IVRS or DMAR at boot and names what it found. The token is
     # the boot log line, so the guest command is only something to run.

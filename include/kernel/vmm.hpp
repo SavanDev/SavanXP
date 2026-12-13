@@ -255,28 +255,30 @@ bool fault_in_region(VmSpace& space, uint64_t address, bool write, bool execute)
 
 /* --- TLB coherence across cores ----------------------------------------------
  *
- * KERNEL HALF (docs/roadmaps/open/SMP_ROADMAP.md, phase 3). Every core shares it, and
- * an invlpg only clears the TLB of the core that runs it. It is solved without
- * IPIs, on top of the big kernel lock: every access to kernel memory that can
- * be unmapped happens with the lock held, so a core only has to catch up
- * before it touches anything. Unmapping bumps a global generation, and
- * smp::lock_kernel() calls sync_kernel_tlb(), which flushes this core's TLB
- * when its generation is behind. An IPI waiting for an acknowledgement would
- * deadlock instead: the unmapper holds the lock, and the cores it waits on
- * spin for that lock with IF=0 and never take the IPI. If unmappable kernel
- * memory is ever touched without the lock (SMP phase 4), this stops being
- * enough.
+ * KERNEL HALF (docs/roadmaps/open/SMP_ROADMAP.md, phase 3 and slice 5.4).
+ * Every core shares it, and an invlpg only clears the TLB of the core that
+ * runs it. It is solved without IPIs. Unmapping bumps a global generation,
+ * and every entry to the kernel (smp::enter_kernel, at each door, and
+ * smp::lock_kernel once it holds the lock) calls sync_kernel_tlb(), which
+ * flushes this core's TLB when its generation is behind. A core inside the
+ * kernel synced before the unmap may still hold the old translations, so
+ * unmap_kernel_pages() then waits for every such core to leave
+ * (wait_for_kernel_tlb). Only a core that runs kernel code counts: one in
+ * ring 3, asleep, spinning for a lock or waiting for a device is outside,
+ * and syncs when it comes back. An IPI waiting for an acknowledgement would
+ * deadlock instead: a core inside the kernel has interrupts off and never
+ * takes it.
  *
  * USER HALF (docs/roadmaps/done/THREADS_ROADMAP.md, phase 2). Threads of one process
  * run on several cores at once, so one address space can be loaded on several
  * cores. Every CR3 load of a thread's space goes through load_address_space(),
  * which records which space each core holds. Unmapping a user page from a
  * space that other cores hold marks those cores stale and sends each one a
- * reschedule IPI, without waiting: any entry to the kernel takes the lock, and
- * smp::lock_kernel() calls sync_user_tlb(), which reloads CR3 when this core
- * was marked. A core in user mode takes the IPI; one spinning for the lock or
- * asleep in the kernel catches up when it gets the lock, before it can touch
- * user memory. (sx's copy to or from another process's memory loads that
+ * reschedule IPI, without waiting: every entry to the kernel calls
+ * sync_user_tlb(), which reloads CR3 when this core was marked, and so does
+ * smp::lock_kernel(). A core in user mode takes the IPI; one spinning for the
+ * lock or asleep in the kernel catches up when it gets the lock, before it can
+ * touch user memory. (sx's copy to or from another process's memory loads that
  * space for one memcpy and reloads the previous one, all within one hold of
  * the lock, so no unmap can fall in between and nothing is recorded.)
  *
@@ -294,15 +296,31 @@ bool fault_in_region(VmSpace& space, uint64_t address, bool write, bool execute)
  * asserts. */
 
 // Flushes this core's TLB if a kernel page was unmapped since its last sync.
-// smp::lock_kernel() calls it as soon as it holds the lock.
+// smp::enter_kernel() calls it, at every door and again once the kernel lock
+// is held.
 void sync_kernel_tlb();
+
+// How many kernel unmaps there have been: the generation every core's TLB is
+// measured against.
+uint64_t kernel_tlb_generation();
+
+// Core `cpu` is inside the kernel with a TLB synced before `generation`, so
+// it may still hold translations of pages unmapped since.
+bool kernel_tlb_behind(uint32_t cpu, uint64_t generation);
+
+// Waits until no other core is inside the kernel with a TLB older than the
+// unmaps done so far. unmap_kernel_pages() and retarget_kernel_page() call
+// it, so a caller may free what it unmapped once they return. Panics if this
+// core holds any lock but the kernel lock: a core waited on may be spinning
+// for that lock.
+void wait_for_kernel_tlb();
 
 // Loads `space` into CR3 on this core unless it already is, and records it.
 // The only way a thread's address space is loaded (process::switch_to_thread).
 void load_address_space(const VmSpace& space);
 
 // Reloads CR3 if another core unmapped user pages of the space loaded here.
-// smp::lock_kernel() calls it right after sync_kernel_tlb().
+// smp::enter_kernel() calls it right after sync_kernel_tlb().
 void sync_user_tlb();
 
 // Releases the section references of unmapped views whose pages no core can
