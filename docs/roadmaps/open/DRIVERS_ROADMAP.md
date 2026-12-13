@@ -4,13 +4,13 @@
 > **D1 and the initial D2 window landed 2026-11-24**: the hardware inventory
 > ([DEVICE_INVENTORY.md](../../kernel/DEVICE_INVENTORY.md)) and a read-only
 > Device Manager ([DEVICE_MANAGER.md](../../userland/DEVICE_MANAGER.md)).
-> **D3 is in progress (2026-11-24/25)**: exclusive PCI ownership, several
-> instances per driver, resource claims, and the start/quiesce/stop contracts
+> **D3 closed 2026-12-13**: exclusive PCI ownership, several instances per
+> driver, resource claims, the start/quiesce/stop contracts
 > ([DRIVER_LIFECYCLE.md](../../kernel/DRIVER_LIFECYCLE.md)) with the RTL8139,
 > the AC'97, every virtio driver, ATA, AHCI, NVMe, HD Audio and the four USB
-> host controllers on them, and a stop refused while a device has holders;
-> `recover` on every one of them; the RTL8168, the rest of the
-> references and `remove` are still open ([D3](#d3--instance-binding-resources-and-lifecycle)).
+> host controllers on them, a stop refused while a device has holders, and
+> `recover` on every one of them. What it left open moved to the phase that
+> needs it ([where each went](#d3--instance-binding-resources-and-lifecycle)).
 > D4-D7 are planned, not implemented. The application is a SUN program
 > inspired by Windows XP's Device Manager; it does not depend on the Win32
 > subsystem, MMC or Windows driver compatibility.
@@ -215,6 +215,25 @@ rule for a drawing program change.
 
 ## D3 — instance binding, resources and lifecycle
 
+**Closed 2026-12-13.** Its "Done when" below holds: exclusive functions
+cannot be bound twice, instances stay independent, every start stage is
+failed by injection and start/stop repeats with nothing left and no handler
+on freed state, the class cores keep their selection, and an unavailable
+operation answers with its reason (`unsupported`, `not_failed`, `busy`).
+What was still open is not needed to close it and went to the phase that
+needs it, each written there:
+
+- holders for queued requests and callbacks, and a stop that waits instead
+  of refusing: [D4](#d4--dma-and-asynchronous-io-contracts), whose request
+  ownership and lock-free waits they are;
+- holders for handles, `remove` and central binding:
+  [D5](#d5--general-plug-and-play-and-safe-removal), which needs them for
+  open files on removed media and for binding what appears at runtime;
+- the RTL8168 on the contracts: [POLISH_ROADMAP.md](POLISH_ROADMAP.md#8-real-hardware)
+  H-2, since only a machine with the chip can run it.
+
+The slices, as they landed:
+
 **First slice landed 2026-11-24: exclusive PCI ownership**
 ([DEVICE_INVENTORY.md](../../kernel/DEVICE_INVENTORY.md#ownership)).
 `inventory::pci_claim` refuses a function another driver holds, every driver
@@ -247,7 +266,7 @@ guarantee that none runs afterwards; the RTL8139 is the first driver on them
    kept across a stop (`vm::map_device_registers`), and the virtio transport
    can quiesce and release for the rest of its family. Of the drivers that
    claim a PCI function only the RTL8168 is left: QEMU does not emulate it,
-   so its move waits for a machine to run it on.
+   so its move waits for a machine to run it on (polish H-2).
 2. References held by handles, class sessions, queued operations and
    callbacks, so a stop can refuse or wait while a device is in use. First
    slice done: the inventory counts each function's holders by kind,
@@ -255,18 +274,17 @@ guarantee that none runs afterwards; the RTL8139 is the first driver on them
    class core holds the devices it keeps (a `session`); the self-test
    checks both ([References](../../kernel/DRIVER_LIFECYCLE.md#references)).
    The snapshot carries the count (`sxn_device_info` v2) and Device Manager
-   shows it. Still open: holders for handles, queued requests and
-   callbacks, and a stop that waits.
+   shows it. Holders for queued requests and callbacks and a stop that
+   waits moved to D4; holders for handles to D5.
 3. `remove` (surprise removal, with D5) and `recover`. `recover` is
    done for every driver on the contracts, each with its own reset: a
    `FAILED` device is reset, proved quiet, given back and started anew,
    refused while held ([Recover](../../kernel/DRIVER_LIFECYCLE.md#recover)).
-   `remove` is still open.
+   `remove` moved to D5.
 
 **The design the slices above follow; builds on D1, independent of the D2
-window.** What is still open in it is the list above, plus central binding:
-drivers still find their own device rather than being matched to an
-instance by a table. Bind a driver
+window.** Central binding, where drivers are matched to an instance by a
+table instead of finding their own device, moved to D5. Bind a driver
 to a specific discovered instance rather than letting unrelated probes find the
 same device independently. Define match priority, exclusivity and multi-function
 ownership. Bus drivers enumerate; function drivers match instances; class cores
@@ -288,7 +306,15 @@ Unavailable operations have explicit capability/reason results.
 
 ## D4 — DMA and asynchronous I/O contracts
 
-**Planned; consumes D3 ownership/lifetime.** Provide a bus-DMA API for address
+**Planned; consumes D3 ownership/lifetime.** From D3 it takes two pieces of
+the references ([References](../../kernel/DRIVER_LIFECYCLE.md#references)):
+a queued request and a registered callback each hold the device
+(`lifecycle::Holder::request` and `callback`, counted but not yet taken by
+any class core), and `request_stop` can wait for them to drain instead of
+refusing, without holding the kernel lock through the wait. Both belong to
+the request ownership and completion below.
+
+Provide a bus-DMA API for address
 masks, alignment/boundaries, coherent allocations, mapping/unmapping, segment
 lists and synchronization; retain constrained contiguous/bounce-buffer paths
 where hardware needs them. Architecture cache/barrier rules belong below driver
@@ -315,7 +341,16 @@ tests retain their guarantees.
 
 ## D5 — general Plug and Play and safe removal
 
-**Planned; builds on D3/D4 and VFS lifetime/removal contracts.** Adapt USB's
+**Planned; builds on D3/D4 and VFS lifetime/removal contracts.** From D3 it
+takes three pieces: `remove` on the lifecycle contracts (the surprise
+removal below, for a driver whose device is gone); holders for handles
+(`lifecycle::Holder::handle`), so an open file or mapping on a device keeps
+it from being stopped and its removal waits for the last one; and central
+binding, so a driver is matched to an instance by a table, with match
+priority and multi-function ownership, instead of finding its own device,
+which is what binds a device that appears at runtime.
+
+Adapt USB's
 working discovery/hotplug to the common graph and events; retain its class
 drivers and hub topology. Schedule discovery/cleanup with defined budgets so a
 fully busy machine cannot indefinitely starve it. Add other bus rescans/hotplug

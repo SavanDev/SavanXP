@@ -1,7 +1,7 @@
 # Driver start and stop
 
-Status: **D3 of [DRIVERS_ROADMAP.md](../roadmaps/open/DRIVERS_ROADMAP.md)
-(2026-11-24).** The contracts below are common; the drivers written to them
+Status: **D3 of [DRIVERS_ROADMAP.md](../roadmaps/open/DRIVERS_ROADMAP.md),
+2026-11-24 to its close on 2026-12-13.** The contracts below are common; the drivers written to them
 are listed under [Drivers on the contracts](#drivers-on-the-contracts).
 Every other driver (the RTL8168, and those with no PCI function to claim)
 still starts once at boot and never stops. It builds on
@@ -570,9 +570,11 @@ generator was seeded from it. The pure part has `lifecycle-test` on the host.
 ## Not covered yet
 
 - **References** ([above](#references)): only class sessions hold devices
-  so far, and a stop never waits.
+  so far, and a stop never waits. Requests, callbacks and a stop that waits
+  are D4's; handles are D5's, with `remove`.
 - **The RTL8168**, the one driver left that claims a PCI function. QEMU
-  does not emulate it, so it moves when it can be run on a machine. What
+  does not emulate it, so it moves when it can be run on a machine
+  ([POLISH_ROADMAP.md](../roadmaps/open/POLISH_ROADMAP.md#8-real-hardware) H-2). What
   hangs off a started device (the USB devices on a host controller, the
   block devices `partition` hangs off) needs its class core's help to stop.
 - **Devices a class core holds.** `vblk0`, the ATA, AHCI and NVMe disks, the HD
