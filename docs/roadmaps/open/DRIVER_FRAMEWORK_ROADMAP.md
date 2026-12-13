@@ -11,7 +11,7 @@ outside the kernel, and no API a driver is written against other than the
 kernel's own internals.
 
 This page is the plan for two kinds of driver over one API, and for the IOMMU
-work that has to come first. It builds on the common device foundation in
+work that gives an IUD its confined mode. It builds on the common device foundation in
 [DRIVERS_ROADMAP.md](DRIVERS_ROADMAP.md) (inventory, binding, DMA) and does
 not replace it.
 
@@ -28,10 +28,14 @@ not replace it.
   doubtful driver starts as an IUD. It may be promoted to a TKD after it
   passes the [promotion gates](#f5--promotion-and-qualification), and it may
   equally stay an IUD forever. "Experimental" is a separate label.
-- **The IOMMU comes first.** Without one, a userland driver for a
-  bus-mastering PCI device can still make the device write anywhere in
-  physical memory, so its isolation would be in name only. Phases M1 to M4
-  land before any SDF code.
+- **The IOMMU is the strong mode, not a requirement.** With one, an IUD for a
+  bus-mastering PCI device is confined against its device too. Without one,
+  the device can still write anywhere in physical memory, so the same IUD
+  runs unconfined: no safer than a TKD against its device, safer than a TKD
+  against its own code. The system, and every driver in it, runs on a
+  machine without an IOMMU ([Without an IOMMU](#without-an-iommu)). Phases
+  M1 to M4 landed before any SDF code so that the confined mode exists from
+  the first IUD.
 - **The motivating device** is the Ryzen host's Wi-Fi card, a Realtek
   RTL8188CE (`10ec:8176`,
   [RYZEN5_1600_VEGA56.md](../../hardware/RYZEN5_1600_VEGA56.md)), whose Linux
@@ -57,10 +61,16 @@ Consequences recorded as rules:
 
 - **A confined IUD for a bus-mastering PCI function requires a per-device
   IOMMU domain and interrupt remapping.** On a machine without them the same
-  driver may run only as an **unconfined** IUD: a machine-wide setting, off by
-  default, changed only while elevated, and shown as such in Device Manager.
-  An unconfined IUD still gains crash and hang containment for its own code;
-  it is no safer than a TKD against its device.
+  driver runs as an **unconfined** IUD, by default. It still gains crash and
+  hang containment for its own code; it is no safer than a TKD against its
+  device, and no less safe either. Device Manager shows the mode of every
+  instance, and a machine-wide setting, changed only while elevated,
+  **requires confinement**: with it on, an IUD that cannot be confined does
+  not start and its instance is reported as such.
+- **Only `driverd` hands out a DMA claim.** An unconfined IUD holds a
+  capability equal to writing physical memory, so the claim that carries DMA
+  is created only by the system and reaches a host only as a handle passed at
+  spawn. No other process can obtain one, confined or not.
 - **A USB IUD needs no IOMMU.** It only submits transfers; the host controller
   driver, a TKD, does the DMA. That is the cheapest confinement there is, and
   it is why the USB client API has its own phase.
@@ -171,6 +181,36 @@ and must stay correct when the host on the other side is dead.
 - **Demotion is the same move backwards.** A TKD that turns out unstable on
   some machine goes back to being an IUD without being rewritten. Running a
   TKD's source as an IUD to diagnose it is the same mechanism.
+
+### Without an IOMMU
+
+Most of the older targets ([REAL_HARDWARE.md](../../hardware/REAL_HARDWARE.md))
+are unlikely to have an IOMMU, and the Ryzen turns its on only with the `iommu`
+boot option. The framework is useful on all of them, so no part of it waits
+for one.
+
+- **Refusing an unconfined IUD protects nothing.** On a machine without an
+  IOMMU the alternative is the TKD of the same driver, which is equally
+  unconfined against its device and also takes the kernel down with its own
+  bugs. A driver that is userland-only by design (`SDF_CAP_USERLAND_ONLY`,
+  such as the Wi-Fi driver) has no TKD at all; refusing it would make the
+  IOMMU a requirement for that device.
+- **This is where Windows stands too.** UMDF does no DMA: every
+  bus-mastering device has a KMDF driver in the kernel, kept honest by
+  signing, certification and Driver Verifier rather than by isolation, and
+  Windows runs without an IOMMU, using one when present (Kernel DMA
+  Protection for hot-plugged devices, VBS). SDF goes one step further, since
+  an unconfined IUD keeps the process boundary a KMDF driver lacks.
+- **A split driver is a per-driver option, not a mechanism.** A device can be
+  confined without an IOMMU when the host never writes a device address: a
+  small TKD owns the descriptor rings and the registers that take addresses,
+  and the IUD works with buffer indices, as WDDM splits a display driver
+  into a kernel part that programs DMA and a user part that does not. It
+  depends on each device's register and descriptor layout, so it is
+  considered only when a driver justifies it, and it is not planned here.
+- **Every IUD scenario runs in both modes.** A smoke that proves an IUD
+  works runs once with an emulated IOMMU and once with none; only the
+  containment checks that need a domain or remapping are confined-only.
 
 ## The IOMMU phases
 
@@ -329,13 +369,18 @@ step; the legacy `rtl8139.cpp` is gone.
   `nic::` class proxy.
 - **The consumer is the same RTL8139 source, built as an IUD.** A build
   switch picks the host; nothing else differs.
-- Needs M3 and M4, and a `nic::`/`net::` that accepts a NIC arriving late and
-  leaving.
+- Needs M3 and M4 for the confined mode, and a `nic::`/`net::` that accepts a
+  NIC arriving late and leaving. The unconfined mode needs neither M3 nor M4.
+- The mode is chosen at claim time: confined when the machine has a domain
+  and remapping for the function, unconfined otherwise, refused when the
+  machine requires confinement and cannot give it.
 
-**Done when:** a QEMU smoke with an emulated IOMMU boots, `driverd` starts the
-RTL8139 host, and the network smokes pass through it; the TKD build still
-passes the same smokes; throughput in both modes is measured and recorded,
-with no promise attached.
+**Done when:** a QEMU smoke boots with an emulated IOMMU and another with
+none (`iommu-none`); in both `driverd` starts the RTL8139 host, the network
+smokes pass through it, and the inventory reports the mode it got (confined,
+unconfined). With confinement required and no IOMMU, the host is not started
+and the instance says why. The TKD build still passes the same smokes;
+throughput in each mode is measured and recorded, with no promise attached.
 
 ### F3 — supervision and containment
 
@@ -346,7 +391,8 @@ becomes a test.
   interrupt, programs a DMA address outside its domain, and exits during
   start. Each time: the kernel stays up, pending requests fail once, the
   function is reset and blocked, the host restarts, and the network comes
-  back without a reboot.
+  back without a reboot. The DMA case runs confined only; every other case
+  runs in both modes.
 - A host that keeps failing is given up on with a reason that the inventory
   and Device Manager show: mode (TKD, confined IUD, unconfined IUD), state,
   restart count, last fault.
@@ -578,10 +624,6 @@ through a NIC the traffic it carries) and what it cannot.
 - **How many instances per host.** One process per instance is the simplest
   to supervise. A multi-port device may want one process for all its
   functions; decide with the first such driver.
-- **The unconfined mode's reach.** Whether it should exist outside
-  development builds at all, given that most of the older targets
-  ([REAL_HARDWARE.md](../../hardware/REAL_HARDWARE.md)) are unlikely to have
-  an IOMMU.
 - **Graphics.** A GPU driver is the classic case for isolation and also the
   one on the boot path. Nothing here plans for it.
 
