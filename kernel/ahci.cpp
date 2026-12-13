@@ -6,6 +6,8 @@
 #include "arch/cpu.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/lifecycle.hpp"
+#include "kernel/lifecycle_selftest.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/string.hpp"
@@ -120,11 +122,6 @@ struct [[gnu::packed]] PrdtEntry {
 };
 static_assert(sizeof(PrdtEntry) == 16);
 
-struct Controller {
-    volatile uint8_t* abar;
-    bool s64a; // 64-bit DMA addresses
-};
-
 struct Disk {
     volatile uint8_t* port;
     memory::PageAllocation port_memory;
@@ -134,13 +131,30 @@ struct Disk {
     block::DeviceIdentity identity;
 };
 
+// One HBA, from its start to its stop (docs/kernel/DRIVER_LIFECYCLE.md).
+struct Controller {
+    pci::DeviceInfo pci;
+    volatile uint8_t* abar;
+    bool s64a; // 64-bit DMA addresses
+    // The slot is taken: started, or failed with what it took kept.
+    bool in_use;
+    bool started;
+    // Set while a failed start unwinds: the function is then given back as
+    // a failed start, not as a clean stop.
+    bool start_failing;
+    // This HBA counts among the users of the shared bounce buffer.
+    bool holds_bounce;
+    lifecycle::Acquired acquired;
+    Disk disks[kMaxDisks];
+    size_t disk_count;
+};
+
 Controller g_controllers[kMaxControllers] = {};
-size_t g_controller_count = 0;
 // One bounce buffer for every disk: requests are polled to completion one at
-// a time, whichever HBA they go to.
+// a time, whichever HBA they go to. Allocated by the first HBA that starts,
+// freed when the last one stops.
 memory::PageAllocation g_bounce = {};
-Disk g_disks[kMaxDisks] = {};
-size_t g_disk_count = 0;
+size_t g_bounce_users = 0;
 
 uint32_t read_reg(volatile uint8_t* base, uint32_t offset) {
     return *reinterpret_cast<volatile uint32_t*>(base + offset);
@@ -312,9 +326,32 @@ void claim_from_firmware(volatile uint8_t* abar) {
     (void)wait_clear(abar, kHbaBohc, kBohcBiosOwned, kEngineSpins);
 }
 
+// Disks brought up on every HBA in use other than `self`: the names and the
+// eight-disk limit run across all of them.
+size_t disks_elsewhere(const Controller* self) {
+    size_t count = 0;
+    for (const Controller& controller : g_controllers) {
+        if (&controller != self && controller.in_use) {
+            count += controller.disk_count;
+        }
+    }
+    return count;
+}
+
+// Stops a port that was started for a disk that will not be used, and frees
+// its page. A port that does not stop keeps its page: the HBA may still
+// write it.
+void abandon_port(volatile uint8_t* port, uint8_t port_index, memory::PageAllocation& port_memory) {
+    if (!stop_port(port)) {
+        console::printf("ahci: port %u does not stop; its page is kept\n", static_cast<unsigned>(port_index));
+        return;
+    }
+    (void)memory::free_allocation(port_memory);
+}
+
 // Points the port at our command list and FIS area, and starts it. Returns
 // false for anything that is not a SATA disk ready to take commands.
-bool bring_up_port(const Controller& controller, uint8_t port_index, Disk& disk) {
+bool bring_up_port(Controller& controller, uint8_t port_index, size_t disk_number, Disk& disk) {
     volatile uint8_t* port = controller.abar + kPortBase + static_cast<uint32_t>(port_index) * kPortStride;
     if ((read_reg(port, kPxSsts) & 0x0fu) != kSstsDetPresent || read_reg(port, kPxSig) != kSigSataDisk) {
         return false;
@@ -325,7 +362,11 @@ bool bring_up_port(const Controller& controller, uint8_t port_index, Disk& disk)
     }
 
     memory::PageAllocation port_memory = {};
-    if (!memory::allocate_page(port_memory) || !address_fits(controller, port_memory.physical_address)) {
+    if (!memory::allocate_page(port_memory)) {
+        return false;
+    }
+    if (!address_fits(controller, port_memory.physical_address)) {
+        (void)memory::free_allocation(port_memory);
         return false;
     }
     memset(port_memory.virtual_address, 0, memory::kPageSize);
@@ -341,7 +382,7 @@ bool bring_up_port(const Controller& controller, uint8_t port_index, Disk& disk)
     write_reg(port, kPxCmd, read_reg(port, kPxCmd) | kCmdSpinUp | kCmdPowerOn);
     if (!start_port(port)) {
         console::printf("ahci: port %u does not start\n", static_cast<unsigned>(port_index));
-        (void)memory::free_allocation(port_memory);
+        abandon_port(port, port_index, port_memory);
         return false;
     }
 
@@ -353,15 +394,15 @@ bool bring_up_port(const Controller& controller, uint8_t port_index, Disk& disk)
     disk.name[1] = 'h';
     disk.name[2] = 'c';
     disk.name[3] = 'i';
-    disk.name[4] = static_cast<char>('0' + g_disk_count);
+    disk.name[4] = static_cast<char>('0' + disk_number);
     disk.name[5] = 0;
 
     // IDENTIFY DEVICE: words 100-103 are the 48-bit sector count, 60-61 the
     // 28-bit one for drives without LBA48.
     if (!issue(disk, kAtaIdentify, 0, 0, block::kSectorSize, false)) {
         console::printf("ahci: port %u IDENTIFY failed\n", static_cast<unsigned>(port_index));
-        (void)stop_port(port);
-        (void)memory::free_allocation(port_memory);
+        abandon_port(port, port_index, port_memory);
+        disk = {};
         return false;
     }
     const auto* identify = static_cast<const uint16_t*>(g_bounce.virtual_address);
@@ -373,8 +414,8 @@ bool bring_up_port(const Controller& controller, uint8_t port_index, Disk& disk)
         sectors = static_cast<uint64_t>(identify[60]) | (static_cast<uint64_t>(identify[61]) << 16);
     }
     if (sectors == 0) {
-        (void)stop_port(port);
-        (void)memory::free_allocation(port_memory);
+        abandon_port(port, port_index, port_memory);
+        disk = {};
         return false;
     }
     // block:: addresses 32-bit sector counts; a bigger disk is exposed up to
@@ -391,81 +432,316 @@ bool is_hba(const pci::DeviceInfo& info) {
     return info.class_code == kClassMassStorage && info.subclass == kSubclassSata && info.prog_if == kProgIfAhci;
 }
 
-void attach(const pci::DeviceInfo& hba) {
-    // Taken from here on; started once its ports were looked at.
-    if (!inventory::pci_claim(hba, "ahci")) {
-        return;
-    }
+/* ---- start and stop (docs/kernel/DRIVER_LIFECYCLE.md) ---------------------
+ *
+ * start() takes one HBA in stages, each pushing onto its controller's record
+ * how to give back what it took; a failed stage quiesces the HBA and unwinds
+ * exactly that, and stop() unwinds the rest once quiesce() has proved it
+ * quiet. enumerate() registers the disks with block:: after start(); block::
+ * cannot take a disk back yet, so only the self-test, which runs before
+ * block:: probes, ever stops an HBA. */
 
-    pci::BarInfo abar = {};
-    if (!pci::bar_info(hba, kAbarIndex, abar) || abar.io_space || abar.base == 0) {
-        console::write_line("ahci: HBA without a memory ABAR");
-        return;
-    }
-    if (!inventory::pci_claim_bar(hba, abar)) {
-        return;
-    }
-    void* abar_virtual = nullptr;
-    if (!vm::map_kernel_mmio(abar.base, static_cast<size_t>(abar.size),
-            vm::kPageWriteThrough | vm::kPageCacheDisable, &abar_virtual)) {
-        console::write_line("ahci: cannot map ABAR");
-        return;
-    }
-    Controller& controller = g_controllers[g_controller_count];
-    controller = {};
-    controller.abar = static_cast<volatile uint8_t*>(abar_virtual);
+constexpr char kDriverName[] = "ahci";
+// claim, registers, controller, buffers, ports.
+constexpr unsigned kStartStages = 5;
 
-    uint16_t command = pci::read_config_u16(hba.bus, hba.slot, hba.function, kPciCommandOffset);
-    command = static_cast<uint16_t>((command | kPciCommandMemory | kPciCommandBusMaster) | kPciCommandInterruptDisable);
-    pci::write_config_u16(hba.bus, hba.slot, hba.function, kPciCommandOffset, command);
-
-    claim_from_firmware(controller.abar);
-    controller.s64a = (read_reg(controller.abar, kHbaCap) & kCapS64a) != 0;
-    // AHCI mode, interrupts off: requests are completed by polling.
-    write_reg(controller.abar, kHbaGhc,
-        (read_reg(controller.abar, kHbaGhc) | kGhcAhciEnable) & ~kGhcInterruptEnable);
-
-    if (g_bounce.virtual_address == nullptr && !memory::allocate_contiguous_pages(kBouncePages, g_bounce)) {
-        console::write_line("ahci: no memory for the DMA buffer");
-        return;
+void release_function(void* context) {
+    Controller& controller = *static_cast<Controller*>(context);
+    if (controller.start_failing) {
+        (void)inventory::pci_release_failed(controller.pci, kDriverName);
+    } else {
+        (void)inventory::pci_release(controller.pci, kDriverName);
     }
-    if (!address_fits(controller, g_bounce.physical_address)) {
-        console::printf("ahci: %x:%x.%u cannot reach the DMA buffer above 4 GiB\n", static_cast<unsigned>(hba.bus),
-            static_cast<unsigned>(hba.slot), static_cast<unsigned>(hba.function));
-        return;
-    }
-    ++g_controller_count;
-
-    const uint32_t implemented = read_reg(controller.abar, kHbaPortsImplemented);
-    for (uint8_t port_index = 0; port_index < 32 && g_disk_count < kMaxDisks; ++port_index) {
-        if ((implemented & (1u << port_index)) == 0) {
-            continue;
-        }
-        Disk& disk = g_disks[g_disk_count];
-        if (!bring_up_port(controller, port_index, disk)) {
-            continue;
-        }
-        ++g_disk_count;
-        (void)block::register_device(kOps, &disk, disk.sector_count, /*writable=*/true, disk.name, &disk.identity);
-        console::printf("ahci: %s port %u, %u sectors, \"%s\" serial \"%s\"\n", disk.name,
-            static_cast<unsigned>(port_index), static_cast<unsigned>(disk.sector_count),
-            disk.identity.model, disk.identity.serial);
-    }
-    inventory::pci_started(hba);
+    // The register window stays mapped for the next start
+    // (vm::map_device_registers).
+    controller.abar = nullptr;
 }
 
-// Every AHCI function no other driver holds, each with its own ports.
+void release_bounce(void* context) {
+    Controller& controller = *static_cast<Controller*>(context);
+    if (!controller.holds_bounce) {
+        return;
+    }
+    controller.holds_bounce = false;
+    if (--g_bounce_users == 0) {
+        (void)memory::free_allocation(g_bounce);
+        g_bounce = {};
+    }
+}
+
+// The ports' engines are already stopped (quiesce): their pages go.
+void release_ports(void* context) {
+    Controller& controller = *static_cast<Controller*>(context);
+    for (size_t index = 0; index < controller.disk_count; ++index) {
+        (void)memory::free_allocation(controller.disks[index].port_memory);
+        controller.disks[index] = {};
+    }
+    controller.disk_count = 0;
+}
+
+bool stage_failed(unsigned stage, const char* name) {
+    if (!lifecycle::injected(kDriverName, stage)) {
+        return false;
+    }
+    console::printf("ahci: start stage %u (%s) failed by injection\n", stage, name);
+    return true;
+}
+
+void set_bus_master(const pci::DeviceInfo& hba, bool on) {
+    const uint16_t command = pci::read_config_u16(hba.bus, hba.slot, hba.function, kPciCommandOffset);
+    pci::write_config_u16(hba.bus, hba.slot, hba.function, kPciCommandOffset,
+        static_cast<uint16_t>(on ? (command | kPciCommandBusMaster) : (command & ~kPciCommandBusMaster)));
+}
+
+// Every port this driver started stopped and its interrupts masked, the
+// HBA's interrupts off, bus mastering off, and all of it read back: true only
+// when the HBA can neither interrupt nor reach memory.
+bool quiesce(Controller& controller) {
+    bool quiet = true;
+    if (controller.abar != nullptr) {
+        for (size_t index = 0; index < controller.disk_count; ++index) {
+            volatile uint8_t* port = controller.disks[index].port;
+            write_reg(port, kPxIe, 0);
+            (void)stop_port(port);
+            quiet = quiet && (read_reg(port, kPxCmd) &
+                (kCmdStart | kCmdListRunning | kCmdFisReceiveEnable | kCmdFisReceiveRunning)) == 0 &&
+                read_reg(port, kPxIe) == 0;
+        }
+        write_reg(controller.abar, kHbaGhc, read_reg(controller.abar, kHbaGhc) & ~kGhcInterruptEnable);
+        quiet = quiet && (read_reg(controller.abar, kHbaGhc) & kGhcInterruptEnable) == 0;
+    }
+    set_bus_master(controller.pci, false);
+    const uint16_t command = pci::read_config_u16(controller.pci.bus, controller.pci.slot,
+        controller.pci.function, kPciCommandOffset);
+    return quiet && (command & kPciCommandBusMaster) == 0;
+}
+
+Controller* controller_of(const pci::DeviceInfo& hba) {
+    for (Controller& controller : g_controllers) {
+        if (controller.in_use && controller.pci.bus == hba.bus && controller.pci.slot == hba.slot &&
+            controller.pci.function == hba.function) {
+            return &controller;
+        }
+    }
+    return nullptr;
+}
+
+// The HBA's registers, its controller state, the DMA buffer and its disks, in
+// that order. False with everything given back; the HBA is left alone if
+// another driver holds it.
+bool start(const pci::DeviceInfo& hba) {
+    Controller* slot = nullptr;
+    for (Controller& candidate : g_controllers) {
+        if (!candidate.in_use) {
+            slot = &candidate;
+            break;
+        }
+    }
+    if (slot == nullptr || controller_of(hba) != nullptr) {
+        console::write_line("ahci: no controller slot left");
+        return false;
+    }
+    Controller& controller = *slot;
+    controller.pci = hba;
+    controller.abar = nullptr;
+    controller.s64a = false;
+    controller.started = false;
+    controller.start_failing = false;
+    controller.holds_bounce = false;
+    controller.disk_count = 0;
+
+    unsigned stage = 1;
+    if (stage_failed(stage, "claim") || !inventory::pci_claim(hba, kDriverName)) {
+        return false;
+    }
+    controller.in_use = true;
+    bool ok = controller.acquired.push("claim", &release_function, &controller);
+
+    if (ok) {
+        // The ABAR, claimed with its length and mapped for the rest of the
+        // boot; memory decoding on.
+        ++stage;
+        ok = !stage_failed(stage, "registers");
+        pci::BarInfo abar = {};
+        if (ok && (!pci::bar_info(hba, kAbarIndex, abar) || abar.io_space || abar.base == 0)) {
+            console::write_line("ahci: HBA without a memory ABAR");
+            ok = false;
+        }
+        ok = ok && inventory::pci_claim_bar(hba, abar);
+        void* abar_virtual = nullptr;
+        if (ok && !vm::map_device_registers(abar.base, static_cast<size_t>(abar.size),
+                vm::kPageWriteThrough | vm::kPageCacheDisable, &abar_virtual)) {
+            console::write_line("ahci: cannot map ABAR");
+            ok = false;
+        }
+        if (ok) {
+            controller.abar = static_cast<volatile uint8_t*>(abar_virtual);
+            const uint16_t command = pci::read_config_u16(hba.bus, hba.slot, hba.function, kPciCommandOffset);
+            pci::write_config_u16(hba.bus, hba.slot, hba.function, kPciCommandOffset,
+                static_cast<uint16_t>(command | kPciCommandMemory | kPciCommandInterruptDisable));
+        }
+    }
+    if (ok) {
+        // Taken from the firmware, in AHCI mode with interrupts off
+        // (requests are completed by polling), bus mastering on. Nothing to
+        // give back: quiesce() turns it all off.
+        ++stage;
+        ok = !stage_failed(stage, "controller");
+        if (ok) {
+            set_bus_master(hba, true);
+            claim_from_firmware(controller.abar);
+            controller.s64a = (read_reg(controller.abar, kHbaCap) & kCapS64a) != 0;
+            write_reg(controller.abar, kHbaGhc,
+                (read_reg(controller.abar, kHbaGhc) | kGhcAhciEnable) & ~kGhcInterruptEnable);
+        }
+    }
+    if (ok) {
+        // The shared bounce buffer, recorded first so a failed allocation is
+        // undone too.
+        ++stage;
+        ok = !stage_failed(stage, "buffers") && controller.acquired.push("buffers", &release_bounce, &controller);
+        if (ok && g_bounce_users == 0 && !memory::allocate_contiguous_pages(kBouncePages, g_bounce)) {
+            console::write_line("ahci: no memory for the DMA buffer");
+            ok = false;
+        }
+        if (ok) {
+            ++g_bounce_users;
+            controller.holds_bounce = true;
+            if (!address_fits(controller, g_bounce.physical_address)) {
+                console::printf("ahci: %x:%x.%u cannot reach the DMA buffer above 4 GiB\n",
+                    static_cast<unsigned>(hba.bus), static_cast<unsigned>(hba.slot),
+                    static_cast<unsigned>(hba.function));
+                ok = false;
+            }
+        }
+    }
+    if (ok) {
+        // Every implemented port with a SATA disk behind it, up to eight
+        // disks across all HBAs. An HBA with none is still started.
+        ++stage;
+        ok = !stage_failed(stage, "ports") && controller.acquired.push("ports", &release_ports, &controller);
+        if (ok) {
+            const size_t first_disk = disks_elsewhere(&controller);
+            const uint32_t implemented = read_reg(controller.abar, kHbaPortsImplemented);
+            for (uint8_t port_index = 0; port_index < 32 && first_disk + controller.disk_count < kMaxDisks;
+                 ++port_index) {
+                if ((implemented & (1u << port_index)) != 0 &&
+                    bring_up_port(controller, port_index, first_disk + controller.disk_count,
+                        controller.disks[controller.disk_count])) {
+                    ++controller.disk_count;
+                }
+            }
+        }
+    }
+    if (!ok) {
+        console::printf("ahci: could not start at %x:%x.%u (stage %u); everything it took is given back\n",
+            static_cast<unsigned>(hba.bus), static_cast<unsigned>(hba.slot),
+            static_cast<unsigned>(hba.function), stage);
+        // Quiet first: a page the HBA may still write is never freed.
+        if (!quiesce(controller)) {
+            console::write_line("ahci: the HBA did not quiesce; it keeps what it took");
+            inventory::pci_failed(hba);
+            return false;
+        }
+        controller.start_failing = true;
+        controller.acquired.unwind();
+        controller.start_failing = false;
+        controller.in_use = false;
+        return false;
+    }
+    controller.started = true;
+    inventory::pci_started(hba);
+    return true;
+}
+
+// Quiet, then everything start() took given back. An HBA that will not
+// quiesce keeps all of it and is listed as failed.
+bool stop(const pci::DeviceInfo& hba) {
+    Controller* controller = controller_of(hba);
+    if (controller == nullptr || !controller->started) {
+        return true;
+    }
+    if (!quiesce(*controller)) {
+        console::write_line("ahci: the HBA did not quiesce; it keeps its pages");
+        inventory::pci_failed(hba);
+        return false;
+    }
+    controller->acquired.unwind();
+    controller->started = false;
+    controller->in_use = false;
+    return true;
+}
+
+bool idle(const pci::DeviceInfo& hba) {
+    return controller_of(hba) == nullptr;
+}
+
+// The nth AHCI function no other driver holds, in PCI scan order.
+bool find_hba(size_t nth, pci::DeviceInfo& found) {
+    if (!pci::ready()) {
+        return false;
+    }
+    const size_t count = pci::device_count();
+    for (size_t index = 0; index < count; ++index) {
+        pci::DeviceInfo info = {};
+        if (pci::device_info(index, info) && is_hba(info) && inventory::pci_available(info, kDriverName)) {
+            if (nth == 0) {
+                found = info;
+                return true;
+            }
+            --nth;
+        }
+    }
+    return false;
+}
+
+// Sector 0 of every disk the HBA found, read as block:: would.
+bool bring_up(const pci::DeviceInfo& hba) {
+    Controller* controller = controller_of(hba);
+    if (controller == nullptr) {
+        return false;
+    }
+    static uint8_t sector[block::kSectorSize];
+    for (size_t index = 0; index < controller->disk_count; ++index) {
+        if (!rw_sectors(&controller->disks[index], 0, 1, sector, false)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+const lifecycle::Subject kSubject = {
+    kDriverName,
+    kStartStages,
+    &find_hba,
+    &start,
+    &bring_up,
+    &stop,
+    &idle,
+    nullptr,
+};
+
+// Every AHCI function no other driver holds, each started with its own ports
+// and its disks registered, in PCI scan order.
 void enumerate() {
-    g_controller_count = 0;
-    g_disk_count = 0;
     if (!pci::ready()) {
         return;
     }
     const size_t count = pci::device_count();
-    for (size_t index = 0; index < count && g_controller_count < kMaxControllers; ++index) {
-        pci::DeviceInfo info = {};
-        if (pci::device_info(index, info) && is_hba(info) && inventory::pci_available(info, "ahci")) {
-            attach(info);
+    for (size_t index = 0; index < count; ++index) {
+        pci::DeviceInfo hba = {};
+        if (!pci::device_info(index, hba) || !is_hba(hba) || !inventory::pci_available(hba, kDriverName) ||
+            !start(hba)) {
+            continue;
+        }
+        Controller& controller = *controller_of(hba);
+        for (size_t disk_index = 0; disk_index < controller.disk_count; ++disk_index) {
+            Disk& disk = controller.disks[disk_index];
+            (void)block::register_device(kOps, &disk, disk.sector_count, /*writable=*/true, disk.name,
+                &disk.identity);
+            console::printf("ahci: %s port %u, %u sectors, \"%s\" serial \"%s\"\n", disk.name,
+                static_cast<unsigned>(disk.port_index), static_cast<unsigned>(disk.sector_count),
+                disk.identity.model, disk.identity.serial);
         }
     }
 }
@@ -486,5 +762,7 @@ const block::Driver kDriver = {
 namespace ahci {
 
 const block::Driver& driver() { return kDriver; }
+
+const lifecycle::Subject& lifecycle_subject() { return kSubject; }
 
 } // namespace ahci

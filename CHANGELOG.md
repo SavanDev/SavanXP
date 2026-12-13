@@ -52,6 +52,9 @@ changes not released yet; each released version has its own file in
   it used to wrap modulo 2^32).
 - **`ports/xash3d/build.sh --valve` installs Half-Life's sounds loose on an SxFS v3 image** and removes the
   `savanxp-sounds.pak` an earlier install left; a v2 image still gets the PAK, for lack of inodes.
+- **The AHCI driver starts and stops on the driver lifecycle contracts, one HBA at a time** (`lifecycle-selftest=ahci`,
+  scenario `lifecycle-ahci`). Its DMA buffer is freed when the last HBA stops. See
+  [`docs/kernel/DRIVER_LIFECYCLE.md`](docs/kernel/DRIVER_LIFECYCLE.md#ahci).
 
 ### Fixed
 

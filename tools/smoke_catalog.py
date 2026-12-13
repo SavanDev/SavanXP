@@ -479,6 +479,21 @@ SCENARIOS: dict[str, Scenario] = {
         requires_virtio=True,
         boot_options="lifecycle-selftest=virtio-gpu",
     ),
+    # AHCI with two HBAs: the board's, with the boot and system disks, and a
+    # second one with a blank disk. Each is tested on its own, one cycle
+    # reading sector 0 of every disk; then the system disk mounts from the
+    # board's HBA and both are found again.
+    "lifecycle-ahci": _qemu_scenario(
+        "smoke",
+        "SMOKE PASS",
+        "lifecycle: selftest failed",
+        "AHCI start and stop on two HBAs: injected failures and repeated cycles, one reading every disk, "
+        "leave nothing behind; then the system disk mounts from it and smoke passes",
+        180.0,
+        extra_disk_mib=16,
+        second_ahci=True,
+        boot_options="lifecycle-selftest=ahci",
+    ),
     "diskmgmt-smoke": _qemu_scenario(
         "diskmgmt-selftest",
         "DISKMGMT SMOKE PASS",

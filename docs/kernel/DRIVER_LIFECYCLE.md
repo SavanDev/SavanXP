@@ -18,6 +18,7 @@ the inventory's ownership and claims ([DEVICE_INVENTORY.md](DEVICE_INVENTORY.md)
 | `virtio-sound` | transport, features, queues, driver ok, streams, events | a stream playing silence | `lifecycle-virtio-sound` |
 | `virtio-input` | transport, classify, features, ranges, queue, driver ok; tablet and keyboard each | none | `lifecycle-virtio-input` (`--virtio`) |
 | `virtio-gpu` | transport, features, interrupt (MSI-X), queues, driver ok (INTx fallback), capset | `GET_DISPLAY_INFO` through the control queue | `lifecycle-virtio-gpu` (`--virtio`) |
+| `ahci` | claim, registers, controller, buffers, ports; each HBA | sector 0 of every disk read | `lifecycle-ahci` (two HBAs) |
 
 The whole virtio family is on the contracts.
 
@@ -209,6 +210,38 @@ self-test, which runs before `display::` probes, stops the device. Before
 this, a vector handler registered for MSI-X stayed on vector 49 when
 `enable_msix` failed; now it is taken back.
 
+## AHCI
+
+Each HBA is an instance with its own record of what it acquired. `start()`
+has five stages:
+
+1. **claim**: `inventory::pci_claim`.
+2. **registers**: the ABAR, claimed with its length and mapped with
+   `vm::map_device_registers`, so it is kept across a stop; memory decoding
+   on, INTx disabled.
+3. **controller**: bus mastering on, BIOS/OS handoff, AHCI mode with the
+   HBA's interrupt off. Nothing to give back: `quiesce()` turns it off.
+4. **buffers**: the 128 KiB bounce buffer, which every HBA shares. The first
+   HBA to start allocates it and the last to stop frees it; an HBA that
+   cannot reach it (no `CAP.S64A`, buffer above 4 GiB) fails here.
+5. **ports**: every implemented port with a SATA disk behind it, its page
+   allocated and `IDENTIFY DEVICE` answered, up to eight disks across all
+   HBAs. An HBA with no disk still starts.
+
+`quiesce()` masks and stops every port the driver started, turns the HBA's
+interrupt and bus mastering off, and reads all of it back; ports it never
+started are left as the firmware left them, behind bus mastering off. A
+failed start quiesces first, so a port page the HBA may still write is never
+freed; so does a port given up during the ports stage, which keeps its page
+if its engines do not stop. The disks are registered with `block::` by
+`enumerate()` after `start()`, with the names they had before (`ahci0` to
+`ahci7` in PCI scan order): as with `vblk0`, only the self-test, before
+`block::probe_all()`, ever stops an HBA.
+
+`smoke lifecycle-ahci` runs it on the board's HBA, with the boot and system
+disks, and on a second one holding a blank disk (the `ahci-two-hba` machine);
+then the system disk mounts from it and `smoke` passes.
+
 ## The self-test
 
 One test for every driver written to the contracts
@@ -263,8 +296,8 @@ generator was seeded from it. The pure part has `lifecycle-test` on the host.
   the RTL8139 did. Drivers that touch shared state at start (USB host
   controllers and their children, the block devices `partition` hangs off)
   need their class core's help to stop.
-- **Devices a class core holds.** `vblk0` and the virtio-gpu display stay
-  started once `block::` and `display::` take them: neither core can give a
+- **Devices a class core holds.** `vblk0`, the AHCI disks and the
+  virtio-gpu display stay started once `block::` and `display::` take them: neither core can give a
   device back yet. Stopping them needs that, and the display a way to map
   and unmap surfaces without growing the kernel's mapping window.
 - **IOMMU interrupt entries.** `iommu::allow_interrupt` has no counterpart:

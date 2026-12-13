@@ -59,8 +59,10 @@ request by polling, like `ata` and `virtio-blk`:
    `WRITE DMA EXT`, one PRDT entry, then a write to `PxCI` and a spin until the
    HBA clears the bit. Data goes through a 128 KiB physically contiguous bounce
    buffer, so callers never have to hand in DMA-able memory. Every HBA shares
-   it, since a request is polled to completion before the next one starts; an
-   HBA without `CAP.S64A` that cannot reach it is left failed.
+   it, since a request is polled to completion before the next one starts; the
+   first HBA to start allocates it and the last to stop frees it. An HBA
+   without `CAP.S64A` that cannot reach it fails its start and gives back what
+   it took ([DRIVER_LIFECYCLE.md](DRIVER_LIFECYCLE.md#ahci)).
 3. `block::flush` is `FLUSH CACHE EXT`.
 4. A task-file error or a fatal interrupt status stops the port, clears
    `PxSERR`/`PxIS` and starts it again, so the next request can run; the failed
