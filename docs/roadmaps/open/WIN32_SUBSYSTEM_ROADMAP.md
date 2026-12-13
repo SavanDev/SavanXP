@@ -715,6 +715,9 @@ here, OLE is kept to what start-up needs, and exceptions, a second thread,
 no plan). [WIN32_WINFILE_PROFILE.md](../../userland/WIN32_WINFILE_PROFILE.md)
 records the open-source `winfile` in its x86 and x64 builds, the candidate
 first consumer of PE32+ below.
+[WIN32_PINBALL_PROFILE.md](../../userland/WIN32_PINBALL_PROFILE.md) records a
+candidate to follow it, the Space Cadet Pinball decompilation 1.2 (x86 and
+x64), which adds `winmm`, palettes and ANSI windows.
 
 - S2 and S3 with their Windows consumers: `VirtualAlloc` semantics and
   structured exception handling.
