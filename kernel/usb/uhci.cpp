@@ -19,9 +19,12 @@
 #include "arch/x86/io.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/lifecycle.hpp"
+#include "kernel/lifecycle_selftest.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/string.hpp"
+#include "kernel/usb.hpp"
 #include "usb_internal.hpp"
 
 namespace {
@@ -134,6 +137,8 @@ struct InterruptSlot {
     usb::hc::InterruptCallback callback;
 };
 
+// One controller, from its start to its stop (docs/kernel/DRIVER_LIFECYCLE.md).
+// Its index in g_controllers is the local index hc.cpp's table knows it by.
 struct Controller {
     pci::DeviceInfo pci;
     uint16_t io;
@@ -143,6 +148,15 @@ struct Controller {
     InterruptSlot slots[kInterruptSlots];
     uint64_t next_port_check;
     bool port_change;
+    // The slot is taken: started, or failed with what it took kept.
+    bool in_use;
+    bool started;
+    // Set while a failed start unwinds: the function is then given back as
+    // a failed start, not as a clean stop.
+    bool start_failing;
+    // This controller counts among the users of the shared buffers.
+    bool holds_buffers;
+    lifecycle::Acquired acquired;
 };
 
 // Per device, indexed like the core's table. Endpoint n OUT is bit n of the
@@ -153,11 +167,14 @@ struct DeviceState {
 };
 
 Controller g_controllers[kMaxControllers] = {};
-size_t g_controller_count = 0;
 DeviceState g_states[usb::kMaxDevices] = {};
+// One set of transfer descriptors and buffers for every controller: one
+// transfer runs at a time. Allocated by the first controller that starts,
+// freed when the last one stops.
 memory::PageAllocation g_pool = {};
 memory::PageAllocation g_control_buffer = {};
 memory::PageAllocation g_bulk_buffer = {};
+size_t g_buffer_users = 0;
 
 using usb::hc::now_ms;
 
@@ -341,101 +358,6 @@ RunResult run(Controller& controller, size_t count, uint32_t timeout_ms) {
     return result;
 }
 
-bool start_controller(const pci::DeviceInfo& info, Controller& controller) {
-    controller = {};
-    controller.pci = info;
-    // Before bar_info(), which sizes the BAR on the device itself.
-    if (!usb::hc::claim_pci(info, "uhci")) {
-        return false;
-    }
-    pci::BarInfo bar = {};
-    if (!pci::bar_info(info, 4, bar) || !bar.io_space || bar.base == 0 || bar.base > 0xffff) {
-        console::write_line("uhci: controller without an I/O BAR");
-        return false;
-    }
-    if (!inventory::pci_claim_bar(info, bar)) {
-        return false;
-    }
-    controller.io = static_cast<uint16_t>(bar.base);
-    usb::hc::prepare_pci(info, "uhci", true);
-    pci::write_config_u16(info.bus, info.slot, info.function, kPciLegacySupport, kLegacyOff);
-    const uint16_t io = controller.io;
-    if (in16(static_cast<uint16_t>(io + kCommand)) == 0xffff) {
-        console::printf("uhci: %x:%x.%u does not answer\n", static_cast<unsigned>(info.bus),
-            static_cast<unsigned>(info.slot), static_cast<unsigned>(info.function));
-        return false;
-    }
-
-    // Stop, reset the bus (the design guide asks for 10 ms; OpenBSD gives
-    // it 50), then the controller.
-    out16(static_cast<uint16_t>(io + kCommand), 0);
-    out16(static_cast<uint16_t>(io + kInterruptEnable), 0);
-    out16(static_cast<uint16_t>(io + kCommand), kCommandGlobalReset);
-    usb::delay_ms(50);
-    out16(static_cast<uint16_t>(io + kCommand), 0);
-    usb::delay_ms(10);
-    out16(static_cast<uint16_t>(io + kCommand), kCommandHostReset);
-    const uint64_t deadline = now_ms() + 100;
-    while ((in16(static_cast<uint16_t>(io + kCommand)) & kCommandHostReset) != 0) {
-        if (now_ms() > deadline) {
-            console::write_line("uhci: the controller does not leave reset");
-            return false;
-        }
-        arch::cpu_relax();
-    }
-    out16(static_cast<uint16_t>(io + kInterruptEnable), 0);
-    out16(static_cast<uint16_t>(io + kStatus), kStatusClear);
-
-    for (uint8_t port = 1; port <= kMaxPorts; ++port) {
-        const uint16_t portsc = in16(static_cast<uint16_t>(io + kPortBase + (port - 1) * 2));
-        if ((portsc & kPortAlwaysOne) == 0 || portsc == 0xffff) {
-            break;
-        }
-        controller.ports = port;
-    }
-    if (controller.ports == 0) {
-        console::write_line("uhci: no root ports");
-        return false;
-    }
-
-    if (!usb::hc::allocate_dma32(1, controller.frames) || !usb::hc::allocate_dma32(1, controller.queues)) {
-        console::write_line("uhci: out of memory below 4 GiB");
-        usb::hc::release_dma(controller.frames);
-        return false;
-    }
-    Qh& async = async_qh(controller);
-    async.head = kLinkTerminate;
-    async.element = kLinkTerminate;
-    for (size_t slot = 0; slot < kInterruptSlots; ++slot) {
-        Qh& qh = interrupt_qh(controller, slot);
-        qh.element = kLinkTerminate;
-        qh.head = slot + 1 < kInterruptSlots
-            ? physical32(controller.queues, kInterruptQhOffset + (slot + 1) * sizeof(Qh)) | kLinkQueueHead
-            : physical32(controller.queues, 0) | kLinkQueueHead;
-    }
-    auto* frames = static_cast<volatile uint32_t*>(controller.frames.virtual_address);
-    for (size_t frame = 0; frame < 1024; ++frame) {
-        frames[frame] = physical32(controller.queues, kInterruptQhOffset) | kLinkQueueHead;
-    }
-    arch::store_barrier();
-    out32(static_cast<uint16_t>(io + kFrameListBase), physical32(controller.frames, 0));
-    out16(static_cast<uint16_t>(io + kFrameNumber), 0);
-    out8(static_cast<uint16_t>(io + kStartOfFrame), 64);
-    out16(static_cast<uint16_t>(io + kCommand), kCommandRun | kCommandConfigured | kCommandMaxPacket64);
-    const uint64_t running = now_ms() + 100;
-    while ((in16(static_cast<uint16_t>(io + kStatus)) & kStatusHalted) != 0) {
-        if (now_ms() > running) {
-            console::write_line("uhci: the controller does not start");
-            return false;
-        }
-        arch::cpu_relax();
-    }
-    console::printf("uhci: %x:%x.%u %x:%x at I/O 0x%x, %u ports\n", static_cast<unsigned>(info.bus),
-        static_cast<unsigned>(info.slot), static_cast<unsigned>(info.function), static_cast<unsigned>(info.vendor_id),
-        static_cast<unsigned>(info.device_id), static_cast<unsigned>(io), static_cast<unsigned>(controller.ports));
-    return true;
-}
-
 InterruptSlot* find_slot(Controller& controller, const Device& device, uint8_t endpoint, size_t* index) {
     for (size_t slot = 0; slot < kInterruptSlots; ++slot) {
         InterruptSlot& entry = controller.slots[slot];
@@ -458,7 +380,7 @@ using hc::InterruptCallback;
 using hc::kMaxBulkBytes;
 
 size_t port_count(uint8_t local) {
-    return local < g_controller_count ? g_controllers[local].ports : 0;
+    return local < kMaxControllers && g_controllers[local].started ? g_controllers[local].ports : 0;
 }
 
 bool port_connected(uint8_t local, uint8_t port) {
@@ -800,26 +722,383 @@ const hc::ControllerOps kOps = {
     &poll,
 };
 
-size_t start() {
-    g_controller_count = 0;
-    for (size_t index = 0; index < pci::device_count() && g_controller_count < kMaxControllers; ++index) {
-        pci::DeviceInfo info = {};
-        if (!pci::device_info(index, info) || info.class_code != hc::kClassSerialBus ||
-            info.subclass != hc::kSubclassUsb || info.prog_if != hc::kProgIfUhci) {
-            continue;
+/* ---- start and stop (docs/kernel/DRIVER_LIFECYCLE.md) ---------------------
+ *
+ * Each controller is an instance: start_controller() takes it in stages, each
+ * pushing onto the controller's own record how to give back what it took; a
+ * failed stage halts the controller and unwinds exactly that, and
+ * stop_controller() unwinds the rest once quiesce() has proved it halted. The
+ * controller is added to hc.cpp's table by start(), after its start; the
+ * table cannot take one back yet, so only the self-test, which runs before
+ * usb:: starts, ever stops a controller. */
+namespace {
+
+constexpr char kDriverName[] = "uhci";
+// claim, registers, controller, buffers, schedule.
+constexpr unsigned kStartStages = 5;
+constexpr uint8_t kPciCommandOffset = 0x04;
+constexpr uint16_t kPciCommandBusMaster = 1u << 2;
+
+bool is_uhci(const pci::DeviceInfo& info) {
+    return info.class_code == hc::kClassSerialBus && info.subclass == hc::kSubclassUsb &&
+        info.prog_if == hc::kProgIfUhci;
+}
+
+Controller* started_at(const pci::DeviceInfo& info) {
+    for (Controller& controller : g_controllers) {
+        if (controller.in_use && controller.pci.bus == info.bus && controller.pci.slot == info.slot &&
+            controller.pci.function == info.function) {
+            return &controller;
         }
-        if (g_pool.page_count == 0 &&
+    }
+    return nullptr;
+}
+
+void release_function(void* context) {
+    Controller& controller = *static_cast<Controller*>(context);
+    if (controller.start_failing) {
+        (void)inventory::pci_release_failed(controller.pci, kDriverName);
+    } else {
+        (void)inventory::pci_release(controller.pci, kDriverName);
+    }
+    controller.io = 0;
+}
+
+void release_buffers(void* context) {
+    Controller& controller = *static_cast<Controller*>(context);
+    if (!controller.holds_buffers) {
+        return;
+    }
+    controller.holds_buffers = false;
+    if (--g_buffer_users == 0) {
+        hc::release_dma(g_pool);
+        hc::release_dma(g_control_buffer);
+        hc::release_dma(g_bulk_buffer);
+    }
+}
+
+// The controller is halted (quiesce): its frame list and queues go.
+void release_schedule(void* context) {
+    Controller& controller = *static_cast<Controller*>(context);
+    hc::release_dma(controller.frames);
+    hc::release_dma(controller.queues);
+}
+
+bool stage_failed(unsigned stage, const char* name) {
+    if (!lifecycle::injected(kDriverName, stage)) {
+        return false;
+    }
+    console::printf("uhci: start stage %u (%s) failed by injection\n", stage, name);
+    return true;
+}
+
+uint16_t pci_command(const pci::DeviceInfo& info) {
+    return pci::read_config_u16(info.bus, info.slot, info.function, kPciCommandOffset);
+}
+
+// Run off and the controller halted, its interrupts off, bus mastering off,
+// and all of it read back: true only when it neither walks its schedule nor
+// reaches memory. Its ports are left as they are.
+bool quiesce(Controller& controller) {
+    bool quiet = true;
+    if (controller.io != 0) {
+        const uint16_t io = controller.io;
+        out16(static_cast<uint16_t>(io + kCommand), 0);
+        out16(static_cast<uint16_t>(io + kInterruptEnable), 0);
+        // The controller halts at the end of the frame it is in.
+        const uint64_t deadline = now_ms() + 100;
+        while ((in16(static_cast<uint16_t>(io + kStatus)) & kStatusHalted) == 0 && now_ms() < deadline) {
+            arch::cpu_relax();
+        }
+        quiet = (in16(static_cast<uint16_t>(io + kStatus)) & kStatusHalted) != 0 &&
+            (in16(static_cast<uint16_t>(io + kCommand)) & kCommandRun) == 0 &&
+            in16(static_cast<uint16_t>(io + kInterruptEnable)) == 0;
+    }
+    const pci::DeviceInfo& info = controller.pci;
+    pci::write_config_u16(info.bus, info.slot, info.function, kPciCommandOffset,
+        static_cast<uint16_t>(pci_command(info) & ~kPciCommandBusMaster));
+    return quiet && (pci_command(info) & kPciCommandBusMaster) == 0;
+}
+
+// The function, its I/O registers, the controller reset, the shared
+// transfer buffers and its own schedule running, in that order. False with
+// everything given back; the function is left alone if another driver
+// holds it.
+bool start_controller(const pci::DeviceInfo& info) {
+    Controller* free_slot = nullptr;
+    for (Controller& candidate : g_controllers) {
+        if (!candidate.in_use) {
+            free_slot = &candidate;
+            break;
+        }
+    }
+    if (free_slot == nullptr || started_at(info) != nullptr) {
+        console::write_line("uhci: no controller slot left");
+        return false;
+    }
+    Controller& controller = *free_slot;
+    controller.pci = info;
+    controller.io = 0;
+    controller.ports = 0;
+    controller.frames = {};
+    controller.queues = {};
+    for (InterruptSlot& slot : controller.slots) {
+        slot = {};
+    }
+    controller.next_port_check = 0;
+    controller.port_change = false;
+    controller.started = false;
+    controller.start_failing = false;
+    controller.holds_buffers = false;
+
+    unsigned stage = 1;
+    // Before bar_info(), which sizes the BAR on the device itself.
+    if (stage_failed(stage, "claim") || !hc::claim_pci(info, kDriverName)) {
+        return false;
+    }
+    controller.in_use = true;
+    bool ok = controller.acquired.push("claim", &release_function, &controller);
+    if (ok) {
+        // BAR 4, claimed with its length; port decoding, bus mastering on and
+        // INTx off; the firmware's legacy keyboard emulation off.
+        ++stage;
+        ok = !stage_failed(stage, "registers");
+        pci::BarInfo bar = {};
+        if (ok && (!pci::bar_info(info, 4, bar) || !bar.io_space || bar.base == 0 || bar.base > 0xffff)) {
+            console::write_line("uhci: controller without an I/O BAR");
+            ok = false;
+        }
+        ok = ok && inventory::pci_claim_bar(info, bar);
+        if (ok) {
+            controller.io = static_cast<uint16_t>(bar.base);
+            hc::prepare_pci(info, kDriverName, true);
+            pci::write_config_u16(info.bus, info.slot, info.function, kPciLegacySupport, kLegacyOff);
+            if (in16(static_cast<uint16_t>(controller.io + kCommand)) == 0xffff) {
+                console::printf("uhci: %x:%x.%u does not answer\n", static_cast<unsigned>(info.bus),
+                    static_cast<unsigned>(info.slot), static_cast<unsigned>(info.function));
+                ok = false;
+            }
+        }
+    }
+    const uint16_t io = controller.io;
+    if (ok) {
+        // Stop, reset the bus (the design guide asks for 10 ms; OpenBSD
+        // gives it 50), then the controller, and count its root ports.
+        // Nothing to give back: quiesce() halts it.
+        ++stage;
+        ok = !stage_failed(stage, "controller");
+        if (ok) {
+            out16(static_cast<uint16_t>(io + kCommand), 0);
+            out16(static_cast<uint16_t>(io + kInterruptEnable), 0);
+            out16(static_cast<uint16_t>(io + kCommand), kCommandGlobalReset);
+            usb::delay_ms(50);
+            out16(static_cast<uint16_t>(io + kCommand), 0);
+            usb::delay_ms(10);
+            out16(static_cast<uint16_t>(io + kCommand), kCommandHostReset);
+            const uint64_t deadline = now_ms() + 100;
+            while (ok && (in16(static_cast<uint16_t>(io + kCommand)) & kCommandHostReset) != 0) {
+                if (now_ms() > deadline) {
+                    console::write_line("uhci: the controller does not leave reset");
+                    ok = false;
+                }
+                arch::cpu_relax();
+            }
+        }
+        if (ok) {
+            out16(static_cast<uint16_t>(io + kInterruptEnable), 0);
+            out16(static_cast<uint16_t>(io + kStatus), kStatusClear);
+            for (uint8_t port = 1; port <= kMaxPorts; ++port) {
+                const uint16_t portsc = in16(static_cast<uint16_t>(io + kPortBase + (port - 1) * 2));
+                if ((portsc & kPortAlwaysOne) == 0 || portsc == 0xffff) {
+                    break;
+                }
+                controller.ports = port;
+            }
+            if (controller.ports == 0) {
+                console::write_line("uhci: no root ports");
+                ok = false;
+            }
+        }
+    }
+    if (ok) {
+        // The transfer descriptors and buffers every controller shares,
+        // recorded first so a failed allocation is undone too.
+        ++stage;
+        ok = !stage_failed(stage, "buffers") && controller.acquired.push("buffers", &release_buffers, &controller);
+        if (ok && g_buffer_users == 0 &&
             (!hc::allocate_dma32(kPoolPages, g_pool) || !hc::allocate_dma32(1, g_control_buffer) ||
                 !hc::allocate_dma32(kBulkPages, g_bulk_buffer))) {
             console::write_line("uhci: out of memory below 4 GiB");
-            return g_controller_count;
+            hc::release_dma(g_pool);
+            hc::release_dma(g_control_buffer);
+            hc::release_dma(g_bulk_buffer);
+            ok = false;
         }
-        if (start_controller(info, g_controllers[g_controller_count]) &&
-            hc::add_controller(kOps, static_cast<uint8_t>(g_controller_count), info)) {
-            ++g_controller_count;
+        if (ok) {
+            ++g_buffer_users;
+            controller.holds_buffers = true;
         }
     }
-    return g_controller_count;
+    if (ok) {
+        // The frame list and the queue heads, recorded first, every frame
+        // pointing at the first interrupt queue head; then the controller
+        // runs on them.
+        ++stage;
+        ok = !stage_failed(stage, "schedule") && controller.acquired.push("schedule", &release_schedule, &controller);
+        if (ok && (!hc::allocate_dma32(1, controller.frames) || !hc::allocate_dma32(1, controller.queues))) {
+            console::write_line("uhci: out of memory below 4 GiB");
+            ok = false;
+        }
+        if (ok) {
+            Qh& async = async_qh(controller);
+            async.head = kLinkTerminate;
+            async.element = kLinkTerminate;
+            for (size_t slot = 0; slot < kInterruptSlots; ++slot) {
+                Qh& qh = interrupt_qh(controller, slot);
+                qh.element = kLinkTerminate;
+                qh.head = slot + 1 < kInterruptSlots
+                    ? physical32(controller.queues, kInterruptQhOffset + (slot + 1) * sizeof(Qh)) | kLinkQueueHead
+                    : physical32(controller.queues, 0) | kLinkQueueHead;
+            }
+            auto* frames = static_cast<volatile uint32_t*>(controller.frames.virtual_address);
+            for (size_t frame = 0; frame < 1024; ++frame) {
+                frames[frame] = physical32(controller.queues, kInterruptQhOffset) | kLinkQueueHead;
+            }
+            arch::store_barrier();
+            out32(static_cast<uint16_t>(io + kFrameListBase), physical32(controller.frames, 0));
+            out16(static_cast<uint16_t>(io + kFrameNumber), 0);
+            out8(static_cast<uint16_t>(io + kStartOfFrame), 64);
+            out16(static_cast<uint16_t>(io + kCommand), kCommandRun | kCommandConfigured | kCommandMaxPacket64);
+            const uint64_t running = now_ms() + 100;
+            while (ok && (in16(static_cast<uint16_t>(io + kStatus)) & kStatusHalted) != 0) {
+                if (now_ms() > running) {
+                    console::write_line("uhci: the controller does not start");
+                    ok = false;
+                }
+                arch::cpu_relax();
+            }
+        }
+    }
+    if (!ok) {
+        console::printf("uhci: could not start at %x:%x.%u (stage %u); everything it took is given back\n",
+            static_cast<unsigned>(info.bus), static_cast<unsigned>(info.slot), static_cast<unsigned>(info.function),
+            stage);
+        // Halted first: a frame list the controller may still read is never freed.
+        if (!quiesce(controller)) {
+            console::write_line("uhci: the controller does not halt; it keeps what it took");
+            inventory::pci_failed(info);
+            return false;
+        }
+        controller.start_failing = true;
+        controller.acquired.unwind();
+        controller.start_failing = false;
+        controller.in_use = false;
+        return false;
+    }
+    controller.started = true;
+    inventory::pci_started(info);
+    console::printf("uhci: %x:%x.%u %x:%x at I/O 0x%x, %u ports\n", static_cast<unsigned>(info.bus),
+        static_cast<unsigned>(info.slot), static_cast<unsigned>(info.function), static_cast<unsigned>(info.vendor_id),
+        static_cast<unsigned>(info.device_id), static_cast<unsigned>(io), static_cast<unsigned>(controller.ports));
+    return true;
 }
+
+// Halted, then everything start_controller() took given back. A controller
+// that will not halt keeps all of it and is listed as failed.
+bool stop_controller(const pci::DeviceInfo& info) {
+    Controller* controller = started_at(info);
+    if (controller == nullptr || !controller->started) {
+        return true;
+    }
+    if (!quiesce(*controller)) {
+        console::write_line("uhci: the controller does not halt; it keeps what it took");
+        inventory::pci_failed(info);
+        return false;
+    }
+    controller->acquired.unwind();
+    controller->started = false;
+    controller->in_use = false;
+    return true;
+}
+
+bool idle(const pci::DeviceInfo& info) {
+    return started_at(info) == nullptr;
+}
+
+// The nth UHCI function no other driver holds, in PCI scan order.
+bool find_controller(size_t nth, pci::DeviceInfo& found) {
+    if (!pci::ready()) {
+        return false;
+    }
+    for (size_t index = 0; index < pci::device_count(); ++index) {
+        pci::DeviceInfo info = {};
+        if (pci::device_info(index, info) && is_uhci(info) && inventory::pci_available(info, kDriverName)) {
+            if (nth == 0) {
+                found = info;
+                return true;
+            }
+            --nth;
+        }
+    }
+    return false;
+}
+
+// As far as the hub scan takes a controller before a device is addressed:
+// the frame counter seen to advance, so the controller walks its schedule,
+// and every root port with a device reset and enabled.
+bool bring_up(const pci::DeviceInfo& info) {
+    Controller* controller = started_at(info);
+    if (controller == nullptr) {
+        return false;
+    }
+    const uint16_t frame = in16(static_cast<uint16_t>(controller->io + kFrameNumber));
+    usb::delay_ms(3);
+    if (in16(static_cast<uint16_t>(controller->io + kFrameNumber)) == frame) {
+        console::write_line("uhci: the frame counter does not advance");
+        return false;
+    }
+    const uint8_t local = static_cast<uint8_t>(controller - g_controllers);
+    for (uint8_t port = 1; port <= controller->ports; ++port) {
+        if (port_connected(local, port) && reset_port(local, port) == Speed::unknown) {
+            return false;
+        }
+    }
+    return true;
+}
+
+const lifecycle::Subject kSubject = {
+    kDriverName,
+    kStartStages,
+    &find_controller,
+    &start_controller,
+    &bring_up,
+    &stop_controller,
+    &idle,
+    nullptr,
+};
+
+} // namespace
+
+// Every UHCI function no other driver holds, started in PCI scan order and
+// added to hc.cpp's table under its slot's index.
+size_t start() {
+    size_t started = 0;
+    for (size_t index = 0; index < pci::device_count(); ++index) {
+        pci::DeviceInfo info = {};
+        if (!pci::device_info(index, info) || !is_uhci(info) || !inventory::pci_available(info, kDriverName) ||
+            !start_controller(info)) {
+            continue;
+        }
+        Controller* controller = started_at(info);
+        if (hc::add_controller(kOps, static_cast<uint8_t>(controller - g_controllers), info)) {
+            ++started;
+        } else {
+            (void)stop_controller(info);
+        }
+    }
+    return started;
+}
+
+const lifecycle::Subject& lifecycle_subject() { return kSubject; }
 
 } // namespace usb::uhci

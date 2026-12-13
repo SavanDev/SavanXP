@@ -21,6 +21,8 @@ the inventory's ownership and claims ([DEVICE_INVENTORY.md](DEVICE_INVENTORY.md)
 | `ahci` | claim, registers, controller, buffers, ports; each HBA | sector 0 of every disk read | `lifecycle-ahci` (two HBAs) |
 | `nvme` | claim, registers, buffers, admin queue, I/O queue, namespaces; each controller | sector 0 of every namespace read | `lifecycle-nvme` (`disk_bus="nvme"`) |
 | `ata` | claim, ports, drives; the PCI IDE function owning the legacy ports | sector 0 of every drive read | `lifecycle-ata` (`disk_bus="pci-ide"`) |
+| `uhci` | claim, registers, controller, buffers, schedule; each controller | frame counter advancing, root ports with a device reset | `lifecycle-uhci` (`usb_host="uhci"`) |
+| `ohci` | claim, registers, buffers, controller, schedule; each controller | HCCA frame number advancing, root ports with a device reset | `lifecycle-ohci` (`usb_host="ohci"`) |
 | `azalia` | claim, registers, controller, rings, codecs; each controller | every codec playing silence and recording | `lifecycle-azalia`, `lifecycle-azalia-multi` (two controllers) |
 
 The whole virtio family is on the contracts.
@@ -344,6 +346,38 @@ recorded WAV. `smoke lifecycle-azalia-multi` runs it on the `audio-devices`
 machine, two controllers and three codecs (addresses 0 and 2 on the first),
 then asserts what `audio-devices` does.
 
+## USB host controllers
+
+Each controller is an instance with its own record, in a slot whose index
+is the local index `hc.cpp`'s table knows it by. The driver's `start()`,
+which `hc::initialize()` calls, starts every free function of its kind in
+PCI scan order and only then adds each to the table
+(`hc::add_controller`), as `enumerate()` registers disks with `block::`
+after `start()`. The table cannot take a controller back yet, nor can the
+devices on it be detached from `input::`, `block::` and `net::`, so only
+the self-test, which runs before `usb::initialize()`, ever stops one. All
+four are polled: interrupts stay off in the controller and in the PCI
+command register.
+
+| | UHCI | OHCI |
+| --- | --- | --- |
+| registers | I/O BAR 4; legacy keyboard emulation off (`LEGSUP`) | BAR 0, mapped with `vm::map_device_registers`; firmware handoff in **controller** |
+| controller | global reset and host controller reset; root ports counted | taken from the firmware, interrupts off, reset |
+| buffers | the transfer descriptors and the control and bulk buffers every controller of the kind shares: the first to start allocates them, the last to stop frees them | the same |
+| schedule | the frame list and queue heads, then Run | the HCCA page, the lists, operational, the ports powered |
+| `quiesce()` | Run off, waits for HCHalted, interrupts off, bus mastering off; reads back HCHalted, Run and the interrupt enables | functional state back to reset with every list disabled, interrupts off, bus mastering off; reads back `HcControl` and `HcInterruptEnable` |
+
+OHCI's buffers come before its controller stage: once reset, the controller
+has 2 ms to be made operational, so nothing slow sits between the two.
+`bring_up` goes as far as the hub scan goes before a device is addressed:
+the frame counter (UHCI's register, OHCI's HCCA word, which the controller
+writes) seen to advance, then every root port with a device reset and
+enabled. A stop leaves the ports as they are.
+
+`smoke lifecycle-uhci` and `lifecycle-ohci` run it on QEMU's PIIX3 UHCI
+and `pci-ohci`; then the keyboard behind a full-speed hub on that
+controller types `kbd-smoke`'s keys.
+
 ## The self-test
 
 One test for every driver written to the contracts
@@ -395,13 +429,13 @@ generator was seeded from it. The pure part has `lifecycle-test` on the host.
   are held, comes with the first management action that stops a device in
   use.
 - **The other drivers.** Each moves to these contracts on its own, the way
-  the RTL8139 did. Drivers that touch shared state at start (USB host
-  controllers and their children, the block devices `partition` hangs off)
-  need their class core's help to stop.
+  the RTL8139 did. What hangs off a started device (the USB devices on a
+  host controller, the block devices `partition` hangs off) needs its class
+  core's help to stop.
 - **Devices a class core holds.** `vblk0`, the ATA, AHCI and NVMe disks, the HD
-  Audio codecs and the virtio-gpu display stay started once `block::`,
-  `audio::` and `display::` take them: none of these cores can give a
-  device back yet. Stopping them needs that, and the display a way to map
+  Audio codecs, the USB host controllers and the virtio-gpu display stay
+  started once `block::`, `audio::`, `usb::` and `display::` take them: none
+  of these cores can give a device back yet. Stopping them needs that, and the display a way to map
   and unmap surfaces without growing the kernel's mapping window.
 - **IOMMU interrupt entries.** `iommu::allow_interrupt` has no counterpart:
   an MSI-X vector a stopped device was allowed stays allowed in the

@@ -859,6 +859,27 @@ SCENARIOS: dict[str, Scenario] = {
         )
         for host in ("uhci", "ohci", "ehci", "ehci-ohci")
     },
+    # The host controllers on the driver lifecycle contracts: each started and
+    # stopped by the self-test before usb:: runs, then the keyboard behind
+    # its hub types kbd-smoke's keys.
+    **{
+        f"lifecycle-{host}": _qemu_scenario(
+            "kbdtest",
+            "KBD SMOKE PASS",
+            "lifecycle: selftest failed",
+            f"{host.upper()} start and stop: injected failures and repeated cycles, one resetting the ports, "
+            "leave nothing behind; then a USB keyboard behind a hub types",
+            180.0,
+            "KBD SMOKE READY",
+            "kbd",
+            usb=True,
+            no_ps2=True,
+            usb_hub=True,
+            usb_host=host,
+            boot_options=f"lifecycle-selftest={host}",
+        )
+        for host in ("uhci", "ohci")
+    },
     # diskmgmt-smoke's FAT stick on the same controllers: bulk transfers. On
     # ehci the stick stays on the EHCI, at high speed.
     **{

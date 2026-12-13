@@ -5,6 +5,9 @@
 namespace inventory {
 struct Sink;
 }
+namespace lifecycle {
+struct Subject;
+}
 
 // The USB stack (kernel/usb/): xHCI controllers, the devices on their ports,
 // and the class drivers that turn them into keyboards, pointers and disks.
@@ -38,5 +41,14 @@ const block::Driver& storage_driver();
 // records, hubs before what hangs from them (docs/kernel/DEVICE_INVENTORY.md).
 // Reads only what attach recorded: no transfer.
 void describe(inventory::Sink& sink);
+
+// Each host controller driver's start and stop, one controller at a time, for
+// `lifecycle-selftest=uhci` and the others (docs/kernel/DRIVER_LIFECYCLE.md).
+namespace uhci {
+const lifecycle::Subject& lifecycle_subject();
+}
+namespace ohci {
+const lifecycle::Subject& lifecycle_subject();
+}
 
 } // namespace usb

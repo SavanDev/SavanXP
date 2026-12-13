@@ -18,9 +18,12 @@
 #include "arch/cpu.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/lifecycle.hpp"
+#include "kernel/lifecycle_selftest.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/string.hpp"
+#include "kernel/usb.hpp"
 #include "kernel/vmm.hpp"
 #include "usb_internal.hpp"
 
@@ -34,6 +37,7 @@ constexpr uint32_t kRevision = 0x00;
 constexpr uint32_t kControl = 0x04;
 constexpr uint32_t kCommandStatus = 0x08;
 constexpr uint32_t kInterruptStatus = 0x0c;
+constexpr uint32_t kInterruptEnable = 0x10;
 constexpr uint32_t kInterruptDisable = 0x14;
 constexpr uint32_t kHcca = 0x18;
 constexpr uint32_t kControlHead = 0x20;
@@ -162,12 +166,23 @@ struct InterruptSlot {
     usb::hc::InterruptCallback callback;
 };
 
+// One controller, from its start to its stop (docs/kernel/DRIVER_LIFECYCLE.md).
+// Its index in g_controllers is the local index hc.cpp's table knows it by.
 struct Controller {
     pci::DeviceInfo pci;
     volatile uint8_t* registers;
     uint8_t ports;
     memory::PageAllocation page;
     InterruptSlot slots[kInterruptSlots];
+    // The slot is taken: started, or failed with what it took kept.
+    bool in_use;
+    bool started;
+    // Set while a failed start unwinds: the function is then given back as
+    // a failed start, not as a clean stop.
+    bool start_failing;
+    // This controller counts among the users of the shared buffers.
+    bool holds_buffers;
+    lifecycle::Acquired acquired;
 };
 
 // Per device, indexed like the core's table. Endpoint n OUT is bit n of the
@@ -178,11 +193,14 @@ struct DeviceState {
 };
 
 Controller g_controllers[kMaxControllers] = {};
-size_t g_controller_count = 0;
 DeviceState g_states[usb::kMaxDevices] = {};
+// The transfer descriptors and buffers every controller shares: one transfer
+// runs at a time. Allocated by the first controller that starts, freed when
+// the last one stops.
 memory::PageAllocation g_pool = {};
 memory::PageAllocation g_control_buffer = {};
 memory::PageAllocation g_bulk_buffer = {};
+size_t g_buffer_users = 0;
 
 using usb::hc::now_ms;
 
@@ -355,117 +373,6 @@ void release_from_firmware(Controller& controller) {
     }
 }
 
-bool start_controller(const pci::DeviceInfo& info, Controller& controller) {
-    controller = {};
-    controller.pci = info;
-    // Before bar_info(), which sizes the BAR on the device itself.
-    if (!usb::hc::claim_pci(info, "ohci")) {
-        return false;
-    }
-    pci::BarInfo bar = {};
-    if (!pci::bar_info(info, 0, bar) || bar.io_space || bar.base == 0) {
-        console::write_line("ohci: controller without a memory BAR");
-        return false;
-    }
-    if (!inventory::pci_claim_bar(info, bar)) {
-        return false;
-    }
-    usb::hc::prepare_pci(info, "ohci", false);
-    void* base = nullptr;
-    const size_t size = bar.size < memory::kPageSize ? memory::kPageSize : static_cast<size_t>(bar.size);
-    if (!vm::map_kernel_mmio(bar.base, size, vm::kPageWriteThrough | vm::kPageCacheDisable, &base)) {
-        console::write_line("ohci: cannot map the registers");
-        return false;
-    }
-    controller.registers = static_cast<volatile uint8_t*>(base);
-    const uint32_t revision = read32(controller, kRevision);
-    if (revision == 0xffffffffu) {
-        console::printf("ohci: %x:%x.%u does not answer\n", static_cast<unsigned>(info.bus),
-            static_cast<unsigned>(info.slot), static_cast<unsigned>(info.function));
-        return false;
-    }
-
-    release_from_firmware(controller);
-    write32(controller, kInterruptDisable, kInterruptAll);
-    uint32_t interval = read32(controller, kFrameInterval) & 0x3fffu;
-    if (interval == 0) {
-        interval = 11999;
-    }
-    write32(controller, kCommandStatus, kCommandReset);
-    const uint64_t deadline = now_ms() + 30;
-    while ((read32(controller, kCommandStatus) & kCommandReset) != 0) {
-        if (now_ms() > deadline) {
-            console::write_line("ohci: the controller does not leave reset");
-            return false;
-        }
-        arch::cpu_relax();
-    }
-    // The controller is now suspended, and has 2 ms to be made operational.
-    if (!usb::hc::allocate_dma32(1, controller.page)) {
-        console::write_line("ohci: out of memory below 4 GiB");
-        return false;
-    }
-    at<Ed>(controller.page, kControlEdOffset).control = kEdSkip;
-    at<Ed>(controller.page, kBulkEdOffset).control = kEdSkip;
-    for (size_t slot = 0; slot < kInterruptSlots; ++slot) {
-        Ed& ed = interrupt_ed(controller, slot);
-        ed.control = kEdSkip;
-        const uint32_t dummy = physical32(controller.page, interrupt_td_offset(slot, 0));
-        ed.tail = dummy;
-        ed.head = dummy;
-        ed.next = slot + 1 < kInterruptSlots ? physical32(controller.page, kInterruptEdOffset + (slot + 1) * sizeof(Ed))
-                                             : 0u;
-    }
-    auto* table = &at<volatile uint32_t>(controller.page, 0);
-    for (size_t entry = 0; entry < 32; ++entry) {
-        table[entry] = physical32(controller.page, kInterruptEdOffset);
-    }
-    arch::store_barrier();
-    write32(controller, kHcca, physical32(controller.page, 0));
-    write32(controller, kControlHead, physical32(controller.page, kControlEdOffset));
-    write32(controller, kControlCurrent, 0);
-    write32(controller, kBulkHead, physical32(controller.page, kBulkEdOffset));
-    write32(controller, kBulkCurrent, 0);
-    write32(controller, kInterruptStatus, kInterruptAll);
-    const uint32_t largest_packet = ((interval - 210) * 6) / 7;
-    const uint32_t toggle = (read32(controller, kFrameInterval) & 0x80000000u) ^ 0x80000000u;
-    write32(controller, kFrameInterval, interval | (largest_packet << 16) | toggle);
-    write32(controller, kPeriodicStart, (interval * 9) / 10);
-    write32(controller, kLowSpeedThreshold, 0x628);
-    write32(controller, kControl,
-        (read32(controller, kControl) & kControlRemoteWakeConnected) | kControlRatio4 | kControlPeriodic |
-            kControlList | kControlBulk | kStateOperational);
-
-    // Power the ports: globally, and each one, whichever the root hub does
-    // (some boards say per port and wire it globally). Then wait the root
-    // hub's power-on-to-power-good time, 2 ms a unit.
-    const uint32_t descriptor = read32(controller, kRootDescriptorA);
-    controller.ports = static_cast<uint8_t>(descriptor & kRootPortCountMask);
-    if (controller.ports > kMaxPorts) {
-        controller.ports = kMaxPorts;
-    }
-    if (controller.ports == 0) {
-        console::write_line("ohci: no root ports");
-        return false;
-    }
-    if ((descriptor & kRootNoPowerSwitching) == 0) {
-        write32(controller, kRootStatus, kRootSetGlobalPower);
-        for (uint8_t port = 1; port <= controller.ports; ++port) {
-            write32(controller, port_register(port), kPortSetPower);
-        }
-        uint32_t wait = (descriptor >> 24) * 2u;
-        if (wait < 20) {
-            wait = 20;
-        }
-        usb::delay_ms(wait);
-    }
-    console::printf("ohci: %x:%x.%u %x:%x, revision %x, %u ports\n", static_cast<unsigned>(info.bus),
-        static_cast<unsigned>(info.slot), static_cast<unsigned>(info.function), static_cast<unsigned>(info.vendor_id),
-        static_cast<unsigned>(info.device_id), static_cast<unsigned>(revision & 0xffu),
-        static_cast<unsigned>(controller.ports));
-    return true;
-}
-
 InterruptSlot* find_slot(Controller& controller, const Device& device, uint8_t endpoint, size_t* index) {
     for (size_t slot = 0; slot < kInterruptSlots; ++slot) {
         InterruptSlot& entry = controller.slots[slot];
@@ -488,7 +395,7 @@ using hc::InterruptCallback;
 using hc::kMaxBulkBytes;
 
 size_t port_count(uint8_t local) {
-    return local < g_controller_count ? g_controllers[local].ports : 0;
+    return local < kMaxControllers && g_controllers[local].started ? g_controllers[local].ports : 0;
 }
 
 bool port_connected(uint8_t local, uint8_t port) {
@@ -832,26 +739,401 @@ const hc::ControllerOps kOps = {
     &poll,
 };
 
-size_t start() {
-    g_controller_count = 0;
-    for (size_t index = 0; index < pci::device_count() && g_controller_count < kMaxControllers; ++index) {
-        pci::DeviceInfo info = {};
-        if (!pci::device_info(index, info) || info.class_code != hc::kClassSerialBus ||
-            info.subclass != hc::kSubclassUsb || info.prog_if != hc::kProgIfOhci) {
-            continue;
+/* ---- start and stop (docs/kernel/DRIVER_LIFECYCLE.md) ---------------------
+ *
+ * Each controller is an instance: start_controller() takes it in stages, each
+ * pushing onto the controller's own record how to give back what it took; a
+ * failed stage puts the controller back in reset and unwinds exactly that,
+ * and stop_controller() unwinds the rest once quiesce() has proved it
+ * stopped. The controller is added to hc.cpp's table by start(), after its
+ * start; the table cannot take one back yet, so only the self-test, which
+ * runs before usb:: starts, ever stops a controller. */
+namespace {
+
+constexpr char kDriverName[] = "ohci";
+// claim, registers, buffers, controller, schedule.
+constexpr unsigned kStartStages = 5;
+constexpr uint8_t kPciCommandOffset = 0x04;
+constexpr uint16_t kPciCommandBusMaster = 1u << 2;
+// The functional state and the list enables of HcControl.
+constexpr uint32_t kControlRunning = kControlStateMask | kControlPeriodic | (1u << 3) | kControlList | kControlBulk;
+
+bool is_ohci(const pci::DeviceInfo& info) {
+    return info.class_code == hc::kClassSerialBus && info.subclass == hc::kSubclassUsb &&
+        info.prog_if == hc::kProgIfOhci;
+}
+
+Controller* started_at(const pci::DeviceInfo& info) {
+    for (Controller& controller : g_controllers) {
+        if (controller.in_use && controller.pci.bus == info.bus && controller.pci.slot == info.slot &&
+            controller.pci.function == info.function) {
+            return &controller;
         }
-        if (g_pool.page_count == 0 &&
+    }
+    return nullptr;
+}
+
+void release_function(void* context) {
+    Controller& controller = *static_cast<Controller*>(context);
+    if (controller.start_failing) {
+        (void)inventory::pci_release_failed(controller.pci, kDriverName);
+    } else {
+        (void)inventory::pci_release(controller.pci, kDriverName);
+    }
+    // The register window stays mapped for the next start
+    // (vm::map_device_registers).
+    controller.registers = nullptr;
+}
+
+void release_buffers(void* context) {
+    Controller& controller = *static_cast<Controller*>(context);
+    if (!controller.holds_buffers) {
+        return;
+    }
+    controller.holds_buffers = false;
+    if (--g_buffer_users == 0) {
+        hc::release_dma(g_pool);
+        hc::release_dma(g_control_buffer);
+        hc::release_dma(g_bulk_buffer);
+    }
+}
+
+// The controller is in reset (quiesce): its HCCA and endpoint page goes.
+void release_schedule(void* context) {
+    hc::release_dma(static_cast<Controller*>(context)->page);
+}
+
+bool stage_failed(unsigned stage, const char* name) {
+    if (!lifecycle::injected(kDriverName, stage)) {
+        return false;
+    }
+    console::printf("ohci: start stage %u (%s) failed by injection\n", stage, name);
+    return true;
+}
+
+uint16_t pci_command(const pci::DeviceInfo& info) {
+    return pci::read_config_u16(info.bus, info.slot, info.function, kPciCommandOffset);
+}
+
+// The controller in its reset state with every list disabled, its
+// interrupts off, bus mastering off, and all of it read back: true only when
+// it neither walks its lists nor reaches memory.
+bool quiesce(Controller& controller) {
+    bool quiet = true;
+    if (controller.registers != nullptr) {
+        write32(controller, kInterruptDisable, kInterruptAll);
+        write32(controller, kControl, read32(controller, kControl) & ~kControlRunning);
+        // Lists stop being processed at the end of the frame in flight.
+        usb::delay_ms(2);
+        quiet = (read32(controller, kControl) & kControlRunning) == 0 &&
+            (read32(controller, kInterruptEnable) & kInterruptAll) == 0;
+    }
+    const pci::DeviceInfo& info = controller.pci;
+    pci::write_config_u16(info.bus, info.slot, info.function, kPciCommandOffset,
+        static_cast<uint16_t>(pci_command(info) & ~kPciCommandBusMaster));
+    return quiet && (pci_command(info) & kPciCommandBusMaster) == 0;
+}
+
+// The function, its registers, the shared transfer buffers, the controller
+// taken from the firmware and reset, and its own schedule running with the
+// ports powered, in that order. False with everything given back; the
+// function is left alone if another driver holds it.
+bool start_controller(const pci::DeviceInfo& info) {
+    Controller* free_slot = nullptr;
+    for (Controller& candidate : g_controllers) {
+        if (!candidate.in_use) {
+            free_slot = &candidate;
+            break;
+        }
+    }
+    if (free_slot == nullptr || started_at(info) != nullptr) {
+        console::write_line("ohci: no controller slot left");
+        return false;
+    }
+    Controller& controller = *free_slot;
+    controller.pci = info;
+    controller.registers = nullptr;
+    controller.ports = 0;
+    controller.page = {};
+    for (InterruptSlot& slot : controller.slots) {
+        slot = {};
+    }
+    controller.started = false;
+    controller.start_failing = false;
+    controller.holds_buffers = false;
+
+    unsigned stage = 1;
+    // Before bar_info(), which sizes the BAR on the device itself.
+    if (stage_failed(stage, "claim") || !hc::claim_pci(info, kDriverName)) {
+        return false;
+    }
+    controller.in_use = true;
+    bool ok = controller.acquired.push("claim", &release_function, &controller);
+    uint32_t revision = 0;
+    if (ok) {
+        // BAR 0, claimed and mapped for the rest of the boot; memory
+        // decoding, bus mastering on and INTx off.
+        ++stage;
+        ok = !stage_failed(stage, "registers");
+        pci::BarInfo bar = {};
+        if (ok && (!pci::bar_info(info, 0, bar) || bar.io_space || bar.base == 0)) {
+            console::write_line("ohci: controller without a memory BAR");
+            ok = false;
+        }
+        ok = ok && inventory::pci_claim_bar(info, bar);
+        void* base = nullptr;
+        if (ok) {
+            hc::prepare_pci(info, kDriverName, false);
+            const size_t size = bar.size < memory::kPageSize ? memory::kPageSize : static_cast<size_t>(bar.size);
+            if (!vm::map_device_registers(bar.base, size, vm::kPageWriteThrough | vm::kPageCacheDisable, &base)) {
+                console::write_line("ohci: cannot map the registers");
+                ok = false;
+            }
+        }
+        if (ok) {
+            controller.registers = static_cast<volatile uint8_t*>(base);
+            revision = read32(controller, kRevision);
+            if (revision == 0xffffffffu) {
+                console::printf("ohci: %x:%x.%u does not answer\n", static_cast<unsigned>(info.bus),
+                    static_cast<unsigned>(info.slot), static_cast<unsigned>(info.function));
+                ok = false;
+            }
+        }
+    }
+    if (ok) {
+        // The transfer descriptors and buffers every controller shares,
+        // recorded first so a failed allocation is undone too.
+        ++stage;
+        ok = !stage_failed(stage, "buffers") && controller.acquired.push("buffers", &release_buffers, &controller);
+        if (ok && g_buffer_users == 0 &&
             (!hc::allocate_dma32(1, g_pool) || !hc::allocate_dma32(1, g_control_buffer) ||
                 !hc::allocate_dma32(kBulkPages, g_bulk_buffer))) {
             console::write_line("ohci: out of memory below 4 GiB");
-            return g_controller_count;
+            hc::release_dma(g_pool);
+            hc::release_dma(g_control_buffer);
+            hc::release_dma(g_bulk_buffer);
+            ok = false;
         }
-        if (start_controller(info, g_controllers[g_controller_count]) &&
-            hc::add_controller(kOps, static_cast<uint8_t>(g_controller_count), info)) {
-            ++g_controller_count;
+        if (ok) {
+            ++g_buffer_users;
+            controller.holds_buffers = true;
         }
     }
-    return g_controller_count;
+    uint32_t interval = 0;
+    if (ok) {
+        // Taken from the firmware, its interrupts off, and reset. Nothing to
+        // give back: quiesce() puts it back in reset.
+        ++stage;
+        ok = !stage_failed(stage, "controller");
+        if (ok) {
+            release_from_firmware(controller);
+            write32(controller, kInterruptDisable, kInterruptAll);
+            interval = read32(controller, kFrameInterval) & 0x3fffu;
+            if (interval == 0) {
+                interval = 11999;
+            }
+            write32(controller, kCommandStatus, kCommandReset);
+            const uint64_t deadline = now_ms() + 30;
+            while (ok && (read32(controller, kCommandStatus) & kCommandReset) != 0) {
+                if (now_ms() > deadline) {
+                    console::write_line("ohci: the controller does not leave reset");
+                    ok = false;
+                }
+                arch::cpu_relax();
+            }
+        }
+    }
+    if (ok) {
+        // The controller is now suspended, and has 2 ms to be made
+        // operational: its page (the HCCA, the EDs and the interrupt TDs),
+        // recorded first, the lists on it, then the ports powered.
+        ++stage;
+        ok = !stage_failed(stage, "schedule") && controller.acquired.push("schedule", &release_schedule, &controller);
+        if (ok && !hc::allocate_dma32(1, controller.page)) {
+            console::write_line("ohci: out of memory below 4 GiB");
+            ok = false;
+        }
+        if (ok) {
+            at<Ed>(controller.page, kControlEdOffset).control = kEdSkip;
+            at<Ed>(controller.page, kBulkEdOffset).control = kEdSkip;
+            for (size_t slot = 0; slot < kInterruptSlots; ++slot) {
+                Ed& ed = interrupt_ed(controller, slot);
+                ed.control = kEdSkip;
+                const uint32_t dummy = physical32(controller.page, interrupt_td_offset(slot, 0));
+                ed.tail = dummy;
+                ed.head = dummy;
+                ed.next = slot + 1 < kInterruptSlots
+                    ? physical32(controller.page, kInterruptEdOffset + (slot + 1) * sizeof(Ed))
+                    : 0u;
+            }
+            auto* table = &at<volatile uint32_t>(controller.page, 0);
+            for (size_t entry = 0; entry < 32; ++entry) {
+                table[entry] = physical32(controller.page, kInterruptEdOffset);
+            }
+            arch::store_barrier();
+            write32(controller, kHcca, physical32(controller.page, 0));
+            write32(controller, kControlHead, physical32(controller.page, kControlEdOffset));
+            write32(controller, kControlCurrent, 0);
+            write32(controller, kBulkHead, physical32(controller.page, kBulkEdOffset));
+            write32(controller, kBulkCurrent, 0);
+            write32(controller, kInterruptStatus, kInterruptAll);
+            const uint32_t largest_packet = ((interval - 210) * 6) / 7;
+            const uint32_t toggle = (read32(controller, kFrameInterval) & 0x80000000u) ^ 0x80000000u;
+            write32(controller, kFrameInterval, interval | (largest_packet << 16) | toggle);
+            write32(controller, kPeriodicStart, (interval * 9) / 10);
+            write32(controller, kLowSpeedThreshold, 0x628);
+            write32(controller, kControl,
+                (read32(controller, kControl) & kControlRemoteWakeConnected) | kControlRatio4 | kControlPeriodic |
+                    kControlList | kControlBulk | kStateOperational);
+
+            // Power the ports: globally, and each one, whichever the root hub
+            // does (some boards say per port and wire it globally). Then wait
+            // the root hub's power-on-to-power-good time, 2 ms a unit.
+            const uint32_t descriptor = read32(controller, kRootDescriptorA);
+            controller.ports = static_cast<uint8_t>(descriptor & kRootPortCountMask);
+            if (controller.ports > kMaxPorts) {
+                controller.ports = kMaxPorts;
+            }
+            if (controller.ports == 0) {
+                console::write_line("ohci: no root ports");
+                ok = false;
+            }
+            if (ok && (descriptor & kRootNoPowerSwitching) == 0) {
+                write32(controller, kRootStatus, kRootSetGlobalPower);
+                for (uint8_t port = 1; port <= controller.ports; ++port) {
+                    write32(controller, port_register(port), kPortSetPower);
+                }
+                uint32_t wait = (descriptor >> 24) * 2u;
+                if (wait < 20) {
+                    wait = 20;
+                }
+                usb::delay_ms(wait);
+            }
+        }
+    }
+    if (!ok) {
+        console::printf("ohci: could not start at %x:%x.%u (stage %u); everything it took is given back\n",
+            static_cast<unsigned>(info.bus), static_cast<unsigned>(info.slot), static_cast<unsigned>(info.function),
+            stage);
+        // Stopped first: a page the controller may still read is never freed.
+        if (!quiesce(controller)) {
+            console::write_line("ohci: the controller does not stop; it keeps what it took");
+            inventory::pci_failed(info);
+            return false;
+        }
+        controller.start_failing = true;
+        controller.acquired.unwind();
+        controller.start_failing = false;
+        controller.in_use = false;
+        return false;
+    }
+    controller.started = true;
+    inventory::pci_started(info);
+    console::printf("ohci: %x:%x.%u %x:%x, revision %x, %u ports\n", static_cast<unsigned>(info.bus),
+        static_cast<unsigned>(info.slot), static_cast<unsigned>(info.function), static_cast<unsigned>(info.vendor_id),
+        static_cast<unsigned>(info.device_id), static_cast<unsigned>(revision & 0xffu),
+        static_cast<unsigned>(controller.ports));
+    return true;
 }
+
+// Stopped, then everything start_controller() took given back. A controller
+// that will not stop keeps all of it and is listed as failed.
+bool stop_controller(const pci::DeviceInfo& info) {
+    Controller* controller = started_at(info);
+    if (controller == nullptr || !controller->started) {
+        return true;
+    }
+    if (!quiesce(*controller)) {
+        console::write_line("ohci: the controller does not stop; it keeps what it took");
+        inventory::pci_failed(info);
+        return false;
+    }
+    controller->acquired.unwind();
+    controller->started = false;
+    controller->in_use = false;
+    return true;
+}
+
+bool idle(const pci::DeviceInfo& info) {
+    return started_at(info) == nullptr;
+}
+
+// The nth OHCI function no other driver holds, in PCI scan order.
+bool find_controller(size_t nth, pci::DeviceInfo& found) {
+    if (!pci::ready()) {
+        return false;
+    }
+    for (size_t index = 0; index < pci::device_count(); ++index) {
+        pci::DeviceInfo info = {};
+        if (pci::device_info(index, info) && is_ohci(info) && inventory::pci_available(info, kDriverName)) {
+            if (nth == 0) {
+                found = info;
+                return true;
+            }
+            --nth;
+        }
+    }
+    return false;
+}
+
+// As far as the hub scan takes a controller before a device is addressed:
+// the HCCA's frame number seen to advance, so the controller writes its
+// schedule page, and every root port with a device reset and enabled.
+bool bring_up(const pci::DeviceInfo& info) {
+    Controller* controller = started_at(info);
+    if (controller == nullptr) {
+        return false;
+    }
+    // HccaFrameNumber, which the controller writes each frame (OpenHCI 1.0a, 4.4.1).
+    const volatile uint16_t& frame = at<volatile uint16_t>(controller->page, 0x80);
+    const uint16_t before = frame;
+    usb::delay_ms(3);
+    if (frame == before) {
+        console::write_line("ohci: the HCCA frame number does not advance");
+        return false;
+    }
+    const uint8_t local = static_cast<uint8_t>(controller - g_controllers);
+    for (uint8_t port = 1; port <= controller->ports; ++port) {
+        if (port_connected(local, port) && reset_port(local, port) == Speed::unknown) {
+            return false;
+        }
+    }
+    return true;
+}
+
+const lifecycle::Subject kSubject = {
+    kDriverName,
+    kStartStages,
+    &find_controller,
+    &start_controller,
+    &bring_up,
+    &stop_controller,
+    &idle,
+    nullptr,
+};
+
+} // namespace
+
+// Every OHCI function no other driver holds, started in PCI scan order and
+// added to hc.cpp's table under its slot's index.
+size_t start() {
+    size_t started = 0;
+    for (size_t index = 0; index < pci::device_count(); ++index) {
+        pci::DeviceInfo info = {};
+        if (!pci::device_info(index, info) || !is_ohci(info) || !inventory::pci_available(info, kDriverName) ||
+            !start_controller(info)) {
+            continue;
+        }
+        Controller* controller = started_at(info);
+        if (hc::add_controller(kOps, static_cast<uint8_t>(controller - g_controllers), info)) {
+            ++started;
+        } else {
+            (void)stop_controller(info);
+        }
+    }
+    return started;
+}
+
+const lifecycle::Subject& lifecycle_subject() { return kSubject; }
 
 } // namespace usb::ohci

@@ -15,6 +15,7 @@
 #include "kernel/physical_memory.hpp"
 #include "kernel/rtl8139.hpp"
 #include "kernel/string.hpp"
+#include "kernel/usb.hpp"
 #include "kernel/virtio_blk.hpp"
 #include "kernel/virtio_gpu.hpp"
 #include "kernel/virtio_input.hpp"
@@ -43,6 +44,8 @@ const Entry kSubjects[] = {
     {"ata", &ata::lifecycle_subject},
     {"azalia", &azalia::lifecycle_subject},
     {"nvme", &nvme::lifecycle_subject},
+    {"uhci", &usb::uhci::lifecycle_subject},
+    {"ohci", &usb::ohci::lifecycle_subject},
 };
 
 constexpr unsigned kCycles = 4;
