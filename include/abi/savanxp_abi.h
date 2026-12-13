@@ -578,8 +578,17 @@ struct savanxp_device_info {
     char driver[16];
     char location[32];
     struct savanxp_device_resource resources[SAVANXP_DEVICE_MAX_RESOURCES];
+    /* Since v2: who is using it while started (open handles, class
+     * sessions, queued requests, callbacks); a stop is refused while any
+     * is not 0. PCI functions only; 0 elsewhere. */
+    uint32_t handles;
+    uint32_t sessions;
+    uint32_t requests;
+    uint32_t callbacks;
 };
-#define SAVANXP_DEVICE_INFO_V1_SIZE ((uint32_t)sizeof(struct savanxp_device_info))
+/* Before the holders; a caller built against it gets each record up to there. */
+#define SAVANXP_DEVICE_INFO_V1_SIZE 376u
+#define SAVANXP_DEVICE_INFO_V2_SIZE ((uint32_t)sizeof(struct savanxp_device_info))
 
 struct savanxp_realtime {
     uint16_t year;

@@ -206,7 +206,12 @@ records or a bad buffer is `-EINVAL`. Any process may read it: nothing in it
 is private, and viewing hardware must not need elevation.
 
 The struct grows at the end only; the kernel writes at most the record size
-the caller passed, at that stride. POSIX's `device_snapshot()`
+the caller passed, at that stride. Version 2 added the holders at the end:
+`handles`, `sessions`, `requests` and `callbacks`, how many of each are using
+a started PCI function ([DRIVER_LIFECYCLE.md](DRIVER_LIFECYCLE.md#references));
+a stop is refused while any is not 0, and they are 0 on the other buses. A
+caller built before passes `SXN_DEVICE_INFO_V1_SIZE` (376 bytes) and gets
+each record up to there; `SXN_DEVICE_INFO_V2_SIZE` is the whole record. POSIX's `device_snapshot()`
 (`SAVANXP_SYS_DEVICE_SNAPSHOT` = 78) is the same call over
 `struct savanxp_device_info`, whose layout `static_assert`s tie to SUN's.
 
@@ -229,9 +234,12 @@ SUN: `sxn_device_snapshot(out, capacity)` in `include/sxn/sxn.h`.
   fails, text cut to fit.
 - `nativetest` (`smoke native-test`): the computer first, unique ids, one
   generation, every parent before its children, states with their reasons,
-  PCI locations matching their numbers, a started storage controller, a short
-  buffer, a short record size and a bad pointer.
-- `smoke` (POSIX): `device_snapshot` in order with a started virtio-rng.
+  PCI locations matching their numbers, a started storage controller that
+  `block::` holds, holders on started PCI functions alone, a v1 record size
+  that leaves the holders unwritten, a short buffer, a short record size and
+  a bad pointer.
+- `smoke` (POSIX): `device_snapshot` in order with a started virtio-rng held
+  by the entropy source.
 - `smoke devmgmt-smoke`: Device Manager's self-test over the live inventory
   with USB devices attached.
 - `device-inventory-test` also covers `claim_allowed()`: free, given back,

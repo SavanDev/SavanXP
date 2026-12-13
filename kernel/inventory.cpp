@@ -152,6 +152,10 @@ void describe_pci(inventory::Sink& sink) {
         record.state = binding.state;
         record.reason = binding.reason;
         record.flags = binding.flags;
+        record.handles = binding.references.count(lifecycle::Holder::handle);
+        record.sessions = binding.references.count(lifecycle::Holder::session);
+        record.requests = binding.references.count(lifecycle::Holder::request);
+        record.callbacks = binding.references.count(lifecycle::Holder::callback);
         record.vendor_id = info.vendor_id;
         record.product_id = info.device_id;
         // Offset 0x2c holds the subsystem only in a type 0 header.

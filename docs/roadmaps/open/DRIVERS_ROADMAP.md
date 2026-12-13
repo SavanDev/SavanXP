@@ -254,8 +254,9 @@ guarantee that none runs afterwards; the RTL8139 is the first driver on them
    `lifecycle::request_stop` refuses a stop while any holds it, and every
    class core holds the devices it keeps (a `session`); the self-test
    checks both ([References](../../kernel/DRIVER_LIFECYCLE.md#references)).
-   Still open: holders for handles, queued requests and callbacks, a stop
-   that waits, and the count in the snapshot.
+   The snapshot carries the count (`sxn_device_info` v2) and Device Manager
+   shows it. Still open: holders for handles, queued requests and
+   callbacks, and a stop that waits.
 3. `remove` (surprise removal, with D5) and `recover`.
 
 **The design the slices above follow; builds on D1, independent of the D2

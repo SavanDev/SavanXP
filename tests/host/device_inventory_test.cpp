@@ -3,6 +3,7 @@
 // classification, BARs decoded without sizing, the PCI tree with its loops,
 // and a sink that runs out of room. D1 of docs/roadmaps/open/DRIVERS_ROADMAP.md
 // asks for the table-full, unknown-ID and missing-field cases.
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -297,7 +298,9 @@ void test_apply_claims() {
 } // namespace
 
 int main() {
-    static_assert(SXN_DEVICE_INFO_V1_SIZE == sizeof(sxn_device_info), "V1 is the whole record today");
+    static_assert(SXN_DEVICE_INFO_V2_SIZE == sizeof(sxn_device_info), "V2 is the whole record today");
+    static_assert(offsetof(sxn_device_info, handles) == SXN_DEVICE_INFO_V1_SIZE,
+        "V2 grew the record at its end: V1 ends where the holders begin");
     test_classify_pci();
     test_classify_usb();
     test_bars();

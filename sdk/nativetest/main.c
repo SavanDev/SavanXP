@@ -4818,8 +4818,9 @@ static void test_random(void) {
 /* DEVICE_SNAPSHOT (D1 of docs/roadmaps/open/DRIVERS_ROADMAP.md): the
  * hardware inventory Device Manager lists. The scenario boots from a disk, so
  * some storage controller is started, and since D3 it lists the range its
- * driver claimed, with its length; whatever else QEMU attached only has to
- * keep the inventory's rules. */
+ * driver claimed, with its length, and the system disk's controller is held
+ * by block:: (a session, since the references); whatever else QEMU attached
+ * only has to keep the inventory's rules. */
 static struct sxn_device_info g_devices[512];
 
 static void test_device_snapshot(void) {
@@ -4829,6 +4830,7 @@ static void test_device_snapshot(void) {
     long other;
     int storage_started = 0;
     int storage_claimed = 0;
+    int storage_held = 0;
     int pci_seen = 0;
 
     check(count >= 2);
@@ -4865,6 +4867,9 @@ static void test_device_snapshot(void) {
         check(device->state != SXN_DEVICE_FAILED || device->reason == SXN_DEVICE_REASON_START_FAILED);
         check(device->state != SXN_DEVICE_UNBOUND || device->reason != SXN_DEVICE_REASON_NONE);
         check(device->resource_count <= SXN_DEVICE_MAX_RESOURCES);
+        /* Holders are counted on started PCI functions alone. */
+        check((device->handles | device->sessions | device->requests | device->callbacks) == 0u ||
+            (device->bus == SXN_DEVICE_BUS_PCI && device->state == SXN_DEVICE_STARTED));
         for (other = 0; other < (long)device->resource_count && other < (long)SXN_DEVICE_MAX_RESOURCES; ++other) {
             const struct sxn_device_resource* resource = &device->resources[other];
 
@@ -4894,10 +4899,19 @@ static void test_device_snapshot(void) {
             check(streq(device->location, location));
             if (device->device_class == SXN_DEVICE_CLASS_STORAGE && device->state == SXN_DEVICE_STARTED) {
                 storage_started = 1;
+                storage_held |= device->sessions != 0u;
             }
         }
     }
-    check(pci_seen && storage_started && storage_claimed);
+    check(pci_seen && storage_started && storage_claimed && storage_held);
+
+    /* A caller built before the holders passes the v1 size: each record is
+     * cut there, so the holders it has no room for are never written. */
+    memset(g_devices, 0xa5, sizeof(g_devices));
+    check(sxn_trap(SXN_SYS_DEVICE_SNAPSHOT, (unsigned long)g_devices, 1, SXN_DEVICE_INFO_V1_SIZE) == count);
+    check(g_devices[0].bus == SXN_DEVICE_BUS_ROOT && g_devices[0].handles == 0xa5a5a5a5u &&
+        g_devices[0].callbacks == 0xa5a5a5a5u);
+    check(SXN_DEVICE_INFO_V2_SIZE == sizeof(g_devices[0]) && SXN_DEVICE_INFO_V2_SIZE > SXN_DEVICE_INFO_V1_SIZE);
 
     /* Short of room: the count, and only what fits. */
     memset(g_devices, 0xa5, sizeof(g_devices));

@@ -946,6 +946,42 @@ static const char *speed_text(uint8_t speed)
 }
 
 /* The status sentences of the General tab: what the state means, then why. */
+/* Who is using a started PCI function, as the kernel counts it
+ * (docs/kernel/DRIVER_LIFECYCLE.md#references): "No", or the holders by
+ * kind. A device in use refuses to be stopped. */
+static void holders_text(const struct sxn_device_info *device, char *text, size_t capacity)
+{
+    const struct
+    {
+        uint32_t count;
+        const char *one;
+        const char *many;
+    } kinds[] = {
+        {device->handles, "open handle", "open handles"},
+        {device->sessions, "class session", "class sessions"},
+        {device->requests, "queued request", "queued requests"},
+        {device->callbacks, "pending callback", "pending callbacks"},
+    };
+    size_t used = 0;
+    size_t kind;
+
+    text[0] = '\0';
+    for (kind = 0; kind < sizeof(kinds) / sizeof(kinds[0]); ++kind)
+    {
+        if (kinds[kind].count != 0u && used < capacity)
+        {
+            const int written = snprintf(text + used, capacity - used, "%s%u %s", used != 0u ? ", " : "",
+                                         (unsigned)kinds[kind].count,
+                                         kinds[kind].count == 1u ? kinds[kind].one : kinds[kind].many);
+            used += written > 0 ? (size_t)written : 0u;
+        }
+    }
+    if (text[0] == '\0')
+    {
+        snprintf(text, capacity, "No");
+    }
+}
+
 static void status_sentences(const struct sxn_device_info *device, const char **first, const char **second)
 {
     *second = "";
@@ -1025,6 +1061,11 @@ static void fill_properties(const struct dv_inventory *inventory, int index, int
         }
         prop("Location:", device->location[0] != '\0' ? device->location : "Not recorded");
         prop("State:", state_text(device->state));
+        if (device->bus == SXN_DEVICE_BUS_PCI && device->state == SXN_DEVICE_STARTED)
+        {
+            holders_text(device, text, sizeof(text));
+            prop("In use:", text);
+        }
         prop("", "");
         status_sentences(device, &first, &second);
         prop_sentence(first);
@@ -2396,6 +2437,22 @@ static int general_says(const struct dv_inventory *inventory, int index, const c
     return tab_says(inventory, index, DV_TAB_GENERAL, text);
 }
 
+/* The General tab's "In use:" row reads exactly `text`. */
+static int in_use_reads(const struct dv_inventory *inventory, int index, const char *text)
+{
+    int line;
+
+    fill_properties(inventory, index, DV_TAB_GENERAL);
+    for (line = 0; line < g_prop_count; ++line)
+    {
+        if (strcmp(g_prop_names[line], "In use:") == 0)
+        {
+            return strcmp(g_prop_values[line], text) == 0;
+        }
+    }
+    return 0;
+}
+
 static void selftest_fixtures(void)
 {
     struct dv_inventory inventory = {g_fixture, 0, 7u};
@@ -2430,6 +2487,14 @@ static void selftest_fixtures(void)
 
     /* States, in words. */
     expect(general_says(&inventory, 2, "working properly"), "started reads as working");
+    /* Who holds a started function, in words. */
+    expect(in_use_reads(&inventory, 2, "No"), "a started function nothing holds says so");
+    inventory.devices[2].sessions = 1u;
+    inventory.devices[2].handles = 2u;
+    expect(in_use_reads(&inventory, 2, "2 open handles, 1 class session"), "its holders are listed by kind");
+    expect(!in_use_reads(&inventory, 3, "No"), "an unbound function has no In use row");
+    inventory.devices[2].sessions = 0u;
+    inventory.devices[2].handles = 0u;
     expect(general_says(&inventory, 4, "cannot start"), "failed reads as failed");
     expect(general_says(&inventory, 3, "No driver"), "unbound reads as no driver");
     expect(general_says(&inventory, 15, "nousb"), "the boot option is named");
@@ -2514,6 +2579,7 @@ static void selftest_live(void)
     char line[96];
     int index;
     int usb_function = 0;
+    int held = 0;
 
     (void)load_live();
     expect(g_inventory.count >= 2, "the live inventory has the computer and something on it");
@@ -2523,6 +2589,11 @@ static void selftest_live(void)
     {
         const struct sxn_device_info *device = &g_inventory.devices[index];
 
+        if (device->bus == SXN_DEVICE_BUS_PCI && device->state == SXN_DEVICE_STARTED && device->sessions != 0u &&
+            general_says(&g_inventory, index, "class session"))
+        {
+            held = 1;
+        }
         if (device->bus == SXN_DEVICE_BUS_USB_INTERFACE && device->state == SXN_DEVICE_STARTED)
         {
             const int category = device_category(&g_inventory, index);
@@ -2533,6 +2604,8 @@ static void selftest_live(void)
                    "a working USB function is listed in its group");
         }
     }
+    /* The disk the system booted from is on a controller block:: holds. */
+    expect(held, "a started device a class core holds says it is in use");
     snprintf(line, sizeof(line), "devmgmt: selftest: %d devices, USB functions %s", g_inventory.count - 1,
              usb_function ? "listed" : "absent");
     (void)sxn_log(line);

@@ -442,7 +442,11 @@ that need them (D4's requests, D5's removal).
 **Waiting is not done.** A stop that would wait for its holders to let go
 needs the caller to park instead of spinning under the kernel lock; it
 comes with the first management action that stops a device in use (D6).
-The snapshot does not show the count yet either.
+
+The snapshot shows the count: version 2 of `sxn_device_info` (and POSIX's
+`savanxp_device_info`) ends in `handles`, `sessions`, `requests` and
+`callbacks` ([DEVICE_INVENTORY.md](DEVICE_INVENTORY.md#the-call)), and
+Device Manager's General tab says **In use** with the holders by kind.
 
 ## The self-test
 
@@ -502,7 +506,7 @@ generator was seeded from it. The pure part has `lifecycle-test` on the host.
 ## Not covered yet
 
 - **References** ([above](#references)): only class sessions hold devices
-  so far, a stop never waits, and the snapshot does not show the count.
+  so far, and a stop never waits.
 - **The RTL8168**, the one driver left that claims a PCI function. QEMU
   does not emulate it, so it moves when it can be run on a machine. What
   hangs off a started device (the USB devices on a host controller, the

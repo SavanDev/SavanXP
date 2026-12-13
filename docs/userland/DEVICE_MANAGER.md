@@ -73,7 +73,9 @@ function says what is known of it: "PCI device (class ff.00)", "USB interface
 Four tabs of what the record holds; a field that was not recorded says so.
 
 - **General**: the name, its group, the manufacturer (USB string, vendor table,
-  or "Not reported"), the location, the state, and one or two sentences on what
+  or "Not reported"), the location, the state, for a started PCI function
+  **In use** ("No", or its holders by kind: "1 class session"; a device in
+  use refuses to be stopped), and one or two sentences on what
   the state means and why (working; cannot start; no driver, with the reason:
   none took it, `nousb`, nothing supported on it).
 - **Driver**: the built-in driver's name or None, "Built into the kernel";
@@ -107,9 +109,11 @@ program's own icon is `app-devmgmt`.
   USB device, a hub, a controller kept by `nousb`): both views list each device
   once and every child under its parent, names and status sentences, groups
   with problems open, the selection surviving a rebuild, a removed selection
-  never moving to the instance that took its slot, collapsing and expanding.
-  Then the live inventory through both views and every tab of every device,
-  with QEMU's USB keyboard and mouse in their groups.
+  never moving to the instance that took its slot, collapsing and expanding,
+  and the In use row ("No", then "2 open handles, 1 class session"). Then the
+  live inventory through both views and every tab of every device, with
+  QEMU's USB keyboard and mouse in their groups and a started PCI function a
+  class core holds saying so.
 - `./tools/shoot.sh --scenario devmgmt`: the tree by type with the computer
   selected and its groups, View > Devices by connection, then the AHCI
   controller's Properties on General ("working properly") and Resources.

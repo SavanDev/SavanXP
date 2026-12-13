@@ -50,7 +50,8 @@ static int storage_lists_the_root(void) {
 /* The hardware inventory through POSIX (docs/kernel/DEVICE_INVENTORY.md),
  * SUN's DEVICE_SNAPSHOT: the computer first, every parent before its
  * children, one generation, and the smoke machine's virtio-rng started with
- * the memory range its driver claimed. */
+ * the memory range its driver claimed and held by the entropy source (a
+ * class session). */
 static int devices_list_the_machine(void) {
     static struct savanxp_device_info devices[256];
     long count = device_snapshot(devices, 256);
@@ -73,7 +74,8 @@ static int devices_list_the_machine(void) {
             printf("smoke: device_snapshot record %ld is out of order\n", index);
             return 0;
         }
-        if (strcmp(devices[index].driver, "virtio-rng") == 0 && devices[index].state == SAVANXP_DEVICE_STARTED) {
+        if (strcmp(devices[index].driver, "virtio-rng") == 0 && devices[index].state == SAVANXP_DEVICE_STARTED &&
+            devices[index].sessions != 0u) {
             unsigned int resource;
             for (resource = 0; resource < devices[index].resource_count &&
                  resource < SAVANXP_DEVICE_MAX_RESOURCES; ++resource) {
@@ -86,7 +88,7 @@ static int devices_list_the_machine(void) {
         }
     }
     if (!rng_started) {
-        puts_out("smoke: device_snapshot has no started virtio-rng with a claimed range\n");
+        puts_out("smoke: device_snapshot has no started, held virtio-rng with a claimed range\n");
         return 0;
     }
     if (device_snapshot((struct savanxp_device_info*)16, 1) != -SAVANXP_EINVAL) {

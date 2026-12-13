@@ -40,7 +40,8 @@ changes not released yet; each released version has its own file in
   `sxndns`. The Xash3D port resolves names through it. Scenario `posix-dns`. See `docs/net/NETWORKING.md`.
 - **A stop asked for from outside a driver is refused while the device is in use:** the inventory counts each PCI
   function's holders (handles, class sessions, requests, callbacks; `inventory::pci_reference`), every class core holds
-  the devices it keeps, and `lifecycle::request_stop` refuses with `stop refused`. `lifecycle-selftest` checks both.
+  the devices it keeps, and `lifecycle::request_stop` refuses with `stop refused`. `lifecycle-selftest` checks both. The
+  device snapshot ends in the counts (`sxn_device_info` v2, POSIX's too, SDK 2.1) and Device Manager shows **In use**.
   See [`docs/kernel/DRIVER_LIFECYCLE.md`](docs/kernel/DRIVER_LIFECYCLE.md#references).
 
 ### Changed

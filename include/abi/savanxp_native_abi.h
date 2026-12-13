@@ -476,7 +476,8 @@ enum sxn_syscall_number {
      * most rdx bytes per record and at most rsi records. Returns how many
      * instances there are, which is more than rsi when they did not fit (call
      * again with room); rsi = 0 only counts. -EINVAL for a size below
-     * SXN_DEVICE_INFO_V1_SIZE or a bad buffer. Any process may read it.
+     * SXN_DEVICE_INFO_V1_SIZE or a bad buffer. A size between V1 and V2 gets
+     * each record cut there: the holders come with V2. Any process may read it.
      * SetupDiGetClassDevs + SetupDiGetDeviceRegistryProperty. */
     SXN_SYS_DEVICE_SNAPSHOT = 0x104E,
     /* rdi = file handle, rsi = offset (signed), rdx = SXN_SEEK_START,
@@ -1020,9 +1021,22 @@ struct sxn_device_info {
     char driver[SXN_DEVICE_DRIVER_CAPACITY];   /* the built-in driver using it; "" when none */
     char location[SXN_DEVICE_LOCATION_CAPACITY]; /* "PCI 00:1f.2", "xhci0 port 1.3" */
     struct sxn_device_resource resources[SXN_DEVICE_MAX_RESOURCES];
+    /* Since v2: who is using it while it is started, by kind
+     * (docs/kernel/DRIVER_LIFECYCLE.md#references): open handles, class
+     * sessions (a class core keeping it: block::, audio::, the network, the
+     * display, input, the entropy source, USB's controller table), queued
+     * requests and pending callbacks. A stop is refused while any is not 0.
+     * Counted for PCI functions; 0 on the other buses. */
+    uint32_t handles;
+    uint32_t sessions;
+    uint32_t requests;
+    uint32_t callbacks;
 };
 
-#define SXN_DEVICE_INFO_V1_SIZE ((uint32_t)sizeof(struct sxn_device_info))
+/* The record as it was before the holders: a caller built against it passes
+ * this size and gets each record up to there. */
+#define SXN_DEVICE_INFO_V1_SIZE 376u
+#define SXN_DEVICE_INFO_V2_SIZE ((uint32_t)sizeof(struct sxn_device_info))
 
 enum sxn_process_state {
     SXN_PROCESS_RUNNING = 1, /* alive: running, ready or blocked */

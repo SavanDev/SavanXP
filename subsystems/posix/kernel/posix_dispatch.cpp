@@ -756,6 +756,9 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
                 "POSIX and SUN device records share one layout");
             static_assert(offsetof(savanxp_device_info, resources) == offsetof(sxn_device_info, resources),
                 "POSIX and SUN device records share one layout");
+            static_assert(offsetof(savanxp_device_info, handles) == offsetof(sxn_device_info, handles) &&
+                    offsetof(savanxp_device_info, handles) == SAVANXP_DEVICE_INFO_V1_SIZE,
+                "POSIX and SUN device records share one layout; v2 begins where v1 ended");
             struct Copy {
                 Process* caller;
                 uint64_t user_out;

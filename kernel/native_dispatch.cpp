@@ -1283,6 +1283,10 @@ bool copy_device_record(const sxn_device_info& record, size_t index, void* conte
     return sx::copy_to_user(copy.user_out + index * copy.record_size, &record, copy.length);
 }
 
+// v2 grew the record at its end: a v1 caller's size still cuts each record
+// right before the holders.
+static_assert(offsetof(sxn_device_info, handles) == SXN_DEVICE_INFO_V1_SIZE);
+
 int native_device_snapshot(uint64_t user_out, uint64_t capacity, uint64_t size) {
     if (size < SXN_DEVICE_INFO_V1_SIZE || size > 0x10000u || capacity > 0x10000u) {
         return sx::negative_error(SX_EINVAL);
