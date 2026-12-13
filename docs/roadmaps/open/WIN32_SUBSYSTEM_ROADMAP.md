@@ -711,6 +711,11 @@ path at once. Its plan, phases WP1 to WP11, is
 here, OLE is kept to what start-up needs, and exceptions, a second thread,
 `comctl32` and `comdlg32` come with it.
 
+**A candidate after it: the File Manager** (inventory recorded 2026-12-13,
+no plan). [WIN32_WINFILE_PROFILE.md](../../userland/WIN32_WINFILE_PROFILE.md)
+records the open-source `winfile` in its x86 and x64 builds, the candidate
+first consumer of PE32+ below.
+
 - S2 and S3 with their Windows consumers: `VirtualAlloc` semantics and
   structured exception handling.
 - Threads beyond the first, with the loader lock and attach and detach calls.

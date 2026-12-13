@@ -176,6 +176,10 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   and the MFC and RichEdit libraries it runs on, by hash; the import closure
   against what SSW exports; resources and control classes; a Wine trace by
   phase; and the Windows XP reference captures.
+- [`WIN32_WINFILE_PROFILE.md`](userland/WIN32_WINFILE_PROFILE.md) — the
+  static inventory of a candidate third Win32 profile, the open-source File
+  Manager (`winfile`) in its x86 and x64 builds: imports against what SSW
+  exports, the Universal CRT it needs, its threads, and what PE32+ adds.
 - [`LINUX.md`](userland/LINUX.md) — SSLX as built: `syscall` raises #UD with
   EFER.SCE clear, the #UD entry stub, trap dispatchers
   (`subsystem::register_trap_dispatcher`), the `linux` launcher and
