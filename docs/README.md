@@ -165,7 +165,8 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   gate and process start and exit, the first DLLs, the reproducible fixture
   build, the C runtime, `kernel32` and registry functions of W2 and what they
   refuse, the registry file, `winhost` on SavanXP and the host harness, the
-  view budget, and the fixtures' output recorded on Windows XP.
+  view budget, the fixtures' output recorded on Windows XP, and how a new
+  profile is added, with the candidates and what waits for a consumer.
 - [`WIN32_SOLITAIRE_PROFILE.md`](userland/WIN32_SOLITAIRE_PROFILE.md) — the
   measured scope of the first Win32 profile: the user's Windows XP `sol.exe`
   and `cards.dll` by hash, their headers, the 124 imported functions by DLL,
@@ -190,7 +191,8 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   `SXN_SPAWN_FLAG_SUBSYSTEM`, the guest tree, the Linux start-up stack, the
   descriptor table, static BusyBox and dynamic musl profiles, the calls implemented,
   the SUN `x11d` server, local streams, global pointer snapshots, installed Xeyes
-  with Start/Files launch and the Linux smoke gates.
+  with Start/Files launch, the Linux smoke gates, and how a new profile is
+  added, with the next one and what waits for a consumer.
 - [`LINUX_XEYES_PROFILE.md`](userland/LINUX_XEYES_PROFILE.md) — the
   measured scope of SSLX's first profile: Alpine's Xeyes and its 20-file musl
   closure by hash, the L1-L5 fixtures and how they are built, the L6 resize
@@ -388,6 +390,18 @@ all its phases have landed; the links to it move with it.
   that runs on SavanXP only: why it lives in this repository, bytecode over a
   call-free core, executables as a stub plus bytecode over `libsxbasic.so`, the code
   editor as `SXGUI_TEXTEDIT` options, the slices it takes from other roadmaps, phases 0-6.
+- [`LINUX_SUBSYSTEM_ROADMAP.md`](roadmaps/done/LINUX_SUBSYSTEM_ROADMAP.md) — SSLX,
+  the Savan Subsystem for Linux: binary compatibility on Sx under `/system/linux`, for the first application
+  goal, Xeyes: a translation layer in the kernel entered by trapping
+  `syscall`, memory regions, a musl profile, a small X11 server (`x11d`), the
+  paths rejected, the kernel slices, and phases L0-L7 with their gates. Closed: later profiles
+  are added as [`LINUX.md`](userland/LINUX.md#profiles) describes.
+- [`WIN32_SUBSYSTEM_ROADMAP.md`](roadmaps/done/WIN32_SUBSYSTEM_ROADMAP.md) — SSW,
+  Windows binary compatibility under `/system/win`, for the first application goal,
+  Windows XP Solitaire: the chosen architecture (own PE32 DLLs over a 64-bit
+  SUN host, no Windows code in the kernel), the paths rejected, the two
+  kernel slices, and phases W0-W7 with their acceptance gates. Closed: later
+  profiles are added as [`WIN32.md`](userland/WIN32.md#profiles) describes.
 
 ### Open — `roadmaps/open/`
 
@@ -426,16 +440,6 @@ all its phases have landed; the links to it move with it.
   of driver over one API: TKD in the kernel and IUD as an isolated process, what
   an IUD does and does not contain, the IOMMU phases that come first (M1-M5), the
   framework phases (F1-F5), what the common API must provide, and Wi-Fi last.
-- [`LINUX_SUBSYSTEM_ROADMAP.md`](roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md) — SSLX,
-  the Savan Subsystem for Linux: binary compatibility on Sx under `/system/linux`, for the first application
-  goal, Xeyes: a translation layer in the kernel entered by trapping
-  `syscall`, memory regions, a musl profile, a small X11 server (`x11d`), the
-  paths rejected, the kernel slices, and phases L0-L7 with their gates.
-- [`WIN32_SUBSYSTEM_ROADMAP.md`](roadmaps/open/WIN32_SUBSYSTEM_ROADMAP.md) — SSW,
-  Windows binary compatibility under `/system/win`, for the first application goal,
-  Windows XP Solitaire: the chosen architecture (own PE32 DLLs over a 64-bit
-  SUN host, no Windows code in the kernel), the paths rejected, the two
-  kernel slices, and phases W0-W7 with their acceptance gates.
 - [`WIN32_WORDPAD_ROADMAP.md`](roadmaps/open/WIN32_WORDPAD_ROADMAP.md) — the second
   Win32 profile, Windows XP WordPad on its original MFC: why RichEdit is written
   here and OLE kept to the minimum, real fonts from a system rasterizer,

@@ -9,8 +9,9 @@ to SSLX, the Linux subsystem.
   the smoke gates.
 - [`LINUX_XEYES_PROFILE.md`](../../docs/userland/LINUX_XEYES_PROFILE.md): the
   measured scope of the Xeyes profile and its fixtures.
-- The order of work:
-  [`LINUX_SUBSYSTEM_ROADMAP.md`](../../docs/roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md).
+- The order of work: [Profiles](../../docs/userland/LINUX.md#profiles) in
+  `LINUX.md`. The design's reasons are in the closed
+  [`LINUX_SUBSYSTEM_ROADMAP.md`](../../docs/roadmaps/done/LINUX_SUBSYSTEM_ROADMAP.md).
 
 ## Rules here
 

@@ -1,9 +1,11 @@
 # SSLX: the Savan Subsystem for Linux, as built
 
-What exists of the Linux subsystem and how it works. The plan, the paths
-rejected and the phases still ahead are in the
-[roadmap](../roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md); the measured scope of
-the first profile is in [LINUX_XEYES_PROFILE.md](LINUX_XEYES_PROFILE.md).
+What exists of the Linux subsystem and how it works. The design and the
+paths rejected are in the
+[first roadmap](../roadmaps/done/LINUX_SUBSYSTEM_ROADMAP.md), closed; how
+SSLX grows from here, profile by profile, is in [Profiles](#profiles). The
+measured scope of the first profile is in
+[LINUX_XEYES_PROFILE.md](LINUX_XEYES_PROFILE.md).
 
 **Built so far: E1, the `syscall` trap; L1 with S1, a static, libc-free
 Linux executable runs unchanged, started by the `linux` launcher; L2
@@ -12,7 +14,9 @@ its heap, files under the guest root and the clocks; L3 adds the bounded
 static BusyBox tools below; L4 runs the pinned dynamic musl `jq` with its
 original libraries; L5 displays the unchanged pinned Xlib client through the
 SUN `x11d` service, with P1 desktop pointer queries; L6 adds the original
-Alpine Xeyes, child-window rendering and desktop launch integration.** Every call not below
+Alpine Xeyes, child-window rendering and desktop launch integration; L7
+adds xterm with a BusyBox shell and the network clients in
+[Profiles](#profiles).** Every call not below
 answers `-ENOSYS`.
 
 ## The `syscall` instruction raises #UD
@@ -859,3 +863,71 @@ three results. As for Wget, the guest checks the resolver port and that no
 TCP socket stays attached after each command, and only the fixture's public
 root reaches the disposable disk. The timeout makes Python use the
 nonblocking connect; certificate and hostname checks stay on.
+
+## Profiles
+
+SSLX grows one consumer at a time. Its
+[first roadmap](../roadmaps/done/LINUX_SUBSYSTEM_ROADMAP.md) chose the
+design and carried it to Xeyes (L0-L6), then to xterm and the network
+clients below (L7), and was closed on 2026-12-13. There is no standing
+"later profiles" phase: each further consumer is a named profile, added the
+way L0 did it for Xeyes:
+
+1. **It names its consumer:** one unmodified program from the pinned Alpine
+   release, with its runtime closure pinned by hash.
+2. **Its inventory comes before any code:** its system calls, ioctls and X
+   requests and extensions, recorded with the L0 tooling
+   (`subsystems/linux/profile/`: `profile.sh` under `strace -f`, `x11rec.py`
+   against Xvfb), in a `LINUX_<NAME>_PROFILE.md` beside this document.
+3. **A plan follows from the inventory**: what it needs, in what order, and
+   the "Done when" of its smoke scenario, written before any kernel change.
+   A profile that needs phases gets a roadmap of its own in
+   `roadmaps/open/`, which closes when they land.
+
+The rules of the first roadmap hold for every profile. A call exists because
+a pinned consumer issues it, and no call returns success without doing its
+work. The Linux layer calls the neutral kernel; it does not forward to the
+POSIX dispatcher. Linux numbers and layouts live in the subsystem's own
+headers. Guest files are never committed, and a profile closes on its "Done
+when", with hashes and retained outputs.
+
+| Profile | State |
+| --- | --- |
+| Xeyes | Done (L6, 2026-11-15): [inventory](LINUX_XEYES_PROFILE.md), [as built](#l6-the-original-xeyes-on-the-desktop) |
+| xterm with a BusyBox shell | Done (2026-12-06): [profile](LINUX_XTERM_PROFILE.md). Full termios and job-control semantics stay open |
+| BusyBox `wget`, then its DNS | Done: [IPv4 HTTP](#l7-ipv4-http-from-xterm), [DNS](#dns-from-the-same-busybox-applet) |
+| GNU Wget with OpenSSL | Done: [HTTPS](#https-with-gnu-wget-and-openssl) |
+| Python 3.14 with `urllib` and `ssl` | Done: [HTTPS with Python](#https-with-python) |
+| yt-dlp | Next, no inventory yet: unchanged yt-dlp on the same Python against a controlled media fixture, with an owned public video tested apart from the repeatable gate |
+
+### Waiting for a consumer
+
+None of this is built until a profile needs it:
+
+- Threads: `clone`, `futex`, thread exit and robust lists, with a
+  multithreaded consumer on several vCPUs.
+- glibc, static and dynamic. Its start-up asks for more than musl's.
+- X extensions: SHAPE, RENDER (with Xft), XInput 2, `BIG-REQUESTS`.
+- The fast `syscall` entry, when a measurement shows the trap is the cost.
+- Copy-on-write `fork`, shared file mappings, `/proc` beyond one entry,
+  `epoll`, and networking beyond the client profiles above: IPv6 and
+  listening sockets.
+
+### The long-term target
+
+**A modern browser** (decided 2026-11-21): an unmodified Firefox or Chromium
+for Linux running under SSLX. The modern web is a compatibility goal shared
+with [SSW](WIN32.md#the-long-term-target), with the native Web Viewer left
+to grow at its own pace
+([WEBVIEWER_ROADMAP.md](../roadmaps/open/WEBVIEWER_ROADMAP.md#direction)).
+It needs most of the list above (threads, `futex`, `epoll`, shared memory,
+sockets, signals, glibc, a toolkit such as GTK over X with its extensions)
+and process isolation not promised yet, so it is approached by consumers of
+growing size, each with its own inventory first. Whichever subsystem gets
+there first serves the goal. Working network clients in SSLX do not change
+the Web Viewer's script policy.
+
+Not promised without a separate decision: a distribution, a package manager,
+systemd, namespaces and containers, 32-bit programs, Wayland, direct
+rendering, kernel modules. Running Wine's Linux build is a separate question
+and no part of SSW.

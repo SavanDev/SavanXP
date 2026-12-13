@@ -1264,7 +1264,7 @@ Shared libraries were a POSIX capability, not a system one:
 | POSIX | `ldso.c`, compiled into every program that declares a `DT_NEEDED`; `crt0` calls `sx_start_dynamic()` before `main` |
 | SUN | it does not: always static. `savanxp_program(NATIVE)` refuses the loader because `ldso.c` speaks POSIX, which a native process does not have |
 | SSW (Win32) | its own PE loader, `subsystems/win32/loader/`, inside `winhost.sxe` |
-| Linux (planned) | the kernel maps the image's real `PT_INTERP` ([roadmap](../roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md)) |
+| Linux (planned) | the kernel maps the image's real `PT_INTERP` ([roadmap](../roadmaps/done/LINUX_SUBSYSTEM_ROADMAP.md)) |
 
 There is no `ld.so` file either. `/lib/ld.so.0.4` is the `PT_INTERP` every PIE
 declares, and nothing is installed under that name: the interpreter is
@@ -1390,7 +1390,7 @@ What is missing, in order of weight:
 
 Neither runs the ELF loader: SSW maps PE images with its own loader, and a
 Linux image's `PT_INTERP` is musl's, mapped by the kernel
-([roadmap](../roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md)). What they share is
+([roadmap](../roadmaps/done/LINUX_SUBSYSTEM_ROADMAP.md)). What they share is
 the kernel primitive, not the loader.
 
 - **SSW.** `SXN_SYS_SECTION_OPEN_RANGE` lets `winhost` map the subsystem's own

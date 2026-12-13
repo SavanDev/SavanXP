@@ -64,7 +64,7 @@ means adding SavanXP to `public/build.h` and to the HLSDK's library-naming files
 
 ## Why a native port and not the Linux build
 
-[SSLX](LINUX_SUBSYSTEM_ROADMAP.md) runs unmodified Linux programs, and upstream
+[SSLX](../done/LINUX_SUBSYSTEM_ROADMAP.md) runs unmodified Linux programs, and upstream
 ships a Linux build with an fbdev/evdev/ALSA backend and an SDL one. Running that
 build under SSLX is **deliberately not the path**, and would not be even once SSLX
 loads dynamic ELFs (today it runs static musl programs only).

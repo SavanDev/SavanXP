@@ -3,7 +3,7 @@
 > **Status (2026-12-06):** Alpine xterm 410 opens a BusyBox shell on the
 > SavanXP desktop in QEMU. The interactive check runs a command from the
 > keyboard and closes the terminal with Ctrl+D at the prompt.
-> This is L7 of the [SSLX roadmap](../roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md).
+> This is L7 of the [SSLX roadmap](../roadmaps/done/LINUX_SUBSYSTEM_ROADMAP.md).
 
 The target is the original Alpine x86-64 xterm, not a port. It should open a
 window on the SavanXP desktop and run an interactive Alpine shell in it.

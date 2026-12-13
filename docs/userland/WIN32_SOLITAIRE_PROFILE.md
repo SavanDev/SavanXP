@@ -2,7 +2,7 @@
 
 > **Status: complete. Static inventory recorded 2026-11-10; run-time trace and
 > reference captures recorded 2026-11-12.** This is the W0 record of the
-> [Win32 roadmap](../roadmaps/open/WIN32_SUBSYSTEM_ROADMAP.md#w0--profile-and-inventory).
+> [Win32 roadmap](../roadmaps/done/WIN32_SUBSYSTEM_ROADMAP.md#w0--profile-and-inventory).
 > It describes two files the user owns. Neither file, nor any capture or log
 > taken from them, is in this repository, and nothing here is implemented.
 

@@ -11,8 +11,10 @@ to SSW, the Win32 subsystem.
   [`WIN32_SOLITAIRE_PROFILE.md`](../../docs/userland/WIN32_SOLITAIRE_PROFILE.md)
   or [`WIN32_WORDPAD_PROFILE.md`](../../docs/userland/WIN32_WORDPAD_PROFILE.md).
 - The order of work:
-  [`WIN32_SUBSYSTEM_ROADMAP.md`](../../docs/roadmaps/open/WIN32_SUBSYSTEM_ROADMAP.md),
-  [`WIN32_WORDPAD_ROADMAP.md`](../../docs/roadmaps/open/WIN32_WORDPAD_ROADMAP.md).
+  [`WIN32_WORDPAD_ROADMAP.md`](../../docs/roadmaps/open/WIN32_WORDPAD_ROADMAP.md);
+  a new profile is added as [Profiles](../../docs/userland/WIN32.md#profiles)
+  in `WIN32.md` says. The architecture's reasons are in the closed
+  [`WIN32_SUBSYSTEM_ROADMAP.md`](../../docs/roadmaps/done/WIN32_SUBSYSTEM_ROADMAP.md).
 
 ## Rules here
 

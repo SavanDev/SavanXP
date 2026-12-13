@@ -4,7 +4,7 @@
 > reference captures pending (Windows 10 VM); no plan written, nothing
 > implemented.** This is the W0 record of a candidate third Win32 profile,
 > taken as
-> [W7](../roadmaps/open/WIN32_SUBSYSTEM_ROADMAP.md#w7--later-profiles) asks
+> [the profile rule](WIN32.md#profiles) asks
 > before any code. Unlike Solitaire and WordPad, the program is open source
 > (MIT), and it ships as PE32 and PE32+ builds from one source: it is the
 > candidate first consumer of PE32+ on SSW. None of the files below, nor any

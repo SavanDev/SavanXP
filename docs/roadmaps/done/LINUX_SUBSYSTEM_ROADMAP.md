@@ -1,11 +1,14 @@
 # SSLX, the Savan Subsystem for Linux — binary compatibility on Sx
 
-> **Status: L0, E1 and L1-L6 closed, with S1, S2a, S2b and P1 (2026-11-15):
-> static and dynamic musl programs run unchanged, including the pinned Alpine
-> `jq`, the Xlib fixture and the original Xeyes opened from Start and Files.**
-> **L7 progress (2026-12-06):** xterm 410 opens an interactive BusyBox
-> shell on the SavanXP desktop in QEMU. The remaining scope and test evidence
-> are tracked in [L7](#l7--later-profiles). What is built is described in
+> **Status: closed (2026-12-13).** L0, E1 and L1-L6 closed, with S1, S2a,
+> S2b and P1 (2026-11-15): static and dynamic musl programs run unchanged,
+> including the pinned Alpine `jq`, the Xlib fixture and the original Xeyes
+> opened from Start and Files. L7 brought xterm with a BusyBox shell
+> (2026-12-06) and the network clients recorded below. L7 was never a phase
+> with an end: how SSLX grows from here, one named profile at a time, the
+> next one and what waits for a consumer, are in
+> [LINUX.md](../../userland/LINUX.md#profiles). L7's own history stays in
+> [L7](#l7--later-profiles). What is built is described in
 > [LINUX.md](../../userland/LINUX.md). The subsystem is
 > named **SSLX (Savan Subsystem for Linux)**, as the Win32 one is SSW. Its
 > measured first profile is
@@ -691,40 +694,14 @@ unknown issuer and the wrong name. It brought nonblocking `connect`,
 `SO_ERROR`, `TCP_NODELAY`, `getsockname`, `getpeername`, `FIONBIO`, `gettid`
 and `sysinfo` to SSLX. See [the Python scenario](../../userland/LINUX.md#https-with-python).
 
-**Next: yt-dlp.** Run unchanged yt-dlp on that Python against a controlled
-media fixture; test an owned public video separately from the repeatable
-compatibility gate.
-
-The native Web Viewer advances separately at
-[E8](WEBVIEWER_ROADMAP.md#e8--the-content-process): isolate content per window,
-then prove a content crash leaves the chrome open and Reload recovers it.
-Working network clients in SSLX do not change the Web Viewer's script policy.
-
-The other profiles, each still waiting for a consumer of its own:
-
-- Threads: `clone`, `futex`, thread exit and robust lists, with a
-  multithreaded consumer on several vCPUs.
-- glibc, static and dynamic. Its start-up asks for more than musl's, as the
-  build-host trace shows.
-- X extensions by consumer: SHAPE, RENDER, XInput 2, `BIG-REQUESTS`.
-- The fast `syscall` entry, when a measurement shows the trap is the cost.
-- Copy-on-write `fork`, shared file mappings, `/proc` beyond one entry,
-  `epoll`, and networking beyond the client profiles above.
-
-**The long-term target: a modern browser** (decided 2026-11-21). The modern
-web is a compatibility goal: an unmodified Firefox or Chromium for Linux
-running under SSLX, with the native Web Viewer left to grow at its own pace
-([WEBVIEWER_ROADMAP.md](WEBVIEWER_ROADMAP.md#direction)). It is not the next
-profile -- it needs most of the list above (threads, `futex`, `epoll`, shared
-memory, sockets, signals, glibc, a toolkit such as GTK over X with its
-extensions) and process isolation that this plan does not promise yet -- so it
-is approached by consumers of growing size, each with its own inventory
-first. Whichever subsystem gets there first serves the goal.
-
-Not promised without a separate decision: a distribution, a package manager,
-systemd, namespaces and containers, 32-bit programs, Wayland, direct
-rendering, kernel modules. Running Wine's Linux build is a separate question
-and no part of the Win32 plan.
+**Moved (2026-12-13).** L7 named consumers one after another but had no
+"Done when" of its own, so it would have kept this roadmap open for good.
+The gates above are its record. The next consumer (yt-dlp), the profiles
+still waiting for a consumer (threads, glibc, X extensions, the fast
+`syscall` entry, copy-on-write `fork`, `epoll` and the rest), the long-term
+browser target and what is not promised now live in
+[LINUX.md](../../userland/LINUX.md#profiles), with the way a profile is
+added.
 
 ## Implementation reference: FreeBSD Linuxulator
 

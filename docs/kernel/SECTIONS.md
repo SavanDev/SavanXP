@@ -117,7 +117,7 @@ own views below 4 GiB never meets one.
 Native programs reach the same call as `SXN_SYS_MAP_VIEW_AT`
 (`sxn_map_view_at(handle, base, flags)`), POSIX ones as `map_view_at`. Its
 first native consumer is the Win32 loader, which places PE images at their
-preferred base ([WIN32_SUBSYSTEM_ROADMAP.md](../roadmaps/open/WIN32_SUBSYSTEM_ROADMAP.md#k2--a-native-view-at-a-chosen-address));
+preferred base ([WIN32_SUBSYSTEM_ROADMAP.md](../roadmaps/done/WIN32_SUBSYSTEM_ROADMAP.md#k2--a-native-view-at-a-chosen-address));
 `nativetest` asserts the placement, each refusal, and a remap of the same
 section at the same base with a different access.
 

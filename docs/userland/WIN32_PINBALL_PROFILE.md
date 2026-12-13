@@ -3,7 +3,7 @@
 > **Status: static inventory recorded (2026-12-13); run-time trace and
 > reference captures pending; no plan written, nothing implemented.** This
 > is the W0 record of a candidate Win32 profile, taken as
-> [W7](../roadmaps/open/WIN32_SUBSYSTEM_ROADMAP.md#w7--later-profiles) asks
+> [the profile rule](WIN32.md#profiles) asks
 > before any code. It is a candidate to follow the File Manager
 > ([WIN32_WINFILE_PROFILE.md](WIN32_WINFILE_PROFILE.md)). None of the files
 > below, nor any capture, log or game data taken from them, is in this

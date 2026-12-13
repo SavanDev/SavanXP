@@ -2,7 +2,7 @@
 
 > **Status: reference inventory recorded (2026-11-14), with the L6 resize
 > reference added on 2026-11-15.** This is
-> L0 of [SSLX](../roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md), the Savan
+> L0 of [SSLX](../roadmaps/done/LINUX_SUBSYSTEM_ROADMAP.md), the Savan
 > Subsystem for Linux: the measured scope of its first profile. A system call
 > or an X request that is not in this document is not written.
 

@@ -43,7 +43,7 @@ properties it gives the system, and the code that now depends on them:
 4. **It is the PE32 default `ImageBase`.** A Win32 program image wants
    `0x400000` too, and in a native process that range is free for it. The
    Win32 subsystem relies on this
-   ([`WIN32_SUBSYSTEM_ROADMAP.md`](../roadmaps/open/WIN32_SUBSYSTEM_ROADMAP.md)).
+   ([`WIN32_SUBSYSTEM_ROADMAP.md`](../roadmaps/done/WIN32_SUBSYSTEM_ROADMAP.md)).
 
 ## Who enforces it
 
@@ -62,6 +62,6 @@ makes every SDK program fail to load.
 A Linux `ET_EXEC` is linked wherever its linker chose: lld puts a static one
 at `0x200000`, and other toolchains use other addresses below 4 MiB. The
 Linux subsystem runs such files unchanged
-([`LINUX_SUBSYSTEM_ROADMAP.md`](../roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md)),
+([`LINUX_SUBSYSTEM_ROADMAP.md`](../roadmaps/done/LINUX_SUBSYSTEM_ROADMAP.md)),
 so the floor is the same for every subsystem. `0x10000` is Linux's own
 default `vm.mmap_min_addr`.

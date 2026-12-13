@@ -5,7 +5,7 @@
 > equal Windows XP's outside text, and opens from the Start menu and from
 > Files; WP11, Word documents, and WP12, the English release's WordPad, are
 > optional.** This is the plan of
-> [W7](WIN32_SUBSYSTEM_ROADMAP.md#w7--later-profiles)'s first named profile.
+> [W7](../done/WIN32_SUBSYSTEM_ROADMAP.md#w7--later-profiles)'s first named profile.
 > Its inventory, the W0 record taken before any code, is
 > [WIN32_WORDPAD_PROFILE.md](../../userland/WIN32_WORDPAD_PROFILE.md); every
 > count and function name below comes from there. What SSW already is, is
@@ -84,7 +84,7 @@ MFC reports its errors with C++ exceptions (`_CxxThrowException`), and every
 C++ function with an object to destroy installs a frame at `fs:[0]`. Software
 exceptions (`RaiseException`, C++ `throw`) never enter the kernel: WP2
 dispatches them inside the guest. Hardware faults delivered to the guest
-(S3 in [WIN32_SUBSYSTEM_ROADMAP.md](WIN32_SUBSYSTEM_ROADMAP.md#deferred-s1-s2-and-s3))
+(S3 in [WIN32.md](../../userland/WIN32.md#waiting-for-a-consumer))
 stay deferred: no trace reached one. `IsBadWritePtr`, the one probe on the
 path, is answered from the guest's map without touching the memory.
 

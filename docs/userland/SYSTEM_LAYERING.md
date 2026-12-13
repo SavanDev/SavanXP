@@ -94,7 +94,7 @@ own, one per foreign ABI:
   Windows user-mode libraries are reimplemented here as PE32 DLLs, loaded by a
   64-bit SUN host program that carries the 32-bit code in its own process
   ([WIN32.md](WIN32.md) describes what is built). The
-  [Win32 roadmap](../roadmaps/open/WIN32_SUBSYSTEM_ROADMAP.md) records that
+  [Win32 roadmap](../roadmaps/done/WIN32_SUBSYSTEM_ROADMAP.md) records that
   decision and the paths it rejected, and targets **Windows XP Solitaire
   (`sol.exe`)** as its first application, with PE/DLL, window and `cards.dll`
   fixtures as intermediate gates. W0 verifies the exact application files.
@@ -102,13 +102,13 @@ own, one per foreign ABI:
   system call numbers and process start-up). This is binary compatibility.
   The POSIX subsystem is a different thing: it is SavanXP's own SDK, with its
   own system call numbers, and programs are compiled for it. The
-  [Linux roadmap](../roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md) puts a
+  [Linux roadmap](../roadmaps/done/LINUX_SUBSYSTEM_ROADMAP.md) puts a
   translation layer in the kernel under a subsystem id of its own, entered by
   trapping the `syscall` instruction. It starts with x86-64 static
   executables, then musl programs and a bounded command-line tool set,
   followed by dynamic loading and a small X11 server written here, which are
   what **Xeyes**, its first application goal on the SavanXP desktop, needs.
-  Its [primary implementation reference](../roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md#implementation-reference-freebsd-linuxulator)
+  Its [primary implementation reference](../roadmaps/done/LINUX_SUBSYSTEM_ROADMAP.md#implementation-reference-freebsd-linuxulator)
   is FreeBSD's Linuxulator, with translation implemented over Sx. Linux itself
   remains the behavioral reference.
 
@@ -128,7 +128,7 @@ What holds for both, by the same rules that hold for POSIX:
   may reuse SavanXP pieces internally; that is its own design decision. Win32
   makes that decision: its host process is a native program that reaches Sx
   through the SUN headers, while the Windows API itself stays outside SUN
-  ([Win32 roadmap](../roadmaps/open/WIN32_SUBSYSTEM_ROADMAP.md#it-is-a-subsystem-and-it-does-not-live-inside-sun)).
+  ([Win32 roadmap](../roadmaps/done/WIN32_SUBSYSTEM_ROADMAP.md#it-is-a-subsystem-and-it-does-not-live-inside-sun)).
 - **A subsystem has a kernel half only when its contract is a system call
   ABI.** `subsystem::Id` selects a dispatcher and sizes private kernel state.
   POSIX has one, and Linux will. Win32 does not: its contract is a set of
@@ -149,11 +149,11 @@ What holds for both, by the same rules that hold for POSIX:
   program when the capability is a native call, the subsystem's own kernel
   half when it is a kernel mechanism. The shared inventory and acceptance
   gates are in the
-  [Linux roadmap](../roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md#shared-sx-groundwork);
+  [Linux roadmap](../roadmaps/done/LINUX_SUBSYSTEM_ROADMAP.md#shared-sx-groundwork);
   a parser or libc-free probe need not wait for every kernel slice. The XP x86
   target needs 32-bit user segments and a native view at a chosen address,
   each with its native consumer and assertions
-  ([Win32 roadmap](../roadmaps/open/WIN32_SUBSYSTEM_ROADMAP.md#kernel-slices));
+  ([Win32 roadmap](../roadmaps/done/WIN32_SUBSYSTEM_ROADMAP.md#kernel-slices));
   that does not make Linux i386 part of the Linux roadmap.
 
 ### Planned subsystem runtime layout

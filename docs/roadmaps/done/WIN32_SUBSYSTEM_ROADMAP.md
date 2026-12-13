@@ -4,13 +4,15 @@ SSW, the Savan Subsystem for Windows, is the subsystem this roadmap builds;
 Win32 is the API it implements. What exists so far is described in
 [WIN32.md](../../userland/WIN32.md).
 
-> **Status: design settled; W0, K1, K2 and W1 to W6 complete (2026-11-13):
-> the user's own Windows XP Solitaire runs unchanged on the SavanXP desktop
-> under `winhost`, from Files and from the Start menu, and a recorded game is
-> won with the pixels Windows XP shows, described in
-> [WIN32.md](../../userland/WIN32.md#solitaire). Next: W7, each later
-> profile with its own consumer; the first is Windows XP WordPad, planned in
-> [WIN32_WORDPAD_ROADMAP.md](WIN32_WORDPAD_ROADMAP.md).** The
+> **Status: closed (2026-12-13).** W0, K1, K2 and W1 to W6 are complete
+> (2026-11-13): the user's own Windows XP Solitaire runs unchanged on the
+> SavanXP desktop under `winhost`, from Files and from the Start menu, and a
+> recorded game is won with the pixels Windows XP shows, described in
+> [WIN32.md](../../userland/WIN32.md#solitaire). W7 was never a phase with an
+> end: how SSW grows from here, one named profile at a time, its candidates
+> and what waits for a consumer, are in
+> [WIN32.md](../../userland/WIN32.md#profiles). The second profile, Windows XP
+> WordPad, has its own [roadmap](../open/WIN32_WORDPAD_ROADMAP.md). The
 > first application goal is unchanged: the original **Windows XP Solitaire
 > (`sol.exe`)**, x86/PE32, playable on the SavanXP desktop. This revision
 > replaces the plan of 2026-11-08. It chooses the architecture, reduces the
@@ -699,47 +701,14 @@ What changed from the plan above, and why:
 
 ### W7 — later profiles
 
-Not planned in detail. Each extension names an application and records its
-own inventory before any code:
-
-**The next profile is Windows XP WordPad** (2026-11-13). Its inventory is in
-[WIN32_WORDPAD_PROFILE.md](../../userland/WIN32_WORDPAD_PROFILE.md): the
-user's `wordpad.exe` runs on the original MFC (`mfc42u.dll`) and RichEdit
-(`msftedit.dll`) libraries, which pulls several of the items below onto one
-path at once. Its plan, phases WP1 to WP11, is
-[WIN32_WORDPAD_ROADMAP.md](WIN32_WORDPAD_ROADMAP.md): RichEdit is written
-here, OLE is kept to what start-up needs, and exceptions, a second thread,
-`comctl32` and `comdlg32` come with it.
-
-**A candidate after it: the File Manager** (inventory recorded 2026-12-13,
-no plan). [WIN32_WINFILE_PROFILE.md](../../userland/WIN32_WINFILE_PROFILE.md)
-records the open-source `winfile` in its x86 and x64 builds, the candidate
-first consumer of PE32+ below.
-[WIN32_PINBALL_PROFILE.md](../../userland/WIN32_PINBALL_PROFILE.md) records a
-candidate to follow it, the Space Cadet Pinball decompilation 1.2 (x86 and
-x64), which adds `winmm`, palettes and ANSI windows.
-
-- S2 and S3 with their Windows consumers: `VirtualAlloc` semantics and
-  structured exception handling.
-- Threads beyond the first, with the loader lock and attach and detach calls.
-- Further DLLs by consumer: more of `comctl32`, common dialogs, `winmm`
-  through the audio service, networking.
-- Other applications of the same era. Those that also use `cards.dll` are
-  the cheapest next step.
-- PE32+ on the same host, where the gate becomes an ordinary call.
-
-**The long-term target: a modern browser** (decided 2026-11-21). The modern
-web is a compatibility goal, shared with SSLX: an unmodified Firefox or
-Chromium for Windows running under SSW, with the native Web Viewer left to
-grow at its own pace ([WEBVIEWER_ROADMAP.md](WEBVIEWER_ROADMAP.md#direction)).
-It needs far more of Win32 and NT than any profile so far -- threads,
-synchronization, virtual memory, sockets, PE32+, and the browser's own
-sandbox -- so it is approached by applications of growing size, each with its
-own inventory first. Whichever subsystem gets there first serves the goal.
-
-Not promised without a separate decision: general Windows compatibility,
-16-bit and DOS programs, kernel drivers, .NET, DirectX, COM at large,
-installers.
+**Moved (2026-12-13).** W7 named no application and had no "Done when", so
+it would have kept this roadmap open for good. The way a profile is added,
+the profiles done and in progress, the candidates (`winfile`, Space Cadet
+Pinball), the capabilities waiting for a consumer, the long-term browser
+target and what is not promised now live in
+[WIN32.md](../../userland/WIN32.md#profiles). The first later profile,
+Windows XP WordPad, is planned in
+[WIN32_WORDPAD_ROADMAP.md](../open/WIN32_WORDPAD_ROADMAP.md).
 
 ## Starting the implementation
 

@@ -28,8 +28,8 @@ in this order:
 
 **The modern web is a compatibility goal, not Web Viewer's.** Pages that need
 a current engine are for an unmodified Firefox or Chromium running under SSLX
-([LINUX_SUBSYSTEM_ROADMAP.md](LINUX_SUBSYSTEM_ROADMAP.md#l7--later-profiles))
-or SSW ([WIN32_SUBSYSTEM_ROADMAP.md](WIN32_SUBSYSTEM_ROADMAP.md#w7--later-profiles)).
+([LINUX.md](../../userland/LINUX.md#the-long-term-target))
+or SSW ([WIN32.md](../../userland/WIN32.md#the-long-term-target)).
 That is a long road -- a modern browser is among the most demanding programs
 there are -- but every system call and API it pulls in serves every other
 program of its subsystem, where an engine port serves one.

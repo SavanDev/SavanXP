@@ -4,7 +4,7 @@
  * A Linux program enters through the `syscall` instruction, which raises #UD
  * because EFER.SCE is clear; the kernel completes the instruction and calls
  * dispatch_linux_syscall, registered as this subsystem's trap dispatcher
- * (docs/roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md, E1). The software interrupt
+ * (docs/roadmaps/done/LINUX_SUBSYSTEM_ROADMAP.md, E1). The software interrupt
  * `int 0x80` is the 32-bit Linux ABI, which SSLX does not offer: it gets
  * -ENOSYS and nothing else.
  *

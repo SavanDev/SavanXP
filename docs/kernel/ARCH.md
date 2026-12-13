@@ -81,7 +81,7 @@ There is no LDT, no 16-bit segment, no call gate and no `syscall`/`sysenter`.
 **32-bit user code.** Any native program may far-return or far-jump to `0x2b`
 and run 32-bit code below 4 GiB, and come back through `0x23`. It is how the
 Win32 subsystem's `winhost` runs a PE32 guest
-([WIN32_SUBSYSTEM_ROADMAP.md](../roadmaps/open/WIN32_SUBSYSTEM_ROADMAP.md#k1--32-bit-user-segments)).
+([WIN32_SUBSYSTEM_ROADMAP.md](../roadmaps/done/WIN32_SUBSYSTEM_ROADMAP.md#k1--32-bit-user-segments)).
 The kernel needs nothing else for it: interrupts and exceptions from
 compatibility mode arrive through the same long-mode gates, "from user mode"
 is still `cs & 3`, `iretq` returns to whichever mode the frame names, and a

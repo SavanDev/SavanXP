@@ -4,7 +4,7 @@
 > [WIN32_WORDPAD_ROADMAP.md](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md));
 > nothing implemented.** This is
 > the W0 record of the second Win32 profile, the one
-> [W7](../roadmaps/open/WIN32_SUBSYSTEM_ROADMAP.md#w7--later-profiles) asks
+> [the profile rule](WIN32.md#profiles) asks
 > every later application to take before any code. It describes files the
 > user owns, taken from their own Windows XP installation. None of them, nor
 > any capture or log taken from them, is in this repository.

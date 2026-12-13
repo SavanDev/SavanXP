@@ -3,7 +3,7 @@
 Memory a program asks for by address range, with an access and nothing
 behind it: what Linux's `mmap`, `munmap`, `mremap` and `brk` work on, and what
 `VirtualAlloc` will. It is S2a of the shared groundwork in the
-[Linux roadmap](../roadmaps/open/LINUX_SUBSYSTEM_ROADMAP.md#shared-sx-groundwork);
+[Linux roadmap](../roadmaps/done/LINUX_SUBSYSTEM_ROADMAP.md#shared-sx-groundwork);
 the first consumer is SSLX's L2 ([LINUX.md](../userland/LINUX.md)).
 
 **Built: anonymous regions and their first-touch pages (S2a), plus range

@@ -14,9 +14,10 @@ the subsystem's name. Its source tree keeps the API's name
 > runs [threads](#threads), and has [files](#files), heaps, atoms and
 > [the locale](#the-locale) as Windows XP has them.
 > This document describes what exists
-> under `subsystems/win32/`. The plan, the phases and the reasons behind them
-> are in the [Win32 roadmap](../roadmaps/open/WIN32_SUBSYSTEM_ROADMAP.md); the
-> API surface of the first profile is in
+> under `subsystems/win32/`. The architecture and the reasons behind it are
+> in the [first roadmap](../roadmaps/done/WIN32_SUBSYSTEM_ROADMAP.md), closed;
+> how SSW grows from here, profile by profile, is in [Profiles](#profiles).
+> The API surface of the first profile is in
 > [WIN32_SOLITAIRE_PROFILE.md](WIN32_SOLITAIRE_PROFILE.md).
 
 A PE32 program runs on SavanXP: `winhost.sxe` loads it and its DLLs below
@@ -2504,6 +2505,70 @@ labelled in English. `windowd` does not tell a program its window was
 minimized: `IsIconic` stays false and no `WM_SIZE(SIZE_MINIMIZED)` arrives.
 `SetCursorPos` fails, so keyboard play leaves the pointer where it is. Help
 reports that it cannot load, as it does on a Windows without HTML Help.
+
+## Profiles
+
+SSW grows one application at a time. Its
+[first roadmap](../roadmaps/done/WIN32_SUBSYSTEM_ROADMAP.md) chose the
+architecture and carried it to the first application, Windows XP Solitaire
+(W0-W6), and was closed on 2026-12-13. There is no standing "later profiles"
+phase: each further application is a named profile, and it is added this
+way:
+
+1. **It names its consumer:** one unmodified program, supplied by the user
+   or pinned from a known release.
+2. **Its inventory comes before any code:** a `WIN32_<NAME>_PROFILE.md`
+   beside this document, with hashes, headers, every import by DLL, the
+   resources, and a trace of what a run reaches, classified by what first
+   needs it.
+3. **A plan follows from the inventory**, with a "Done when" checked by its
+   own test or smoke scenario. A profile that needs phases gets a roadmap of
+   its own in `roadmaps/open/`, which closes when they land.
+
+The rules of the first roadmap hold for every profile. A function exists
+because an inventory names it; an import that is not implemented fails the
+load by name and never becomes a stub. No Windows concept enters the kernel,
+and no call is added to SUN because Windows has one. Microsoft's files stay
+out of the repository and the build. A profile closes on its "Done when",
+with hashes and logs, not on a window that opened once.
+
+| Profile | State |
+| --- | --- |
+| Windows XP Solitaire | Done (W6, 2026-11-13): [inventory](WIN32_SOLITAIRE_PROFILE.md), [as built](#solitaire) |
+| Windows XP WordPad | In progress: [roadmap](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md), [inventory](WIN32_WORDPAD_PROFILE.md), [as built](#wordpad) |
+| File Manager (`winfile`), x86 and x64 | Candidate, inventory only (2026-12-13): [WIN32_WINFILE_PROFILE.md](WIN32_WINFILE_PROFILE.md). The first consumer of PE32+ |
+| Space Cadet Pinball decompilation 1.2, x86 and x64 | Candidate after `winfile`, inventory only (2026-12-13): [WIN32_PINBALL_PROFILE.md](WIN32_PINBALL_PROFILE.md). Adds `winmm`, palettes and ANSI windows |
+
+Other applications of the same era are candidates too; those that also use
+`cards.dll` are the cheapest.
+
+### Waiting for a consumer
+
+None of this is built until a profile needs it:
+
+| Capability | Until then |
+| --- | --- |
+| S1, the launch contract: a program that starts a PE through `spawn` | The shell's file association |
+| S2, reserve, commit, protect and query: `VirtualAlloc` and `VirtualProtect` with their real semantics, guard pages, large heaps | The heap sits on section-backed arenas |
+| S3, user delivery of hardware faults | [Software exceptions](#software-exceptions) are dispatched in the guest; a fault ends the process with the kernel's `user: exception` line |
+| PE32+ on the same host, where the gate becomes an ordinary call | The [parser](#what-it-refuses-by-name) refuses PE32+ by name |
+| Further DLLs: more of `comctl32` and the common dialogs, `winmm` through the audio service, networking | An import outside the declared set fails the load by name |
+
+### The long-term target
+
+**A modern browser** (decided 2026-11-21): an unmodified Firefox or Chromium
+for Windows running under SSW. The modern web is a compatibility goal shared
+with [SSLX](LINUX.md#the-long-term-target), with the native Web Viewer left
+to grow at its own pace
+([WEBVIEWER_ROADMAP.md](../roadmaps/open/WEBVIEWER_ROADMAP.md#direction)). It
+needs far more of Win32 and NT than any profile so far (threads,
+synchronization, virtual memory, sockets, PE32+ and the browser's own
+sandbox), so it is approached by applications of growing size, each with its
+own inventory first. Whichever subsystem gets there first serves the goal.
+
+Not promised without a separate decision: general Windows compatibility,
+16-bit and DOS programs, kernel drivers, .NET, DirectX, COM at large,
+installers.
 
 ## Tests
 

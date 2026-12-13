@@ -397,7 +397,7 @@ Device Manager is the common hardware inventory/control window.
 [`DISK_MANAGEMENT.md`](../../userland/DISK_MANAGEMENT.md) continues to own
 partitions, formatting and volume mounting; Sound owns audio endpoint choices.
 Use stable device associations to link to those tools rather than duplicating
-their operations. [Linux](LINUX_SUBSYSTEM_ROADMAP.md) and
-[Win32](WIN32_SUBSYSTEM_ROADMAP.md) consume native mechanisms through their
+their operations. [Linux](../done/LINUX_SUBSYSTEM_ROADMAP.md) and
+[Win32](../done/WIN32_SUBSYSTEM_ROADMAP.md) consume native mechanisms through their
 translation layers; application compatibility does not grant access to arbitrary
 device controls or imply support for foreign kernel drivers.
