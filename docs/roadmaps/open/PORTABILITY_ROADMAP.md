@@ -6,6 +6,16 @@
 > take. The current boundary is [ARCH.md](../../kernel/ARCH.md); why `master`
 > has no architecture axis today is in
 > [PENTIUM4_EVO_N1020V.md](../../hardware/PENTIUM4_EVO_N1020V.md#an-i386-kernel-inside-masters-tree-possible-and-not-worth-it).
+>
+> **Priority (2026-12-13):** a stable x86_64 comes first, up to v1.0. P1-P5
+> are taken up only where they serve x86_64 on their own (the consumer each
+> phase names); P6 is not decided before x86_64 is where v1.0 needs it.
+>
+> **The exception is i386.** The 32-bit x86 port on the `legacy` branch is
+> the current experiment in a second supported architecture, and it goes on
+> before v1.0 ([The i386 port on `legacy`](../../hardware/PENTIUM4_EVO_N1020V.md#the-i386-port-on-legacy)).
+> It stays on its branch: `master` gains no architecture axis for it, and
+> what it teaches about the boundary feeds P1-P5 here.
 
 The question that opened this: *would an NT-style split between the kernel and
 a HAL make SavanXP portable to other architectures?* Partly. A HAL is the
@@ -63,6 +73,12 @@ inline assembly outside `arch/`, and port I/O fenced into
   separate kernel table root, an execute-never bit, and the same Limine
   protocol with an HHDM. P6 reopens "no architecture axis" for 64-bit
   targets only, as its own stated decision.
+- **Three shapes on paper, two in code.** Each P1-P5 interface is checked
+  against x86_64, aarch64 and RISC-V before it is settled, even though only
+  x86_64 (and aarch64 from P7) implements it. RISC-V is the planned third
+  target ([A third target: RISC-V](#a-third-target-risc-v)): checking an
+  interface against it costs reading, while finding later that P1, P3 or P4
+  cannot hold it would cost rewriting them.
 - **First target: aarch64 on QEMU `virt` with UEFI.** Everything there is
   either already supported or standard: virtio-pci over PCIe ECAM, GICv3,
   the ARM generic timer, PSCI to start cores, a PL011 UART, `qemu-xhci`.
@@ -119,6 +135,10 @@ picks the mechanism (MSI-X, MSI, routed INTx) and composes the message.
   where the IOMMU's interrupt remapping already has to see them.
 - Fits [DRIVERS_ROADMAP.md](DRIVERS_ROADMAP.md)'s D3 interrupt claims: a claim
   records the handle, and a stop releases it.
+- **RISC-V check:** a handle is not a vector. The PLIC has none (a source
+  is claimed and completed by number), and with AIA an MSI targets an IMSIC
+  interrupt identity per hart. End of interrupt is an operation on the
+  handle, never a write the driver knows the shape of.
 - **x86_64 consumer:** MSI-X for NVMe, AHCI and xHCI, which poll today.
 - **Gate:** `smoke`, `native-test`, `windowd-smoke`, the IOMMU self-test;
   `grep -rn 'local_apic_\|InterruptEoi' kernel subsystems` prints only the PC
@@ -140,6 +160,10 @@ picks the mechanism (MSI-X, MSI, routed INTx) and composes the message.
 - The tick, one-shot and periodic event timer become a platform interface
   with the local APIC timer and the PIT as the PC's backends, which
   `arch/x86_64/timer.cpp` already chooses between.
+- **RISC-V check:** the event timer may be a CSR (`stimecmp`, Sstc) or a
+  call into the firmware (SBI `set_timer`), and the cycle counter a CSR the
+  platform may not expose to user mode. The interface names an operation,
+  not a register.
 - **Gate:** `smoke`, `power-smoke`; the boot log's `timer:` line is
   unchanged.
 
@@ -153,6 +177,10 @@ The largest phase. `kernel/vmm.cpp` splits into:
   address space, map, unmap, change protection, walk, and translate a generic
   protection (read, write, execute, user, cache attribute) into PTE bits.
   It also owns the canonical-address rule and the top of the user half.
+- **RISC-V check:** the number of levels is the backend's, not a constant.
+  Much RISC-V hardware has only Sv39 (3 levels, 39-bit addresses), Sv48 is
+  optional, and the top of the user half moves with it. The generic VM asks
+  the backend for its limits instead of assuming 48 bits.
 - **x86_64 consumer:** the code reads better and LA57 (5-level paging)
   becomes a backend change instead of a rewrite.
 - **Gate:** `smoke`, `native-test`, `sxgui-smoke`, the loader set (`dltest`,
@@ -168,6 +196,9 @@ The largest phase. `kernel/vmm.cpp` splits into:
 - The native ABI document states the register convention per architecture.
   The SDK's `sxn_trap*` moves into a per-architecture header, which is where
   the POSIX `libc.c` stubs get theirs too.
+- The accessors fit `ecall` (RISC-V) and `svc` (aarch64) as well as
+  `int $0x80`: number and arguments in registers the architecture picks,
+  result written back through `set_syscall_result`.
 - The 32-bit selectors and the Linux `syscall` trap stay x86_64-only, behind
   a compile-time capability, not an `#ifdef` in each dispatcher.
 - **Gate:** `smoke`, `native-test`, `linux-hello`, `linux-restart`,
@@ -218,6 +249,38 @@ The largest phase. `kernel/vmm.cpp` splits into:
   CI probably runs a short aarch64 subset on every push and the full set
   less often. This is decided with measurements, not in advance.
 
+## A third target: RISC-V
+
+> **Status: planned as the third architecture (2026-12-13), after P9.**
+> Nothing here starts before aarch64 passes P8; the checks in P1, P3, P4 and
+> P5 are what is done now, on paper.
+
+RISC-V is planned in case it takes the place ARM holds today. Most of the cost
+of a second architecture is moving x86 out of the shared code (P1-P5), which
+aarch64 pays for first; RISC-V then needs its own `arch` and `platform`, not a
+second round of that work. aarch64 stays first because it has desktop and
+phone hardware today and `virt` with edk2 exposes ACPI.
+
+What RISC-V asks of the boundary that aarch64 does not:
+
+- **Firmware calls.** The SBI starts harts (HSM), sends IPIs and may own the
+  timer. `platform` needs a firmware-call path, which neither the PC nor
+  `virt` on aarch64 (PSCI aside) has.
+- **Interrupt controllers.** PLIC, or AIA (APLIC and IMSIC) for MSI; QEMU
+  `virt` has both (`aia=aplic-imsic`). P1's handle has to hold either.
+- **Paging.** Sv39 or Sv48, chosen at boot from what the hart supports; P4's
+  backend reports its limits.
+- **CPU identity.** A hart id is not necessarily contiguous; the kernel maps
+  hart ids to logical CPU indexes, as it maps APIC ids today.
+- **Discovery.** ACPI exists for RISC-V (RHCT, RINTC) but almost only on
+  servers; boards use Device Tree, the same parser real ARM hardware needs.
+- The memory model (RVWMO) and an unsigned `char` are the aarch64 risks below,
+  answered once for both.
+
+The first target is QEMU `virt` (Limine, SBI from OpenSBI, PLIC or AIA,
+virtio-pci over ECAM); real hardware waits for a board worth it. The Win32
+subsystem and the x86_64 Linux personality do not run there, as on aarch64.
+
 ## Risks
 
 - **The memory model.** x86 is TSO; aarch64 reorders loads and stores. The
@@ -244,8 +307,9 @@ The largest phase. `kernel/vmm.cpp` splits into:
   candidate; see [A later physical target](#a-later-physical-target-samsung-galaxy-a15-4g).
 - The Win32 subsystem on aarch64, and an arm64 Linux personality (possible
   later; see above).
-- RISC-V and LoongArch. Limine supports both, and the P1-P5 boundary should
-  serve them, but nothing here is checked against them.
+- LoongArch. Limine supports it, and the P1-P5 boundary should serve it,
+  but nothing here is checked against it. RISC-V is no longer out of scope:
+  see [A third target: RISC-V](#a-third-target-risc-v).
 
 ## A later physical target: Samsung Galaxy A15 4G
 
