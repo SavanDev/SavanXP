@@ -458,7 +458,8 @@ all its phases have landed; the links to it move with it.
 - [`SXFS_ROADMAP.md`](roadmaps/open/SXFS_ROADMAP.md) — what closed v2 (consistency, file
   contract, recovery and repair, driver-side costs) and who owns what it left;
   the planned stable v3 format, subsystem boundaries, migration and production
-  acceptance gates, with historical performance measurements.
+  acceptance gates, growing and shrinking a volume, with historical
+  performance measurements.
 - [`XASH3D_ROADMAP.md`](roadmaps/open/XASH3D_ROADMAP.md) — porting Xash3D FWGS: what the
   engine needs from the platform, why it is a native port rather than the Linux
   build under SSLX, and the order that makes it pay for `dlopen` and SxGL.

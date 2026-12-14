@@ -317,6 +317,43 @@ extension contract and concrete consumers. If snapshots are a future objective,
 decide their allocation/ownership implications during V3-A; do not assume a
 feature bit can retrofit them onto any design.
 
+## V3-E — grow and shrink a volume
+
+**Pending; noted on 2026-12-13.** No tool grows or shrinks a v3 volume:
+`sxfs-cli` has no `grow` or `resize`, Disk Management offers neither, and
+the kernel only accepts a device larger than `total_blocks` and ignores the
+tail. An installed USB drive cannot use v3's capacity either:
+`prepare-disk` makes a root of at most 1 GiB (`tools/prepare_disk.py`,
+`--root-sectors`), and `update-disk` never changes the partition table and
+refuses any other layout. The rest of a larger drive stays unpartitioned.
+
+Growing is the first half, and the format mostly allows it: complete the
+short last group, append groups with their bitmaps and descriptors, update
+`total_blocks`, `group_count` and `free_blocks`, and move the last-block
+backup superblock. The open question is the GDT. It holds `gdt_blocks`
+blocks after the superblock with the journal right behind it, and v3 keeps
+no blocks in reserve for it, so a grow that needs another GDT block must
+relocate something. Decide that in the format page (reserved GDT blocks, a
+feature bit, or relocating the journal) before writing the code. Then:
+
+1. `sxfs-cli grow` in libsxfs3, offline, as a journal transaction that a cut
+   at any write leaves either at the old size or the new one.
+2. `prepare-disk` takes a root larger than 1 GiB (or the whole drive), and
+   `update-disk` (or a command of its own) can extend the root's GPT entry
+   into free space after it and grow the volume to match, keeping the
+   partition UUID and the user's files.
+3. Disk Management's *Extend* on an unmounted SxFS partition, as the same
+   operation through the elevation broker.
+
+Shrinking is harder and not planned until something needs it: the groups
+past the new end must be emptied first, moving file blocks and inode chunks
+and rewriting every reference to them.
+
+**Done when:** a host test grows images across a group boundary and across
+a GDT block boundary, checks them with both readers, and replays a grow cut
+at every write; and an installed disk grown in place keeps
+`./tools/verify_doom_persistence.sh` passing.
+
 ## Detailed v2 backlog and historical measurements
 
 v2 removed the original 256-inode and 64 MiB ceilings. The larger metadata then
