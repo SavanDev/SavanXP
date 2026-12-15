@@ -119,6 +119,9 @@ changes not released yet; each released version has its own file in
 - **The timer tick no longer reads the HDA controller while audio plays.** `azalia::poll` read every stream's registers
   each tick with the kernel lock held (50 µs a tick under KVM, sometimes 12-15 ms); writes and capture reads poll it
   now, and the tick only polls a stream left alone for 32 ms ([AZALIA.md](docs/kernel/AZALIA.md#dma-and-timing)).
+- **No stale pixels on the double-buffered framebuffer after a surface change.** After a full copy forced by a new
+  surface, a `PRESENT_REGION` or a failed present, the next partial present on `fb_gpu` could flip to a buffer with
+  old pixels outside its damage. FB3 of [FRAMEBUFFER_ROADMAP.md](docs/roadmaps/open/FRAMEBUFFER_ROADMAP.md).
 
 ## Previous versions
 

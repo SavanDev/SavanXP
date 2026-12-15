@@ -28,10 +28,10 @@ The normal path is application surfaces in shared memory, composition by
 | Boot descriptor | `arch/x86_64/entry.cpp` retains address, dimensions, pitch and bpp from Limine, but not its color masks. `boot::FramebufferInfo` also carries mapped bytes. |
 | Validation | Since FB1: `framebuffer::adopt` checks the boot descriptor once in `build_boot_info`, and `available` is the only gate splash, console, `ui` and both display backends read. DISPI modes set at runtime pass the same check. Before FB1, `ready()` and each writer had a partial gate of its own. |
 | Copies | `fb_gpu` copies dirty rectangles from imported surfaces; contiguous rows can use one copy. The x86-64 kernel `memcpy` uses `rep movsq` and a byte tail. |
-| Bochs path | DISPI supplies mode changes, an aperture size and panning. Double buffering tracks the previous damage as well as current damage. Some older comments describe superseded full-copy or front-buffer-only behavior. |
+| Bochs path | DISPI supplies mode changes, an aperture size and panning. Double buffering tracks the previous damage as well as current damage. Since FB3 that logic is `fb_present`, host tested, and the comments that described superseded full-copy or front-buffer-only behavior are gone. |
 | Physical GPU fallback | Uses the firmware's fixed mode and visible framebuffer. No generic page flip, vertical blank notification or hardware cursor is exposed. |
 | Cache attributes | Aperture remapping prefers a WC PAT entry on the DISPI path. The firmware alias remains and the alias probe accesses both views. Since FB2a the boot log names the effective type of the boot mapping and of the view `fb_gpu` writes through, from the PAT entry of each page and the MTRRs; before it, other hardware was logged as `firmware type`. |
-| Completion | The framebuffer backend retires presents synchronously; `wait_for_idle` is empty and `flush` checks readiness. There is no monitor refresh completion signal. |
+| Completion | The framebuffer backend retires presents synchronously; `wait_for_idle` is empty and `flush` checks readiness. There is no monitor refresh completion signal. Since FB3 retiring is defined (copied and ordered, not scanned out) and a store barrier sits between the copies and the flip. |
 | Emergency output | Since FB4: `panic()` calls `display::emergency_console()` before drawing. `fb_gpu` reads the mode back from the DISPI registers, pans to the console's buffer and hands the console that geometry. Before FB4, a panic with the second buffer shown drew where nobody looked. |
 
 Recorded physical runs include the
@@ -111,7 +111,7 @@ S is a few commits, M a short series, L a project of its own.
 | FB1b | High: one gate for splash/console/backend, honest boot log | S | FB1a | done, 2026-11-17 | open: BIOS and UEFI boot logs |
 | FB2a | High: report the effective memory type and per-core PAT/MTRR agreement, host tests | S | FB1b | done, 2026-12-15 | open: UEFI and BIOS boot logs |
 | FB2b | High: change attributes only where FB2a's logs show it is needed; copy benchmark before and after | M | FB2a metal logs | open | open |
-| FB3 | High: defined presentation completion and ordering | M | FB1a; coordinate with FB2 | open | open |
+| FB3 | High: defined presentation completion and ordering | M | FB1a; coordinate with FB2 | done, 2026-12-15 | open: moving-pattern run |
 | FB4 | High: visible emergency output | S | FB1a; agree emergency contract with FB3 | done, 2026-11-17 | open: a panic on a disposable boot |
 | FB5 | Medium: physical pixel format conversion | M | FB1a; FB2/FB3 for physical validation | open | open |
 | FB6 | Medium: measured copy and scheduling improvements | L | FB2, FB3, FB5 | open | open |
@@ -128,9 +128,11 @@ BIOS and a UEFI boot log naming the accepted layout.
 **FB4 code is done.** See its section for what it covers and what it does
 not.
 
-**FB2a code is done.** See FB2's section. **Next:** FB3, whose code does not
-wait for hardware, and the metal logs FB1b, FB2a and FB4 owe, which FB2b
-needs before it can decide anything.
+**FB2a code is done.** See FB2's section.
+
+**FB3 code is done.** See its section. **Next:** the metal runs FB1b, FB2a,
+FB3 and FB4 owe, which FB2b needs before it can decide anything; then FB5,
+whose RGB/BGR part does not wait for hardware.
 
 FB4 can land before FB2/FB3 finish. RGB/BGR correctness in FB5 precedes other
 depths, unless a target's mode survey promotes 24-bit (see FB5). FB7 is a
@@ -252,6 +254,42 @@ damage, surface replacement, session release and sequence/wait behavior. A
 backend test verifies operation ordering. QEMU visual checks catch stale pixels
 across flips; physical moving-pattern tests document remaining tearing without
 mistaking a screenshot or a high submit rate for refresh synchronization.
+
+**As built.** The present path of `fb_gpu` is `kernel/fb_present.cpp`, pure,
+with the hardware behind three operations: copy a rectangle into a buffer,
+order the stores, show a buffer. `fb_gpu` supplies them as `blit_rect`,
+`arch::store_barrier` and the DISPI `Y_OFFSET` write. The contract, stated in
+`include/kernel/fb_present.hpp`:
+
+- **Reuse.** A present returns after its last read of the source, and is
+  retired as it returns. A retired sequence lets the producer reuse the
+  source; `compositord` relies on exactly that. `wait_present` keeps its
+  meaning: an unsubmitted sequence fails, any other is already retired.
+- **Ordering.** Every present ends with the store barrier after its last copy;
+  with two buffers the flip follows it. The barrier is explicit because the
+  copies can be write-combining stores, which are weakly ordered, and the
+  contract should not rest on what a port write happens to drain.
+- **Visibility.** Retired means copied and ordered, not scanned out. The
+  firmware framebuffer has no refresh or vertical blank signal and DISPI
+  panning is not one: the flip keeps a half-written buffer off the screen and
+  cannot rule out tearing. No backend capability claims more.
+
+The damage history now records whether the shown buffer is current. Before,
+a full copy made because the back buffer was stale (a new surface, a
+`PRESENT_REGION`, a mode change) was remembered as the client's rectangles,
+so the next partial present flipped to a buffer whose stale pixels nothing
+described. A failed copy forgets the history and does not flip.
+
+`fb-present-test` runs it against two simulated buffers and compares the
+shown buffer with the client's surface after every present (alternating
+disjoint damage, full and partial transitions, a replaced surface, a reused
+id, session release, `PRESENT` and `PRESENT_REGION` in between, a copy that
+fails part way, the single buffer, out-of-surface rectangles), checks every
+present's order (copies, barrier, flip) and the timeline. `virtio_gpu` is not
+touched: its timeline already retires on the host's answer.
+
+The physical part, a moving-pattern run that records remaining tearing on a
+firmware framebuffer, is pending.
 
 ## FB4 — recover a visible emergency console
 

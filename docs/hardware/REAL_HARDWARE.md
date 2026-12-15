@@ -423,7 +423,9 @@ Other remaining work:
 - **32 bpp is a hard gate** in the driver, the console and the splash. A
   firmware with only 24 bpp modes gives a serial console and nothing else.
 - **No vertical sync.** Double buffering by panning exists for Bochs' adapter
-  only, so the compositor tears on metal.
+  only, so the compositor tears on metal. A present is retired once it is
+  copied and its stores ordered, never on a refresh (FB3); a moving-pattern
+  run on metal that records the tearing is pending.
 - **Native mode setting** is per GPU family and large. The target documents
   say which are plausible (Intel GMA, the AtomBIOS Radeons) and which are not
   (Vega, the NVIDIA and VIA chipsets). None gives acceleration: SxGL stays a

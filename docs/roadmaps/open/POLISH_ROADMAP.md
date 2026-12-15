@@ -140,7 +140,7 @@ report: pass, or a filed defect with the serial log.
 | H-1 | NVMe write test with `nvme-rw` on a partition that can be lost (HW-5; read-only passed on the Ryzen 2026-11-20) | [RYZEN5_1600_VEGA56.md](../../hardware/RYZEN5_1600_VEGA56.md) |
 | H-2 | RTL8111/8168 (HW-1): never run on metal; link, `rx_frames`, `tx_errors`, the resumable bring-up and the non-blocking transmit. In the same run, the driver moved onto the start/stop contracts (the last PCI driver off them, left by D3) and `lifecycle-selftest=rtl8168` passing on the machine | [REAL_HARDWARE.md](../../hardware/REAL_HARDWARE.md), [DRIVER_LIFECYCLE.md](../../kernel/DRIVER_LIFECYCLE.md#not-covered-yet) |
 | H-3 | IOMMU M1 on every other verified target with the firmware setting on; the Ryzen's boot time with queued commands; the default-on decision | [IOMMU.md](../../kernel/IOMMU.md#pending) |
-| H-4 | The framebuffer phases whose code is done and whose physical run is pending (FB1, FB2a and FB4) | [FRAMEBUFFER_ROADMAP.md](FRAMEBUFFER_ROADMAP.md) |
+| H-4 | The framebuffer phases whose code is done and whose physical run is pending (FB1, FB2a, FB3 and FB4) | [FRAMEBUFFER_ROADMAP.md](FRAMEBUFFER_ROADMAP.md) |
 | H-5 | Azalia P-1 to P-6 | [AZALIA_ROADMAP.md](AZALIA_ROADMAP.md#physical-checks-still-owed) |
 | H-6 | The tick's cost (K-5) | [SMP_ROADMAP.md](SMP_ROADMAP.md) |
 
