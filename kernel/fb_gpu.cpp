@@ -8,6 +8,7 @@
 #include "arch/x86/io.hpp"
 #include "kernel/console.hpp"
 #include "kernel/framebuffer_layout.hpp"
+#include "kernel/memory_type.hpp"
 #include "kernel/object.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/process.hpp"
@@ -1149,8 +1150,16 @@ void initialize(const boot::FramebufferInfo& framebuffer) {
         g_native_info.width,
         g_native_info.height,
         static_cast<uint32_t>(g_mapped_bytes / 1024u),
-        g_aperture_write_combining ? "write-combining" : "firmware type",
+        g_aperture_write_combining ? "write-combining requested" : "the firmware's mapping",
         g_dispi_available ? "via VBE dispi" : "unavailable");
+    // What the view the backend writes through really gets (FB2). The aperture
+    // starts where the firmware's view does, which the remap's probe checked;
+    // either way the physical address is only as known as the boot log's.
+    const uint64_t boot_virtual = reinterpret_cast<uint64_t>(framebuffer.address);
+    const bool physical_known = framebuffer.region_bytes != 0 && boot_virtual > vm::hhdm_offset();
+    memory_type::log_audit("fb_gpu:",
+        memory_type::audit_kernel_range(reinterpret_cast<uint64_t>(g_fb_base), g_mapped_bytes,
+            physical_known, boot_virtual - vm::hhdm_offset()));
 
     memset(&g_gpu_stats, 0, sizeof(g_gpu_stats));
     g_next_present_sequence = 1;

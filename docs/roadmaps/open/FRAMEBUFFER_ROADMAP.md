@@ -30,7 +30,7 @@ The normal path is application surfaces in shared memory, composition by
 | Copies | `fb_gpu` copies dirty rectangles from imported surfaces; contiguous rows can use one copy. The x86-64 kernel `memcpy` uses `rep movsq` and a byte tail. |
 | Bochs path | DISPI supplies mode changes, an aperture size and panning. Double buffering tracks the previous damage as well as current damage. Some older comments describe superseded full-copy or front-buffer-only behavior. |
 | Physical GPU fallback | Uses the firmware's fixed mode and visible framebuffer. No generic page flip, vertical blank notification or hardware cursor is exposed. |
-| Cache attributes | Aperture remapping prefers a WC PAT entry on the DISPI path. The firmware alias remains and the alias probe accesses both views. Other hardware is logged as `firmware type`, which does not identify its actual memory type. |
+| Cache attributes | Aperture remapping prefers a WC PAT entry on the DISPI path. The firmware alias remains and the alias probe accesses both views. Since FB2a the boot log names the effective type of the boot mapping and of the view `fb_gpu` writes through, from the PAT entry of each page and the MTRRs; before it, other hardware was logged as `firmware type`. |
 | Completion | The framebuffer backend retires presents synchronously; `wait_for_idle` is empty and `flush` checks readiness. There is no monitor refresh completion signal. |
 | Emergency output | Since FB4: `panic()` calls `display::emergency_console()` before drawing. `fb_gpu` reads the mode back from the DISPI registers, pans to the console's buffer and hands the console that geometry. Before FB4, a panic with the second buffer shown drew where nobody looked. |
 
@@ -109,7 +109,8 @@ S is a few commits, M a short series, L a project of its own.
 | --- | --- | --- | --- | --- | --- |
 | FB1a | High: masks and a checked descriptor, host tests | S | None | done, 2026-11-17 | n/a |
 | FB1b | High: one gate for splash/console/backend, honest boot log | S | FB1a | done, 2026-11-17 | open: BIOS and UEFI boot logs |
-| FB2 | High: measured, coherent framebuffer memory attributes | M | FB1b | open | open |
+| FB2a | High: report the effective memory type and per-core PAT/MTRR agreement, host tests | S | FB1b | done, 2026-12-15 | open: UEFI and BIOS boot logs |
+| FB2b | High: change attributes only where FB2a's logs show it is needed; copy benchmark before and after | M | FB2a metal logs | open | open |
 | FB3 | High: defined presentation completion and ordering | M | FB1a; coordinate with FB2 | open | open |
 | FB4 | High: visible emergency output | S | FB1a; agree emergency contract with FB3 | done, 2026-11-17 | open: a panic on a disposable boot |
 | FB5 | Medium: physical pixel format conversion | M | FB1a; FB2/FB3 for physical validation | open | open |
@@ -125,7 +126,11 @@ modes are checked before `publish_mode`, and the boot log has two
 BIOS and a UEFI boot log naming the accepted layout.
 
 **FB4 code is done.** See its section for what it covers and what it does
-not. **Next:** FB2 and FB3, which need physical runs to close.
+not.
+
+**FB2a code is done.** See FB2's section. **Next:** FB3, whose code does not
+wait for hardware, and the metal logs FB1b, FB2a and FB4 owe, which FB2b
+needs before it can decide anything.
 
 FB4 can land before FB2/FB3 finish. RGB/BGR correctness in FB5 precedes other
 depths, unless a target's mode survey promotes 24-bit (see FB5). FB7 is a
@@ -190,6 +195,38 @@ selection. Mapping failure preserves console and desktop access. Physical logs
 on at least one UEFI and one BIOS machine record the cache audit, with a copy
 benchmark before and after any change. SMP execution produces consistent
 results. QEMU success alone does not close this phase.
+
+FB2 lands in two increments: **FB2a** reports, **FB2b** changes, and only
+what FB2a's physical logs show needs changing.
+
+**As built (FB2a).** `kernel/memory_type.cpp` is pure and compiled into
+`memory-type-test` on the host: the PAT index a leaf selects (a large page's
+bit 12 is translated by `vm::kernel_page_cache_flags` first), the entry
+`IA32_PAT` holds there, the MTRR type of a physical range (variable ranges
+with the overlap rules, fixed ranges below 1 MiB, the default type, disabled
+or missing MTRRs, a range whose type changes part way) and the two combined.
+The combination follows the SDM's table, cross-checked against sandpile.org;
+WT with WP either way and an MTRR WP range under PAT UC- are reserved there,
+and reported as such rather than guessed. `arch::read_memory_type_registers`
+reads the registers with CPUID and RDMSR only.
+
+- After `smp::initialize`, the boot log has one line for the boot mapping,
+  walked page by page over the whole mapped span, for example
+  `framebuffer: cache PAT 5 (WC) on 1000 pages, MTRR UC (range), effective WC`,
+  and one saying whether every AP has the BSP's PAT and MTRRs. Each AP
+  records a fingerprint of its own as it starts (`smp::memory_type_mismatches`).
+- `fb_gpu:` audits the view it writes through, the DISPI aperture after its
+  remap, instead of printing `firmware type`.
+- The MTRRs are consulted only when the physical address is known by the same
+  rule as FB1's log line (a memory map region holds the framebuffer).
+
+Under QEMU (Limine 10.8.5, OVMF) both lines read PAT 5 (WC) over an MTRR UC
+range, effective WC, so the boot mapping is already WC there and the alias
+probe in `remap_vram_aperture` does not cross types. The old comment in
+`vm::write_combining_page_flags` said Limine mapped the framebuffer
+write-through; it now points at the log line. Nothing here changes a mapping:
+FB2b's questions (the alias between views, the probe, a replacement mapping)
+are answered from the physical logs.
 
 ## FB3 — define completion, visibility and ordering
 

@@ -50,6 +50,9 @@ changes not released yet; each released version has its own file in
   strongest reset, proves it quiet, gives everything back and starts it anew, refused while the device is held. Every
   driver on the start/stop contracts has it; `lifecycle-selftest` drives a failed stop through it
   (`lifecycle::inject_quiesce_failure`). See [`docs/kernel/DRIVER_LIFECYCLE.md`](docs/kernel/DRIVER_LIFECYCLE.md#recover).
+- **The boot log reports the framebuffer's real memory type:** a `framebuffer: cache` line gives the PAT entry of every
+  page, the MTRR type of its physical range and the effective type, and says whether every AP has the same PAT and
+  MTRRs; `fb_gpu:` audits the view it writes through. FB2a of [FRAMEBUFFER_ROADMAP.md](docs/roadmaps/open/FRAMEBUFFER_ROADMAP.md).
 
 ### Changed
 

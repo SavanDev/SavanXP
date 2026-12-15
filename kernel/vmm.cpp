@@ -1463,10 +1463,11 @@ bool write_combining_page_flags(uint64_t& flags) {
         return false;
     }
 
-    // Which IA32_PAT index is set up as write-combining is the firmware's
-    // choice, so it is looked up rather than assumed. Limine leaves WC in an
-    // entry of its own but maps the framebuffer with another (write-through),
-    // which is safe but not the best for burst writes to VRAM.
+    // Which IA32_PAT index is set up as write-combining is the boot loader's
+    // choice, so it is looked up rather than assumed. Limine 10 programs WC in
+    // entry 5 and, under QEMU, maps the framebuffer through it; what a given
+    // machine's mapping really gets is the `framebuffer: cache` boot log line
+    // (FB2, docs/roadmaps/open/FRAMEBUFFER_ROADMAP.md), not this comment.
     constexpr uint32_t kMsrPat = 0x277u;
     const uint64_t pat = arch::read_msr(kMsrPat);
 

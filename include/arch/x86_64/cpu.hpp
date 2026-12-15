@@ -4,6 +4,10 @@
 
 #include "kernel/process.hpp"
 
+namespace memory_type {
+struct Registers;
+}
+
 /* x86_64's implementation of the CPU contract (docs/kernel/ARCH.md). Code
  * outside arch/ includes arch/cpu.hpp, which selects this header.
  *
@@ -212,6 +216,11 @@ struct CpuIdentity {
 };
 
 void query_cpu_identity(CpuIdentity& out);
+
+// This processor's IA32_PAT and MTRRs, as kernel/memory_type.cpp decodes them
+// (FB2 in docs/roadmaps/open/FRAMEBUFFER_ROADMAP.md). Only CPUID and RDMSR:
+// safe on an AP before it may print or take a lock.
+void read_memory_type_registers(memory_type::Registers& out);
 
 void enable_irq(uint8_t irq);
 void disable_irq(uint8_t irq);

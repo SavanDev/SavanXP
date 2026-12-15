@@ -396,11 +396,12 @@ Pentium 4) still panics: that is a missing feature, not a setting.
 
 The implementation plan and acceptance gates are in
 [FRAMEBUFFER_ROADMAP.md](../roadmaps/open/FRAMEBUFFER_ROADMAP.md).
-The earlier assumption that Limine maps every framebuffer write-combining needs
-an audit: the current log does not identify the inherited mapping's actual type,
-and the VM code describes a write-through case. FB2 will establish the mapping
-attributes and relevant PAT/MTRR rules on each tested target before changing
-them. This does not establish that existing physical runs used uncached memory.
+The earlier assumption that Limine maps every framebuffer write-combining is
+now checked on each boot: the `framebuffer: cache` line names the PAT entry of
+every page, the MTRR type of the physical range and the effective type, and
+whether every AP agrees (FB2a). Under QEMU it reads PAT 5 (WC) over an MTRR UC
+range, effective WC. No physical machine has been logged with it yet, so the
+earlier runs do not establish what type they used.
 Other remaining work:
 
 - **The mode is chosen once, by Limine, before the kernel starts.** The
@@ -414,11 +415,11 @@ Other remaining work:
   the preferred mode does not light up. Display Properties still cannot
   change the mode afterwards. The framebuffer roadmap leaves mode choice outside
   the firmware fallback milestone and says why.
-- **The cache type is not reported.** The boot log's `framebuffer:` lines
-  give the geometry, depth, channel masks and mapped span the bootloader
-  handed over, and whether it was accepted (FB1). `fb_gpu:` still prints
-  `firmware type` for the cache type of any adapter that is not Bochs';
-  reporting the real type is FB2.
+- **The cache type is reported, not yet measured.** The boot log's
+  `framebuffer:` lines give the geometry, depth, channel masks and mapped span
+  the bootloader handed over, whether it was accepted (FB1), and the effective
+  memory type with the PAT and MTRR state behind it (FB2a). Changing a type,
+  and a copy benchmark before and after, wait for those lines from metal (FB2b).
 - **32 bpp is a hard gate** in the driver, the console and the splash. A
   firmware with only 24 bpp modes gives a serial console and nothing else.
 - **No vertical sync.** Double buffering by panning exists for Bochs' adapter

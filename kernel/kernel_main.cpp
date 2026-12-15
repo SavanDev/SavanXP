@@ -47,6 +47,7 @@
 #include "kernel/rtl8139.hpp"
 #include "kernel/rtl8168.hpp"
 #include "kernel/serial_dev.hpp"
+#include "kernel/memory_type.hpp"
 #include "kernel/smp.hpp"
 #include "kernel/subsystem.hpp"
 #include "kernel/storage.hpp"
@@ -165,6 +166,41 @@ namespace
         }
     }
 
+    // FB2 (docs/roadmaps/open/FRAMEBUFFER_ROADMAP.md): the memory type the
+    // boot framebuffer really has, and whether every core would see the same.
+    // After smp::initialize, which is when the APs have recorded theirs.
+    void log_framebuffer_cache(const boot::BootInfo &boot_info)
+    {
+        const boot::FramebufferInfo &fb = boot_info.framebuffer;
+        if (!fb.available)
+        {
+            return;
+        }
+        const uint64_t address = reinterpret_cast<uint64_t>(fb.address);
+        // The same justification as the boot log's physical address: only a
+        // memory map region says the HHDM view is where this framebuffer lives.
+        const bool physical_known = fb.region_bytes != 0 && address > boot_info.hhdm_offset;
+        const memory_type::Audit audit = memory_type::audit_kernel_range(
+            address, fb.mapped_bytes, physical_known, address - boot_info.hhdm_offset);
+        memory_type::log_audit("framebuffer:", audit);
+
+        uint32_t checked = 0;
+        const uint32_t differ = smp::memory_type_mismatches(checked);
+        if (checked == 0)
+        {
+            return;
+        }
+        if (differ == 0)
+        {
+            console::printf("framebuffer: PAT and MTRRs identical on the BSP and %u AP%s\n", checked, checked == 1 ? "" : "s");
+        }
+        else
+        {
+            console::printf("framebuffer: warning: %u of %u AP%s have another PAT or other MTRRs; a copy there may get another memory type\n",
+                differ, checked, checked == 1 ? "" : "s");
+        }
+    }
+
     MemorySummary summarize_memory(const boot::BootInfo &boot_info)
     {
         MemorySummary summary = {};
@@ -264,6 +300,7 @@ namespace
     smp::initialize(boot_info);
     smp::selftest_ipi();
     smp::selftest_tlb();
+    log_framebuffer_cache(boot_info);
     // Con el IOAPIC listo, habilitar el modo ACPI y rutear la SCI (boton de power).
     acpi::start_sci();
     // Traer uACPI hasta cargar/inicializar el namespace (interpreta el AML de la

@@ -80,6 +80,12 @@ uint32_t bsp_lapic_id();
 // se va de rango o si ese core no arranco.
 uint32_t lapic_id_of(uint32_t index);
 
+// How many online APs map memory differently from the calling core: another
+// IA32_PAT or other MTRRs (FB2, docs/roadmaps/open/FRAMEBUFFER_ROADMAP.md).
+// Each AP records its registers as it starts; `checked` is how many were
+// compared. Called on the BSP after initialize.
+uint32_t memory_type_mismatches(uint32_t& checked);
+
 // Arranca los APs, les asigna indice y TSS propio, y los deja estacionados.
 // false si el bootloader no reporto informacion de MP o si ningun AP respondio;
 // en los dos casos el sistema sigue andando normalmente sobre el BSP.

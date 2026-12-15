@@ -4,6 +4,7 @@
 #include "arch/cpu.hpp"
 #include "kernel/console.hpp"
 #include "kernel/ioapic.hpp"
+#include "kernel/memory_type.hpp"
 #include "kernel/panic.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/process.hpp"
@@ -44,6 +45,9 @@ struct BootSlot {
     volatile uint16_t loaded_selector;
     // Escrita por el AP cuando ya acepta interrupciones; leida por el BSP.
     volatile uint32_t online;
+    // memory_type::fingerprint of the AP's IA32_PAT and MTRRs, written before
+    // `online`: whether it maps memory as the BSP does (FB2).
+    uint64_t memory_type_fingerprint;
 };
 
 BootSlot g_slots[smp::kMaxCpus] = {};
@@ -275,6 +279,10 @@ extern "C" void savanxp_ap_entry(void*) {
         park();
     }
 
+    memory_type::Registers memory_types;
+    arch::read_memory_type_registers(memory_types);
+    slot->memory_type_fingerprint = memory_type::fingerprint(memory_types);
+
     arch::load_task_register(slot->kernel_index);
     // TR leido de verdad y no cpu_index(): aquel asm el compilador lo puede
     // adelantar por encima del `ltr`, y esto es justo lo que el BSP verifica.
@@ -345,6 +353,26 @@ uint32_t bsp_lapic_id() {
 
 uint32_t lapic_id_of(uint32_t index) {
     return index < kMaxCpus ? g_cpu_state[index].lapic_id : 0;
+}
+
+uint32_t memory_type_mismatches(uint32_t& checked) {
+    memory_type::Registers registers;
+    arch::read_memory_type_registers(registers);
+    const uint64_t own = memory_type::fingerprint(registers);
+    checked = 0;
+    uint32_t differ = 0;
+    for (uint32_t index = 0; index < g_slot_count; ++index) {
+        const BootSlot& slot = g_slots[index];
+        // The BSP has no start slot, and is the core this compares against.
+        if (slot.start_slot == nullptr || __atomic_load_n(&slot.online, __ATOMIC_ACQUIRE) == 0) {
+            continue;
+        }
+        ++checked;
+        if (slot.memory_type_fingerprint != own) {
+            ++differ;
+        }
+    }
+    return differ;
 }
 
 bool initialize(const boot::BootInfo& boot_info) {

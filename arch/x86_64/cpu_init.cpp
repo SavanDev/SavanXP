@@ -3,6 +3,7 @@
 #include "arch/cpu.hpp"
 #include "arch/x86/io.hpp"
 #include "kernel/console.hpp"
+#include "kernel/memory_type.hpp"
 #include "kernel/panic.hpp"
 #include "kernel/process.hpp"
 #include "kernel/smp.hpp"
@@ -1520,6 +1521,55 @@ void set_kernel_stack(uint64_t stack_top) {
 void load_task_register(uint32_t index) {
     if (index < kMaxCpus) {
         load_task_register_for(index);
+    }
+}
+
+void read_memory_type_registers(memory_type::Registers& out) {
+    out = {};
+    uint32_t eax = 0;
+    uint32_t ebx = 0;
+    uint32_t ecx = 0;
+    uint32_t edx = 0;
+    cpuid(1, 0, eax, ebx, ecx, edx);
+    out.pat_supported = (edx & (1u << 16)) != 0;
+    out.mtrr_supported = (edx & (1u << 12)) != 0;
+
+    cpuid(0x80000000u, 0, eax, ebx, ecx, edx);
+    out.physical_address_bits = 36;
+    if (eax >= 0x80000008u) {
+        cpuid(0x80000008u, 0, eax, ebx, ecx, edx);
+        if ((eax & 0xFFu) != 0) {
+            out.physical_address_bits = static_cast<uint8_t>(eax & 0xFFu);
+        }
+    }
+
+    constexpr uint32_t kMsrPat = 0x277u;
+    constexpr uint32_t kMsrMtrrCap = 0xFEu;
+    constexpr uint32_t kMsrMtrrDefType = 0x2FFu;
+    constexpr uint32_t kMsrMtrrPhysBase0 = 0x200u;
+    constexpr uint32_t kFixedRangeMsrs[memory_type::kFixedRangeRegisters] = {
+        0x250u, 0x258u, 0x259u, 0x268u, 0x269u, 0x26Au, 0x26Bu, 0x26Cu, 0x26Du, 0x26Eu, 0x26Fu};
+    if (out.pat_supported) {
+        out.pat = read_msr(kMsrPat);
+    }
+    if (!out.mtrr_supported) {
+        return;
+    }
+    out.mtrr_cap = read_msr(kMsrMtrrCap);
+    out.mtrr_def_type = read_msr(kMsrMtrrDefType);
+    if ((out.mtrr_cap & (1u << 8)) != 0) {
+        for (size_t index = 0; index < memory_type::kFixedRangeRegisters; ++index) {
+            out.fixed[index] = read_msr(kFixedRangeMsrs[index]);
+        }
+    }
+    uint32_t count = static_cast<uint32_t>(out.mtrr_cap & 0xFFu);
+    if (count > memory_type::kMaxVariableRanges) {
+        count = static_cast<uint32_t>(memory_type::kMaxVariableRanges);
+    }
+    out.variable_count = count;
+    for (uint32_t index = 0; index < count; ++index) {
+        out.variable_base[index] = read_msr(kMsrMtrrPhysBase0 + index * 2u);
+        out.variable_mask[index] = read_msr(kMsrMtrrPhysBase0 + index * 2u + 1u);
     }
 }
 
