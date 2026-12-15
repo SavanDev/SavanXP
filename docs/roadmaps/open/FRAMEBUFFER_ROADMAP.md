@@ -108,7 +108,7 @@ S is a few commits, M a short series, L a project of its own.
 | Phase | Priority and result | Size | Prerequisites | Code | Metal |
 | --- | --- | --- | --- | --- | --- |
 | FB1a | High: masks and a checked descriptor, host tests | S | None | done, 2026-11-17 | n/a |
-| FB1b | High: one gate for splash/console/backend, honest boot log | S | FB1a | done, 2026-11-17 | open: BIOS and UEFI boot logs |
+| FB1b | High: one gate for splash/console/backend, honest boot log | S | FB1a | done, 2026-11-17 | UEFI done, 2026-12-02 and 12-05; open: a BIOS boot log |
 | FB2a | High: report the effective memory type and per-core PAT/MTRR agreement, host tests | S | FB1b | done, 2026-12-15 | open: UEFI and BIOS boot logs |
 | FB2b | High: change attributes only where FB2a's logs show it is needed; copy benchmark before and after | M | FB2a metal logs | open | open |
 | FB3 | High: defined presentation completion and ordering | M | FB1a; coordinate with FB2 | done, 2026-12-15 | open: moving-pattern run |
@@ -123,8 +123,14 @@ S is a few commits, M a short series, L a project of its own.
 `framebuffer-layout-test` on the host. FB1b: `framebuffer::adopt` applies it
 before anything draws, every writer reads the one `available` gate, DISPI
 modes are checked before `publish_mode`, and the boot log has two
-`framebuffer:` lines (plus a warning for BGR). Its metal check is pending: a
-BIOS and a UEFI boot log naming the accepted layout.
+`framebuffer:` lines (plus one for BGR). Its UEFI half is verified on two
+machines, both GOP at 1920x1080 with `masks r8@16 g8@8 b8@0`, accepted as
+`xrgb8888` and mapped from a memory map region: the
+[Compaq 21N2F7AR](../../hardware/COMPAQ_21N2F7AR.md) (Build 1072,
+2026-12-02) and the [Ryzen 5 1600 + Vega 56](../../hardware/RYZEN5_1600_VEGA56.md)
+(Build 1104, 2026-12-05). A BIOS boot log is still owed; the Compaq's legacy
+BIOS run of 2026-11-12 predates FB1b. Neither log has a panic (FB4) or the
+`framebuffer: cache` line (FB2a), which came later.
 
 **FB4 code is done.** See its section for what it covers and what it does
 not.

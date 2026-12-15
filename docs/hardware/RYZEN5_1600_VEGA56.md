@@ -15,6 +15,7 @@ shared contract and the numbered work packages (HW-n) are in
 | **Verified**, 2026-11-13 | A second, 35-minute run of the same build under UEFI: Celeste, Nightwood, the media player and `sxgldiag` (241 fps). Audio played throughout, but the **media player had audible micro-cuts** now and then, and nothing else did. See [The second run](#the-second-run-2026-11-13) |
 | **Verified**, 2026-11-20 | A third run, v0.4.4 (Build 869) under UEFI, booted through **SavanXP (IOMMU on)**: the NVMe driver reads the NV1 read-only and its four partitions; the RTL8168H probes; the tick loses nothing after boot. The firmware published no IVRS, so the IOMMU was not tried. See [The third run](#the-third-run-2026-11-20) |
 | **Verified**, 2026-11-20 | The IOMMU, with XMP off: discovery reports the AMD-Vi unit, and through **SavanXP (IOMMU on)** translation and interrupt remapping run for three minutes with every device in use and no fault. See [The IOMMU runs](#the-iommu-runs-2026-11-20) |
+| **Verified**, 2026-12-05 | A fourth run, v0.4.4 (Build 1104) under UEFI, about 22 minutes with the desktop up. The boot log's FB1 lines: GOP's `1920x1080 pitch=7680 bpp=32 model=1 masks r8@16 g8@8 b8@0`, accepted as `xrgb8888`, 8100 KiB mapped from the memory map region at phys `0x7fe0000000`. The rest of that log has not been gone through (`system-log.txt`, not in the tree) |
 | Not working | Ethernet, Wi-Fi, HDMI and DisplayPort audio, anything of the Vega beyond the framebuffer the firmware set |
 | Never exercised on the machine | Writing the SATA disks, USB hubs and hot plug |
 
@@ -192,8 +193,10 @@ firmware's mode do not need `amdgpu`; they are a possible later phase, ND2 in
 ### What it gives today
 
 The firmware's GOP driver sets one mode on one output, Limine hands its
-framebuffer over mapped write-combining, and `fb_gpu` presents into it. That
-is enough for the desktop, and it is everything there is:
+framebuffer over, and `fb_gpu` presents into it. Under QEMU that mapping is
+write-combining; what it is here is the `framebuffer: cache` boot log line
+(FB2a), which no run on this machine has logged yet. That is enough for the
+desktop, and it is everything there is:
 
 - one resolution for the whole session, chosen before the kernel starts;
   Display Properties cannot change it, because `fb_gpu` offers mode setting

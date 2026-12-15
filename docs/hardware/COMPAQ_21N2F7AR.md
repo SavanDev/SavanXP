@@ -10,7 +10,8 @@ shares. It runs `master`. The shared contract and the numbered work packages
 | When | What |
 | --- | --- |
 | **Verified**, 2026-11-12 | SavanXP v0.4.3 (Build 701) booted from a USB stick through the firmware's **legacy BIOS path**, chosen on purpose to test it, and ran for about 30 minutes. Desktop at the panel's native 1920x1080; built-in keyboard and touchpad over PS/2; a USB mouse; the internal SATA disk and the stick; analog audio through the internal speakers and through speakers on the headphone jack; the internal microphone; running on battery with the charger unplugged; Doom, Nightwood and `sxgldiag` all ran. No Ethernet driver; Wi-Fi, Bluetooth and the webcam have none either |
-| Not run | The UEFI path, which the firmware also offers; Secure Boot; HDMI, suspend, the lid, and reading the battery |
+| **Verified**, 2026-12-02 | SavanXP v0.4.4 (Build 1072) booted through the firmware's **UEFI path** and ran about 26 minutes with the desktop up. The boot log's FB1 lines: GOP's `1920x1080 pitch=7680 bpp=32 model=1 masks r8@16 g8@8 b8@0`, accepted as `xrgb8888`, 8100 KiB mapped from the memory map region at phys `0x90000000`; `fb_gpu` on it without mode setting. The rest of that log has not been gone through (`system-log-compaq.txt`, not in the tree) |
+| Not run | Secure Boot; HDMI, suspend, the lid, and reading the battery |
 
 What follows is the run's boot log on that date, plus the model's retail
 specification where the log says nothing. One unit has been seen. It differs
