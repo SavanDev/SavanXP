@@ -7,6 +7,7 @@
 #include "arch/x86/io.hpp"
 #include "arch/cpu.hpp"
 #include "kernel/display.hpp"
+#include "kernel/framebuffer_layout.hpp"
 #include "kernel/klog.hpp"
 #include "kernel/output_lock.hpp"
 #include "kernel/smp.hpp"
@@ -57,6 +58,9 @@ size_t g_deferred_length = 0;
 bool g_deferred_lost = false;
 boot::FramebufferInfo g_framebuffer = {};
 boot::FramebufferInfo g_boot_framebuffer = {};
+// How g_framebuffer stores a pixel. The colours above are XRGB8888 and are
+// packed through it as they are written (FB5).
+framebuffer::Format g_format = framebuffer::Format::xrgb8888;
 bool g_console_visible = true;
 char g_cells[kMaxRows][kMaxColumns] = {};
 size_t g_columns = 0;
@@ -239,6 +243,10 @@ bool drawable() {
     return g_framebuffer.available;
 }
 
+uint32_t scanout(uint32_t colour) {
+    return framebuffer::to_scanout(g_format, colour);
+}
+
 uint32_t* pixel_row(uint64_t y) {
     return reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(g_framebuffer.address) + (y * g_framebuffer.pitch));
 }
@@ -249,10 +257,11 @@ void fill_rect(uint64_t x, uint64_t y, uint64_t width, uint64_t height, uint32_t
     }
     const uint64_t end_x = (x + width) < g_framebuffer.width ? (x + width) : g_framebuffer.width;
     const uint64_t end_y = (y + height) < g_framebuffer.height ? (y + height) : g_framebuffer.height;
+    const uint32_t value = scanout(colour);
     for (uint64_t row = y; row < end_y; ++row) {
         uint32_t* pixels = pixel_row(row);
         for (uint64_t column = x; column < end_x; ++column) {
-            pixels[column] = colour;
+            pixels[column] = value;
         }
     }
 }
@@ -293,6 +302,8 @@ void paint_cell(uint64_t x, uint64_t y, char character, const char* previous) {
     if (!drawable() || x + kCellWidth > g_framebuffer.width || y + kCellHeight > g_framebuffer.height) {
         return;
     }
+    const uint32_t text = scanout(kText);
+    const uint32_t background = scanout(kBackground);
     for (uint64_t row = 0; row < kGlyphHeight; ++row) {
         uint32_t* pixels = pixel_row(y + row) + x;
         const uint32_t bits = glyph[row];
@@ -304,7 +315,7 @@ void paint_cell(uint64_t x, uint64_t y, char character, const char* previous) {
         for (uint64_t column = 0; column < kGlyphWidth; ++column) {
             const uint32_t mask = 1u << (kGlyphWidth - 1 - column);
             if ((changed & mask) != 0) {
-                pixels[column] = (bits & mask) != 0 ? kText : kBackground;
+                pixels[column] = (bits & mask) != 0 ? text : background;
             }
         }
     }
@@ -485,6 +496,7 @@ void init(const boot::BootInfo& boot_info) {
     sync::ScopedOutputLock lock(g_console_lock);
     g_framebuffer = boot_info.framebuffer;
     g_boot_framebuffer = boot_info.framebuffer;
+    g_format = framebuffer::format_of(g_framebuffer);
     forget_screen();
     memset(g_cells, ' ', sizeof(g_cells));
     g_cursor_row = 0;
@@ -532,7 +544,7 @@ void redraw() {
     redraw_all();
 }
 
-void set_external_framebuffer(void* address, const savanxp_fb_info& info) {
+void set_external_framebuffer(void* address, const savanxp_fb_info& info, framebuffer::Format format) {
     sync::ScopedOutputLock lock(g_console_lock);
     if (address == nullptr || info.width == 0 || info.height == 0 || info.pitch == 0 || info.bpp != 32) {
         return;
@@ -545,6 +557,10 @@ void set_external_framebuffer(void* address, const savanxp_fb_info& info) {
     g_framebuffer.pitch = info.pitch;
     g_framebuffer.bpp = static_cast<uint8_t>(info.bpp);
     g_framebuffer.available = true;
+    // The backend says how it stores a pixel; the boot descriptor's masks
+    // would be wrong for a mode it set itself.
+    g_format = format == framebuffer::Format::unknown ? framebuffer::Format::xrgb8888 : format;
+    framebuffer::describe(g_framebuffer, g_format);
 
     if (g_framebuffer.width > (kPaddingX * 2) && g_framebuffer.height > (kPaddingY * 2)) {
         g_columns = (g_framebuffer.width - (kPaddingX * 2)) / kCellWidth;
@@ -587,7 +603,10 @@ bool present_pixels(const void* pixels, size_t byte_count) {
         return false;
     }
 
-    memcpy(g_framebuffer.address, pixels, byte_count);
+    framebuffer::copy_rect(g_format, static_cast<uint8_t*>(g_framebuffer.address),
+        static_cast<uint32_t>(g_framebuffer.pitch), static_cast<const uint8_t*>(pixels),
+        static_cast<uint32_t>(g_framebuffer.pitch), static_cast<uint32_t>(g_framebuffer.width),
+        static_cast<uint32_t>(g_framebuffer.height));
     forget_screen();
     flush_full();
     return true;
@@ -610,13 +629,11 @@ bool present_region(const void* pixels, uint32_t source_pitch, uint32_t x, uint3
         return false;
     }
 
-    auto* destination = static_cast<uint8_t*>(g_framebuffer.address);
-    const auto* source = static_cast<const uint8_t*>(pixels);
-    for (uint32_t row = 0; row < height; ++row) {
-        const size_t source_offset = static_cast<size_t>(y + row) * source_pitch + (static_cast<size_t>(x) * sizeof(uint32_t));
-        const size_t destination_offset = static_cast<size_t>(y + row) * g_framebuffer.pitch + (static_cast<size_t>(x) * sizeof(uint32_t));
-        memcpy(destination + destination_offset, source + source_offset, row_bytes);
-    }
+    const size_t source_offset = static_cast<size_t>(y) * source_pitch + (static_cast<size_t>(x) * sizeof(uint32_t));
+    const size_t destination_offset = static_cast<size_t>(y) * g_framebuffer.pitch + (static_cast<size_t>(x) * sizeof(uint32_t));
+    framebuffer::copy_rect(g_format, static_cast<uint8_t*>(g_framebuffer.address) + destination_offset,
+        static_cast<uint32_t>(g_framebuffer.pitch), static_cast<const uint8_t*>(pixels) + source_offset,
+        source_pitch, width, height);
     forget_screen();
     flush_region(x, y, width, height);
     return true;

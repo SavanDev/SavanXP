@@ -5,6 +5,7 @@
 
 #include "boot/boot_info.hpp"
 #include "abi/savanxp_abi.h"
+#include "kernel/framebuffer_layout.hpp"
 
 namespace console {
 
@@ -13,7 +14,11 @@ void init(const boot::BootInfo& boot_info);
 const boot::FramebufferInfo& framebuffer_info();
 bool framebuffer_ready();
 void set_framebuffer_console_enabled(bool enabled);
-void set_external_framebuffer(void* address, const savanxp_fb_info& info);
+// A backend's own scanout. `format` is how it stores a pixel (FB5): a DISPI
+// mode and virtio-gpu are XRGB; fb_gpu on the firmware's mode passes the boot
+// descriptor's.
+void set_external_framebuffer(void* address, const savanxp_fb_info& info,
+    framebuffer::Format format = framebuffer::Format::xrgb8888);
 // Stops drawing into the framebuffer for good: its geometry can no longer be
 // trusted. Serial output goes on. For the emergency path (FB4).
 void detach_framebuffer();

@@ -113,7 +113,8 @@ S is a few commits, M a short series, L a project of its own.
 | FB2b | High: change attributes only where FB2a's logs show it is needed; copy benchmark before and after | M | FB2a metal logs | open | open |
 | FB3 | High: defined presentation completion and ordering | M | FB1a; coordinate with FB2 | done, 2026-12-15 | open: moving-pattern run |
 | FB4 | High: visible emergency output | S | FB1a; agree emergency contract with FB3 | done, 2026-11-17 | open: a panic on a disposable boot |
-| FB5 | Medium: physical pixel format conversion | M | FB1a; FB2/FB3 for physical validation | open | open |
+| FB5a | Medium: one shared format; RGB/BGR converted by console, splash and the final copy, host tests | S | FB1a | done, 2026-12-15 | open: a BGR machine, if one turns up |
+| FB5b | Optional: packed 24-bit and RGB565 at the final copy | M | FB5a; the VBE mode survey below | open | open |
 | FB6 | Medium: measured copy and scheduling improvements | L | FB2, FB3, FB5 | open | open |
 | FB7 | Conditional: one native display driver | L | FB1-FB6 and a demonstrated hardware need | open | open |
 
@@ -130,9 +131,13 @@ not.
 
 **FB2a code is done.** See FB2's section.
 
-**FB3 code is done.** See its section. **Next:** the metal runs FB1b, FB2a,
-FB3 and FB4 owe, which FB2b needs before it can decide anything; then FB5,
-whose RGB/BGR part does not wait for hardware.
+**FB3 code is done.** See its section.
+
+**FB5a code is done.** See FB5's section. **Next:** the metal runs FB1b,
+FB2a, FB3 and FB4 owe, which FB2b needs before it can decide anything, and
+the VBE mode survey that decides FB5b. FB6's counters (bytes copied,
+conversion time, rectangles, full copies) can be written ahead; its baseline
+and any optimization need metal.
 
 FB4 can land before FB2/FB3 finish. RGB/BGR correctness in FB5 precedes other
 depths, unless a target's mode survey promotes 24-bit (see FB5). FB7 is a
@@ -376,6 +381,39 @@ tests include odd widths, padded pitch, clipped damage and full-frame output.
 RGB/BGR correctness is required for the core milestone. Optional depths have
 separate status and require physical evidence before being called verified on
 hardware. Existing application surface ABIs and screenshots remain compatible.
+
+FB5 lands in two increments: **FB5a**, the shared description and the
+32-bit channel orders, and **FB5b**, the optional depths once the survey above
+says which.
+
+**As built (FB5a).** `framebuffer_layout` is the one description every writer
+shares. `format_of` names a descriptor's format from its masks, `describe`
+writes the masks for a format, `to_scanout` packs one XRGB8888 value and
+`copy_rect` copies a rectangle with each side's own pitch: one span when
+neither side is padded, a plain copy per row in XRGB, a conversion per pixel
+otherwise. The writers:
+
+- The console keeps the format next to its framebuffer and packs its three
+  colours as it draws; `present_pixels` and `present_region` go through
+  `copy_rect`. `set_external_framebuffer` now takes the backend's format
+  (XRGB by default, which is what virtio-gpu's B8G8R8X8 is) instead of keeping
+  the boot descriptor's masks for a mode the backend set. Panic output is the
+  console, so it follows.
+- The splash and the power-off screen convert in `plot_pixel`, from the
+  descriptor they are handed.
+- `fb_gpu` converts at its final copy, `blit_rect`. The firmware's mode keeps
+  the boot descriptor's format; a mode programmed or read back through DISPI
+  is XRGB. `set_mode` and `GPU_IOC_SET_MODE` still speak only 32-bit XRGB, and
+  application surfaces are unchanged.
+
+The boot log's BGR warning became a plain line saying the layout is BGR and
+converted. `framebuffer-layout-test` checks the eight colour bars byte by
+byte in both orders, every value of each channel, `format_of` and `describe`
+against `validate`, and `copy_rect` with guard rows and padding on odd widths,
+padded pitches, clipped damage, single pixels, rows and columns, and full
+frames. QEMU offers no BGR scanout (its VGA and OVMF's GOP are XRGB), so the
+scenarios cover the XRGB path only; no machine in the hardware documents is
+known to boot BGR.
 
 ## FB6 — measure bandwidth, then improve copy and frame cadence
 

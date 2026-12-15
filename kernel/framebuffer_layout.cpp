@@ -1,5 +1,7 @@
 #include "kernel/framebuffer_layout.hpp"
 
+#include "kernel/string.hpp"
+
 namespace framebuffer {
 namespace {
 
@@ -19,6 +21,16 @@ uint64_t channel_mask(const Channel& channel) {
 
 bool is_channel(const Channel& channel, uint8_t size, uint8_t shift) {
     return channel.size == size && channel.shift == shift;
+}
+
+Format classify(const Channel& red, const Channel& green, const Channel& blue) {
+    if (is_channel(red, 8, 16) && is_channel(green, 8, 8) && is_channel(blue, 8, 0)) {
+        return Format::xrgb8888;
+    }
+    if (is_channel(red, 8, 0) && is_channel(green, 8, 8) && is_channel(blue, 8, 16)) {
+        return Format::xbgr8888;
+    }
+    return Format::unknown;
 }
 
 bool multiply(uint64_t a, uint64_t b, uint64_t& out) {
@@ -70,12 +82,7 @@ Result validate(const boot::FramebufferInfo& info) {
         return reject(Reject::invalid_masks);
     }
 
-    Format format = Format::unknown;
-    if (is_channel(red, 8, 16) && is_channel(green, 8, 8) && is_channel(blue, 8, 0)) {
-        format = Format::xrgb8888;
-    } else if (is_channel(red, 8, 0) && is_channel(green, 8, 8) && is_channel(blue, 8, 16)) {
-        format = Format::xbgr8888;
-    }
+    const Format format = classify(red, green, blue);
     if (format == Format::unknown) {
         return reject(Reject::unsupported_format);
     }
@@ -168,6 +175,59 @@ const char* format_name(Format format) {
     case Format::xbgr8888: return "xbgr8888";
     }
     return "unknown";
+}
+
+Format format_of(const boot::FramebufferInfo& info) {
+    if (info.bpp != 32 || info.memory_model != kMemoryModelRgb) {
+        return Format::unknown;
+    }
+    return classify({info.red_mask_size, info.red_mask_shift},
+        {info.green_mask_size, info.green_mask_shift},
+        {info.blue_mask_size, info.blue_mask_shift});
+}
+
+void describe(boot::FramebufferInfo& info, Format format) {
+    info.memory_model = kMemoryModelRgb;
+    info.red_mask_size = 8;
+    info.green_mask_size = 8;
+    info.blue_mask_size = 8;
+    info.green_mask_shift = 8;
+    if (format == Format::xbgr8888) {
+        info.red_mask_shift = 0;
+        info.blue_mask_shift = 16;
+    } else {
+        info.red_mask_shift = 16;
+        info.blue_mask_shift = 0;
+    }
+}
+
+void convert_row(Format format, uint32_t* destination, const uint32_t* source, uint32_t count) {
+    for (uint32_t index = 0; index < count; ++index) {
+        destination[index] = to_scanout(format, source[index]);
+    }
+}
+
+void copy_rect(Format format, uint8_t* destination, uint32_t destination_pitch,
+    const uint8_t* source, uint32_t source_pitch, uint32_t width, uint32_t height) {
+    const uint64_t row_bytes = static_cast<uint64_t>(width) * sizeof(uint32_t);
+    if (format != Format::xbgr8888) {
+        // The scanout's own order: rows that sit back to back on both sides
+        // are one span, the whole frame in one copy.
+        if (row_bytes == source_pitch && row_bytes == destination_pitch) {
+            memcpy(destination, source, row_bytes * height);
+            return;
+        }
+        for (uint32_t row = 0; row < height; ++row) {
+            memcpy(destination + static_cast<uint64_t>(row) * destination_pitch,
+                source + static_cast<uint64_t>(row) * source_pitch, row_bytes);
+        }
+        return;
+    }
+    for (uint32_t row = 0; row < height; ++row) {
+        convert_row(format,
+            reinterpret_cast<uint32_t*>(destination + static_cast<uint64_t>(row) * destination_pitch),
+            reinterpret_cast<const uint32_t*>(source + static_cast<uint64_t>(row) * source_pitch), width);
+    }
 }
 
 } // namespace framebuffer

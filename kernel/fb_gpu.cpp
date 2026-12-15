@@ -58,6 +58,11 @@ uint64_t g_mapped_bytes = 0;
 // since the aperture remap includes the native mode.
 fb_present::State g_present = {};
 
+// How the scanout stores a pixel. Surfaces are XRGB8888; the final copy
+// converts (FB5). The firmware's mode keeps the boot descriptor's format; a
+// mode programmed through DISPI is XRGB.
+framebuffer::Format g_scanout_format = framebuffer::Format::xrgb8888;
+
 // El adaptador expone la interfaz VBE de Bochs y podemos cambiar de modo.
 bool g_dispi_available = false;
 
@@ -237,26 +242,12 @@ bool blit_rect(uint64_t destination_offset, const void* source, uint32_t source_
 
     auto* destination = static_cast<uint8_t*>(g_fb_base) + destination_offset;
     const auto* origin = static_cast<const uint8_t*>(source);
-    const uint64_t row_bytes = static_cast<uint64_t>(width) * sizeof(uint32_t);
     uint8_t* destination_origin = destination + (static_cast<uint64_t>(y) * g_fb_info.pitch) +
         (static_cast<uint64_t>(x) * sizeof(uint32_t));
 
-    // Si las filas quedan pegadas de los dos lados -- el rect ocupa el ancho
-    // completo y ningun pitch trae padding -- el rectangulo entero es un solo
-    // tramo lineal y se copia de una. Es el caso de present() a pantalla
-    // completa y del batch con FULL_SURFACE, que si no pagan una llamada por
-    // fila para mover memoria que ya venia contigua.
-    if (row_bytes == source_pitch && row_bytes == g_fb_info.pitch) {
-        memcpy(destination_origin, origin, row_bytes * height);
-        return true;
-    }
-
-    for (uint32_t row = 0; row < height; ++row) {
-        memcpy(
-            destination_origin + (static_cast<uint64_t>(row) * g_fb_info.pitch),
-            origin + (static_cast<uint64_t>(row) * source_pitch),
-            row_bytes);
-    }
+    // Contiguous rows go in one copy, and another channel order is converted
+    // on the way out (FB5); the destination and source pitches stay apart.
+    framebuffer::copy_rect(g_scanout_format, destination_origin, g_fb_info.pitch, origin, source_pitch, width, height);
     return true;
 }
 
@@ -456,6 +447,7 @@ bool apply_dispi_mode(uint32_t width, uint32_t height, savanxp_fb_info& result) 
     // New buffers: whatever the back one held has nothing to do with the
     // current frame.
     fb_present::set_buffers(g_present, double_buffered, result.buffer_size);
+    g_scanout_format = framebuffer::Format::xrgb8888;
     g_mode_configured = true;
     return true;
 }
@@ -545,12 +537,14 @@ void emergency_console() {
     dispi_write(kDispiRegisterXOffset, 0);
     dispi_write(kDispiRegisterYOffset, 0);
     fb_present::set_buffers(g_present, false, 0);
+    // A mode read back from DISPI's registers is XRGB.
+    g_scanout_format = framebuffer::Format::xrgb8888;
     g_fb_info = shown;
     g_gpu_info.width = shown.width;
     g_gpu_info.height = shown.height;
     g_gpu_info.pitch = shown.pitch;
     g_gpu_info.buffer_size = shown.buffer_size;
-    console::set_external_framebuffer(g_fb_base, shown);
+    console::set_external_framebuffer(g_fb_base, shown, g_scanout_format);
 }
 
 void publish_mode(const savanxp_fb_info& info) {
@@ -566,7 +560,7 @@ void publish_mode(const savanxp_fb_info& info) {
     // Misma juntura que usa virtio-gpu: la consola cachea su propia geometria y
     // con el pitch viejo dibujaria torcido (importa en un panic despues de un
     // cambio de modo, que es cuando la consola vuelve a aparecer).
-    console::set_external_framebuffer(g_fb_base, g_fb_info);
+    console::set_external_framebuffer(g_fb_base, g_fb_info, g_scanout_format);
 }
 
 bool set_mode(savanxp_gpu_mode& mode) {
@@ -972,6 +966,7 @@ const display::Backend kBackend = {
 
 void initialize(const boot::FramebufferInfo& framebuffer) {
     g_fb_base = framebuffer.address;
+    g_scanout_format = framebuffer::format_of(framebuffer);
     g_fb_info = {
         .width = static_cast<uint32_t>(framebuffer.width),
         .height = static_cast<uint32_t>(framebuffer.height),
@@ -1001,7 +996,7 @@ void initialize(const boot::FramebufferInfo& framebuffer) {
         // el unico camino que puede usar lo que hay de mas. Si el scanout se
         // mudo a la vista nueva, la consola tiene que seguirlo o dibujaria en
         // el mapeo viejo.
-        console::set_external_framebuffer(g_fb_base, g_fb_info);
+        console::set_external_framebuffer(g_fb_base, g_fb_info, g_scanout_format);
     }
     console::printf("fb_gpu: %ux%u native, %u KiB mapped (%s), mode-setting %s\n",
         g_native_info.width,

@@ -422,6 +422,8 @@ Other remaining work:
   and a copy benchmark before and after, wait for those lines from metal (FB2b).
 - **32 bpp is a hard gate** in the driver, the console and the splash. A
   firmware with only 24 bpp modes gives a serial console and nothing else.
+  Both 32-bit channel orders show correct colours since FB5a; 24-bit and
+  RGB565 wait for the VBE mode survey (FB5b).
 - **No vertical sync.** Double buffering by panning exists for Bochs' adapter
   only, so the compositor tears on metal. A present is retired once it is
   copied and its stores ordered, never on a refresh (FB3); a moving-pattern

@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "kernel/framebuffer_layout.hpp"
 #include "kernel/timer.hpp"
 #include "shared/version.h"
 #include "build_number.h"
@@ -38,6 +39,8 @@ constexpr uint64_t kFadeNs = 1000000000ull;
 constexpr uint32_t kFadeOpaque = 255;
 
 boot::FramebufferInfo g_framebuffer = {};
+// How g_framebuffer stores a pixel; every colour here is XRGB8888 (FB5).
+framebuffer::Format g_format = framebuffer::Format::xrgb8888;
 bool g_ready = false;
 bool g_painted = false;
 uint64_t g_fade_start_ns = 0;
@@ -72,7 +75,7 @@ void plot_pixel(uint64_t x, uint64_t y, uint32_t colour) {
 
     auto* pixels = static_cast<uint8_t*>(g_framebuffer.address);
     auto* row = reinterpret_cast<uint32_t*>(pixels + (y * g_framebuffer.pitch));
-    row[x] = colour;
+    row[x] = framebuffer::to_scanout(g_format, colour);
 }
 
 void fill_rect(uint64_t x, uint64_t y, uint64_t width, uint64_t height, uint32_t colour) {
@@ -361,6 +364,7 @@ void draw_status(const Layout& layout) {
 
 void initialize(const boot::FramebufferInfo& framebuffer) {
     g_framebuffer = framebuffer;
+    g_format = framebuffer::format_of(framebuffer);
     // The descriptor itself was checked by framebuffer::adopt; the size is
     // the splash's own need, to fit its layout.
     g_ready = framebuffer.available &&
@@ -444,6 +448,7 @@ void finish() {
 void show_power(const boot::FramebufferInfo& framebuffer, const char* message) {
     g_active = false;
     g_framebuffer = framebuffer;
+    g_format = framebuffer::format_of(framebuffer);
     g_ready = framebuffer.available && framebuffer.address != nullptr && framebuffer.bpp == 32 &&
         framebuffer.width >= 320 && framebuffer.height >= 200;
     if (!g_ready) {

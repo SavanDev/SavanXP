@@ -162,7 +162,7 @@ namespace
         }
         if (check.layout.format == framebuffer::Format::xbgr8888)
         {
-            console::printf("framebuffer: warning: BGR layout, red and blue show swapped until the final copy converts it (FB5)\n");
+            console::printf("framebuffer: BGR layout; the console, the splash and the display backend convert from XRGB as they write\n");
         }
     }
 

@@ -122,6 +122,9 @@ changes not released yet; each released version has its own file in
 - **No stale pixels on the double-buffered framebuffer after a surface change.** After a full copy forced by a new
   surface, a `PRESENT_REGION` or a failed present, the next partial present on `fb_gpu` could flip to a buffer with
   old pixels outside its damage. FB3 of [FRAMEBUFFER_ROADMAP.md](docs/roadmaps/open/FRAMEBUFFER_ROADMAP.md).
+- **A BGR firmware framebuffer shows correct colours.** The console, the splash, the power-off screen and `fb_gpu`
+  convert from XRGB as they write, instead of booting with red and blue swapped; the boot log's warning is gone.
+  FB5a of [FRAMEBUFFER_ROADMAP.md](docs/roadmaps/open/FRAMEBUFFER_ROADMAP.md).
 
 ## Previous versions
 
