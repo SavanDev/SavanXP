@@ -109,7 +109,7 @@ S is a few commits, M a short series, L a project of its own.
 | --- | --- | --- | --- | --- | --- |
 | FB1a | High: masks and a checked descriptor, host tests | S | None | done, 2026-11-17 | n/a |
 | FB1b | High: one gate for splash/console/backend, honest boot log | S | FB1a | done, 2026-11-17 | UEFI done, 2026-12-02 and 12-05; open: a BIOS boot log |
-| FB2a | High: report the effective memory type and per-core PAT/MTRR agreement, host tests | S | FB1b | done, 2026-12-15 | open: UEFI and BIOS boot logs |
+| FB2a | High: report the effective memory type and per-core PAT/MTRR agreement, host tests | S | FB1b | done, 2026-12-15 | UEFI done, 2026-12-16; open: a BIOS boot log |
 | FB2b | High: change attributes only where FB2a's logs show it is needed; copy benchmark before and after | M | FB2a metal logs | open | open |
 | FB3 | High: defined presentation completion and ordering | M | FB1a; coordinate with FB2 | done, 2026-12-15 | open: moving-pattern run |
 | FB4 | High: visible emergency output | S | FB1a; agree emergency contract with FB3 | done, 2026-11-17 | open: a panic on a disposable boot |
@@ -240,6 +240,15 @@ probe in `remap_vram_aperture` does not cross types. The old comment in
 write-through; it now points at the log line. Nothing here changes a mapping:
 FB2b's questions (the alias between views, the probe, a replacement mapping)
 are answered from the physical logs.
+
+On metal, the [Ryzen 5 1600 + Vega 56](../../hardware/RYZEN5_1600_VEGA56.md)
+(Build 1228, UEFI, 2026-12-16) reads `framebuffer: cache PAT 5 (WC) on 2025
+pages, MTRR UC (default), effective WC`, with PAT and MTRRs identical on the
+BSP and 11 APs. The framebuffer sits at phys `0x7c00000000`, above every
+variable MTRR range, so the default type applies and Limine's PAT entry makes
+it WC. `fb_gpu` writes through that same mapping (no DISPI there, so no
+remap, single buffered) and reports the same type. A BIOS machine is still
+owed before FB2b decides.
 
 ## FB3 — define completion, visibility and ordering
 
