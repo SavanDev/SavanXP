@@ -1,8 +1,9 @@
 # Win32 profile: Windows File Manager (`winfile`)
 
 > **Status: static inventory recorded (2026-12-13); run-time trace and
-> reference captures taken on Windows 10 (2026-12-16); no plan written,
-> nothing implemented.** This is the W0 record of a candidate third Win32 profile,
+> reference captures taken on Windows 10 (2026-12-16); planned in
+> [WIN32_WINFILE_ROADMAP.md](../roadmaps/open/WIN32_WINFILE_ROADMAP.md),
+> nothing implemented.** This is the W0 record of the third Win32 profile,
 > taken as
 > [the profile rule](WIN32.md#profiles) asks
 > before any code. Unlike Solitaire and WordPad, the program is open source
@@ -427,11 +428,12 @@ names are exported as declared entry points
 
 ## Decisions this inventory left open
 
-- **Whether winfile is the next profile**, and in what order: the x86 build
-  on the existing PE32 path first, then the x64 build as the first PE32+
-  consumer, is the order this document assumes.
+- **Whether winfile is the next profile**, and in what order: decided in
+  [the roadmap](../roadmaps/open/WIN32_WINFILE_ROADMAP.md#winfile-is-the-next-profile-x86-first-2026-12-16),
+  x86 first, then x64.
 - **Ordinal exports** in SSW's `.def` files, for the six functions imported
-  by ordinal.
+  by ordinal: planned in
+  [WF2](../roadmaps/open/WIN32_WINFILE_ROADMAP.md#wf2--loading-winfile-x86).
 - **Where the reference comes from.** Windows XP cannot run these builds
   (subsystem 6.0, UCRT); the reference is Windows 10, taken on 2026-12-16
   ([Run-time trace](#run-time-trace)).

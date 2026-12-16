@@ -447,6 +447,10 @@ all its phases have landed; the links to it move with it.
   here and OLE kept to the minimum, real fonts from a system rasterizer,
   comdlg32's own file dialogs, no printer, what the clipboard and drag and
   drop gain, and phases WP1-WP11.
+- [`WIN32_WINFILE_ROADMAP.md`](roadmaps/open/WIN32_WINFILE_ROADMAP.md) — the
+  third Win32 profile, the official File Manager release, x86 then x64:
+  SSW's own C runtime, Windows 10 as the reference, what stays off, the
+  decisions still to take, and phases WF1-WF10 up to PE32+.
 - [`WEBVIEWER_ROADMAP.md`](roadmaps/open/WEBVIEWER_ROADMAP.md) — Web Viewer, the native
   browser: its direction (downloads first, its own layout over NetSurf's MIT
   libraries, the modern web left to SSLX and SSW), the completed network stages
