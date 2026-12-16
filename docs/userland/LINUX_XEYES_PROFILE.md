@@ -128,23 +128,26 @@ fixture against the pinned `musl-dev` files alone: `crt1.o`, `crti.o`,
 runtime. Leaving out `-nostdlib` silently pulls in the host GCC's
 `crtbeginT.o`, `libgcc` and `libgcc_eh`, which are pinned nowhere. The
 fixtures need no compiler runtime at all. Each is linked with `-s` and
-`--build-id=none` and rebuilds to the same bytes. A different clang produces
-different bytes, so each output below belongs to the hash it was taken from
-([`fixtures.sha256`](../../subsystems/linux/profile/expected/fixtures.sha256)).
+`--build-id=none` and rebuilds to the same bytes with the same toolchain.
+clang and lld write their version into `.comment`, so the hash each reference
+output belongs to
+([`fixtures.sha256`](../../subsystems/linux/profile/expected/fixtures.sha256),
+computed by `check_hashes.py`) covers the ELF image without that section: a
+toolchain update changes it only when the code or the data change.
 
-| Fixture | Gate | Source | SHA-256 |
-| --- | --- | --- | --- |
-| `hello` | L1 | `fixtures/hello/hello.S`, libc-free | `c2ce81d483393b87157d3b6dc7a32831939fd43773eb9fdd44a1202b676bb28d` |
-| `startup` | L1 | `fixtures/startup/`, libc-free | `83a592b9845b0c28dd44399c7234e0886a20c987f902b5586346e3040e55c363` |
-| `errors` | L1 | `fixtures/errors/errors.c`, libc-free, added at L1 | `0537105d6352e4bbb65273bc1fd029400fff33986239bcc54886a49f1a3bdcbd` |
-| `regions` | L2 | `fixtures/regions/regions.c`, libc-free, added at L2 | `d0ec2cbf9570b154f4e4018cd6340f10511db1dbc6a90f274b992d6e05052c2f` |
-| `args` | L2 | `fixtures/static/args.c`, static musl | `46383c68f2514a4fc135a78a8f607ff7798fe64f70a507d49176122f0f6655da` |
-| `tls` | L2 | `fixtures/static/tls.c` | `82f7cb63a08006160472ab1c77c3bb2306c5e183a4db58a9977f2ac0ac89f80e` |
-| `heap` | L2 | `fixtures/static/heap.c` | `67ac5b36bba61500ae2dfd6881e2bd7d8527e0bbc3df20cfc8afb5c58940b1f1` |
-| `clock` | L2 | `fixtures/static/clock.c` | `37e3924c62549c1ef6da8e64cfe1ca6e5c603b42c8a28e5a464ebe10157a685d` |
-| `files` | L2 | `fixtures/static/files.c` | `01d045cdc704fba616dc5ca9e55bb7852b70a033cc491b8cda18afe58a164c2b` |
-| `transport` | L5 | `fixtures/static/transport.c`, static musl | `5915b24a2fe1e59937f51e24c93f3f7d05e468f56cd1aeaffb8a37be25962a7e` |
-| `xclient` | L5 | `fixtures/xclient/xclient.c`, dynamic, Alpine's Xlib | `37fa1659c4ae26d05874e1ee5fa0b5805cece69bac98de49f944ed9592c9d5b8` |
+| Fixture | Gate | Source |
+| --- | --- | --- |
+| `hello` | L1 | `fixtures/hello/hello.S`, libc-free |
+| `startup` | L1 | `fixtures/startup/`, libc-free |
+| `errors` | L1 | `fixtures/errors/errors.c`, libc-free, added at L1 |
+| `regions` | L2 | `fixtures/regions/regions.c`, libc-free, added at L2 |
+| `args` | L2 | `fixtures/static/args.c`, static musl |
+| `tls` | L2 | `fixtures/static/tls.c` |
+| `heap` | L2 | `fixtures/static/heap.c` |
+| `clock` | L2 | `fixtures/static/clock.c` |
+| `files` | L2 | `fixtures/static/files.c` |
+| `transport` | L5 | `fixtures/static/transport.c`, static musl |
+| `xclient` | L5 | `fixtures/xclient/xclient.c`, dynamic, Alpine's Xlib |
 
 Sources are under `subsystems/linux/fixtures/`.
 

@@ -337,8 +337,9 @@ volume, and logs `LINUX RESTART READY`. The host's callback
 boot the file is there, so `linuxtest` runs `files check` and `files remove`.
 
 The fixtures are built by `subsystems/linux/Linux.cmake` with the same
-commands `profile.sh` uses, and `linux-fixture-hash-test` checks that they are
-the files the references came from. The static musl ones link against the
+commands `profile.sh` uses, and `linux-fixture-hash-test` checks that they
+hold the code and data the references came from (the toolchain version in
+`.comment` is left out of the hash). The static musl ones link against the
 pinned `musl-dev` of the profile's Alpine root, which `profile.sh setup`
 fetches by hash; `SAVANXP_LINUX_MUSL_ROOT` points at it
 (`build/linux-profile/root` by default). Without it they are not built, and

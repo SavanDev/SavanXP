@@ -2,16 +2,18 @@
 """Run the pinned, unchanged musl/Xlib client over real TCP into the engine."""
 from __future__ import annotations
 import argparse
-import hashlib
 import os
 from pathlib import Path
 import selectors
 import subprocess
+import sys
 import tempfile
 import time
 from PIL import Image
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "subsystems/linux/profile"))
+from check_hashes import fixture_hash
 
 
 def main() -> int:
@@ -25,7 +27,7 @@ def main() -> int:
         print("SKIP: pinned Alpine musl/Xlib fixture is not installed")
         return 77
     hashes = dict(line.split()[::-1] for line in (REPO / "subsystems/linux/profile/expected/fixtures.sha256").read_text().splitlines() if line.strip())
-    assert hashlib.sha256(args.fixture.read_bytes()).hexdigest() == hashes["xclient"]
+    assert fixture_hash(args.fixture) == hashes["xclient"]
     selector = selectors.DefaultSelector()
     processes = []
     logs = {"server": b"", "client": b""}

@@ -128,7 +128,7 @@ musl_static() {
 }
 
 cmd_fixtures() {
-    need clang ld.lld sha256sum
+    need clang ld.lld python3
     local f="$root/fixtures"
     mkdir -p "$f"
     # The libc-free fixtures name their target, so the build (Linux.cmake)
@@ -164,7 +164,8 @@ cmd_fixtures() {
         -Wl,--dynamic-linker=/lib/ld-musl-x86_64.so.1 -Wl,-z,now \
         -o "$f/xclient" "$root/usr/lib/crt1.o" "$root/usr/lib/crti.o" \
         "$fixsrc/xclient/xclient.c" -L"$root/usr/lib" -lX11 -lc "$root/usr/lib/crtn.o"
-    (cd "$f" && sha256sum hello startup errors regions args tls heap clock files tools transport dynamic libl4tls.so xclient)
+    python3 "$here/check_hashes.py" --print "$f" \
+        hello startup errors regions args tls heap clock files tools transport dynamic libl4tls.so xclient
 }
 
 # strace of one command; stdout and the exit status are kept beside it.

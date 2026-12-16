@@ -4,8 +4,9 @@
 # guest tree under /system/linux/fixtures. Test images only.
 #
 # The fixtures are built exactly as subsystems/linux/profile/profile.sh
-# builds them on the reference host, so each is the same file, by hash, that
-# produced the expected output; linux-fixture-hash-test says when they drift.
+# builds them on the reference host, so each holds the same code and data that
+# produced the expected output; linux-fixture-hash-test says when they drift
+# (the toolchain version written in .comment does not count).
 
 set(SSLX_ROOT "${CMAKE_SOURCE_DIR}/subsystems/linux")
 set(SSLX_OUT "${CMAKE_BINARY_DIR}/linux/fixtures")
