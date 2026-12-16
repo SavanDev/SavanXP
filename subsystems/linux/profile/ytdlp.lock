@@ -1,0 +1,6 @@
+# Supplemental x86_64 Alpine v3.24 packages for yt-dlp (docs/userland/LINUX_YTDLP_PROFILE.md).
+# yt-dlp-core only: the `yt-dlp` meta-package also pulls in ffmpeg, which this
+# profile leaves out. The Python profile (python.lock) provides the interpreter.
+# Fields: name version repository sha256-of-the-.apk-file
+yt-dlp-core 2026.11.23-r0 community 1e69566c9393a81e44b9405296422225bc292f126c02130778452172fb9e544f
+yt-dlp-core-pyc 2026.11.23-r0 community 25c8730a0fb3799a1c20ee1e207a1dfffa6421504540d4e51f7456a7fd5ee2ff

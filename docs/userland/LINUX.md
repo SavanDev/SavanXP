@@ -840,7 +840,7 @@ The next consumer is the unchanged Alpine x86-64 Python `3.14.10-r2`: its
 `urllib.request` over the `ssl` module, which is OpenSSL 3.5 in the Linux
 process. `subsystems/linux/profile/python.lock` pins the packages and
 `python-runtime.json` the files: the interpreter (also copied to
-`/usr/bin/python3`, since SxFS has no links), `libpython3.14.so.1.0`, the
+`/usr/bin/python3`, since SxFS had no links when it was pinned), `libpython3.14.so.1.0`, the
 libraries its extension modules load, and the whole standard library with
 Alpine's compiled bytecode (`python3-pycache-pyc0`). The 1287 library files
 are pinned together as one tree: a digest over their sorted paths, hashes and
@@ -911,7 +911,7 @@ when", with hashes and retained outputs.
 | BusyBox `wget`, then its DNS | Done: [IPv4 HTTP](#l7-ipv4-http-from-xterm), [DNS](#dns-from-the-same-busybox-applet) |
 | GNU Wget with OpenSSL | Done: [HTTPS](#https-with-gnu-wget-and-openssl) |
 | Python 3.14 with `urllib` and `ssl` | Done: [HTTPS with Python](#https-with-python) |
-| yt-dlp | Next, no inventory yet: unchanged yt-dlp on the same Python against a controlled media fixture, with an owned public video tested apart from the repeatable gate |
+| yt-dlp | Next: [inventory](LINUX_YTDLP_PROFILE.md) taken 2026-12-16. It needs the Python profile re-locked and `vfork`, then its smoke |
 
 ### Waiting for a consumer
 

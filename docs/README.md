@@ -203,6 +203,10 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   each call meets in the kernel today, and the reference outputs.
 - [`LINUX_XTERM_PROFILE.md`](userland/LINUX_XTERM_PROFILE.md) — L7's pinned
   Alpine xterm, measured dependencies, PTY and SIGALRM gates, and current blockers.
+- [`LINUX_YTDLP_PROFILE.md`](userland/LINUX_YTDLP_PROFILE.md) — the
+  yt-dlp profile's inventory: the pinned `yt-dlp-core`, its Linux trace
+  against a local HTTPS media fixture, the calls it needs, the cost of `fork`
+  for its child processes, and the plan (re-locked Python, `vfork`, smoke).
 - [`NATIVE_APPS.md`](userland/NATIVE_APPS.md) — how to write a SUN program:
   headers, connecting a window, manifests, and the worked examples.
 - [`NIGHTWOOD.md`](userland/NIGHTWOOD.md) — Nightwood, the forest game: the first game
