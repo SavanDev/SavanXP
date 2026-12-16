@@ -350,6 +350,17 @@ knowing: the ISO is about 286 MB, because a sparse 256 MiB volume becomes 256 Mi
 of real bytes in ISO9660, and growing the LiveCD volume past the development one
 is refused rather than silently producing a larger file.
 
+The development image also collects what was installed on it by hand, so the
+LiveCD leaves some of it out. `SAVANXP_ISO_EXCLUDE` is a CMake list of volume
+paths staged without their contents; it defaults to `games/xash3d/valve`, the
+Half-Life data the Xash3D port installs from a copy the user owns, which is not
+ours to put on a medium that may be handed on and is larger than the whole
+LiveCD volume by itself. The build log names each path left out and its size.
+When the rest still does not fit, the error lists the largest directories; leave
+one more out (`-DSAVANXP_ISO_EXCLUDE="games/xash3d/valve;games/celeste"`) or
+build the ISO from a clean output root, as a release does
+([`RELEASING.md`](RELEASING.md)).
+
 ## Persistence checks
 
 The repository provides a repeatable external-data regression:

@@ -28,6 +28,14 @@ set(SAVANXP_SXFS_SECTORS 2097152 CACHE STRING "Size of the persistent SxFS image
 # byte suyo es tambien un byte de memoria del invitado. La imagen de desarrollo
 # no tiene por que ser chica. Ver tools/iso_volume.py.
 set(SAVANXP_ISO_SECTORS 524288 CACHE STRING "Size of the LiveCD SxFS volume in sectors")
+# Paths of the volume the LiveCD leaves out (a list). By default the Half-Life
+# data the Xash3D port installs from a copy the user owns: it is not ours to
+# hand on, and alone it is larger than the LiveCD volume.
+set(SAVANXP_ISO_EXCLUDE "games/xash3d/valve" CACHE STRING "Volume paths the LiveCD leaves out (a list)")
+set(SAVANXP_ISO_EXCLUDE_ARGS)
+foreach(excluded IN LISTS SAVANXP_ISO_EXCLUDE)
+    list(APPEND SAVANXP_ISO_EXCLUDE_ARGS --exclude "${excluded}")
+endforeach()
 
 set(SAVANXP_GENERATED_ROOT "${SAVANXP_OUTPUT_ROOT}/generated")
 set(SAVANXP_SXE_ROOT "${SAVANXP_GENERATED_ROOT}/sxe")
@@ -2124,6 +2132,7 @@ add_custom_target(savanxp_iso_root
             --output "${SAVANXP_ISO_ROOT}/boot/disk.img"
             --cli "${SAVANXP_SXFS_CLI}"
             --sectors "${SAVANXP_ISO_SECTORS}"
+            ${SAVANXP_ISO_EXCLUDE_ARGS}
     COMMAND "${CMAKE_COMMAND}" -E copy
             "${SAVANXP_LIMINE_ROOT}/BOOTX64.EFI" "${SAVANXP_ISO_ROOT}/EFI/BOOT/BOOTX64.EFI"
     COMMAND "${CMAKE_COMMAND}" -E copy

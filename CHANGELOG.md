@@ -84,6 +84,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **`./build.sh iso` works again on a development image that carries Half-Life
+  data.** The LiveCD leaves out the paths in `SAVANXP_ISO_EXCLUDE` (default
+  `games/xash3d/valve`), and a volume that does not fit names its largest folders.
 - **AHCI finds a disk on a port the firmware left spun down:** each port is spun up and its signature taken with FIS
   receive on (AHCI 1.3.1, 10.1.2), instead of trusting the link and `PxSIG` the firmware left behind.
 
