@@ -1049,6 +1049,14 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
             context->rax = static_cast<uint64_t>(child != nullptr ? static_cast<int>(child->pid) : sx::negative_error(SAVANXP_ENOMEM));
             return context;
         }
+        case SAVANXP_SYS_VFORK: {
+            const int result = vfork_process(self, *context);
+            if (result == kBlockedResult) {
+                return choose_next_context(context);
+            }
+            context->rax = static_cast<uint64_t>(result);
+            return context;
+        }
         case SAVANXP_SYS_KILL:
             context->rax = static_cast<uint64_t>(kill_process(caller, static_cast<int>(context->rdi), static_cast<int>(context->rsi)));
             return context;

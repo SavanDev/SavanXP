@@ -956,6 +956,9 @@ int main(int argc, char **argv) {
     /* L7: the full signal frame, siginfo, sigaltstack and SA_RESTART. */
     char *signals[] = {"/fixtures/signals"};
     run("signals", signals, 1);
+    /* yt-dlp profile: vfork lends the memory until execve or exit. */
+    char *vfork[] = {"/fixtures/vfork"};
+    run("vfork", vfork, 1);
 
     /* L2: anonymous memory at its edges, libc-free, then static musl
      * programs. */

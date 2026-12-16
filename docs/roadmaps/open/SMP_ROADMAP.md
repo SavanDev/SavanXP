@@ -1622,6 +1622,26 @@ least urgent: one lock per device instance, interrupt handlers marked one by
 one. GPU first, because `SXN_SYS_DEVICE_CONTROL` is the top holder under
 `spin`; then input, audio, network.
 
+**5.8 — `fork`'s copy outside the lock.** `vm::clone_address_space` copies
+every present page of the parent inside the system call, with the lock held:
+tens of MB for a Python process, so `fork` is among the longest holds once a
+program forks at all, and `SAVANXP_SYS_SPAWN` already tops the table above.
+The copy could run in three steps: with the lock, create the child's space,
+take the section references and mark the parent as forking; without it, copy
+the pages, since the child is not visible to anyone yet and the parent's
+thread is inside the call; with the lock again, publish the child. What it
+needs first: (1) nothing may change the parent's page tables during the copy,
+which today only the kernel lock guarantees, so either a lock per address
+space or the copy limited to a process with one thread; (2) a way to run long
+work without the lock and with interrupts on, which
+`smp::run_without_kernel_lock` (interrupts off, for device waits) is not,
+with the thread marked so a kill waits for the copy to end. It does not make
+the copy cheaper: copy-on-write is what does that. `vfork` already avoids it
+where the child only calls `execve`
+([USER_ADDRESS_SPACE.md](../../kernel/USER_ADDRESS_SPACE.md#lending-the-space-vfork),
+2026-12-16). Waits for a measurement that shows a `fork` hold matters to
+something a person does.
+
 **Size.** 5.1 is days per item. 5.2's first cut is on the order of phase 3;
 the full version is on the order of phase 2. 5.3 to 5.7 are each a phase 2 or
 more, months together, and none of them should start on a guess.

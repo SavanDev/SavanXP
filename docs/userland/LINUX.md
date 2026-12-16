@@ -140,9 +140,9 @@ itself never resolves guest paths. SavanXP's user-mode loader is not involved.
 
 ### What is inherited
 
-A Linux process's children would be Linux processes: `fork` copies the
-subsystem with the rest of the process. No Linux program can fork or exec
-yet, since both are `-ENOSYS` until the shell profile of L7. An exec into
+A Linux process's children are Linux processes: `fork` copies the
+subsystem with the rest of the process, and `vfork` too, while it lends the
+address space instead of copying it. An exec into
 another image keeps the Linux ABI only when that call exists.
 
 ## The kernel half
@@ -225,6 +225,7 @@ permission checks apply underneath. The test image has `/system/linux/work`,
 | `nanosleep` (35) | A wait on the thread's timer (`process::sleep_via_timer`). The kernel keeps deadlines in milliseconds, so the wait is rounded up, plus one: never shorter than asked. Nothing interrupts it, so the remaining time is never written |
 | `exit` (60) | Ends the calling thread with `status & 0xff`. The last thread ends the process, which with one thread is always |
 | `exit_group` (231) | Ends the process with `status & 0xff` |
+| `vfork` (58) | The child runs on the parent's address space, lent to it without a copy, and the parent resumes with the child's pid once the child calls `execve` or ends ([Lending the space](../kernel/USER_ADDRESS_SPACE.md#lending-the-space-vfork)). Python's `subprocess` starts every child this way. With other threads on the space it is a `fork` |
 
 **The error numbers.** The kernel's own errors (`sx_status`) use Linux's
 numbers, so a kernel result reaches the program unchanged. That matters when
@@ -316,6 +317,7 @@ the same files, recorded by `subsystems/linux/profile/profile.sh`:
 | `heap` | `malloc` from one byte to 6 MiB, three rounds, and `realloc` to 4 MiB: `brk`, a guard page `MAP_FIXED` over the break, `mmap`, `munmap` and `mremap` moving. Then `linuxtest` checks that free memory came back within 1 MiB: an unmapped page lost would not come back even when the program exits |
 | `clock` | Both clocks, `time()`, and a 20 ms `nanosleep` that the monotonic clock sees last at least that long |
 | `inet` | Libc-free and with no network: IPv4 socket types and `SO_TYPE`, the `bind` refusals, `sendto` flags and destinations, a TCP socket that never connected (its `getsockname`, `getpeername`, `SO_ERROR`, `TCP_NODELAY` and `FIONBIO`), `clock_getres`, the process calls of Python's start-up (`gettid`, `sysinfo`, `getrandom` with `GRND_NONBLOCK`, `rt_sigaction` with `SA_ONSTACK` and on signals SSLX does not deliver), and `ftruncate` shrinking and growing a file in `/work` ([IPv4 socket calls](#ipv4-socket-calls)) |
+| `vfork` | Libc-free: a child that ends, one that calls `execve` and one whose `execve` fails, each writing memory the parent then reads, which a copy would not show; `wait4` gives each status. The parent resumes when the child ends or execs |
 | `signals` | Libc-free: three-argument handlers and their siginfo (from `kill`, an interval timer, `SIGCHLD`), the handler's mask, `SA_NODEFER`, `SA_RESETHAND`, nested handlers, a `ucontext` the handler edits (a register, the mask, `xmm15` and MXCSR in the FPU image), `sigaltstack` with `SA_ONSTACK` and `SS_AUTODISARM`, `SA_RESTART` on `wait4` but not `nanosleep`, `wait4` by process group, and hostile frames ending in `SIGSEGV` ([Signals](#signals)) |
 | `files write`, `check`, `remove` | In `/work`: create a file, `write`, `writev`, close, then `fstat`, `lseek` from the start, the end and the current offset, a read in the middle and a short one at the end, end of file, `-EBADF` writing a read-only descriptor and reading a closed one, `stat`, `-ENOENT`, `-ENOTTY` from `tcgetattr` and `isatty`; read back; `unlink` and `stat` after it |
 | `files links` | In `/work`: relative and absolute symbolic links through `symlink`, `lstat`, `stat`, `readlink` (whole and cut), an open through a link, `-EEXIST`, `-EINVAL`, `rename` and `unlink` of a link leaving its target, `-ENOENT` through a dangling link and `-ELOOP` through a loop |
@@ -912,7 +914,7 @@ when", with hashes and retained outputs.
 | BusyBox `wget`, then its DNS | Done: [IPv4 HTTP](#l7-ipv4-http-from-xterm), [DNS](#dns-from-the-same-busybox-applet) |
 | GNU Wget with OpenSSL | Done: [HTTPS](#https-with-gnu-wget-and-openssl) |
 | Python 3.14 with `urllib` and `ssl` | Done: [HTTPS with Python](#https-with-python) |
-| yt-dlp | Next: [inventory](LINUX_YTDLP_PROFILE.md) taken 2026-12-16. It needs the Python profile re-locked and `vfork`, then its smoke |
+| yt-dlp | Next: [inventory](LINUX_YTDLP_PROFILE.md) taken 2026-12-16; the Python profile re-locked and `vfork` landed. Its smoke is what is left |
 
 ### Waiting for a consumer
 

@@ -65,3 +65,49 @@ Linux subsystem runs such files unchanged
 ([`LINUX_SUBSYSTEM_ROADMAP.md`](../roadmaps/done/LINUX_SUBSYSTEM_ROADMAP.md)),
 so the floor is the same for every subsystem. `0x10000` is Linux's own
 default `vm.mmap_min_addr`.
+
+## Lending the space: `vfork`
+
+`fork` gives the child a copy of every present page
+(`vm::clone_address_space`), inside the system call and under the kernel
+lock. A program that starts other programs pays that copy once per child only
+to throw it away at `execve`: Python's `subprocess` under the yt-dlp profile
+copies 38 to 68 MB each time
+([LINUX_YTDLP_PROFILE.md](../userland/LINUX_YTDLP_PROFILE.md#the-cost-fork-copies-the-whole-process)).
+`vfork` copies nothing. **The parent lends its address space to the child and
+waits**, as Linux's `vfork` does:
+
+- **The loan is a move.** The child's `VmSpace` becomes the parent's, page
+  tables, section views and regions included, and the parent's is left empty.
+  Nothing is walked or copied, so the call holds the lock for the same short
+  time whatever the size of the space. TLB bookkeeping follows the page-table
+  root (`g_loaded_pml4`), not the process, so it moves with the space.
+- **The parent waits** (`WaitReason::vfork`, its thread parked on the child's
+  pid). No signal but a fatal one ends that wait, as on Linux. The parent has
+  nothing to run on meanwhile, which is why the wait is not interruptible.
+- **The space goes back** when the child stops using it: at `execve`, which
+  loads the new image into a new space and returns the old one instead of
+  destroying it, and when the child ends (`terminate_process`), whatever the
+  cause. The parent then resumes with the child's pid. Whatever the child
+  changed in the space, the parent sees, as on Linux; the child is expected
+  to call only `execve` or `_exit`, and must not return from the function
+  that called `vfork` (it shares the parent's stack).
+- **A parent that ended** while the child held its space is no longer there
+  to take it back: `execve` destroys the old space, and an ended child keeps
+  it until it is reaped, like any space of its own. The lender is matched by
+  its waiting thread (reason and child pid), not by pid alone, so a pid
+  reused meanwhile is never handed a space.
+- **One thread only.** A space with other live threads cannot be lent: they
+  run on it. Then the call does not lend; Linux's `vfork` falls back to a copy
+  (`fork`), which POSIX permits, and the POSIX call returns `-EAGAIN`, so its
+  runtime falls back to its own `fork` with the heap and stdio locks held.
+- **What stays per process.** The child gets its own handle table, credentials
+  and subsystem state, as with `fork`: descriptors it closes are its own, and
+  so is SSLX's program break, which is why a child that grows the heap before
+  `execve` (Linux forbids nothing, but no consumer does it) would leave the
+  parent's break bookkeeping stale.
+
+SUN has no `fork` by design ([SUN.md](../userland/SUN.md#not-there-deliberately)),
+so it has no `vfork` either: a native program starts others with `sxn_spawn`,
+which never copies a space. POSIX (`vfork`, `SAVANXP_SYS_VFORK`) and Linux
+(`vfork`, 58) have it.

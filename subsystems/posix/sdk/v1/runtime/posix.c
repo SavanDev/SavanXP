@@ -4334,9 +4334,40 @@ pid_t sx_fork(void) {
     return (pid_t)result;
 }
 
-pid_t sx_vfork(void) {
-    return sx_fork();
+/* sx_vfork's failure path, in C: errno from the kernel's result. */
+__attribute__((visibility("hidden"))) long sx_vfork_failed(long result) {
+    sx_set_errno_from_result(result);
+    return -1;
 }
+
+/* vfork. The child runs on the parent's stack until it calls exec or _exit,
+ * so nothing may be left on that stack across the call for the child to
+ * overwrite: the return address waits in rdx, which the kernel keeps for
+ * each side, and goes back on the stack after the call (musl does the same).
+ * -EAGAIN means other threads run on the space and it cannot be lent: then
+ * this is sx_fork, which holds the heap and stdio locks across the copy. */
+__asm__(
+    ".text\n"
+    ".globl sx_vfork\n"
+    ".type sx_vfork, @function\n"
+    "sx_vfork:\n"
+    "    popq %rdx\n"
+    "    movl $91, %eax\n" /* SAVANXP_SYS_VFORK */
+    "    int $0x80\n"
+    "    pushq %rdx\n"
+    "    cmpq $-11, %rax\n" /* -SAVANXP_EAGAIN */
+    "    je 2f\n"
+    "    testq %rax, %rax\n"
+    "    js 1f\n"
+    "    ret\n"
+    "1:  movq %rax, %rdi\n"
+    "    jmp sx_vfork_failed\n"
+    "2:  jmp sx_fork@PLT\n"
+    ".size sx_vfork, .-sx_vfork\n"
+    ".weak vfork\n"
+    ".set vfork, sx_vfork\n");
+_Static_assert(SAVANXP_SYS_VFORK == 91, "sx_vfork names the call by number");
+_Static_assert(SAVANXP_EAGAIN == 11, "sx_vfork tests -EAGAIN by value");
 
 void* sx_mmap(void* address, size_t length, int prot, int flags, int fd, off_t offset) {
     unsigned long section_flags = 0;
@@ -6105,7 +6136,6 @@ __attribute__((weak, alias("sx_dup"))) int dup(int fd);
 __attribute__((weak, alias("sx_dup2"))) int dup2(int oldfd, int newfd);
 __attribute__((weak, alias("sx_pipe"))) int pipe(int fds[2]);
 __attribute__((weak, alias("sx_fork"))) pid_t fork(void);
-__attribute__((weak, alias("sx_vfork"))) pid_t vfork(void);
 __attribute__((weak, alias("sx_execv"))) int execv(const char* path, char* const argv[]);
 __attribute__((weak, alias("sx_execve"))) int execve(const char* path, char* const argv[], char* const envp[]);
 __attribute__((weak, alias("sx_execvp"))) int execvp(const char* file, char* const argv[]);

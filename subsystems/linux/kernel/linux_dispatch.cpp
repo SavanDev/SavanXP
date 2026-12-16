@@ -2929,11 +2929,22 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
             else set_result(context, linux_dup(proc, static_cast<uint32_t>(context->rdi),
                 context->rax == abi::kSysDup ? -1 : static_cast<int>(context->rsi), 0));
             return context;
-        case abi::kSysFork: {
+        case abi::kSysFork:
+        case abi::kSysVfork: {
             if (!session_of(proc)) { set_result(context, -abi::kENOMEM); return context; }
             process::Thread* child_thread = nullptr;
-            auto* child = process::fork_process(*self, *context, &child_thread);
-            if (!child) { set_result(context, -abi::kENOMEM); return context; }
+            // vfork lends the space and parks the caller until the child's
+            // execve or exit; with other threads on the space it is a fork.
+            int lent = -abi::kEAGAIN;
+            if (context->rax == abi::kSysVfork) {
+                lent = process::vfork_process(*self, *context, &child_thread);
+                if (lent == -abi::kENOMEM) { set_result(context, lent); return context; }
+            }
+            process::Process* child = nullptr;
+            if (lent == -abi::kEAGAIN) {
+                child = process::fork_process(*self, *context, &child_thread);
+                if (!child) { set_result(context, -abi::kENOMEM); return context; }
+            }
             if (child_thread) {
                 auto* parent_state = thread_state_of(*self);
                 if (auto* state = thread_state_of(*child_thread); state && parent_state) {
@@ -2943,6 +2954,7 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
                     state->altstack_flags = parent_state->altstack_flags;
                 }
             }
+            if (lent == process::kBlockedResult) return process::choose_next_context(context);
             set_result(context, child->pid);
             return context;
         }

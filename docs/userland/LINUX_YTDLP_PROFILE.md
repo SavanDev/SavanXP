@@ -118,15 +118,16 @@ one piece of kernel work the profile needs.**
    Python gate's command gives the reference results (1, 1, and 0 with the
    64-byte body), with one thread and calls SSLX already answers, and
    `linux-python-https` passes.
-2. **Y2: `vfork` without a copy.** The child runs on the parent's address
-   space while the parent's thread is parked; the parent resumes when the
-   child calls `execve` (which builds a new address space and leaves the
-   shared one alone) or exits (which must not tear it down). Nothing is
-   copied, so nothing long runs under the lock. Linux semantics, and the
-   case Python's `_posixsubprocess` is written for. As a kernel call it
-   reaches POSIX too, with its `nativetest` assertion (kernel `AGENTS.md`).
-   Copy-on-write `fork` would also solve it, but it is a larger change with
-   no consumer that needs it over `vfork`.
+2. **Y2: `vfork` without a copy. Done 2026-12-16.** The parent lends its
+   address space to the child and is parked until the child's `execve` or
+   end gives it back; nothing is copied, whatever the size of the space
+   ([USER_ADDRESS_SPACE.md](../kernel/USER_ADDRESS_SPACE.md#lending-the-space-vfork)).
+   Linux has it as call 58, with a libc-free `vfork` fixture whose Linux
+   reference `linuxtest` reproduces; POSIX as `vfork` (`SAVANXP_SYS_VFORK`),
+   asserted by `vforktest` in the core smoke. A process with other threads
+   cannot lend its space and gets a `fork`. Copy-on-write `fork` was not
+   needed; taking `fork`'s copy out of the kernel lock is slice 5.8 of
+   [SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md).
 3. **Y3: the runtime and the smoke.** `ytdlp.lock` joins the Python
    profile's staging (`tools/linux_xterm_profile.py`), a `ytdlp-runtime.json`
    pins the staged tree as `python-runtime.json` does, and a

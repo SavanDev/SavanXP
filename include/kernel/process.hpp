@@ -136,6 +136,10 @@ enum class WaitReason : uint8_t {
     // park mark (block::storage_callers_should_wait); the call starts again
     // from the beginning once the queue has room.
     queue_room,
+    // Lent its address space to the child in waiting_for_pid (vfork) and
+    // waits for it back: the child's execve or end returns it
+    // (docs/kernel/USER_ADDRESS_SPACE.md, "Lending the space").
+    vfork,
 };
 
 struct HandleEntry {
@@ -198,6 +202,9 @@ struct Process {
     // init and anything spawned from it until something lowers it.
     cred::Credentials credentials;
     vm::VmSpace address_space;
+    // The process whose address space this one runs on, lent by vfork until
+    // this one's execve or end gives it back; 0 when the space is its own.
+    uint32_t vfork_lender;
     HandleEntry handles[kMaxFileHandles];
 };
 
@@ -397,6 +404,14 @@ SavedContext* choose_next_context(SavedContext* current_context);
 int fcntl_fd(Thread& self, uint64_t fd, uint64_t command, uint64_t value);
 int poll_fds(Thread& self, uint64_t user_fds, size_t count, int timeout_ms);
 Process* fork_process(Thread& parent, const SavedContext& parent_context, Thread** child_main = nullptr);
+// vfork: a child on the caller's own address space, lent to it, with the
+// caller parked until the child's execve or end gives the space back; the
+// caller then resumes with the child's pid. Returns kBlockedResult when the
+// child exists and the caller is parked (the caller then picks the next
+// context), -SX_EAGAIN when the caller's process has other live threads and
+// its space cannot be lent, -SX_ENOMEM when no child could be made.
+// *child_main is the child's thread, for the subsystem to seed.
+int vfork_process(Thread& parent, const SavedContext& parent_context, Thread** child_main = nullptr);
 int kill_process(Process& sender, int pid, int signal_number);
 int duplicate_fd(Process& proc, uint64_t oldfd);
 int duplicate_fd_to(Process& proc, uint64_t oldfd, uint64_t newfd);

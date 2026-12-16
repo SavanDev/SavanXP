@@ -1,0 +1,7 @@
+vfork gives the parent a child pid ok
+the parent resumes after the child ends, and sees its getppid ok
+wait4 gives the child's status ok
+the parent resumes at the child's execve, and sees its write ok
+wait4 gives the new image's status ok
+a failed execve leaves the child on the lent memory, with ENOENT ok
+and it ends as it chose ok

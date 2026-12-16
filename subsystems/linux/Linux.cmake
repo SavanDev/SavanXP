@@ -77,6 +77,12 @@ add_custom_command(OUTPUT "${SSLX_OUT}/signals"
     DEPENDS "${SSLX_TOOLCHAIN}" "${SSLX_ROOT}/fixtures/signals/signals.c"
     COMMENT "Building the Linux fixture signals"
     VERBATIM)
+add_custom_command(OUTPUT "${SSLX_OUT}/vfork"
+    COMMAND "${CMAKE_C_COMPILER}" ${SSLX_FREESTANDING} -o "${SSLX_OUT}/vfork"
+            "${SSLX_ROOT}/fixtures/vfork/vfork.c"
+    DEPENDS "${SSLX_TOOLCHAIN}" "${SSLX_ROOT}/fixtures/vfork/vfork.c"
+    COMMENT "Building the Linux fixture vfork"
+    VERBATIM)
 add_custom_command(OUTPUT "${SSLX_OUT}/process"
     COMMAND "${CMAKE_C_COMPILER}" ${SSLX_FREESTANDING} -o "${SSLX_OUT}/process"
             "${SSLX_ROOT}/fixtures/process/entry.S" "${SSLX_ROOT}/fixtures/process/process.c"
@@ -152,12 +158,12 @@ endif()
 list(TRANSFORM SSLX_MUSL_FIXTURES PREPEND "${SSLX_OUT}/" OUTPUT_VARIABLE SSLX_MUSL_FILES)
 
 add_custom_target(savanxp_linux_fixtures
-    DEPENDS "${SSLX_OUT}/hello" "${SSLX_OUT}/startup" "${SSLX_OUT}/errors" "${SSLX_OUT}/regions" "${SSLX_OUT}/pty" "${SSLX_OUT}/alarm" "${SSLX_OUT}/process" "${SSLX_OUT}/inet" "${SSLX_OUT}/signals" ${SSLX_DAMAGED}
+    DEPENDS "${SSLX_OUT}/hello" "${SSLX_OUT}/startup" "${SSLX_OUT}/errors" "${SSLX_OUT}/regions" "${SSLX_OUT}/pty" "${SSLX_OUT}/alarm" "${SSLX_OUT}/process" "${SSLX_OUT}/inet" "${SSLX_OUT}/signals" "${SSLX_OUT}/vfork" ${SSLX_DAMAGED}
             ${SSLX_MUSL_FILES} ${SSLX_DYNAMIC_DAMAGED})
 
 add_test(NAME linux-fixture-hash-test
     COMMAND "${Python3_EXECUTABLE}" "${SSLX_ROOT}/profile/check_hashes.py"
-            "${SSLX_EXPECTED}/fixtures.sha256" "${SSLX_OUT}" hello startup errors regions ${SSLX_MUSL_FIXTURES})
+            "${SSLX_EXPECTED}/fixtures.sha256" "${SSLX_OUT}" hello startup errors regions vfork ${SSLX_MUSL_FIXTURES})
 
 set(SAVANXP_LINUX_COPY_COMMANDS "")
 if(SAVANXP_INCLUDE_TEST_APPS)
@@ -167,7 +173,7 @@ if(SAVANXP_INCLUDE_TEST_APPS)
         # Where the files fixture writes, as /work in the guest.
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${SAVANXP_DISKFS_ROOT}/system/linux/work"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${SSLX_OUT}/hello" "${SSLX_OUT}/startup" "${SSLX_OUT}/errors" "${SSLX_OUT}/regions" "${SSLX_OUT}/pty" "${SSLX_OUT}/alarm" "${SSLX_OUT}/process" "${SSLX_OUT}/inet" "${SSLX_OUT}/signals" ${SSLX_DAMAGED}
+                "${SSLX_OUT}/hello" "${SSLX_OUT}/startup" "${SSLX_OUT}/errors" "${SSLX_OUT}/regions" "${SSLX_OUT}/pty" "${SSLX_OUT}/alarm" "${SSLX_OUT}/process" "${SSLX_OUT}/inet" "${SSLX_OUT}/signals" "${SSLX_OUT}/vfork" ${SSLX_DAMAGED}
                 ${SSLX_MUSL_FILES} ${SSLX_DYNAMIC_DAMAGED}
                 "${SSLX_GUEST_FIXTURES}/"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -180,6 +186,7 @@ if(SAVANXP_INCLUDE_TEST_APPS)
                 "${SSLX_EXPECTED}/process.stdout" "${SSLX_EXPECTED}/process.status"
                 "${SSLX_EXPECTED}/inet.stdout" "${SSLX_EXPECTED}/inet.status"
                 "${SSLX_EXPECTED}/signals.stdout" "${SSLX_EXPECTED}/signals.status"
+                "${SSLX_EXPECTED}/vfork.stdout" "${SSLX_EXPECTED}/vfork.status"
                 "${SSLX_EXPECTED}/args.stdout" "${SSLX_EXPECTED}/args.status"
                 "${SSLX_EXPECTED}/tls.stdout" "${SSLX_EXPECTED}/tls.status"
                 "${SSLX_EXPECTED}/heap.stdout" "${SSLX_EXPECTED}/heap.status"

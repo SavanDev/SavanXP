@@ -44,6 +44,7 @@ constexpr uint64_t kSysPipe = 22;
 constexpr uint64_t kSysDup = 32;
 constexpr uint64_t kSysDup2 = 33;
 constexpr uint64_t kSysFork = 57;
+constexpr uint64_t kSysVfork = 58;
 constexpr uint64_t kSysExecve = 59;
 constexpr uint64_t kSysSetpgid = 109;
 constexpr uint64_t kSysGetpgrp = 111;

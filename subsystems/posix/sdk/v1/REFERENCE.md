@@ -81,7 +81,10 @@ What changed from 1.2 to 2.0 is listed in [`README.md`](README.md#breaking-chang
   past 4 GiB - 1. `struct stat`'s `st_size` is an `off_t` (64 bits) and
   `seek`/`lseek` return the whole 64-bit position (SDK 2.1)
 - processes: `spawn`, `spawn_fd`, `spawn_fds`, `exec`, `waitpid`, `exit`,
-  `fork`, `kill`
+  `fork`, `kill`; `vfork` (SDK 2.1) lends the caller's address space to the
+  child until it calls `exec` or `_exit` instead of copying it, and is a
+  `fork` while other threads run
+  ([USER_ADDRESS_SPACE.md](../../../../docs/kernel/USER_ADDRESS_SPACE.md#lending-the-space-vfork))
 - descriptors: `pipe`, `dup`, `dup2`, `seek`, `fcntl`; `savanxp_pread` and
   `savanxp_pwrite` (SDK 2.1), under `pread` and `pwrite`, read and write at
   an offset and leave the descriptor's own (`-ESPIPE` on a pipe or socket)

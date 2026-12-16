@@ -609,6 +609,7 @@ savanxp_program(NAME kbdtest TEST SOURCES subsystems/posix/userland/kbdtest.c)
 savanxp_program(NAME mousetest DEPENDS libsxgfx TEST LINK_PROFILE PIE SOURCES
     subsystems/posix/userland/mousetest.c)
 savanxp_program(NAME forktest TEST SOURCES subsystems/posix/userland/forktest.c)
+savanxp_program(NAME vforktest TEST SOURCES subsystems/posix/userland/vforktest.c)
 # Directorio actual: cwd, su herencia por fork y su conservacion por exec
 # (isolation slice B). El binario esta en /disk porque se reejecuta a si mismo.
 savanxp_program(NAME cwdtest TEST SOURCES subsystems/posix/userland/cwdtest.c)

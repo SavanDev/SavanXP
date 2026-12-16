@@ -148,6 +148,9 @@ cmd_fixtures() {
     clang $target -nostdlib -static -ffreestanding -fno-builtin -fno-stack-protector -O1 \
         -fuse-ld=lld -s -Wl,--build-id=none \
         -o "$f/inet" "$fixsrc/inet/inet.c"
+    clang $target -nostdlib -static -ffreestanding -fno-builtin -fno-stack-protector -O1 \
+        -fuse-ld=lld -s -Wl,--build-id=none \
+        -o "$f/vfork" "$fixsrc/vfork/vfork.c"
     for n in args tls heap clock files tools transport; do
         musl_static "$fixsrc/static/$n.c" "$f/$n"
     done
@@ -165,7 +168,7 @@ cmd_fixtures() {
         -o "$f/xclient" "$root/usr/lib/crt1.o" "$root/usr/lib/crti.o" \
         "$fixsrc/xclient/xclient.c" -L"$root/usr/lib" -lX11 -lc "$root/usr/lib/crtn.o"
     python3 "$here/check_hashes.py" --print "$f" \
-        hello startup errors regions args tls heap clock files tools transport dynamic libl4tls.so xclient
+        hello startup errors regions vfork args tls heap clock files tools transport dynamic libl4tls.so xclient
 }
 
 # strace of one command; stdout and the exit status are kept beside it.
@@ -190,6 +193,7 @@ cmd_trace() {
     trace_one startup env -i A=1 B=two /fixtures/startup x 'y z'
     trace_one errors /fixtures/errors
     trace_one regions /fixtures/regions
+    trace_one vfork /fixtures/vfork
     # An ordinary user, as the reference was taken: root in this user namespace
     # is refused setgroups, which real root is not (the fixture checks both).
     SSLX_PROFILE_UID=1000 trace_one inet /fixtures/inet /work

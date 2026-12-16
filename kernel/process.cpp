@@ -1098,6 +1098,7 @@ int complete_blocked_wait(Thread& thread, int result);
 short poll_open_file(const object::IoObject* file, short events);
 void wake_waiters_for_object(object::Header* handle_object);
 void terminate_process(Process& proc, int exit_code);
+bool give_back_lent_space(Process& child, vm::VmSpace& space);
 void destroy_io_object(object::Header* header);
 
 uint64_t now_ms() {
@@ -1498,6 +1499,32 @@ bool inherit_all_handles(process::Process& child, const process::Process& parent
     return true;
 }
 
+// The child of a vfork is done with the space it borrowed: `space` (the one
+// it ran on) goes back to the lender, whose thread resumes with the child's
+// pid. The lender is found by its parked thread, not by pid alone, so a pid
+// reused meanwhile never receives a space. False when the lender ended in
+// the meantime: `space` then stays where it was, for the caller to dispose
+// of as a space of its own.
+bool give_back_lent_space(process::Process& child, vm::VmSpace& space) {
+    const uint32_t lender_pid = child.vfork_lender;
+    if (lender_pid == 0) {
+        return false;
+    }
+    child.vfork_lender = 0;
+    for (process::Thread& thread : used_thread_slots()) {
+        if (thread.state != process::State::blocked_wait || thread.wait_reason != process::WaitReason::vfork ||
+            thread.waiting_for_pid != child.pid || thread.process->pid != lender_pid) {
+            continue;
+        }
+        thread.process->address_space = space;
+        space = {};
+        process::detail::proc_log("proc: vfork space back to pid=%u from pid=%u\n", lender_pid, child.pid);
+        complete_blocked_wait(thread, static_cast<int>(child.pid));
+        return true;
+    }
+    return false;
+}
+
 void terminate_process(process::Process& proc, int exit_code) {
     if (proc.idle || proc.life != process::Lifecycle::alive) {
         return;
@@ -1531,6 +1558,10 @@ void terminate_process(process::Process& proc, int exit_code) {
     if (deferred) {
         return;
     }
+
+    // Running on a lent space: it goes back now, not at the reap, because the
+    // lender waits for it. A lender that ended leaves it here for the reap.
+    (void)give_back_lent_space(proc, proc.address_space);
 
     const uint32_t exiting_pid = proc.pid;
     process::detail::proc_log("proc: terminate pid=%u status=%d\n", proc.pid, exit_code);
@@ -1960,9 +1991,14 @@ sx_status image_failure_errno(process::ImageFailure failure) {
     return SX_EIO;
 }
 
-// fork copies the calling thread only: the child is a process with one
-// thread, resuming where the caller made the call (THREADS_ROADMAP.md).
-process::Process* fork_process(process::Thread& parent_thread, const process::SavedContext& parent_context, Thread** child_main) {
+namespace {
+
+// fork and vfork alike, but for the address space: fork gives the child a
+// copy, vfork lends it the parent's own (lend). Either way the child is a
+// process with one thread, resuming where the caller made the call
+// (THREADS_ROADMAP.md).
+process::Process* make_child(process::Thread& parent_thread, const process::SavedContext& parent_context,
+                             process::Thread** child_main, bool lend) {
     process::Process& parent = *parent_thread.process;
     process::Process* child = detail::allocate_process_slot(false);
     if (child == nullptr) {
@@ -1977,7 +2013,9 @@ process::Process* fork_process(process::Thread& parent_thread, const process::Sa
     // sabe que hay un cwd dentro.
     process::copy_subsystem_state(*child, parent);
 
-    if (!vm::clone_address_space(parent.address_space, child->address_space)) {
+    // A lent space moves last, once nothing below can fail: a failure would
+    // otherwise release the parent's own space with the child.
+    if (!lend && !vm::clone_address_space(parent.address_space, child->address_space)) {
         process::free_subsystem_state(*child);
         detail::reset_process_slot(*child);
         return nullptr;
@@ -2014,9 +2052,38 @@ process::Process* fork_process(process::Thread& parent_thread, const process::Sa
     memcpy(child_context, &parent_context, sizeof(*child_context));
     child_context->rax = 0;
     child_thread->context = child_context;
+    if (lend) {
+        // A move, whatever the size of the space: nothing is walked or copied.
+        child->address_space = parent.address_space;
+        parent.address_space = {};
+        child->vfork_lender = parent.pid;
+    }
     if (child_main) *child_main = child_thread;
-    detail::proc_log("proc: fork parent=%u child=%u\n", parent.pid, child->pid);
+    detail::proc_log("proc: %s parent=%u child=%u\n", lend ? "vfork" : "fork", parent.pid, child->pid);
     return child;
+}
+
+} // namespace
+
+process::Process* fork_process(process::Thread& parent_thread, const process::SavedContext& parent_context, Thread** child_main) {
+    return make_child(parent_thread, parent_context, child_main, false);
+}
+
+// docs/kernel/USER_ADDRESS_SPACE.md, "Lending the space: vfork".
+int vfork_process(process::Thread& parent_thread, const process::SavedContext& parent_context, Thread** child_main) {
+    // Other threads run on the space: it cannot be lent away from them.
+    if (live_thread_count(*parent_thread.process) > 1) {
+        return negative_error(SX_EAGAIN);
+    }
+    process::Process* const child = make_child(parent_thread, parent_context, child_main, true);
+    if (child == nullptr) {
+        return negative_error(SX_ENOMEM);
+    }
+    clear_wait_state(parent_thread);
+    parent_thread.wait_reason = process::WaitReason::vfork;
+    parent_thread.waiting_for_pid = child->pid;
+    parent_thread.state = process::State::blocked_wait;
+    return process::kBlockedResult;
 }
 
 bool prepare_exec_image(
@@ -2100,7 +2167,10 @@ bool prepare_exec_image(
 
     vm::VmSpace old_space = proc.address_space;
     proc.address_space = new_space;
-    vm::destroy_address_space(old_space);
+    // A space lent by vfork goes back to its lender instead of being destroyed.
+    if (!process::detail::give_back_lent_space(proc, old_space)) {
+        vm::destroy_address_space(old_space);
+    }
     // El exec reemplaza la imagen: el subsistema pasa a ser el del binario nuevo.
     proc.subsystem_id = linux_launch != nullptr ? subsystem::Id::linux
         : load_result.os_abi == elf::kOsAbiNative ? subsystem::Id::native : subsystem::Id::posix;

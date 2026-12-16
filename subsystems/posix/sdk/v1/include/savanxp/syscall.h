@@ -169,6 +169,13 @@ enum savanxp_syscall_number {
      * device, -EINVAL for a negative offset. */
     SAVANXP_SYS_PREAD = 89,
     SAVANXP_SYS_PWRITE = 90,
+    /* VFORK(): the child runs on the caller's address space, lent to it, and
+     * the caller resumes with the child's pid once the child calls exec or
+     * ends (docs/kernel/USER_ADDRESS_SPACE.md, "Lending the space").
+     * -EAGAIN when the caller has other live threads; the runtime then
+     * forks. Only callable from assembly that keeps nothing on the stack
+     * across it: the child shares that stack (sx_vfork in posix.c). */
+    SAVANXP_SYS_VFORK = 91,
 };
 enum savanxp_identity_field {
     SAVANXP_IDENTITY_UID = 0,

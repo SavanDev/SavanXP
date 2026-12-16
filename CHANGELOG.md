@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **`vfork` lends the address space instead of copying it**, for Linux programs (call 58) and POSIX
+  (`vfork`, `SAVANXP_SYS_VFORK`, SDK 2.1): the parent waits until the child calls `execve` or ends.
+  A process with other threads gets a `fork`. Asserted by the Linux `vfork` fixture and `vforktest`.
 - **POSIX `lseek` and the `stat` family carry 64-bit offsets and sizes (SDK 2.1).** `struct stat`'s `st_size` is an
   `off_t`, filled by the new `SAVANXP_SYS_STAT64`/`FSTAT64` (`savanxp_stat64`, `savanxp_fstat64`); the older `STAT` and
   `STAT_EX` answer `EOVERFLOW` for a file past 4 GiB - 1. Programs already installed keep working.

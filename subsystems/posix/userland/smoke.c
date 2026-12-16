@@ -393,6 +393,7 @@ static void cleanup_smoke_directory(void) {
 
 int main(void) {
     const char* forktest_argv[] = {"/bin/forktest", 0};
+    const char* vforktest_argv[] = {"/bin/vforktest", 0};
     const char* cwdtest_argv[] = {"/bin/cwdtest", 0};
     const char* idtest_argv[] = {"/bin/idtest", 0};
     const char* smptest_argv[] = {"/bin/smptest", 0};
@@ -461,6 +462,7 @@ int main(void) {
     puts_out("SMOKE START\n");
 
     if (!file_exists("/bin/forktest") ||
+        !file_exists("/bin/vforktest") ||
         !file_exists("/bin/smptest") ||
         !file_exists("/bin/polltest") ||
         !file_exists("/bin/sigtest") ||
@@ -505,6 +507,8 @@ int main(void) {
     }
 
     if (!run_and_expect("/bin/forktest", forktest_argv, 1, 0) ||
+        /* vfork lends the space; with threads it copies (USER_ADDRESS_SPACE.md). */
+        !run_and_expect("/bin/vforktest", vforktest_argv, 1, 0) ||
         /* cwd, herencia por fork y conservacion por exec (isolation slice B). */
         !run_and_expect("/bin/cwdtest", cwdtest_argv, 1, 0) ||
         /* Identities and the VFS permission check (USERS_AND_PERMISSIONS.md, phase 2). */
