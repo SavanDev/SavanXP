@@ -358,11 +358,23 @@ by. `tools/sxfs_sync.py` gives mode 0755 to every file under `system/linux/`
 that is executable on the build host, which is how the build leaves the
 fixtures. The references next to them stay 0644.
 
+**BusyBox applets by name.** BusyBox picks the applet from `argv[0]`, so
+`tools/linux_applets.py` gives the guest one relative symbolic link per applet
+(`/bin/ls`, `/usr/bin/wc`), from the list of the pinned Alpine minirootfs
+(`subsystems/linux/profile/busybox-applets.txt`). The build links them to
+`/bin/busybox.static` in an image with the test apps, and the xterm stage to
+`/bin/busybox`; whichever ran last decides the target. A link never replaces a
+real file (`/usr/bin/wget` stays GNU Wget's once it is installed), and SxFS v2
+images get none. A link says the applet exists, not that SSLX has every call it
+makes.
+
 **L3, `linux-tools`.** The unmodified Alpine BusyBox static executable from
 L0 is checked by SHA-256 before staging, and `linuxtest --tools` compares
 `echo`, `cat`, `ls -1`, `pwd`, `wc` and `mkdir -p` against Linux's bytes and
 exit codes. Standard error is captured too, including `cat` on a missing
-path. No shell is part of this profile. The prepared tree and listing flags
+path. `echo`, `cat` and `wc` run again by name through their links, and
+`ls -1` from `sh -c` with `PATH=/bin:/usr/bin`, against the same references.
+The prepared tree and listing flags
 avoid unstable inode, timestamp, owner and ordering fields; no output is
 normalized. `pwd` has its own Linux reference taken at `/`, SSLX's initial
 working directory, rather than L0's `/work`.

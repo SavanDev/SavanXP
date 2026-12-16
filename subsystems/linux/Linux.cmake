@@ -193,7 +193,9 @@ if(EXISTS "${SAVANXP_LINUX_MUSL_ROOT}/bin/busybox.static")
         list(APPEND SAVANXP_LINUX_COPY_COMMANDS
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${SAVANXP_DISKFS_ROOT}/system/linux/bin"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${SAVANXP_LINUX_MUSL_ROOT}/bin/busybox.static" "${SAVANXP_DISKFS_ROOT}/system/linux/bin/")
+                "${SAVANXP_LINUX_MUSL_ROOT}/bin/busybox.static" "${SAVANXP_DISKFS_ROOT}/system/linux/bin/"
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/linux_applets.py"
+                --root "${SAVANXP_DISKFS_ROOT}/system/linux" --target bin/busybox.static)
         foreach(case IN ITEMS echo cat ls pwd-root wc mkdir cat-missing)
             list(APPEND SAVANXP_LINUX_COPY_COMMANDS
                 COMMAND "${CMAKE_COMMAND}" -E copy_if_different

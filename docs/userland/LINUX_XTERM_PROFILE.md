@@ -363,8 +363,8 @@ ran as an external command and returned `Linux`. The binaries were not
 modified; they were staged in the guest tree for this test. The shell
 is Alpine BusyBox `1.37.0-r31` (x86-64, SHA-256
 `01a989eb4d1d04b0d146c790ac536abd88f374ec74a2e110c58910b840d42045`),
-installed as a regular file at both `/bin/sh` and `/bin/busybox` because
-the guest filesystem has no symlinks. Neither executable is built into
+installed as a regular file at both `/bin/sh` and `/bin/busybox` (the guest
+filesystem had no symlinks then). Neither executable is built into
 or bundled by this change.
 
 With those binaries and the xterm runtime closure installed, launch from
@@ -438,6 +438,8 @@ The setup checks the minirootfs and APK hashes before copying only the needed
 files, without running any package scripts. The stage checks every source
 against `profile/xterm-runtime.json`, copies
 the exact ELF files and writes regular files for soname paths and `/bin/sh`.
+It also links the BusyBox applets by name
+([LINUX.md](LINUX.md#how-it-is-tested)), so the shell runs `ls` as `ls`.
 It also stages the minirootfs `/etc/passwd` and `/etc/group`, so xterm's
 child takes Alpine's real path: running as root with a passwd entry, it
 calls `initgroups` before the shell, and fails the launch if that fails.

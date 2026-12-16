@@ -357,6 +357,13 @@ static int tools(void) {
     char *echo[] = {"/bin/busybox.static", "echo", "hello", "world"}; run("bb-echo", echo, 4);
     char *cat[] = {"/bin/busybox.static", "cat", "/work/tree/a/f.txt"}; run("bb-cat", cat, 3);
     char *ls[] = {"/bin/busybox.static", "ls", "-1", "/work/tree", "/work/tree/a"}; run("bb-ls", ls, 5);
+    /* The applets by name, through their links to the same BusyBox. */
+    char *link_echo[] = {"/bin/echo", "hello", "world"}; run("bb-echo", link_echo, 3);
+    char *link_cat[] = {"/bin/cat", "/work/tree/a/f.txt"}; run("bb-cat", link_cat, 2);
+    char *link_wc[] = {"/usr/bin/wc", "/work/tree/a/f.txt"}; run("bb-wc", link_wc, 2);
+    /* And from a shell, which finds them in PATH: the case that needs them. */
+    char *shell[] = {"-e", "PATH=/bin:/usr/bin", "/bin/sh", "-c", "ls -1 /work/tree /work/tree/a"};
+    run("bb-ls", shell, 5);
     char *pwd[] = {"/bin/busybox.static", "pwd"}; run("bb-pwd-root", pwd, 2);
     char *wc[] = {"/bin/busybox.static", "wc", "/work/tree/a/f.txt"}; run("bb-wc", wc, 3);
     char *mkdir[] = {"/bin/busybox.static", "mkdir", "-p", "/work/tree/new/deeper"}; run("bb-mkdir", mkdir, 4);

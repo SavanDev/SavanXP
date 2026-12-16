@@ -178,10 +178,14 @@ codes as on v2, so build scripts drive either format alike.
 
 - `apply` takes the v2 manifest (`mkdir`, `file`, `owner`) plus
   `symlink <path>\t<target>` and `link <path>\t<existing path>` (a hard
-  link). It runs as one batch, which the library
+  link), and `symlink-if-free`, a `symlink` that keeps a file or folder it
+  finds at the path. A `file` on a symbolic link replaces the link and does
+  not write through it. It runs as one batch, which the library
   commits in pieces as it grows. Missing parents are created, a `file` on an
   existing file replaces its contents, and new inodes get the owner and
   permissions of `sxfs_ownership.h`, as on v2. Out of space is exit code 3.
+- `tools/sxfs_sync.py` installs a symbolic link of its source tree with
+  `symlink-if-free`, and leaves links out of a v2 image, which has none.
 - `extract` writes symbolic links as host links, and its owner lines carry
   the type bits, so `apply` of the extracted tree rebuilds the same one.
 - `check` runs the validator (`libsxfs3/sxfs3_validator.c`) over a private

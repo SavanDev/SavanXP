@@ -54,8 +54,9 @@ def manifest_for(source: Path) -> tuple[str, set[str]]:
 
     for relative, path in entries:
         if path.is_symlink():
-            raise SystemExit(f"sxfs: symlinks are not supported: {path}")
-        if path.is_dir():
+            # A link never costs the image a file it already has there.
+            lines.append(f"symlink-if-free\t{relative}\t{os.readlink(path)}")
+        elif path.is_dir():
             lines.append(f"mkdir\t{relative}")
         elif path.is_file():
             lines.append(f"file\t{relative}\t{path}")
@@ -380,6 +381,15 @@ def image_is_v3(image: Path) -> bool:
     return len(head) == 12 and head[:8] == b"SXFS\0\0\0\0" and int.from_bytes(head[8:12], "little") == 3
 
 
+def without_links(manifest: str) -> str:
+    """SxFS v2 has no symbolic links: its manifest goes without them."""
+    lines = manifest.splitlines(keepends=True)
+    kept = [line for line in lines if not line.startswith("symlink-if-free\t")]
+    if len(kept) != len(lines):
+        print(f"sxfs: SxFS v2 image, {len(lines) - len(kept)} symbolic links left out", flush=True)
+    return "".join(kept)
+
+
 def create_format(fmt: str) -> list[str]:
     """sxfs-cli create's format flag: v3 unless asked for v2."""
     return ["--v3"] if fmt == "v3" else []
@@ -479,6 +489,8 @@ def sync_image(args: argparse.Namespace, image: Path, source: Path, cli: Path) -
 
     manifest, produced = manifest_for(source)
     retired = retired_counterparts(produced)
+    if not (image_is_v3(image) if image.exists() else args.format == "v3"):
+        manifest = without_links(manifest)
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", prefix="savanxp-sxfs-", suffix=".manifest", delete=False
     ) as handle:

@@ -12,7 +12,7 @@ changes not released yet; each released version has its own file in
   `off_t`, filled by the new `SAVANXP_SYS_STAT64`/`FSTAT64` (`savanxp_stat64`, `savanxp_fstat64`); the older `STAT` and
   `STAT_EX` answer `EOVERFLOW` for a file past 4 GiB - 1. Programs already installed keep working.
 - **`sxfs-cli` reads and writes SxFS v3 images.** `sxfs-cli create --v3` formats one; `info`, `apply` (with new
-  `symlink` and `link` operations), `extract`, `rm`, `check` and `recover` detect a v3 image and work on it alike.
+  `symlink`, `symlink-if-free` and `link` operations), `extract`, `rm`, `check` and `recover` detect a v3 image and work on it alike.
   See [`docs/fs/LIBSXFS3.md`](docs/fs/LIBSXFS3.md).
 - **SxFS v3 volumes mount read-only and writable, the root included** (`sxfs3` driver; "SxFS v3" in Disk Management):
   power-cut recovery, files past 4 GiB, unlinked files kept while open, hard links as one file under every name.
@@ -28,6 +28,8 @@ changes not released yet; each released version has its own file in
 - **Reads and writes at a position that leave a handle's offset alone:** SUN's `sxn_read_at` and `sxn_write_at`, POSIX's
   `pread` and `pwrite` (SDK 2.1), Linux's `pread64`, `pwrite64` and `pwritev2`; `-ESPIPE` on a pipe, socket or device. See
   [`docs/kernel/KERNEL_NATIVE_API.md`](docs/kernel/KERNEL_NATIVE_API.md#slice-38-reading-and-writing-at-a-position).
+- **BusyBox's applets run by name in the Linux guest tree** (`ls`, not `busybox ls`): symbolic links made by
+  `tools/linux_applets.py` on SxFS v3, which `tools/sxfs_sync.py` now installs without replacing a real file.
 - **Linux programs can create a file exclusively with `O_CREAT | O_EXCL`:** `-EEXIST` when the name exists, a directory
   or a dangling link included, where SSLX refused the flag with `-EINVAL`.
 - **The kernel checks the order its locks are taken in:** every spinlock has a rank, and a core that takes one while

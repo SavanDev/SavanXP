@@ -18,6 +18,8 @@ import sys
 import tarfile
 import tempfile
 
+from linux_applets import link_applets
+
 REPO = Path(__file__).resolve().parent.parent
 MANIFEST = REPO / "subsystems/linux/profile/xterm-runtime.json"
 HTTPS_MANIFEST = MANIFEST.with_name("wget-https-runtime.json")
@@ -76,7 +78,8 @@ def verify_image(image: Path, cli: Path, https: bool = False, python: bool = Fal
                        stdout=subprocess.DEVNULL)
         if not (root / GUEST / "usr/bin/xterm").exists():
             return False
-        if https and not (root / GUEST / "usr/bin/wget").exists():
+        wget = root / GUEST / "usr/bin/wget"  # BusyBox's applet link is not GNU Wget
+        if https and (wget.is_symlink() or not wget.exists()):
             return False
         if python and not (root / GUEST / "usr/bin/python3").exists():
             return False
@@ -174,6 +177,7 @@ def main() -> int:
             if len(rows) != tree["files"] or tree_digest(rows) != tree["sha256"]:
                 parser.error(f"missing or unpinned Alpine runtime tree: {source}")
             shutil.copytree(source, stage / GUEST / tree["path"])
+        link_applets(stage / GUEST, "bin/busybox")
         subprocess.run([sys.executable, str(REPO / "tools/sxfs_sync.py"),
                         "--image", str(args.image), "--cli", str(args.cli),
                         "--source", str(stage)], check=True)

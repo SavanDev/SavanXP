@@ -167,6 +167,28 @@ def main() -> int:
             raise RuntimeError("rm of a full directory removed something")
         run([cli, "recover", image])
 
+        # symlink-if-free keeps a file it finds; a file takes a link's place
+        # without writing through it.
+        links = root / "links.img"
+        run([cli, "create", "--v3", links, 65536])
+        (root / "old").write_bytes(b"old\n")
+        (root / "new").write_bytes(b"new\n")
+        (root / "links.txt").write_text(
+            f"file\tbin/real\t{root / 'old'}\nfile\tbin/box\t{root / 'old'}\n"
+            "symlink-if-free\tbin/real\tbox\nsymlink-if-free\tbin/applet\tbox\n"
+            "symlink-if-free\tbin/other\tbox\n")
+        run([cli, "apply", links, root / "links.txt"])
+        (root / "links2.txt").write_text(f"file\tbin/other\t{root / 'new'}\n")
+        run([cli, "apply", links, root / "links2.txt"])
+        linked = root / "linked"
+        run([cli, "extract", links, linked])
+        got = tree_of(linked)
+        old = hashlib.sha256(b"old\n").hexdigest()
+        wanted = {"bin/real": old, "bin/box": old, "bin/applet": "link:box",
+                  "bin/other": hashlib.sha256(b"new\n").hexdigest()}
+        if {key: got.get(key) for key in wanted} != wanted:
+            raise RuntimeError(f"symlink-if-free or a file over a link:\n{got}")
+
         # A full volume: exit 3, and the image stays valid.
         full = root / "full.img"
         run([cli, "create", "--v3", full, 32768])

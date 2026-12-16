@@ -10,7 +10,9 @@
  *                                         512 bytes, a multiple of 8)
  *   info    <image>                       the size in sectors
  *   apply   <image> <manifest>            mkdir, file, owner, and the v3-only
- *                                         symlink <path>\t<target> and
+ *                                         symlink <path>\t<target>,
+ *                                         symlink-if-free (keeps a file or
+ *                                         folder already at <path>) and
  *                                         link <path>\t<existing path>
  *   rm [-f] <image> <path>...             files, symbolic links, empty
  *                                         directories
@@ -358,6 +360,14 @@ static int path_valid(const char* relative) {
     }
 }
 
+static int create_file(struct sxfs3_volume* volume, const char* relative, uint64_t* ino) {
+    uint32_t uid;
+    uint32_t gid;
+    uint16_t mode;
+    default_owner(relative, 0, &uid, &gid, &mode);
+    return sxfs3_create(volume, relative, mode, uid, gid, ino);
+}
+
 /* Copies a host file into `relative`, creating it (and its parents) or
  * replacing the contents of an existing file. */
 static int apply_file(struct sxfs3_volume* volume, const char* relative, const char* host_path) {
@@ -376,20 +386,21 @@ static int apply_file(struct sxfs3_volume* volume, const char* relative, const c
     if (rc == SXFS3_OK) {
         struct sxfs3_stat st;
         rc = sxfs3_stat(volume, ino, &st);
-        if (rc == SXFS3_OK && sxfs3_mode_type(st.mode) != SXFS3_MODE_FILE) {
+        if (rc == SXFS3_OK && sxfs3_mode_type(st.mode) == SXFS3_MODE_SYMLINK) {
+            /* A file takes the place of a link, never the link's target. */
+            rc = sxfs3_unlink(volume, relative);
+            if (rc == SXFS3_OK) {
+                rc = create_file(volume, relative, &ino);
+            }
+        } else if (rc == SXFS3_OK && sxfs3_mode_type(st.mode) != SXFS3_MODE_FILE) {
             rc = SXFS3_ERR_EXISTS;
-        }
-        if (rc == SXFS3_OK) {
+        } else if (rc == SXFS3_OK) {
             rc = sxfs3_truncate(volume, ino, 0);
         }
     } else if (rc == SXFS3_ERR_NOT_FOUND) {
         rc = make_parents(volume, relative, 0);
         if (rc == SXFS3_OK) {
-            uint32_t uid;
-            uint32_t gid;
-            uint16_t mode;
-            default_owner(relative, 0, &uid, &gid, &mode);
-            rc = sxfs3_create(volume, relative, mode, uid, gid, &ino);
+            rc = create_file(volume, relative, &ino);
         }
     }
     uint8_t* buffer = rc == SXFS3_OK ? malloc(COPY_CHUNK) : NULL;
@@ -425,7 +436,7 @@ static int apply_file(struct sxfs3_volume* volume, const char* relative, const c
     return rc;
 }
 
-static int apply_symlink(struct sxfs3_volume* volume, const char* relative, const char* target) {
+static int apply_symlink(struct sxfs3_volume* volume, const char* relative, const char* target, int if_free) {
     uint64_t ino = 0;
     int rc = sxfs3_lookup(volume, relative, &ino);
     if (rc == SXFS3_OK) {
@@ -433,7 +444,7 @@ static int apply_symlink(struct sxfs3_volume* volume, const char* relative, cons
         struct sxfs3_stat st;
         rc = sxfs3_stat(volume, ino, &st);
         if (rc == SXFS3_OK && sxfs3_mode_type(st.mode) != SXFS3_MODE_SYMLINK) {
-            return SXFS3_ERR_EXISTS;
+            return if_free ? SXFS3_OK : SXFS3_ERR_EXISTS;
         }
         if (rc == SXFS3_OK) {
             rc = sxfs3_unlink(volume, relative);
@@ -557,7 +568,8 @@ static int cmd_apply(const char* path, const char* manifest_path) {
         if (strcmp(op, "mkdir") == 0) {
             rest = (char*)strip_root(rest);
             rc = path_valid(rest) ? make_parents(volume, rest, 1) : SXFS3_ERR_INVALID;
-        } else if (strcmp(op, "file") == 0 || strcmp(op, "symlink") == 0 || strcmp(op, "link") == 0) {
+        } else if (strcmp(op, "file") == 0 || strcmp(op, "symlink") == 0 ||
+                   strcmp(op, "symlink-if-free") == 0 || strcmp(op, "link") == 0) {
             char* second = strchr(rest, '\t');
             if (second == NULL) {
                 fprintf(stderr, "sxfs-cli: line %lu: '%s' takes <path> and a second field.\n", lineno, op);
@@ -574,7 +586,7 @@ static int cmd_apply(const char* path, const char* manifest_path) {
             } else if (op[0] == 'l') {
                 rc = apply_link(volume, rest, second + 1);
             } else {
-                rc = apply_symlink(volume, rest, second + 1);
+                rc = apply_symlink(volume, rest, second + 1, strcmp(op, "symlink-if-free") == 0);
             }
         } else if (strcmp(op, "owner") == 0) {
             char* target = NULL;
