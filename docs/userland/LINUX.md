@@ -836,7 +836,8 @@ HTTP upgrade are not tested here.
 
 ### HTTPS with Python
 
-The next consumer is the unchanged Alpine x86-64 Python `3.14.10-r2`: its
+The next consumer is the unchanged Alpine x86-64 Python `3.14.11-r0` (pinned
+first at `3.14.10-r2`, re-locked when the mirror dropped it): its
 `urllib.request` over the `ssl` module, which is OpenSSL 3.5 in the Linux
 process. `subsystems/linux/profile/python.lock` pins the packages and
 `python-runtime.json` the files: the interpreter (also copied to

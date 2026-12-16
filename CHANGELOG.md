@@ -58,6 +58,8 @@ changes not released yet; each released version has its own file in
 
 ### Changed
 
+- **The Linux Python profile pins Python 3.14.11-r0**, with `sqlite-libs` 3.54.1-r1 and `libffi` 3.8.3-r0:
+  Alpine's mirror dropped 3.14.10-r2, so `profile.sh setup` and `setup-python` failed with a 404.
 - **A clang or lld update rebuilds the Linux fixtures** and no longer fails `linux-fixture-hash-test` by
   itself: their hashes leave out `.comment`, where the tools write their version.
 - **`./build.sh update-disk` shows progress:** reading and writing the SxFS root

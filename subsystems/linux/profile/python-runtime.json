@@ -15,11 +15,11 @@
       "archive": "libssl3-3.5.10-r0.apk"
     },
     {
-      "source": "usr/lib/libffi.so.8.5.2",
+      "source": "usr/lib/libffi.so.8.5.3",
       "path": "usr/lib/libffi.so.8",
-      "sha256": "a8b3691fbda3b21390efefc8524441e356c8d385fcf046f57806d270e667d121",
+      "sha256": "14f6479ed6cba0dc1f1902f3876cd0380e5ece5c121cb919667b073f90e54eac",
       "mode": 493,
-      "archive": "libffi-3.8.2-r0.apk"
+      "archive": "libffi-3.8.3-r0.apk"
     },
     {
       "source": "usr/lib/libpanelw.so.6.6",
@@ -43,11 +43,11 @@
       "archive": "readline-8.3.3-r1.apk"
     },
     {
-      "source": "usr/lib/libsqlite3.so.3.53.4",
+      "source": "usr/lib/libsqlite3.so.3.54.1",
       "path": "usr/lib/libsqlite3.so.0",
-      "sha256": "4290ff1e86e8c9204789104aed2a2eb562d7292ed9544c5ba235759ea1ff3281",
+      "sha256": "2a0a9f55c43f4f1d1f6021a951ca02653690264352e7a0ff4d80fbe85da3ecca",
       "mode": 493,
-      "archive": "sqlite-libs-3.53.4-r0.apk"
+      "archive": "sqlite-libs-3.54.1-r1.apk"
     },
     {
       "source": "usr/lib/liblzma.so.5.8.5",
@@ -59,23 +59,23 @@
     {
       "source": "usr/lib/libpython3.14.so.1.0",
       "path": "usr/lib/libpython3.14.so.1.0",
-      "sha256": "9a76308291b55115fed81a26758761f14d3917a921acdd835acd709c3625b2b2",
+      "sha256": "9f6dea7b13d016d843f4f4dbc23b15cf6e1510e9bcdb918b8e5912e5cbb9659f",
       "mode": 493,
-      "archive": "python3-3.14.10-r2.apk"
+      "archive": "python3-3.14.11-r0.apk"
     },
     {
       "source": "usr/bin/python3.14",
       "path": "usr/bin/python3.14",
-      "sha256": "7293b0d6edcbf0177ab26148b64c6c4c99568ddee57654596faba0e3c36828e8",
+      "sha256": "8a4d1f6152d8ba664dde244cb85d8af09489a13945b170bc1c6f665ffb0a68c5",
       "mode": 493,
-      "archive": "python3-3.14.10-r2.apk"
+      "archive": "python3-3.14.11-r0.apk"
     },
     {
       "source": "usr/bin/python3.14",
       "path": "usr/bin/python3",
-      "sha256": "7293b0d6edcbf0177ab26148b64c6c4c99568ddee57654596faba0e3c36828e8",
+      "sha256": "8a4d1f6152d8ba664dde244cb85d8af09489a13945b170bc1c6f665ffb0a68c5",
       "mode": 493,
-      "archive": "python3-3.14.10-r2.apk"
+      "archive": "python3-3.14.11-r0.apk"
     }
   ],
   "trees": [
@@ -83,11 +83,11 @@
       "source": "usr/lib/python3.14",
       "path": "usr/lib/python3.14",
       "archives": [
-        "python3-3.14.10-r2.apk",
-        "python3-pycache-pyc0-3.14.10-r2.apk"
+        "python3-3.14.11-r0.apk",
+        "python3-pycache-pyc0-3.14.11-r0.apk"
       ],
       "files": 1287,
-      "sha256": "7d56cfa57ed3981614c0efcdd91e01fffd48cbdd73897cc11927a6647e4a98f7"
+      "sha256": "e536b7d36d8bd314991849c2f698bf600b5572e40ab2c359a517804b01df4826"
     }
   ]
 }

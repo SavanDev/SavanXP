@@ -190,7 +190,9 @@ cmd_trace() {
     trace_one startup env -i A=1 B=two /fixtures/startup x 'y z'
     trace_one errors /fixtures/errors
     trace_one regions /fixtures/regions
-    trace_one inet /fixtures/inet /work
+    # An ordinary user, as the reference was taken: root in this user namespace
+    # is refused setgroups, which real root is not (the fixture checks both).
+    SSLX_PROFILE_UID=1000 trace_one inet /fixtures/inet /work
     trace_one args env -i A=1 B=two /fixtures/args x 'y z'
     trace_one tls /fixtures/tls
     trace_one heap /fixtures/heap

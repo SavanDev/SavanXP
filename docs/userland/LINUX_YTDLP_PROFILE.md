@@ -110,13 +110,14 @@ one piece of kernel work the profile needs.**
 
 ## Plan
 
-1. **Y1: the Python profile again.** Alpine has replaced Python 3.14.10-r2
-   with 3.14.11-r0 and `sqlite-libs` 3.53.4-r0 with 3.54.1-r1. The pinned
-   `python3-pycache-pyc0` and `sqlite-libs` now return 404, so
-   `profile.sh setup-python` cannot run from a clean machine. Re-lock
-   `python.lock` and `python-runtime.json` to the current packages and
-   re-take the Python gate's reference results, as `LINUX_XEYES_PROFILE.md`
-   prescribes for a package the mirror drops.
+1. **Y1: the Python profile again. Done 2026-12-16.** Alpine had replaced
+   Python 3.14.10-r2 with 3.14.11-r0, `sqlite-libs` 3.53.4-r0 with 3.54.1-r1
+   and `libffi` 3.8.2-r0 with 3.8.3-r0, and the mirror returned 404 for the
+   old files. `python.lock`, `alpine.lock` and `python-runtime.json` now pin
+   the new packages (signatures checked with `apk verify`). On Alpine the
+   Python gate's command gives the reference results (1, 1, and 0 with the
+   64-byte body), with one thread and calls SSLX already answers, and
+   `linux-python-https` passes.
 2. **Y2: `vfork` without a copy.** The child runs on the parent's address
    space while the parent's thread is parked; the parent resumes when the
    child calls `execve` (which builds a new address space and leaves the
