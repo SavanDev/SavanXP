@@ -58,8 +58,8 @@ changes not released yet; each released version has its own file in
 
 ### Changed
 
-- **A clang or lld update no longer fails `linux-fixture-hash-test`** by itself: the fixture hashes leave
-  out `.comment`, where the tools write their version; a change of code or data still fails.
+- **A clang or lld update rebuilds the Linux fixtures** and no longer fails `linux-fixture-hash-test` by
+  itself: their hashes leave out `.comment`, where the tools write their version.
 - **`./build.sh update-disk` shows progress:** reading and writing the SxFS root
   and the EFI partition draw a bar with the percentage, the MiB done and the
   rate, only on a terminal.

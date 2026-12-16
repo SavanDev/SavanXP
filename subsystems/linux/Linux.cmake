@@ -13,6 +13,18 @@ set(SSLX_OUT "${CMAKE_BINARY_DIR}/linux/fixtures")
 set(SSLX_EXPECTED "${SSLX_ROOT}/profile/expected")
 file(MAKE_DIRECTORY "${SSLX_OUT}")
 
+# Every fixture depends on this file, so an updated clang or lld rebuilds them.
+# It is rewritten at configure time only when a version changes; the tools'
+# own timestamps would not do, as a package keeps the date it was built.
+execute_process(COMMAND "${CMAKE_C_COMPILER}" --version
+    OUTPUT_VARIABLE SSLX_CLANG_VERSION COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-prog-name=ld.lld
+    OUTPUT_VARIABLE SSLX_LLD OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${SSLX_LLD}" --version
+    OUTPUT_VARIABLE SSLX_LLD_VERSION COMMAND_ERROR_IS_FATAL ANY)
+set(SSLX_TOOLCHAIN "${CMAKE_BINARY_DIR}/linux/toolchain.txt")
+file(CONFIGURE OUTPUT "${SSLX_TOOLCHAIN}" CONTENT "@SSLX_CLANG_VERSION@@SSLX_LLD_VERSION@" @ONLY)
+
 set(SSLX_TARGET --target=x86_64-pc-linux-gnu)
 set(SSLX_FREESTANDING ${SSLX_TARGET} -nostdlib -static -ffreestanding -fno-builtin -fno-stack-protector -O1
     -fuse-ld=lld -s -Wl,--build-id=none)
@@ -20,55 +32,55 @@ set(SSLX_FREESTANDING ${SSLX_TARGET} -nostdlib -static -ffreestanding -fno-built
 add_custom_command(OUTPUT "${SSLX_OUT}/hello"
     COMMAND "${CMAKE_C_COMPILER}" ${SSLX_TARGET} -nostdlib -static -fuse-ld=lld -Wl,--build-id=none
             -o "${SSLX_OUT}/hello" "${SSLX_ROOT}/fixtures/hello/hello.S"
-    DEPENDS "${SSLX_ROOT}/fixtures/hello/hello.S"
+    DEPENDS "${SSLX_TOOLCHAIN}" "${SSLX_ROOT}/fixtures/hello/hello.S"
     COMMENT "Building the Linux fixture hello"
     VERBATIM)
 add_custom_command(OUTPUT "${SSLX_OUT}/startup"
     COMMAND "${CMAKE_C_COMPILER}" ${SSLX_FREESTANDING} -o "${SSLX_OUT}/startup"
             "${SSLX_ROOT}/fixtures/startup/entry.S" "${SSLX_ROOT}/fixtures/startup/startup.c"
-    DEPENDS "${SSLX_ROOT}/fixtures/startup/entry.S" "${SSLX_ROOT}/fixtures/startup/startup.c"
+    DEPENDS "${SSLX_TOOLCHAIN}" "${SSLX_ROOT}/fixtures/startup/entry.S" "${SSLX_ROOT}/fixtures/startup/startup.c"
     COMMENT "Building the Linux fixture startup"
     VERBATIM)
 add_custom_command(OUTPUT "${SSLX_OUT}/errors"
     COMMAND "${CMAKE_C_COMPILER}" ${SSLX_FREESTANDING} -o "${SSLX_OUT}/errors"
             "${SSLX_ROOT}/fixtures/errors/errors.c"
-    DEPENDS "${SSLX_ROOT}/fixtures/errors/errors.c"
+    DEPENDS "${SSLX_TOOLCHAIN}" "${SSLX_ROOT}/fixtures/errors/errors.c"
     COMMENT "Building the Linux fixture errors"
     VERBATIM)
 add_custom_command(OUTPUT "${SSLX_OUT}/regions"
     COMMAND "${CMAKE_C_COMPILER}" ${SSLX_FREESTANDING} -o "${SSLX_OUT}/regions"
             "${SSLX_ROOT}/fixtures/regions/regions.c"
-    DEPENDS "${SSLX_ROOT}/fixtures/regions/regions.c"
+    DEPENDS "${SSLX_TOOLCHAIN}" "${SSLX_ROOT}/fixtures/regions/regions.c"
     COMMENT "Building the Linux fixture regions"
     VERBATIM)
 add_custom_command(OUTPUT "${SSLX_OUT}/pty"
     COMMAND "${CMAKE_C_COMPILER}" ${SSLX_FREESTANDING} -o "${SSLX_OUT}/pty"
             "${SSLX_ROOT}/fixtures/pty/pty.c"
-    DEPENDS "${SSLX_ROOT}/fixtures/pty/pty.c"
+    DEPENDS "${SSLX_TOOLCHAIN}" "${SSLX_ROOT}/fixtures/pty/pty.c"
     COMMENT "Building the Linux fixture pty"
     VERBATIM)
 add_custom_command(OUTPUT "${SSLX_OUT}/alarm"
     COMMAND "${CMAKE_C_COMPILER}" ${SSLX_FREESTANDING} -o "${SSLX_OUT}/alarm"
             "${SSLX_ROOT}/fixtures/alarm/alarm.c"
-    DEPENDS "${SSLX_ROOT}/fixtures/alarm/alarm.c"
+    DEPENDS "${SSLX_TOOLCHAIN}" "${SSLX_ROOT}/fixtures/alarm/alarm.c"
     COMMENT "Building the Linux fixture alarm"
     VERBATIM)
 add_custom_command(OUTPUT "${SSLX_OUT}/inet"
     COMMAND "${CMAKE_C_COMPILER}" ${SSLX_FREESTANDING} -o "${SSLX_OUT}/inet"
             "${SSLX_ROOT}/fixtures/inet/inet.c"
-    DEPENDS "${SSLX_ROOT}/fixtures/inet/inet.c"
+    DEPENDS "${SSLX_TOOLCHAIN}" "${SSLX_ROOT}/fixtures/inet/inet.c"
     COMMENT "Building the Linux fixture inet"
     VERBATIM)
 add_custom_command(OUTPUT "${SSLX_OUT}/signals"
     COMMAND "${CMAKE_C_COMPILER}" ${SSLX_FREESTANDING} -o "${SSLX_OUT}/signals"
             "${SSLX_ROOT}/fixtures/signals/signals.c"
-    DEPENDS "${SSLX_ROOT}/fixtures/signals/signals.c"
+    DEPENDS "${SSLX_TOOLCHAIN}" "${SSLX_ROOT}/fixtures/signals/signals.c"
     COMMENT "Building the Linux fixture signals"
     VERBATIM)
 add_custom_command(OUTPUT "${SSLX_OUT}/process"
     COMMAND "${CMAKE_C_COMPILER}" ${SSLX_FREESTANDING} -o "${SSLX_OUT}/process"
             "${SSLX_ROOT}/fixtures/process/entry.S" "${SSLX_ROOT}/fixtures/process/process.c"
-    DEPENDS "${SSLX_ROOT}/fixtures/process/entry.S" "${SSLX_ROOT}/fixtures/process/process.c"
+    DEPENDS "${SSLX_TOOLCHAIN}" "${SSLX_ROOT}/fixtures/process/entry.S" "${SSLX_ROOT}/fixtures/process/process.c"
     COMMENT "Building the Linux process/exec fixture"
     VERBATIM)
 # Damaged copies of hello the kernel must refuse.
@@ -99,7 +111,7 @@ if(EXISTS "${SAVANXP_LINUX_MUSL_ROOT}/usr/lib/libc.a" AND EXISTS "${SAVANXP_LINU
                     -o "${SSLX_OUT}/${fixture}" "${SSLX_MUSL}/usr/lib/crt1.o" "${SSLX_MUSL}/usr/lib/crti.o"
                     "${SSLX_ROOT}/fixtures/static/${fixture}.c"
                     "${SSLX_MUSL}/usr/lib/libc.a" "${SSLX_MUSL}/usr/lib/crtn.o"
-            DEPENDS "${SSLX_ROOT}/fixtures/static/${fixture}.c" "${SSLX_MUSL}/usr/lib/libc.a"
+            DEPENDS "${SSLX_TOOLCHAIN}" "${SSLX_ROOT}/fixtures/static/${fixture}.c" "${SSLX_MUSL}/usr/lib/libc.a"
             COMMENT "Building the Linux fixture ${fixture} (static musl)"
             VERBATIM)
         list(APPEND SSLX_MUSL_FIXTURES "${fixture}")
@@ -111,14 +123,14 @@ if(EXISTS "${SAVANXP_LINUX_MUSL_ROOT}/usr/lib/libc.a" AND EXISTS "${SAVANXP_LINU
         COMMAND "${CMAKE_C_COMPILER}" ${SSLX_DYNAMIC_FLAGS} -fPIC -shared -Wl,-soname,libl4tls.so
                 -o "${SSLX_OUT}/libl4tls.so" "${SSLX_ROOT}/fixtures/dynamic/tlslib.c"
                 "${SSLX_MUSL}/usr/lib/libc.so"
-        DEPENDS "${SSLX_ROOT}/fixtures/dynamic/tlslib.c" "${SSLX_MUSL}/usr/lib/libc.so" VERBATIM)
+        DEPENDS "${SSLX_TOOLCHAIN}" "${SSLX_ROOT}/fixtures/dynamic/tlslib.c" "${SSLX_MUSL}/usr/lib/libc.so" VERBATIM)
     add_custom_command(OUTPUT "${SSLX_OUT}/dynamic"
         COMMAND "${CMAKE_C_COMPILER}" ${SSLX_DYNAMIC_FLAGS} -fPIE -pie
                 -Wl,--dynamic-linker=/lib/ld-musl-x86_64.so.1 -Wl,-z,now -Wl,-rpath,/fixtures
                 -o "${SSLX_OUT}/dynamic" "${SSLX_MUSL}/usr/lib/crt1.o" "${SSLX_MUSL}/usr/lib/crti.o"
                 "${SSLX_ROOT}/fixtures/dynamic/dynamic.c" "${SSLX_OUT}/libl4tls.so"
                 "${SSLX_MUSL}/usr/lib/libc.so" "${SSLX_MUSL}/usr/lib/crtn.o"
-        DEPENDS "${SSLX_ROOT}/fixtures/dynamic/dynamic.c" "${SSLX_OUT}/libl4tls.so" VERBATIM)
+        DEPENDS "${SSLX_TOOLCHAIN}" "${SSLX_ROOT}/fixtures/dynamic/dynamic.c" "${SSLX_OUT}/libl4tls.so" VERBATIM)
     set(SSLX_DYNAMIC_DAMAGED "${SSLX_OUT}/interp-duplicate" "${SSLX_OUT}/interp-nested" "${SSLX_OUT}/interp-unterminated")
     add_custom_command(OUTPUT ${SSLX_DYNAMIC_DAMAGED}
         COMMAND "${Python3_EXECUTABLE}" "${SSLX_ROOT}/profile/damage.py" "${SSLX_OUT}/dynamic" "${SSLX_OUT}" --dynamic
@@ -130,7 +142,7 @@ if(EXISTS "${SAVANXP_LINUX_MUSL_ROOT}/usr/lib/libc.a" AND EXISTS "${SAVANXP_LINU
                 -Wl,--dynamic-linker=/lib/ld-musl-x86_64.so.1 -Wl,-z,now
                 -o "${SSLX_OUT}/xclient" "${SSLX_MUSL}/usr/lib/crt1.o" "${SSLX_MUSL}/usr/lib/crti.o"
                 "${SSLX_ROOT}/fixtures/xclient/xclient.c" "-L${SSLX_MUSL}/usr/lib" -lX11 -lc "${SSLX_MUSL}/usr/lib/crtn.o"
-            DEPENDS "${SSLX_ROOT}/fixtures/xclient/xclient.c" "${SSLX_MUSL}/usr/lib/libX11.so" VERBATIM)
+            DEPENDS "${SSLX_TOOLCHAIN}" "${SSLX_ROOT}/fixtures/xclient/xclient.c" "${SSLX_MUSL}/usr/lib/libX11.so" VERBATIM)
         list(APPEND SSLX_MUSL_FIXTURES xclient)
     endif()
 else()
