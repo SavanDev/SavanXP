@@ -439,10 +439,14 @@ Slices, each shippable alone:
    of 1000 files listed and looked up: before, `sxn_query_path` held the
    lock up to 265-312 ms republishing a directory and 29 s of ticks were
    lost in one window; after, its longest hold is under 0.4 ms and
-   `sxn_read_directory`'s under 2.1 ms. Still unexplained: the longest
-   `sxn_write_file` while the 2000 files are made went from 7.7-8.0 ms to
-   9.1-11.9 ms, at the same mean per call; neither the trim nor the lookup
-   that misses before a create reaches 1 ms there.
+   `sxn_read_directory`'s under 2.1 ms. The longest `sxn_write_file` while
+   the 2000 files are made is libsxfs3's `sxfs3_create` under the lock, on
+   master as here (up to 6.8 ms there, 5.8 ms here); the VFS adds under
+   0.5 ms to publish, the trim under 1 ms, the lookup that misses before a
+   create under 0.3 ms. Over five runs each it was 7.1-9.1 ms on master and
+   8.0-10.3 ms here, and with the same probes 9.7 ms on master and 7.8-9.4 ms
+   here: within the spread between runs, and a cost this slice does not
+   change.
 
 **Done when:** the real VFS uses a mounted tree beyond the old 2048-node ceiling
 through a bounded cache; SxFS/FAT retain their actual format limits. Test cache
