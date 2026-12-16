@@ -309,6 +309,23 @@ under a manifest whose SHA-256 is
 `d19ad90a3ad16fe832d949b3d2cb43cc478ec7670d3b6b5ba85f763d417175f5`. The
 game data is not kept with them, only its hashes.
 
+## The C runtime: decided (2026-12-16)
+
+**As for winfile**: SSW writes `ucrtbase` from the source of its `msvcrt`,
+`vcruntime140` and `vcruntime140_1` mostly as forwarders to it, and a
+small `msvcp140`; the API set names are a table in the loader; the
+official binaries run unchanged and no Visual C++ Redistributable is
+required. The reasons and the shape, taken from Wine's, are in
+[WIN32_WINFILE_PROFILE.md](WIN32_WINFILE_PROFILE.md#the-c-runtime-decided-2026-12-16).
+
+What this profile adds to winfile's part of it, all reached in the trace:
+`fopen_s`, `fclose` and `__stdio_common_vsprintf_s`; `realloc`; `atoi`,
+`atol` and `_ltoa_s`; `rand`; `_strnicmp`, `isalnum` and `isspace`;
+`strstr` and `__RTDynamicCast` in `vcruntime140`; and the maths, which
+differs by build: `roundf` in both, the SSE2 helpers
+(`_libm_sse2_sin_precise`, `_cos_`, `_acos_`) and `floor` in the x86 one,
+`sinf`, `cosf`, `acosf` and `floorf` in the x64 one.
+
 ## Decisions this inventory left open
 
 - **Which binary**: this decompilation's 1.2 builds (x86 and x64), the XP
@@ -316,4 +333,3 @@ game data is not kept with them, only its hashes.
 - **Music.** Without a MIDI synthesizer the game runs silent of music; the
   sound effects need only wave output. The trace shows the MCI sequencer is
   the path that runs, so the MIDI stream names may wait.
-- **The C runtime and API set names**, shared with winfile.

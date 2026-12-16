@@ -95,11 +95,12 @@ What the table says:
   runtime (`vcruntime140`, `vcruntime140_1`) and the C++ library
   (`msvcp140`). SSW has only the Windows XP `msvcrt.dll`. Those DLLs are
   Microsoft redistributables: they are never copied in, so SSW would write
-  its own, as it wrote `msvcrt`. See
-  [Decisions this inventory left open](#decisions-this-inventory-left-open).
+  its own, as it wrote `msvcrt`. How is
+  [decided below](#the-c-runtime-decided-2026-12-16).
 - **The API set names need a loader rule.** Windows 10 resolves
   `api-ms-win-crt-*-l1-1-0.dll` to `ucrtbase.dll` through its API set
-  schema; SSW's loader has no such mapping.
+  schema; SSW's loader has no such mapping yet
+  ([decided below](#the-c-runtime-decided-2026-12-16)).
 
 ### What each build imports alone
 
@@ -278,9 +279,9 @@ every time.
 The Universal CRT behind the API set names ships with Windows 10, but the
 Visual C++ runtime does not: the release assumes the Visual C++ 2015-2022
 Redistributable. The trace runs with its x86 and x64 packages (14.44.35211)
-installed, which also bring `msvcp140`. On SSW, whichever way the CRT
-decision goes, `vcruntime140` (and `vcruntime140_1` for x64) is part of the
-profile, not something the user is expected to install.
+installed, which also bring `msvcp140`. On SSW these DLLs are part of the
+profile, not something the user is expected to install
+([decided below](#the-c-runtime-decided-2026-12-16)).
 
 How it was recorded:
 
@@ -365,18 +366,70 @@ outside the repository with both logs, the tracer's source and the driver
 scripts, under a manifest whose SHA-256 is
 `225026f200ad8352bb55ad88b7567dae4c543e18e39aa16ebcb8472f3f076037`.
 
+## The C runtime: decided (2026-12-16)
+
+**SSW writes its own Universal CRT, Visual C++ runtime and C++ library, and
+the profile runs the official binaries unchanged.** Building the program
+from source against SSW's `msvcrt` was the alternative; it is set aside
+because it breaks the rule that the user runs the binary they downloaded,
+and because every program built with Visual Studio 2015 or later asks for
+the same DLLs, Pinball's 1.2 builds included
+([WIN32_PINBALL_PROFILE.md](WIN32_PINBALL_PROFILE.md)). None of
+Microsoft's redistributables is copied in or required: the user does not
+install the Visual C++ Redistributable on SavanXP, as they must on a clean
+Windows 10.
+
+The shape follows Wine's, which has run the same binaries for years
+without Microsoft's files (read from Wine 11.23's DLLs on the build host):
+
+- **One source, several DLLs.** Wine builds `msvcrt`, `msvcr80` to
+  `msvcr120` and `ucrtbase` from the one C library in `dlls/msvcrt`, with
+  the differences between versions under a version constant. SSW does the
+  same with `subsystems/win32/dlls/msvcrt`: `ucrtbase` is built from it,
+  with the UCRT's own entry points (the `__stdio_common_*` family, the
+  `_initialize_*`/`_configure_*` start-up, `_crt_atexit`) and its
+  behaviour where it differs from XP's `msvcrt` written behind the version
+  test, not in a copy of the source. Wine's `ucrtbase` exports 2,488 names
+  and imports only `kernel32` and `ntdll`; SSW's starts from what the
+  traces reach.
+- **`vcruntime140` is mostly forwarders.** 53 of the 75 exports of Wine's
+  are forwarders to `ucrtbase` (`memcpy`, `_CxxThrowException`,
+  `__C_specific_handler`...), because the C++ exception support lives in
+  the shared library. SSW's `msvcrt` has the x86 part of it already
+  (`_CxxThrowException` and `__CxxFrameHandler` over the VC6 and VC8
+  tables, in `cxxexception.c`), and SSW's loader already follows
+  `DLL.Name` forwarders, so the x86 `vcruntime140` is a `.def` of
+  forwarders plus what is its own (`__CxxFrameHandler3`,
+  `_except_handler4_common`). The x64 side, `__C_specific_handler` and
+  `__CxxFrameHandler4` in `vcruntime140_1`, is new and comes with PE32+
+  ([What x64 adds](#what-x64-adds)).
+- **`msvcp140` stays small.** Wine builds it from a separate shared C++
+  library. Here only the `std::_X*` throw helpers are imported, and no
+  trace reaches them: they are written as the throws they are, and the C++
+  library grows with the first program that needs more of it.
+- **API set names are a table in the loader**, not one forwarder DLL per
+  name. Wine ships no `api-ms-win-*` files at all: an `apisetschema.dll`
+  carries the schema (`api-ms-win-crt-runtime-l1-1-0` to `ucrtbase.dll`,
+  and hundreds more), and its loader consults it when it resolves an
+  import, as Windows 10 does. SSW's loader gets the same rule at the point
+  where it looks a DLL name up (step 1 of
+  [the loader](WIN32.md#the-loader--subsystemswin32loader)): a name that
+  starts with `api-` or `ext-` is mapped through a fixed table before the
+  search, and an unknown one fails like a missing DLL. The table holds the
+  `api-ms-win-crt-*` names first and grows with the consumers.
+
+What is written first is what the traces reach, not the whole import list:
+26 of the 56 C runtime names in winfile's session and 42 of 71 in
+Pinball's, together the UCRT start-up and exit, the heap, some string and
+`stdio` calls, `rand` and the per-build maths. The rest of the imported
+names are exported as declared entry points
+([WIN32.md](WIN32.md#declared-entry-points)) until something reaches them.
+
 ## Decisions this inventory left open
 
 - **Whether winfile is the next profile**, and in what order: the x86 build
   on the existing PE32 path first, then the x64 build as the first PE32+
   consumer, is the order this document assumes.
-- **The C runtime.** SSW writes `ucrtbase` (behind the API set names),
-  `vcruntime140` and `msvcp140` itself, as it wrote `msvcrt`; or the profile
-  is a build from source against SSW's `msvcrt` instead of the official
-  binaries. The first keeps the rule that the user runs an unmodified
-  binary, and every modern Windows program will ask for the same DLLs.
-- **API set names**: a fixed table in the loader, or forwarder DLLs with
-  those names.
 - **Ordinal exports** in SSW's `.def` files, for the six functions imported
   by ordinal.
 - **Where the reference comes from.** Windows XP cannot run these builds
