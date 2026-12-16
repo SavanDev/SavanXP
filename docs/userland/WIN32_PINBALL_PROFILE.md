@@ -1,7 +1,8 @@
 # Win32 profile: Space Cadet Pinball (`SpaceCadetPinball` 1.2)
 
 > **Status: static inventory recorded (2026-12-13); run-time trace and
-> reference captures pending; no plan written, nothing implemented.** This
+> reference captures taken on Windows 10 (2026-12-16); no plan written,
+> nothing implemented.** This
 > is the W0 record of a candidate Win32 profile, taken as
 > [the profile rule](WIN32.md#profiles) asks
 > before any code. It is a candidate to follow the File Manager
@@ -225,15 +226,94 @@ So after winfile, with the CRT and PE32+ in place, this profile is mostly
 
 ## Run-time trace
 
-Pending, on the Windows 10 VM, both builds, with the user's `PINBALL.DAT`
-and sounds: start, launch a ball, play, pause, change options and the
-window size, toggle full screen, quit. The trace says which names are
-reached and which music path runs.
+Taken on 2026-12-16 on the same Windows 10 22H2 VM as winfile's trace
+(build 19045.2965, Spanish (Mexico), x64, QEMU/KVM at 1024x768), with an
+Intel HD Audio device so that `winmm` has a real wave device and MIDI
+mapper behind it. Both builds, each in a fresh boot from the same disk
+snapshot. The tracer is
+[winfile's](WIN32_WINFILE_PROFILE.md#run-time-trace): it counts the calls
+the executable makes through its import table.
+
+- **The game data** is the user's Windows XP Professional RTM (English)
+  installation: `PINBALL.DAT`, `FONT.DAT`, `table.bmp`, `wavemix.inf`, the
+  WAV files and the two MIDI files, copied next to the executable. Like the
+  program's own binaries, it stays outside the repository.
+- **The Visual C++ runtime is needed, as for winfile**: both builds import
+  `MSVCP140` and `VCRUNTIME140` (x64 also `VCRUNTIME140_1`), and run with
+  the 2015-2022 Redistributable 14.44.35211 installed.
+- **The session**, the same in both builds: start; New Game (`F2`); hold
+  the plunger (`Space`) and play with the flippers (`Z`, `M`) through a
+  ball; launch the next and pause (`F3`) and resume; turn Music on; open
+  Player Controls (`F8`) and cancel; open the Table Resolution and Window
+  submenus and turn Alternative Rendering on; maximise the window and play
+  in it; full screen (`F4`) and back; open High Scores; `Game > Exit`.
+  Both exit with code 0.
+
+### What the session reaches
+
+The x86 build reaches 191 of its 278 imports, the x64 one 193 of 283; the
+differences are the per-build maths of the import list, plus `SendMessageA`
+and `Get`/`SetWindowLongPtrA` in the x64 build. Every first call came from
+one thread, as the source says. Against what SSW lacks today:
+
+| | Missing reached | Missing not reached | Declared reached |
+| --- | --- | --- | --- |
+| `user32` | 22 of 26: the ANSI window (`RegisterClassA`, `CreateWindowExA`, `DefWindowProcA`, `GetMessageA`, `PeekMessageA`, `DispatchMessageA`, `PostMessageA`, `Get`/`SetWindowLongA`, `UnregisterClassA`, x64 `SendMessageA` and `Get`/`SetWindowLongPtrA`), `AppendMenuA`, `ChangeDisplaySettingsA`, `GetKeyNameTextA` and `W`, `MapVirtualKeyA` and `W`, `LoadCursorA`, `RegisterWindowMessageA`, `wsprintfA` | `DialogBoxIndirectParamA`, `GetWindowTextA`, `SetWindowTextA`, `WinHelpA` | `SetCursor` (`MessageBoxA` not reached) |
+| `kernel32` | 11 of 24: `OpenFile`, `_lopen`, `_lread`, `_hread`, `_lclose`, `FindResourceA`, `GetPrivateProfileIntA`, `lstrcpynA`, `InitializeSListHead`, `SetThreadUILanguage`, x86 `IsProcessorFeaturePresent` | `CreateFileA`, `CreateFileMappingA`, `MapViewOfFile`, `UnmapViewOfFile`, `CreateProcessA`, `WinExec`, `ExpandEnvironmentStringsA`, `_llseek`, `IsDebuggerPresent`, `SetThreadLocale`, the x64 unwinding trio | `SetUnhandledExceptionFilter` |
+| `gdi32` | 5 of 8: `GetLayout`, `GetSystemPaletteEntries`, `ResizePalette`, `SetPaletteEntries`, `SetSystemPaletteUse` | `CreateDIBitmap`, `CreateFontA`, `SetLayout` | all 4: `CreatePalette`, `SelectPalette`, `RealizePalette`, `SetStretchBltMode` |
+| `advapi32` | `RegCreateKeyExA`, `RegOpenKeyA`, `RegSetValueExA` | `RegQueryValueA` | |
+| `imm32` | `ImmAssociateContext` | | |
+| `winmm` | 21 of 29: all of wave output (`waveOutGetNumDevs`, `waveOutGetDevCapsA`, `waveOutOpen`, `waveOutClose`, `waveOutPrepareHeader`, `waveOutUnprepareHeader`, `waveOutWrite`, `waveOutPause`, `waveOutRestart`, `waveOutReset`, `waveOutGetPosition`), `sndPlaySoundA`, `mciSendCommandA`, all of `mmio`, `timeBeginPeriod`, `timeEndPeriod`, `timeGetTime` | the 8 MIDI stream and `midiOut` names | |
+| C runtime | 42 of 71: `memcpy`, `memmove`, `memset`, `strstr`, `__RTDynamicCast`; the UCRT start-up and exit as in winfile; `malloc`, `calloc`, `realloc`, `free`, `_set_new_mode`; `fopen_s`, `fclose`, `__stdio_common_vsprintf_s`; `atoi`, `atol`, `_ltoa_s`; `rand`; `_strnicmp`, `isalnum`, `isspace`; `roundf` and the per-build `floor`, `sin`, `cos`, `acos` | the exception helpers and frame handlers, `msvcp140`, `__stdio_common_vsscanf`, `_itoa_s`, `isdigit`, `strcpy_s`, `wcscpy_s`, `sqrt` in both forms, `__setusermatherr`, the other exit paths | |
+
+In all, 105 of the 163 missing names and 6 of the 9 declared ones are on
+the path of an ordinary game.
+
+What else the trace shows:
+
+- **Music runs through MCI, not the MIDI stream.** `mciSendCommandA` is
+  called from start-up (9 times in the x86 run, 13 in the x64 one); none
+  of the MIDI stream names is, and neither is `CreateFileMappingA`, which
+  only that path uses. The MCI sequencer is the one music path to answer,
+  and it still needs a MIDI synthesizer behind it.
+- **Sound is one wave device, written all the time.** Hundreds of
+  `waveOutWrite` calls, about a thousand `waveOutGetPosition`, and a
+  `waveOutPause`/`waveOutRestart` pair whenever the game stops and resumes;
+  `sndPlaySoundA` once or twice. The WAV files are read with `mmio`.
+- **The data file is read with the 16-bit file calls.** `PINBALL.DAT` goes
+  through `OpenFile`, `_lopen`, `_lread` and `_hread` (thousands of reads),
+  not `CreateFileA`. `wavemix.inf` is read with `GetPrivateProfileIntA`;
+  settings are written to the registry (`RegCreateKeyExA`,
+  `RegSetValueExA`).
+- **Palette calls run every frame.** `SelectPalette`, `RealizePalette`,
+  `SetStretchBltMode` and `GetLayout` about 10,000 times each in a few
+  minutes of play; the palette itself is set up once
+  (`GetSystemPaletteEntries`, `ResizePalette`, `SetPaletteEntries`,
+  `SetSystemPaletteUse`).
+- **Full screen changes the display mode.** `ChangeDisplaySettingsA` puts
+  the screen at 640x480 and back: the full-screen capture is 640x480.
+- **The dialogs are Unicode.** Player Controls and High Scores are
+  `DialogBoxParamW` with `SendDlgItemMessageW`, inside an ANSI main window;
+  `DialogBoxIndirectParamA` is not reached. The key names come from
+  `GetKeyNameText` and follow Windows' language, not the program's: the
+  English dialog shows "FLECHA ARRIBA" and "BARRA ESPACIADORA". The right
+  flipper's default key is `M`.
+- **Only 640x480 is offered** under Table Resolution with the XP data;
+  800x600 and 1024x768 are greyed out, as they need *Full Tilt!*'s data.
+- `WinHelpA`, `WinExec` and `CreateProcessA` stay unreached, as the source
+  says they would without help, a registry hook or a change of data set.
+
+The reference captures are 15 screenshots per build, one per step. They
+are kept outside the repository with both logs and the driver scripts,
+under a manifest whose SHA-256 is
+`d19ad90a3ad16fe832d949b3d2cb43cc478ec7670d3b6b5ba85f763d417175f5`. The
+game data is not kept with them, only its hashes.
 
 ## Decisions this inventory left open
 
 - **Which binary**: this decompilation's 1.2 builds (x86 and x64), the XP
   `pinball.exe` unchanged, or both.
 - **Music.** Without a MIDI synthesizer the game runs silent of music; the
-  sound effects need only wave output.
+  sound effects need only wave output. The trace shows the MCI sequencer is
+  the path that runs, so the MIDI stream names may wait.
 - **The C runtime and API set names**, shared with winfile.

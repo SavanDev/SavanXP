@@ -2537,7 +2537,7 @@ with hashes and logs, not on a window that opened once.
 | Windows XP Solitaire | Done (W6, 2026-11-13): [inventory](WIN32_SOLITAIRE_PROFILE.md), [as built](#solitaire) |
 | Windows XP WordPad | In progress: [roadmap](../roadmaps/open/WIN32_WORDPAD_ROADMAP.md), [inventory](WIN32_WORDPAD_PROFILE.md), [as built](#wordpad) |
 | File Manager (`winfile`), x86 and x64 | Candidate, inventory (2026-12-13) and Windows 10 trace (2026-12-16): [WIN32_WINFILE_PROFILE.md](WIN32_WINFILE_PROFILE.md). The first consumer of PE32+ |
-| Space Cadet Pinball decompilation 1.2, x86 and x64 | Candidate after `winfile`, inventory only (2026-12-13): [WIN32_PINBALL_PROFILE.md](WIN32_PINBALL_PROFILE.md). Adds `winmm`, palettes and ANSI windows |
+| Space Cadet Pinball decompilation 1.2, x86 and x64 | Candidate after `winfile`, inventory (2026-12-13) and Windows 10 trace (2026-12-16): [WIN32_PINBALL_PROFILE.md](WIN32_PINBALL_PROFILE.md). Adds `winmm`, palettes and ANSI windows |
 
 Other applications of the same era are candidates too; those that also use
 `cards.dll` are the cheapest.

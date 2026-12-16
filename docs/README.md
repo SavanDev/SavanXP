@@ -185,7 +185,8 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
 - [`WIN32_PINBALL_PROFILE.md`](userland/WIN32_PINBALL_PROFILE.md) — the
   static inventory of a candidate Win32 profile after winfile, the Space
   Cadet Pinball decompilation 1.2 in its x86 and x64 builds: imports against
-  what SSW exports, its ANSI windows, `winmm` sound and music, and palettes.
+  what SSW exports, its ANSI windows, `winmm` sound and music, palettes, and
+  a Windows 10 trace of what a game reaches.
 - [`LINUX.md`](userland/LINUX.md) — SSLX as built: `syscall` raises #UD with
   EFER.SCE clear, the #UD entry stub, trap dispatchers
   (`subsystem::register_trap_dispatcher`), the `linux` launcher and
