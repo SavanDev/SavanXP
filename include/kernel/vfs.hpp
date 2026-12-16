@@ -113,9 +113,17 @@ struct Vnode {
     // first lookup or listing its entries are not in the tree; then the
     // driver's populate publishes them and this is set.
     bool populated;
-    // When the directory was last looked into, on the VFS's own clock: the
-    // bounded cache gives back the ones unvisited longest first.
+    // When the entry was last found by a lookup, or the directory last
+    // looked into, on the VFS's own clock: the bounded cache gives back the
+    // ones unused longest first.
     uint32_t last_used;
+    // One of its directory's own names, published by the directory's driver
+    // (a lookup, a create, a populate); false for a mount point and for what
+    // the VFS made itself (/dev, /rescue, the directories above a mount).
+    // In a directory its driver lists (VFS-C slice 7), the other entries are
+    // listed by the VFS and the driver's names are not published to list
+    // them.
+    bool volume_entry;
     // Its last release came while a read owned storage, and waits in
     // release_deferred()'s list with that holder's reference still counted.
     Vnode* deferred_release_next;
@@ -153,6 +161,11 @@ Ownership ownership_of(const Vnode& node);
 // once: what a Linux st_ino needs. A slot given back and reused gives it to
 // another node later, as inode numbers are reused on Linux.
 uint32_t node_number(const Vnode& node);
+// A number for the file, the same through every name and, on a volume
+// whose driver numbers its files (fs::Driver::file_id), while the file
+// exists, whether or not its entry stays published: Linux's st_ino and
+// d_ino. Elsewhere it is node_number.
+uint64_t file_number(const Vnode& node);
 void set_ownership(Vnode& node, uint32_t uid, uint32_t gid, uint16_t mode);
 bool permits(const cred::Credentials& who, const Vnode& node, uint32_t want);
 // The path exists, every directory above it is searchable, and `want` is
@@ -205,6 +218,13 @@ void unpublish_device(Vnode& node);
 bool detach_subtree(const char* path, bool (*referenced)(const Vnode& node));
 
 Vnode* install_volume_file(const char* path, const fs::Driver& driver, void* data, size_t size, bool writable);
+// What a driver's lookup (fs::Driver::lookup) publishes: the entry `name` of
+// `directory`, of `type`, with no path to walk. A directory is published
+// empty, its entries looked up later; a file or a symbolic link carries
+// `data`, its size and, for a file, whether it is writable. The vnode, or
+// nullptr when the tree is full (last_error ENOSPC).
+Vnode* install_volume_entry(Vnode& directory, const char* name, NodeType type, const fs::Driver& driver, void* data,
+                            size_t size, bool writable);
 // A directory of a volume whose entries are published on demand: created (or
 // found) at `path` and stamped with `driver`, whose populate publishes what it
 // holds the first time it is looked into. A mount point too, at attach.
@@ -222,6 +242,8 @@ Vnode* publish_volume_directory(const char* path, const fs::Driver& driver);
 // the driver made the link. Returns `target`, or nullptr (last_error says
 // why: EEXIST for another file at that name, ENOSPC when the tree is full).
 Vnode* install_volume_link(const char* path, Vnode& target);
+// The same from a lookup: the entry `name` of `directory`.
+Vnode* install_volume_link(Vnode& directory, const char* name, Vnode& target);
 // A symbolic link at `path` that the driver published: `data` is its own
 // record, `target_length` the target's length (the node's size). Lookups
 // follow it; fs::Driver::read_link gives its target.
@@ -306,6 +328,31 @@ Transfer write(Vnode& node, size_t offset, const void* buffer, size_t count, boo
 // (fs::max_file_size), or INT64_MAX in memory and for a device, whose own
 // capacity is checked where bytes are stored.
 uint64_t max_file_size(const Vnode& node);
+/* --- listings a driver makes (VFS-C slice 7) -------------------------------
+ * Where a driver's read_directory puts the entries it lists, without
+ * publishing them. Storage is the VFS's. */
+class Listing {
+public:
+    Listing() : storage_(nullptr), capacity_(0) {}
+    Listing(char* storage, size_t capacity) : storage_(storage), capacity_(capacity) {}
+    // One entry; false, adding nothing, when it does not fit.
+    bool add(const char* name, size_t length, NodeType type, uint64_t id);
+    size_t count() const { return count_; }
+    void clear() {
+        used_ = 0;
+        count_ = 0;
+    }
+    // The entry at `offset` (0 for the first), and `offset` moved past it.
+    // False past the last.
+    bool take(size_t& offset, const char*& name, NodeType& type, uint64_t& id) const;
+
+private:
+    char* storage_;
+    size_t capacity_;
+    size_t used_ = 0;
+    size_t count_ = 0;
+};
+
 const Vnode* child_at(const Vnode& directory, size_t index);
 size_t child_count(const Vnode& directory);
 
@@ -322,6 +369,7 @@ size_t child_count(const Vnode& directory);
  *     be listed again under its new name.
  * Each step is O(1), where child_at walks from the start every time. The
  * directory must be held (vfs::retain) while the cursor is open. */
+struct DirBatch;
 struct DirCursor {
     Vnode* directory;
     // The slot of the next entry to look at; kCursorAtStart before the first
@@ -329,13 +377,26 @@ struct DirCursor {
     int next;
     bool open;
     DirCursor* link; // the VFS's list of open cursors
+    // A directory its driver lists (VFS-C slice 7): the entries of the tree
+    // that are not the driver's own (a mount point) come first, through
+    // `next`, then what the driver lists after the last name it gave
+    // (`batch`, on the heap while the driver's part runs).
+    bool from_driver;
+    bool has_foreign;
+    // The last entry came from the driver, or from the tree at slot `last`.
+    bool last_from_driver;
+    int last;
+    // unread_entry: the next step gives the last entry again.
+    bool replay;
+    DirBatch* batch;
 };
 constexpr int kCursorAtStart = -2;
 void open_cursor(DirCursor& cursor, Vnode& directory);
 // Safe on a cursor never opened.
 void close_cursor(DirCursor& cursor);
 // The next entry, nullptr at the end (or when the directory could not be
-// published: last_error says so).
+// listed: last_error says so). An entry its driver listed without
+// publishing it is looked up, and published, to be returned.
 const Vnode* next_entry(DirCursor& cursor);
 // The same with its result: 0 with `entry` and the name it has in the
 // directory set, 0 with nullptr at the end, or the sx_status of a failure (a
@@ -344,12 +405,31 @@ const Vnode* next_entry(DirCursor& cursor);
 int next_entry(DirCursor& cursor, const Vnode*& entry, const char*& name);
 void rewind_cursor(DirCursor& cursor);
 
+// An entry as a listing gives it, published or not (VFS-C slice 7). `name`
+// lasts until the cursor's next step.
+struct DirEntry {
+    const char* name;
+    NodeType type;
+    // file_number of what it names (Linux's d_ino).
+    uint64_t number;
+    // The object, when the entry is published; nullptr when the driver
+    // listed it without publishing it (look it up for more than this).
+    const Vnode* node;
+};
+// The next entry without publishing it: 0 with `out.name` set, 0 with
+// `out.name` nullptr at the end, or the sx_status of a failure. next_entry
+// is this plus a lookup of what is not published.
+int read_entry(DirCursor& cursor, DirEntry& out);
+// Gives back the entry the last step returned, for a caller that could not
+// take it (an undersized getdents64 buffer): the next step returns it again.
+void unread_entry(DirCursor& cursor);
+
 /* --- the bounded cache (VFS-C, docs/roadmaps/open/VFS_ROADMAP.md) ------------
- * Published volume directories are given back when slots run low: their
- * entries leave the tree (the driver is told to forget each one) and the
- * directory is published again on its next look. A directory goes only with
- * nothing under it held, and only at the entry of a system call, under the
- * kernel lock. The rule that follows for all kernel code: a Vnode pointer
+ * Published entries are given back when slots run low: single entries a
+ * driver's lookup can publish again (slice 7), then whole directories
+ * published on demand. They leave the tree (the driver is told to forget
+ * each one) and are published again on the next look. Nothing held goes,
+ * and only at the entry of a system call, under the kernel lock. The rule that follows for all kernel code: a Vnode pointer
  * kept from one system call to the next must be retained. */
 size_t free_slots();
 // Gives back the least recently looked-into directories until `target_free`

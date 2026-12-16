@@ -149,6 +149,14 @@ Rules the VFS enforces for every driver, so drivers do not repeat them:
   published with `vfs::install_volume_symlink`, and `create_symlink` makes
   one and publishes it. A driver without `create_symlink` (SxFS v2, FAT)
   answers `symlink` with `EPERM`.
+- **One name at a time** (optional): `lookup` publishes the one entry of a
+  directory it is asked for (`vfs::install_volume_entry`, no path walk),
+  `read_directory` lists the names after a given one into a `vfs::Listing`
+  without publishing them, in an order that changes to the directory do not
+  reshuffle, and `file_id` numbers a file stably. A driver with `lookup` and
+  `read_directory` has no `populate`: its directories are never published
+  whole (SxFS v3). One without them (FAT, SxFS v2) publishes a directory
+  whole the first time it is looked into.
 - **Times:** `set_mtime` records a modification time (futimens, SetFileTime);
   without it the VFS answers `EROFS`.
 - **Volume operations:** `stats` (writable, file count, total/used/free bytes),
@@ -403,16 +411,20 @@ is known, what the fix is. The SxFS side is in
   `/mnt` (the installer's target among them). SxFS holds 3 volumes at once
   (`kMaxVolumes`, about 3 MiB of kernel memory each).
 - **The published tree comes out of one pool,** 2048 nodes (`kMaxNodes`) for
-  the initramfs, `/dev` and every mounted volume together. A driver may
-  publish a directory on demand (`vfs::install_volume_directory` and
-  `fs::Driver::populate`): its entries enter the tree the first time it is
-  looked up or listed, and a failed populate is taken back so the next look
-  tries again. FAT and SxFS both do: a mount publishes its mount point only.
-  When free slots drop below 256,
-  the entry of the next system call gives back the on-demand directories
-  looked into longest ago (`vfs::trim_if_low`): their entries leave the tree,
-  the driver `forget`s each one, and the next look publishes them again.
-  Nothing under a held node goes. **A `Vnode*` kept from one system call to
+  the initramfs, `/dev` and every mounted volume together. A mount publishes
+  its mount point only. On SxFS v3 a lookup publishes the names on its way
+  and nothing else, and a listing publishes nothing: the cursor keeps the
+  last name and the driver lists what follows it (`fs::Driver::lookup`,
+  `read_directory`), so a directory of any size costs the pool what is
+  looked up in it. FAT and SxFS v2 publish a directory whole the first time
+  it is looked up or listed (`fs::Driver::populate`), and a failed populate
+  is taken back so the next look tries again. When free slots drop below
+  256, the entry of the next system call gives back single entries a lookup
+  can publish again and then whole on-demand directories, unused longest
+  first (`vfs::trim_if_low`): they leave the tree, the driver `forget`s each
+  one, and the next look publishes them again. Nothing held goes, nor a
+  directory with something under it published; a cursor holds its
+  directory but not the entries a driver lists. **A `Vnode*` kept from one system call to
   the next must be retained** (`vfs::retain`); an unretained one may point at
   a reused slot
   ([VFS_ROADMAP.md](../roadmaps/open/VFS_ROADMAP.md#vfs-c--component-resolution-and-bounded-directory-caches)).
@@ -442,6 +454,17 @@ is known, what the fix is. The SxFS side is in
   SxFS returns past 63-byte names and 255-byte relative paths).
 
 ### Semantics
+
+- **A listing of a directory its driver lists** gives the entries the VFS
+  publishes there that are not the driver's own (a mount point, `/dev` and
+  `/rescue` under `/`) first, then the driver's in its order, skipping a
+  name one of the first hides. SxFS v3's order is (name hash, name): nothing
+  present from start to end is skipped or listed twice, a name added appears
+  when it sorts after the cursor, a renamed one may appear again. Its
+  entries are listed without being published, so Linux's `d_ino` and
+  `st_ino` are `vfs::file_number` (the driver's `file_id`, with the driver's
+  place above bit 56), the same through every name of a file and across the
+  cache giving its entry back.
 
 - **Names compare by the format's rules.** The child lookup asks the
   directory's driver (`fs::Driver::same_name`) and falls back to byte for

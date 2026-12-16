@@ -6,6 +6,7 @@
 namespace vfs {
 struct Vnode;
 struct Ownership;
+class Listing;
 }
 
 /* The filesystem registry (docs/kernel/FILESYSTEMS.md), same pattern as
@@ -201,6 +202,27 @@ struct Driver {
     Status (*read_link)(vfs::Vnode& node, char* out, size_t capacity, size_t& length) = nullptr;
     Status (*create_symlink)(VolumeId volume, const char* path, const char* target, const vfs::Ownership& owner,
                              vfs::Vnode*& created) = nullptr;
+    // One name at a time (VFS-C slice 7, docs/kernel/FILESYSTEMS.md). A
+    // directory whose driver has lookup and read_directory is never
+    // published whole, and populate is not called for it.
+    //
+    // lookup publishes the entry `name` of a directory the driver published,
+    // with vfs::install_volume_entry (or vfs::install_volume_link for a
+    // second name of a file already published), and nothing else; not_found
+    // when the directory has no such name. The VFS calls it only after it
+    // found no published entry of that name.
+    Status (*lookup)(vfs::Vnode& directory, const char* name) = nullptr;
+    // Adds to `out`, in the driver's order, the entries that follow the name
+    // `after` (nullptr: from the first), without publishing them, until `out`
+    // is full (vfs::Listing::add returns false) or the directory ends. The
+    // order must not change for the names that stay when others are added
+    // or removed, so a listing resumed at a name lists each of them once.
+    Status (*read_directory)(vfs::Vnode& directory, const char* after, vfs::Listing& out) = nullptr;
+    // A number for the file a vnode the driver published is, the same for
+    // every name and while the file exists, unique among the driver's
+    // volumes and below 2^56. read_directory hands out the same number.
+    // nullptr: the VFS numbers the node by its slot.
+    uint64_t (*file_id)(const vfs::Vnode& node) = nullptr;
 };
 
 // The driver's max_file_size, with 0 read as the 32-bit default.
@@ -225,6 +247,9 @@ struct MountInfo {
 void initialize();
 
 bool register_driver(const Driver& driver);
+// The driver's place in the registry, from 0; kMaxDrivers when it is not
+// registered.
+size_t driver_index(const Driver& driver);
 
 // Tries the drivers on a device, by descending priority, and stops at the
 // first that claims it; for kRootMountPoint, only those with can_be_root.

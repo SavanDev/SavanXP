@@ -371,9 +371,15 @@ computed value, is set in an index entry whose range continues one that ends
 on the same hash, so a lookup knows to read the next leaf as well.
 
 Lookup reads at most three blocks (root, node, leaf), whatever the size of the
-directory. Enumeration order and resume cookies belong to the driver, not the
-format; the VFS's cursor needs them only once a directory is too large to
-publish ([VFS-C](../roadmaps/open/VFS_ROADMAP.md#vfs-c--component-resolution-and-bounded-directory-caches)).
+directory. Enumeration order and resume positions belong to the
+implementation, not the format. libsxfs3 lists in (name hash, name bytes)
+order and resumes after a name (`sxfs3_readdir_after`): a leaf split, the
+conversion to an index or a delete never reorders the names that stay, so a
+listing resumed at the last name it gave sees each of them once, and the
+kernel's driver lists a directory without publishing it
+([VFS-C slice 7](../roadmaps/open/VFS_ROADMAP.md#vfs-c--component-resolution-and-bounded-directory-caches)).
+Each resumed step reads the leaves of one hash group (a leaf and the ones
+continuing its last hash) and sorts their names.
 
 ## Extended attributes
 
@@ -578,7 +584,7 @@ it creates, each owned by the VFS roadmap:
 | --- | --- | --- |
 | Offsets and sizes past 4 GiB through seek, stat and the syscalls | the seek position and transfer counts return through `int`, the stat ABI is 32-bit | [VFS-A step 2](../roadmaps/open/VFS_ROADMAP.md#vfs-a--common-io-results-and-the-native-file-surface) |
 | An identity of (`ino`, `generation`), and several names per file | a vnode has one name and parent | [VFS-B](../roadmaps/open/VFS_ROADMAP.md#vfs-b--identity-references-and-safe-reclamation) |
-| Looking up one name in a directory too large to publish | `populate` publishes a whole directory into a 2048-node pool | [VFS-C](../roadmaps/open/VFS_ROADMAP.md#vfs-c--component-resolution-and-bounded-directory-caches) (a per-name lookup hook and driver cookies) |
+| Looking up one name in a directory too large to publish | done: a lookup publishes that name only, a listing publishes nothing (`fs::Driver::lookup`, `read_directory`) | [VFS-C slice 7](../roadmaps/open/VFS_ROADMAP.md#vfs-c--component-resolution-and-bounded-directory-caches) |
 | Symbolic-link traversal | none | VFS-C |
 | Per-volume memory bounded independently of the inode count | v2 reserves about 3.7 MiB per volume statically, `kMaxVolumes` 3 | the v3 driver itself: inode and block caches with explicit budgets |
 

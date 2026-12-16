@@ -96,6 +96,10 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **A directory of any size on an SxFS v3 volume lists and looks up without filling the node pool (`ENOSPC`) or holding
+  the kernel lock for its whole contents:** a lookup publishes one name and a listing none (`fs::Driver::lookup`,
+  `read_directory`, `file_id`; VFS-C slice 7), and the cache gives back single entries. Linux `st_ino` and `d_ino` are the
+  file's own stable number. See [`docs/kernel/FILESYSTEMS.md`](docs/kernel/FILESYSTEMS.md#capacity).
 - **A system installed on a USB stick no longer freezes every core while it reads its disk:** stick reads wait without the
   kernel lock, as the other disks' do (`DeviceOps::unlocked_reads`); writes stay written through. See
   [`docs/kernel/BLOCK_WRITEBACK.md`](docs/kernel/BLOCK_WRITEBACK.md#usb-sticks).

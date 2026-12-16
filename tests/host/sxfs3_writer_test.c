@@ -12,7 +12,9 @@
  *                      symbolic links up to 4095 bytes, hard links, xattrs,
  *                      renames, truncates, the orphan path
  *   writer-bigdir      one directory grown past the first index split and
- *                      past a root of depth 1, then half emptied
+ *                      past a root of depth 1, then half emptied; listed in
+ *                      (hash, name) order, resumed at every name, while
+ *                      names are added and removed (sxfs3_readdir_after)
  *   writer-multigroup  allocation spilling from group 0 into group 1
  *   writer-full        errors (full volume, existing names, non-empty
  *                      directories) leave the volume valid
@@ -914,6 +916,214 @@ static void big_name(uint32_t i, char* path) {
     sprintf(path, "/big/%s", name);
 }
 
+/* ---- listing resumed at a name (sxfs3_readdir_after, VFS-C slice 7) ---- */
+
+struct names {
+    char** v;
+    size_t count;
+    size_t capacity;
+};
+
+static void names_add(struct names* n, const char* name) {
+    if (n->count == n->capacity) {
+        n->capacity = n->capacity == 0 ? 256 : n->capacity * 2;
+        n->v = realloc(n->v, n->capacity * sizeof(*n->v));
+        if (n->v == NULL) {
+            die("out of memory");
+        }
+    }
+    n->v[n->count++] = strdup(name);
+}
+
+static void names_free(struct names* n) {
+    for (size_t i = 0; i < n->count; ++i) {
+        free(n->v[i]);
+    }
+    free(n->v);
+    memset(n, 0, sizeof(*n));
+}
+
+static int names_compare(const void* a, const void* b) {
+    return strcmp(*(char* const*)a, *(char* const*)b);
+}
+
+static void names_sort(struct names* n) {
+    qsort(n->v, n->count, sizeof(*n->v), names_compare);
+}
+
+static int names_has(const struct names* sorted, const char* name) {
+    return bsearch(&name, sorted->v, sorted->count, sizeof(*sorted->v), names_compare) != NULL;
+}
+
+static int collect_name(void* cookie, const char* name, uint32_t length, uint64_t ino, uint8_t type) {
+    (void)length;
+    (void)ino;
+    (void)type;
+    names_add((struct names*)cookie, name);
+    return 0;
+}
+
+/* Takes one name and stops: a listing resumed at every step. */
+struct one_name {
+    char name[SXFS3_MAX_NAME + 1];
+    uint32_t length;
+    int got;
+};
+
+static int take_one(void* cookie, const char* name, uint32_t length, uint64_t ino, uint8_t type) {
+    (void)ino;
+    (void)type;
+    struct one_name* one = (struct one_name*)cookie;
+    memcpy(one->name, name, length + 1u);
+    one->length = length;
+    one->got = 1;
+    return 1;
+}
+
+static uint32_t hash_of(struct sxfs3_volume* v, const char* name) {
+    return sxfs3_name_hash(sxfs3_superblock(v), name, strlen(name));
+}
+
+/* Lists `directory` one name per call, resuming at the last name. Every
+ * `every` steps `change` runs (it may add and remove names). The names come
+ * back in strictly increasing (hash, name) order unless something changed. */
+static void list_resumed(struct world* w, uint64_t directory, struct names* out, const char* what, size_t every,
+                         void (*change)(struct world* w, size_t step)) {
+    struct one_name one;
+    const char* after = NULL;
+    uint32_t after_length = 0;
+    char previous[SXFS3_MAX_NAME + 1];
+    for (size_t step = 0;; ++step) {
+        if (change != NULL && step != 0 && step % every == 0) {
+            change(w, step);
+        }
+        one.got = 0;
+        const int rc = sxfs3_readdir_after(w->v, directory, after, after_length, take_one, &one);
+        if (rc < 0) {
+            fail("%s: readdir_after -> %s", what, sxfs3_strerror(rc));
+            return;
+        }
+        if (!one.got) {
+            if (rc != 0) {
+                fail("%s: the end returned %d", what, rc);
+            }
+            return;
+        }
+        if (after != NULL) {
+            const uint32_t a = hash_of(w->v, previous);
+            const uint32_t b = hash_of(w->v, one.name);
+            if (a > b || (a == b && strcmp(previous, one.name) >= 0)) {
+                fail("%s: %.24s after %.24s is out of order", what, one.name, previous);
+                return;
+            }
+        }
+        names_add(out, one.name);
+        memcpy(previous, one.name, one.length + 1u);
+        after = previous;
+        after_length = one.length;
+    }
+}
+
+/* A listing in one walk and one resumed at every name give what
+ * sxfs3_readdir gives, each name once. */
+static void check_listing(struct world* w, const char* path, const char* what) {
+    const uint64_t directory = ino_of(w, path);
+    struct names all = {0};
+    struct names walked = {0};
+    struct names resumed = {0};
+    CHECK(sxfs3_readdir(w->v, directory, collect_name, &all));
+    CHECK(sxfs3_readdir_after(w->v, directory, NULL, 0, collect_name, &walked));
+    list_resumed(w, directory, &resumed, what, 0, NULL);
+    names_sort(&all);
+    names_sort(&walked);
+    names_sort(&resumed);
+    if (walked.count != all.count || resumed.count != all.count) {
+        fail("%s: readdir %zu names, in order %zu, resumed %zu", what, all.count, walked.count, resumed.count);
+    } else {
+        for (size_t i = 0; i < all.count; ++i) {
+            if (strcmp(all.v[i], walked.v[i]) != 0 || strcmp(all.v[i], resumed.v[i]) != 0) {
+                fail("%s: %.24s listed differently", what, all.v[i]);
+                break;
+            }
+        }
+    }
+    names_free(&all);
+    names_free(&walked);
+    names_free(&resumed);
+}
+
+/* What a listing in progress meets: names added (splitting leaves) and
+ * removed while it goes. */
+static struct names g_churn_removed;
+static uint32_t g_churn_next;
+
+static void churn(struct world* w, size_t step) {
+    char path[512];
+    for (int i = 0; i < 40; ++i) {
+        snprintf(path, sizeof(path), "/big/new-%06u-%0180u", g_churn_next, g_churn_next);
+        ++g_churn_next;
+        w_create(w, path, 0644, 0, 0);
+    }
+    /* Two of the original names, wherever the listing is. */
+    for (uint32_t k = 0; k < 2; ++k) {
+        const uint32_t i = (uint32_t)((step * 7919u + k * 104729u) % 9000u);
+        big_name(i, path);
+        uint64_t ino;
+        if (sxfs3_lookup(w->v, path, &ino) == SXFS3_OK) {
+            w_unlink(w, path);
+            names_add(&g_churn_removed, path + strlen("/big/"));
+        }
+    }
+}
+
+static void check_listing_under_change(struct world* w) {
+    const uint64_t directory = ino_of(w, "/big");
+    struct names before = {0};
+    struct names listed = {0};
+    CHECK(sxfs3_readdir(w->v, directory, collect_name, &before));
+    g_churn_next = 0;
+    list_resumed(w, directory, &listed, "writer-bigdir listing under change", 25, churn);
+    names_sort(&listed);
+    names_sort(&g_churn_removed);
+    for (size_t i = 1; i < listed.count; ++i) {
+        if (strcmp(listed.v[i - 1], listed.v[i]) == 0) {
+            fail("writer-bigdir: %.24s listed twice while the directory changed", listed.v[i]);
+            break;
+        }
+    }
+    size_t missing = 0;
+    for (size_t i = 0; i < before.count; ++i) {
+        if (!names_has(&g_churn_removed, before.v[i]) && !names_has(&listed, before.v[i])) {
+            ++missing;
+        }
+    }
+    if (missing != 0) {
+        fail("writer-bigdir: %zu names present throughout were skipped while the directory changed", missing);
+    }
+    if (g_churn_next < 1000) {
+        fail("writer-bigdir: the listing only met %u new names", g_churn_next);
+    }
+    names_free(&before);
+    names_free(&listed);
+    names_free(&g_churn_removed);
+}
+
+static void check_lookup_at(struct world* w) {
+    char path[512];
+    big_name(4, path);
+    uint64_t want;
+    CHECK(sxfs3_lookup(w->v, path, &want));
+    const char* name = path + strlen("/big/");
+    uint64_t ino = 0;
+    uint8_t type = 0;
+    CHECK(sxfs3_lookup_at(w->v, ino_of(w, "/big"), name, (uint32_t)strlen(name), &ino, &type));
+    if (ino != want || type != SXFS3_DT_FILE) {
+        fail("writer-bigdir: lookup_at found %" PRIu64 " (type %u), wanted %" PRIu64, ino, type, want);
+    }
+    EXPECT_RC(sxfs3_lookup_at(w->v, ino_of(w, "/big"), "nothing", 7, &ino, &type), SXFS3_ERR_NOT_FOUND);
+    EXPECT_RC(sxfs3_lookup_at(w->v, ino, "x", 1, &ino, &type), SXFS3_ERR_NOT_DIR);
+}
+
 static void scenario_bigdir(void) {
     struct world w;
     world_begin(&w, 16384, 0);
@@ -949,6 +1159,8 @@ static void scenario_bigdir(void) {
             fail("writer-bigdir: /big has %" PRIu64 " blocks, flags %u", st.size / BS, st.flags);
         }
     }
+    check_listing(&w, "/big", "writer-bigdir");
+    check_lookup_at(&w);
     /* Every name is found; then every other one goes. */
     for (uint32_t i = 0; i < count; ++i) {
         big_name(i, path);
@@ -965,6 +1177,9 @@ static void scenario_bigdir(void) {
         snprintf(path, sizeof(path), "/big/%s", collision_a);
         w_unlink(&w, path);
     }
+    check_listing(&w, "/big", "writer-bigdir after deletes");
+    check_listing_under_change(&w);
+    check_listing(&w, "/big", "writer-bigdir after the churn");
     EXPECT_RC(sxfs3_rmdir(w.v, "/big"), SXFS3_ERR_NOT_EMPTY);
     verify(&w, "writer-bigdir");
     world_end(&w);
@@ -1058,6 +1273,7 @@ static void scenario_collide(void) {
             w_unlink(&w, path);
         }
     }
+    check_listing(&w, "/same", "writer-collide");
     verify(&w, "writer-collide");
     world_end(&w);
 }

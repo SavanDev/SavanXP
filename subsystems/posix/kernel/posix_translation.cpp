@@ -913,15 +913,17 @@ int readdir_node(process::Process& proc, uint64_t fd, uint64_t user_buffer, size
         return sx::negative_error(SAVANXP_EINVAL);
     }
 
-    const vfs::Vnode* child = nullptr;
-    const char* child_name = nullptr;
-    const int listed = vfs::next_entry(file->cursor, child, child_name);
-    if (child == nullptr) {
+    // A name is all this call gives: the entry is not published to list it
+    // (VFS-C slice 7).
+    vfs::DirEntry entry = {};
+    const int listed = vfs::read_entry(file->cursor, entry);
+    if (entry.name == nullptr) {
         if (listed != 0) return -listed;
         char zero = '\0';
         (void)write_to_process_memory(proc, user_buffer, &zero, 1);
         return 0;
     }
+    const char* child_name = entry.name;
 
     const size_t length = strlen(child_name);
     const size_t to_copy = length < (capacity - 1) ? length : (capacity - 1);
