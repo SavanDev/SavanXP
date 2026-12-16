@@ -1,8 +1,8 @@
 # Win32 profile: Windows File Manager (`winfile`)
 
 > **Status: static inventory recorded (2026-12-13); run-time trace and
-> reference captures pending (Windows 10 VM); no plan written, nothing
-> implemented.** This is the W0 record of a candidate third Win32 profile,
+> reference captures taken on Windows 10 (2026-12-16); no plan written,
+> nothing implemented.** This is the W0 record of a candidate third Win32 profile,
 > taken as
 > [the profile rule](WIN32.md#profiles) asks
 > before any code. Unlike Solitaire and WordPad, the program is open source
@@ -181,7 +181,8 @@ checks the result and disables the feature when it is absent.
 | `GetFileVersionInfo*` | `version` | the Properties dialog (also a load-time import) |
 
 `Wow64DisableWow64FsRedirection` is the one place the program knows about
-WoW64: the x86 build asks for it, and works without it.
+WoW64. Both builds ask for it and call it around every directory read (the
+trace below), the x64 one too, where it does nothing; both work without it.
 
 ## Threads
 
@@ -267,13 +268,102 @@ the reference: they are what a user runs.
 
 ## Run-time trace
 
-Pending. The plan, as for the earlier profiles: run both official builds on
-Windows 10 (x64, which also runs the x86 one under WoW64) with an API trace,
-through a recorded session (start, browse a tree, open a directory window,
-copy and delete a file, rename, search, properties, change the view, quit),
-and record which of the names above are reached, and which DLLs the
-`LoadLibrary` calls of the previous section find. The same session gives the
-reference captures.
+Taken on 2026-12-16 on Windows 10 22H2 (build 19045.2965, Spanish
+(Mexico), x64) under QEMU/KVM at 1024x768, both official builds, each in a
+fresh boot from the same disk snapshot, so the settings file starts empty
+every time.
+
+**Neither build starts on a clean Windows 10.** The loader stops with
+`VCRUNTIME140.dll` not found; the x64 build also needs `VCRUNTIME140_1.dll`.
+The Universal CRT behind the API set names ships with Windows 10, but the
+Visual C++ runtime does not: the release assumes the Visual C++ 2015-2022
+Redistributable. The trace runs with its x86 and x64 packages (14.44.35211)
+installed, which also bring `msvcp140`. On SSW, whichever way the CRT
+decision goes, `vcruntime140` (and `vcruntime140_1` for x64) is part of the
+profile, not something the user is expected to install.
+
+How it was recorded:
+
+- A tracer of our own, not a third-party tool: a DLL queued as an APC on
+  the suspended main thread, so it loads after the static imports are
+  bound and before the entry point. It replaces every import address slot
+  of `Winfile.exe` with a stub that counts the call and logs the first one
+  (time and thread), and wraps `GetProcAddress`, `LoadLibrary*` and
+  `GetModuleHandle*` to log what is asked for and what is found. A pointer
+  returned by `GetProcAddress` is wrapped too, so the names of the
+  previous section are counted like imports.
+- It records the calls `Winfile.exe` makes into other DLLs, nothing else:
+  not the calls among system DLLs, not window messages.
+- The session, the same in both builds: start; maximise; open a window on
+  `C:` and walk the tree to a test directory; copy a file into a
+  subdirectory (`F8`); delete it with confirmation; rename another
+  (`File > Rename`); search for `*.txt` under the test directory; open the
+  Properties of a result; switch to All File Details and Sort by Size;
+  `Options > Font` and a new size; `File > Exit`. Both exit with code 0.
+
+### What the session reaches
+
+The x86 build reaches 249 of its 367 static imports, the x64 one 251 of
+372. The difference is the import list itself (above) plus
+`ExtractIconExW` and `DrawIconEx`, which the x64 build called once at
+start-up on the main thread and the x86 one did not, for a reason this
+trace does not show. Against what SSW lacks today:
+
+| | Missing reached | Missing not reached | Declared reached |
+| --- | --- | --- | --- |
+| `user32` | 10 of 15: `CharLowerW`, `CharUpperBuffW`, `DrawFrameControl`, `DrawIconEx` (x64), `GetDoubleClickTime`, `GetWindowLongPtrW` and `SetWindowLongPtrW` (x64), `InternalGetWindowText`, `RegisterClassA`, `SetWindowsHookW` | `DragObject`, `DrawIcon`, `GetClassNameA`, `InsertMenuA`, `IsWindowUnicode` | 6 of 8: `DefFrameProcW`, `DefMDIChildProcW`, `DestroyIcon`, `SetCursor`, `TranslateMDISysAccel`, `wvsprintfW` |
+| `kernel32` | 12 of 29: `CompareFileTime`, `CopyFileExW`, `FindCloseChangeNotification`, `FindFirstChangeNotificationW`, `FindFirstFileExW`, `GetDiskFreeSpaceExW`, `GetDriveTypeW`, `GetEnvironmentVariableW`, `GetNumberFormatW`, `GetVersionExW`, `InitializeSListHead`, `IsProcessorFeaturePresent` (x86) | the other 17, among them the x64 unwinding trio: no exception was raised | 5 of 12: `GetPrivateProfileIntW`, `GetPrivateProfileStringW`, `SetFileAttributesW`, `SetUnhandledExceptionFilter`, `WritePrivateProfileStringW` |
+| `gdi32` | `CreateDIBitmap`, `GetLayout` | `SetLayout` | |
+| `advapi32` | `RegEnumKeyW`, `RegOpenKeyW` | the other 4 | (`RegDeleteKeyW` not reached) |
+| `shell32` | `ExtractIconExW` (x64), #42 `IsLFNDriveW`, #66 `IsNetDrive` | `SHFormatDrive`, `ShellExecuteW` | |
+| `shlwapi` | `StrCpyNW`, `StrRChrW` | the other 5 | |
+| `comctl32` | all 4, both ordinals included | | |
+| `version`, `oleaut32` | none | all | |
+| C runtime | 26 of 56: `memcpy`, `memmove`, `memset`, `wcsrchr`; the start-up and exit of the UCRT (`_set_app_type`, `_configure_narrow_argv`, `_initialize_narrow_environment`, `_get_narrow_winmain_command_line`, `_initterm`, `_initterm_e`, `_crt_atexit`, `exit`; x86 `_controlfp_s`); `malloc`, `calloc`, `free`, `_set_new_mode`; `tolower`, `wcscpy_s`, `wcsncat_s`, `wcsncpy_s`, `wcstok_s`, `_wcslwr_s`; `__p__commode`, `_set_fmode`; `_configthreadlocale` | the exception helpers and frame handlers, `msvcp140`, `__stdio_common_vswprintf*`, `_wcsicmp`, `strcmp`, `wcsncmp`, `_callnewh`, `__setusermatherr`, the other exit paths | |
+
+In all, 61 of the 130 missing names and 11 of the 21 declared ones are on
+the path of an ordinary session. The ordinals are on it: the loader needs
+ordinal exports for `comctl32` and `shell32` from the first window.
+
+What else the trace shows:
+
+- **File > Properties is the shell's property sheet.** On Windows 10 it is
+  one `ShellExecuteExW` call (the Spanish "Propiedades de" sheet with its
+  General, Security, Details and Previous Versions tabs), not a dialog of
+  the program's own; `version` is not reached. On SSW that verb needs an
+  answer of its own: a property sheet SSW draws, or the program's older
+  dialog.
+- **The Go To index walks the whole drive at start-up.** With "Create Goto
+  Index on Launch" on, the default, a background thread enumerates all of
+  `C:` from the first second: `FindFirstFileExW` 41,289 times in the x86
+  run and 57,386 in the x64 one, each directory read inside a
+  `Wow64DisableWow64FsRedirection`/`Wow64RevertWow64FsRedirection` pair
+  (about 300,000 and 400,000 pairs), with hundreds of thousands of
+  `malloc`, `free` and `memcpy` calls and millions of `tolower`. On SSW that
+  is a start-up walk of the whole SxFS tree through `winhost`, and a load
+  test of the directory calls under the kernel lock.
+- **Eight threads** ran the program's code in each run, the main one and
+  the background ones of [Threads](#threads), the Go To walker among them.
+- **What is loaded at run time, and from where.** `GetModuleHandleW` of
+  `kernel32` and `ntdll`, then `LoadLibraryW` with full paths under
+  `C:\Windows\system32\`: `UxTheme.dll`, `mpr.dll`, `Ntshrui.dll` and
+  `acledit.dll` within the first second, `comdlg32.dll` for the font
+  dialog. All found, in both builds. Of the 23 names resolved
+  with `GetProcAddress`, 9 are called: the WoW64 pair,
+  `RtlSetProcessPlaceholderCompatibilityMode`, `WNetOpenEnumW`,
+  `WNetEnumResourceW`, `WNetCloseEnum`, `WNetGetDirectoryTypeW`,
+  `FMExtensionProcW` and `ChooseFontW`. `SetWindowTheme`,
+  `CreateSymbolicLinkW`, the locale pair, `ShowShareFolderUI` and
+  `GetOpenFileNameW` are resolved and not called in this session.
+- **The UI language follows the program, the shell follows Windows.**
+  File Manager's own menus and dialogs are in English in a Spanish Windows;
+  the font dialog's style names and the property sheet are in Spanish.
+
+The reference captures are 20 screenshots per build, one per step of the
+session, plus the loader's error without the redistributable. They are kept
+outside the repository with both logs, the tracer's source and the driver
+scripts, under a manifest whose SHA-256 is
+`225026f200ad8352bb55ad88b7567dae4c543e18e39aa16ebcb8472f3f076037`.
 
 ## Decisions this inventory left open
 
@@ -290,4 +380,5 @@ reference captures.
 - **Ordinal exports** in SSW's `.def` files, for the six functions imported
   by ordinal.
 - **Where the reference comes from.** Windows XP cannot run these builds
-  (subsystem 6.0, UCRT); the reference is Windows 10.
+  (subsystem 6.0, UCRT); the reference is Windows 10, taken on 2026-12-16
+  ([Run-time trace](#run-time-trace)).

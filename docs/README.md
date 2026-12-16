@@ -180,7 +180,8 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
 - [`WIN32_WINFILE_PROFILE.md`](userland/WIN32_WINFILE_PROFILE.md) — the
   static inventory of a candidate third Win32 profile, the open-source File
   Manager (`winfile`) in its x86 and x64 builds: imports against what SSW
-  exports, the Universal CRT it needs, its threads, and what PE32+ adds.
+  exports, the Universal CRT it needs, its threads, what PE32+ adds, and a
+  Windows 10 trace of what a session reaches.
 - [`WIN32_PINBALL_PROFILE.md`](userland/WIN32_PINBALL_PROFILE.md) — the
   static inventory of a candidate Win32 profile after winfile, the Space
   Cadet Pinball decompilation 1.2 in its x86 and x64 builds: imports against
