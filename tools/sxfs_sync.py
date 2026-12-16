@@ -16,6 +16,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from block_device import claim, configured_sudo, device_identity, geometry, write_at
+from progress import Progress
 
 VOLUME_LIMIT = 1 << 30
 TRANSFER_SIZE = 1 << 20
@@ -534,9 +535,9 @@ def read_device(fd: int, length: int, offset: int) -> bytes:
     return data
 
 
-def write_volume(fd: int, image: Path, base: int = 0) -> None:
+def write_volume(fd: int, image: Path, base: int = 0, label: str = "writing") -> None:
     """Write image at byte base of fd, only where it differs, verifying each write."""
-    with image.open("rb") as desired:
+    with image.open("rb") as desired, Progress(label, image.stat().st_size) as progress:
         offset = base
         while data := desired.read(TRANSFER_SIZE):
             if read_device(fd, len(data), offset) != data:
@@ -544,7 +545,20 @@ def write_volume(fd: int, image: Path, base: int = 0) -> None:
                 if read_device(fd, len(data), offset) != data:
                     raise OSError(f"verification failed at offset {offset}")
             offset += len(data)
-    os.fsync(fd)
+            progress.advance(len(data))
+        os.fsync(fd)
+
+
+def read_volume(fd: int, length: int, base: int, destination: Path, label: str = "reading") -> None:
+    """Copy length bytes at byte base of fd into a new file, leaving zero blocks as holes."""
+    with destination.open("xb") as backup, Progress(label, length) as progress:
+        for offset in range(0, length, TRANSFER_SIZE):
+            data = read_device(fd, min(length - offset, TRANSFER_SIZE), base + offset)
+            if data != bytes(len(data)):
+                backup.seek(offset)
+                backup.write(data)
+            progress.advance(len(data))
+        backup.truncate(length)
 
 
 def sync_block_volume(args: argparse.Namespace, device: Path, fd: int, capacity: int,
@@ -556,13 +570,7 @@ def sync_block_volume(args: argparse.Namespace, device: Path, fd: int, capacity:
     retain_backup = False
     try:
         length = min(capacity, VOLUME_LIMIT)
-        with original.open("xb") as backup:
-            for offset in range(0, length, TRANSFER_SIZE):
-                data = read_device(fd, min(length - offset, TRANSFER_SIZE), base + offset)
-                if data != bytes(len(data)):
-                    backup.seek(offset)
-                    backup.write(data)
-            backup.truncate(length)
+        read_volume(fd, length, base, original, "sxfs: reading the root")
         sectors = image_total_sectors(cli, original)
         if sectors is None:
             print(f"sxfs: {device} must contain an existing raw SxFS volume", file=sys.stderr)
@@ -583,10 +591,10 @@ def sync_block_volume(args: argparse.Namespace, device: Path, fd: int, capacity:
         retain_backup = True
         print(f"sxfs: updating {device}. Recovery image: {original}", flush=True)
         try:
-            write_volume(fd, candidate, base)
+            write_volume(fd, candidate, base, "sxfs: writing the root")
         except (OSError, KeyboardInterrupt) as error:
             print(f"sxfs: write failed on {device}: {error}. Restoring the original volume.", file=sys.stderr)
-            write_volume(fd, original, base)
+            write_volume(fd, original, base, "sxfs: restoring the root")
             retain_backup = False
             return 1
         retain_backup = False

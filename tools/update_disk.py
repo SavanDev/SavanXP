@@ -77,13 +77,12 @@ def read_layout(fd: int, capacity: int) -> Layout:
 def write_esp(fd: int, work: Path) -> None:
     """Replace the EFI partition, putting the previous one back if a write fails."""
     original = work / "esp-before.img"
-    with original.open("xb") as backup:
-        backup.write(sxfs_sync.read_device(fd, ESP_MIB * MIB, ESP_START))
+    sxfs_sync.read_volume(fd, ESP_MIB * MIB, ESP_START, original, "update-disk: reading the EFI partition")
     try:
-        sxfs_sync.write_volume(fd, work / "esp.img", ESP_START)
+        sxfs_sync.write_volume(fd, work / "esp.img", ESP_START, "update-disk: writing the EFI partition")
     except (OSError, KeyboardInterrupt) as error:
         print(f"update-disk: writing the EFI partition failed: {error}. Restoring it.", file=sys.stderr)
-        sxfs_sync.write_volume(fd, original, ESP_START)
+        sxfs_sync.write_volume(fd, original, ESP_START, "update-disk: restoring the EFI partition")
         raise OSError("the EFI partition was restored but the root is already updated; "
                       "run update-disk again before booting this disk") from error
 

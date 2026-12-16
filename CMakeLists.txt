@@ -1784,6 +1784,9 @@ add_dependencies(savanxp_tests savanxp_gpt_image savanxp_fat_image)
 add_test(NAME prepare-disk-test
     COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/tests/host/prepare_disk_test.py" --tools "${SAVANXP_TOOLS_ROOT}")
+add_test(NAME progress-test
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_SOURCE_DIR}/tests/host/progress_test.py" --tools "${CMAKE_SOURCE_DIR}/tools")
 add_test(NAME sxfs-compaction-test
     COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/tests/host/sxfs_compaction_test.py"

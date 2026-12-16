@@ -56,6 +56,9 @@ changes not released yet; each released version has its own file in
 
 ### Changed
 
+- **`./build.sh update-disk` shows progress:** reading and writing the SxFS root
+  and the EFI partition draw a bar with the percentage, the MiB done and the
+  rate, only on a terminal.
 - **Doom keeps any decimal value in its configuration files.** `default.cfg` and
   `doomgenericdoom.cfg` are read and written with the C library (`sscanf`, `%f`,
   `atof`) instead of a table that only knew 0, 0.5, 1 and 2.

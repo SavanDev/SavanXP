@@ -221,6 +221,10 @@ image synchronizer through validation, writes and any rollback.
 4. Then it rewrites the EFI partition, putting the previous one back if that
    write fails.
 
+On a terminal, reading and writing the root and the EFI partition each draw a
+progress bar (`tools/progress.py`) with the percentage, the MiB done and the
+rate; redirected to a file or a pipe, the output is the same as without it.
+
 The root is written before the boot files, so an update stopped between the two
 leaves the previous kernel booting the new system files. `update-disk` says so
 when it happens; run it again before booting that disk. A file the base tree no

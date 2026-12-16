@@ -134,11 +134,11 @@ def check_port_writes(cli: Path, root: Path, capacity: int, work: Path) -> None:
         before = root.read_bytes()
         write_volume = sxfs_sync.write_volume
 
-        def write_then_fail(fd: int, image: Path, base: int = 0) -> None:
+        def write_then_fail(fd: int, image: Path, base: int = 0, label: str = "writing") -> None:
             if image.name == "candidate.img":
                 os.pwrite(fd, bytes(512), base)
                 raise OSError("injected write failure")
-            write_volume(fd, image, base)
+            write_volume(fd, image, base, label)
 
         with patch.object(sxfs_sync, "write_volume", side_effect=write_then_fail):
             assert sxfs_sync.sync_block_volume(args, disk, fd, capacity, stage, cli, recovery) == 1
