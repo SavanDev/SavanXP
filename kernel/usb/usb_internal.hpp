@@ -224,6 +224,12 @@ void register_rndis_driver();
 void register_storage_driver();
 void register_hub_driver();
 const ClassDriver& storage_class_driver();
+// A read of a USB stick is waiting for it without the kernel lock
+// (block::unlocked_read_context). Its core drives the controllers alone until
+// it ends: their event rings are drained by whoever waits, and their transfer
+// state is not locked. Code under the kernel lock that would touch a
+// controller (poll, service, a network transmit) does nothing meanwhile.
+bool storage_reading_unlocked();
 
 // The core (usb.cpp).
 bool register_class_driver(const ClassDriver& driver);

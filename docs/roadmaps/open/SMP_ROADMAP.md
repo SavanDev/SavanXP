@@ -1466,6 +1466,49 @@ first").
 The power-off path's reliance on the lock is answered in the same slice,
 not after it.
 
+<a id="usb-sticks"></a>**USB sticks read outside the lock too (2026-12-16).** A
+root on a USB stick (Ryzen 5 1600, 12 cores, `usb0p2` from
+`./build.sh prepare-disk`, Build 1228) held the kernel lock 187 ms and 3.6 s in
+`SXN_SYS_READ`, 1.5 s in a POSIX read, about 145 ms on each Linux `execve`
+and 410 ms in `SXN_SYS_SECTION_OPEN_RANGE`, with `wait` at 35-59% of 12
+cores and ticks lost. `umass` writes through (`deferred_writes = false`, so a
+pulled stick loses at most the write in flight), and only disks that queue
+their writes took the read path that waits without the lock. That path is no
+longer tied to the writeback queue: `DeviceOps::unlocked_reads` gives it to a
+disk that writes through, and `umass` sets it
+([BLOCK_WRITEBACK.md](../../kernel/BLOCK_WRITEBACK.md#reads-outside-the-kernel-lock)).
+
+- *What had to be kept off the controller.* Bulk-Only polls the host
+  controller to completion and needs nothing the lock guards, but the BSP's
+  tick drains the same xHCI event ring (`input::poll` → `usb::poll`), and the
+  RNDIS link submits bulk transfers from the network stack. While a stick's
+  read waits (`block::unlocked_read_context()` names one of its disks,
+  `usb::storage_reading_unlocked`), `usb::poll`, `usb::service` and RNDIS's
+  transmit and receive do nothing; the reading core's own wait drains the
+  events, and the HID reports and port changes it records are taken once the
+  read ends. USB input waits at most one stick read, as it did when the read
+  held the lock.
+- *Measured* on 2026-12-16 under KVM, 4 cores, the stick image from
+  `prepare-disk` as a `usb-storage` on xHCI and the only disk, the core
+  `smoke` program as the load, three runs side by side for each kernel. The
+  smoke's busy window:
+
+  | Kernel | `held` | `wait` of 4 cores | Longest hold | Ticks lost | Boot window lost |
+  | --- | --- | --- | --- | --- | --- |
+  | Before (3e767220) | 18% | 6-8% | 12.5-26.4 ms, `SPAWN` or `SECTION_CREATE` | 92-128 ms | 19-22% |
+  | After | 16-17% | 4-5% | 11.3-14.5 ms, `SECTION_CREATE`, `SYNC` or `UNLINK` | 69-95 ms | 8-10% |
+
+  `SXN_SYS_SECTION_OPEN_RANGE` (36-48 ms a window, up to 11 ms a call) and
+  `SAVANXP_SYS_SPAWN` (up to 26 ms) left the `top held` line. QEMU's stick
+  answers in microseconds; the metal run above is where the difference is
+  hundreds of milliseconds, and it is owed
+  ([POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52), K-9).
+- *Left: writes to a stick still wait under the lock.* A write-through goes
+  to the driver from `write_cached` with the lock held, and so do flushes.
+  The piece to build is the same wait for a write that comes from a system
+  call (the write owning storage as a read does), or deferred writes with a
+  removal that reports the records it drops; either is K-9.
+
 **5.3 — leaf locks. Done (2026-12-12); started by decision ([the verdict](#verdict-not-yet-for-the-split-now-for-storage)).** `physical_memory`, `heap`, and the console with the
 system log each get a lock of their own, still taken under the kernel lock,
 where they never wait. They buy nothing by themselves; they are what lets any

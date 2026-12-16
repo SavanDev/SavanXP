@@ -87,6 +87,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **A system installed on a USB stick no longer freezes every core while it reads its disk:** stick reads wait without the
+  kernel lock, as the other disks' do (`DeviceOps::unlocked_reads`); writes stay written through. See
+  [`docs/kernel/BLOCK_WRITEBACK.md`](docs/kernel/BLOCK_WRITEBACK.md#usb-sticks).
 - **`./build.sh iso` works again on a development image that carries Half-Life
   data.** The LiveCD leaves out the paths in `SAVANXP_ISO_EXCLUDE` (default
   `games/xash3d/valve`), and a volume that does not fit names its largest folders.

@@ -51,6 +51,13 @@ struct DeviceOps {
     // forwards to another (a partition) or is memory (a ramdisk) leaves it
     // false and is written through.
     bool deferred_writes;
+    // A disk that writes through but may still be read without the kernel
+    // lock, the way a disk with deferred_writes is (read() below): a USB
+    // stick, which can be pulled out and so keeps no writes in memory. Its
+    // driver must touch nothing the kernel lock guards while it waits, and
+    // keep everything else off its hardware meanwhile
+    // (unlocked_read_context()).
+    bool unlocked_reads = false;
 };
 
 // Driver de almacenamiento. A diferencia de display y audio, aca NO se elige un
@@ -130,6 +137,11 @@ bool read(size_t index, uint32_t lba, uint32_t sector_count, void* buffer);
 using UnlockedWait = bool (*)(void (*work)(void* context), void* context);
 void set_unlocked_wait(UnlockedWait wait);
 bool waiting_unlocked();
+// The DeviceOps context of the disk such a read is waiting for, or nullptr
+// when no read waits without the lock. A driver that shares its hardware
+// with code still running under the lock (USB) keeps that code off it while
+// this names one of its disks.
+const void* unlocked_read_context();
 // Durable write: on the medium when it returns (write_cached + flush + sync).
 bool write(size_t index, uint32_t lba, uint32_t sector_count, const void* buffer);
 // Write that may land in any order relative to other writes until the next

@@ -192,7 +192,10 @@ A read that misses the cache waits for its disk too, and before SMP slice 5.2
 it did so with the kernel lock held, so every core stopped for the length of
 the device command. Now a read of a disk that queues its writes waits without
 the lock when it comes from a system call on an SMP machine; elsewhere (boot,
-the tick, one core) it waits under it as before.
+the tick, one core) it waits under it as before. A disk that writes through
+may ask for the same with `DeviceOps::unlocked_reads`: a USB stick does
+([below](#usb-sticks)). Such a disk gets no read cache and its writes still
+reach the driver under the lock.
 
 - **The read owns storage while it waits.** `block::read` asks the kernel
   (`block::set_unlocked_wait`, installed by `process.cpp`), which releases the
@@ -231,8 +234,7 @@ the tick, one core) it waits under it as before.
   device data afterwards is the one its device read saw. If the kernel refuses
   to wait here, the prepared command is dropped and its records stay queued.
   A partition forwards to its disk's read, which does all this; only disks
-  with `deferred_writes` take this path, the same drivers the writeback runs
-  without the lock.
+  with `deferred_writes` or `unlocked_reads` take this path.
 - **What became visible.** A thread is `ready` from `allocate_thread`, before
   its creator gives it a context; a spawn that waits for its image in that gap
   let another core resume a thread with no context. `runnable_here` now
@@ -241,6 +243,29 @@ the tick, one core) it waits under it as before.
   a relationship with a process that has no runnable thread yet, which is
   what keeps that gap harmless. A spawn's start directory is set once the
   child can run, so its lookup reads under the lock (`set_spawn_directory`).
+
+### USB sticks
+
+`umass` writes through: a stick can be pulled out, and writes held in memory
+would be lost with it ([REMOVABLE_MEDIA_ROADMAP.md](../roadmaps/open/REMOVABLE_MEDIA_ROADMAP.md)).
+Its reads take the path above all the same (`unlocked_reads`), since a root on
+a stick read under the lock for hundreds of milliseconds at a time on real
+hardware ([SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md#usb-sticks)).
+
+- **The reading core drives the controllers alone.** Bulk-Only waits by
+  polling the host controller, and the wait drains the controller's events,
+  the HID reports and port changes of other devices included, whose callbacks
+  only record them. Nothing else may touch a controller meanwhile: their
+  event rings and transfer state have no lock. So while
+  `block::unlocked_read_context()` names a stick (`usb::storage_reading_unlocked`),
+  the tick's `usb::poll`, the idle's `usb::service` and RNDIS's transmit and
+  receive do nothing, and pick up what was recorded once the read ends.
+- **Removal during the read** is seen by the transfer, which fails or times
+  out and returns an error; the detach itself runs from `usb::service`, after
+  the read.
+- **Writes** go to the stick from `write_cached` under the lock, as before;
+  moving them out is item K-9 of
+  [POLISH_ROADMAP.md](../roadmaps/open/POLISH_ROADMAP.md#2-the-kernel-lock-slice-52).
 
 ## Failure
 
@@ -279,7 +304,8 @@ drain, a step split around its device wait (the tick leaving it alone, a
 read settling it, a failure in it stopping the queue, a second idle core leaving
 it running), a read waiting without the lock (owning storage, no command begun
 meanwhile, the queue laid over the device data, a command another core ran
-completed afterwards, the kernel refusing), a read carrying one command when a
+completed afterwards, the kernel refusing), a written-through stick read
+without the lock and left out of the cache, a read carrying one command when a
 sync waits, and the read cache: repeated reads that do not reach the disk, a
 queued write seen through the cache before and after it lands, large reads and writes
 bypassing it, the slots a partition shares with its disk, and a new device at

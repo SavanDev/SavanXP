@@ -114,6 +114,12 @@ bool defers(const Device& device) {
     return device.ops->deferred_writes;
 }
 
+// A disk whose reads wait without the kernel lock: every one that queues its
+// writes, and a written-through one that asks for it (a USB stick).
+bool reads_unlocked(const Device& device) {
+    return defers(device) || device.ops->unlocked_reads;
+}
+
 // --- Read cache ---------------------------------------------------------
 //
 // Small reads of a physical disk (a directory block, an ELF header, 64 bytes
@@ -255,6 +261,8 @@ uint64_t g_command_sequence = 0;
 // begun meanwhile, so the one it waited for is the last before its own.
 block::UnlockedWait g_unlocked_wait = nullptr;
 bool g_reading_unlocked = false;
+// The context of the disk that read waits for (unlocked_read_context).
+const void* g_unlocked_read_context = nullptr;
 // The newest durability frontier a caller asked to wait for.
 uint64_t g_wanted_ticket = 0;
 
@@ -648,8 +656,9 @@ bool drain_wanted() {
         (g_wanted_ticket > g_completed_ticket || g_clock_ms - g_queue_head->queued_ms >= kMaxAgeMs);
 }
 
-// The device read of a disk that queues its writes: without the kernel lock
-// when the kernel allows it here, under it otherwise. Without the lock it
+// The device read of a disk that queues its writes, or asks for unlocked
+// reads: without the kernel lock when the kernel allows it here, under it
+// otherwise. Without the lock it
 // carries one writeback command first when the queue must move: no idle or
 // tick steps while a read owns storage, so back-to-back reads would stop it.
 bool read_device(const Device& device, uint32_t lba, uint32_t sector_count, void* buffer) {
@@ -661,7 +670,9 @@ bool read_device(const Device& device, uint32_t lba, uint32_t sector_count, void
             job.command_ours = prepare() == Prepared::command;
         }
         g_reading_unlocked = true;
+        g_unlocked_read_context = device.context;
         const bool waited = g_unlocked_wait(run_unlocked_read, &job);
+        g_unlocked_read_context = nullptr;
         g_reading_unlocked = false;
         if (waited) {
             // A command that finished meanwhile is completed here if the core
@@ -688,6 +699,10 @@ bool waiting_unlocked() {
     return g_reading_unlocked;
 }
 
+const void* unlocked_read_context() {
+    return g_reading_unlocked ? g_unlocked_read_context : nullptr;
+}
+
 bool read(size_t index, uint32_t lba, uint32_t sector_count, void* buffer) {
     Device* device = nullptr;
     if (!device_for_index(index, device) ||
@@ -710,7 +725,7 @@ bool read(size_t index, uint32_t lba, uint32_t sector_count, void* buffer) {
         }
         ++g_cache_stats.misses;
     }
-    if (!defers(*device)) {
+    if (!reads_unlocked(*device)) {
         // A partition forwards to its disk's read, which settles and waits
         // for the disk itself; a ramdisk shares nothing with a disk command.
         if (!device->ops->read(device->context, lba, sector_count, buffer)) {

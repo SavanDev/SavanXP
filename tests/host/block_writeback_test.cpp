@@ -11,7 +11,9 @@
  *   - sync() drains and flushes; write() is durable;
  *   - the queue never holds more than its budget;
  *   - a failed background write stops the queue instead of skipping ahead;
- *   - partitions and memory devices are written through.
+ *   - partitions and memory devices are written through;
+ *   - a written-through disk with unlocked_reads (a USB stick) is read
+ *     without the kernel lock, naming itself while it waits.
  */
 
 #include <stdarg.h>
@@ -651,6 +653,55 @@ void case_read_outside_the_lock() {
     (void)drain();
 }
 
+// A USB stick: written through, read without the kernel lock.
+FakeDisk g_stick = {};
+const void* g_context_seen = nullptr;
+const block::DeviceOps kStickOps = {&fake_read, &fake_write, &fake_flush, /*deferred_writes=*/false,
+                                    /*unlocked_reads=*/true};
+
+bool stick_wait(void (*work)(void*), void* context) {
+    if (!g_fake_wait.allow) {
+        return false;
+    }
+    ++g_fake_wait.calls;
+    g_fake_wait.saw_owner = block::waiting_unlocked();
+    g_context_seen = block::unlocked_read_context();
+    work(context);
+    return true;
+}
+
+void case_stick_reads_outside_the_lock() {
+    printf("case: a written-through stick is read without the kernel lock\n");
+    reset();
+    g_stick.image = static_cast<uint8_t*>(calloc(kSectors, kSectorSize));
+    const size_t stick = block::register_device(kStickOps, &g_stick, kSectors, true, "usb0");
+    check(stick != block::kInvalidDevice, "the stick is registered");
+    block::set_unlocked_wait(&stick_wait);
+    g_fake_wait = {};
+    uint8_t data[kSectorSize];
+    uint8_t back[kSectorSize];
+    fill(data, 0x71);
+    check(block::write_cached(stick, 5, 1, data) && g_stick.event_count == 1 && sector_is(g_stick.image, 5, 0x71) &&
+              !block::writeback_pending(),
+          "its write goes straight to the device, nothing queued");
+    check(g_fake_wait.calls == 0, "and does not wait without the lock");
+    check(block::read(stick, 5, 1, back) && g_fake_wait.calls == 1 && sector_is(back, 0, 0x71),
+          "a read goes through the kernel's wait");
+    check(g_fake_wait.saw_owner && g_context_seen == &g_stick, "owning storage, and naming the stick it waits for");
+    check(!block::waiting_unlocked() && block::unlocked_read_context() == nullptr, "and gives both back");
+    const size_t reads = g_stick.reads;
+    check(block::read(stick, 5, 1, back) && g_stick.reads == reads + 1, "a small read is not cached: a stick can go");
+    g_fake_wait = {};
+    g_fake_wait.allow = false;
+    check(block::read(stick, 5, 1, back) && g_fake_wait.calls == 0 && sector_is(back, 0, 0x71),
+          "where the kernel says no, it reads under the lock");
+    g_fake_wait = {};
+    check(block::read(1, 0, 1, back) && g_fake_wait.calls == 0, "memory is still read directly");
+    block::set_unlocked_wait(nullptr);
+    free(g_stick.image);
+    g_stick = {};
+}
+
 } // namespace
 
 int main() {
@@ -672,6 +723,7 @@ int main() {
     case_read_cache_is_coherent();
     case_step_outside_the_lock();
     case_read_outside_the_lock();
+    case_stick_reads_outside_the_lock();
     {
         reset();
         uint8_t data[256*kSectorSize]; fill(data,0x39,256);

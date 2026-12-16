@@ -300,7 +300,9 @@ bool service() {
 }
 
 void poll_receive() {
-    if (!g_link.up) {
+    // While a stick's read owns the controllers its wait may complete our
+    // transfers; what arrived is taken next time.
+    if (!g_link.up || storage_reading_unlocked()) {
         return;
     }
     for (unsigned budget = 0; budget < 16 && g_link.rx_remaining; ++budget) {
@@ -325,7 +327,7 @@ void poll_receive() {
 }
 
 bool transmit(const void* frame, size_t length) {
-    if (!g_link.up || g_link.tx_pending || g_link.tx_stalled) {
+    if (!g_link.up || g_link.tx_pending || g_link.tx_stalled || storage_reading_unlocked()) {
         return false;
     }
     uint8_t packet[rndis::kPacketHeader + rndis::kMaxFrame + 1];

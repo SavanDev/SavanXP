@@ -233,11 +233,15 @@ bool flush_op(void* context) {
 
 // Written through: a stick can be pulled out, and writes held back in memory
 // would be lost with it (and would keep its block device from going away).
+// Read without the kernel lock all the same: Bulk-Only polls the controller
+// to completion, and while it does nothing else touches the controllers
+// (storage_reading_unlocked). Writes still wait under the lock.
 const block::DeviceOps kOps = {
     &read_op,
     &write_op,
     &flush_op,
     /*deferred_writes=*/false,
+    /*unlocked_reads=*/true,
 };
 
 void copy_trimmed(char* out, size_t capacity, const uint8_t* text, size_t length) {
@@ -486,6 +490,19 @@ const block::Driver kBlockDriver = {
 } // namespace
 
 namespace usb {
+
+bool storage_reading_unlocked() {
+    const void* context = block::unlocked_read_context();
+    if (context == nullptr) {
+        return false;
+    }
+    for (const Disk& disk : g_disks) {
+        if (context == &disk) {
+            return true;
+        }
+    }
+    return false;
+}
 
 const ClassDriver& storage_class_driver() {
     return kStorageDriver;

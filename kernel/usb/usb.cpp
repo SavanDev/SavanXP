@@ -518,7 +518,9 @@ bool ready() {
 }
 
 void poll() {
-    if (!g_ready) {
+    // A stick's read owns the controllers until it ends; its own wait drains
+    // their events, and the reports it queues are turned into input then.
+    if (!g_ready || storage_reading_unlocked()) {
         return;
     }
     hc::poll();
@@ -530,7 +532,7 @@ void poll() {
 }
 
 bool service() {
-    if (!g_ready) {
+    if (!g_ready || storage_reading_unlocked()) {
         return false;
     }
     hc::poll();
