@@ -198,12 +198,26 @@ static __declspec(naked) __declspec(noreturn) void __cdecl continue_catch(void *
             "jmpl *%eax");
 }
 
-static void find_catch(EXCEPTION_RECORD *record, cxx_frame *frame, const cxx_function *function,
+static void find_catch(EXCEPTION_RECORD *record, CONTEXT *context, cxx_frame *frame, const cxx_function *function,
                        active_catch *active);
+
+/* The exception a catch block is handling, and its context, for the UCRT's
+ * __current_exception and __current_exception_context (std::current_exception
+ * reads them). One pair per process: the C runtime keeps no data per thread
+ * here. */
+static EXCEPTION_RECORD *g_current_exception;
+static CONTEXT *g_current_context;
+
+void **__cdecl __current_exception(void) {
+    return (void **)&g_current_exception;
+}
+
+void **__cdecl __current_exception_context(void) {
+    return (void **)&g_current_context;
+}
 
 static EXCEPTION_DISPOSITION __cdecl catch_handler(EXCEPTION_RECORD *record, seh_frame *registration,
                                                    CONTEXT *context, seh_frame **dispatcher) {
-    (void)context;
     (void)dispatcher;
     active_catch *active = (active_catch *)registration;
     if ((record->ExceptionFlags & SEH_UNWIND_FLAGS) != 0) {
@@ -216,14 +230,14 @@ static EXCEPTION_DISPOSITION __cdecl catch_handler(EXCEPTION_RECORD *record, seh
             destroy_exception(active->record);
         }
     } else {
-        find_catch(record, active->frame, active->function, active);
+        find_catch(record, context, active->frame, active->function, active);
     }
     return ExceptionContinueSearch;
 }
 
 __asm__(".safeseh _catch_handler");
 
-static __declspec(noreturn) void handle_catch(EXCEPTION_RECORD *record, cxx_frame *frame,
+static __declspec(noreturn) void handle_catch(EXCEPTION_RECORD *record, CONTEXT *context, cxx_frame *frame,
         const cxx_function *function, const cxx_try *block, const cxx_catch *handler,
         const cxx_type *type, active_catch *parent) {
     /* Keep the original record as the catch's identity, including on a rethrow. */
@@ -236,7 +250,13 @@ static __declspec(noreturn) void handle_catch(EXCEPTION_RECORD *record, cxx_fram
     active_catch active = {{target, catch_handler}, frame, function, block, record, *stack_slot(frame)};
     seh_set_head(&active.registration);
     bind_object(handler, type, frame, (void *)record->ExceptionInformation[1]);
+    EXCEPTION_RECORD *const outer_exception = g_current_exception;
+    CONTEXT *const outer_context = g_current_context;
+    g_current_exception = record;
+    g_current_context = context;
     void *ip = (void *)seh_call_funclet(handler->body, &frame->base, NULL);
+    g_current_exception = outer_exception;
+    g_current_context = outer_context;
     *stack_slot(frame) = active.stack;
     if (parent == NULL || !same_exception(record, parent->record)) {
         destroy_exception(record);
@@ -245,7 +265,7 @@ static __declspec(noreturn) void handle_catch(EXCEPTION_RECORD *record, cxx_fram
     continue_catch(ip, &frame->base, active.stack);
 }
 
-static void find_catch(EXCEPTION_RECORD *record, cxx_frame *frame, const cxx_function *function,
+static void find_catch(EXCEPTION_RECORD *record, CONTEXT *context, cxx_frame *frame, const cxx_function *function,
                        active_catch *active) {
     const cxx_throw_info *info = throw_info(record);
     const unsigned int magic = function->magic & 0x1fffffffu;
@@ -263,14 +283,14 @@ static void find_catch(EXCEPTION_RECORD *record, cxx_frame *frame, const cxx_fun
             const cxx_catch *handler = &block->catches[j];
             const cxx_type *type = handler->name != NULL ? matches(handler, info) : NULL;
             if (type != NULL || handler->name == NULL) {
-                handle_catch(record, frame, function, block, handler, type, active);
+                handle_catch(record, context, frame, function, block, handler, type, active);
             }
         }
     }
 }
 
 static __attribute__((used)) EXCEPTION_DISPOSITION __cdecl cxx_frame_handler(EXCEPTION_RECORD *record,
-        cxx_frame *frame, const cxx_function *function) {
+        cxx_frame *frame, const cxx_function *function, CONTEXT *context) {
     const unsigned int magic = function->magic & 0x1fffffffu;
     if (magic < CXX_MAGIC_VC6 || magic > CXX_MAGIC_VC8) {
         return ExceptionContinueSearch;
@@ -278,7 +298,7 @@ static __attribute__((used)) EXCEPTION_DISPOSITION __cdecl cxx_frame_handler(EXC
     if ((record->ExceptionFlags & SEH_UNWIND_FLAGS) != 0) {
         unwind_to(frame, function, -1);
     } else {
-        find_catch(record, frame, function, NULL);
+        find_catch(record, context, frame, function, NULL);
         if (is_cxx(record) && magic == CXX_MAGIC_VC8 && (function->flags & CXX_NOEXCEPT) != 0) {
             abort();
         }
@@ -286,14 +306,17 @@ static __attribute__((used)) EXCEPTION_DISPOSITION __cdecl cxx_frame_handler(EXC
     return ExceptionContinueSearch;
 }
 
-/* Each compiled frame's thunk loads its function descriptor into EAX. */
+/* Each compiled frame's thunk loads its function descriptor into EAX. The
+ * same handler reads the VC6 and VC8 descriptors, so it is also
+ * __CxxFrameHandler3 (ucrtbase.def), which Visual C++ 2005 and later name. */
 __declspec(naked) EXCEPTION_DISPOSITION __cdecl __CxxFrameHandler(EXCEPTION_RECORD *record,
         seh_frame *frame, CONTEXT *context, seh_frame **dispatcher) {
-    __asm__("pushl %eax\n\t"
-            "pushl 12(%esp)\n\t"
-            "pushl 12(%esp)\n\t"
+    __asm__("pushl 12(%esp)\n\t"
+            "pushl %eax\n\t"
+            "pushl 16(%esp)\n\t"
+            "pushl 16(%esp)\n\t"
             "calll _cxx_frame_handler\n\t"
-            "addl $12, %esp\n\t"
+            "addl $16, %esp\n\t"
             "retl");
 }
 
@@ -319,4 +342,48 @@ __declspec(noreturn) void WINAPI _CxxThrowException(void *object, const cxx_thro
     record.ExceptionInformation[2] = (ULONG_PTR)info;
     SxwRaiseExceptionWithExitStatus(&record, 3);
     __builtin_unreachable();
+}
+
+/* ---- The Visual C++ runtime's std::exception helpers ------------------------ */
+
+/* std::exception's data (vcruntime_exception.h): the message, and whether
+ * this object owns a copy of it. */
+typedef struct std_exception_data {
+    const char *what;
+    unsigned char do_free; /* a C++ bool */
+} std_exception_data;
+
+void *__cdecl malloc(unsigned int size);
+void __cdecl free(void *block);
+
+/* A message the source owns is copied, so each object frees its own. */
+void __cdecl __std_exception_copy(const std_exception_data *from, std_exception_data *to) {
+    if (from->do_free && from->what != NULL) {
+        unsigned int n = 0;
+        while (from->what[n] != 0) {
+            ++n;
+        }
+        char *copy = malloc(n + 1u);
+        if (copy != NULL) {
+            memmove(copy, from->what, n + 1u);
+            to->what = copy;
+            to->do_free = 1;
+            return;
+        }
+    }
+    to->what = from->what;
+    to->do_free = 0;
+}
+
+void __cdecl __std_exception_destroy(std_exception_data *data) {
+    if (data->do_free) {
+        free((void *)data->what);
+    }
+    data->what = NULL;
+    data->do_free = 0;
+}
+
+/* What a noexcept function reaches when an exception leaves it. */
+__declspec(noreturn) void __cdecl __std_terminate(void) {
+    abort();
 }

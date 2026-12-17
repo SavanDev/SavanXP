@@ -1,0 +1,7 @@
+LIBRARY api-ms-win-crt-heap-l1-1-0.dll
+EXPORTS
+    malloc=ucrtbase.malloc
+    calloc=ucrtbase.calloc
+    free=ucrtbase.free
+    _callnewh=ucrtbase._callnewh
+    _set_new_mode=ucrtbase._set_new_mode

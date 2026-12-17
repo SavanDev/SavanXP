@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Win32 programs built with Visual Studio 2015 or later find their C runtime:** SSW's own `ucrtbase.dll`,
+  `vcruntime140.dll` and `msvcp140.dll`, the `api-ms-win-crt-*` names resolved by the loader, and SEH4
+  (`_except_handler4_common`). No redistributable needed; the `ucrt.exe` fixture. See [`WIN32.md`](docs/userland/WIN32.md#the-c-runtimes).
 - **Linux `execve` runs `#!` scripts, and the pinned yt-dlp downloads from xterm.** Scripts work as on Linux
   (one argument, five levels deep, then `-ELOOP`); `profile.sh setup-ytdlp` stages yt-dlp and `linux-ytdlp`
   checks it. See [`LINUX_YTDLP_PROFILE.md`](docs/userland/LINUX_YTDLP_PROFILE.md).

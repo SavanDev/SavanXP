@@ -5,7 +5,9 @@
  * produced for the same files. The expected bytes are the files under
  * /system/win/drive_c/tests/expected, the same ones the host harness test
  * reads (docs/userland/WIN32.md, "Fixtures"). startup.exe runs twice on one
- * registry file: the second run reads back what the first wrote.
+ * registry file: the second run reads back what the first wrote. ucrt.exe,
+ * built as Visual Studio 2015 and later build programs, is compared with
+ * what Windows 10 produced: Windows XP cannot run it.
  *
  * Each case is reported as a line of the system log, which reaches the
  * serial port; exits 0 when every case matches.
@@ -121,6 +123,8 @@ static const fixture k_fixtures[] = {
     {"initorder.exe", "initorder.out", 7u, 0, 0, 0},
     {"missingdll.exe", 0, 0xc0000135u, 0, 0, 0},
     {"missingsym.exe", 0, 0xc0000139u, 0, 0, 0},
+    {"ucrt.exe", "ucrt.out", 9u, 0, 1, 0},
+    {"missingapiset.exe", 0, 0xc0000135u, 0, 0, 0},
     {"startup.exe", "startup-1.out", 5u, 1, 1, 0},
     {"startup.exe", "startup-2.out", 5u, 1, 1, 0},
     {"resource.exe", "resource.out", 0u, 0, 0, 0},

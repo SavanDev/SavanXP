@@ -1,0 +1,6 @@
+LIBRARY api-ms-win-crt-stdio-l1-1-0.dll
+EXPORTS
+    __stdio_common_vswprintf=ucrtbase.__stdio_common_vswprintf
+    __stdio_common_vswprintf_s=ucrtbase.__stdio_common_vswprintf_s
+    __p__commode=ucrtbase.__p__commode
+    _set_fmode=ucrtbase._set_fmode

@@ -7,7 +7,11 @@ kept in subsystems/win32/fixtures/expected/ (docs/userland/WIN32.md,
 "Fixtures"). The harness prints the full 32-bit status on standard error and
 exits with its low byte. A failed load must also name its cause; 124 means it
 left a mapping or a file behind. startup.exe runs twice on one registry file:
-the second run reads back what the first wrote. window.exe plays its input
+the second run reads back what the first wrote. ucrt.exe, built as Visual
+Studio 2015 and later build programs over the Universal CRT, is held to what
+Windows 10 printed for it (WIN32_WINFILE_ROADMAP.md, WF1): Windows XP cannot
+run it. missingapiset.exe imports from an API set the loader's table does
+not hold, and its load must fail naming it. window.exe plays its input
 script (fixtures/window/input.txt); the client area it dumps must match the
 golden image, which equals Windows XP's outside the text box
 (docs/userland/WIN32.md, "Fixtures"). dialog.exe plays its own, and dumps
@@ -141,6 +145,17 @@ CASES = [
     ),
     ("startup.exe", STARTUP_ARGUMENTS, "startup-1.out", 0x5, None, True, None),
     ("startup.exe", STARTUP_ARGUMENTS, "startup-2.out", 0x5, None, True, None),
+    # WF1: a Visual Studio 2015 program over the Universal CRT; Windows 10's.
+    ("ucrt.exe", STARTUP_ARGUMENTS, "ucrt.out", 0x9, None, False, None),
+    (
+        "missingapiset.exe",
+        [],
+        None,
+        0xC0000135,
+        "win32: missingapiset.exe: missing DLL api-ms-win-crt-nosuch-l1-1-0.dll",
+        False,
+        None,
+    ),
     ("window.exe", [], "window.out", 0x3, None, False, "window/input.txt"),
     # The harness's own: the first close kept, the second one taken.
     ("window.exe", ["keep"], "window-keep.out", 0x3, None, False, "window/keep.txt"),

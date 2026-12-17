@@ -168,7 +168,8 @@ the user half starts.
    platform mapping per protection run (on SavanXP, one section each), so
    every run can take its own final access. Names are compared
    without case and opened lower-case: next to the executable first, then in
-   the system folder. `ntdll.dll` is always loaded.
+   the system folder. An [API set](#api-sets) name stands for its host
+   DLL before any of that. `ntdll.dll` is always loaded.
 2. **Bind every import** from the lookup table. A forwarder (`DLL.Name` or
    `DLL.#N`) loads its DLL if needed and is followed up to eight times.
 3. **Order initialization**: `ntdll.dll` first, then a post-order walk from
@@ -190,6 +191,7 @@ status Windows XP ends the process with for the same failure.
 | Failure | Diagnostic | Status |
 | --- | --- | --- |
 | A DLL is not found | `missingdll.exe: missing DLL nosuch.dll` | `0xC0000135` |
+| An API set is not in the table | `missingapiset.exe: missing DLL api-ms-win-crt-nosuch-l1-1-0.dll` | `0xC0000135` |
 | A function is not exported | `missingsym.exe: kernel32.dll!MissingFunction is not exported` | `0xC0000139` |
 | An ordinal is not exported | `app.exe: foo.dll ordinal 7 is not exported` | `0xC0000138` |
 | The parser refuses an image | `foo.dll: section 2 is both writable and executable` | `0xC000007B` |
@@ -197,6 +199,21 @@ status Windows XP ends the process with for the same failure.
 
 After a successful load the files are closed: nothing after the load reads
 them.
+
+### API sets
+
+Programs built for Windows 7 and later import some DLLs by a contract name,
+`api-ms-win-crt-runtime-l1-1-0.dll` and the like, which Windows resolves
+through its API set schema to the DLL that hosts it. SSW keeps a fixed
+table instead (`pe_api_set_host` in `pe/pe.c`): a name that starts with
+`api-` or `ext-`, in any case, is never looked up as a file. It is compared
+with the table up to its last hyphen, as Windows 10 does, so any last
+version of a contract resolves; `.dll` is optional. A known contract loads
+its host under the host's own name, so `GetModuleHandle` of either name
+finds the same module. An unknown one fails like a missing DLL, naming
+the contract. The table holds the Universal CRT's fifteen contracts, all
+hosted by `ucrtbase.dll`, and grows with the programs that import more.
+Like Wine, SSW ships no `api-ms-win-*` files.
 
 ## The gate and process start
 
@@ -253,7 +270,11 @@ Windows XP's own bases (`ntdll.dll` at `0x7C900000`, `kernel32.dll` at
 `gdi32.dll` at `0x77F10000`, `user32.dll` at `0x7E410000`, `shell32.dll` at
 `0x7C9C0000`, `comctl32.dll` at `0x5D090000`, `ole32.dll` at `0x774E0000`,
 `comdlg32.dll` at `0x763B0000`, `shlwapi.dll` at `0x77F60000`,
-`msftedit.dll` at `0x4B460000`, `oledlg.dll` at `0x5EF50000`), so none of them relocates. `include/windows.h` is the subsystem's own header;
+`msftedit.dll` at `0x4B460000`, `oledlg.dll` at `0x5EF50000`), so none of them relocates.
+The [C runtimes](#the-c-runtimes) of Visual Studio 2015 and later, which
+Windows XP never had, have bases of their own (`ucrtbase.dll` at
+`0x79000000`, `vcruntime140.dll` at `0x79100000`, `msvcp140.dll` at
+`0x79200000`). `include/windows.h` is the subsystem's own header;
 it declares what the DLLs and fixtures use and grows with the W0 matrix.
 `dlls/common/codepage.c`, compiled into the DLLs that need it, converts
 between UTF-16 and the "ANSI" code page, Windows-1252, the one Windows XP uses
@@ -264,6 +285,9 @@ in Western European languages.
 | `ntdll.dll` | `RtlExitUserProcess`; private: `SxwProcessStart`, `SxwService`, `SxwLoadLibrary`, `SxwGetProcAddress`, `SxwFindModule`, `SxwTime`, `SxwHeapAllocate`, `SxwHeapFree`, `SxwHeapSize`, `SxwHeapResize`, `SxwHeapIsBlock` |
 | `kernel32.dll` | `ExitProcess`, `GetStdHandle`, `WriteFile`; Solitaire's nine (`GetModuleHandleA`, `GetStartupInfoA`, `GetCommandLineW`, `LocalAlloc`, `LocalFree`, `MulDiv`, `lstrlenW`, `LoadLibraryA`, `GetProcAddress`); and for WordPad's start-up: the last error, the version (`GetVersion`, `GetVersionExA`, `GetProcessVersion`), `SetErrorMode`, the current process and thread, `GetStartupInfoW`, the clocks (`GetTickCount`, `GetSystemTimeAsFileTime`, `QueryPerformanceCounter` and `Frequency`), TLS, critical sections, the three `Interlocked` functions, global and local memory with moveable blocks, the `lstr` family, `MultiByteToWideChar`, `WideCharToMultiByte`, modules (`GetModuleHandleW`, `LoadLibraryW`, `LoadLibraryExA` and `W`, `FreeLibrary`, `DisableThreadLibraryCalls`, `GetModuleFileNameW` and `A`, `GetSystemDirectoryA` and `W`), resources (`FindResourceW`, `FindResourceExW`, `LoadResource`, `LockResource`, `SizeofResource`, `FreeResource`) and the locale (`GetUserDefaultLCID`, `GetSystemDefaultLCID`, `GetThreadLocale`, `GetLocaleInfoW`); for WP3 and WP4, threads and the objects they wait on, private heaps, files, searches and paths, atoms, the calendar, the date and time formats, `CompareStringW` and win.ini; the full list is `dlls/kernel32/kernel32.def` |
 | `msvcrt.dll` | Solitaire's eighteen; the Unicode start-up (`__wgetmainargs`, `_wcmdln`, `__p___argc`, `__p___wargv`), `_onexit`, `__dllonexit`, `setlocale`, `abort`, `_purecall`, `std::terminate`, `type_info`'s destructor; the heap (`malloc`, `calloc`, `realloc`, `free`, `_msize`, `_expand`) and the `mem` functions; wide strings, `wcstol`, `wcstoul`, `wcstod`, `_wtoi`, `_wtol`, `_itow`, `_ltow`, `_ultow`, `iswdigit`, `iswspace`, `strcmp`, `strcpy`; `abs`, `labs`, `fabs`, `floor`, `ceil`, `modf`, `_ftol`; `_vsnwprintf`, `_snwprintf`, `swprintf`, `vswprintf`; `gmtime`, `localtime` and `mktime` over `kernel32`'s calendar; the full list is `dlls/msvcrt/msvcrt.def` |
+| `ucrtbase.dll` | The Universal CRT, built from `msvcrt`'s sources ([The C runtimes](#the-c-runtimes)): the start-up and exit of a program over it (`_configure_narrow_argv` and `_wide_argv`, `_initialize_narrow_environment`, the WinMain command lines, `_initterm_e`, the onexit tables, `_crt_atexit`, `_register_thread_local_exe_atexit_callback`, `_seh_filter_exe`, `_controlfp_s`, `_set_app_type`), the heap with `_callnewh` and `_set_new_mode`, the secure wide strings (`wcscpy_s`, `wcsncpy_s`, `wcsncat_s`, `_wcslwr_s`, `wcstok_s`), `tolower`, `__stdio_common_vswprintf` and its `_s` form, `_set_fmode`, `_configthreadlocale`; the full list is `dlls/msvcrt/ucrtbase.def` |
+| `vcruntime140.dll` | C++ and structured exceptions built from `msvcrt`'s sources: `_CxxThrowException`, `__CxxFrameHandler3`, `_except_handler4_common`, `__current_exception` and its context, `__std_exception_copy` and `_destroy`, `__std_terminate`; the `mem` and wide string functions forward to `ucrtbase.dll` |
+| `msvcp140.dll` | `std::_Xlength_error` and `std::_Xout_of_range`, which throw `std::length_error` and `std::out_of_range` laid out as Visual C++'s headers lay them out |
 | `advapi32.dll` | Solitaire's six (`RegCreateKeyExW`, `RegOpenKeyExA`, `RegQueryValueExW`, `RegQueryValueExA`, `RegSetValueExW`, `RegCloseKey`) and `RegOpenKeyExW` |
 | `gdi32.dll` | The matrix's twenty-seven: `GetStockObject`, `SelectObject`, `DeleteObject`, `CreateSolidBrush`, `SetBrushOrgEx`, `PatBlt`, `SetROP2`, `MoveToEx`, `LineTo`, `LineDDA`, `SetPixel`, `GetPixel`, `PtVisible`, `GetDeviceCaps`, `CreateFontW`, `TextOutW`, `SetTextColor`, `SetBkColor`, `GetTextExtentPoint32W`, `GetTextMetricsW`, `CreateCompatibleDC`, `DeleteDC`, `CreateCompatibleBitmap`, `BitBlt`, `StretchBlt`, `GetObjectA`, `GetDCOrgEx`; for WordPad, `GetObjectW` and `CreateFontIndirectW`; private: `SxwCreateSurfaceDC`, `SxwSurfaceOfDC`, `SxwCreateBitmapFromDIB`, `SxwSetBkMode` |
 | `user32.dll` | The matrix's sixty-two: windows and messages (classes, creation and destruction, showing, moving, enabling, focus, the message calls, painting, capture, keys, timers, the rectangle helpers, `DrawTextW`, `FrameRect`, `InvertRect`, `GetSysColor`, `SetCursorPos`, `ShowCursor`), resources (`LoadBitmapA` and `W`, `LoadStringW`, `LoadStringA`, `LoadIconW`, `LoadCursorW`, `LoadImageW`, `LoadAcceleratorsW`, `TranslateAcceleratorW`), menus (`GetMenu`, `EnableMenuItem`), dialogs (`DialogBoxParamW`, `EndDialog`, `GetDlgItem`, `CheckDlgButton`, `IsDlgButtonChecked`, `CheckRadioButton`, `MessageBoxW`) and `WinHelpW`; for WordPad, `GetSystemMetrics`, `GetSysColorBrush`, `RegisterClipboardFormatW`, `FindWindowW`, `GetActiveWindow`, `GetCursorPos`, `wsprintfW` and the rest of the rectangle helpers; the full list is `dlls/user32/user32.def`. Private: `SxwDialogBoxIndirectParamW` |
@@ -1878,6 +1902,8 @@ Each fixture is built here and runs unchanged on Windows XP.
 | `sehscope.exe` | x86 `__except` filters that search, continue a nested exception, or select a handler, `__finally` in two frames, and explicit `RtlUnwind` to a target registration | `expected/sehscope.out`, status 0 |
 | `cxxthrow.exe` | A throw across three frames with destructors, catch by reference and by value, a rethrow, `catch (...)` inside another catch, and destruction of the caught copy and original exception object | `expected/cxxthrow.out`, status 0 |
 | `cxxfail.exe` | An uncaught C++ exception | No output, CRT termination status 3 |
+| `ucrt.exe` | WF1: a program built as Visual Studio 2015 and later build them, its start-up written out over the Universal CRT through the `api-ms-win-crt-*` names, `vcruntime140.dll` and `msvcp140.dll`. `_set_fmode`, `_commode`, `_configthreadlocale`, `_controlfp_s`, `_initterm` and `_initterm_e` stopping at a failure; argv narrow and wide and both WinMain command lines; the heap and the new mode; the secure wide strings, truncation included; `__stdio_common_vswprintf` under each option (strings legacy and ISO, integers, every length, floats and their exponents, infinity, both roundings, exact digits, every truncation rule) and its `_s` form; an SEH4 scope written out as Visual C++ compiles one, a `__finally` inside an `__except`, raised to the handler and continued; a C++ `int` caught by type with `__current_exception`; `std::_Xlength_error` and `_Xout_of_range` caught by reference, by value and as `std::exception`; `__std_exception_copy`; then the onexit tables, `_crt_atexit` and the `thread_local` callback in the order `exit` runs them | Windows 10's, not XP's: XP cannot run it. Run as `ucrt.exe alpha "two words" 3`: `expected/ucrt.out`, status 9 |
+| `missingapiset.exe` | An import from an API set the loader's table does not hold | No output, status `0xC0000135` |
 | `initorder.exe` | Imports from `alpha.dll` and `beta.dll`, which share a preferred base so one is relocated; `alpha.dll` imports from `beta.dll`; static TLS with two callbacks and no C runtime | The attach and detach order below, status 7 |
 | `missingdll.exe` | An import from a DLL that is not installed | No output, status `0xC0000135` |
 | `missingsym.exe` | An import `kernel32.dll` does not export | No output, status `0xC0000139` |
@@ -2317,6 +2343,58 @@ whole system shows one language.
   `GetProfileSectionW` answer as Windows XP answers for a name its win.ini
   lacks, with the default given.
 
+### The C runtimes
+
+Windows XP has one C runtime, `msvcrt.dll`. A program built with Visual
+Studio 2015 or later asks for three others: `ucrtbase.dll` (the Universal
+CRT, through [API set](#api-sets) names), `vcruntime140.dll` and
+`msvcp140.dll`. SSW writes them as it wrote `msvcrt`, and never needs
+Microsoft's redistributable
+([WIN32_WINFILE_PROFILE.md](WIN32_WINFILE_PROFILE.md#the-c-runtime-decided-2026-12-16)).
+
+- **`ucrtbase.dll` is `msvcrt`'s sources linked again**, with a `.def` of
+  its own and `dlls/msvcrt/ucrt.c` for the entry points only the UCRT
+  has. Both DLLs share the code, so a fix in one reaches the other. The
+  UCRT's behaviour lives in those entry points: `__stdio_common_vswprintf`
+  passes the shared printf engine its options word (below), `_crt_atexit`
+  fills the table `exit` already runs, and the main thread's
+  `thread_local` callback runs first, as the UCRT runs it. So far no
+  function both DLLs export behaves differently in each. When one has to,
+  the difference goes behind a version test in the shared source, never
+  into a copy.
+- **`vcruntime140.dll` links `msvcrt`'s exception sources**
+  (`exception.c`, `cxxexception.c`) and forwards the rest to `ucrtbase`.
+  The exception functions cannot be forwarded: `_CxxThrowException` is
+  `stdcall`, and `lld-link` decorates a forwarded name as `cdecl` in the
+  import library, so a caller would not link. `__CxxFrameHandler3` is
+  `__CxxFrameHandler`, which already reads the VC8 descriptors.
+- **`msvcp140.dll` is C++** compiled here with the classes laid out as
+  `vcruntime_exception.h` and `stdexcept` lay them out, so a program's
+  catch by type, its `what()`, copy and destructor meet what they expect.
+  It grows with the first program that reaches more of the C++ library.
+
+`__stdio_common_vswprintf` takes the options word of
+`corecrt_stdio_config.h`. In every case `ll` and `j` are 64 bits, `hh` a
+`char`, `z` and `t` 32 bits, `%F` is upper-case `%f`, a float is written
+with every digit asked for (`%.20f` of 0.1 is `0.10000000000000000555`,
+where `msvcrt` stops at 17 significant digits), an exponent has at least two
+digits, and infinity is `inf`. `_CRT_INTERNAL_PRINTF_LEGACY_WIDE_SPECIFIERS`
+makes `%s` and `%c` wide and `%S` and `%C` narrow, as in `msvcrt`; without
+it they are ISO's, the other way round. The legacy options bring back three
+digit exponents and `1.#INF00`, and `STANDARD_ROUNDING` takes an exact tie
+to even (`%.0f` of 2.5 is `2`, not `3`). A result that does not fit gives
+-1 under `LEGACY_VSPRINTF_NULL_TERMINATION`, with nothing written past the
+count; otherwise the last unit becomes the terminator, and the call returns
+the whole length under `STANDARD_SNPRINTF_BEHAVIOR` and -2 without it. With
+no buffer it only counts. The `_s` form and every secure string function
+treat a bad argument as an invalid parameter: no handler can be set yet,
+so the process ends at once with `0xC0000409`, the status `__fastfail`
+leaves on Windows 10.
+
+Per-thread data is still one per process here, as in `msvcrt`:
+`_configthreadlocale`'s answer and the exception `__current_exception`
+returns.
+
 ## Software exceptions
 
 `kernel32!RaiseException` builds an `EXCEPTION_RECORD` and calls
@@ -2350,6 +2428,17 @@ catches, adjusts or copies their arguments, and calls cleanup funclets on
 the way to a catch. The active catch's registration keeps the exception
 object alive for `throw;` and destroys it when the last catch finishes.
 The CRT terminates an uncaught C++ exception with status 3, as on XP.
+While a catch block runs, `__current_exception` and
+`__current_exception_context` point at its exception record and context.
+
+`_except_handler4_common` (`vcruntime140.dll`) is SEH4, the scopes of Visual
+C++ 2005 and later. The image's own `_except_handler4` passes it the
+image's security cookie and its `__fastcall` check. The scope table is
+stored XORed with the cookie and begins with the offsets of the frame's GS
+and EH cookies, which are checked before any filter, handler or
+`__finally` runs. The outermost level is -2, and a filter's negative result
+continues execution. Otherwise it walks the scopes as `_except_handler3`
+does.
 Hardware faults stay in the kernel (S3).
 
 ## WordPad

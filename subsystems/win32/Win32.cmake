@@ -225,6 +225,22 @@ sxw_image(NAME msvcrt.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x77c10000 ENTRY D
             "${SXW_DLLS}/msvcrt/exception.c" "${SXW_DLLS}/msvcrt/cxxexception.c"
             "${SXW_DLLS}/common/codepage.c" ${SXW_msvcrt_DECLARED}
     DEF "${SXW_msvcrt_DEF}" LIBS kernel32 ntdll)
+# WF1 (WIN32_WINFILE_ROADMAP.md): the C runtimes of Visual Studio 2015 and
+# later, built from msvcrt's sources (docs/userland/WIN32.md, "The C
+# runtimes"). Their bases are their own: Windows 10's relocate every load.
+sxw_image(NAME ucrtbase.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x79000000 ENTRY DllMain SAFESEH
+    SOURCES "${SXW_DLLS}/msvcrt/msvcrt.c" "${SXW_DLLS}/msvcrt/memory.c" "${SXW_DLLS}/msvcrt/wstring.c"
+            "${SXW_DLLS}/msvcrt/math.c" "${SXW_DLLS}/msvcrt/ucrt.c" "${SXW_DLLS}/common/wformat.c"
+            "${SXW_DLLS}/msvcrt/exception.c" "${SXW_DLLS}/msvcrt/cxxexception.c"
+            "${SXW_DLLS}/common/codepage.c"
+    DEF "${SXW_DLLS}/msvcrt/ucrtbase.def" LIBS kernel32 ntdll)
+sxw_image(NAME vcruntime140.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x79100000 SAFESEH
+    SOURCES "${SXW_DLLS}/msvcrt/exception.c" "${SXW_DLLS}/msvcrt/cxxexception.c"
+    DEF "${SXW_DLLS}/vcruntime140/vcruntime140.def" LIBS ucrtbase kernel32 ntdll)
+sxw_image(NAME msvcp140.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x79200000
+    SOURCES "${SXW_DLLS}/msvcp140/msvcp140.cpp"
+    FLAGS -std=c++17 -fexceptions -fcxx-exceptions
+    DEF "${SXW_DLLS}/msvcp140/msvcp140.def" LIBS vcruntime140 ucrtbase)
 sxw_image(NAME advapi32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x77dd0000
     SOURCES "${SXW_DLLS}/advapi32/advapi32.c" "${SXW_DLLS}/common/codepage.c" ${SXW_advapi32_DECLARED}
     DEF "${SXW_advapi32_DEF}" LIBS ntdll)
@@ -413,6 +429,23 @@ sxw_image(NAME ole.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY st
     SOURCES "${SXW_FX}/ole/ole.c" LIBS user32 kernel32 ole32 oledlg)
 sxw_image(NAME shell.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
     SOURCES "${SXW_FX}/shell/shell.c" LIBS user32 kernel32 shell32 msvcrt)
+# WF1: a program built with Visual Studio 2015 or later, importing the
+# Universal CRT through its API set names. Their import libraries come from
+# stub DLLs that forward each name to ucrtbase, never installed: the loader
+# resolves the names through its table. api-ms-win-crt-nosuch names a
+# contract the table does not hold, whose load must fail by name.
+foreach(contract runtime heap string stdio locale math nosuch)
+    sxw_image(NAME api-ms-win-crt-${contract}-l1-1-0.dll KIND dll DIR "${SXW_STUBS}"
+        SOURCES "${SXW_FX}/ucrt/stub.c" DEF "${SXW_FX}/ucrt/api-ms-win-crt-${contract}-l1-1-0.def")
+endforeach()
+set(SXW_UCRT_LIBS api-ms-win-crt-runtime-l1-1-0 api-ms-win-crt-heap-l1-1-0 api-ms-win-crt-string-l1-1-0
+    api-ms-win-crt-stdio-l1-1-0 api-ms-win-crt-locale-l1-1-0 api-ms-win-crt-math-l1-1-0
+    vcruntime140 msvcp140 kernel32)
+sxw_image(NAME ucrt.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start SAFESEH
+    SOURCES "${SXW_FX}/ucrt/ucrt.cpp"
+    FLAGS -std=c++17 -fexceptions -fcxx-exceptions LIBS ${SXW_UCRT_LIBS})
+sxw_image(NAME missingapiset.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
+    SOURCES "${SXW_FX}/ucrt/missing.c" LIBS api-ms-win-crt-nosuch-l1-1-0 kernel32)
 sxw_image(NAME nosuch.dll KIND dll DIR "${SXW_STUBS}"
     SOURCES "${SXW_FX}/missing/stub.c" DEF "${SXW_FX}/missing/nosuch.def")
 sxw_image(NAME kernel32.dll KIND dll DIR "${SXW_STUBS}"
@@ -441,6 +474,7 @@ set(SAVANXP_WIN32_COPY_COMMANDS
             "${SXW_SYSTEM32}/shell32.dll" "${SXW_SYSTEM32}/comctl32.dll"
             "${SXW_SYSTEM32}/ole32.dll" "${SXW_SYSTEM32}/comdlg32.dll" "${SXW_SYSTEM32}/shlwapi.dll"
             "${SXW_SYSTEM32}/msftedit.dll" "${SXW_SYSTEM32}/oledlg.dll"
+            "${SXW_SYSTEM32}/ucrtbase.dll" "${SXW_SYSTEM32}/vcruntime140.dll" "${SXW_SYSTEM32}/msvcp140.dll"
             "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/windows/system32/"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${SAVANXP_DISKFS_ROOT}/system/start"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -455,6 +489,7 @@ if(SAVANXP_INCLUDE_TEST_APPS)
                 "${SXW_FIXTURES}/sehscope.exe" "${SXW_FIXTURES}/cxxthrow.exe" "${SXW_FIXTURES}/cxxfail.exe"
                 "${SXW_FIXTURES}/alpha.dll" "${SXW_FIXTURES}/beta.dll"
                 "${SXW_FIXTURES}/missingdll.exe" "${SXW_FIXTURES}/missingsym.exe"
+                "${SXW_FIXTURES}/ucrt.exe" "${SXW_FIXTURES}/missingapiset.exe"
                 "${SXW_FIXTURES}/startup.exe" "${SXW_FIXTURES}/window.exe" "${SXW_FIXTURES}/cards.exe"
                 "${SXW_FIXTURES}/resource.exe" "${SXW_FIXTURES}/dialog.exe" "${SXW_FIXTURES}/wstartup.exe"
                 "${SXW_FIXTURES}/files.exe" "${SXW_FIXTURES}/memory.exe" "${SXW_FIXTURES}/locale.exe"

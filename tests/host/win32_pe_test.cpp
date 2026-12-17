@@ -814,6 +814,26 @@ int test_fixtures(const std::string &dir) {
     return 0;
 }
 
+// API set names resolve to their host as Windows 10 resolves them, by the
+// contract without its last version component; an unknown one has no host.
+void test_api_sets() {
+    auto host = [](const char *name) {
+        const char *h = pe_api_set_host(name);
+        return std::string(h != nullptr ? h : "(none)");
+    };
+    check(host("api-ms-win-crt-runtime-l1-1-0.dll") == "ucrtbase.dll", "api set: runtime contract");
+    check(host("API-MS-WIN-CRT-STRING-L1-1-0.DLL") == "ucrtbase.dll", "api set: any case");
+    check(host("api-ms-win-crt-heap-l1-1-0") == "ucrtbase.dll", "api set: without .dll");
+    check(host("api-ms-win-crt-stdio-l1-1-7.dll") == "ucrtbase.dll", "api set: another last version");
+    check(host("api-ms-win-crt-stdio-l1-2-0.dll") == "(none)", "api set: another contract version");
+    check(host("api-ms-win-core-nosuch-l1-1-0.dll") == "(none)", "api set: unknown contract");
+    check(host("api-ms-win-crt-runtime-l1-1-.dll") == "(none)", "api set: empty last component");
+    check(host("ucrtbase.dll") == "(none)" && !pe_is_api_set("ucrtbase.dll"), "api set: a plain DLL");
+    check(pe_is_api_set("EXT-MS-WIN-NOSUCH-L1-1-0.DLL") && pe_is_api_set("api-x"),
+          "api set: api- and ext- prefixes");
+    check(!pe_is_api_set("apix.dll") && !pe_is_api_set("ap"), "api set: not a prefix");
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -836,6 +856,7 @@ int main(int argc, char **argv) {
         test_malformed_corpus();
         test_mutations();
         test_diagnostics();
+        test_api_sets();
     }
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

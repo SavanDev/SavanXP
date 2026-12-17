@@ -1,0 +1,23 @@
+LIBRARY api-ms-win-crt-runtime-l1-1-0.dll
+EXPORTS
+    _set_app_type=ucrtbase._set_app_type
+    _configure_narrow_argv=ucrtbase._configure_narrow_argv
+    _configure_wide_argv=ucrtbase._configure_wide_argv
+    _initialize_narrow_environment=ucrtbase._initialize_narrow_environment
+    _get_narrow_winmain_command_line=ucrtbase._get_narrow_winmain_command_line
+    _get_wide_winmain_command_line=ucrtbase._get_wide_winmain_command_line
+    __p___argc=ucrtbase.__p___argc
+    __p___argv=ucrtbase.__p___argv
+    __p___wargv=ucrtbase.__p___wargv
+    _initterm=ucrtbase._initterm
+    _initterm_e=ucrtbase._initterm_e
+    _initialize_onexit_table=ucrtbase._initialize_onexit_table
+    _register_onexit_function=ucrtbase._register_onexit_function
+    _execute_onexit_table=ucrtbase._execute_onexit_table
+    _crt_atexit=ucrtbase._crt_atexit
+    _register_thread_local_exe_atexit_callback=ucrtbase._register_thread_local_exe_atexit_callback
+    _seh_filter_exe=ucrtbase._seh_filter_exe
+    _controlfp_s=ucrtbase._controlfp_s
+    exit=ucrtbase.exit
+    _invalid_parameter_noinfo_noreturn=ucrtbase._invalid_parameter_noinfo_noreturn
+    terminate=ucrtbase.terminate

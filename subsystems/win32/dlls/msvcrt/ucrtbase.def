@@ -1,0 +1,105 @@
+LIBRARY ucrtbase.dll
+EXPORTS
+    ; api-ms-win-crt-runtime
+    _c_exit
+    _cexit
+    _configure_narrow_argv
+    _configure_wide_argv
+    _controlfp_s
+    _crt_atexit
+    _execute_onexit_table
+    _exit
+    _get_narrow_winmain_command_line
+    _get_wide_winmain_command_line
+    _initialize_narrow_environment
+    _initialize_onexit_table
+    _initialize_wide_environment
+    _initterm
+    _initterm_e
+    _invalid_parameter_noinfo
+    _invalid_parameter_noinfo_noreturn
+    _register_onexit_function
+    _register_thread_local_exe_atexit_callback
+    _seh_filter_exe
+    _set_app_type
+    __p___argc
+    __p___argv
+    __p___wargv
+    abort
+    exit
+    terminate
+    ; api-ms-win-crt-heap
+    _callnewh
+    _expand
+    _msize
+    _set_new_mode
+    calloc
+    free
+    malloc
+    realloc
+    ; api-ms-win-crt-string
+    _wcsdup
+    _wcsicmp
+    _wcslwr_s
+    _wcsnicmp
+    memcmp
+    strcmp
+    strcpy
+    tolower
+    wcschr
+    wcscmp
+    wcscpy
+    wcscpy_s
+    wcscspn
+    wcslen
+    wcsncat_s
+    wcsncmp
+    wcsncpy
+    wcsncpy_s
+    wcspbrk
+    wcsspn
+    wcstok_s
+    ; api-ms-win-crt-stdio
+    __p__commode
+    __p__fmode
+    __stdio_common_vswprintf
+    __stdio_common_vswprintf_s
+    _set_fmode
+    ; api-ms-win-crt-locale
+    _configthreadlocale
+    setlocale
+    ; api-ms-win-crt-math
+    __setusermatherr
+    _controlfp
+    ceil
+    fabs
+    floor
+    modf
+    ; api-ms-win-crt-utility
+    abs
+    labs
+    rand
+    srand
+    ; api-ms-win-crt-convert
+    _wtoi
+    _wtol
+    wcstol
+    wcstoul
+    ; Built from the same sources as vcruntime140.dll's, as Windows 10's
+    ; ucrtbase.dll exports them too.
+    _CxxThrowException
+    __CxxFrameHandler
+    __CxxFrameHandler3=__CxxFrameHandler
+    __current_exception
+    __current_exception_context
+    __std_exception_copy
+    __std_exception_destroy
+    __std_terminate
+    _except_handler3
+    _except_handler4_common
+    _purecall
+    memcpy
+    memmove
+    memset
+    wcsrchr
+    wcsstr

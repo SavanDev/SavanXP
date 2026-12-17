@@ -255,6 +255,15 @@ int pe_rva_is_executable(const pe_image *image, uint32_t rva);
 int pe_allows_seh_handler(const pe_image *image, const pe_mapped *mapped, uint32_t current_base,
                          uint32_t handler_rva);
 
+/* API set names (docs/userland/WIN32.md, "API sets"). Whether name, a file
+ * name with or without ".dll", starts with "api-" or "ext-" (any case); such
+ * a name is never looked up as a file. */
+int pe_is_api_set(const char *name);
+/* The DLL that hosts an API set, compared as Windows 10 does: up to the last
+ * hyphen, so any version of a contract resolves to its host; NULL for a
+ * name the table does not hold. */
+const char *pe_api_set_host(const char *name);
+
 /* Formats a diagnostic, always NUL-terminated. Returns the length written. */
 size_t pe_format_error(const pe_error *error, char *buffer, size_t capacity);
 

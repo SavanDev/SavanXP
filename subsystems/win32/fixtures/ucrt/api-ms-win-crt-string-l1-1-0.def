@@ -1,0 +1,11 @@
+LIBRARY api-ms-win-crt-string-l1-1-0.dll
+EXPORTS
+    _wcsicmp=ucrtbase._wcsicmp
+    _wcslwr_s=ucrtbase._wcslwr_s
+    strcmp=ucrtbase.strcmp
+    tolower=ucrtbase.tolower
+    wcscpy_s=ucrtbase.wcscpy_s
+    wcsncat_s=ucrtbase.wcsncat_s
+    wcsncmp=ucrtbase.wcsncmp
+    wcsncpy_s=ucrtbase.wcsncpy_s
+    wcstok_s=ucrtbase.wcstok_s

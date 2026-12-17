@@ -266,12 +266,24 @@ static char digit_at(const decimal *d, int i) {
 /* Keeps the first `keep` digits (padding with zeros), rounding half up on the
  * one after. A carry out of the first digit adds a leading 1 and moves the
  * point. */
+static int g_round_even; /* SXW_FORMAT_ROUND_EVEN for the conversion at hand */
+
 static void round_to(decimal *d, int keep) {
     if (keep < 0) {
         d->count = 0;
         return;
     }
     int up = digit_at(d, keep) >= '5';
+    if (g_round_even && digit_at(d, keep) == '5') {
+        /* An exact tie (nothing after the 5) goes to the even digit. */
+        int tie = 1;
+        for (int i = keep + 1; i < d->count; ++i) {
+            tie &= d->digit[i] == '0';
+        }
+        if (tie) {
+            up = keep > 0 && (digit_at(d, keep - 1) - '0') % 2 != 0;
+        }
+    }
     while (d->count < keep && d->count < MAX_DIGITS) {
         d->digit[d->count++] = '0';
     }
@@ -304,10 +316,12 @@ static int first_significant(const decimal *d) {
     return -1;
 }
 
+static int g_exact; /* SXW_FORMAT_UCRT: every digit, no 17-digit limit */
+
 /* round_to, but no further than 17 significant digits; zeros after them. */
 static void round_limited(decimal *d, int keep) {
     int first = first_significant(d);
-    if (first >= 0 && keep > first + SIGNIFICANT_DIGITS) {
+    if (!g_exact && first >= 0 && keep > first + SIGNIFICANT_DIGITS) {
         /* A carry moves the point; keep is measured from it. */
         int after_point = keep - d->point;
         round_to(d, first + SIGNIFICANT_DIGITS);
@@ -334,8 +348,10 @@ static int put_fixed(u16 *out, int at, const decimal *d, int precision, int alte
     return at;
 }
 
+static int g_exponent_digits = 3; /* at least this many */
+
 /* Mantissa digits from `first`, a point after the first, an exponent of at
- * least three digits, as msvcrt.dll writes it. */
+ * least three digits as msvcrt.dll writes it (two in the UCRT's mode). */
 static int put_exponent_form(u16 *out, int at, const decimal *d, int first, int precision, int alternate,
                              int exponent, u16 letter) {
     out[at++] = (u16)digit_at(d, first);
@@ -348,7 +364,9 @@ static int put_exponent_form(u16 *out, int at, const decimal *d, int first, int 
     out[at++] = letter;
     out[at++] = exponent < 0 ? '-' : '+';
     int magnitude = exponent < 0 ? -exponent : exponent;
-    out[at++] = (u16)('0' + magnitude / 100);
+    if (magnitude >= 100 || g_exponent_digits >= 3) {
+        out[at++] = (u16)('0' + magnitude / 100);
+    }
     out[at++] = (u16)('0' + magnitude / 10 % 10);
     out[at++] = (u16)('0' + magnitude % 10);
     return at;
@@ -356,7 +374,7 @@ static int put_exponent_form(u16 *out, int at, const decimal *d, int first, int 
 
 /* The buffers are static, too large for the stack of a callback: one thread
  * formats at a time until there are threads (WP3). */
-static void format_float(sink *s, double value, u16 conversion, int flags, int width, int precision) {
+static void format_float(sink *s, double value, u16 conversion, int flags, int width, int precision, u32 options) {
     static u16 body[MAX_DIGITS + MAX_PRECISION + 16];
     static decimal d;
     int count = 0;
@@ -370,7 +388,13 @@ static void format_float(sink *s, double value, u16 conversion, int flags, int w
     if ((u.bits >> 63) != 0u) {
         value = -value;
     }
-    const int upper = conversion == 'E' || conversion == 'G';
+    const int upper = conversion == 'E' || conversion == 'G' || conversion == 'F';
+    g_exact = (options & SXW_FORMAT_UCRT) != 0u;
+    g_round_even = (options & SXW_FORMAT_ROUND_EVEN) != 0u;
+    g_exponent_digits = (options & SXW_FORMAT_UCRT) == 0u || (options & SXW_FORMAT_THREE_DIGIT_EXPONENTS) != 0u ? 3 : 2;
+    if (conversion == 'F') {
+        conversion = 'f';
+    }
     const int alternate = (flags & ALT) != 0;
     if (precision < 0) {
         precision = 6;
@@ -378,10 +402,26 @@ static void format_float(sink *s, double value, u16 conversion, int flags, int w
     if (precision > MAX_PRECISION) {
         precision = MAX_PRECISION;
     }
-    if (biased == 0x7ffu) {
+    if (biased == 0x7ffu && (options & SXW_FORMAT_UCRT) != 0u && (options & SXW_FORMAT_MSVCRT_SPECIALS) == 0u) {
+        const int nan = (u.bits & 0xfffffffffffffull) != 0u;
+        const char *text = nan ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
+        for (int i = 0; text[i] != 0; ++i) {
+            body[count++] = (u16)text[i];
+        }
+        flags &= ~ZERO;
+    } else if (biased == 0x7ffu) {
         const char *text = (u.bits & 0xfffffffffffffull) != 0u ? "1.#QNAN0" : "1.#INF00";
         for (int i = 0; text[i] != 0; ++i) {
             body[count++] = (u16)text[i];
+        }
+        /* The UCRT's msvcrt compatibility gives %e an exponent of zero
+         * after it, as Windows 10 writes "1.#INF00e+00". */
+        if ((options & SXW_FORMAT_UCRT) != 0u && (conversion == 'e' || conversion == 'E')) {
+            body[count++] = upper ? 'E' : 'e';
+            body[count++] = '+';
+            for (int i = 0; i < g_exponent_digits; ++i) {
+                body[count++] = '0';
+            }
         }
     } else if (conversion == 'f') {
         exact_digits(value, precision + 1 + 330, &d);
@@ -409,7 +449,12 @@ static void format_float(sink *s, double value, u16 conversion, int flags, int w
                 count = put_exponent_form(body, 0, &d, first, significant - 1, alternate, exponent, letter);
                 if (strip) {
                     /* Trailing zeros of the mantissa go, the exponent stays. */
-                    int e = count - 5;
+                    int e = count;
+                    while (body[e - 1] != letter) {
+                        --e;
+                    }
+                    --e;
+                    const int tail = count - e;
                     int m = e;
                     while (m > 0 && body[m - 1] == '0') {
                         --m;
@@ -417,10 +462,10 @@ static void format_float(sink *s, double value, u16 conversion, int flags, int w
                     if (m > 0 && body[m - 1] == '.') {
                         --m;
                     }
-                    for (int i = 0; i < 5; ++i) {
+                    for (int i = 0; i < tail; ++i) {
                         body[m + i] = body[e + i];
                     }
-                    count = m + 5;
+                    count = m + tail;
                 }
             } else {
                 count = put_fixed(body, 0, &d, significant - 1 - exponent, alternate);
@@ -455,6 +500,8 @@ static void format_float(sink *s, double value, u16 conversion, int flags, int w
 
 u32 sxw_wformat(u16 *out, u32 capacity, const u16 *format, va_list args, u32 options) {
     sink s = {out, capacity, 0};
+    /* msvcrt.dll's %s, %c, %S and %C, unless the UCRT asks for ISO's. */
+    const int legacy_wide = (options & SXW_FORMAT_UCRT) == 0u || (options & SXW_FORMAT_LEGACY_WIDE) != 0u;
     for (const u16 *f = format; *f != 0; ++f) {
         if (*f != '%') {
             put(&s, *f);
@@ -496,21 +543,35 @@ u32 sxw_wformat(u16 *out, u32 capacity, const u16 *format, va_list args, u32 opt
                 }
             }
         }
-        int size = 0; /* -1 short, 0 int, 1 long, 2 64-bit, 3 long double */
+        const int ucrt = (options & SXW_FORMAT_UCRT) != 0u;
+        int size = 0; /* -2 char, -1 short, 0 int, 1 long, 2 64-bit, 3 long double */
         int narrow = -1; /* for s and c: 1 narrow, 0 wide, -1 by the conversion's case */
         if (*f == 'h') {
             size = -1;
             narrow = 1;
             ++f;
+            if (ucrt && *f == 'h') {
+                size = -2;
+                ++f;
+            }
         } else if (*f == 'l') {
             ++f;
             narrow = 0;
             size = 1;
             /* msvcrt.dll of Windows XP has no "ll": the second l is skipped
-             * and the argument is 32 bits, as there. I64 is the 64-bit one. */
+             * and the argument is 32 bits, as there. I64 is the 64-bit one.
+             * The UCRT's "ll" is 64 bits. */
             if (*f == 'l') {
                 ++f;
+                if (ucrt) {
+                    size = 2;
+                }
             }
+        } else if (ucrt && *f == 'j') {
+            size = 2;
+            ++f;
+        } else if (ucrt && (*f == 'z' || *f == 't')) {
+            ++f;
         } else if (*f == 'w') {
             narrow = 0;
             ++f;
@@ -533,6 +594,8 @@ u32 sxw_wformat(u16 *out, u32 capacity, const u16 *format, va_list args, u32 opt
             long long v = size == 2 ? va_arg(args, long long) : (long long)va_arg(args, int);
             if (size == -1) {
                 v = (short)v;
+            } else if (size == -2) {
+                v = (signed char)v;
             }
             format_integer(&s, v < 0 ? 0ull - (u64)v : (u64)v, v < 0, 10, 0, flags, width, precision);
             break;
@@ -544,6 +607,8 @@ u32 sxw_wformat(u16 *out, u32 capacity, const u16 *format, va_list args, u32 opt
             u64 v = size == 2 ? va_arg(args, u64) : (u64)va_arg(args, u32);
             if (size == -1) {
                 v = (u16)v;
+            } else if (size == -2) {
+                v = (unsigned char)v;
             }
             u32 base = c == 'u' ? 10u : c == 'o' ? 8u : 16u;
             format_integer(&s, v, 0, base, c == 'X', flags & ~(PLUS | SPACE), width, precision);
@@ -555,7 +620,7 @@ u32 sxw_wformat(u16 *out, u32 capacity, const u16 *format, va_list args, u32 opt
         case 'c':
         case 'C': {
             u32 v = va_arg(args, u32);
-            int is_narrow = narrow >= 0 ? narrow : c == 'C';
+            int is_narrow = narrow >= 0 ? narrow : (c == 'C') == legacy_wide;
             u16 ch = is_narrow ? sxw_ansi_to_wide((unsigned char)v) : (u16)v;
             field(&s, 0, 0, &ch, 1, width, flags & LEFT);
             break;
@@ -563,7 +628,7 @@ u32 sxw_wformat(u16 *out, u32 capacity, const u16 *format, va_list args, u32 opt
         case 's':
         case 'S': {
             const void *p = va_arg(args, const void *);
-            int is_narrow = narrow >= 0 ? narrow : c == 'S';
+            int is_narrow = narrow >= 0 ? narrow : (c == 'S') == legacy_wide;
             static const u16 null_text[] = {'(', 'n', 'u', 'l', 'l', ')', 0};
             if (p == 0) {
                 p = null_text;
@@ -593,6 +658,12 @@ u32 sxw_wformat(u16 *out, u32 capacity, const u16 *format, va_list args, u32 opt
             }
             break;
         }
+        case 'F':
+            if (!ucrt) {
+                put(&s, c);
+                break;
+            }
+            /* fall through */
         case 'e':
         case 'E':
         case 'f':
@@ -602,7 +673,7 @@ u32 sxw_wformat(u16 *out, u32 capacity, const u16 *format, va_list args, u32 opt
                 put(&s, c);
                 break;
             }
-            format_float(&s, va_arg(args, double), c, flags, width, precision);
+            format_float(&s, va_arg(args, double), c, flags, width, precision, options);
             break;
         case 'n':
             (void)va_arg(args, void *);

@@ -1,6 +1,6 @@
 # Windows File Manager on SSW — the third Win32 profile
 
-> **Status: planned (2026-12-16); no phase started.** This is the plan of
+> **Status: WF1 done (2026-12-17); WF2 is next.** This is the plan of
 > the File Manager profile, the third named profile after Solitaire and
 > WordPad ([WIN32.md](../../userland/WIN32.md#profiles)) and the first
 > consumer of PE32+. Its inventory, the W0 record taken before any code, is
@@ -160,6 +160,17 @@ WF3, WF4 and WF5 touch different DLLs and can go in any order once WF2
 loads the program; WF6 needs the frame, the files and the threads.
 
 ### WF1 — the C runtime
+
+**Done (2026-12-17).** As built: [The C runtimes](../../userland/WIN32.md#the-c-runtimes)
+and [API sets](../../userland/WIN32.md#api-sets) in WIN32.md. One change
+to the plan below: `vcruntime140` links `msvcrt`'s exception sources
+instead of forwarding them, because `lld-link` gives a forwarded `stdcall`
+name (`_CxxThrowException`) a `cdecl` symbol in the import library; only
+the `mem` and wide string functions and `_purecall` forward. `ucrt.exe`
+writes the same bytes and status on Windows 10 (with Microsoft's
+redistributable 14.44.35211 installed), in `win32-harness-test` and in
+`win32-hello`; `win32-pe-test` checks the table, and `missingapiset.exe` the
+unknown name refused by name.
 
 Size M to L.
 

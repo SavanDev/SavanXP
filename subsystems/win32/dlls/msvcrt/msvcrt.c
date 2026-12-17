@@ -6,6 +6,9 @@
  * and time. The heap and mem functions are in memory.c, the wide strings in
  * wstring.c, the arithmetic in math.c and the wide printf family in
  * wprintf.c; the rest of what programs import is declared (declared.txt).
+ *
+ * ucrtbase.dll is built from the same sources, with the Universal CRT's own
+ * entry points in ucrt.c (docs/userland/WIN32.md, "The C runtimes").
  */
 #include <windows.h>
 
@@ -30,9 +33,10 @@ int _adjust_fdiv = 0;
 char *_acmdln = 0;
 WCHAR *_wcmdln = 0;
 
-/* What __wgetmainargs and __getmainargs last produced, for __p___argc and
- * __p___wargv (MFC reads its command line through them). */
+/* What __wgetmainargs and __getmainargs last produced, for __p___argc,
+ * __p___argv and __p___wargv (MFC reads its command line through them). */
 static int g_argc;
+static char **g_argv;
 static WCHAR **g_wargv;
 
 /* Kept for what a later C runtime function may need to know: console or
@@ -197,8 +201,8 @@ int __cdecl __getmainargs(int *argc, char ***argv, char ***envp, int expand_wild
     char *strings = (char *)(vector + count + 1);
     split(line, vector, strings, &chars);
     vector[count] = 0;
-    *argc = count;
-    *argv = vector;
+    *argc = g_argc = count;
+    *argv = g_argv = vector;
     *envp = empty_environment;
     return 0;
 }
@@ -333,6 +337,10 @@ int *__cdecl __p___argc(void) {
     return &g_argc;
 }
 
+char ***__cdecl __p___argv(void) {
+    return &g_argv;
+}
+
 WCHAR ***__cdecl __p___wargv(void) {
     return &g_wargv;
 }
@@ -440,7 +448,21 @@ _PVFV __cdecl __dllonexit(_PVFV function, _PVFV **begin, _PVFV **end) {
     return append_exit_function(function, begin, end) ? function : 0;
 }
 
+/* The UCRT's thread-local destructors of the main thread
+ * (_register_thread_local_exe_atexit_callback): run once, before the exit
+ * functions. Never set in msvcrt.dll. */
+static void(WINAPI *g_thread_local_exit)(void *, DWORD, void *);
+
+void sxw_crt_set_thread_local_exit(void(WINAPI *callback)(void *, DWORD, void *)) {
+    g_thread_local_exit = callback;
+}
+
 static void run_exit_functions(void) {
+    void(WINAPI *thread_local_exit)(void *, DWORD, void *) = g_thread_local_exit;
+    if (thread_local_exit != 0) {
+        g_thread_local_exit = 0;
+        thread_local_exit(0, DLL_PROCESS_DETACH, 0);
+    }
     while (g_onexit_end != 0 && g_onexit_end > g_onexit_begin) {
         _PVFV function = *--g_onexit_end;
         if (function != 0) {

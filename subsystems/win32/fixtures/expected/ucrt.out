@@ -1,0 +1,55 @@
+startup: set_fmode 0, commode 0
+startup: configthreadlocale query 2, enable 2, query 1, disable 1
+startup: controlfp_s 0, control word 0x0009001f, _PC_24 0x000a001f, _PC_53 0x0009001f
+startup: initterm 1234, initterm_e result 5
+argv: configure narrow 0, environment 0, argc 4, [alpha], [two words], [3]
+argv: configure wide 0, [alpha], [two words], [3]
+argv: narrow tail [alpha "two words" 3], wide tail [alpha "two words" 3]
+heap: malloc yes, calloc zeroed yes, set_new_mode 0 then 1, callnewh 0
+strings: wcsicmp 0 -1, strcmp -1 0, tolower qq5, wcsncmp 0 -1
+strings: wcscpy_s 0 [MiXeD Case], wcslwr_s 0 [mixed case]
+strings: wcsncpy_s 0 [abc], wcsncat_s 0 [abcXY], truncated 80 [abcXY012345], copy truncated 80 [lon]
+strings: wcstok_s [one] [two] [three]
+printf: legacy strings 36 [wide|narrow|w|n|l|h|    r|l    |cu]
+printf: iso strings 21 [narrow|wide|n|w|l|h]
+printf: integers 64 [-42|   42|42   |00042|+42| 42|ff|FF|0xff|10|010|4000000000|007]
+printf: lengths 61 [-1234567890123|123456789abc|44|44|4464|7|-5|9|9000000000|-6]
+printf: pointer 10 [00001234]
+printf: floats 93 [3.141590|2.67|1.234568e+04|1.230000E-04|100000|1E-05|1.23e+06|    -1.500|6.0e+23   |3.|+2.3]
+printf: large 44 [1e+100|1.000000e-100|100000000000000000000]
+printf: three digit exponents 22 [1.500000e+000|1e-005]
+printf: infinity 20 [inf|-INF|inf|  inf]
+printf: msvcrt infinity 24 [1.#INF00|-1.#INF00e+00]
+printf: rounding 16 [1|2|3|0.3|0.13]
+printf: standard rounding 16 [0|2|2|0.2|0.12]
+printf: digits 76 [0.10000000000000000555|0.10000000000000001|3.3333333333333331482961626e-01]
+printf: truncated -2 0123456@#
+printf: truncated null termination -1 01234567#
+printf: exact null termination 10 0123456789#
+printf: exact -2 012345678@#
+printf: truncated standard 10 0123456@#
+printf: count only 13 #
+printf: count zero -1 ##
+printf: secure 4 7-ok
+eh4: filter 0xe0000004
+eh4: finally
+eh4: handler
+eh4: returned 1
+eh4: filter 0xe0000005
+eh4: finally
+eh4: returned 0
+eh4: seh_filter_exe 0
+c++: thrower's local destroyed
+c++: caught int 7, current exception 0xe06d7363, context yes
+c++: length_error [vector too long]
+c++: out_of_range by value [invalid string position]
+c++: std::exception [as its base]
+c++: exception copy [owned] owned yes, borrowed shared yes, destroyed yes
+exit: initialize table 0, register 0 0
+exit: table function 2
+exit: table function 1
+0 from execute
+exit: crt_atexit 0 0
+exit: thread-local callback, module null, reason 0, reserved null
+exit: atexit 2
+exit: atexit 1

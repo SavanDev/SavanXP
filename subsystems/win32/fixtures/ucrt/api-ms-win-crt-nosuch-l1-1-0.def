@@ -1,0 +1,3 @@
+LIBRARY api-ms-win-crt-nosuch-l1-1-0.dll
+EXPORTS
+    malloc=ucrtbase.malloc

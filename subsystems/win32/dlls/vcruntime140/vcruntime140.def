@@ -1,0 +1,22 @@
+LIBRARY vcruntime140.dll
+EXPORTS
+    ; C++ and structured exceptions, built from dlls/msvcrt.
+    _CxxThrowException
+    __CxxFrameHandler
+    __CxxFrameHandler3=__CxxFrameHandler
+    __current_exception
+    __current_exception_context
+    __std_exception_copy
+    __std_exception_destroy
+    __std_terminate
+    _except_handler3
+    _except_handler4_common
+    ; The rest is the C runtime's.
+    _purecall=ucrtbase._purecall
+    memcmp=ucrtbase.memcmp
+    memcpy=ucrtbase.memcpy
+    memmove=ucrtbase.memmove
+    memset=ucrtbase.memset
+    wcschr=ucrtbase.wcschr
+    wcsrchr=ucrtbase.wcsrchr
+    wcsstr=ucrtbase.wcsstr

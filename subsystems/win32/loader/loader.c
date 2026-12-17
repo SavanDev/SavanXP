@@ -190,9 +190,16 @@ static int find_index(const sxw_process *p, const char *name, uint32_t *index) {
     return 0;
 }
 
+/* An API set name stands for its host (docs/userland/WIN32.md, "API sets");
+ * an unknown one stays as it is and is never found as a file. */
+static const char *host_name(const char *file_name) {
+    const char *host = pe_api_set_host(file_name);
+    return host != 0 ? host : file_name;
+}
+
 const sxw_module *sxw_find_module(const sxw_process *p, const char *name) {
     uint32_t index;
-    return find_index(p, base_name(name), &index) ? &p->modules[index] : 0;
+    return find_index(p, host_name(base_name(name)), &index) ? &p->modules[index] : 0;
 }
 
 static int load_module(sxw_process *p, const char *name, const char *requester, uint32_t *index);
@@ -212,6 +219,21 @@ static int visit_dll(void *context, const char *dll, uint32_t descriptor) {
 /* Maps one image and, depth first, the DLLs it imports from. */
 static int load_module(sxw_process *p, const char *name, const char *requester, uint32_t *index) {
     const char *file_name = base_name(name);
+    if (pe_is_api_set(file_name)) {
+        const char *host = pe_api_set_host(file_name);
+        if (host == 0) {
+            fail_status(p, SXW_STATUS_DLL_NOT_FOUND);
+            if (requester != 0) {
+                d_put(p, requester);
+                d_put(p, ": missing DLL ");
+            } else {
+                d_put(p, "cannot open ");
+            }
+            d_put(p, file_name);
+            return -1;
+        }
+        name = file_name = host;
+    }
     if (find_index(p, file_name, index)) {
         return 0;
     }

@@ -928,3 +928,79 @@ size_t pe_format_error(const pe_error *error, char *buffer, size_t capacity) {
     }
     return t.length < capacity ? t.length : (capacity != 0u ? capacity - 1u : 0u);
 }
+
+/* ---- API set names ------------------------------------------------------ */
+
+static char api_lower(char c) {
+    return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
+}
+
+int pe_is_api_set(const char *name) {
+    static const char *const prefixes[] = {"api-", "ext-"};
+    for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
+        size_t n = 0;
+        while (prefixes[i][n] != 0 && api_lower(name[n]) == prefixes[i][n]) {
+            ++n;
+        }
+        if (prefixes[i][n] == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Each contract without its last component, the version Windows ignores.
+ * The Universal CRT's contracts, all hosted by ucrtbase.dll. */
+static const struct {
+    const char *contract;
+    const char *host;
+} k_api_sets[] = {
+    {"api-ms-win-crt-conio-l1-1", "ucrtbase.dll"},
+    {"api-ms-win-crt-convert-l1-1", "ucrtbase.dll"},
+    {"api-ms-win-crt-environment-l1-1", "ucrtbase.dll"},
+    {"api-ms-win-crt-filesystem-l1-1", "ucrtbase.dll"},
+    {"api-ms-win-crt-heap-l1-1", "ucrtbase.dll"},
+    {"api-ms-win-crt-locale-l1-1", "ucrtbase.dll"},
+    {"api-ms-win-crt-math-l1-1", "ucrtbase.dll"},
+    {"api-ms-win-crt-multibyte-l1-1", "ucrtbase.dll"},
+    {"api-ms-win-crt-private-l1-1", "ucrtbase.dll"},
+    {"api-ms-win-crt-process-l1-1", "ucrtbase.dll"},
+    {"api-ms-win-crt-runtime-l1-1", "ucrtbase.dll"},
+    {"api-ms-win-crt-stdio-l1-1", "ucrtbase.dll"},
+    {"api-ms-win-crt-string-l1-1", "ucrtbase.dll"},
+    {"api-ms-win-crt-time-l1-1", "ucrtbase.dll"},
+    {"api-ms-win-crt-utility-l1-1", "ucrtbase.dll"},
+};
+
+const char *pe_api_set_host(const char *name) {
+    if (!pe_is_api_set(name)) {
+        return NULL;
+    }
+    size_t length = 0;
+    while (name[length] != 0) {
+        ++length;
+    }
+    if (length >= 4u && name[length - 4u] == '.' && api_lower(name[length - 3u]) == 'd' &&
+        api_lower(name[length - 2u]) == 'l' && api_lower(name[length - 1u]) == 'l') {
+        length -= 4u;
+    }
+    size_t hyphen = length;
+    while (hyphen > 0u && name[hyphen - 1u] != '-') {
+        --hyphen;
+    }
+    if (hyphen < 2u || hyphen == length) {
+        return NULL;
+    }
+    const size_t stem = hyphen - 1u;
+    for (size_t i = 0; i < sizeof(k_api_sets) / sizeof(k_api_sets[0]); ++i) {
+        const char *contract = k_api_sets[i].contract;
+        size_t n = 0;
+        while (n < stem && contract[n] != 0 && api_lower(name[n]) == contract[n]) {
+            ++n;
+        }
+        if (n == stem && contract[n] == 0) {
+            return k_api_sets[i].host;
+        }
+    }
+    return NULL;
+}

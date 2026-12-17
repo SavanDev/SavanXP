@@ -419,7 +419,10 @@ without Microsoft's files (read from Wine 11.23's DLLs on the build host):
   forwarders plus what is its own (`__CxxFrameHandler3`,
   `_except_handler4_common`). The x64 side, `__C_specific_handler` and
   `__CxxFrameHandler4` in `vcruntime140_1`, is new and comes with PE32+
-  ([What x64 adds](#what-x64-adds)).
+  ([What x64 adds](#what-x64-adds)). As built in WF1, the exception
+  functions are linked into `vcruntime140` from the same sources rather
+  than forwarded: `lld-link` gives a forwarded `stdcall` name a `cdecl`
+  symbol in the import library ([WIN32.md](WIN32.md#the-c-runtimes)).
 - **`msvcp140` stays small.** Wine builds it from a separate shared C++
   library. Here only the `std::_X*` throw helpers are imported, and no
   trace reaches them: they are written as the throws they are, and the C++
