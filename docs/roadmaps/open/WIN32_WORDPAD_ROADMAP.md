@@ -732,6 +732,14 @@ which prefer `0x00400000` (where `winhost` sits) and are relocated.
 `OleLoad`, `OleSave` and `OleConvertIStorageToOLESTREAM` fail; what the
 converters do with an embedded object then is measured.
 
+The profile's WordPad keeps Word 6 and Write off unless
+`EnableLegacyConverters` is set, and warns from `xpsp4res.dll`
+([the switch](../../userland/WIN32_WORDPAD_PROFILE.md#the-word-6-and-write-switch)).
+Before this phase starts, the reference is taken on Windows XP for a
+Word 97, a Word 6 and a Write document, with and without the value, and
+`xpsp2res.dll` and `xpsp4res.dll` are looked for on the user's XP. The
+phase reproduces what that reference shows, the refusal included.
+
 **Done when:** a Word 97 document opens with its text and formats, and a
 document saved as Word 6 opens on Windows XP.
 

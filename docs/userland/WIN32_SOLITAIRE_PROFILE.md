@@ -182,6 +182,28 @@ and `InitCommonControlsEx` to version 6 of `comctl32`; both count as called.
 A function that is never called still has to resolve: an unresolved import
 fails the load. It needs an entry point, not behaviour.
 
+Three of the `USER32` and `CARDS` ones are on paths the session did not
+take. Each has a single use in `sol.exe`, found by reading the binary with
+REA on 2026-12-17 (the trace cannot show a path it did not run):
+
+- **`GetCapture`: the right mouse button.** The main procedure handles
+  `WM_RBUTTONDOWN`: when `GetCapture` returns `NULL`, it hands the click to
+  the game. What the game then does (in Windows XP's Solitaire the right
+  button plays cards to the foundations) has not been observed in a trace or
+  a capture. The session never pressed the right button, and neither did
+  the XP runs of `w6/` nor `win32-solitaire`.
+- **`WinHelpW`: context help in the dialogs.** The Deck and Options dialog
+  procedures answer `WM_HELP` and `WM_CONTEXTMENU` with
+  `WinHelpW(hwnd, "sol.hlp", HELP_WM_HELP or HELP_CONTEXTMENU, ids)`, each
+  with its own table of control and topic ids. These are its only two call
+  sites. The session sent `WM_HELP` to the main window only.
+- **`cdtDraw`: the registered message.** The main procedure answers the
+  message it registers by `wParam`: 1 returns the card size (width in the
+  low word, height in the high one), 2 draws a card with `cdtDraw` from a
+  structure `lParam` points to, 3 closes the program with
+  `WM_SYSCOMMAND`/`SC_CLOSE`. It is an interface for another program; none
+  sent it in the session.
+
 ### Run-time lists
 
 - **Raster operations.** `BitBlt` uses `SRCCOPY` only (2,493 calls).
@@ -250,8 +272,9 @@ fails the load. It needs an entry point, not behaviour.
 - **Help fails cleanly.** `F1` looks up the HTML Help control and loads it.
   When either step fails, the program shows its own message box, "No se ha
   podido cargar la aplicación de ayuda de Windows". `WinHelpW` was not
-  reached with or without `hhctrl.ocx`; the Search and Using Help menu items
-  were not exercised and may reach it.
+  reached with or without `hhctrl.ocx`. The binary calls it only from the
+  Deck and Options dialogs' context help, on `sol.hlp`
+  ([above](#classification)), not from the Help menu.
 
 ## Reference captures
 

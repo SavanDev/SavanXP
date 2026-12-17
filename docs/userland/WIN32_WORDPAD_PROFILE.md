@@ -73,7 +73,8 @@ What each one is, for this profile:
   `riched20.dll`. **`msls31.dll`** (line breaking) and **`usp10.dll`**
   (complex scripts) are delay-loaded by both RichEdit DLLs.
 - **The `.wpc` files** convert Word 6, Word 97 and Write documents to RTF.
-  WordPad loads them only to open or save those formats.
+  WordPad loads them only to open or save those formats, and this build
+  refuses two of them by default ([below](#the-word-6-and-write-switch)).
 
 What the loader must honour:
 
@@ -101,6 +102,32 @@ times. That is the compiler's frame for every C++ function with an object to
 destroy, and MFC uses C++ exceptions for its errors (`CException`,
 `AfxThrowUserException` after a failed dialog validation). The SEH chain is
 on the path, not a corner case.
+
+### The Word 6 and Write switch
+
+Read from `wordpad.exe` with REA on 2026-12-17; the trace below opened no
+Word or Write document and does not show it. This build (5.1.2600.7297)
+keeps the legacy converters off unless the registry turns them on:
+
+- **Word 6 (`mswrd6.wpc`) and Write (`write.wpc`) are refused by default.**
+  Before using either converter, WordPad reads the `REG_DWORD`
+  `EnableLegacyConverters` with `SHRegGetValueW` under
+  `Software\Microsoft\Windows\CurrentVersion\Applets\Wordpad`, in `HKCU`
+  first and then in `HKLM`. Absent or 0, the converter stays off.
+- **Word 97 (`mswrd8.wpc`) is not behind the switch.**
+- **A warning dialog**, resource `0x6D65` of `xpsp4res.dll`, is shown or
+  skipped according to a second value, `EnableLegacyConvertersNoPopup`, read
+  the same way.
+- **Documents with OLE links** use two more resources: dialog `0x7530` of
+  `xpsp4res.dll`, and a string of `xpsp2res.dll` (loaded with
+  `LoadLibraryExA`) for an `AfxMessageBox` question.
+
+`xpsp2res.dll` and `xpsp4res.dll` are Windows XP resource DLLs from
+`system32`, Microsoft files like the rest of this profile. They were not
+copied with the other files, Wine has neither, and whether the user's XP
+has both has not been checked. Which update first added the switch is not
+known either; this build has it. What Windows XP shows on opening a Word 6
+or Write document without the values has not been captured.
 
 ## Imports
 
@@ -357,7 +384,8 @@ By the phase that first needed them:
 - **Libraries loaded at run time:** `MSFTEDIT.DLL` by WordPad; MFC's delay
   loads of `comctl32`, `comdlg32`, `ole32`, `oledlg`, `shell32` and
   `advapi32`; `MFC42LOC.DLL` from the system folder by full path; `hhctrl.ocx`
-  for Help.
+  for Help. Not reached in the session: the converters, `xpsp4res.dll` and
+  `xpsp2res.dll` ([The Word 6 and Write switch](#the-word-6-and-write-switch)).
 - **Clipboard formats registered:** `Rich Text Format`, `RichEdit Text and
   Objects`, `Embedded Object`, `Embed Source`, `Link Source`, `Object
   Descriptor`, `Link Source Descriptor`, `FileName`, `FileNameW`, `Native`,
