@@ -364,6 +364,10 @@ static int tools(void) {
     /* And from a shell, which finds them in PATH: the case that needs them. */
     char *shell[] = {"-e", "PATH=/bin:/usr/bin", "/bin/sh", "-c", "ls -1 /work/tree /work/tree/a"};
     run("bb-ls", shell, 5);
+    /* /dev/null from a shell: written, read, and opened by `2>` with O_CREAT. */
+    char *null[] = {"-e", "PATH=/bin:/usr/bin", "/bin/sh", "-c",
+                    "echo gone >/dev/null; echo hidden 2>/dev/null >&2; cat /dev/null; wc -c </dev/null; echo kept"};
+    run("bb-null", null, 5);
     char *pwd[] = {"/bin/busybox.static", "pwd"}; run("bb-pwd-root", pwd, 2);
     char *wc[] = {"/bin/busybox.static", "wc", "/work/tree/a/f.txt"}; run("bb-wc", wc, 3);
     char *mkdir[] = {"/bin/busybox.static", "mkdir", "-p", "/work/tree/new/deeper"}; run("bb-mkdir", mkdir, 4);

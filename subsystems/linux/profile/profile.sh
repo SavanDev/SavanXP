@@ -221,6 +221,8 @@ cmd_trace() {
     SSLX_PROFILE_DAC=1 trace_one tools /fixtures/tools
     SSLX_PROFILE_UID=1000 trace_one tools-denied /fixtures/tools denied
     trace_one bb-cat-missing /bin/busybox.static cat /work/tree/missing
+    # /dev/null from a shell: redirected to, read, and opened with O_CREAT.
+    trace_one bb-null /bin/sh -c 'echo gone >/dev/null; echo hidden 2>/dev/null >&2; cat /dev/null; wc -c </dev/null; echo kept'
 
     trace_one dynamic /fixtures/dynamic
 

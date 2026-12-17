@@ -8,6 +8,8 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **The system has a `/dev/null`**, which takes every write and reads as the end of the file; Linux programs
+  reach it at the same name, so a shell's `2>/dev/null` works from xterm. Asserted by `nativetest` and `linux-tools`.
 - **`vfork` lends the address space instead of copying it**, for Linux programs (call 58) and POSIX
   (`vfork`, `SAVANXP_SYS_VFORK`, SDK 2.1): the parent waits until the child calls `execve` or ends.
   A process with other threads gets a `fork`. Asserted by the Linux `vfork` fixture and `vforktest`.

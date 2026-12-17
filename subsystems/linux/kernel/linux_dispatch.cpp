@@ -678,14 +678,16 @@ process::SavedContext* linux_readv(process::Thread& self, process::SavedContext*
 
 int64_t vfs_failure(int error);
 
-// Lift only these exact, normalized names out of the guest tree. In
-// particular /dev/gpu0, other native devices, and arbitrary /dev paths stay
-// under /system/linux rather than reaching the system device namespace.
-const char* host_pty_path(const char* path) {
+// Lift only these exact, normalized names out of the guest tree: the PTYs and
+// /dev/null. In particular /dev/gpu0, other native devices, and arbitrary /dev
+// paths stay under /system/linux rather than reaching the system device
+// namespace.
+const char* host_device_path(const char* path) {
     constexpr char prefix[] = "/system/linux/dev/";
     if (strncmp(path, prefix, sizeof(prefix) - 1) != 0) return nullptr;
     const char* name = path + sizeof(prefix) - 1;
-    if (strcmp(name, "ptmx") == 0 || strcmp(name, "pts") == 0 || pty::is_slave_name(name)) {
+    if (strcmp(name, "ptmx") == 0 || strcmp(name, "pts") == 0 || strcmp(name, "null") == 0 ||
+        pty::is_slave_name(name)) {
         return path + sizeof("/system/linux") - 1;
     }
     return nullptr;
@@ -747,9 +749,16 @@ int64_t linux_open(process::Process& proc, const process::SavedContext* context)
     const bool is_tty = strcmp(host, "/system/linux/dev/tty") == 0;
     auto* session = session_of(proc);
     if (is_tty && (!session || !pty::controlling_path(session->session, controlling))) return -abi::kENXIO;
-    const char* const pty_path = is_tty ? controlling : host_pty_path(host);
+    const char* const pty_path = is_tty ? controlling : host_device_path(host);
     const char* const path = pty_path != nullptr ? pty_path : static_cast<const char*>(host);
-    if (pty_path != nullptr && (flags & (abi::kOpenCreate | abi::kOpenTruncate)) != 0) return -abi::kEINVAL;
+    // A shell's `2>/dev/null` opens with O_CREAT and O_TRUNC, which Linux
+    // ignores on a device that exists; a PTY still refuses them.
+    if (pty_path != nullptr && strcmp(pty_path, "/dev/null") == 0) {
+        if ((open_flags & SAVANXP_OPEN_EXCLUSIVE) != 0) return -abi::kEEXIST;
+        open_flags &= ~(SAVANXP_OPEN_CREATE | SAVANXP_OPEN_TRUNCATE);
+    } else if (pty_path != nullptr && (flags & (abi::kOpenCreate | abi::kOpenTruncate)) != 0) {
+        return -abi::kEINVAL;
+    }
     if ((flags & abi::kOpenDirectory) != 0) {
         vfs::Vnode* node = nullptr;
         const int found = vfs::open(proc.credentials, path, 0, 0, node);
@@ -1090,7 +1099,7 @@ int64_t linux_stat(process::Process& proc, const process::SavedContext* context)
         return resolved;
     }
     // A query open: reaching the node is the whole check, as for stat.
-    const char* const pty_path = host_pty_path(host);
+    const char* const pty_path = host_device_path(host);
     vfs::Vnode* node = nullptr;
     const int found =
         vfs::open(proc.credentials, pty_path != nullptr ? pty_path : static_cast<const char*>(host), 0, 0, node);

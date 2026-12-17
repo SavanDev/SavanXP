@@ -3002,6 +3002,16 @@ static void test_file_listing(void) {
     check(info.type == SXN_FILE_TYPE_FILE && info.size == 22u);
     check(sxn_query_path("/system", &info) == 0 && info.type == SXN_FILE_TYPE_DIRECTORY && info.size == 0u);
     check(sxn_query_path("/dev/serial", &info) == 0 && info.type == SXN_FILE_TYPE_DEVICE);
+    /* /dev/null takes every write whole and reads as the end of the file. */
+    check(sxn_query_path("/dev/null", &info) == 0 && info.type == SXN_FILE_TYPE_DEVICE);
+    handle = sxn_open_device("null", SXN_DEVICE_READ | SXN_DEVICE_WRITE);
+    check(handle >= 0);
+    if (handle >= 0) {
+        char scratch[4] = {0};
+        check(sxn_write(handle, "gone!", 5) == 5);
+        check(sxn_read(handle, scratch, sizeof(scratch)) == 0);
+        check(sxn_close(handle) == 0);
+    }
     check(sxn_query_path("/system/no-such-native-fixture", &info) == -SAVANXP_ENOENT);
     check(sxn_query_path("relative", &info) == -SAVANXP_EINVAL);
     check(sxn_query_path((const char*)1, &info) == -SAVANXP_EINVAL);

@@ -183,6 +183,14 @@ in SSLX state and relative paths resolve from it. The creation mask starts at
 permission checks apply underneath. The test image has `/system/linux/work`,
 `/work` to a guest, for the files fixture.
 
+A few exact names under the guest's `/dev` are lifted out of the guest tree
+to the system's (`host_device_path`): `/dev/ptmx`, `/dev/pts` and its
+terminals for the [xterm profile](LINUX_XTERM_PROFILE.md), and `/dev/null`,
+the native device that takes every write and reads as the end of the file.
+`O_CREAT` and `O_TRUNC` on `/dev/null` change nothing, as on Linux (a
+shell's `2>/dev/null` asks for both); `O_CREAT | O_EXCL` is `-EEXIST`. Every
+other `/dev` name stays under `/system/linux`.
+
 ### The calls
 
 | Call | What it does |
@@ -377,6 +385,8 @@ L0 is checked by SHA-256 before staging, and `linuxtest --tools` compares
 exit codes. Standard error is captured too, including `cat` on a missing
 path. `echo`, `cat` and `wc` run again by name through their links, and
 `ls -1` from `sh -c` with `PATH=/bin:/usr/bin`, against the same references.
+From the same shell, `bb-null` writes to, reads from and redirects `2>` into
+`/dev/null`.
 The prepared tree and listing flags
 avoid unstable inode, timestamp, owner and ordering fields; no output is
 normalized. `pwd` has its own Linux reference taken at `/`, SSLX's initial

@@ -227,6 +227,7 @@ set(SAVANXP_KERNEL_SOURCES
     kernel/console.cpp
     kernel/device.cpp
     kernel/serial_dev.cpp
+    kernel/null_device.cpp
     kernel/klog.cpp
     kernel/display.cpp
     kernel/ahci.cpp

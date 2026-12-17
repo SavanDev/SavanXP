@@ -47,6 +47,7 @@
 #include "kernel/rtl8139.hpp"
 #include "kernel/rtl8168.hpp"
 #include "kernel/serial_dev.hpp"
+#include "kernel/null_device.hpp"
 #include "kernel/memory_type.hpp"
 #include "kernel/smp.hpp"
 #include "kernel/subsystem.hpp"
@@ -399,6 +400,7 @@ namespace
     power::initialize();
     clipboard::initialize();
     serial_dev::initialize();
+    null_device::initialize();
     // Probe all audio backends; priority sets the initial defaults only.
     // audio_device registers /dev/audio0 when either PCM direction is available.
     audio::register_driver(virtio_sound::driver());
