@@ -936,7 +936,7 @@ when", with hashes and retained outputs.
 | BusyBox `wget`, then its DNS | Done: [IPv4 HTTP](#l7-ipv4-http-from-xterm), [DNS](#dns-from-the-same-busybox-applet) |
 | GNU Wget with OpenSSL | Done: [HTTPS](#https-with-gnu-wget-and-openssl) |
 | Python 3.14 with `urllib` and `ssl` | Done: [HTTPS with Python](#https-with-python) |
-| yt-dlp | Next: [inventory](LINUX_YTDLP_PROFILE.md) taken 2026-12-16; the Python profile re-locked and `vfork` landed. Its smoke is what is left |
+| yt-dlp | Done (2026-12-16): [profile](LINUX_YTDLP_PROFILE.md), `linux-ytdlp`. No `ffmpeg`: a format that needs audio and video merged is out of reach |
 
 ### Waiting for a consumer
 

@@ -1,8 +1,12 @@
 # Linux profile: yt-dlp
 
-> **Status (2026-12-16):** inventory taken on Linux; nothing built yet. The
-> plan below comes from it. This is the profile that follows
-> [HTTPS with Python](LINUX.md#https-with-python) in
+> **Status: done (2026-12-16).** Y1 to Y3 landed and every line of
+> [Done when](#done-when) holds: `linux-ytdlp` passes, and its longest
+> kernel-lock hold under KVM is in line with the Python profile's. Not
+> covered: merging separate audio and video (no `ffmpeg`), `flock`, `epoll`
+> and `prctl` (each with its measured fallback), and the manual download of
+> a public video, which stays outside the repeatable gate. This is the
+> profile that follows [HTTPS with Python](LINUX.md#https-with-python) in
 > [LINUX.md](LINUX.md#profiles).
 
 The consumer is Alpine's unchanged yt-dlp, run by the pinned Python 3.14 of
