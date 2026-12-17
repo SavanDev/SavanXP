@@ -128,13 +128,50 @@ one piece of kernel work the profile needs.**
    cannot lend its space and gets a `fork`. Copy-on-write `fork` was not
    needed; taking `fork`'s copy out of the kernel lock is slice 5.8 of
    [SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md).
-3. **Y3: the runtime and the smoke.** `ytdlp.lock` joins the Python
-   profile's staging (`tools/linux_xterm_profile.py`), a `ytdlp-runtime.json`
-   pins the staged tree as `python-runtime.json` does, and a
-   `linux-ytdlp` scenario runs the three cases from xterm against the TLS
-   fixture of `tools/tls_fixture.py` serving `clip.webm`. The guest's first
-   run is also the check of what this trace cannot show: the `AF_NETLINK`
-   socket of `ip link` must fail cleanly, and the page case must still pass.
+3. **Y3: the runtime and the smoke. Done 2026-12-16, but for the lock.**
+   `ytdlp.lock` joins the Python
+   profile's staging (`tools/linux_xterm_profile.py`, `profile.sh
+   setup-ytdlp`), `ytdlp-runtime.json` pins the staged tree as
+   `python-runtime.json` does, and the `linux-ytdlp` scenario runs the three
+   cases from xterm against `tools/tls_fixture.py`, which serves `clip.webm`
+   and a page naming it. The first run in the guest found what the trace on
+   Linux could not show, each closed in SSLX or the kernel with its own
+   assertion:
+   - yt-dlp is a `#!` script, which `execve` did not run (the `script`
+     fixture);
+   - `pipe` kept a reference of its own to each end, so `a | b` from a shell
+     never ended (the pipeline in `linux-tools`);
+   - the `subprocess` child closes descriptors up to `RLIMIT_NOFILE`, and
+     without `getrlimit`/`prlimit64` it looped on garbage (the `limits`
+     fixture);
+   - the system had no `/dev/null`, so a shell's `2>/dev/null` failed the
+     whole command (`nativetest`, `bb-null` in `linux-tools`);
+   - the `execve` of a dynamic program from a `vfork` child ran the 32 KiB
+     kernel stack dry, with two 8 KiB address-space records on it, and
+     corrupted the kernel heap: they live on the heap now;
+   - Python frees its memory in scattered pages, more holes than the page
+     allocator's 2048-run table held, and the overflow was lost, about
+     100 MiB a download: it goes on a spill list now
+     ([MEMORY_REGIONS.md](../kernel/MEMORY_REGIONS.md#the-physical-page-allocator),
+     `physical-memory-test`);
+   - listing the extractor directory (942 entries) and its `__pycache__`
+     (940) ran the VFS node pool dry, `ENOSPC`. The pool went from 2048 to
+     8192 nodes as a stopgap; VFS-C ([VFS_ROADMAP.md](../roadmaps/open/VFS_ROADMAP.md))
+     removes the cause, and with it the 182 ms `getdents64` that publishing
+     942 nodes holds the kernel lock for.
+
+   `flock` (73), `epoll_create1` (291) and `prctl` (157) stay unimplemented,
+   with the fallbacks measured above. The first cycle's free memory is only
+   reported, not asserted: it fills the bounded SxFS metadata cache and the
+   VFS pool, which stay filled; the second and third must give back what they
+   take, within 1 MiB.
+
+   The longest kernel-lock hold is not met yet. Under KVM,
+   `linux-ytdlp` held it 135 ms in one Linux `stat` and lost up to 847 ms
+   of ticks in a 2-second window, against 37 ms and 322 ms for
+   `linux-python-https` on the same build: a `stat` in the extractor
+   directory publishes all 942 of its nodes. VFS-C removes that; the
+   measurement is taken again once it is merged.
 
 The other rows of the table above stay unimplemented: each has a measured
 fallback, and a call is added when a consumer needs it. `flock` is the

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve a known HTTP body and drive the unmodified Alpine wget, or Python, in xterm."""
+"""Serve a known HTTP body and drive the unmodified Alpine wget, Python or yt-dlp in xterm."""
 from __future__ import annotations
 
 import argparse
@@ -34,16 +34,28 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(BODY[513:])
 
 
-def https_commands(socket: Path, out_dir: Path, log: Path, port: int, python: bool) -> None:
-    label = "LINUX PYTHON HTTPS" if python else "LINUX WGET HTTPS"
+def https_commands(socket: Path, out_dir: Path, log: Path, port: int, python: bool, ytdlp: bool = False) -> None:
+    label = "LINUX YTDLP" if ytdlp else "LINUX PYTHON HTTPS" if python else "LINUX WGET HTTPS"
+    # yt-dlp: the untrusted server, then the clip's URL, then its page.
+    cases = (("rogue", "clip.webm"), ("good", "clip.webm"), ("good", "clip.html")) if ytdlp else \
+        (("rogue", "blob.sha256"), ("wrongname", "blob.sha256"), ("good", "blob.sha256"))
     with QmpClient(socket, timeout=8) as qmp:
         screen = Screen(qmp)
-        for case, name in enumerate(("rogue", "wrongname", "good"), 1):
+        for case, (name, path) in enumerate(cases, 1):
             wait_serial(log, f"{label} READY {case}", 25)
             focus_terminal(qmp, screen)
             base = "/tmp/sx-https"
-            url = f"https://{name}.tls.savanxp:{port}/blob.sha256"
-            if python:
+            url = f"https://{name}.tls.savanxp:{port}/{path}"
+            if ytdlp:
+                # yt-dlp has no CA option; OpenSSL's SSL_CERT_FILE makes the
+                # fixture's root the only trust anchor. The status goes last:
+                # the guest test reads the others once it exists.
+                base = "/tmp/sx-ytdlp"
+                type_command(qmp, f"SSL_CERT_FILE=/etc/sslx-smoke-ca.pem yt-dlp --no-progress "
+                             f"-o '{base}-{case}.%(ext)s' {url} >{base}-log-{case} 2>&1; r=$?; "
+                             f"tail -n 2 {base}-log-{case}; sha256sum {base}-{case}.webm 2>/dev/null | "
+                             f"cut -c1-64 >{base}-sum-{case}; echo $r >{base}-status-{case}")
+            elif python:
                 # The default context verifies the chain and the name; the
                 # fixture's root is its only trust anchor.
                 type_command(qmp, "python3 -c \"import ssl,urllib.request as u;"
@@ -56,7 +68,7 @@ def https_commands(socket: Path, out_dir: Path, log: Path, port: int, python: bo
                              f"--ca-certificate=/etc/sslx-smoke-ca.pem -O {base}-body-{case} {url} "
                              f"2>{base}-log-{case}; r=$?; /bin/busybox cat {base}-log-{case}; echo $r >{base}-status-{case}")
             try:
-                wait_serial(log, f"{label} CASE {case}", 280 if python else 35)
+                wait_serial(log, f"{label} CASE {case}", 590 if ytdlp else 280 if python else 35)
             finally:
                 width, height, rgb = screen.grab()
                 Image.frombytes("RGB", (width, height), rgb).save(out_dir / f"https-{case}.png")
@@ -73,8 +85,9 @@ def main() -> int:
     log = Path(os.environ["SAVANXP_SMOKE_SERIAL_LOG"])
     args.out_dir.mkdir(parents=True, exist_ok=True)
     if tls_port := int(os.environ.get("SAVANXP_SMOKE_TLS_PORT", "0")):
-        https_commands(args.socket, args.out_dir, log, tls_port,
-                       b"LINUX PYTHON HTTPS READY 1" in log.read_bytes())
+        text = log.read_bytes()
+        https_commands(args.socket, args.out_dir, log, tls_port, b"LINUX PYTHON HTTPS READY 1" in text,
+                       b"LINUX YTDLP READY 1" in text)
         return 0
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         dns = b"LINUX WGET DNS READY 1" in log.read_bytes()

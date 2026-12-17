@@ -402,13 +402,15 @@ is known, what the fix is. The SxFS side is in
 - `fs::kMaxDrivers` is 4 and `fs::kMaxMounts` is 4: root, `/boot`, and two for
   `/mnt` (the installer's target among them). SxFS holds 3 volumes at once
   (`kMaxVolumes`, about 3 MiB of kernel memory each).
-- **The published tree comes out of one pool,** 2048 nodes (`kMaxNodes`) for
+- **The published tree comes out of one pool,** 8192 nodes (`kMaxNodes`, 1.3 MiB) for
   the initramfs, `/dev` and every mounted volume together. A driver may
   publish a directory on demand (`vfs::install_volume_directory` and
   `fs::Driver::populate`): its entries enter the tree the first time it is
   looked up or listed, and a failed populate is taken back so the next look
   tries again. FAT and SxFS both do: a mount publishes its mount point only.
-  When free slots drop below 256,
+  The pool was 2048 until yt-dlp's two directories of 940 entries did not
+  fit beside the rest; 8192 is a stopgap until a lookup stops publishing a
+  whole directory (VFS-C). When free slots drop below an eighth of the pool,
   the entry of the next system call gives back the on-demand directories
   looked into longest ago (`vfs::trim_if_low`): their entries leave the tree,
   the driver `forget`s each one, and the next look publishes them again.

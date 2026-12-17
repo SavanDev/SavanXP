@@ -1345,7 +1345,7 @@ target_include_directories(savanxp-sxfs-vfs-test PRIVATE
     "${CMAKE_SOURCE_DIR}/include"
     "${CMAKE_SOURCE_DIR}/libsxfs"
     "${CMAKE_SOURCE_DIR}/tests/host")
-target_compile_definitions(savanxp-sxfs-vfs-test PRIVATE SXFS_HOST_REAL_VFS=1)
+target_compile_definitions(savanxp-sxfs-vfs-test PRIVATE SXFS_HOST_REAL_VFS=1 SAVANXP_VFS_MAX_NODES=2048)
 target_compile_options(savanxp-sxfs-vfs-test PRIVATE -O1 -Wall -Wextra -Wno-deprecated)
 set_target_properties(savanxp-sxfs-vfs-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
 
@@ -1365,7 +1365,7 @@ target_include_directories(savanxp-sxfs-recovery-test PRIVATE
     "${CMAKE_SOURCE_DIR}/include"
     "${CMAKE_SOURCE_DIR}/libsxfs"
     "${CMAKE_SOURCE_DIR}/tests/host")
-target_compile_definitions(savanxp-sxfs-recovery-test PRIVATE SXFS_HOST_REAL_VFS=1)
+target_compile_definitions(savanxp-sxfs-recovery-test PRIVATE SXFS_HOST_REAL_VFS=1 SAVANXP_VFS_MAX_NODES=2048)
 target_compile_options(savanxp-sxfs-recovery-test PRIVATE -O1 -Wall -Wextra -Wno-deprecated)
 set_target_properties(savanxp-sxfs-recovery-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
 
@@ -1444,7 +1444,7 @@ target_include_directories(savanxp-fat-vfs-test PRIVATE
     "${CMAKE_SOURCE_DIR}/vendor/fatfs/source"
     "${CMAKE_SOURCE_DIR}/include"
     "${CMAKE_SOURCE_DIR}/tests/host")
-target_compile_definitions(savanxp-fat-vfs-test PRIVATE SXFS_HOST_REAL_VFS=1)
+target_compile_definitions(savanxp-fat-vfs-test PRIVATE SXFS_HOST_REAL_VFS=1 SAVANXP_VFS_MAX_NODES=2048)
 target_compile_options(savanxp-fat-vfs-test PRIVATE -O1 -Wall -Wextra)
 set_target_properties(savanxp-fat-vfs-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
 
@@ -1465,7 +1465,7 @@ target_include_directories(savanxp-sxfs3-vfs-test PRIVATE
     "${CMAKE_SOURCE_DIR}/include"
     "${CMAKE_SOURCE_DIR}/libsxfs3"
     "${CMAKE_SOURCE_DIR}/tests/host")
-target_compile_definitions(savanxp-sxfs3-vfs-test PRIVATE SXFS_HOST_REAL_VFS=1)
+target_compile_definitions(savanxp-sxfs3-vfs-test PRIVATE SXFS_HOST_REAL_VFS=1 SAVANXP_VFS_MAX_NODES=2048)
 target_compile_options(savanxp-sxfs3-vfs-test PRIVATE -O1 -Wall -Wextra)
 set_target_properties(savanxp-sxfs3-vfs-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES
     C_STANDARD 11 C_STANDARD_REQUIRED YES)

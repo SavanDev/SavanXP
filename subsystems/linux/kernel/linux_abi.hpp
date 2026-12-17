@@ -115,6 +115,9 @@ constexpr uint64_t kSysGetpeername = 52;
 constexpr uint64_t kSysSetsockopt = 54;
 constexpr uint64_t kSysGetsockopt = 55;
 constexpr uint64_t kSysSysinfo = 99;
+constexpr uint64_t kSysGetrlimit = 97;
+constexpr uint64_t kSysSetrlimit = 160;
+constexpr uint64_t kSysPrlimit64 = 302;
 constexpr uint64_t kSysGettid = 186;
 // ioctl(FIONBIO): set or clear O_NONBLOCK on any descriptor.
 constexpr uint32_t kFionbio = 0x5421;
@@ -138,12 +141,15 @@ static_assert(sizeof(Message) == 56);
 
 // Errors, returned negated in RAX.
 constexpr int64_t kEPERM = 1;
+constexpr int64_t kESRCH = 3;
 constexpr int64_t kENOENT = 2;
 constexpr int64_t kEINTR = 4;
 constexpr int64_t kEIO = 5;
 constexpr int64_t kEAGAIN = 11;
 constexpr int64_t kEBADF = 9;
 constexpr int64_t kE2BIG = 7;
+constexpr int64_t kENOEXEC = 8;
+constexpr int64_t kELOOP = 40;
 constexpr int64_t kENOMEM = 12;
 constexpr int64_t kEACCES = 13;
 constexpr int64_t kEFAULT = 14;

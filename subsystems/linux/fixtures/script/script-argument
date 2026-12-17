@@ -1,0 +1,2 @@
+#!/fixtures/script -x  y
+echo not read

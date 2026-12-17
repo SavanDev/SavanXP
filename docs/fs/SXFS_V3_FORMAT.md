@@ -578,7 +578,7 @@ it creates, each owned by the VFS roadmap:
 | --- | --- | --- |
 | Offsets and sizes past 4 GiB through seek, stat and the syscalls | the seek position and transfer counts return through `int`, the stat ABI is 32-bit | [VFS-A step 2](../roadmaps/open/VFS_ROADMAP.md#vfs-a--common-io-results-and-the-native-file-surface) |
 | An identity of (`ino`, `generation`), and several names per file | a vnode has one name and parent | [VFS-B](../roadmaps/open/VFS_ROADMAP.md#vfs-b--identity-references-and-safe-reclamation) |
-| Looking up one name in a directory too large to publish | `populate` publishes a whole directory into a 2048-node pool | [VFS-C](../roadmaps/open/VFS_ROADMAP.md#vfs-c--component-resolution-and-bounded-directory-caches) (a per-name lookup hook and driver cookies) |
+| Looking up one name in a directory too large to publish | `populate` publishes a whole directory into an 8192-node pool | [VFS-C](../roadmaps/open/VFS_ROADMAP.md#vfs-c--component-resolution-and-bounded-directory-caches) (a per-name lookup hook and driver cookies) |
 | Symbolic-link traversal | none | VFS-C |
 | Per-volume memory bounded independently of the inode count | v2 reserves about 3.7 MiB per volume statically, `kMaxVolumes` 3 | the v3 driver itself: inode and block caches with explicit budgets |
 

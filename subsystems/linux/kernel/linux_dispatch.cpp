@@ -374,6 +374,25 @@ int64_t guest_path_from_user(process::Process& proc, uint64_t user_path, vfs::Pa
     return process::linux_guest_path(text, host, host.capacity()) ? 0 : -abi::kENAMETOOLONG;
 }
 
+// guest_path_from_user for a path already in the kernel: a script's
+// interpreter. Relative to the working directory, as Linux opens it.
+int64_t guest_path_from_kernel(process::Process& proc, const char* text, vfs::PathBuffer& host) {
+    vfs::PathBuffer joined;
+    ProcessState* state = paths_of(proc);
+    if (host == nullptr || joined == nullptr || state == nullptr) return -abi::kENOMEM;
+    if (text[0] == '\0') return -abi::kENOENT;
+    if (text[0] != '/') {
+        const size_t base = strlen(state->cwd);
+        if (base + 1 + strlen(text) + 1 > joined.capacity()) return -abi::kENAMETOOLONG;
+        strcpy(joined, state->cwd);
+        char* out = joined;
+        out[base] = '/';
+        strcpy(out + base + 1, text);
+        text = joined;
+    }
+    return process::linux_guest_path(text, host, host.capacity()) ? 0 : -abi::kENAMETOOLONG;
+}
+
 bool park_inet_io(process::Thread& self, uint64_t fd, uint64_t handle, short events) {
     const auto* d = descriptor_of(*self.process, fd);
     auto* state = thread_state_of(self);
@@ -2370,6 +2389,47 @@ int64_t linux_access(process::Process& proc, const process::SavedContext* c) {
     return vfs::may_access(proc.credentials, host, c->rsi) ? 0 : -abi::kEACCES;
 }
 
+// Resource limits: what SSLX really enforces, the same for every process.
+// RLIMIT_NOFILE is the descriptor table, RLIMIT_STACK the main thread's stack
+// reservation, RLIMIT_CORE zero (no core files); the rest are not limited.
+// Python's subprocess closes descriptors up to RLIMIT_NOFILE, and musl's
+// sysconf reads an uninitialized struct when getrlimit fails. The limits
+// cannot change: setting the values in force is accepted, any other valid
+// one is -EPERM.
+constexpr unsigned kRlimitStack = 3, kRlimitCore = 4, kRlimitNofile = 7, kRlimitCount = 16;
+constexpr uint64_t kRlimInfinity = ~0ull;
+
+struct Rlimit {
+    uint64_t current;
+    uint64_t maximum;
+};
+
+Rlimit limit_of(unsigned resource) {
+    if (resource == kRlimitNofile) return {kMaxDescriptors, kMaxDescriptors};
+    if (resource == kRlimitStack) {
+        const uint64_t bytes = vm::kUserStackPages * memory::kPageSize;
+        return {bytes, bytes};
+    }
+    if (resource == kRlimitCore) return {0, 0};
+    return {kRlimInfinity, kRlimInfinity};
+}
+
+// prlimit64(pid, resource, new, old), and getrlimit/setrlimit as its two
+// halves for the calling process.
+int64_t linux_prlimit(process::Process& proc, uint64_t pid, uint64_t resource, uint64_t wanted, uint64_t old) {
+    if (pid != 0 && pid != proc.pid) return process::find(static_cast<uint32_t>(pid)) ? -abi::kEPERM : -abi::kESRCH;
+    if (resource >= kRlimitCount) return -abi::kEINVAL;
+    const Rlimit now = limit_of(static_cast<unsigned>(resource));
+    if (wanted) {
+        Rlimit asked;
+        if (!sx::copy_from_user(&asked, wanted, sizeof(asked))) return -abi::kEFAULT;
+        if (asked.current > asked.maximum) return -abi::kEINVAL;
+        if (asked.current != now.current || asked.maximum != now.maximum) return -abi::kEPERM;
+    }
+    if (old && !sx::copy_to_user(old, &now, sizeof(now))) return -abi::kEFAULT;
+    return 0;
+}
+
 // sysinfo: uptime, physical memory in pages of mem_unit bytes, and the
 // processes alive. SavanXP has no load average, swap, shared or buffer
 // accounting, so those are zero.
@@ -2783,10 +2843,21 @@ int64_t linux_pipe(process::Process& proc, uint64_t out, uint64_t flags) {
         reader->open_flags |= process::open_nonblock;
         writer->open_flags |= process::open_nonblock;
     }
-    const int rd = process::install_io_object(proc, reader);
-    if (rd < 0) { process::detail::discard_io_object(writer); return rd; }
-    const int wr = process::install_io_object(proc, writer);
-    if (wr < 0) { (void)sx::close_handle(proc, rd); return wr; }
+    // The handle table takes its own references, so the creation ones go
+    // whatever happens, as the native pipe does; one left behind would keep
+    // its end open forever, and a reader would never see the end of a pipe.
+    const int rd = process::detail::allocate_fd(proc, &reader->header,
+        process::detail::object_access_for_open_flags(reader->open_flags), object::handle_none);
+    const int wr = rd < 0 ? rd : process::detail::allocate_fd(proc, &writer->header,
+        process::detail::object_access_for_open_flags(writer->open_flags), object::handle_none);
+    object::Header* owned_reader = &reader->header;
+    object::Header* owned_writer = &writer->header;
+    object::release(owned_reader);
+    object::release(owned_writer);
+    if (wr < 0) {
+        if (rd >= 0) (void)sx::close_handle(proc, rd);
+        return wr;
+    }
     if (!sx::copy_to_user(out, fds, sizeof(fds))) {
         (void)sx::close_handle(proc, rd); (void)sx::close_handle(proc, wr); return -abi::kEFAULT;
     }
@@ -2849,6 +2920,61 @@ int copy_linux_vector(const process::Process& proc, uint64_t pointer, process::S
     return process::copy_spawn_strings(proc, pointer, count, arguments) ? 0 : -abi::kE2BIG;
 }
 
+// A "#!" script, as Linux's binfmt_script reads it: the first line, within
+// 256 bytes, names the interpreter and at most one argument (the rest of the
+// line, trimmed). 1 when `host` is a script, with the two copied out; 0 when
+// it is not one; a negative errno for a script that cannot run.
+constexpr size_t kScriptLine = 256;
+
+int64_t read_script_line(const process::Process& proc, const char* host, char* interpreter, char* argument) {
+    vfs::Vnode* node = const_cast<vfs::Vnode*>(vfs::resolve(host));
+    if (!node || node->type != vfs::NodeType::file || node->size < 2) return 0;
+    char line[kScriptLine + 1] = {};
+    const size_t size = node->size < kScriptLine ? node->size : kScriptLine;
+    if (vfs::read(*node, 0, line, size).length != size) return -abi::kEIO;
+    if (line[0] != '#' || line[1] != '!') return 0;
+    // The script itself must be executable, as any image.
+    if (const int denied = vfs::check_execute(proc.credentials, host)) return -denied;
+    size_t end = 2;
+    while (end < size && line[end] != '\n') ++end;
+    // A line the buffer cuts before the interpreter's name ends: Linux
+    // refuses it rather than run a truncated path.
+    size_t at = 2;
+    while (at < end && (line[at] == ' ' || line[at] == '\t')) ++at;
+    const size_t name = at;
+    while (at < end && line[at] != ' ' && line[at] != '\t') ++at;
+    if (at == name || (at == size && end == size && size == kScriptLine)) return -abi::kENOEXEC;
+    memcpy(interpreter, line + name, at - name);
+    interpreter[at - name] = '\0';
+    while (at < end && (line[at] == ' ' || line[at] == '\t')) ++at;
+    size_t last = end;
+    // Spaces and tabs only: a "\r" stays part of the argument, as on Linux.
+    while (last > at && (line[last - 1] == ' ' || line[last - 1] == '\t')) --last;
+    memcpy(argument, line + at, last - at);
+    argument[last - at] = '\0';
+    return 1;
+}
+
+// argv for the interpreter: its name, the line's argument if any, the path
+// execve was given, then the script's argv past its argv[0].
+bool script_arguments(const char* interpreter, const char* argument, const char* path,
+                      const process::SpawnArguments& script, process::SpawnArguments& out) {
+    size_t used = 0;
+    out.argc = 0;
+    auto push = [&](const char* text) {
+        const size_t length = strlen(text) + 1;
+        if (out.argc >= process::kMaxSpawnArguments || used + length > sizeof(out.storage)) return false;
+        memcpy(out.storage + used, text, length);
+        out.argv[out.argc++] = out.storage + used;
+        used += length;
+        return true;
+    };
+    if (!push(interpreter) || (argument[0] && !push(argument)) || !push(path)) return false;
+    for (int i = 1; i < script.argc; ++i) if (!push(script.argv[i])) return false;
+    out.argv[out.argc] = nullptr;
+    return true;
+}
+
 process::SavedContext* linux_execve(process::Thread& self, process::SavedContext* context) {
     auto& proc = *self.process;
     vfs::PathBuffer host;
@@ -2859,18 +2985,40 @@ process::SavedContext* linux_execve(process::Thread& self, process::SavedContext
     if (!process::copy_user_string(proc, context->rdi, guest, guest.capacity())) {
         set_result(context, -abi::kEFAULT); return context;
     }
-    auto* vectors = static_cast<process::SpawnArguments*>(heap::allocate(2 * sizeof(process::SpawnArguments)));
+    // The vectors and a script line's two fields, on the heap: the exec below
+    // takes most of the kernel stack.
+    auto* vectors = static_cast<process::SpawnArguments*>(
+        heap::allocate(3 * sizeof(process::SpawnArguments) + 2 * (kScriptLine + 1)));
     if (!vectors) { set_result(context, -abi::kENOMEM); return context; }
+    char* const interpreter = reinterpret_cast<char*>(vectors + 3);
+    char* const argument = interpreter + kScriptLine + 1;
     int result = copy_linux_vector(proc, context->rsi, vectors[0]);
     if (!result) result = copy_linux_vector(proc, context->rdx, vectors[1]);
     if (result) { heap::free(vectors); set_result(context, result); return context; }
+    // Scripts: the interpreter runs instead, and may itself be a script, up
+    // to Linux's depth; past it the call is -ELOOP.
+    process::SpawnArguments* argv = &vectors[0];
+    for (unsigned depth = 0;; ++depth) {
+        const int64_t script = read_script_line(proc, host, interpreter, argument);
+        if (script < 0) { heap::free(vectors); set_result(context, script); return context; }
+        if (!script) break;
+        if (depth == 5) { heap::free(vectors); set_result(context, -abi::kELOOP); return context; }
+        process::SpawnArguments& next = argv == &vectors[2] ? vectors[0] : vectors[2];
+        const char* shown = depth ? argv->argv[0] : static_cast<const char*>(guest);
+        if (!script_arguments(interpreter, argument, shown, *argv, next)) {
+            heap::free(vectors); set_result(context, -abi::kE2BIG); return context;
+        }
+        argv = &next;
+        const int64_t mapped = guest_path_from_kernel(proc, interpreter, host);
+        if (mapped) { heap::free(vectors); set_result(context, mapped); return context; }
+    }
     process::LinuxLaunch launch{};
     launch.envp = vectors[1].argv;
     launch.envc = vectors[1].argc;
     launch.execfn = guest;
     const uint64_t signal_mask = thread_state_of(self) ? thread_state_of(self)->signal_mask : 0;
     process::ImageFailure failure{};
-    const bool ready = process::prepare_exec_image(self, host, vectors[0].argc, vectors[0].argv, failure, &launch);
+    const bool ready = process::prepare_exec_image(self, host, argv->argc, argv->argv, failure, &launch);
     heap::free(vectors);
     if (!ready) { set_result(context, -process::image_failure_errno(failure)); return context; }
     if (auto* state = state_of(proc)) {
@@ -3047,6 +3195,15 @@ process::SavedContext* dispatch_linux_syscall(process::SavedContext* context) {
             return context;
         case abi::kSysSysinfo:
             set_result(context, linux_sysinfo(context));
+            return context;
+        case abi::kSysGetrlimit:
+            set_result(context, linux_prlimit(proc, 0, context->rdi, 0, context->rsi));
+            return context;
+        case abi::kSysSetrlimit:
+            set_result(context, context->rsi ? linux_prlimit(proc, 0, context->rdi, context->rsi, 0) : -abi::kEFAULT);
+            return context;
+        case abi::kSysPrlimit64:
+            set_result(context, linux_prlimit(proc, context->rdi, context->rsi, context->rdx, context->r10));
             return context;
         case abi::kSysGetsockopt:
             set_result(context, linux_getsockopt(proc, context));

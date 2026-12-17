@@ -1,0 +1,5 @@
+getrlimit(RLIMIT_NOFILE) is finite, at least 3, soft not above hard ok
+prlimit64 on the caller gives the same pair ok
+an unknown resource is -EINVAL ok
+setting the limits in force is accepted ok
+a soft limit above the hard one is -EINVAL ok

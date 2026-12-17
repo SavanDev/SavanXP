@@ -38,7 +38,7 @@ The implementation baseline is `kernel/vfs.cpp`, `kernel/fs.cpp`, their headers,
 
 | Area | Current limit |
 | --- | --- |
-| Resident tree | 2048 nodes shared by volumes, devices and initramfs; FAT and SxFS publish a directory when it is first looked into (`populate`), attach publishing only the mount point; published on-demand directories are given back, least recently looked into first, when free slots drop below 256 (`vfs::trim_if_low`, at system-call entry) |
+| Resident tree | 8192 nodes (2048 until the yt-dlp profile's directories of 940 entries) shared by volumes, devices and initramfs; FAT and SxFS publish a directory when it is first looked into (`populate`), attach publishing only the mount point; published on-demand directories are given back, least recently looked into first, when free slots drop below an eighth of the pool (`vfs::trim_if_low`, at system-call entry) |
 | Reclamation | Node slots are reused once a node is gone and released; a held node keeps its slot until its last `vfs::release` |
 | Object identity | `Vnode` includes one name and parent, coupling the file with its location; caches key on the vnode plus `content_generation`, which never repeats across slot reuse |
 | Open lifetime | `IoObject` has references, offset and flags; drivers get `open`/`close` at a vnode's first and last holder (FAT keeps a FatFs file open between them) and `release` for the last holder of an unlinked file, but nothing per opening |

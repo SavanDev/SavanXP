@@ -100,6 +100,15 @@ in RDX, a `struct sxn_spawn_subsystem`: `SXN_SUBSYSTEM_LINUX`, `envc` and
   interpreter is `-ENOENT`, a denied one `-EACCES`; malformed, duplicate or
   nested interpreter headers are `-ENOEXEC`. The selector is the only thing that makes a process Linux. Nothing is
   guessed from the file.
+- `execve` also runs a `#!` script, as Linux's `binfmt_script` does: the
+  first line, within 256 bytes, names the interpreter (a guest path) and at
+  most one argument, the rest of the line with spaces and tabs trimmed; a
+  `\r` stays in it. The interpreter gets its own name, that argument, the
+  path `execve` was given, then the script's `argv` past `argv[0]`. The
+  script needs its execute bit; an interpreter may be a script in turn, five
+  deep, past which the call is `-ELOOP`. An empty `#!` line, or one the
+  256 bytes cut inside the interpreter's name, is `-ENOEXEC`. yt-dlp is such
+  a script.
 
 Without the flag, nothing changes: `EI_OSABI` chooses between native and
 POSIX, as before. A refused spawn leaves no process, handle or mapping
@@ -221,6 +230,7 @@ other `/dev` name stays under `/system/linux`.
 | `mprotect` (10) | Changes access on whole pages, splitting and merging regions; `-ENOMEM` for a hole, `-EINVAL` for unaligned addresses or unknown protection bits, `-EACCES` for W+X. Resident data survives `PROT_NONE` and restoration. The neutral protection mechanism currently refuses while another CPU holds the space; see [MEMORY_REGIONS.md](../kernel/MEMORY_REGIONS.md) |
 | `getrandom` (318) | Up to 256 bytes per call (a permitted short result) from the kernel generator ([RANDOM.md](../kernel/RANDOM.md)). `GRND_NONBLOCK` and `GRND_RANDOM` change nothing once it is seeded; before that the call is `-EAGAIN`, unless `GRND_INSECURE` asks for the CPU's unvetted source. An invalid destination is `-EFAULT`; other flags are refused and logged |
 | `gettid` (186) | The process id: a Linux process has one thread until `clone` |
+| `getrlimit` (97), `setrlimit` (160), `prlimit64` (302) | The calling process's fixed limits: `RLIMIT_NOFILE` is the descriptor table (256, both values), `RLIMIT_STACK` the 1 MiB user stack, `RLIMIT_CORE` 0 (no core files), the rest `RLIM_INFINITY`. Setting the values already in force succeeds; any other is `-EPERM`, and a soft value above the hard one `-EINVAL`. Another process is `-EPERM` if it exists and `-ESRCH` otherwise; an unknown resource is `-EINVAL`. Python's `subprocess` child reads `RLIMIT_NOFILE` to know which descriptors to close |
 | `sysinfo` (99) | Uptime in seconds, total and free physical memory in pages (`mem_unit` is 4096) and the processes alive. Load averages, swap, shared and buffer memory are zero: SavanXP does not account them |
 | `readlink` (89) | The target, cut to the buffer, with the guest root taken off an absolute one `symlink` stored; `-EINVAL` for a path that is not a link |
 | `munmap` (11) | Takes the range out of the regions and frees its pages. A range with no region is 0; one with memory that is not a region is `-EINVAL` |
@@ -325,6 +335,8 @@ the same files, recorded by `subsystems/linux/profile/profile.sh`:
 | `heap` | `malloc` from one byte to 6 MiB, three rounds, and `realloc` to 4 MiB: `brk`, a guard page `MAP_FIXED` over the break, `mmap`, `munmap` and `mremap` moving. Then `linuxtest` checks that free memory came back within 1 MiB: an unmapped page lost would not come back even when the program exits |
 | `clock` | Both clocks, `time()`, and a 20 ms `nanosleep` that the monotonic clock sees last at least that long |
 | `inet` | Libc-free and with no network: IPv4 socket types and `SO_TYPE`, the `bind` refusals, `sendto` flags and destinations, a TCP socket that never connected (its `getsockname`, `getpeername`, `SO_ERROR`, `TCP_NODELAY` and `FIONBIO`), `clock_getres`, the process calls of Python's start-up (`gettid`, `sysinfo`, `getrandom` with `GRND_NONBLOCK`, `rt_sigaction` with `SA_ONSTACK` and on signals SSLX does not deliver), and `ftruncate` shrinking and growing a file in `/work` ([IPv4 socket calls](#ipv4-socket-calls)) |
+| `script` | Libc-free: `#!` scripts next to it name the fixture as their interpreter, which prints the `argv` it got: an argument, none, a script naming a script, a missing interpreter (`-ENOENT`), an empty line (`-ENOEXEC`) and a script naming itself (`-ELOOP`) |
+| `limits` | Libc-free: `RLIMIT_NOFILE` finite, at least 3 and soft not above hard, the same pair through `prlimit64`, an unknown resource `-EINVAL`, setting the values in force accepted and a soft value above the hard one `-EINVAL`. It prints verdicts that hold on both systems, since the values differ |
 | `vfork` | Libc-free: a child that ends, one that calls `execve` and one whose `execve` fails, each writing memory the parent then reads, which a copy would not show; `wait4` gives each status. The parent resumes when the child ends or execs |
 | `signals` | Libc-free: three-argument handlers and their siginfo (from `kill`, an interval timer, `SIGCHLD`), the handler's mask, `SA_NODEFER`, `SA_RESETHAND`, nested handlers, a `ucontext` the handler edits (a register, the mask, `xmm15` and MXCSR in the FPU image), `sigaltstack` with `SA_ONSTACK` and `SS_AUTODISARM`, `SA_RESTART` on `wait4` but not `nanosleep`, `wait4` by process group, and hostile frames ending in `SIGSEGV` ([Signals](#signals)) |
 | `files write`, `check`, `remove` | In `/work`: create a file, `write`, `writev`, close, then `fstat`, `lseek` from the start, the end and the current offset, a read in the middle and a short one at the end, end of file, `-EBADF` writing a read-only descriptor and reading a closed one, `stat`, `-ENOENT`, `-ENOTTY` from `tcgetattr` and `isatty`; read back; `unlink` and `stat` after it |
@@ -385,8 +397,8 @@ L0 is checked by SHA-256 before staging, and `linuxtest --tools` compares
 exit codes. Standard error is captured too, including `cat` on a missing
 path. `echo`, `cat` and `wc` run again by name through their links, and
 `ls -1` from `sh -c` with `PATH=/bin:/usr/bin`, against the same references.
-From the same shell, `bb-null` writes to, reads from and redirects `2>` into
-`/dev/null`.
+From the same shell, `cat | cat` must end once the writer is gone, and
+`bb-null` writes to, reads from and redirects `2>` into `/dev/null`.
 The prepared tree and listing flags
 avoid unstable inode, timestamp, owner and ordering fields; no output is
 normalized. `pwd` has its own Linux reference taken at `/`, SSLX's initial

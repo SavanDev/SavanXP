@@ -119,6 +119,17 @@ static int parse_status(const char *text, long size) {
 /* Free memory now, after a short pause: the pages an unmap freed while
  * another core still held the space are released on that core's next flush
  * (docs/kernel/MEMORY_REGIONS.md). */
+// Kibibytes as decimal text, for the failure lines.
+static const char *kib_text(uint64_t bytes, char out[24]) {
+    char digits[24];
+    int n = 0;
+    uint64_t value = bytes >> 10;
+    do { digits[n++] = (char)('0' + value % 10); value /= 10; } while (value);
+    for (int i = 0; i < n; ++i) out[i] = digits[n - 1 - i];
+    out[n] = 0;
+    return out;
+}
+
 static uint64_t settled_free_memory(void) {
     long pause = sxn_event_create(SXN_EVENT_MANUAL_RESET);
     if (pause >= 0) {
@@ -364,6 +375,9 @@ static int tools(void) {
     /* And from a shell, which finds them in PATH: the case that needs them. */
     char *shell[] = {"-e", "PATH=/bin:/usr/bin", "/bin/sh", "-c", "ls -1 /work/tree /work/tree/a"};
     run("bb-ls", shell, 5);
+    /* A pipeline: the reader must see the end once the writer is gone. */
+    char *pipeline[] = {"-e", "PATH=/bin:/usr/bin", "/bin/sh", "-c", "cat /work/tree/a/f.txt | cat"};
+    run("bb-cat", pipeline, 5);
     /* /dev/null from a shell: written, read, and opened by `2>` with O_CREAT. */
     char *null[] = {"-e", "PATH=/bin:/usr/bin", "/bin/sh", "-c",
                     "echo gone >/dev/null; echo hidden 2>/dev/null >&2; cat /dev/null; wc -c </dev/null; echo kept"};
@@ -474,7 +488,7 @@ static int transport(void) {
     return ok;
 }
 
-enum x_program { XCLIENT, XEYES, XTERM, XWGET, XWGET_DNS, XWGET_HTTPS, XPYTHON_HTTPS };
+enum x_program { XCLIENT, XEYES, XTERM, XWGET, XWGET_DNS, XWGET_HTTPS, XPYTHON_HTTPS, XYTDLP };
 static const char *const xterm_markers[] = {
     GUEST "/tmp/sx-xterm-a", GUEST "/tmp/sx-xterm-b",
 };
@@ -603,10 +617,68 @@ static int https_case(unsigned test, long tcp_before, const struct wget_dns_fixt
     return 1;
 }
 
+/* The yt-dlp profile (docs/userland/LINUX_YTDLP_PROFILE.md): case 1 is the
+ * untrusted server, which yt-dlp refuses with OpenSSL's
+ * CERTIFICATE_VERIFY_FAILED and exit 1, saving nothing; case 2 the clip's own
+ * URL and case 3 the page that names it, each saved whole (the host's
+ * http_fixture.CLIP_SHA256, checked by BusyBox's sha256sum in the guest). No
+ * case may leave a .part file. */
+static int ytdlp_case(unsigned test, long tcp_before, const struct wget_dns_fixture *fixture) {
+    char status_path[] = GUEST "/tmp/sx-ytdlp-status-1";
+    char sum_path[] = GUEST "/tmp/sx-ytdlp-sum-1";
+    char log_path[] = GUEST "/tmp/sx-ytdlp-log-1";
+    char media_path[] = GUEST "/tmp/sx-ytdlp-1.webm";
+    char part_path[] = GUEST "/tmp/sx-ytdlp-1.webm.part";
+    status_path[sizeof(status_path) - 2] += test;
+    sum_path[sizeof(sum_path) - 2] += test;
+    log_path[sizeof(log_path) - 2] += test;
+    media_path[sizeof(media_path) - 7] += test;
+    part_path[sizeof(part_path) - 12] += test;
+    char status[8] = {0};
+    if (read_file(status_path, status, sizeof(status) - 1) < 2) return 0;
+    static const char clip[] = "5f64b21858004938e630f900519299ced5f9390a41b17691bffd93803761604a";
+    char sum[sizeof(clip)] = {0};
+    (void)read_file(sum_path, sum, sizeof(sum) - 1);
+    static char diagnostic[16384];
+    for (unsigned i = 0; i < sizeof(diagnostic); ++i) diagnostic[i] = 0;
+    (void)read_file(log_path, diagnostic, sizeof(diagnostic) - 1);
+    struct sxn_file_info info;
+    const int saved = sxn_query_path(media_path, &info) == 0;
+    const int part_left = sxn_query_path(part_path, &info) != -SAVANXP_ENOENT;
+    const int expected = test == 0
+        ? same(status, "1\n") && contains(diagnostic, "CERTIFICATE_VERIFY_FAILED") && !saved
+        : same(status, "0\n") && saved && same(sum, clip);
+    const int udp_released = udp_port_released(fixture->positive_port);
+    const long tcp_now = attached_tcp_sockets();
+    if (!expected || part_left || !fixture->answered || !udp_released || tcp_now != tcp_before) {
+        say("LINUX YTDLP FAIL unexpected exit, file or socket lifetime: ", status, "");
+        say("linux-ytdlp: expected exit and file ", expected ? "yes" : "no", "");
+        say("linux-ytdlp: saved file ", saved ? "present" : "absent", part_left ? ", .part left" : ", no .part");
+        say("linux-ytdlp: sha256 ", sum, "");
+        say("linux-ytdlp: DNS ", fixture->answered ? "answered" : "never asked",
+            udp_released ? ", UDP port released" : ", UDP port still bound");
+        say("linux-ytdlp: TCP sockets ", tcp_now == tcp_before ? "as before" : "left attached", "");
+        // The whole log, a line at a time: a Python traceback is many lines.
+        for (char *line = diagnostic; *line;) {
+            char *end = line;
+            while (*end && *end != '\n') ++end;
+            const char kept = *end;
+            *end = 0;
+            say("linux-ytdlp: ", line, "");
+            if (!kept) break;
+            line = end + 1;
+        }
+        return -1;
+    }
+    return 1;
+}
+
 static int xclient(enum x_program mode, unsigned attempt_no) {
     const int eyes = mode == XEYES;
     const int python = mode == XPYTHON_HTTPS;
-    const int https = mode == XWGET_HTTPS || python;
+    const int ytdlp = mode == XYTDLP;
+    const int https = mode == XWGET_HTTPS || python || ytdlp;
+    const char *https_label = ytdlp ? "LINUX YTDLP" : python ? "LINUX PYTHON HTTPS" : "LINUX WGET HTTPS";
     const int dns = mode == XWGET_DNS || https;
     const int wget = mode == XWGET || dns;
     const int term = mode == XTERM || wget;
@@ -667,28 +739,28 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
     (void)sxn_set_nonblocking(output[0], 1);
     static int cycle;
     if (eyes) { ++cycle; say("LINUX XEYES READY ", cycle == 1 ? "1" : "2", ""); }
-    if (https) say(python ? "LINUX PYTHON HTTPS READY " : "LINUX WGET HTTPS READY ", cycle_label, "");
+    if (https) say(https_label, " READY ", cycle_label);
     else if (term) say(dns ? "LINUX WGET DNS READY " : wget ? "LINUX WGET READY " : "LINUX XTERM READY ", cycle_label, "");
     char line[256]; unsigned used = 0;
     int mapped = 0, exposed = 0, resized = 0, redrawn = 0, deleted = 0, closed = 0;
     int command_ran = 0, observing = 0, resized_terminal = 0;
     // Python imports its standard library through SSLX before it connects,
-    // which is slow under TCG.
+    // which is slow under TCG; yt-dlp imports several hundred modules more.
     const uint64_t deadline = sxn_clock_ns() +
-        (python ? 300000000000ull : https ? 170000000000ull : 90000000000ull);
+        (ytdlp ? 600000000000ull : python ? 300000000000ull : https ? 170000000000ull : 90000000000ull);
     int negative_checked = 0;
     for (;;) {
         if (dns && !poll_wget_dns(&fixture)) {
-            say(python ? "LINUX PYTHON HTTPS FAIL DNS fixture" :
-                https ? "LINUX WGET HTTPS FAIL DNS fixture" : "LINUX WGET DNS FAIL UDP fixture", "", "");
+            say(https ? https_label : "LINUX WGET DNS", https ? " FAIL DNS fixture" : " FAIL UDP fixture", "");
             ++g_failures;
             break;
         }
         if (https && !command_ran) {
-            const int result = https_case(attempt_no, tcp_before, &fixture, python);
+            const int result = ytdlp ? ytdlp_case(attempt_no, tcp_before, &fixture)
+                                     : https_case(attempt_no, tcp_before, &fixture, python);
             if (result < 0) { ++g_failures; break; }
             if (result > 0) {
-                say(python ? "LINUX PYTHON HTTPS CASE " : "LINUX WGET HTTPS CASE ", cycle_label, "");
+                say(https_label, " CASE ", cycle_label);
                 command_ran = 1;
             }
         }
@@ -788,8 +860,10 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
         (void)sxn_terminate(child, 1);
     int status = -1; (void)sxn_waitpid(child, &status);
     if (status || (term ? (!command_ran || (!wget && attempt_no == 1 && !resized_terminal)) : used != 0) ||
-        (mode == XCLIENT && (mapped != 1 || !exposed || resized != 1 || !redrawn || deleted != 1 || closed != 1)))
+        (mode == XCLIENT && (mapped != 1 || !exposed || resized != 1 || !redrawn || deleted != 1 || closed != 1))) {
+        say("linux-xclient: FAIL exit status or client checks", "", "");
         ++g_failures;
+    }
     // The worker releases its window on exit, the service reaps it, and the
     // idle service exits. Check the listener name, process count, desktop
     // handles and reclaimed memory after that asynchronous cleanup.
@@ -808,14 +882,27 @@ static int xclient(enum x_program mode, unsigned attempt_no) {
         }
         (void)sxn_wait_one(pause, 50);
     }
-    if (!clean || settled_free_memory() + (1u << 20) < memory) ++g_failures;
+    const uint64_t memory_after = settled_free_memory();
+    // yt-dlp's first run fills caches that have a ceiling (SxFS's metadata
+    // blocks, up to 4 MiB a volume, and the VFS nodes of the directories it
+    // reads), so its first cycle only reports the difference; the next two
+    // start warm, and any memory they keep is a leak.
+    const int memory_counts = !(ytdlp && attempt_no == 0);
+    const int memory_kept = memory_after + (1u << 20) < memory;
+    if (memory_kept || !memory_counts) {
+        char before_text[24], after_text[24];
+        say(memory_counts ? "linux-xclient: FAIL memory not returned, KiB free before/after: "
+                          : "linux-xclient: first run, KiB free before/after: ",
+            kib_text(memory, before_text), "");
+        say("linux-xclient: ", kib_text(memory_after, after_text), "");
+    }
+    if (!clean || (memory_counts && memory_kept)) ++g_failures;
     say(clean ? "linux-xclient: process, port, sections and desktop handles returned" : "linux-xclient: FAIL leaked resources", "", "");
     (void)sxn_terminate(wm, 0); (void)sxn_terminate(compositor, 0);
     (void)sxn_waitpid(wm, &status); (void)sxn_waitpid(compositor, &status); (void)sxn_close(pause);
     if (dns) {
         (void)sxn_close(fixture.socket);
-        if (python) say(g_failures ? "LINUX PYTHON HTTPS FAIL " : "LINUX PYTHON HTTPS CLEAN ", cycle_label, "");
-        else if (https) say(g_failures ? "LINUX WGET HTTPS FAIL " : "LINUX WGET HTTPS CLEAN ", cycle_label, "");
+        if (https) say(https_label, g_failures ? " FAIL " : " CLEAN ", cycle_label);
         else say(g_failures ? "LINUX WGET DNS FAIL cycle " : "LINUX WGET DNS CLEAN ", cycle_label, "");
     } else if (wget) say(g_failures ? "LINUX WGET FAIL cycle " : "LINUX WGET CLEAN ", cycle_label, "");
     else if (term) say(g_failures ? "LINUX XTERM FAIL cycle " : "LINUX XTERM CLEAN ", cycle_label, "");
@@ -918,6 +1005,11 @@ int main(int argc, char **argv) {
         say("LINUX PYTHON HTTPS PASS", "", "");
         return 0;
     }
+    if (argc > 1 && same(argv[1], "--ytdlp")) {
+        for (unsigned i = 0; i < 3; ++i) if (xclient(XYTDLP, i)) return 1;
+        say("LINUX YTDLP PASS", "", "");
+        return 0;
+    }
     if (argc > 1 && same(argv[1], "--wget-dns")) {
         if (xclient(XWGET_DNS, 0)) return 1;
         say("LINUX WGET DNS PASS", "", "");
@@ -963,6 +1055,12 @@ int main(int argc, char **argv) {
     /* yt-dlp profile: vfork lends the memory until execve or exit. */
     char *vfork[] = {"/fixtures/vfork"};
     run("vfork", vfork, 1);
+    /* yt-dlp profile: execve of a "#!" script runs its interpreter. */
+    char *script[] = {"/fixtures/script"};
+    run("script", script, 1);
+    /* yt-dlp profile: the resource limits Python's subprocess reads. */
+    char *limits[] = {"/fixtures/limits"};
+    run("limits", limits, 1);
 
     /* L2: anonymous memory at its edges, libc-free, then static musl
      * programs. */

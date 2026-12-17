@@ -6,6 +6,7 @@
 #   profile.sh setup-xterm  prepare a separate pinned Alpine xterm test root
 #   profile.sh setup-wget-https  prepare xterm plus the pinned GNU Wget TLS client
 #   profile.sh setup-python  prepare xterm plus pinned Python 3.14 and its stdlib
+#   profile.sh setup-ytdlp   prepare xterm, the pinned Python and yt-dlp
 #   profile.sh fixtures   build the fixtures and print their hashes
 #   profile.sh trace      run every fixture and Xeyes under strace, with the
 #                         X requests recorded, into build/linux-profile/out
@@ -40,6 +41,11 @@ elif [[ ${1:-} == setup-python ]]; then
     locks=("$here/xterm.lock" "$here/python.lock")
     xterm_args=(--python)
     work="${SSLX_PYTHON_PROFILE_DIR:-$repo/build/$profile}"
+elif [[ ${1:-} == setup-ytdlp ]]; then
+    profile=linux-ytdlp-profile
+    locks=("$here/xterm.lock" "$here/python.lock" "$here/ytdlp.lock")
+    xterm_args=(--ytdlp)
+    work="${SSLX_YTDLP_PROFILE_DIR:-$repo/build/$profile}"
 fi
 root="$work/root"
 out="$work/out"
@@ -151,6 +157,13 @@ cmd_fixtures() {
     clang $target -nostdlib -static -ffreestanding -fno-builtin -fno-stack-protector -O1 \
         -fuse-ld=lld -s -Wl,--build-id=none \
         -o "$f/vfork" "$fixsrc/vfork/vfork.c"
+    clang $target -nostdlib -static -ffreestanding -fno-builtin -fno-stack-protector -O1 \
+        -fuse-ld=lld -s -Wl,--build-id=none \
+        -o "$f/script" "$fixsrc/script/script.c"
+    cp -p "$fixsrc"/script/script-* "$f/"
+    clang $target -nostdlib -static -ffreestanding -fno-builtin -fno-stack-protector -O1 \
+        -fuse-ld=lld -s -Wl,--build-id=none \
+        -o "$f/limits" "$fixsrc/limits/limits.c"
     for n in args tls heap clock files tools transport; do
         musl_static "$fixsrc/static/$n.c" "$f/$n"
     done
@@ -168,7 +181,7 @@ cmd_fixtures() {
         -o "$f/xclient" "$root/usr/lib/crt1.o" "$root/usr/lib/crti.o" \
         "$fixsrc/xclient/xclient.c" -L"$root/usr/lib" -lX11 -lc "$root/usr/lib/crtn.o"
     python3 "$here/check_hashes.py" --print "$f" \
-        hello startup errors regions vfork args tls heap clock files tools transport dynamic libl4tls.so xclient
+        hello startup errors regions vfork script limits args tls heap clock files tools transport dynamic libl4tls.so xclient
 }
 
 # strace of one command; stdout and the exit status are kept beside it.
@@ -194,6 +207,8 @@ cmd_trace() {
     trace_one errors /fixtures/errors
     trace_one regions /fixtures/regions
     trace_one vfork /fixtures/vfork
+    trace_one script /fixtures/script
+    trace_one limits /fixtures/limits
     # An ordinary user, as the reference was taken: root in this user namespace
     # is refused setgroups, which real root is not (the fixture checks both).
     SSLX_PROFILE_UID=1000 trace_one inet /fixtures/inet /work
@@ -310,7 +325,7 @@ trace_x11() {
 }
 
 case "${1:-}" in
-    setup|setup-xterm|setup-wget-https|setup-python) cmd_setup ;;
+    setup|setup-xterm|setup-wget-https|setup-python|setup-ytdlp) cmd_setup ;;
     fixtures) cmd_fixtures ;;
     trace) cmd_trace ;;
     all) cmd_setup; cmd_fixtures; cmd_trace ;;

@@ -65,6 +65,14 @@ BLOB_NAME = "savanxp blob.bin"
 _BLOB = random.Random(20261122).randbytes(BLOB_SIZE)
 BLOB_SHA256 = hashlib.sha256(_BLOB).hexdigest()
 
+# The yt-dlp profile's media (docs/userland/LINUX_YTDLP_PROFILE.md): the
+# blob's first bytes served as WebM, and a page whose <video> names them.
+# yt-dlp without ffmpeg never decodes what it saves, so a real clip adds nothing.
+CLIP_SIZE = 30477
+CLIP_SHA256 = hashlib.sha256(_BLOB[:CLIP_SIZE]).hexdigest()
+CLIP_PAGE = (b'<!DOCTYPE html>\n<html><head><title>SSLX clip</title></head>\n'
+             b'<body><video src="clip.webm" controls></video></body></html>\n')
+
 
 def pieces(data: bytes, cuts: list[int]) -> list[bytes]:
     """`data` cut at the given offsets."""
@@ -91,6 +99,12 @@ def blob_parts(path: str) -> Iterator[tuple[bytes, float]] | None:
     """The download at `path` as (bytes, pause after them), or None."""
     step = 64 * 1024
     octets = "Content-Type: application/octet-stream"
+    if path == "/clip.webm":
+        return iter([(head("200 OK", ["Content-Type: video/webm", "Content-Length: %d" % CLIP_SIZE])
+                      + _BLOB[:CLIP_SIZE], 0.0)])
+    if path == "/clip.html":
+        return iter([(head("200 OK", ["Content-Type: text/html; charset=utf-8",
+                                      "Content-Length: %d" % len(CLIP_PAGE)]) + CLIP_PAGE, 0.0)])
     if path == "/blob.sha256":
         text = BLOB_SHA256.encode("ascii")
         return iter([(head("200 OK", ["Content-Type: text/plain", "Content-Length: %d" % len(text)]) + text, 0.0)])

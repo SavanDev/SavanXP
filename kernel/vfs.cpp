@@ -10,7 +10,16 @@
 namespace {
 
 // The initramfs, /dev, and every file and directory of the mounted volumes.
-constexpr size_t kMaxNodes = 2048;
+// 8192 (168 bytes a slot, 1.3 MiB) is a stopgap: a directory is published
+// whole, and yt-dlp's two of 940 entries did not fit beside the rest in 2048.
+// Per-name lookup (VFS_ROADMAP.md, VFS-C) is what removes the need. The
+// host tests build it with 2048, so their trees still outgrow the pool and
+// exercise the bounded cache.
+#ifdef SAVANXP_VFS_MAX_NODES
+constexpr size_t kMaxNodes = SAVANXP_VFS_MAX_NODES;
+#else
+constexpr size_t kMaxNodes = 8192;
+#endif
 constexpr size_t kMaxNameLength = vfs::kMaxPathComponentLength;
 constexpr size_t kMaxDynamicFiles = 32;
 constexpr size_t kDynamicFileCapacity = 16384;

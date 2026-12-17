@@ -1363,6 +1363,18 @@ SCENARIOS: dict[str, Scenario] = {
                         for kind in ("status", "body", "log") for case in (1, 2, 3))),
         usb=True, no_ps2=True, usb_pointer="tablet",
     ),
+    "linux-ytdlp": _qemu_scenario(
+        "linuxytdlp", "LINUX YTDLP PASS", "LINUX YTDLP FAIL",
+        "Pinned yt-dlp from xterm: certificate refusal, then the exact clip from its URL and from a page, no .part left", 1800.0,
+        ready="LINUX YTDLP READY 1", qmp_callback="tools/linux_wget_input.py",
+        remove_paths=("/system/linux/etc/resolv.conf", "/system/linux/etc/hosts",
+                      "/system/linux/etc/sslx-smoke-ca.pem",
+                      *(f"/system/linux/tmp/sx-ytdlp-{kind}-{case}"
+                        for kind in ("status", "sum", "log") for case in (1, 2, 3)),
+                      *(f"/system/linux/tmp/sx-ytdlp-{case}.webm{part}"
+                        for case in (1, 2, 3) for part in ("", ".part"))),
+        usb=True, no_ps2=True, usb_pointer="tablet",
+    ),
     "linux-xeyes": _qemu_scenario(
         "linuxxeyes", "LINUX XEYES PASS", "LINUX XEYES FAIL",
         "Pinned Xeyes: Linux pixels, pointer path, resize, relaunch, restart and resource recovery (requires installed runtime)", 300.0,

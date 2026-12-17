@@ -1,0 +1,9 @@
+  argv: [/fixtures/script] [-x  y] [/fixtures/script-argument] [one] [two words]
+argument: exit 4
+  argv: [/fixtures/script] [/fixtures/script-plain] [one] [two words]
+no argument: exit 4
+  argv: [/fixtures/script] [-x  y] [/fixtures/script-argument] [/fixtures/script-nested] [one] [two words]
+nested: exit 4
+missing interpreter: execve -2
+empty line: execve -8
+names itself: execve -40

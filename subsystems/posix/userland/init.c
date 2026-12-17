@@ -341,6 +341,7 @@ static int run_automation_spec(const char* spec) {
     const char* ldimagetest_argv[] = {"/system/ldimagetest.sxe", 0};
     const char* linuxwgethttps_argv[] = {"/system/linuxtest.sxe", "--wget-https", 0};
     const char* linuxpythonhttps_argv[] = {"/system/linuxtest.sxe", "--python-https", 0};
+    const char* linuxytdlp_argv[] = {"/system/linuxtest.sxe", "--ytdlp", 0};
     const char* linuxwgetdns_argv[] = {"/system/linuxtest.sxe", "--wget-dns", 0};
     const char* linuxwget_argv[] = {"/system/linuxtest.sxe", "--wget", 0};
     const char* linuxxterm_argv[] = {"/system/linuxtest.sxe", "--xterm", 0};
@@ -704,6 +705,10 @@ static int run_automation_spec(const char* spec) {
         } else if (strcmp(spec, "linuxpythonhttps") == 0) {
             path = "/system/linuxtest.sxe";
             argv = linuxpythonhttps_argv;
+            argc = 2;
+        } else if (strcmp(spec, "linuxytdlp") == 0) {
+            path = "/system/linuxtest.sxe";
+            argv = linuxytdlp_argv;
             argc = 2;
         } else if (strcmp(spec, "linuxwgethttps") == 0) {
             path = "/system/linuxtest.sxe";

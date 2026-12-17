@@ -8,8 +8,13 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Linux `execve` runs `#!` scripts, and the pinned yt-dlp downloads from xterm.** Scripts work as on Linux
+  (one argument, five levels deep, then `-ELOOP`); `profile.sh setup-ytdlp` stages yt-dlp and `linux-ytdlp`
+  checks it. See [`LINUX_YTDLP_PROFILE.md`](docs/userland/LINUX_YTDLP_PROFILE.md).
 - **The system has a `/dev/null`**, which takes every write and reads as the end of the file; Linux programs
   reach it at the same name, so a shell's `2>/dev/null` works from xterm. Asserted by `nativetest` and `linux-tools`.
+- **Linux `getrlimit`, `setrlimit` and `prlimit64`** report SavanXP's fixed limits (256 descriptors, a 1 MiB stack,
+  no core files) and accept only the values in force. Python's `subprocess` child reads them; the `limits` fixture.
 - **`vfork` lends the address space instead of copying it**, for Linux programs (call 58) and POSIX
   (`vfork`, `SAVANXP_SYS_VFORK`, SDK 2.1): the parent waits until the child calls `execve` or ends.
   A process with other threads gets a `fork`. Asserted by the Linux `vfork` fixture and `vforktest`.
@@ -63,6 +68,9 @@ changes not released yet; each released version has its own file in
 
 ### Changed
 
+- **The VFS keeps up to 8192 file and directory nodes at once, up from 2048,** so a directory of about a
+  thousand entries (yt-dlp's extractors) lists without `ENOSPC`. A stopgap until VFS-C stops publishing whole
+  directories ([VFS_ROADMAP.md](docs/roadmaps/open/VFS_ROADMAP.md)).
 - **The Linux Python profile pins Python 3.14.11-r0**, with `sqlite-libs` 3.54.1-r1 and `libffi` 3.8.3-r0:
   Alpine's mirror dropped 3.14.10-r2, so `profile.sh setup` and `setup-python` failed with a 404.
 - **A clang or lld update rebuilds the Linux fixtures** and no longer fails `linux-fixture-hash-test` by
@@ -103,6 +111,8 @@ changes not released yet; each released version has its own file in
   `physical-memory-test` covers it.
 - **Starting a dynamic program no longer overruns the 32 KiB kernel stack and corrupts the kernel heap:** `execve`
   keeps its two 8 KiB address-space records on the heap, which crashed the kernel some minutes after yt-dlp ran.
+- **A Linux program reading a pipe now sees its end once every writer is gone:** `pipe` and `pipe2` kept one
+  reference of their own to each end, so `a | b` from a shell never finished. `linux-tools` runs one now.
 - **A system installed on a USB stick no longer freezes every core while it reads its disk:** stick reads wait without the
   kernel lock, as the other disks' do (`DeviceOps::unlocked_reads`); writes stay written through. See
   [`docs/kernel/BLOCK_WRITEBACK.md`](docs/kernel/BLOCK_WRITEBACK.md#usb-sticks).

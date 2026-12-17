@@ -1,0 +1,23 @@
+{
+  "files": [
+    {
+      "source": "usr/bin/yt-dlp",
+      "path": "usr/bin/yt-dlp",
+      "sha256": "65d2ba18158bd5c41625290f203ea3cedff7eee6e99942f043856a4f55fab60a",
+      "mode": 493,
+      "archive": "yt-dlp-core-2026.11.23-r0.apk"
+    }
+  ],
+  "trees": [
+    {
+      "source": "usr/lib/python3.14/site-packages/yt_dlp",
+      "path": "usr/lib/python3.14/site-packages/yt_dlp",
+      "archives": [
+        "yt-dlp-core-2026.11.23-r0.apk",
+        "yt-dlp-core-pyc-2026.11.23-r0.apk"
+      ],
+      "files": 2089,
+      "sha256": "fd91115d3934430896b5aabc4115a11fc9f03e1500b41def0218456404457ee9"
+    }
+  ]
+}
