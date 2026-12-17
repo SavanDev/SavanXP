@@ -96,6 +96,8 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **Starting a dynamic program no longer overruns the 32 KiB kernel stack and corrupts the kernel heap:** `execve`
+  keeps its two 8 KiB address-space records on the heap, which crashed the kernel some minutes after yt-dlp ran.
 - **A system installed on a USB stick no longer freezes every core while it reads its disk:** stick reads wait without the
   kernel lock, as the other disks' do (`DeviceOps::unlocked_reads`); writes stay written through. See
   [`docs/kernel/BLOCK_WRITEBACK.md`](docs/kernel/BLOCK_WRITEBACK.md#usb-sticks).

@@ -1517,7 +1517,9 @@ bool give_back_lent_space(process::Process& child, vm::VmSpace& space) {
             continue;
         }
         thread.process->address_space = space;
-        space = {};
+        // Cleared in place: `space = {}` builds an 8 KiB temporary on the
+        // kernel stack, and this runs deep inside exec.
+        memset(&space, 0, sizeof(space));
         process::detail::proc_log("proc: vfork space back to pid=%u from pid=%u\n", lender_pid, child.pid);
         complete_blocked_wait(thread, static_cast<int>(child.pid));
         return true;
@@ -2055,7 +2057,8 @@ process::Process* make_child(process::Thread& parent_thread, const process::Save
     if (lend) {
         // A move, whatever the size of the space: nothing is walked or copied.
         child->address_space = parent.address_space;
-        parent.address_space = {};
+        // In place, as in give_back_lent_space: no 8 KiB temporary.
+        memset(&parent.address_space, 0, sizeof(parent.address_space));
         child->vfork_lender = parent.pid;
     }
     if (child_main) *child_main = child_thread;
@@ -2131,8 +2134,20 @@ bool prepare_exec_image(
         return false;
     }
 
-    vm::VmSpace new_space = {};
+    // The new space and the old one live on the heap, not the kernel stack:
+    // a VmSpace is 8 KiB, and loading a dynamic program's interpreter below
+    // this frame already takes most of the 32 KiB stack.
+    auto* const spaces = static_cast<vm::VmSpace*>(heap::allocate(2 * sizeof(vm::VmSpace)));
+    if (spaces == nullptr) {
+        failure = process::ImageFailure::no_address_space;
+        report_image_failure("exec", path, failure, reported_size);
+        return false;
+    }
+    memset(spaces, 0, 2 * sizeof(vm::VmSpace));
+    vm::VmSpace& new_space = spaces[0];
+    vm::VmSpace& old_space = spaces[1];
     if (!vm::create_address_space(new_space)) {
+        heap::free(spaces);
         failure = process::ImageFailure::no_address_space;
         report_image_failure("exec", path, failure, reported_size);
         return false;
@@ -2156,6 +2171,7 @@ bool prepare_exec_image(
     if (!elf::load_user_image(image_reader, &image_source, image_source.size, new_space, argc, argv, load_result, load_failure,
                               linux_launch != nullptr ? &linux_startup : nullptr)) {
         vm::destroy_address_space(new_space);
+        heap::free(spaces);
         failure = load_failure == elf::LoadFailure::out_of_memory ? process::ImageFailure::no_load_memory
             : load_failure == elf::LoadFailure::missing_interpreter ? process::ImageFailure::not_found
             : load_failure == elf::LoadFailure::interpreter_denied ? process::ImageFailure::permission_denied
@@ -2165,12 +2181,13 @@ bool prepare_exec_image(
         return false;
     }
 
-    vm::VmSpace old_space = proc.address_space;
+    old_space = proc.address_space;
     proc.address_space = new_space;
     // A space lent by vfork goes back to its lender instead of being destroyed.
     if (!process::detail::give_back_lent_space(proc, old_space)) {
         vm::destroy_address_space(old_space);
     }
+    heap::free(spaces);
     // El exec reemplaza la imagen: el subsistema pasa a ser el del binario nuevo.
     proc.subsystem_id = linux_launch != nullptr ? subsystem::Id::linux
         : load_result.os_abi == elf::kOsAbiNative ? subsystem::Id::native : subsystem::Id::posix;
