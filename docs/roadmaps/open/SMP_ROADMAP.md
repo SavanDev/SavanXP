@@ -5,7 +5,9 @@
 > done, and slice 5.2 is closed (2026-12-12): writeback and reads run outside
 > the lock, and its loose ends are in [POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52).
 > 5.3's leaf locks are in, and 5.4 has its TLB half: an unmap waits for the
-> cores inside the kernel (2026-12-13); the scheduler's lock is next.**
+> cores inside the kernel (2026-12-13). The split is paused there
+> (2026-12-17): the scheduler's lock waits for 5.5's first syscalls or a
+> trigger of the verdict.**
 > The measurement it was waiting for is taken: on a desktop in use the lock is
 > free nine tenths of the time, so splitting it by subsystem waits. Storage was
 > the exception — a 4 MB copy held the lock for most of a minute; since 5.2 no
@@ -1588,7 +1590,12 @@ IPI phase 3 set aside comes back, against cores that wait with interrupts on.
   scenario `smp-tlb-wait`, now in `tools/kvm_suite.sh`).
   `tools/kvm_suite.sh`: 20 of 20, every boot reached the kernel; under TCG
   `smoke`, `native-test`, `power-smoke` and `power-button-smoke` pass.
-- *The scheduler's lock.* Next. What it covers, read from the code: each
+- *The scheduler's lock.* **Paused (2026-12-17).** By itself it buys
+  nothing (it is taken inside the kernel lock, like 5.3's), so it is not
+  done alone: it lands together with 5.5's first syscalls that run without
+  the kernel lock, or when one of the verdict's triggers appears
+  ([verdict](#verdict-not-yet-for-the-split-now-for-storage)), whichever comes
+  first. What it covers, read from the code: each
   `Thread`'s `state`, `cpu`, `context` and `time_slice`, the wait fields
   that `clear_wait_state()` resets, `g_schedule_cursor` and
   `g_thread_bound`, and each `smp::Cpu`'s `current`, `retired`,
