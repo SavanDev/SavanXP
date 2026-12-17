@@ -7,7 +7,7 @@
 > land on SxFS v2 and FAT; larger SxFS v3 volumes must not outgrow the common
 > layer's ability to name, open, cache and release their objects.
 >
-> Last checked against the tree on 2026-12-11, after VFS-A step 6.
+> Last checked against the tree on 2026-12-16, after VFS-C slice 7.
 
 The goal is one filesystem foundation for SUN, current POSIX, planned Linux and
 Win32, and future filesystem drivers. Keep the existing separation: `vfs::`
@@ -38,7 +38,7 @@ The implementation baseline is `kernel/vfs.cpp`, `kernel/fs.cpp`, their headers,
 
 | Area | Current limit |
 | --- | --- |
-| Resident tree | 8192 nodes (2048 until the yt-dlp profile's directories of 940 entries) shared by volumes, devices and initramfs; FAT and SxFS publish a directory when it is first looked into (`populate`), attach publishing only the mount point; published on-demand directories are given back, least recently looked into first, when free slots drop below an eighth of the pool (`vfs::trim_if_low`, at system-call entry) |
+| Resident tree | 2048 nodes shared by volumes, devices and initramfs; attach publishes only the mount point; SxFS v3 publishes one looked-up name at a time and lists without publishing (`lookup`, `read_directory`), FAT and SxFS v2 publish a directory when it is first looked into (`populate`); single entries and then on-demand directories are given back, least recently used first, when free slots drop below 256 (`vfs::trim_if_low`, at system-call entry) |
 | Reclamation | Node slots are reused once a node is gone and released; a held node keeps its slot until its last `vfs::release` |
 | Object identity | `Vnode` includes one name and parent, coupling the file with its location; caches key on the vnode plus `content_generation`, which never repeats across slot reuse |
 | Open lifetime | `IoObject` has references, offset and flags; drivers get `open`/`close` at a vnode's first and last holder (FAT keeps a FatFs file open between them) and `release` for the last holder of an unlinked file, but nothing per opening |
@@ -46,7 +46,7 @@ The implementation baseline is `kernel/vfs.cpp`, `kernel/fs.cpp`, their headers,
 | Errors | Driver operations return `fs::Status` and a failed read is an error, not EOF; handle I/O returns `sx::IoResult` (status and length); path operations return their `sx_status` and `vfs::read`/`vfs::write` a `vfs::Transfer` (length and error). `vfs::last_error()` remains for the calls that hand back a node or `bool` without a form that returns it |
 | Paths | 255-byte names (up to 47 bytes in the node's slot, longer on the heap), 1023-byte paths of up to 64 components (`vfs::PathBuffer` keeps them off the kernel stack), lexical normalization and linear child lookup; symbolic links followed during the walk (at most 40, `ELOOP`), with no-follow for the operations on the link itself |
 | Name comparison | By the directory's driver (`fs::Driver::same_name`), byte for byte without one; FAT folds case as FatFs does. No 8.3 short-name aliases |
-| Directories | Volume directories are published as memory vnodes; a directory handle lists through a VFS cursor (`vfs::DirCursor`) that changes to the directory move instead of break |
+| Directories | Volume directories are published as memory vnodes; a directory handle lists through a VFS cursor (`vfs::DirCursor`) that changes to the directory move instead of break; on SxFS v3 the cursor keeps the last name and the driver lists what follows it |
 | Mounts | Four slots and 32-byte mount-point buffers; a read-only mount is a flag of `fs::attach` the VFS enforces, with no remount and no per-mount policy beyond it |
 | File semantics | Rename replaces and unlink keeps open files alive where the driver supports it (SxFS; FAT answers `EEXIST`/`EBUSY`); append initially positions at EOF rather than enforcing append on each write; no exclusive-create flag and no positioned I/O |
 | Mutation order | A path mutation reaches the driver first and the resident tree second; a tree update that failed after the driver succeeded would leave the two disagreeing |
@@ -70,7 +70,7 @@ starts. A driver test that stubs the VFS does not qualify the real VFS path.
 | --- | --- | --- |
 | VFS-A | `fs::Status` from every driver operation; read errors distinct from EOF; `sxn_open_file`/`sxn_read` and `sxn_write_file` with their consumers and `nativetest` assertions; one open/read/write/seek/close path in `sx::` (`kernel/sx_file.cpp`) with `sx::IoResult`, called by native dispatch and POSIX translation (step 1); the native seek, size, query and rmdir (slice 31); 64-bit positions and sizes through seek and stat, with each driver's limit reported (step 2); path operations return their result (step 4); a file's modification time (`sxn_set_file_time`, `futimens`, step 5); SxFS v3 stores sizes past 32 bits; reads and writes return their result (`vfs::Transfer`, step 6) | Nothing: done |
 | VFS-B | Unlink while open; `release` for the last holder; generation-checked slot reuse, held over 5000 create/delete rounds by `sxfs-vfs-test`; references counted on the vnode by handles and file-backed sections, replacing the holder probe; driver `open`/`close` at the first and last holder, with FAT keeping its file open; the POSIX current directory held; entries apart from file identity (hard links: several entries name one vnode, `vfs::install_volume_link`, `fs::Driver::unlink_name`), with SxFS v3 publishing its links and `sxfs3-vfs-test` over the real VFS; directory cursors hold their directory | Creating a hard link from a program (no SUN or POSIX consumer yet) |
-| VFS-C | Slice 1: directories published on demand (`vfs::install_volume_directory`, `fs::Driver::populate`/`forget`), FAT first. Slice 2: the bounded cache (`vfs::trim`). Slice 3: SxFS on demand; an SxFS tree larger than the pool is read whole in `sxfs-vfs-test`. Slice 4: name comparison by the driver, FAT case-insensitive; 1023-byte paths and 255-byte names (`fat-vfs-test`); `ENAMETOOLONG`. Slice 5a: enumeration cursors. Slice 6: symbolic links (`NodeType::symlink`, follow/no-follow, `ELOOP`; SxFS v3; SUN, POSIX and Linux calls) | Directory-relative resolution (5b) |
+| VFS-C | Slice 1: directories published on demand (`vfs::install_volume_directory`, `fs::Driver::populate`/`forget`), FAT first. Slice 2: the bounded cache (`vfs::trim`). Slice 3: SxFS on demand; an SxFS tree larger than the pool is read whole in `sxfs-vfs-test`. Slice 4: name comparison by the driver, FAT case-insensitive; 1023-byte paths and 255-byte names (`fat-vfs-test`); `ENAMETOOLONG`. Slice 5a: enumeration cursors. Slice 6: symbolic links (`NodeType::symlink`, follow/no-follow, `ELOOP`; SxFS v3; SUN, POSIX and Linux calls). Slice 7: per-name lookup and driver enumeration on SxFS v3 (`lookup`, `read_directory`, `file_id`), single entries in the bounded cache | Directory-relative resolution (5b); FAT on the slice 7 hooks |
 | VFS-D | Replacing rename, `EXDEV`, `fsync` as the global barrier, the durable-update protocol cut at every sector on SxFS; exclusive create in every subsystem (Linux `O_EXCL`), with a race in `nativetest`; append per write, the whole call as its unit (SUN `SXN_FILE_APPEND`, POSIX and Linux `O_APPEND`), with a race in `nativetest`; positioned I/O (`sxn_read_at`/`sxn_write_at`, `pread`/`pwrite`, `pread64`/`pwrite64`) | Win32 append-only handles, per-file barriers, errors delivered to the writer, validation before every driver mutation |
 | VFS-E | Read-only mounts from attach; a `probe` that writes nothing; root eligibility (`can_be_root`); absent write callbacks answered with `EROFS`; unmount that refuses held nodes | Remount and policy on open handles; device removal; coherent mappings; lock order and I/O outside the global lock |
 
@@ -369,6 +369,84 @@ Slices, each shippable alone:
    links` fixture cover them ([FILESYSTEMS.md](../../kernel/FILESYSTEMS.md#symbolic-links)).
    Still lexical: `..` after a link is removed before the walk, not taken
    from the link's target; that belongs with 5b.
+7. **Per-name lookup and driver enumeration. Done for SxFS v3.** A lookup of one name,
+   and a listing, publish nothing but the names on the way. The consumer is
+   the pinned yt-dlp under SSLX: Python lists `yt_dlp/extractor` (942
+   entries) and its `__pycache__` (940); `populate` puts each whole directory
+   in the pool, the second does not fit (`getdents64` is `ENOSPC`), and
+   publishing the first held the kernel lock 182 ms in one call. Three
+   `fs::Driver` hooks, SxFS v3 first:
+
+   - `lookup(directory, name, found)` publishes that one entry, with the
+     dir-relative `vfs::install_volume_entry` (no path walk from the root),
+     or answers `not_found`. A directory whose driver has it is never
+     populated whole: a lookup searches what is published (`same_name`),
+     then asks the driver. Misses are not cached, so no mutation has a
+     negative entry to invalidate. `install_volume_*` called by a driver
+     never ask it back for the leaf they publish.
+   - `read_directory(directory, after, entry)` hands the entry that follows
+     `after` (the last name listed, or none for the start) without
+     publishing it: name, type and `file_id`. The cursor keeps the last
+     name, not a slot. SxFS v3 lists in (name hash, name) order, which a
+     leaf split, an index conversion or a delete does not reorder, so the
+     5a rules still hold: nothing present from start to end is skipped or
+     listed twice, a name added appears if it sorts after the cursor, a
+     renamed one may appear again. Names whose hash collides are ordered by
+     their bytes. A directory's foreign children (a mount point, `/dev` and
+     `/rescue` under `/`) are listed first and their names skipped in the
+     driver's part. `vfs::unread_entry` gives an entry back (an undersized
+     `getdents64` buffer) instead of callers touching the cursor; an empty
+     check (`rmdir`, rename over a directory) asks for one entry.
+   - `file_id(node)`: a number for the file, stable while it exists. Linux
+     `st_ino` and `d_ino` become it, qualified by the driver, so a listing
+     needs no publication to give `d_ino` and both agree; today `st_ino` is
+     the slot and changes when the cache gives an entry back.
+
+   The bounded cache gives back single entries too: a published entry with
+   nothing under it, nothing holding it, not linked, in a directory whose
+   driver can look it up again, least recently used first, at system-call
+   entry as before. A cursor holds its directory but no entry of it, so a
+   listed directory no longer pins what it contains. Listing returns
+   entries in `vfs::DirEntry` (name, type, number, and the node when it is
+   published); POSIX and Linux list without publishing, SUN looks each
+   entry up for its file information (one per call). FAT keeps whole
+   directories in this slice: FatFs has no way to resume a listing at a
+   position, its volumes are small, and slices 1–2 already bound them.
+
+   **Done when:** two SxFS v3 directories of 1000 files each, listed in full
+   and with names in both looked up, leave the pool's free count above its
+   low-water mark at the next system call's entry (`sxfs3-vfs-test`, which
+   fails before this slice); listing during deletes, creates and leaf splits
+   keeps the rules above (`sxfs3-vfs-test` and libsxfs3's own host test);
+   `sxfs3-smoke`, `native-test`, `smoke` and the persistence check pass;
+   `smp-stats:` under KVM shows no `getdents64` holding the lock for
+   milliseconds per thousand entries.
+
+   As built: the cursor reads the driver's entries into a 4 KiB batch on
+   the heap (`vfs::Listing`), read again from the last name when it is used
+   up or after any change to the namespace (create, remove, rename, mount),
+   so a deleted entry is never handed out after its deletion. libsxfs3's
+   `sxfs3_readdir_after` sorts one hash group of leaves per step and
+   `sxfs3_lookup_at` looks a name up in one directory. The bounded cache
+   gives back single entries, unused longest first, before whole
+   directories: one pass over the pool and a heap, at most four rounds (a
+   directory whose entries went is a candidate of the next). An entry is a
+   directory's own name (`Vnode::volume_entry`) unless the VFS made it or a
+   volume is mounted on it; mounting forgets the record the volume around it
+   kept. SUN's `sxn_read_directory` still publishes each entry it returns,
+   one per call, for its file information; POSIX `readdir` and Linux
+   `getdents64` publish nothing. In `sxfs3-smoke` under KVM, two directories
+   of 1000 files listed and looked up: before, `sxn_query_path` held the
+   lock up to 265-312 ms republishing a directory and 29 s of ticks were
+   lost in one window; after, its longest hold is under 0.4 ms and
+   `sxn_read_directory`'s under 2.1 ms. The longest `sxn_write_file` while
+   the 2000 files are made is libsxfs3's `sxfs3_create` under the lock, on
+   master as here (up to 6.8 ms there, 5.8 ms here); the VFS adds under
+   0.5 ms to publish, the trim under 1 ms, the lookup that misses before a
+   create under 0.3 ms. Over five runs each it was 7.1-9.1 ms on master and
+   8.0-10.3 ms here, and with the same probes 9.7 ms on master and 7.8-9.4 ms
+   here: within the spread between runs, and a cost this slice does not
+   change.
 
 **Done when:** the real VFS uses a mounted tree beyond the old 2048-node ceiling
 through a bounded cache; SxFS/FAT retain their actual format limits. Test cache

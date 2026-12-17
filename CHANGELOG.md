@@ -68,9 +68,6 @@ changes not released yet; each released version has its own file in
 
 ### Changed
 
-- **The VFS keeps up to 8192 file and directory nodes at once, up from 2048,** so a directory of about a
-  thousand entries (yt-dlp's extractors) lists without `ENOSPC`. A stopgap until VFS-C stops publishing whole
-  directories ([VFS_ROADMAP.md](docs/roadmaps/open/VFS_ROADMAP.md)).
 - **The Linux Python profile pins Python 3.14.11-r0**, with `sqlite-libs` 3.54.1-r1 and `libffi` 3.8.3-r0:
   Alpine's mirror dropped 3.14.10-r2, so `profile.sh setup` and `setup-python` failed with a 404.
 - **A clang or lld update rebuilds the Linux fixtures** and no longer fails `linux-fixture-hash-test` by
@@ -106,6 +103,10 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **A directory of any size on an SxFS v3 volume lists and looks up without filling the node pool (`ENOSPC`) or holding
+  the kernel lock for its whole contents:** a lookup publishes one name and a listing none (`fs::Driver::lookup`,
+  `read_directory`, `file_id`; VFS-C slice 7), and the cache gives back single entries. Linux `st_ino` and `d_ino` are the
+  file's own stable number. See [`docs/kernel/FILESYSTEMS.md`](docs/kernel/FILESYSTEMS.md#capacity).
 - **Memory freed in scattered pages is no longer lost** once the page allocator's table of free runs (2048) is
   full: such pages go on a spill list and are handed out again. A yt-dlp download lost about 100 MiB to it.
   `physical-memory-test` covers it.

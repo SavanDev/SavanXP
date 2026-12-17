@@ -252,6 +252,18 @@ int sxfs3_set_attr(struct sxfs3_volume* volume, uint64_t ino, unsigned mask, con
  * A nonzero return from `visit` stops the walk and is returned. */
 typedef int (*sxfs3_readdir_fn)(void* cookie, const char* name, uint32_t name_length, uint64_t ino, uint8_t type);
 int sxfs3_readdir(struct sxfs3_volume* volume, uint64_t dir, sxfs3_readdir_fn visit, void* cookie);
+/* The same in (name hash, name bytes) order, starting after the name `after`
+ * (NULL: from the first). A listing resumed at the last name it was given
+ * sees every name that stayed in the directory exactly once, whatever was
+ * inserted, deleted, split or indexed in between; a name added meanwhile is
+ * listed when it sorts after the position. 0 at the end, visit's nonzero
+ * return when it stopped the walk, or an error. */
+int sxfs3_readdir_after(struct sxfs3_volume* volume, uint64_t dir, const char* after, uint32_t after_length,
+                        sxfs3_readdir_fn visit, void* cookie);
+/* One name in the directory `dir`, without walking a path: its inode and
+ * type. SXFS3_ERR_NOT_FOUND when it is not there. */
+int sxfs3_lookup_at(struct sxfs3_volume* volume, uint64_t dir, const char* name, uint32_t length, uint64_t* ino,
+                    uint8_t* type);
 
 /* Extended attributes, in the inode's one SX3X block. */
 int sxfs3_xattr_set(struct sxfs3_volume* volume, uint64_t ino, uint8_t name_space, const char* name,

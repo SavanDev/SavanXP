@@ -2682,6 +2682,234 @@ int sxfs3_readdir(struct sxfs3_volume* v, uint64_t ino, sxfs3_readdir_fn visit, 
     return rc;
 }
 
+int sxfs3_lookup_at(struct sxfs3_volume* v, uint64_t dir, const char* name, uint32_t length, uint64_t* ino,
+                    uint8_t* type) {
+    if (name == NULL || length == 0 || length > SXFS3_MAX_NAME) {
+        return SXFS3_ERR_INVALID;
+    }
+    struct dir d;
+    struct found f;
+    int rc = dir_open(v, dir, &d);
+    if (rc == SXFS3_OK) {
+        rc = dir_find(v, &d, name, length, &f);
+        if (rc == 0) {
+            rc = SXFS3_ERR_NOT_FOUND;
+        } else if (rc == 1) {
+            if (ino != NULL) *ino = f.ino;
+            if (type != NULL) *type = f.type;
+            rc = SXFS3_OK;
+        }
+    }
+    dir_close(&d);
+    cache_trim(v);
+    return rc;
+}
+
+/* --- Listing in (hash, name) order ------------------------------------------
+ * A position is a name: the next entry is the smallest (hash, name) above
+ * it. Neither a leaf split, nor the conversion to an index, nor a delete
+ * changes the order of the names that stay, so a listing resumed at a name
+ * sees each of them once. Leaves are visited in index order, one group at a
+ * time: a leaf and the ones whose index entries continue its last hash. */
+
+struct ordered {
+    uint32_t hash;
+    const struct sxfs3_dir_record* record;
+};
+
+static int key_order(uint32_t hash_a, const uint8_t* name_a, uint32_t length_a, uint32_t hash_b,
+                     const uint8_t* name_b, uint32_t length_b) {
+    if (hash_a != hash_b) {
+        return hash_a < hash_b ? -1 : 1;
+    }
+    const uint32_t shorter = length_a < length_b ? length_a : length_b;
+    const int bytes = memcmp(name_a, name_b, shorter);
+    if (bytes != 0) {
+        return bytes;
+    }
+    return length_a == length_b ? 0 : (length_a < length_b ? -1 : 1);
+}
+
+static int ordered_compare(const void* a, const void* b) {
+    const struct ordered* x = (const struct ordered*)a;
+    const struct ordered* y = (const struct ordered*)b;
+    return key_order(x->hash, (const uint8_t*)x->record + SXFS3_DIR_RECORD_HEADER, x->record->name_length, y->hash,
+                     (const uint8_t*)y->record + SXFS3_DIR_RECORD_HEADER, y->record->name_length);
+}
+
+struct listing {
+    const uint8_t* after; /* NULL: from the start */
+    uint32_t after_length;
+    uint32_t after_hash;
+    uint32_t seed; /* the crc of the volume's hash seed */
+    struct ordered* items;
+    size_t count;
+    size_t capacity;
+};
+
+/* The records of one leaf that sort after the position, into the group. */
+static int listing_collect(struct sxfs3_volume* v, struct dir* d, uint32_t logical, struct listing* l) {
+    struct entry* leaf;
+    TRY(dir_block(v, d, logical, SXFS3_KIND_DIR_LEAF, &leaf));
+    struct leaf_cursor c = {LEAF_START, 0};
+    const struct sxfs3_dir_record* r;
+    int rc;
+    while ((rc = leaf_next(leaf->data, &c, &r)) == 1) {
+        if (r->ino != 0) {
+            const uint8_t* name = (const uint8_t*)r + SXFS3_DIR_RECORD_HEADER;
+            const uint32_t hash = sxfs3_crc32c(l->seed, name, r->name_length) & ~(uint32_t)SXFS3_HASH_CONTINUES;
+            if (l->after == NULL ||
+                key_order(hash, name, r->name_length, l->after_hash, l->after, l->after_length) > 0) {
+                if (l->count == l->capacity) {
+                    const size_t capacity = l->capacity == 0 ? 64 : l->capacity * 2;
+                    struct ordered* grown = (struct ordered*)realloc(l->items, capacity * sizeof(*grown));
+                    if (grown == NULL) {
+                        return SXFS3_ERR_NO_MEMORY;
+                    }
+                    l->items = grown;
+                    l->capacity = capacity;
+                }
+                l->items[l->count].hash = hash;
+                l->items[l->count].record = r;
+                ++l->count;
+            }
+        }
+        leaf_advance(&c, r);
+    }
+    return rc;
+}
+
+/* Hands the group's names to `visit` in order. Nonzero: stop with it. */
+static int listing_emit(struct listing* l, sxfs3_readdir_fn visit, void* cookie) {
+    if (l->count > 1) {
+        qsort(l->items, l->count, sizeof(*l->items), ordered_compare);
+    }
+    for (size_t i = 0; i < l->count; ++i) {
+        const struct sxfs3_dir_record* r = l->items[i].record;
+        char name[SXFS3_MAX_NAME + 1];
+        memcpy(name, (const uint8_t*)r + SXFS3_DIR_RECORD_HEADER, r->name_length);
+        name[r->name_length] = '\0';
+        const int stop = visit(cookie, name, r->name_length, r->ino, r->type);
+        if (stop != 0) {
+            return stop;
+        }
+    }
+    l->count = 0;
+    return 0;
+}
+
+/* The leaves of an indexed directory in index order, from the group that
+ * holds `hash` (or the first). */
+struct leaf_walk {
+    const struct sxfs3_dir_index* root;
+    const struct sxfs3_dir_index* node; /* depth 1: the node of entry i */
+    uint32_t i;
+    uint32_t j;
+};
+
+static const struct sxfs3_dir_index_entry* walk_entry(const struct leaf_walk* w) {
+    if (w->root->depth == 0) {
+        return w->i < w->root->count ? &w->root->entries[w->i] : NULL;
+    }
+    return w->node != NULL && w->j < w->node->count ? &w->node->entries[w->j] : NULL;
+}
+
+static int walk_load_node(struct sxfs3_volume* v, struct dir* d, struct leaf_walk* w) {
+    w->node = NULL;
+    while (w->i < w->root->count) {
+        struct entry* e;
+        TRY(dir_block(v, d, w->root->entries[w->i].logical_block, SXFS3_KIND_DIR_INDEX, &e));
+        const struct sxfs3_dir_index* y = (const struct sxfs3_dir_index*)e->data;
+        if (y->depth != 0) {
+            return SXFS3_ERR_CORRUPT;
+        }
+        if (w->j < y->count) {
+            w->node = y;
+            return SXFS3_OK;
+        }
+        ++w->i;
+        w->j = 0;
+    }
+    return SXFS3_OK;
+}
+
+static int walk_advance(struct sxfs3_volume* v, struct dir* d, struct leaf_walk* w) {
+    if (w->root->depth == 0) {
+        ++w->i;
+        return SXFS3_OK;
+    }
+    if (++w->j < w->node->count) {
+        return SXFS3_OK;
+    }
+    ++w->i;
+    w->j = 0;
+    return walk_load_node(v, d, w);
+}
+
+static int listing_indexed(struct sxfs3_volume* v, struct dir* d, struct listing* l, sxfs3_readdir_fn visit,
+                           void* cookie) {
+    struct entry* root;
+    TRY(dir_block(v, d, 0, SXFS3_KIND_DIR_INDEX, &root));
+    struct leaf_walk w = {(const struct sxfs3_dir_index*)root->data, NULL, 0, 0};
+    uint32_t last;
+    if (l->after != NULL) {
+        index_candidates(w.root, l->after_hash, &w.i, &last);
+    }
+    if (w.root->depth != 0) {
+        if (l->after != NULL && w.i < w.root->count) {
+            struct entry* e;
+            TRY(dir_block(v, d, w.root->entries[w.i].logical_block, SXFS3_KIND_DIR_INDEX, &e));
+            index_candidates((const struct sxfs3_dir_index*)e->data, l->after_hash, &w.j, &last);
+        }
+        TRY(walk_load_node(v, d, &w));
+    }
+    const struct sxfs3_dir_index_entry* entry = walk_entry(&w);
+    while (entry != NULL) {
+        TRY(listing_collect(v, d, entry->logical_block, l));
+        TRY(walk_advance(v, d, &w));
+        entry = walk_entry(&w);
+        if (entry != NULL && (entry->hash & SXFS3_HASH_CONTINUES) != 0) {
+            continue; /* the same group: its names sort with these */
+        }
+        const int stop = listing_emit(l, visit, cookie);
+        if (stop != 0) {
+            return stop;
+        }
+    }
+    return listing_emit(l, visit, cookie);
+}
+
+int sxfs3_readdir_after(struct sxfs3_volume* v, uint64_t dir, const char* after, uint32_t after_length,
+                        sxfs3_readdir_fn visit, void* cookie) {
+    if (after != NULL && (after_length == 0 || after_length > SXFS3_MAX_NAME)) {
+        return SXFS3_ERR_INVALID;
+    }
+    struct listing l;
+    memset(&l, 0, sizeof(l));
+    l.after = (const uint8_t*)after;
+    l.after_length = after_length;
+    l.seed = sxfs3_crc32c(0, SB(v)->hash_seed, sizeof(SB(v)->hash_seed));
+    if (after != NULL) {
+        l.after_hash = sxfs3_name_hash(SB(v), after, after_length);
+    }
+    struct dir d;
+    int rc = dir_open(v, dir, &d);
+    if (rc == SXFS3_OK && d.rec->size != 0) {
+        if ((d.rec->flags & SXFS3_INODE_INDEXED) == 0) {
+            rc = listing_collect(v, &d, 0, &l);
+            if (rc == SXFS3_OK) {
+                rc = listing_emit(&l, visit, cookie);
+            }
+        } else {
+            rc = listing_indexed(v, &d, &l, visit, cookie);
+        }
+    }
+    free(l.items);
+    dir_close(&d);
+    cache_trim(v);
+    return rc;
+}
+
 /* ===================================================================== */
 /* The consistency check                                                  */
 /* ===================================================================== */

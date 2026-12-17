@@ -10,16 +10,7 @@
 namespace {
 
 // The initramfs, /dev, and every file and directory of the mounted volumes.
-// 8192 (168 bytes a slot, 1.3 MiB) is a stopgap: a directory is published
-// whole, and yt-dlp's two of 940 entries did not fit beside the rest in 2048.
-// Per-name lookup (VFS_ROADMAP.md, VFS-C) is what removes the need. The
-// host tests build it with 2048, so their trees still outgrow the pool and
-// exercise the bounded cache.
-#ifdef SAVANXP_VFS_MAX_NODES
-constexpr size_t kMaxNodes = SAVANXP_VFS_MAX_NODES;
-#else
-constexpr size_t kMaxNodes = 8192;
-#endif
+constexpr size_t kMaxNodes = 2048;
 constexpr size_t kMaxNameLength = vfs::kMaxPathComponentLength;
 constexpr size_t kMaxDynamicFiles = 32;
 constexpr size_t kDynamicFileCapacity = 16384;
@@ -64,6 +55,13 @@ size_t g_free_listed = 0;
 // Stamps Vnode::last_used each time a directory is looked into, so trim()
 // gives back the directories nobody visited lately first.
 uint32_t g_use_clock = 0;
+// Bumps on every change to the names on a volume (create, remove, rename,
+// mount): a driver's listing taken before it is read again (VFS-C slice 7).
+uint32_t g_namespace_generation = 0;
+// A driver is publishing what it just made or found (install_volume_*):
+// lookups do not ask a driver about the names on the way, which are
+// published already, nor about the one being published.
+int g_publishing = 0;
 bool g_ready = false;
 int g_last_error = SX_ENOENT;
 bool node_is_held(const vfs::Vnode& node) {
@@ -153,6 +151,7 @@ int add_node(vfs::NodeType type, const char* name, int parent) {
     slot.vnode.parent = parent;
     slot.vnode.first_child = -1;
     slot.vnode.next_sibling = -1;
+    slot.vnode.last_used = g_use_clock;
 
     if (parent >= 0) {
         NodeSlot& parent_slot = g_nodes[parent];
@@ -172,6 +171,27 @@ int add_node(vfs::NodeType type, const char* name, int parent) {
 
 void retire_node(vfs::Vnode& node);
 
+// A directory whose driver looks its names up one at a time and lists them
+// without publishing them (VFS-C slice 7): it is never published whole.
+bool listed_by_driver(const vfs::Vnode& directory) {
+    const fs::Driver* driver = directory.volume_driver;
+    return directory.type == vfs::NodeType::directory && driver != nullptr && driver->lookup != nullptr &&
+           driver->read_directory != nullptr;
+}
+
+// A file's number from its driver's id (VFS-C slice 7): the driver's place
+// in the registry above, so two drivers' ids never meet, and above every
+// slot number node_number gives.
+uint64_t file_number_of(const fs::Driver& driver, uint64_t id) {
+    const uint64_t rank = static_cast<uint64_t>(fs::driver_index(driver)) + 1u;
+    return (rank << 56) | (id & ((uint64_t(1) << 56) - 1u));
+}
+
+struct PublishingScope {
+    PublishingScope() { ++g_publishing; }
+    ~PublishingScope() { --g_publishing; }
+};
+
 // Publishes a volume directory's entries the first time it is looked into
 // (VFS-C, docs/roadmaps/open/VFS_ROADMAP.md). It is marked published before
 // the driver runs, because publishing looks the new names up in it. On a
@@ -181,7 +201,7 @@ bool populate_directory(int index) {
     vfs::Vnode& directory = g_nodes[index].vnode;
     directory.last_used = ++g_use_clock;
     if (directory.type != vfs::NodeType::directory || directory.populated || directory.volume_driver == nullptr ||
-        directory.volume_driver->populate == nullptr) {
+        directory.volume_driver->populate == nullptr || listed_by_driver(directory)) {
         return true;
     }
     const fs::Driver& driver = *directory.volume_driver;
@@ -213,23 +233,48 @@ bool populate_directory(int index) {
     return false;
 }
 
-int find_child(int parent, const char* name) {
-    if (!populate_directory(parent)) {
-        return -1;
-    }
-    // A volume's directory compares names by its format's rules (VFS-C).
+// The published entry `name` of `parent` from slot `from` on, or -1. A
+// volume's directory compares names by its format's rules (VFS-C).
+int find_published_child(int parent, const char* name, int from) {
     const fs::Driver* driver = g_nodes[parent].vnode.volume_driver;
     bool (*same_name)(const char*, const char*) = driver != nullptr ? driver->same_name : nullptr;
-    int index = g_nodes[parent].vnode.first_child;
-    while (index >= 0) {
+    for (int index = from; index >= 0; index = g_nodes[index].vnode.next_sibling) {
         const vfs::Vnode& child = g_nodes[index].vnode;
         if (node_is_named(child) &&
             (same_name != nullptr ? same_name(child.name, name) : strcmp(child.name, name) == 0)) {
             return index;
         }
-        index = g_nodes[index].vnode.next_sibling;
     }
     return -1;
+}
+
+int find_child(int parent, const char* name) {
+    if (!populate_directory(parent)) {
+        return -1;
+    }
+    vfs::Vnode& directory = g_nodes[parent].vnode;
+    int index = find_published_child(parent, name, directory.first_child);
+    if (index < 0 && g_publishing == 0 && listed_by_driver(directory) && !directory.unlinked) {
+        // Not published: the driver publishes that one name, appended after
+        // what the directory has now (VFS-C slice 7). A miss is not kept.
+        int last = -1;
+        for (int child = directory.first_child; child >= 0; child = g_nodes[child].vnode.next_sibling) {
+            last = child;
+        }
+        const fs::Status status = directory.volume_driver->lookup(directory, name);
+        if (!fs::ok(status)) {
+            g_last_error = fs::error_of(status);
+            return -1;
+        }
+        index = find_published_child(parent, name, last >= 0 ? g_nodes[last].vnode.next_sibling : directory.first_child);
+        if (index < 0) {
+            g_last_error = SX_ENOENT;
+        }
+    }
+    if (index >= 0) {
+        g_nodes[index].vnode.last_used = ++g_use_clock;
+    }
+    return index;
 }
 
 int ensure_directory_node(int parent, const char* name) {
@@ -726,6 +771,13 @@ bool node_has_valid_children(const vfs::Vnode& node) {
             return true;
         }
         child = g_nodes[child].vnode.next_sibling;
+    }
+    if (listed_by_driver(node)) {
+        // What is not published: one entry from the driver says it.
+        char storage[64 + vfs::kMaxPathComponentLength];
+        vfs::Listing first(storage, sizeof(storage));
+        const fs::Status status = node.volume_driver->read_directory(const_cast<vfs::Vnode&>(node), nullptr, first);
+        return !fs::ok(status) || first.count() != 0;
     }
     return false;
 }
@@ -1440,6 +1492,7 @@ Vnode* ensure_directory(const char* path) {
 }
 
 bool detach_subtree(const char* path, bool (*referenced)(const Vnode& node)) {
+    ++g_namespace_generation;
     PathBuffer normalized;
     if (normalized == nullptr) {
         g_last_error = SX_ENOMEM;
@@ -1614,7 +1667,7 @@ Vnode* install_external_file(const char* path, Backend backend, void* data, size
         return nullptr;
     }
 
-    int index = find_child(parent_index, leaf_name);
+    int index = find_published_child(parent_index, leaf_name, g_nodes[parent_index].vnode.first_child);
     if (index < 0) {
         index = add_node(NodeType::file, leaf_name, parent_index);
         if (index < 0) {
@@ -1640,24 +1693,66 @@ void unpublish_device(Vnode& node) {
 }
 
 Vnode* install_volume_file(const char* path, const fs::Driver& driver, void* data, size_t size, bool writable) {
+    PublishingScope publishing;
     Vnode* node = install_external_file(path, Backend::volume, data, size, writable);
     if (node != nullptr) {
         node->volume_driver = &driver;
+        node->volume_entry = true;
     }
     return node;
 }
 
 Vnode* install_volume_symlink(const char* path, const fs::Driver& driver, void* data, size_t target_length) {
+    PublishingScope publishing;
     Vnode* node = install_external_file(path, Backend::volume, data, target_length, false);
     if (node != nullptr) {
         node->type = NodeType::symlink;
         node->volume_driver = &driver;
+        node->volume_entry = true;
     }
     return node;
 }
 
+Vnode* install_volume_entry(Vnode& directory, const char* name, NodeType type, const fs::Driver& driver, void* data,
+                            size_t size, bool writable) {
+    const int parent = index_of(directory);
+    g_last_error = SX_EINVAL;
+    if (parent < 0 || static_cast<size_t>(parent) >= g_node_count || directory.type != NodeType::directory ||
+        name == nullptr || *name == '\0' || type == NodeType::invalid) {
+        return nullptr;
+    }
+    const int index = add_node(type, name, parent);
+    if (index < 0) {
+        g_last_error = SX_ENOSPC;
+        return nullptr;
+    }
+    Vnode& node = g_nodes[index].vnode;
+    node.volume_driver = &driver;
+    node.volume_entry = true;
+    if (type != NodeType::directory) {
+        node.backend = Backend::volume;
+        node.data = data;
+        node.size = size;
+        node.writable = type == NodeType::file && writable;
+    }
+    g_last_error = 0;
+    return &node;
+}
+
 Vnode* install_volume_directory(const char* path, const fs::Driver& driver) {
+    ++g_namespace_generation;
     Vnode* node = ensure_directory(path);
+    if (node != nullptr && node->volume_entry) {
+        // An entry of the volume around it becomes this volume's root (or a
+        // directory published whole): the driver that published it, the
+        // same one or another, forgets its record of it, which would
+        // otherwise outlive the slot. It is no longer one of its parent's
+        // own names.
+        if (node->volume_driver != nullptr && node->volume_driver->forget != nullptr) {
+            node->volume_driver->forget(*node);
+        }
+        node->volume_entry = false;
+    }
     if (node != nullptr && node->volume_driver != &driver) {
         node->volume_driver = &driver;
         node->populated = false;
@@ -1666,10 +1761,12 @@ Vnode* install_volume_directory(const char* path, const fs::Driver& driver) {
 }
 
 Vnode* publish_volume_directory(const char* path, const fs::Driver& driver) {
+    PublishingScope publishing;
     Vnode* node = ensure_directory(path);
     if (node != nullptr && node->volume_driver == nullptr) {
         node->volume_driver = &driver;
         node->populated = false;
+        node->volume_entry = true;
     }
     return node;
 }
@@ -1710,6 +1807,7 @@ void drop_link_entry(int entry) {
 }
 
 Vnode* install_volume_link(const char* path, Vnode& target) {
+    PublishingScope publishing;
     g_last_error = SX_EINVAL;
     const int object = index_of(target);
     if (object <= 0 || static_cast<size_t>(object) >= g_node_count || target.type != NodeType::file ||
@@ -1749,6 +1847,29 @@ Vnode* install_volume_link(const char* path, Vnode& target) {
     // The entry carries the object's driver, so the cache's trim sees it as
     // part of that volume.
     g_nodes[entry].vnode.volume_driver = target.volume_driver;
+    g_nodes[entry].vnode.volume_entry = true;
+    ++g_nodes[object].aliases;
+    g_last_error = 0;
+    return &target;
+}
+
+Vnode* install_volume_link(Vnode& directory, const char* name, Vnode& target) {
+    g_last_error = SX_EINVAL;
+    const int parent = index_of(directory);
+    const int object = index_of(target);
+    if (parent < 0 || static_cast<size_t>(parent) >= g_node_count || directory.type != NodeType::directory ||
+        object <= 0 || static_cast<size_t>(object) >= g_node_count || target.type != NodeType::file ||
+        g_nodes[object].target > 0 || target.unlinked || name == nullptr || *name == '\0') {
+        return nullptr;
+    }
+    const int entry = add_node(NodeType::file, name, parent);
+    if (entry < 0) {
+        g_last_error = SX_ENOSPC;
+        return nullptr;
+    }
+    g_nodes[entry].target = object;
+    g_nodes[entry].vnode.volume_driver = target.volume_driver;
+    g_nodes[entry].vnode.volume_entry = true;
     ++g_nodes[object].aliases;
     g_last_error = 0;
     return &target;
@@ -2572,6 +2693,68 @@ bool path_of(const Vnode& node, char* out, size_t capacity) {
     return node.type != NodeType::invalid && !node.unlinked && path_of_node(node, out, capacity);
 }
 
+uint64_t file_number(const Vnode& node) {
+    const fs::Driver* driver = node.volume_driver;
+    if (driver != nullptr && driver->file_id != nullptr && node.type != NodeType::invalid) {
+        const uint64_t id = driver->file_id(node);
+        if (id != 0) {
+            return file_number_of(*driver, id);
+        }
+    }
+    return node_number(node);
+}
+
+bool Listing::add(const char* name, size_t length, NodeType type, uint64_t id) {
+    // [type][length, 2 bytes][id, 8 bytes][name][NUL]
+    const size_t need = 1 + 2 + 8 + length + 1;
+    if (name == nullptr || length == 0 || length >= kMaxPathComponentLength || need > capacity_ - used_) {
+        return false;
+    }
+    char* at = storage_ + used_;
+    at[0] = static_cast<char>(type);
+    const uint16_t stored = static_cast<uint16_t>(length);
+    memcpy(at + 1, &stored, 2);
+    memcpy(at + 3, &id, 8);
+    memcpy(at + 11, name, length);
+    at[11 + length] = '\0';
+    used_ += need;
+    ++count_;
+    return true;
+}
+
+bool Listing::take(size_t& offset, const char*& name, NodeType& type, uint64_t& id) const {
+    if (offset >= used_) {
+        return false;
+    }
+    const char* at = storage_ + offset;
+    uint16_t length = 0;
+    type = static_cast<NodeType>(at[0]);
+    memcpy(&length, at + 1, 2);
+    memcpy(&id, at + 3, 8);
+    name = at + 11;
+    offset += 1 + 2 + 8 + length + 1u;
+    return true;
+}
+
+// What a cursor keeps while a directory's driver lists it: the entries of
+// the last read_directory, where it is in them, and the last name it gave
+// (where the next read_directory starts).
+struct DirBatch {
+    static constexpr size_t kBytes = 4096;
+    char storage[kBytes];
+    Listing listing;
+    size_t offset;
+    // The namespace generation the listing was read at: after a change it
+    // is read again from the last name.
+    uint32_t generation;
+    bool fresh;
+    bool at_end;
+    bool has_last;
+    NodeType last_type;
+    uint64_t last_id;
+    char last[kMaxPathComponentLength];
+};
+
 // A cursor holds its directory (VFS-B): the directory cannot be removed,
 // trimmed or unmounted while something is listing it.
 void open_cursor(DirCursor& cursor, Vnode& directory) {
@@ -2580,6 +2763,7 @@ void open_cursor(DirCursor& cursor, Vnode& directory) {
     cursor.directory = &directory;
     cursor.next = kCursorAtStart;
     cursor.open = true;
+    cursor.last = -1;
     cursor.link = g_cursors;
     g_cursors = &cursor;
 }
@@ -2595,40 +2779,209 @@ void close_cursor(DirCursor& cursor) {
         }
     }
     Vnode* directory = cursor.directory;
+    heap::free(cursor.batch);
     cursor = {};
     if (directory != nullptr) {
         release(*directory);
     }
 }
 
-// The next entry's object, and the name it has there: a file with several
-// names is listed once per name, as the same object.
-static const Vnode* next_named(DirCursor& cursor, const char*& name) {
-    name = nullptr;
-    if (!cursor.open || cursor.directory == nullptr) {
-        g_last_error = SX_EBADF;
-        return nullptr;
-    }
-    g_last_error = 0;
+namespace {
+
+// An entry of a directory its driver lists that the driver does not: a
+// mount point, a subtree the VFS keeps in memory.
+bool foreign_entry(const Vnode& directory, const Vnode& entry) {
+    return !entry.volume_entry || entry.volume_driver != directory.volume_driver;
+}
+
+// The next entry the tree has (of a directory its driver lists: only the
+// ones its driver does not), with the name it has there. -1 at the end.
+int tree_step(DirCursor& cursor, bool foreign_only) {
+    const Vnode& directory = *cursor.directory;
     if (cursor.next == kCursorAtStart) {
-        // Published on the first step, not at open: an opened directory that
-        // is never listed costs nothing.
-        if (!populate_directory(index_of(*cursor.directory))) {
-            return nullptr;
-        }
-        cursor.next = cursor.directory->first_child;
+        cursor.next = directory.first_child;
     }
     while (cursor.next >= 0) {
         const int index = cursor.next;
         const Vnode& entry = g_nodes[index].vnode;
         cursor.next = entry.next_sibling;
-        if (node_is_named(entry)) {
-            name = entry.name;
-            return &g_nodes[object_of(index)].vnode;
+        if (node_is_named(entry) && (!foreign_only || foreign_entry(directory, entry))) {
+            return index;
         }
     }
-    g_last_error = 0;
-    return nullptr;
+    return -1;
+}
+
+// The directory has a published entry the driver does not list under this
+// name: the driver's own entry of that name is hidden by it.
+bool hidden_by_foreign(const Vnode& directory, const char* name) {
+    const fs::Driver* driver = directory.volume_driver;
+    for (int child = directory.first_child; child >= 0; child = g_nodes[child].vnode.next_sibling) {
+        const Vnode& entry = g_nodes[child].vnode;
+        if (node_is_named(entry) && foreign_entry(directory, entry) &&
+            (driver->same_name != nullptr ? driver->same_name(entry.name, name) : strcmp(entry.name, name) == 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The driver's next entry after the last one it gave: from the listing it
+// made, read again when it is used up or the namespace changed since.
+int driver_step(DirCursor& cursor, DirEntry& out) {
+    Vnode& directory = *cursor.directory;
+    const fs::Driver& driver = *directory.volume_driver;
+    if (cursor.batch == nullptr) {
+        cursor.batch = static_cast<DirBatch*>(heap::allocate(sizeof(DirBatch)));
+        if (cursor.batch == nullptr) {
+            return SX_ENOMEM;
+        }
+        cursor.batch->listing = Listing(cursor.batch->storage, DirBatch::kBytes);
+        cursor.batch->offset = 0;
+        cursor.batch->fresh = false;
+        cursor.batch->at_end = false;
+        cursor.batch->has_last = false;
+    }
+    DirBatch& batch = *cursor.batch;
+    for (;;) {
+        const bool current = batch.fresh && batch.generation == g_namespace_generation;
+        const char* name = nullptr;
+        NodeType type = NodeType::invalid;
+        uint64_t id = 0;
+        if (!current || !batch.listing.take(batch.offset, name, type, id)) {
+            if (current && batch.at_end) {
+                return 0;
+            }
+            batch.listing.clear();
+            batch.offset = 0;
+            batch.generation = g_namespace_generation;
+            batch.fresh = true;
+            const fs::Status status =
+                driver.read_directory(directory, batch.has_last ? batch.last : nullptr, batch.listing);
+            if (!fs::ok(status)) {
+                batch.fresh = false;
+                return fs::error_of(status);
+            }
+            // A listing the driver did not fill is the directory's end.
+            batch.at_end = batch.listing.count() == 0;
+            if (!batch.listing.take(batch.offset, name, type, id)) {
+                return 0;
+            }
+        }
+        const size_t length = strlen(name);
+        memcpy(batch.last, name, length + 1);
+        batch.has_last = true;
+        batch.last_type = type;
+        batch.last_id = id;
+        if (cursor.has_foreign && hidden_by_foreign(directory, batch.last)) {
+            continue;
+        }
+        out.name = batch.last;
+        out.type = type;
+        out.number = file_number_of(driver, id);
+        out.node = nullptr;
+        return 0;
+    }
+}
+
+void tree_entry(int index, DirEntry& out) {
+    const Vnode& object = g_nodes[object_of(index)].vnode;
+    out.name = g_nodes[index].vnode.name;
+    out.type = object.type;
+    out.number = file_number(object);
+    out.node = &object;
+}
+
+} // namespace
+
+int read_entry(DirCursor& cursor, DirEntry& out) {
+    out = {};
+    if (!cursor.open || cursor.directory == nullptr) {
+        return SX_EBADF;
+    }
+    Vnode& directory = *cursor.directory;
+    if (cursor.replay) {
+        cursor.replay = false;
+        if (cursor.last_from_driver && cursor.batch != nullptr && cursor.batch->has_last) {
+            out.name = cursor.batch->last;
+            out.type = cursor.batch->last_type;
+            out.number = file_number_of(*directory.volume_driver, cursor.batch->last_id);
+            return 0;
+        }
+    }
+    if (!listed_by_driver(directory)) {
+        if (cursor.next == kCursorAtStart) {
+            // Published on the first step, not at open: an opened directory
+            // that is never listed costs nothing.
+            g_last_error = 0;
+            if (!populate_directory(index_of(directory))) {
+                return g_last_error != 0 ? g_last_error : SX_EIO;
+            }
+        }
+        const int index = tree_step(cursor, false);
+        if (index >= 0) {
+            cursor.last = index;
+            cursor.last_from_driver = false;
+            tree_entry(index, out);
+        }
+        return 0;
+    }
+    directory.last_used = ++g_use_clock;
+    if (!cursor.from_driver) {
+        const int index = tree_step(cursor, true);
+        if (index >= 0) {
+            cursor.has_foreign = true;
+            cursor.last = index;
+            cursor.last_from_driver = false;
+            tree_entry(index, out);
+            return 0;
+        }
+        cursor.from_driver = true;
+    }
+    const int status = driver_step(cursor, out);
+    if (status == 0 && out.name != nullptr) {
+        cursor.last_from_driver = true;
+    }
+    return status;
+}
+
+void unread_entry(DirCursor& cursor) {
+    if (!cursor.open) {
+        return;
+    }
+    if (cursor.last_from_driver) {
+        cursor.replay = true;
+    } else if (cursor.last >= 0) {
+        cursor.next = cursor.last;
+    }
+}
+
+// The next entry's object, and the name it has there: a file with several
+// names is listed once per name, as the same object. What the driver lists
+// without publishing is looked up, and published, here.
+static const Vnode* next_named(DirCursor& cursor, const char*& name) {
+    name = nullptr;
+    for (;;) {
+        DirEntry entry;
+        g_last_error = read_entry(cursor, entry);
+        if (g_last_error != 0 || entry.name == nullptr) {
+            return nullptr;
+        }
+        if (entry.node != nullptr) {
+            name = entry.name;
+            return entry.node;
+        }
+        const int index = find_child(index_of(*cursor.directory), entry.name);
+        if (index >= 0) {
+            name = entry.name;
+            g_last_error = 0;
+            return &g_nodes[object_of(index)].vnode;
+        }
+        if (g_last_error != SX_ENOENT) {
+            return nullptr;
+        }
+        // Gone between the listing and the lookup: the next one.
+    }
 }
 
 const Vnode* next_entry(DirCursor& cursor) {
@@ -2639,6 +2992,13 @@ const Vnode* next_entry(DirCursor& cursor) {
 void rewind_cursor(DirCursor& cursor) {
     if (cursor.open) {
         cursor.next = kCursorAtStart;
+        cursor.from_driver = false;
+        cursor.has_foreign = false;
+        cursor.last_from_driver = false;
+        cursor.last = -1;
+        cursor.replay = false;
+        heap::free(cursor.batch);
+        cursor.batch = nullptr;
     }
 }
 
@@ -2720,6 +3080,84 @@ bool subtree_can_go(int index, size_t& count) {
     return true;
 }
 
+// An entry a lookup can publish again (VFS-C slice 7): one of the own names
+// of a directory its driver lists, nothing under it published, nothing
+// holding it, and no other name of its file depending on its slot.
+bool loose_candidate(int index) {
+    const NodeSlot& slot = g_nodes[index];
+    const Vnode& node = slot.vnode;
+    if (node.type == NodeType::invalid || node.unlinked || node_is_held(node) || node.first_child >= 0 ||
+        slot.aliases > 0 || !node.volume_entry || node.parent < 0) {
+        return false;
+    }
+    const Vnode& directory = g_nodes[node.parent].vnode;
+    return listed_by_driver(directory) && directory.volume_driver == node.volume_driver;
+}
+
+int g_trim_order[kMaxNodes];
+
+// Heap order on age: the entry unused longest at the root.
+bool used_later(int a, int b) {
+    return g_use_clock - g_nodes[a].vnode.last_used < g_use_clock - g_nodes[b].vnode.last_used;
+}
+
+void sift_down(int* items, size_t root, size_t count) {
+    for (;;) {
+        size_t child = root * 2 + 1;
+        if (child >= count) {
+            return;
+        }
+        if (child + 1 < count && used_later(items[child], items[child + 1])) {
+            ++child;
+        }
+        if (!used_later(items[root], items[child])) {
+            return;
+        }
+        const int swap = items[root];
+        items[root] = items[child];
+        items[child] = swap;
+        root = child;
+    }
+}
+
+// Gives back single entries, unused longest first, until `target_free`
+// slots are free. A directory whose entries all went is a candidate of the
+// next round. One pass over the pool and a heap per round, never a search
+// per entry.
+size_t trim_entries(size_t target_free) {
+    size_t given_back = 0;
+    for (int round = 0; round < 4 && free_slots() < target_free; ++round) {
+        size_t count = 0;
+        for (size_t index = 1; index < g_node_count; ++index) {
+            if (loose_candidate(static_cast<int>(index))) {
+                g_trim_order[count++] = static_cast<int>(index);
+            }
+        }
+        if (count == 0) {
+            break;
+        }
+        for (size_t start = count / 2; start-- > 0;) {
+            sift_down(g_trim_order, start, count);
+        }
+        const size_t before = given_back;
+        while (count > 0 && free_slots() < target_free) {
+            const int index = g_trim_order[0];
+            g_trim_order[0] = g_trim_order[--count];
+            sift_down(g_trim_order, 0, count);
+            Vnode& node = g_nodes[index].vnode;
+            if (g_nodes[index].target == 0 && node.volume_driver->forget != nullptr) {
+                node.volume_driver->forget(node);
+            }
+            retire_node(node);
+            ++given_back;
+        }
+        if (given_back == before) {
+            break;
+        }
+    }
+    return given_back;
+}
+
 } // namespace
 
 size_t free_slots() {
@@ -2732,7 +3170,8 @@ size_t trim(size_t target_free) {
     }
     const int saved_error = g_last_error;
     memset(g_trim_skip, 0, sizeof(g_trim_skip));
-    size_t given_back = 0;
+    // Single entries first: what a lookup publishes again costs one name.
+    size_t given_back = trim_entries(target_free);
     while (free_slots() < target_free) {
         const int directory = oldest_trim_candidate();
         if (directory < 0) {
@@ -2794,6 +3233,9 @@ int result_of(bool ok) {
 int open(const cred::Credentials& who, const char* path, uint32_t flags, uint16_t create_permissions,
          Vnode*& opened) {
     g_last_error = 0;
+    if ((flags & SAVANXP_OPEN_CREATE) != 0) {
+        ++g_namespace_generation;
+    }
     opened = do_open(who, path, flags, create_permissions);
     return result_of(opened != nullptr);
 }
@@ -2806,6 +3248,7 @@ Vnode* open(const cred::Credentials& who, const char* path, uint32_t flags, uint
 
 int mkdir(const cred::Credentials& who, const char* path, uint16_t permissions, Vnode*& created) {
     g_last_error = 0;
+    ++g_namespace_generation;
     created = do_mkdir(who, path, permissions);
     if (created != nullptr && g_last_error == SX_EEXIST) {
         // The directory was already there: handed back, and said so.
@@ -2816,11 +3259,13 @@ int mkdir(const cred::Credentials& who, const char* path, uint16_t permissions, 
 
 int unlink(const cred::Credentials& who, const char* path) {
     g_last_error = 0;
+    ++g_namespace_generation;
     return result_of(do_unlink(who, path));
 }
 
 int rmdir(const cred::Credentials& who, const char* path) {
     g_last_error = 0;
+    ++g_namespace_generation;
     return result_of(do_rmdir(who, path));
 }
 
@@ -2831,6 +3276,7 @@ int truncate(const cred::Credentials& who, const char* path, size_t size) {
 
 int rename(const cred::Credentials& who, const char* old_path, const char* new_path, bool replace) {
     g_last_error = 0;
+    ++g_namespace_generation;
     return result_of(do_rename(who, old_path, new_path, replace));
 }
 
@@ -2916,6 +3362,7 @@ int readlink(const cred::Credentials& who, const char* path, char* out, size_t c
 int symlink(const cred::Credentials& who, const char* target, const char* path, Vnode*& created) {
     created = nullptr;
     g_last_error = 0;
+    ++g_namespace_generation;
     const size_t target_length = target != nullptr ? strlen(target) : 0;
     if (target_length == 0 || path == nullptr) {
         return target_length == 0 ? SX_ENOENT : SX_EINVAL;

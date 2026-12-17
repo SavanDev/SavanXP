@@ -1058,7 +1058,7 @@ void stat_of_node(const vfs::Vnode& node, abi::Stat& out) {
         out.nlink = 1;
     }
     out.dev = 1;
-    out.ino = vfs::node_number(node);
+    out.ino = vfs::file_number(node);
     out.uid = owner.uid;
     out.gid = owner.gid;
     out.blksize = static_cast<int64_t>(kPage);
@@ -1150,7 +1150,8 @@ int64_t linux_unlink(process::Process& proc, const process::SavedContext* contex
     return removed == 0 ? 0 : vfs_failure(removed);
 }
 
-// getdents64 uses the VFS cursor; an undersized buffer must not consume an entry.
+// getdents64 lists through the VFS cursor without publishing what it lists
+// (VFS-C slice 7); an entry that does not fit is given back to the cursor.
 int64_t linux_getdents(process::Process& proc, const process::SavedContext* c) {
     uint64_t handle;
     if (!handle_of(proc, c->rdi, handle)) {
@@ -1166,36 +1167,34 @@ int64_t linux_getdents(process::Process& proc, const process::SavedContext* c) {
     }
     size_t total = 0;
     for (;;) {
-        const int saved = file->cursor.next;
-        const vfs::Vnode* node = nullptr;
-        const char* node_name = nullptr;
-        const int listed = vfs::next_entry(file->cursor, node, node_name);
-        if (node == nullptr) {
+        vfs::DirEntry entry = {};
+        const int listed = vfs::read_entry(file->cursor, entry);
+        if (listed != 0 || entry.name == nullptr) {
             return total ? static_cast<int64_t>(total) : (listed != 0 ? vfs_failure(listed) : 0);
         }
-        const size_t length = strlen(node_name);
+        const size_t length = strlen(entry.name);
         const size_t record = (abi::kDirentNameOffset + length + 1 + 7) & ~size_t(7);
         if (record > capacity - total) {
-            file->cursor.next = saved;
+            vfs::unread_entry(file->cursor);
             return total ? static_cast<int64_t>(total) : -abi::kEINVAL;
         }
         char bytes[512]{};
         if (record > sizeof(bytes)) {
-            file->cursor.next = saved;
+            vfs::unread_entry(file->cursor);
             return -abi::kENAMETOOLONG;
         }
-        uint64_t ino = vfs::node_number(*node);
+        uint64_t ino = entry.number;
         int64_t offset = static_cast<int64_t>(file->offset + record);
         uint16_t size = static_cast<uint16_t>(record);
         memcpy(bytes, &ino, 8);
         memcpy(bytes + 8, &offset, 8);
         memcpy(bytes + 16, &size, 2);
-        bytes[18] = node->type == vfs::NodeType::directory ? abi::kDirentTypeDirectory
-                    : node->type == vfs::NodeType::symlink ? abi::kDirentTypeLink
+        bytes[18] = entry.type == vfs::NodeType::directory ? abi::kDirentTypeDirectory
+                    : entry.type == vfs::NodeType::symlink ? abi::kDirentTypeLink
                                                            : abi::kDirentTypeRegular;
-        memcpy(bytes + abi::kDirentNameOffset, node_name, length + 1);
+        memcpy(bytes + abi::kDirentNameOffset, entry.name, length + 1);
         if (!sx::copy_to_user(c->rsi + total, bytes, record)) {
-            file->cursor.next = saved;
+            vfs::unread_entry(file->cursor);
             return total ? static_cast<int64_t>(total) : -abi::kEFAULT;
         }
         file->offset += record;

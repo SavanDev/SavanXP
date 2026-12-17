@@ -35,7 +35,9 @@ the kernel heap, bounded below.
 | --- | --- |
 | `probe` | sector 0 is a v3 superblock (the magic v2 shares, then version 3: `sxfs3::is_superblock`); `sxfs3_open` read-only, which replays a pending journal into the cache only, so probe writes nothing |
 | `attach` | unless read-only, closes that handle and opens writable: the journal replayed home, orphans freed, CLEAN cleared. A volume that refuses (an unknown `ro_compat` feature, a device error) stays read-only. Publishes the mount point |
-| `populate` | `sxfs3_readdir` of the directory, then each entry published with its inode's owner, mode, size and mtime |
+| `lookup` | `sxfs3_lookup_at` of one name in the directory (root, index node, leaf: three blocks at most), then that entry alone published with its inode's owner, mode, size and mtime (`vfs::install_volume_entry`). No `populate`: a directory is never published whole ([VFS-C slice 7](../roadmaps/open/VFS_ROADMAP.md#vfs-c--component-resolution-and-bounded-directory-caches)) |
+| `read_directory` | `sxfs3_readdir_after`: the names after the last one listed, in (name hash, name) order, into the VFS's listing; nothing is published and no inode is read |
+| `file_id` | the inode number with the volume above bit 48: Linux's `st_ino` and `d_ino` |
 | `read`, `write`, `truncate` | by inode number. A write goes in 256 KiB pieces, so a full volume keeps what fit |
 | `unlink`, `rename` | by the path the record keeps. A held file is kept (below) |
 | `create_file`, `create_directory` | the owner and mode the VFS gives; a name the tree has no room for is taken off the disk again |
@@ -60,10 +62,10 @@ with its contents instead of being freed; the VFS keeps reading and writing it
 by inode number, and `release` calls `sxfs3_release`. A power cut before that
 leaves it on the orphan list, and the next writable open frees it.
 
-**Hard links** are one object in the VFS. `populate` publishes the first
-name of an inode it meets as a file and every later name of the same inode
-as a VFS link to it (`vfs::install_volume_link`), so a write through one
-name is seen through the others. Unlinking one name of a file that keeps
+**Hard links** are one object in the VFS. `lookup` publishes the first
+name of an inode it is asked for as a file, and a later name of an inode
+already published as a VFS link to it (`vfs::install_volume_link`), so a
+write through one name is seen through the others. Unlinking one name of a file that keeps
 others is `unlink_name`, which removes that name from the directory; the
 library drops the link count. A file's record no longer trusts its stored
 path: `unlink` asks the VFS for the name the file has now (`vfs::path_of`),
@@ -80,7 +82,7 @@ checkpoints and marks the superblock CLEAN; the next change clears it in its
 own transaction. A shutdown therefore leaves a v3 root clean with nothing to
 replay, as `power-smoke` checks.
 
-**Symbolic links** are published by `populate` as VFS links
+**Symbolic links** are published by `lookup` as VFS links
 (`vfs::install_volume_symlink`) sized as their target, which `read_link`
 reads from the inode (`sxfs3_readlink`) each time it is asked; nothing is
 cached. `create_symlink` makes one with `sxfs3_symlink`, owned by the caller.

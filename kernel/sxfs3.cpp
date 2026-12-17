@@ -14,9 +14,10 @@
  * transactions, the journal, replay, the orphan list, allocation and
  * directories. This file maps it onto fs::Driver, the way fat.cpp maps
  * FatFs: probe opens the volume read-only, attach reopens it writable unless
- * told otherwise and publishes the mount point, each directory's entries are
- * published the first time it is looked into (populate), and every operation
- * reaches the library by the path or the inode number the record keeps.
+ * told otherwise and publishes the mount point, a lookup publishes the one
+ * name it asks for and a listing publishes nothing (VFS-C slice 7), and every
+ * operation reaches the library by the path or the inode number the record
+ * keeps.
  *
  * The library runs under the kernel lock. A read that waits for its disk
  * without the lock owns storage until it ends (docs/kernel/BLOCK_WRITEBACK.md,
@@ -151,6 +152,9 @@ constexpr uint64_t kMaxFileSize = 1ull << 44;
 // here through its data; a directory's is found by searching the list.
 struct Node {
     Node* next;
+    // The one before it in the volume's list, so the cache giving an entry
+    // back drops its record without walking the list.
+    Node* previous;
     uint8_t volume;
     bool directory;
     // Unlinked while held: the path is gone, the inode is on the orphan list
@@ -317,17 +321,25 @@ bool reserve_path(Node& entry, size_t length) {
 
 void link_node(Volume& volume, Node* entry) {
     entry->next = volume.nodes;
+    entry->previous = nullptr;
+    if (volume.nodes != nullptr) {
+        volume.nodes->previous = entry;
+    }
     volume.nodes = entry;
 }
 
 void drop_node(Volume& volume, Node* entry) {
-    for (Node** link = &volume.nodes; *link != nullptr; link = &(*link)->next) {
-        if (*link == entry) {
-            *link = entry->next;
-            free_node(entry);
-            return;
-        }
+    if (entry->previous != nullptr) {
+        entry->previous->next = entry->next;
+    } else if (volume.nodes == entry) {
+        volume.nodes = entry->next;
+    } else {
+        return; // not on this volume's list
     }
+    if (entry->next != nullptr) {
+        entry->next->previous = entry->previous;
+    }
+    free_node(entry);
 }
 
 void free_nodes(Volume& volume) {
@@ -404,151 +416,6 @@ Status writable_volume(const Volume* volume) {
         return Status::invalid;
     }
     return volume->writable ? Status::ok : Status::read_only;
-}
-
-/* --- Publishing ----------------------------------------------------------- */
-
-struct Listed {
-    uint64_t ino;
-    uint8_t type;
-    uint16_t name_length;
-    char name[vfs::kMaxPathComponentLength];
-};
-
-struct Listing {
-    Listed* items;
-    size_t count;
-    size_t capacity;
-    size_t too_long;
-    bool failed;
-};
-
-int collect(void* cookie, const char* name, uint32_t length, uint64_t ino, uint8_t type) {
-    Listing& listing = *static_cast<Listing*>(cookie);
-    if (length >= vfs::kMaxPathComponentLength) {
-        ++listing.too_long;
-        return 0;
-    }
-    if (listing.count == listing.capacity) {
-        const size_t capacity = listing.capacity == 0 ? 32 : listing.capacity * 2;
-        Listed* grown = static_cast<Listed*>(heap::allocate(capacity * sizeof(Listed)));
-        if (grown == nullptr) {
-            listing.failed = true;
-            return 1;
-        }
-        if (listing.items != nullptr) {
-            memcpy(grown, listing.items, listing.count * sizeof(Listed));
-            heap::free(listing.items);
-        }
-        listing.items = grown;
-        listing.capacity = capacity;
-    }
-    Listed& item = listing.items[listing.count++];
-    item.ino = ino;
-    item.type = type;
-    item.name_length = static_cast<uint16_t>(length);
-    memcpy(item.name, name, length);
-    item.name[length] = 0;
-    return 0;
-}
-
-// Scratch for one directory's publication, on the heap: two paths of
-// kMaxPathLength would take a fair part of the 32 KiB kernel stack.
-struct PublishScratch {
-    char child[vfs::kMaxPathLength];
-    char absolute[vfs::kMaxPathLength];
-};
-
-Status publish_entries(Volume& volume, uint8_t id, uint64_t dir_ino, const char* inner) {
-    Listing listing = {};
-    int rc = SXFS3_OK;
-    {
-        Call call(volume);
-        rc = sxfs3_readdir(volume.library, dir_ino, collect, &listing);
-    }
-    if (listing.failed) {
-        heap::free(listing.items);
-        return Status::no_space;
-    }
-    if (rc != SXFS3_OK) {
-        heap::free(listing.items);
-        return status_of(rc);
-    }
-    PublishScratch* scratch = static_cast<PublishScratch*>(heap::allocate(sizeof(PublishScratch)));
-    if (scratch == nullptr) {
-        heap::free(listing.items);
-        return Status::no_space;
-    }
-    const size_t inner_length = strlen(inner);
-    size_t skipped = listing.too_long;
-    Status status = Status::ok;
-    for (size_t i = 0; i < listing.count && status == Status::ok; ++i) {
-        const Listed& item = listing.items[i];
-        if (inner_length + 1 + item.name_length >= sizeof(scratch->child)) {
-            ++skipped;
-            continue;
-        }
-        memcpy(scratch->child, inner, inner_length);
-        scratch->child[inner_length] = '/';
-        memcpy(scratch->child + inner_length + 1, item.name, item.name_length + 1u);
-        if (!fs::join_mount_path(volume.mount_point, scratch->child + 1, scratch->absolute,
-                                 sizeof(scratch->absolute))) {
-            ++skipped;
-            continue;
-        }
-        struct sxfs3_stat st = {};
-        {
-            Call call(volume);
-            rc = sxfs3_stat(volume.library, item.ino, &st);
-        }
-        if (rc != SXFS3_OK) {
-            status = status_of(rc);
-            break;
-        }
-        const bool directory = item.type == SXFS3_DT_DIRECTORY;
-        const bool symlink = item.type == SXFS3_DT_SYMLINK;
-        if (item.type == SXFS3_DT_FILE && st.link_count > 1) {
-            // A second name of a file already published elsewhere: the same
-            // object under this name too (VFS-B).
-            if (Node* published = file_node_of(volume, item.ino)) {
-                if (vfs::install_volume_link(scratch->absolute, *published->vnode) == nullptr) {
-                    status = Status::no_space;
-                    break;
-                }
-                continue;
-            }
-        }
-        Node* entry = new_node(id, directory, item.ino, scratch->child);
-        if (entry == nullptr) {
-            status = Status::no_space;
-            break;
-        }
-        vfs::Vnode* vnode = directory
-            ? vfs::publish_volume_directory(scratch->absolute, driver_ref())
-            : symlink ? vfs::install_volume_symlink(scratch->absolute, driver_ref(), entry, static_cast<size_t>(st.size))
-                      : vfs::install_volume_file(scratch->absolute, driver_ref(), entry,
-                                                 static_cast<size_t>(st.size), volume.writable);
-        if (vnode == nullptr) {
-            free_node(entry);
-            status = Status::no_space;
-            break;
-        }
-        if (directory && vnode->volume_driver != &driver_ref()) {
-            // Another volume is mounted there: it publishes that directory.
-            free_node(entry);
-            continue;
-        }
-        entry->vnode = vnode;
-        publish_stat(*vnode, st, volume.writable);
-        link_node(volume, entry);
-    }
-    if (skipped != 0) {
-        console::printf("sxfs3: %s%s: %u entries left out (name or path too long)\n", volume.mount_point, inner,
-                        static_cast<unsigned>(skipped));
-    }
-    heap::free(scratch);
-    heap::free(listing.items);
-    return status;
 }
 
 /* --- fs::Driver: mounting ------------------------------------------------- */
@@ -931,7 +798,7 @@ Status create(fs::VolumeId id, const char* path, const vfs::Ownership& owner, bo
     Node* entry = new_node(static_cast<uint8_t>(id), directory, ino, inner);
     vfs::Vnode* vnode = nullptr;
     if (entry != nullptr) {
-        vnode = directory ? vfs::install_volume_directory(path, driver_ref())
+        vnode = directory ? vfs::publish_volume_directory(path, driver_ref())
                           : vfs::install_volume_file(path, driver_ref(), entry, 0, true);
     }
     if (vnode == nullptr) {
@@ -1171,14 +1038,112 @@ Volume* directory_volume(const vfs::Vnode& node, const char*& inner, uint64_t& i
     return volume_for_id(directory->volume);
 }
 
-Status populate(vfs::Vnode& node) {
+// A file's number for the VFS: the volume above the inode (fs::Driver::file_id).
+constexpr unsigned kVolumeShift = 48;
+
+uint64_t id_of(const Volume& volume, uint64_t ino) {
+    return (static_cast<uint64_t>(&volume - g_volumes) << kVolumeShift) | (ino & ((1ull << kVolumeShift) - 1u));
+}
+
+vfs::NodeType node_type_of(uint8_t type) {
+    return type == SXFS3_DT_DIRECTORY ? vfs::NodeType::directory
+         : type == SXFS3_DT_SYMLINK   ? vfs::NodeType::symlink
+                                      : vfs::NodeType::file;
+}
+
+// Publishes the one entry `name` of a directory the driver published.
+Status lookup(vfs::Vnode& node, const char* name) {
     const char* inner = nullptr;
+    uint64_t dir_ino = 0;
+    Volume* volume = directory_volume(node, inner, dir_ino);
+    if (volume == nullptr) {
+        return Status::not_found;
+    }
+    const size_t inner_length = strlen(inner);
+    const size_t name_length = strlen(name);
+    if (name_length == 0 || name_length > SXFS3_MAX_NAME) {
+        return name_length == 0 ? Status::invalid : Status::name_too_long;
+    }
+    if (inner_length + 1 + name_length >= vfs::kMaxPathLength) {
+        return Status::name_too_long;
+    }
     uint64_t ino = 0;
-    Volume* volume = directory_volume(node, inner, ino);
+    uint8_t type = 0;
+    struct sxfs3_stat st = {};
+    int rc = SXFS3_OK;
+    {
+        Call call(*volume);
+        rc = sxfs3_lookup_at(volume->library, dir_ino, name, static_cast<uint32_t>(name_length), &ino, &type);
+        if (rc == SXFS3_OK) {
+            rc = sxfs3_stat(volume->library, ino, &st);
+        }
+    }
+    if (rc != SXFS3_OK) {
+        return status_of(rc);
+    }
+    if (type == SXFS3_DT_FILE && st.link_count > 1) {
+        // A second name of a file already published elsewhere: the same
+        // object under this name too (VFS-B).
+        if (Node* published = file_node_of(*volume, ino)) {
+            return vfs::install_volume_link(node, name, *published->vnode) != nullptr ? Status::ok : Status::no_space;
+        }
+    }
+    vfs::PathBuffer child;
+    if (child == nullptr) {
+        return Status::no_space;
+    }
+    memcpy(child, inner, inner_length);
+    child[inner_length] = '/';
+    memcpy(child + inner_length + 1, name, name_length + 1);
+    const bool directory = type == SXFS3_DT_DIRECTORY;
+    Node* entry = new_node(static_cast<uint8_t>(volume - g_volumes), directory, ino, child);
+    if (entry == nullptr) {
+        return Status::no_space;
+    }
+    vfs::Vnode* vnode = vfs::install_volume_entry(node, name, node_type_of(type), driver_ref(),
+                                                  directory ? nullptr : entry, static_cast<size_t>(st.size),
+                                                  volume->writable);
+    if (vnode == nullptr) {
+        free_node(entry);
+        return Status::no_space;
+    }
+    entry->vnode = vnode;
+    publish_stat(*vnode, st, volume->writable);
+    link_node(*volume, entry);
+    return Status::ok;
+}
+
+struct Adding {
+    const Volume* volume;
+    vfs::Listing* out;
+};
+
+int add_listed(void* cookie, const char* name, uint32_t length, uint64_t ino, uint8_t type) {
+    Adding& adding = *static_cast<Adding*>(cookie);
+    return adding.out->add(name, length, node_type_of(type), id_of(*adding.volume, ino)) ? 0 : 1;
+}
+
+// The names after `after`, in the library's (hash, name) order, which a
+// change to the directory does not reorder; nothing is published.
+Status read_directory(vfs::Vnode& node, const char* after, vfs::Listing& out) {
+    const char* inner = nullptr;
+    uint64_t dir_ino = 0;
+    Volume* volume = directory_volume(node, inner, dir_ino);
     if (volume == nullptr) {
         return Status::ok;
     }
-    return publish_entries(*volume, static_cast<uint8_t>(volume - g_volumes), ino, inner);
+    Adding adding = {volume, &out};
+    Call call(*volume);
+    const int rc = sxfs3_readdir_after(volume->library, dir_ino, after,
+                                       after != nullptr ? static_cast<uint32_t>(strlen(after)) : 0u, add_listed,
+                                       &adding);
+    return rc < 0 ? status_of(rc) : Status::ok;
+}
+
+uint64_t file_id(const vfs::Vnode& node) {
+    uint64_t ino = 0;
+    const Volume* volume = inode_of(node, ino);
+    return volume != nullptr ? id_of(*volume, ino) : 0;
 }
 
 // The VFS gives a published entry's slot back; it stays on the disk.
@@ -1222,12 +1187,15 @@ const fs::Driver kDriver = {
     // v3 records owners per inode.
     .adopt_owner = nullptr,
     .sync_deferred = &sync_deferred,
-    .populate = &populate,
+    .populate = nullptr,
     .forget = &forget,
     .max_file_size = kMaxFileSize,
     .set_mtime = &set_mtime,
     .read_link = &read_link,
     .create_symlink = &create_symlink,
+    .lookup = &lookup,
+    .read_directory = &read_directory,
+    .file_id = &file_id,
 };
 
 const fs::Driver& driver_ref() {

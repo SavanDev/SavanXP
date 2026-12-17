@@ -89,6 +89,15 @@ bool register_driver(const Driver& driver) {
     return true;
 }
 
+size_t driver_index(const Driver& driver) {
+    for (size_t index = 0; index < g_driver_count; ++index) {
+        if (g_drivers[index] == &driver) {
+            return index;
+        }
+    }
+    return kMaxDrivers;
+}
+
 size_t mount(size_t device_index, const char* mount_point, const char* driver_name, const Owner* owner) {
     if (find(mount_point) != kInvalidMount) {
         return kInvalidMount;

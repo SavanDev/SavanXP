@@ -15,7 +15,14 @@
  * loop ELOOP; readlink, lookup_nofollow, unlink and rename act on the link
  * itself, and vfs::symlink makes new ones. At the end the validator must
  * accept the image with nothing leaked, orphaned or unreachable.
+ *
+ * And two directories of 1000 files (VFS-C slice 7): listed in full and
+ * with names in both looked up while 600 other files are held open, they
+ * must not fill the node pool; a listing publishes nothing, keeps its
+ * rules while entries are deleted and created, and the root lists /rescue
+ * once although the disk has a directory of that name too.
  */
+#include <initializer_list>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +56,10 @@ bool sync(size_t index) { return flush(index); }
 namespace {
 
 constexpr uint64_t kBlocks = SXFS3_MIN_TOTAL_BLOCKS;
+constexpr unsigned kBigFiles = 1000;
+constexpr unsigned kHeldFiles = 600;
+// The bounded cache's low-water mark (kMaxNodes / 8 in kernel/vfs.cpp).
+constexpr size_t kLowWater = 256;
 constexpr uint32_t kSectors = static_cast<uint32_t>(kBlocks * (SXFS3_BLOCK_SIZE / 512u));
 const cred::Credentials kSystem = cred::system();
 
@@ -122,6 +133,24 @@ bool build_image() {
     for (const auto& link : links) {
         ok = ok && sxfs3_symlink(volume, link.path, link.target, strlen(link.target), 0, 0, nullptr) == SXFS3_OK;
     }
+    // Two large directories, the files held open beside them, and a
+    // directory the in-memory /rescue hides.
+    ok = ok && sxfs3_mkdir(volume, "rescue", 0755, 0, 0, nullptr) == SXFS3_OK &&
+         sxfs3_mkdir(volume, "pair", 0755, 0, 0, nullptr) == SXFS3_OK &&
+         sxfs3_create(volume, "pair/one", 0644, 0, 0, nullptr) == SXFS3_OK &&
+         sxfs3_link(volume, "pair/one", "pair/two") == SXFS3_OK && sxfs3_batch_begin(volume) == SXFS3_OK;
+    const char* const big[] = {"big-a", "big-b", "held"};
+    const unsigned counts[] = {kBigFiles, kBigFiles, kHeldFiles};
+    for (int d = 0; d < 3 && ok; ++d) {
+        ok = sxfs3_mkdir(volume, big[d], 0755, 0, 0, nullptr) == SXFS3_OK;
+        for (unsigned n = 0; n < counts[d] && ok; ++n) {
+            char path[32];
+            snprintf(path, sizeof(path), "%s/f%04u", big[d], n);
+            ok = sxfs3_create(volume, path, 0644, 0, 0, &ino) == SXFS3_OK &&
+                 sxfs3_write(volume, ino, 0, "big", 3) == SXFS3_OK;
+        }
+    }
+    ok = ok && sxfs3_batch_end(volume) == SXFS3_OK;
     return sxfs3_close(volume) == SXFS3_OK && ok;
 }
 
@@ -320,6 +349,238 @@ void run_short_write() {
     free(bytes);
 }
 
+// The number in an "fNNNN" name, or -1.
+int big_number(const char* name) {
+    if (name == nullptr || name[0] != 'f' || strlen(name) != 5) {
+        return -1;
+    }
+    int n = 0;
+    for (int i = 1; i < 5; ++i) {
+        if (name[i] < '0' || name[i] > '9') {
+            return -1;
+        }
+        n = n * 10 + (name[i] - '0');
+    }
+    return n;
+}
+
+// Lists `path` through read_entry, a system call's entry (trim_if_low)
+// before every step, as getdents64 would. `seen` counts each fNNNN name;
+// `other` the rest. `each` runs on every entry listed. False on an error.
+bool list_big(const char* path, unsigned* seen, unsigned& other, void (*each)(const char* directory, int n) = nullptr) {
+    vfs::Vnode* directory = open_path(path);
+    if (directory == nullptr) {
+        return false;
+    }
+    vfs::retain(*directory);
+    vfs::DirCursor cursor = {};
+    vfs::open_cursor(cursor, *directory);
+    vfs::release(*directory);
+    bool ok = true;
+    for (;;) {
+        vfs::trim_if_low();
+        vfs::DirEntry entry = {};
+        const int listed = vfs::read_entry(cursor, entry);
+        if (listed != 0) {
+            printf("    read_entry: %d\n", listed);
+            ok = false;
+            break;
+        }
+        if (entry.name == nullptr) {
+            break;
+        }
+        const int n = big_number(entry.name);
+        if (n >= 0 && n < static_cast<int>(kBigFiles)) {
+            ++seen[n];
+            if (each != nullptr) {
+                each(path, n);
+            }
+        } else {
+            ++other;
+        }
+    }
+    vfs::close_cursor(cursor);
+    return ok;
+}
+
+bool all_once(const unsigned* seen, unsigned count) {
+    for (unsigned n = 0; n < count; ++n) {
+        if (seen[n] != 1) {
+            printf("    f%04u listed %u times\n", n, seen[n]);
+            return false;
+        }
+    }
+    return true;
+}
+
+void delete_listed(const char* directory, int n) {
+    char path[48];
+    snprintf(path, sizeof(path), "%s/f%04d", directory, n);
+    vfs::trim_if_low();
+    if (vfs::unlink(kSystem, path) != 0) {
+        printf("    unlink %s failed\n", path);
+    }
+}
+
+unsigned g_created = 0;
+
+void create_while_listing(const char* directory, int n) {
+    if (n % 10 != 0) {
+        return;
+    }
+    char path[48];
+    snprintf(path, sizeof(path), "%s/new-%04u", directory, g_created++);
+    vfs::Vnode* made = nullptr;
+    vfs::trim_if_low();
+    if (vfs::open(kSystem, path, SAVANXP_OPEN_WRITE | SAVANXP_OPEN_CREATE, 0644, made) != 0) {
+        printf("    create %s failed\n", path);
+    }
+}
+
+void run_big_directories() {
+    printf("large directories through the VFS (VFS-C slice 7)\n");
+    static unsigned seen[kBigFiles];
+    // What the system holds besides: 600 open files.
+    static vfs::Vnode* held[kHeldFiles];
+    unsigned holding = 0;
+    for (unsigned n = 0; n < kHeldFiles; ++n) {
+        char path[32];
+        snprintf(path, sizeof(path), "/held/f%04u", n);
+        vfs::trim_if_low();
+        held[n] = open_path(path);
+        if (held[n] != nullptr) {
+            vfs::retain(*held[n]);
+            ++holding;
+        }
+    }
+    check(holding == kHeldFiles, "600 files held open");
+    vfs::trim_if_low();
+    const size_t before = vfs::free_slots();
+    unsigned other = 0;
+    bool listed = true;
+    for (const char* path : {"/big-a", "/big-b"}) {
+        memset(seen, 0, sizeof(seen));
+        other = 0;
+        listed = list_big(path, seen, other) && listed;
+        check(listed && all_once(seen, kBigFiles) && other == 0, path[5] == 'a' ? "/big-a lists its 1000 names once"
+                                                                                  : "/big-b lists its 1000 names once");
+    }
+    check(vfs::free_slots() + 8 >= before, "listing them published nothing");
+    bool found = true;
+    for (unsigned n = 0; n < kBigFiles && found; n += 7) {
+        for (const char* directory : {"/big-a", "/big-b"}) {
+            char path[32];
+            snprintf(path, sizeof(path), "%s/f%04u", directory, n);
+            vfs::trim_if_low();
+            const vfs::Vnode* node = nullptr;
+            found = vfs::lookup(path, node) == 0 && node != nullptr && node->size == 3;
+        }
+    }
+    check(found, "names in both are looked up");
+    const vfs::Vnode* missing = nullptr;
+    check(vfs::lookup("/big-b/f1000", missing) == SX_ENOENT && vfs::lookup("/big-b/f0001x", missing) == SX_ENOENT,
+          "a name not there is ENOENT, and stays so");
+    vfs::trim_if_low();
+    check(vfs::free_slots() >= kLowWater, "the pool is above its low-water mark after them");
+    for (unsigned n = 0; n < kHeldFiles; ++n) {
+        if (held[n] != nullptr) {
+            vfs::release(*held[n]);
+        }
+    }
+
+    // The number a listing gives is the file's, through every name.
+    {
+        (void)vfs::trim(1u << 20);
+        vfs::Vnode* pair = open_path("/pair");
+        vfs::DirCursor cursor = {};
+        vfs::open_cursor(cursor, *pair);
+        uint64_t one = 0;
+        uint64_t two = 0;
+        vfs::DirEntry entry = {};
+        while (vfs::read_entry(cursor, entry) == 0 && entry.name != nullptr) {
+            if (strcmp(entry.name, "one") == 0) one = entry.number;
+            if (strcmp(entry.name, "two") == 0) two = entry.number;
+        }
+        vfs::close_cursor(cursor);
+        vfs::Vnode* file = open_path("/pair/two");
+        check(one != 0 && one == two && file != nullptr && vfs::file_number(*file) == one,
+              "d_ino and st_ino agree, for both names of a file");
+        (void)vfs::trim(1u << 20);
+        check(open_path("/pair/one") != nullptr && vfs::file_number(*open_path("/pair/one")) == one,
+              "and survive the entry being given back and published again");
+    }
+
+    // An entry given back, and the step after it.
+    {
+        vfs::Vnode* docs = open_path("/docs");
+        vfs::DirCursor cursor = {};
+        vfs::open_cursor(cursor, *docs);
+        vfs::DirEntry first = {};
+        vfs::DirEntry again = {};
+        char name[64] = {};
+        check(vfs::read_entry(cursor, first) == 0 && first.name != nullptr, "a first entry");
+        if (first.name != nullptr) {
+            strncpy(name, first.name, sizeof(name) - 1);
+        }
+        vfs::unread_entry(cursor);
+        check(vfs::read_entry(cursor, again) == 0 && again.name != nullptr && strcmp(again.name, name) == 0,
+              "unread_entry gives it again");
+        check(vfs::read_entry(cursor, again) == 0 && again.name != nullptr && strcmp(again.name, name) != 0,
+              "and the listing goes on after it");
+        vfs::rewind_cursor(cursor);
+        check(vfs::read_entry(cursor, again) == 0 && again.name != nullptr && strcmp(again.name, name) == 0,
+              "rewind starts over");
+        vfs::close_cursor(cursor);
+    }
+
+    // The root: /rescue once, though the disk has one too.
+    {
+        unsigned rescue = 0;
+        unsigned docs = 0;
+        vfs::Vnode* root = open_path("/");
+        vfs::DirCursor cursor = {};
+        vfs::open_cursor(cursor, *root);
+        vfs::DirEntry entry = {};
+        while (vfs::read_entry(cursor, entry) == 0 && entry.name != nullptr) {
+            rescue += strcmp(entry.name, "rescue") == 0;
+            docs += strcmp(entry.name, "docs") == 0;
+        }
+        vfs::close_cursor(cursor);
+        check(rescue == 1 && docs == 1, "the root lists /rescue and /docs once each");
+    }
+
+    // A directory with nothing published is not taken for empty.
+    (void)vfs::trim(1u << 20);
+    check(vfs::rmdir(kSystem, "/big-b") == SX_ENOTEMPTY, "rmdir of an unpublished, full directory is ENOTEMPTY");
+
+    // Changes while listing: every name read is deleted (rm -r), and
+    // names are created in the other while it is listed.
+    memset(seen, 0, sizeof(seen));
+    other = 0;
+    check(list_big("/big-a", seen, other, delete_listed) && all_once(seen, kBigFiles) && other == 0,
+          "deleting each name as it is listed skips none");
+    check(vfs::rmdir(kSystem, "/big-a") == 0, "and leaves the directory empty");
+    memset(seen, 0, sizeof(seen));
+    other = 0;
+    g_created = 0;
+    check(list_big("/big-b", seen, other, create_while_listing) && all_once(seen, kBigFiles) && other <= g_created &&
+              g_created == 100,
+          "creating names while listing skips and repeats none of the others");
+    for (unsigned n = 0; n < kBigFiles; ++n) {
+        char path[32];
+        snprintf(path, sizeof(path), "/big-b/f%04u", n);
+        vfs::trim_if_low();
+        (void)vfs::unlink(kSystem, path);
+    }
+    for (unsigned n = 0; n < g_created; ++n) {
+        char path[32];
+        snprintf(path, sizeof(path), "/big-b/new-%04u", n);
+        vfs::trim_if_low();
+        (void)vfs::unlink(kSystem, path);
+    }
+    check(vfs::rmdir(kSystem, "/big-b") == 0, "/big-b emptied and removed");
+}
+
 void run() {
     printf("hard links through the VFS\n");
     vfs::Vnode* a = open_path("/docs/a.txt");
@@ -367,6 +628,7 @@ void run() {
           "the tree still answers after a trim");
 
     run_symlinks();
+    run_big_directories();
     run_short_write();
 
     check(fs::sync(g_mount), "sync");

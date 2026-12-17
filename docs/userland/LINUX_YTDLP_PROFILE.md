@@ -128,7 +128,7 @@ one piece of kernel work the profile needs.**
    cannot lend its space and gets a `fork`. Copy-on-write `fork` was not
    needed; taking `fork`'s copy out of the kernel lock is slice 5.8 of
    [SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md).
-3. **Y3: the runtime and the smoke. Done 2026-12-16, but for the lock.**
+3. **Y3: the runtime and the smoke. Done 2026-12-16.**
    `ytdlp.lock` joins the Python
    profile's staging (`tools/linux_xterm_profile.py`, `profile.sh
    setup-ytdlp`), `ytdlp-runtime.json` pins the staged tree as
@@ -155,10 +155,10 @@ one piece of kernel work the profile needs.**
      ([MEMORY_REGIONS.md](../kernel/MEMORY_REGIONS.md#the-physical-page-allocator),
      `physical-memory-test`);
    - listing the extractor directory (942 entries) and its `__pycache__`
-     (940) ran the VFS node pool dry, `ENOSPC`. The pool went from 2048 to
-     8192 nodes as a stopgap; VFS-C ([VFS_ROADMAP.md](../roadmaps/open/VFS_ROADMAP.md))
-     removes the cause, and with it the 182 ms `getdents64` that publishing
-     942 nodes holds the kernel lock for.
+     (940) ran the VFS node pool (2048) dry, `ENOSPC`. VFS-C slice 7
+     ([VFS_ROADMAP.md](../roadmaps/open/VFS_ROADMAP.md)) removed the cause: a
+     lookup publishes one name and a listing none. The pool went to 8192 for a
+     few hours as a stopgap and is back at 2048.
 
    `flock` (73), `epoll_create1` (291) and `prctl` (157) stay unimplemented,
    with the fallbacks measured above. The first cycle's free memory is only
@@ -166,12 +166,13 @@ one piece of kernel work the profile needs.**
    VFS pool, which stay filled; the second and third must give back what they
    take, within 1 MiB.
 
-   The longest kernel-lock hold is not met yet. Under KVM,
-   `linux-ytdlp` held it 135 ms in one Linux `stat` and lost up to 847 ms
-   of ticks in a 2-second window, against 37 ms and 322 ms for
-   `linux-python-https` on the same build: a `stat` in the extractor
-   directory publishes all 942 of its nodes. VFS-C removes that; the
-   measurement is taken again once it is merged.
+   The longest kernel-lock hold: before VFS-C, `linux-ytdlp` held it 135 ms
+   in one Linux `stat`, which published all 942 nodes of the extractor
+   directory. With VFS-C slice 7 merged, under KVM, its longest hold is
+   34 ms, in a native call (#4154) that `linux-python-https` also holds for
+   up to 37 ms; no Linux call is among its longest holds. Lost ticks: up to
+   577 ms in a 2-second window, against 408 ms for `linux-python-https` on
+   the same build, down from 847 ms.
 
 The other rows of the table above stay unimplemented: each has a measured
 fallback, and a call is added when a consumer needs it. `flock` is the

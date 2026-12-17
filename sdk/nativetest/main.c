@@ -5255,6 +5255,96 @@ static int sxfs3_read_all(const char* path, char* out, long capacity) {
     return (int)total;
 }
 
+/* VFS-C slice 7: two directories of 1000 files, each listed in full and with
+ * names looked up in both. Together they are almost the whole node pool
+ * (2048 slots, with the system disk's entries already in it), so they only
+ * pass when a listing and a lookup do not publish the whole directory. */
+enum { kBigDirectoryFiles = 1000 };
+
+static void sxfs3_big_name(char* out, const char* directory, unsigned long n) {
+    const size_t length = strlen(directory);
+    memcpy(out, directory, length);
+    out[length] = '/';
+    out[length + 1] = 'f';
+    out[length + 2] = (char)('0' + n / 1000u % 10u);
+    out[length + 3] = (char)('0' + n / 100u % 10u);
+    out[length + 4] = (char)('0' + n / 10u % 10u);
+    out[length + 5] = (char)('0' + n % 10u);
+    out[length + 6] = '\0';
+}
+
+/* The number in an "fNNNN" name, or -1. */
+static long sxfs3_big_number(const char* name) {
+    long n = 0;
+    if (name[0] != 'f') return -1;
+    for (int i = 1; i <= 4; ++i) {
+        if (name[i] < '0' || name[i] > '9') return -1;
+        n = n * 10 + (name[i] - '0');
+    }
+    return name[5] == '\0' ? n : -1;
+}
+
+static void sxfs3_big_directories(void) {
+    static const char* const directories[2] = {"/mnt/v3/big-a", "/mnt/v3/big-b"};
+    static unsigned char seen[kBigDirectoryFiles];
+    struct sxn_file_info info;
+    char path[64];
+    unsigned long n;
+    int made = 1;
+
+    for (int d = 0; d < 2; ++d) {
+        check(sxn_make_directory(directories[d]) == 0);
+        for (n = 0; n < kBigDirectoryFiles && made; ++n) {
+            sxfs3_big_name(path, directories[d], n);
+            made = sxn_write_file(path, "big", 3) == 0;
+        }
+        check(made);
+    }
+    check(sxn_log("nativetest: sxfs3 big directories made") == 0);
+    for (int d = 0; d < 2; ++d) {
+        long handle = sxn_open_directory(directories[d]);
+        long result = 0;
+        unsigned long listed = 0;
+        int once = 1;
+        check(handle >= 0);
+        if (handle < 0) continue;
+        memset(seen, 0, sizeof(seen));
+        while ((result = sxn_read_directory(handle, &g_entry)) == 1) {
+            const long number = sxfs3_big_number(g_entry.name);
+            if (number < 0 || number >= kBigDirectoryFiles || seen[number] ||
+                g_entry.info.type != SXN_FILE_TYPE_FILE || g_entry.info.size != 3u) {
+                once = 0;
+            } else {
+                seen[number] = 1;
+            }
+            ++listed;
+        }
+        check(result == 0);
+        check(once && listed == kBigDirectoryFiles);
+        (void)sxn_close(handle);
+    }
+    for (n = 0; n < kBigDirectoryFiles; n += 7u) {
+        for (int d = 0; d < 2; ++d) {
+            sxfs3_big_name(path, directories[d], n);
+            check(sxn_query_path(path, &info) == 0 && info.type == SXN_FILE_TYPE_FILE && info.size == 3u);
+        }
+    }
+    sxfs3_big_name(path, directories[1], kBigDirectoryFiles);
+    check(sxn_query_path(path, &info) == -SAVANXP_ENOENT);
+    check(sxn_delete_directory(directories[0]) == -SAVANXP_ENOTEMPTY);
+    for (int d = 0; d < 2; ++d) {
+        for (n = 0; n < kBigDirectoryFiles; ++n) {
+            sxfs3_big_name(path, directories[d], n);
+            if (sxn_delete_path(path) != 0) {
+                check(0);
+                break;
+            }
+        }
+        check(sxn_delete_directory(directories[d]) == 0);
+    }
+    check(sxn_log("nativetest: sxfs3 big directories done") == 0);
+}
+
 static void run_sxfs3(void) {
     static char buffer[256 * 1024];
     static char pattern[200 * 1024];
@@ -5438,6 +5528,7 @@ static void run_sxfs3(void) {
     check(sxn_delete_path("/mnt/v3/moved/inner.txt") == 0);
     check(sxn_delete_directory("/mnt/v3/moved") == 0);
     check(sxn_query_path("/mnt/v3/moved", &info) == -SAVANXP_ENOENT);
+    sxfs3_big_directories();
     check(sxn_log("nativetest: sxfs3 changes done") == 0);
     check(sxn_storage_unmount("/mnt/v3") == 0);
 
