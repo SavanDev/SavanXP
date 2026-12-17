@@ -126,6 +126,28 @@ The audit confirmed the following defenses were already present:
   yet. The eight-page backing allocation is intentionally contiguous: it trades
   fragmentation resistance for a simple, bounded stack layout until the PMM can
   provide non-contiguous ownership and guard-page support.
+- Without a guard page, an overrun is silent: it writes into whatever
+  physical memory lies below the stack, which the canary does not see if the
+  frame that ran over never returns through it. On 2026-12-16 the `execve` of
+  a dynamic program from a Linux `vfork` child ran 88 bytes past the bottom
+  and corrupted the kernel heap, minutes before anything crashed (two 8 KiB
+  `VmSpace` records on the stack, now on the heap). The frames over 4 KiB that
+  remain, measured that day with `-Wframe-larger-than=4096` on every kernel
+  source:
+
+  | Frame | Bytes |
+  | --- | --- |
+  | `azalia_port::recover_controller` (`kernel/azalia/recovery.cpp`) | 53,640 |
+  | `vm::clone_address_space` | 8,488 |
+  | `usb::xhci::enable_device`, `disable_device` | 7,080, 7,064 |
+  | `elf::load_image` | 6,376 |
+  | `sslx::linux_sendfile`, `native_write_file` | 4,296 each |
+  | `rebuild_record_cache` (`kernel/sxfs.cpp`) | 4,136 |
+
+  `recover_controller`'s frame alone is larger than the 32 KiB stack; why
+  a recovery has not been seen to run over is not known. Polish item S-1
+  tracks it
+  ([POLISH_ROADMAP.md](../roadmaps/open/POLISH_ROADMAP.md#11-kernel-stacks)).
 
 ### User-access windows (SMAP)
 

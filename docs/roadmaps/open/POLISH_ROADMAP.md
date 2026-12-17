@@ -34,6 +34,8 @@ items need the machine and are closed by its report, pass or a filed defect.
 5. [Applications](#9-applications-and-the-desktop) and
    [audit evidence](#10-audit-evidence) last; the second may move items into
    the others.
+6. [Kernel stacks](#11-kernel-stacks) at any point: the item is small and an
+   overrun corrupts memory without a word.
 
 ## 1. Build, CI and tooling
 
@@ -160,6 +162,12 @@ lists areas whose evidence is incomplete. Before 0.5.0 each row has either the
 run it asks for or a statement of why it waits: the Files duplicate-name cap
 through the UI, recovery under competing writers on a disposable device, and
 the hardware rows above.
+
+## 11. Kernel stacks
+
+| # | Item | Recorded in | Closed when |
+| --- | --- | --- | --- |
+| S-1 | **Kernel frames that can run a 32 KiB stack dry, which has no guard page.** `azalia_port::recover_controller` is 53,640 bytes on its own; `vm::clone_address_space` (8.5 KB), `usb::xhci::enable_device` and `disable_device` (7 KB each) and `elf::load_image` (6.4 KB) follow. Found on 2026-12-16 after exec's overrun corrupted the heap | [KERNEL_SECURITY.md](../../kernel/KERNEL_SECURITY.md#userkernel-memory-separation) | Every kernel frame is under 4 KiB, or one above it is stated with the deepest path that reaches it; a build check (`-Wframe-larger-than`) keeps new ones out |
 
 ## Not in this roadmap
 
