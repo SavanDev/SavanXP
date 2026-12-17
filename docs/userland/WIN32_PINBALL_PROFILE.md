@@ -56,8 +56,16 @@ What the loader must honour:
 
 - **Both images have relocations** and ask for a dynamic base. The x86 one
   prefers `0x00400000`, where `winhost` is linked, and moves.
-- **No delay imports, no TLS directory, no exports**, and no `LoadLibrary`
-  in the source: the import table is the whole closure.
+- **No delay imports, no TLS directory, no exports.** The source calls no
+  `LoadLibrary`, but both binaries link the static HTML Help stub, which
+  loads one DLL at run time (read with REA on 2026-12-17): it takes the
+  path of `hhctrl.ocx` from the registry (`RegOpenKeyExA` and
+  `RegQueryValueExA` on
+  `HKCR\CLSID\{ADB880A6-D8FF-11CF-9377-00AA003B7A11}\InprocServer32`),
+  loads it with `LoadLibraryExA`, falls back to the bare name
+  `hhctrl.ocx`, and asks `GetProcAddress` for ordinal 14 (`HtmlHelpA`).
+  When that fails it marks help unavailable and goes on. Apart from that
+  DLL, the import table is the whole closure.
 - **A load configuration in both.** The x86 one has a SafeSEH table of 21
   handlers. Control Flow Guard is not set (`GuardFlags 0x100`).
 - **The x64 image has `.pdata`**, as winfile's does.
@@ -187,9 +195,11 @@ From the `Release_1.2` source, read without building it:
   `ChangeDisplaySettingsA(CDS_FULLSCREEN)`.
 - **Data files** are opened by name next to the executable: `PINBALL.DAT`
   (or `CADET.DAT` from *Full Tilt! Pinball*), its WAV files and MIDI music.
-- **Optional paths:** `WinHelpA` on `pinball.hlp` (help is out of scope, as
-  for WordPad); `WinExec` of a `Shell Exe` value from the registry (a hook
-  of the original game, absent unless set); `CreateProcessA` of itself to
+- **Optional paths:** help, out of scope as for WordPad: `HtmlHelpA` on
+  `pinball.chm` (string resource 178) through the stub above, and
+  `WinHelpA` on `pinball.hlp`; `WinExec` of a `Shell Exe` value from the
+  registry (a hook of the original game, absent unless set);
+  `CreateProcessA` of itself to
   restart after a change of data set; `ImmAssociateContext` to turn the
   input method off.
 
@@ -302,6 +312,8 @@ What else the trace shows:
   800x600 and 1024x768 are greyed out, as they need *Full Tilt!*'s data.
 - `WinHelpA`, `WinExec` and `CreateProcessA` stay unreached, as the source
   says they would without help, a registry hook or a change of data set.
+  So does the HTML Help stub: `LoadLibraryExA` and `GetProcAddress` are
+  never called.
 
 The reference captures are 15 screenshots per build, one per step. They
 are kept outside the repository with both logs and the driver scripts,

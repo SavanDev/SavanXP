@@ -167,20 +167,36 @@ it.
 
 ## Loaded at run time
 
-From the source, not the import table. Every one is optional: the program
-checks the result and disables the feature when it is absent.
+From the source, not the import table, and checked against both release
+binaries (the names each one passes to `GetProcAddress`, read with REA on
+2026-12-17). Every one is optional: the program checks the result and
+disables the feature when it is absent.
 
 | What | DLL | Used for |
 | --- | --- | --- |
 | `CreateSymbolicLinkW`, `GetLocaleInfoEx`, `LocaleNameToLCID`, `Wow64DisableWow64FsRedirection`, `Wow64RevertWow64FsRedirection` | `kernel32` (`GetModuleHandle`) | links, locale by name, and turning off WoW64 file-system redirection when the 32-bit build browses `System32` |
 | `RtlSetProcessPlaceholderCompatibilityMode` | `ntdll` | cloud-file placeholders |
 | `SetWindowTheme` | `uxtheme` | the tree and list views' Explorer theme |
-| `ChooseFontW`, `GetOpenFileNameW` and others | `comdlg32` | font and file dialogs |
-| `WNet*`, `ShareCreate`, `ShareStop` | `mpr`, `ntshrui` | network drives and shares |
-| `FMExtensionProcW` | `acledit` | the Security menu |
+| `ChooseFontW`, `GetOpenFileNameW` | `comdlg32` | font and file dialogs |
+| `WNetCloseEnum`, `WNetConnectionDialog2`, `WNetDisconnectDialog2`, `WNetEnumResourceW`, `WNetFormatNetworkNameW`, `WNetGetConnection2W`, `WNetGetDirectoryTypeW`, `WNetGetLastErrorW`, `WNetGetPropertyTextW`, `WNetOpenEnumW`, `WNetPropertyDialogW`, `WNetRestoreConnectionW`, `WNetRestoreSingleConnectionW` | `mpr` | network drives |
+| `ShowShareFolderUI` | `ntshrui` | sharing a folder |
+| `FMExtensionProcW`, else `FMExtensionProc` | `acledit` | the Security menu |
 | `Format`, `QuerySupportedMedia`, `SetLabel`, `DiskCopy` | `fmifs` | format and disk copy |
-| `FMExtensionProcW` | any DLL listed in `winfile.ini` `[AddOns]` | File Manager extensions |
-| `GetFileVersionInfo*` | `version` | the Properties dialog (also a load-time import) |
+| `FMExtensionProcW`, else `FMExtensionProc` | any DLL listed in `winfile.ini` `[AddOns]` | File Manager extensions |
+| `GetFileVersionInfoW`, `GetFileVersionInfoSizeW`, `VerQueryValueW`, `VerQueryValueIndexW` | `version` | the Properties dialog (the first three are also load-time imports) |
+
+Every DLL but `kernel32` and `ntdll` is loaded by full path, the result of
+`GetSystemDirectoryW` followed by `\` and the name, never by bare name
+(the trace below shows the paths).
+
+The four `version` functions are asked for in a chain, and the version
+part of the Properties dialog is filled only when all four are found.
+`VerQueryValueIndexW` is an old Windows NT export that current Windows
+likely no longer has; if Windows 10 lacks it, the reference never shows
+that part, and exporting it from SSW would show what the reference does
+not. This is not verified yet:
+the trace did not open Properties, and the exports of Windows 10's
+`version.dll` have not been read.
 
 `Wow64DisableWow64FsRedirection` is the one place the program knows about
 WoW64. Both builds ask for it and call it around every directory read (the
