@@ -15,6 +15,11 @@ struct FreeRegion {
 
 FreeRegion g_regions[kMaxFreeRegions] = {};
 size_t g_region_count = 0;
+// Single free pages kept outside the table once it is full: each holds the
+// physical address of the next in its first word (0 ends the list), read and
+// written through the HHDM. Freed memory, so nothing else reads it.
+uint64_t g_spill_head = 0;
+uint64_t g_spill_count = 0;
 uint64_t g_hhdm_offset = 0;
 uint64_t g_total_pages = 0;
 bool g_ready = false;
@@ -38,6 +43,8 @@ uint64_t align_down(uint64_t value, uint64_t alignment) {
 void reset_state() {
     memset(g_regions, 0, sizeof(g_regions));
     g_region_count = 0;
+    g_spill_head = 0;
+    g_spill_count = 0;
     g_hhdm_offset = 0;
     g_total_pages = 0;
     g_ready = false;
@@ -101,11 +108,29 @@ bool add_free_region(uint64_t base, uint64_t end) {
         ++index;
     }
 
+    // A range that touches a neighbour widens it and needs no entry of its
+    // own, so a full table still takes it.
+    if (index > 0 && g_regions[index - 1].end == base) {
+        g_regions[index - 1].end = end;
+        merge_neighbors(index - 1);
+        return true;
+    }
+    if (index < g_region_count && g_regions[index].base == end) {
+        g_regions[index].base = base;
+        merge_neighbors(index);
+        return true;
+    }
     if (!insert_region(index, base, end)) {
         return false;
     }
     merge_neighbors(index);
     return true;
+}
+
+void spill_page(uint64_t physical) {
+    *reinterpret_cast<uint64_t*>(physical + g_hhdm_offset) = g_spill_head;
+    g_spill_head = physical;
+    ++g_spill_count;
 }
 
 } // namespace
@@ -166,6 +191,17 @@ bool allocate_contiguous_pages_below(uint64_t page_count, uint64_t limit, PageAl
 
     const uint64_t byte_count = page_count * kPageSize;
     sync::ScopedInterruptsOffLock guard(g_lock);
+    // A single page comes from the spilled ones first, which only a single
+    // page can use, leaving the runs for contiguous requests.
+    if (page_count == 1 && g_spill_head != 0 && g_spill_head + kPageSize <= limit) {
+        const uint64_t physical = g_spill_head;
+        g_spill_head = *reinterpret_cast<const uint64_t*>(physical + g_hhdm_offset);
+        --g_spill_count;
+        allocation.physical_address = physical;
+        allocation.virtual_address = reinterpret_cast<void*>(physical + g_hhdm_offset);
+        allocation.page_count = 1;
+        return true;
+    }
     for (size_t index = 0; index < g_region_count; ++index) {
         FreeRegion& region = g_regions[index];
         if (region.base >= limit || region.base + byte_count > limit) {
@@ -198,7 +234,14 @@ bool free_pages(uint64_t physical_address, uint64_t page_count) {
         return false;
     }
     sync::ScopedInterruptsOffLock guard(g_lock);
-    return add_free_region(physical_address, physical_address + byte_count);
+    // A full table of runs (memory freed in scattered pages) never loses a
+    // page: each goes on the spill list instead.
+    if (!add_free_region(physical_address, physical_address + byte_count)) {
+        for (uint64_t page = 0; page < page_count; ++page) {
+            spill_page(physical_address + page * kPageSize);
+        }
+    }
+    return true;
 }
 
 bool free_allocation(const PageAllocation& allocation) {
@@ -214,8 +257,8 @@ uint64_t free_page_count() {
         return 0;
     }
 
-    uint64_t pages = 0;
     sync::ScopedInterruptsOffLock guard(g_lock);
+    uint64_t pages = g_spill_count;
     for (size_t index = 0; index < g_region_count; ++index) {
         pages += (g_regions[index].end - g_regions[index].base) / kPageSize;
     }

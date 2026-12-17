@@ -96,6 +96,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **Memory freed in scattered pages is no longer lost** once the page allocator's table of free runs (2048) is
+  full: such pages go on a spill list and are handed out again. A yt-dlp download lost about 100 MiB to it.
+  `physical-memory-test` covers it.
 - **Starting a dynamic program no longer overruns the 32 KiB kernel stack and corrupts the kernel heap:** `execve`
   keeps its two 8 KiB address-space records on the heap, which crashed the kernel some minutes after yt-dlp ran.
 - **A system installed on a USB stick no longer freezes every core while it reads its disk:** stick reads wait without the

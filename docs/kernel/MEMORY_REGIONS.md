@@ -148,6 +148,25 @@ Shared file mappings remain unsupported.
 pages, copied like the rest. An exec builds a new space, so the regions go
 with the old one.
 
+## The physical page allocator
+
+The pages behind regions, page tables, kernel stacks and heap arenas come
+from `memory::` (`kernel/physical_memory.cpp`). It keeps the free memory as
+a sorted table of runs, at most 2048 (`kMaxFreeRegions`); a request takes the
+lowest run that fits, and a freed range widens the run it touches or becomes
+a run of its own.
+
+A process that frees its pages one at a time, scattered, as Python does,
+leaves more holes than the table holds. Once it is full, a freed range that
+touches no run goes page by page onto a spill list, linked through the first
+word of each free page (through the HHDM), so no page is ever lost. A
+single-page request takes from that list first; contiguous requests, and
+ones below a limit the spilled page does not meet, use the runs. The free
+count includes both. `physical-memory-test` frees three times the table's
+worth of holes and gets every page back, none handed out twice. Before the
+spill list, those pages were dropped without a word: the yt-dlp profile lost
+about 100 MiB in one download.
+
 ## What is not built
 
 - **Shared anonymous and file regions**: refused until a program needs one.

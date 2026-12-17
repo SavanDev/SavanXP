@@ -48,7 +48,7 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   and why SDK programs load at `0x400000`.
 - [`MEMORY_REGIONS.md`](kernel/MEMORY_REGIONS.md) — memory regions (S2a/S2b): the
   region list, first-touch pages, private file snapshots, protection, map, unmap, remap and the program break,
-  and freeing pages another core may still reach.
+  and freeing pages another core may still reach; the physical page allocator and its spill list.
 - [`SECTIONS.md`](kernel/SECTIONS.md) — section objects and views: the grant model,
   execution as a view permission, W^X, the view and section budgets, and where
   shared library images belong.
