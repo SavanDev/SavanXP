@@ -248,6 +248,10 @@ imports it, so Claude Code loads the rules when it works in the area.
   verify" are valid results; a check that was not run is never reported as
   passing. A scenario that needs something the machine lacks (KVM, the Win32
   fixtures, a real IWAD) is named as skipped, with the reason.
+- Mark every claim that was not measured or read in the source as
+  `[inference]`, in the docs, in commit messages and in reports. A reader
+  then knows which statements are settled and which to check before building
+  on them.
 - A build that fails leaves the previous binary in the image, and every
   scenario still passes against it. Read the output of `./build.sh build`
   before running a check, and do not treat a passing scenario as evidence
