@@ -20,6 +20,7 @@ from progress import Progress
 
 VOLUME_LIMIT = 1 << 30
 TRANSFER_SIZE = 1 << 20
+SXFS_MAGIC = b"SXFS\0\0\0\0"
 
 
 def run(command: list[str]) -> int:
@@ -573,6 +574,25 @@ def read_volume(fd: int, length: int, base: int, destination: Path, label: str =
         backup.truncate(length)
 
 
+def volume_extent(fd: int, capacity: int, target: Path) -> tuple[int, int]:
+    """Return the byte offset and length of the SxFS volume in target.
+
+    A raw SxFS volume is the whole target. A whole disk made by prepare-disk
+    (GPT, EFI partition, SxFS root) gives its root partition, so a port can be
+    installed to the disk the way update-disk is pointed at it.
+    """
+    if capacity < 2 * 512 or read_device(fd, len(SXFS_MAGIC), 0) == SXFS_MAGIC:
+        return 0, capacity
+    if read_device(fd, 8, 512) != b"EFI PART":
+        return 0, capacity
+    # update_disk imports this module, so its layout reader is loaded here.
+    from update_disk import ROOT_START, read_layout
+    layout = read_layout(fd, capacity)
+    print(f"sxfs: {target} is an installed disk; using its SxFS root "
+          f"(PARTUUID {layout.root_guid})", flush=True)
+    return ROOT_START, layout.root_size
+
+
 def sync_block_volume(args: argparse.Namespace, device: Path, fd: int, capacity: int,
                       source: Path, cli: Path, recovery_root: Path, base: int = 0) -> int:
     """Sync the SxFS volume of capacity bytes that starts at byte base of fd."""
@@ -672,14 +692,31 @@ def sync_device(args: argparse.Namespace, image: Path, source: Path, cli: Path, 
         capacity, sector_size = geometry(fd)
         if sector_size != 512:
             raise ValueError("the target must use 512-byte logical sectors")
-        return sync_block_volume(args, image, fd, capacity, source, cli, recovery)
+        base, length = volume_extent(fd, capacity, image)
+        return sync_block_volume(args, image, fd, length, source, cli, recovery, base=base)
+
+
+def sync_installed_image(args: argparse.Namespace, image: Path, source: Path, cli: Path,
+                         recovery: Path) -> int | None:
+    """Sync the root of an installed disk image file; None for a plain SxFS image."""
+    fd = os.open(image, os.O_RDWR | os.O_NOFOLLOW)
+    try:
+        capacity = os.fstat(fd).st_size
+        base, length = volume_extent(fd, capacity, image)
+        if base == 0:
+            return None
+        return sync_block_volume(args, image, fd, length, source, cli, recovery, base=base)
+    finally:
+        os.close(fd)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     destination = parser.add_mutually_exclusive_group(required=True)
     destination.add_argument("--image", type=Path, help="a regular image file, created if missing")
-    destination.add_argument("--target", type=Path, help="an existing image file or raw SxFS block device")
+    destination.add_argument("--target", type=Path,
+                             help="an existing SxFS image or block device, or a whole disk or "
+                                  "image made by prepare-disk")
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--cli", required=True, type=Path)
     parser.add_argument("--sectors", type=int, default=2097152)
@@ -704,14 +741,14 @@ def main() -> int:
         raise SystemExit(f"sxfs: missing sxfs-cli: {cli}")
     if args.device_identity is not None and args.target is None:
         parser.error("the privileged device opener requires a block target")
+    recovery = (args.recovery_root or Path(
+        os.environ.get("SAVANXP_DEVICE_RECOVERY_DIR", cli.parent.parent / "device-recovery"))).resolve()
     if args.target:
         if args.reset:
             parser.error("--reset requires --image")
         if args.device_identity is not None or image.is_block_device():
             try:
-                recovery = args.recovery_root or Path(
-                    os.environ.get("SAVANXP_DEVICE_RECOVERY_DIR", cli.parent.parent / "device-recovery"))
-                return sync_device(args, image, source, cli, recovery.resolve())
+                return sync_device(args, image, source, cli, recovery)
             except (OSError, ValueError) as error:
                 raise SystemExit(f"sxfs: {error}") from error
         if not image.is_file():
@@ -721,6 +758,13 @@ def main() -> int:
 
     image.parent.mkdir(parents=True, exist_ok=True)
     with image_lock(image):
+        if args.target:
+            try:
+                result = sync_installed_image(args, image, source, cli, recovery)
+            except (OSError, ValueError) as error:
+                raise SystemExit(f"sxfs: {error}") from error
+            if result is not None:
+                return result
         return sync_image(args, image, source, cli)
 
 

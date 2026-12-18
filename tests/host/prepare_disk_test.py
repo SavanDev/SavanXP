@@ -245,6 +245,41 @@ def check_update(image: Path, guid: str, cli: Path, sectors: int, work: Path,
     assert plain.read_bytes() == before
 
 
+def check_port_to_installed(image: Path, guid: str, cli: Path, sectors: int, work: Path) -> None:
+    """A port pointed at the whole installed disk lands in its SxFS root; the table and ESP stay."""
+    stage = work / "whole-disk-port"
+    (stage / "bin").mkdir(parents=True)
+    (stage / "bin/port").write_text("whole-disk port")
+    table = gpt_sectors(image)
+    with image.open("rb") as disk:
+        disk.seek(prepare_disk.ESP_START)
+        esp = disk.read(prepare_disk.ESP_MIB * prepare_disk.MIB)
+    environment = dict(os.environ, SAVANXP_DEVICE_RECOVERY_DIR=str(work / "whole-disk-recovery"))
+    sync = [sys.executable, ROOT / "tools/sxfs_sync.py", "--source", stage, "--cli", cli]
+    output = subprocess.check_output(sync + ["--target", image], text=True, env=environment)
+    assert f"PARTUUID {guid}" in output
+    assert gpt_sectors(image) == table
+    with image.open("rb") as disk:
+        disk.seek(prepare_disk.ESP_START)
+        assert disk.read(prepare_disk.ESP_MIB * prepare_disk.MIB) == esp
+        disk.seek(prepare_disk.ROOT_START)
+        root = work / "whole-disk-root.img"
+        root.write_bytes(disk.read(sectors * 512))
+    files = work / "whole-disk-files"
+    subprocess.run([cli, "extract", root, files], check=True)
+    assert (files / "bin/port").read_text() == "whole-disk port"
+    assert (files / "bin/init").exists()
+
+    # A GPT disk that is not the installed layout is refused and left as it was.
+    foreign = work / "foreign.img"
+    data = bytearray(image.read_bytes())
+    data[prepare_disk.ROOT_START:prepare_disk.ROOT_START + 8] = bytes(8)
+    foreign.write_bytes(data)
+    refused = subprocess.run(sync + ["--target", foreign], text=True, capture_output=True, env=environment)
+    assert refused.returncode != 0 and "no SxFS volume" in refused.stderr
+    assert foreign.read_bytes() == data
+
+
 def check_update_elevation(work: Path) -> None:
     device = Path("/dev/test-disk")
     target = prepare_disk.DiskTarget(123, 2 << 30, 456)
@@ -308,6 +343,7 @@ def check_port_elevation(work: Path) -> None:
     with (patch.object(sxfs_sync, "device_identity", return_value=identity),
           patch.object(sxfs_sync, "claim", return_value=nullcontext(11)),
           patch.object(sxfs_sync, "geometry", return_value=(32768 * 512, 512)),
+          patch.object(sxfs_sync, "volume_extent", return_value=(0, 32768 * 512)) as extent,
           patch.object(sxfs_sync, "sync_block_volume", actions.sync),
           patch.object(os, "fstat"), patch.object(os, "geteuid", return_value=0),
           patch.dict(os.environ, {"SUDO_UID": "1000", "SUDO_GID": "1001"}),
@@ -315,14 +351,15 @@ def check_port_elevation(work: Path) -> None:
           patch.object(os, "initgroups", actions.initgroups), patch.object(os, "setgid", actions.setgid),
           patch.object(os, "setuid", actions.setuid), patch.object(subprocess, "run") as run):
         assert sxfs_sync.sync_device(args, device, source, cli, recovery) == 0
-        assert actions.mock_calls == [call.sync(args, device, 11, 32768 * 512, source, cli, recovery)]
+        assert actions.mock_calls == [call.sync(args, device, 11, 32768 * 512, source, cli, recovery, base=0)]
+        extent.assert_called_once_with(11, 32768 * 512, device)
         run.assert_not_called()
         actions.reset_mock()
 
         args.device_identity = identity
         assert sxfs_sync.sync_device(args, device, source, cli, recovery) == 0
         assert actions.mock_calls == [call.initgroups("installer", 1001), call.setgid(1001), call.setuid(1000),
-                                      call.sync(args, device, 11, 32768 * 512, source, cli, recovery)]
+                                      call.sync(args, device, 11, 32768 * 512, source, cli, recovery, base=0)]
 
     with (patch.object(sxfs_sync, "device_identity", side_effect=(identity, "replacement")),
           patch.object(sxfs_sync, "claim", return_value=nullcontext(11)), patch.object(os, "fstat"),
@@ -371,12 +408,15 @@ def main() -> int:
         installed = work / "update-check.img"
         installed.write_bytes(image.read_bytes())
         check_update(installed, check_gpt(image), args.tools / "sxfs-cli", sectors, work, update)
+        whole = work / "whole-disk.img"
+        whole.write_bytes(image.read_bytes())
+        check_port_to_installed(whole, check_gpt(image), args.tools / "sxfs-cli", sectors, work)
         root = work / "root.img"
         with image.open("rb") as disk:
             disk.seek(prepare_disk.ROOT_START)
             root.write_bytes(disk.read(sectors * 512))
         check_port_writes(args.tools / "sxfs-cli", root, sectors * 512, work)
-    print("prepare-disk, update-disk and port target: PASS")
+    print("prepare-disk, update-disk, port target and whole-disk port target: PASS")
     return 0
 
 

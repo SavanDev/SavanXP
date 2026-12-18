@@ -234,16 +234,34 @@ makes `update-disk` refuse the disk rather than migrate it.
 
 ### Installing ports to a personal volume
 
-`SAVANXP_DISK_IMAGE` selects the destination for the official ports and
-`tools/build-user.sh`. It accepts an existing SxFS image file or the SxFS
-partition. Close QEMU before installing to a device. If the installer needs
-more permissions, it asks for `sudo` to open the partition for writing. The
-compiler and filesystem validation run as your user, who also owns any
-recovery files. An image file uses the caller's permissions throughout.
+`install-port` builds an official port and installs it to a disk made by
+`prepare-disk`, named the way `update-disk` takes it: the whole USB drive or
+the image file. Options for the port's own `ports/PORT/build.sh` go after
+`--`. Without `--device` or `--image` the port goes to `build/disk.img`.
 
 ```bash
-SAVANXP_DISK_IMAGE="$ROOT_VOLUME" ./ports/doomgeneric/build.sh --wad /path/to/doom1.wad
+./build.sh install-port doomgeneric --device /dev/disk/by-id/usb-YOUR_DEVICE -- --wad /path/to/doom1.wad
+./build.sh install-port ccleste --image build/savanxp-installed.img
 ```
+
+`install-port` only sets `SAVANXP_DISK_IMAGE` and runs the port's script.
+That variable selects the destination for the official ports and
+`tools/build-user.sh`. It accepts an existing SxFS image file, the SxFS
+partition, or the whole disk or image `prepare-disk` made: `tools/sxfs_sync.py`
+then reads the partition table with the same checks as `update-disk`, writes
+only the SxFS root and leaves the table and the EFI partition alone. A GPT disk
+in any other layout is refused. Close QEMU before installing to a device. If
+the installer needs more permissions, it asks for `sudo` to open the disk or
+partition for writing. The compiler and filesystem validation run as your user,
+who also owns any recovery files. An image file uses the caller's permissions
+throughout.
+
+```bash
+SAVANXP_DISK_IMAGE=/dev/disk/by-id/usb-YOUR_DEVICE ./ports/doomgeneric/build.sh --wad /path/to/doom1.wad
+```
+
+Each port is one pass over the drive: the root is read, the update validated
+and only the blocks that change are written, with its own `sudo` prompt.
 
 The port installer stages and validates its update before writing the
 partition. It holds the partition exclusively and keeps a recovery image on

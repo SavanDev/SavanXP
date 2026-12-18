@@ -134,6 +134,8 @@ dedicated USB drive. See [Preparing an installed disk](BUILD_CMAKE.md#preparing-
 for the device and port installation commands. `./build.sh update-disk` brings
 either one up to the current build without erasing it; see
 [Updating an installed disk](BUILD_CMAKE.md#updating-an-installed-disk).
+`./build.sh install-port PORT --device DISK` installs a port to the same
+drive; see [Installing ports to a personal volume](BUILD_CMAKE.md#installing-ports-to-a-personal-volume).
 
 `build/disk.img` is SxFS v3 when the build creates it. An older v2 image is
 kept as it is until `./build.sh migrate-disk` moves it to v3 (the original

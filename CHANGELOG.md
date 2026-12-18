@@ -68,6 +68,9 @@ changes not released yet; each released version has its own file in
 - **The boot log reports the framebuffer's real memory type:** a `framebuffer: cache` line gives the PAT entry of every
   page, the MTRR type of its physical range and the effective type, and says whether every AP has the same PAT and
   MTRRs; `fb_gpu:` audits the view it writes through. FB2a of [FRAMEBUFFER_ROADMAP.md](docs/roadmaps/open/FRAMEBUFFER_ROADMAP.md).
+- **Ports install to a USB drive the way `update-disk` updates it:** `./build.sh install-port PORT --device DISK`
+  (or `--image IMAGE`, options for the port after `--`). `SAVANXP_DISK_IMAGE` now also takes the whole disk or image
+  `prepare-disk` made and writes its SxFS root. See [`BUILD_CMAKE.md`](docs/build/BUILD_CMAKE.md#installing-ports-to-a-personal-volume).
 
 ### Changed
 

@@ -28,6 +28,8 @@ QEMU_DISK_WRITE=0
 PREPARE_DISK_OPTION=()
 PREPARE_ERASE=()
 MIGRATE_OPTIONS=()
+PORT_NAME=""
+PORT_ARGS=()
 SMOKE_SCENARIO=""
 SMOKE_TIMEOUT=120
 SMOKE_TIMEOUT_SET=0
@@ -42,6 +44,10 @@ if [[ $# -gt 0 && "$1" != -* ]]; then
 fi
 if [[ "$COMMAND" == smoke && $# -gt 0 && "$1" != -* ]]; then
     SMOKE_SCENARIO=$1
+    shift
+fi
+if [[ "$COMMAND" == install-port && $# -gt 0 && "$1" != -* ]]; then
+    PORT_NAME=$1
     shift
 fi
 
@@ -106,14 +112,20 @@ while [[ $# -gt 0 ]]; do
             ;;
         --output|--device|--image)
             [[ ( "$COMMAND" == prepare-disk && "$1" != --image ||
-                 "$COMMAND" == update-disk && "$1" != --output ) &&
+                 ( "$COMMAND" == update-disk || "$COMMAND" == install-port ) && "$1" != --output ) &&
                $# -ge 2 && ${#PREPARE_DISK_OPTION[@]} -eq 0 ]] || {
                 echo "build.sh: prepare-disk takes one --output or --device path;" \
-                     "update-disk takes one --device or --image path" >&2
+                     "update-disk and install-port take one --device or --image path" >&2
                 exit 2
             }
             PREPARE_DISK_OPTION=("$1" "$2")
             shift 2
+            ;;
+        --)
+            [[ "$COMMAND" == install-port ]] || { echo "build.sh: '--' requires install-port" >&2; exit 2; }
+            shift
+            PORT_ARGS=("$@")
+            break
             ;;
         --erase)
             [[ "$COMMAND" == prepare-disk ]] || { echo "build.sh: --erase requires prepare-disk" >&2; exit 2; }
@@ -172,6 +184,7 @@ while [[ $# -gt 0 ]]; do
 Usage: ./build.sh [build|configure|kernel|userland|iso|run|debug|smoke|test|clean] [options]
        ./build.sh prepare-disk (--output IMAGE | --device DISK --erase) [options]
        ./build.sh update-disk (--image IMAGE | --device DISK) [options]
+       ./build.sh install-port PORT [--image IMAGE | --device DISK] [-- PORT-OPTIONS]
 
 Options:
   --no-test-apps   omit diagnostic and test applications
@@ -364,7 +377,7 @@ if [[ "$COMMAND" != smoke && -n "$SMOKE_GPU_SOAK_ITERATIONS" ]]; then
 fi
 
 case "$COMMAND" in
-    build|configure|kernel|userland|iso|prepare-disk|update-disk|migrate-disk|rollback-disk|run|debug|smoke|test|clean) ;;
+    build|configure|kernel|userland|iso|prepare-disk|update-disk|install-port|migrate-disk|rollback-disk|run|debug|smoke|test|clean) ;;
     *)
         echo "build.sh: unknown command '$COMMAND'" >&2
         exit 2
@@ -382,6 +395,13 @@ fi
 if [[ "$COMMAND" == update-disk && ${#PREPARE_DISK_OPTION[@]} -eq 0 ]]; then
     echo "build.sh: use update-disk --image IMAGE or --device DISK" >&2
     exit 2
+fi
+if [[ "$COMMAND" == install-port ]]; then
+    if [[ ! "$PORT_NAME" =~ ^[A-Za-z0-9_-]+$ || ! -f "$ROOT/ports/$PORT_NAME/build.sh" ]]; then
+        echo "build.sh: use install-port PORT, where PORT is one of:" \
+             "$(cd "$ROOT/ports" && ls -d -- */build.sh 2>/dev/null | sed 's#/build.sh##' | tr '\n' ' ')" >&2
+        exit 2
+    fi
 fi
 
 if [[ "$COMMAND" != run && "$COMMAND" != debug ]] &&
@@ -597,6 +617,26 @@ case "$COMMAND" in
         exec python3 "$ROOT/tools/update_disk.py" "${PREPARE_DISK_OPTION[@]}" \
             --boot "$OUTPUT_ROOT/image" --diskfs "$OUTPUT_ROOT/diskfs" --tools "$OUTPUT_ROOT/tools" \
             --config "$ROOT/boot/limine-installed.conf" --sudo "$(<"$OUTPUT_ROOT/tools/sudo.path")"
+        ;;
+    install-port)
+        # The port's own installer does the work; this only names its target.
+        # A whole disk or image made by prepare-disk is accepted like update-disk
+        # takes it: tools/sxfs_sync.py finds the SxFS root in its partition table.
+        if ((${#PREPARE_DISK_OPTION[@]})); then
+            target=${PREPARE_DISK_OPTION[1]}
+            [[ "$target" == /* ]] || target="$PWD/$target"
+            [[ -e "$target" ]] || { echo "build.sh: install-port target does not exist: $target" >&2; exit 1; }
+            if [[ "${PREPARE_DISK_OPTION[0]}" == --device && ! -b "$target" ]]; then
+                echo "build.sh: --device requires a block device: $target" >&2
+                exit 1
+            fi
+            if [[ "${PREPARE_DISK_OPTION[0]}" == --image && ! -f "$target" ]]; then
+                echo "build.sh: --image requires a regular file: $target" >&2
+                exit 1
+            fi
+            export SAVANXP_DISK_IMAGE="$target"
+        fi
+        exec bash "$ROOT/ports/$PORT_NAME/build.sh" "${PORT_ARGS[@]}"
         ;;
     smoke)
         if [[ -n "$SMOKE_HOST_TEST" ]]; then
