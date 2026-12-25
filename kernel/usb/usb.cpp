@@ -475,9 +475,10 @@ void describe(inventory::Sink& sink) {
                 child.bus = SXN_DEVICE_BUS_USB_INTERFACE;
                 child.device_class = inventory::classify_usb_interface(
                     interface.interface_class, interface.interface_subclass, interface.interface_protocol);
-                child.state = interface.driver != nullptr ? SXN_DEVICE_STARTED : SXN_DEVICE_UNBOUND;
-                child.reason = interface.driver != nullptr ? SXN_DEVICE_REASON_NONE : SXN_DEVICE_REASON_NOT_CLAIMED;
-                child.flags = SXN_DEVICE_REMOVABLE;
+                const bool claimed = interface.driver != nullptr || interface.iud_claimed;
+                child.state = claimed ? SXN_DEVICE_STARTED : SXN_DEVICE_UNBOUND;
+                child.reason = claimed ? SXN_DEVICE_REASON_NONE : SXN_DEVICE_REASON_NOT_CLAIMED;
+                child.flags = SXN_DEVICE_REMOVABLE | (interface.iud_claimed ? SXN_DEVICE_IUD_CONFINED : 0u);
                 child.vendor_id = device.descriptor.vendor_id;
                 child.product_id = device.descriptor.product_id;
                 child.class_code = interface.interface_class;
@@ -489,6 +490,8 @@ void describe(inventory::Sink& sink) {
                 child.usb_speed = static_cast<uint8_t>(device.speed);
                 if (interface.driver != nullptr) {
                     inventory::copy_text(child.driver, sizeof(child.driver), interface.driver->name);
+                } else if (interface.iud_claimed) {
+                    inventory::copy_text(child.driver, sizeof(child.driver), interface.iud_driver);
                 }
                 format_path(device, child.location, sizeof(child.location));
                 inventory::emit(sink, child);

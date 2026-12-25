@@ -172,6 +172,8 @@ struct InterfaceRecord {
     uint8_t interface_subclass;
     uint8_t interface_protocol;
     const ClassDriver* driver; // nullptr: no class driver took it
+    bool iud_claimed;
+    char iud_driver[32];
 };
 
 constexpr size_t kMaxInterfaces = 8;

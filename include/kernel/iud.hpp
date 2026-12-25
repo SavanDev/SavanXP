@@ -47,4 +47,14 @@ int nic_attach(ClaimObject& claim, object::SectionObject*& out_ring_section,
     object::EventObject*& out_tx_event);
 int nic_notify(ClaimObject& claim, uint32_t flags);
 
+// F4: USB client operations on a USB interface claim.
+int usb_get_info(const ClaimObject& claim, sxn_device_usb_info& out);
+int usb_control(ClaimObject& claim, uint8_t request_type, uint8_t request, uint16_t value,
+    uint16_t index, void* data, uint16_t length, uint32_t& actual);
+int usb_bulk(ClaimObject& claim, uint8_t endpoint, void* data, uint32_t length,
+    uint32_t& actual, uint32_t timeout_ms);
+int usb_interrupt(ClaimObject& claim, uint8_t endpoint, void* data, uint32_t length,
+    uint32_t& actual, uint32_t timeout_ms);
+int usb_clear_halt(ClaimObject& claim, uint8_t endpoint);
+
 } // namespace iud

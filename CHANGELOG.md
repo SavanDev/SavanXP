@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **SDF firmware loading and USB client API (F4):** `sdf_firmware_load`/`sdf_firmware_free` load validated bare-name
+  images from `/system/firmware/` across all three hosts; `sdf_usb_*` and `SXN_SYS_DEVICE_USB_OP` (`usb::client::`)
+  let confined USB IUDs claim unclaimed interfaces and run control/bulk/interrupt transfers. Host test `sdf-f4-test`.
 - **Intel VT-d IOMMU driver (`vt_d::`, M5):** drives Intel DMAR units with 39/48-bit second-level page tables,
   per-device domains, queued invalidation, fault recording and interrupt remapping (`iommu::format_msi`,
   `iommu::format_ioapic_rte`). Host test `vt-d-tables-test`; scenarios `iommu-intel-on`, `iud-rtl8139-confined-intel`.

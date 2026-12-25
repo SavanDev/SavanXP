@@ -10,11 +10,13 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "abi/savanxp_native_abi.h"
 #include "sdf/sdf.h"
 #include "sdf/sdf_nic.h"
+#include "sdf/sdf_usb.h"
 #include "sxn/sxn.h"
 
 extern const sdf_driver_t sdf_driver_rtl8139;
@@ -415,6 +417,152 @@ void sdf_nic_report_status(sdf_nic_t* nic, sdf_nic_status_t status) {
     if (nic != NULL && nic->ring != NULL && status == SDF_NIC_STATUS_BRING_UP_FAILED) {
         nic->ring->bring_up_failed = 1u;
     }
+}
+
+static bool valid_firmware_name(const char* name) {
+    if (name == NULL || name[0] == '\0') return false;
+    if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) return false;
+    size_t len = 0;
+    while (name[len] != '\0') {
+        const char c = name[len];
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok || len >= 64u) return false;
+        ++len;
+    }
+    return true;
+}
+
+sdf_status_t sdf_firmware_load(sdf_device_t* dev, const char* name, sdf_firmware_t* out) {
+    if (dev == NULL || out == NULL || !valid_firmware_name(name)) {
+        return SDF_ERR_INVALID;
+    }
+    memset(out, 0, sizeof(*out));
+    char path[96];
+    snprintf(path, sizeof(path), "/system/firmware/%s", name);
+    const long fd = sxn_open_file(path, SXN_FILE_READ);
+    if (fd < 0) {
+        return SDF_ERR_NOT_FOUND;
+    }
+    struct sxn_file_info fi;
+    memset(&fi, 0, sizeof(fi));
+    if (sxn_query_file(fd, &fi) < 0 || fi.size == 0u || fi.size > (4u * 1024u * 1024u)) {
+        sxn_close((int)fd);
+        return SDF_ERR_IO;
+    }
+    uint8_t* buf = (uint8_t*)malloc((size_t)fi.size);
+    if (buf == NULL) {
+        sxn_close((int)fd);
+        return SDF_ERR_NO_MEMORY;
+    }
+    size_t got = 0;
+    while (got < (size_t)fi.size) {
+        const long n = sxn_read((int)fd, buf + got, (size_t)fi.size - got);
+        if (n <= 0) {
+            free(buf);
+            sxn_close((int)fd);
+            return SDF_ERR_IO;
+        }
+        got += (size_t)n;
+    }
+    sxn_close((int)fd);
+    out->data = buf;
+    out->size = got;
+    out->_host_ptr = buf;
+    return SDF_OK;
+}
+
+void sdf_firmware_free(sdf_device_t* dev, sdf_firmware_t* fw) {
+    (void)dev;
+    if (fw == NULL) return;
+    if (fw->_host_ptr != NULL) {
+        free(fw->_host_ptr);
+    }
+    memset(fw, 0, sizeof(*fw));
+}
+
+sdf_status_t sdf_usb_get_info(sdf_device_t* dev, sdf_usb_info_t* out) {
+    if (dev == NULL || out == NULL) return SDF_ERR_INVALID;
+    struct sxn_device_usb_info info;
+    memset(&info, 0, sizeof(info));
+    struct sxn_device_usb_op op;
+    memset(&op, 0, sizeof(op));
+    op.op = SXN_DEVICE_USB_GET_INFO;
+    op.length = sizeof(info);
+    op.buffer = (uint64_t)(uintptr_t)&info;
+    if (sxn_device_usb_op(dev->claim_fd, &op) < 0) return SDF_ERR_IO;
+    memset(out, 0, sizeof(*out));
+    out->vendor_id = info.vendor_id;
+    out->product_id = info.product_id;
+    out->bcd_device = info.bcd_device;
+    out->speed = info.speed;
+    out->interface_number = info.interface_number;
+    out->interface_class = info.interface_class;
+    out->interface_subclass = info.interface_subclass;
+    out->interface_protocol = info.interface_protocol;
+    out->endpoint_count = info.endpoint_count;
+    for (uint8_t i = 0; i < info.endpoint_count && i < SDF_USB_MAX_ENDPOINTS; ++i) {
+        out->endpoints[i].address = info.endpoints[i].address;
+        out->endpoints[i].attributes = info.endpoints[i].attributes;
+        out->endpoints[i].max_packet_size = info.endpoints[i].max_packet_size;
+        out->endpoints[i].interval = info.endpoints[i].interval;
+    }
+    return SDF_OK;
+}
+
+sdf_status_t sdf_usb_control(sdf_device_t* dev, const sdf_usb_setup_t* setup, void* data, uint32_t* actual) {
+    if (dev == NULL || setup == NULL) return SDF_ERR_INVALID;
+    struct sxn_device_usb_op op;
+    memset(&op, 0, sizeof(op));
+    op.op = SXN_DEVICE_USB_CONTROL;
+    op.request_type = setup->request_type;
+    op.request = setup->request;
+    op.value = setup->value;
+    op.index = setup->index;
+    op.length = setup->length;
+    op.buffer = (uint64_t)(uintptr_t)data;
+    const long rc = sxn_device_usb_op(dev->claim_fd, &op);
+    if (actual != NULL) *actual = op.actual;
+    return rc < 0 ? SDF_ERR_IO : SDF_OK;
+}
+
+sdf_status_t sdf_usb_bulk(sdf_device_t* dev, uint8_t endpoint, void* data, uint32_t length,
+    uint32_t* actual, uint32_t timeout_ms) {
+    if (dev == NULL) return SDF_ERR_INVALID;
+    struct sxn_device_usb_op op;
+    memset(&op, 0, sizeof(op));
+    op.op = SXN_DEVICE_USB_BULK;
+    op.endpoint = endpoint;
+    op.length = length;
+    op.timeout_ms = timeout_ms;
+    op.buffer = (uint64_t)(uintptr_t)data;
+    const long rc = sxn_device_usb_op(dev->claim_fd, &op);
+    if (actual != NULL) *actual = op.actual;
+    return rc < 0 ? SDF_ERR_IO : SDF_OK;
+}
+
+sdf_status_t sdf_usb_interrupt(sdf_device_t* dev, uint8_t endpoint, void* data, uint32_t length,
+    uint32_t* actual, uint32_t timeout_ms) {
+    if (dev == NULL) return SDF_ERR_INVALID;
+    struct sxn_device_usb_op op;
+    memset(&op, 0, sizeof(op));
+    op.op = SXN_DEVICE_USB_INTERRUPT;
+    op.endpoint = endpoint;
+    op.length = length;
+    op.timeout_ms = timeout_ms;
+    op.buffer = (uint64_t)(uintptr_t)data;
+    const long rc = sxn_device_usb_op(dev->claim_fd, &op);
+    if (actual != NULL) *actual = op.actual;
+    return rc < 0 ? SDF_ERR_IO : SDF_OK;
+}
+
+sdf_status_t sdf_usb_clear_halt(sdf_device_t* dev, uint8_t endpoint) {
+    if (dev == NULL) return SDF_ERR_INVALID;
+    struct sxn_device_usb_op op;
+    memset(&op, 0, sizeof(op));
+    op.op = SXN_DEVICE_USB_CLEAR_HALT;
+    op.endpoint = endpoint;
+    return sxn_device_usb_op(dev->claim_fd, &op) < 0 ? SDF_ERR_IO : SDF_OK;
 }
 
 /* --- User host event loop -------------------------------------------------- */

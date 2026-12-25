@@ -7095,6 +7095,24 @@ int main(int argc, char** argv) {
         check(sxn_log("nativetest: heap: arenas from the native page source") == 0);
     }
 
+    /* F4: USB client syscall validation (bad handle rejected with -EBADF,
+     * unknown USB interface claim rejected with -ENOENT). */
+    {
+        struct sxn_device_usb_op uop;
+        struct sxn_device_claim_request ureq;
+        struct sxn_device_claim_info uinfo;
+        memset(&uop, 0, sizeof(uop));
+        uop.op = SXN_DEVICE_USB_GET_INFO;
+        check(sxn_device_usb_op(-1, &uop) == -SX_EBADF);
+        memset(&ureq, 0, sizeof(ureq));
+        ureq.instance_id = 0x7fffffffu;
+        ureq.flags = SXN_DEVICE_CLAIM_USB;
+        memcpy(ureq.driver_name, "nativetest", 11);
+        /* nativetest runs as normal user or system; either -EPERM or -ENOENT is valid. */
+        const long rc = sxn_device_claim(&ureq, &uinfo);
+        check(rc == -SX_ENOENT || rc == -SX_EPERM);
+    }
+
     sxn_exit(g_failures == 0 ? 0 : 1);
     __builtin_unreachable();
 }

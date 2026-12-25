@@ -497,6 +497,10 @@ static inline long sxn_device_policy(uint32_t op, uint32_t value) {
     return sxn_trap(SXN_SYS_DEVICE_POLICY, op, value, 0);
 }
 
+static inline long sxn_device_usb_op(int handle, struct sxn_device_usb_op* op) {
+    return sxn_trap(SXN_SYS_DEVICE_USB_OP, (unsigned long)handle, (unsigned long)op, 0);
+}
+
 /* Raw sectors of a storage device, by its snapshot id; at most
  * SXN_STORAGE_MAX_TRANSFER per call. The system only. A write overlapping a
  * mounted volume is -EBUSY. */

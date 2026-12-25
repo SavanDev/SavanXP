@@ -1,6 +1,6 @@
 # The driver framework: TKD, IUD and one driver API
 
-Status: **M1 to M5 landed in QEMU (M1, M2 and M4 also on the Ryzen), and F1 to F3 landed 2026-12-25.** Today the RTL8139 (`drivers/rtl8139/rtl8139_sdf.c`) runs from one unchanged C source as a TKD (`kernel/sdf_host.cpp`), as an IUD (`/system/iud_rtl8139.sxe` over `system/sdf/sdf_user_host.c`, supervised by `driverd` with restart/backoff/give-up and full containment in both confined AMD-Vi/VT-d and unconfined modes), and under the CTest test host (`sdf-rtl8139-test`). Every other driver is still a C++ file linked into the kernel and registered by hand in `kernel/kernel_main.cpp`
+Status: **M1 to M5 landed in QEMU (M1, M2 and M4 also on the Ryzen), and F1 to F4 landed 2026-12-25.** Today the RTL8139 (`drivers/rtl8139/rtl8139_sdf.c`) runs from one unchanged C source as a TKD (`kernel/sdf_host.cpp`), as an IUD (`/system/iud_rtl8139.sxe` over `system/sdf/sdf_user_host.c`, supervised by `driverd` with restart/backoff/give-up and full containment in both confined AMD-Vi/VT-d and unconfined modes), and under the CTest test host (`sdf-rtl8139-test`). Firmware loading (`sdf_firmware_load`) and the USB client API (`include/sdf/sdf_usb.h`, `SXN_SYS_DEVICE_USB_OP`, `usb::client::`) landed in F4 (`sdf-f4-test`). Every other driver is still a C++ file linked into the kernel and registered by hand in `kernel/kernel_main.cpp`
 ([DRIVERS_ROADMAP.md](DRIVERS_ROADMAP.md#current-implementation)).
 
 This page is the plan for two kinds of driver over one API, and for the IOMMU
@@ -448,6 +448,14 @@ Two additions, each landing with its consumer and not before.
 - **USB:** claim an interface and submit control, bulk and interrupt
   transfers from an IUD, with the host controller drivers unchanged. The USB
   stack's own class drivers (`kernel/usb/usb_internal.hpp`) are untouched.
+
+**State:** **done (2026-12-25).** `sdf_firmware_load`/`sdf_firmware_free` landed
+across all three hosts (strict bare-name validation, `/system/firmware/` only,
+4 MiB cap) and the USB client API (`include/sdf/sdf_usb.h`, `usb::client::` in
+`kernel/usb/usb_client.cpp`, `SXN_SYS_DEVICE_CLAIM_USB` + `SXN_SYS_DEVICE_USB_OP`,
+`sxn_device_usb_op`) landed without modifying any host controller or USB class
+driver. Host test `sdf-f4-test` and QEMU smokes `native-test` and `usb-kbd-smoke`
+pass.
 
 ### F5 — promotion and qualification
 

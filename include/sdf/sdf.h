@@ -61,6 +61,8 @@ typedef enum sdf_device_class {
 #define SDF_CAP_POLLING       (1u << 6)
 #define SDF_CAP_BLOCKING      (1u << 7)
 #define SDF_CAP_USERLAND_ONLY (1u << 8)
+#define SDF_CAP_USB           (1u << 9)
+#define SDF_CAP_FIRMWARE      (1u << 10)
 
 /* PCI match wildcard values. */
 #define SDF_PCI_ANY_ID    0xffffu
@@ -235,6 +237,21 @@ size_t sdf_strlen(const char* s);
 
 void sdf_log(sdf_device_t* dev, sdf_log_level_t level, const char* fmt, ...);
 void sdf_report_fault(sdf_device_t* dev, const char* reason);
+
+/* --- Firmware files (F4) --------------------------------------------------- */
+
+/* Firmware image loaded by bare filename from /system/firmware/<name> only.
+ * Any name containing '/', '\\', ".." or invalid characters is rejected with
+ * SDF_ERR_INVALID. A TKD cannot load firmware before the root filesystem is
+ * mounted (returns SDF_ERR_AGAIN). */
+typedef struct sdf_firmware {
+    const uint8_t* data;
+    size_t size;
+    void* _host_ptr;
+} sdf_firmware_t;
+
+sdf_status_t sdf_firmware_load(sdf_device_t* dev, const char* name, sdf_firmware_t* out);
+void sdf_firmware_free(sdf_device_t* dev, sdf_firmware_t* fw);
 
 #ifdef __cplusplus
 }

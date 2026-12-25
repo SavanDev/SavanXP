@@ -1614,6 +1614,75 @@ int native_device_policy(const Process& caller, uint64_t op, uint64_t value) {
     return sx::negative_error(SX_EINVAL);
 }
 
+int native_device_usb_op(Process& caller, uint64_t handle, uint64_t op_addr) {
+    iud::ClaimObject* claim = lookup_claim(caller, handle);
+    if (claim == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    sxn_device_usb_op req = {};
+    if (!sx::copy_from_user(&req, op_addr, sizeof(req))) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    int rc = sx::negative_error(SX_EINVAL);
+    if (req.op == SXN_DEVICE_USB_GET_INFO) {
+        sxn_device_usb_info info = {};
+        rc = iud::usb_get_info(*claim, info);
+        if (rc == 0) {
+            if (!sx::copy_to_user(req.buffer, &info, sizeof(info))) {
+                return sx::negative_error(SX_EINVAL);
+            }
+            req.actual = sizeof(info);
+        }
+    } else if (req.op == SXN_DEVICE_USB_CLEAR_HALT) {
+        rc = iud::usb_clear_halt(*claim, req.endpoint);
+    } else if (req.op == SXN_DEVICE_USB_CONTROL || req.op == SXN_DEVICE_USB_BULK ||
+               req.op == SXN_DEVICE_USB_INTERRUPT) {
+        if (req.length > 65536u) {
+            return sx::negative_error(SX_EINVAL);
+        }
+        const bool is_in = (req.op == SXN_DEVICE_USB_CONTROL)
+            ? ((req.request_type & 0x80u) != 0)
+            : ((req.endpoint & 0x80u) != 0);
+        uint8_t* kbuf = nullptr;
+        if (req.length > 0) {
+            kbuf = static_cast<uint8_t*>(heap::allocate(req.length));
+            if (kbuf == nullptr) {
+                return sx::negative_error(SX_ENOMEM);
+            }
+            if (!is_in && !sx::copy_from_user(kbuf, req.buffer, req.length)) {
+                heap::free(kbuf);
+                return sx::negative_error(SX_EINVAL);
+            }
+            if (is_in) {
+                memset(kbuf, 0, req.length);
+            }
+        }
+        uint32_t actual = 0;
+        if (req.op == SXN_DEVICE_USB_CONTROL) {
+            rc = iud::usb_control(*claim, req.request_type, req.request, req.value, req.index,
+                kbuf, static_cast<uint16_t>(req.length), actual);
+        } else if (req.op == SXN_DEVICE_USB_BULK) {
+            rc = iud::usb_bulk(*claim, req.endpoint, kbuf, req.length, actual, req.timeout_ms);
+        } else {
+            rc = iud::usb_interrupt(*claim, req.endpoint, kbuf, req.length, actual, req.timeout_ms);
+        }
+        req.actual = actual;
+        if (rc == 0 && is_in && actual > 0 && kbuf != nullptr) {
+            if (!sx::copy_to_user(req.buffer, kbuf, actual)) {
+                heap::free(kbuf);
+                return sx::negative_error(SX_EINVAL);
+            }
+        }
+        if (kbuf != nullptr) {
+            heap::free(kbuf);
+        }
+    }
+    if (rc == 0 && !sx::copy_to_user(op_addr, &req, sizeof(req))) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    return rc;
+}
+
 // Whether `handle` names an open entry of the caller's table.
 bool handle_is_open(const Process& proc, int32_t handle) {
     return handle >= 0 && handle < static_cast<int32_t>(process::kMaxFileHandles) &&
@@ -2691,6 +2760,9 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             return context;
         case SXN_SYS_DEVICE_POLICY:
             context->rax = static_cast<uint64_t>(native_device_policy(*caller, context->rdi, context->rsi));
+            return context;
+        case SXN_SYS_DEVICE_USB_OP:
+            context->rax = static_cast<uint64_t>(native_device_usb_op(*caller, context->rdi, context->rsi));
             return context;
         default:
             break;

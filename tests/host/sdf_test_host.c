@@ -459,3 +459,107 @@ void sdf_nic_report_status(sdf_nic_t* nic, sdf_nic_status_t status) {
         ++nic->host->nic_status_count;
     }
 }
+
+static bool valid_firmware_name(const char* name) {
+    if (name == NULL || name[0] == '\0') return false;
+    if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) return false;
+    size_t len = 0;
+    while (name[len] != '\0') {
+        const char c = name[len];
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok || len >= 64u) return false;
+        ++len;
+    }
+    return true;
+}
+
+bool sdf_test_add_firmware(sdf_test_host_t* host, const char* name, const uint8_t* data, size_t size) {
+    if (host == NULL || name == NULL || data == NULL || size == 0) return false;
+    for (size_t i = 0; i < 8; ++i) {
+        if (!host->firmwares[i].used) {
+            host->firmwares[i].used = true;
+            strncpy(host->firmwares[i].name, name, sizeof(host->firmwares[i].name) - 1);
+            host->firmwares[i].name[sizeof(host->firmwares[i].name) - 1] = '\0';
+            host->firmwares[i].data = data;
+            host->firmwares[i].size = size;
+            return true;
+        }
+    }
+    return false;
+}
+
+size_t sdf_test_active_firmwares(const sdf_test_host_t* host) {
+    return host != NULL ? host->active_firmwares : 0;
+}
+
+sdf_status_t sdf_firmware_load(sdf_device_t* dev, const char* name, sdf_firmware_t* out) {
+    if (dev == NULL || out == NULL || !valid_firmware_name(name)) return SDF_ERR_INVALID;
+    memset(out, 0, sizeof(*out));
+    sdf_test_host_t* host = dev->host;
+    ++host->firmware_load_calls;
+    if (host->fail_firmware_load_at != 0 && host->firmware_load_calls == host->fail_firmware_load_at) {
+        return SDF_ERR_IO;
+    }
+    for (size_t i = 0; i < 8; ++i) {
+        if (host->firmwares[i].used && strcmp(host->firmwares[i].name, name) == 0) {
+            uint8_t* copy = (uint8_t*)malloc(host->firmwares[i].size);
+            if (copy == NULL) return SDF_ERR_NO_MEMORY;
+            memcpy(copy, host->firmwares[i].data, host->firmwares[i].size);
+            out->data = copy;
+            out->size = host->firmwares[i].size;
+            out->_host_ptr = copy;
+            ++host->active_firmwares;
+            return SDF_OK;
+        }
+    }
+    return SDF_ERR_NOT_FOUND;
+}
+
+void sdf_firmware_free(sdf_device_t* dev, sdf_firmware_t* fw) {
+    if (fw == NULL) return;
+    if (fw->_host_ptr != NULL) {
+        free(fw->_host_ptr);
+        if (dev != NULL && dev->host != NULL && dev->host->active_firmwares > 0) {
+            --dev->host->active_firmwares;
+        }
+    }
+    memset(fw, 0, sizeof(*fw));
+}
+
+sdf_status_t sdf_usb_get_info(sdf_device_t* dev, sdf_usb_info_t* out) {
+    if (dev == NULL || out == NULL) return SDF_ERR_INVALID;
+    if (!dev->host->usb_present) return SDF_ERR_UNSUPPORTED;
+    *out = dev->host->usb_info;
+    return SDF_OK;
+}
+
+sdf_status_t sdf_usb_control(sdf_device_t* dev, const sdf_usb_setup_t* setup, void* data, uint32_t* actual) {
+    if (dev == NULL || setup == NULL) return SDF_ERR_INVALID;
+    if (!dev->host->usb_present || dev->host->on_usb_control == NULL) return SDF_ERR_UNSUPPORTED;
+    return dev->host->on_usb_control(dev->host, setup, data, actual);
+}
+
+sdf_status_t sdf_usb_bulk(sdf_device_t* dev, uint8_t endpoint, void* data, uint32_t length,
+    uint32_t* actual, uint32_t timeout_ms) {
+    (void)timeout_ms;
+    if (dev == NULL) return SDF_ERR_INVALID;
+    if (!dev->host->usb_present || dev->host->on_usb_bulk == NULL) return SDF_ERR_UNSUPPORTED;
+    return dev->host->on_usb_bulk(dev->host, endpoint, data, length, actual);
+}
+
+sdf_status_t sdf_usb_interrupt(sdf_device_t* dev, uint8_t endpoint, void* data, uint32_t length,
+    uint32_t* actual, uint32_t timeout_ms) {
+    (void)timeout_ms;
+    if (dev == NULL) return SDF_ERR_INVALID;
+    if (!dev->host->usb_present || dev->host->on_usb_interrupt == NULL) return SDF_ERR_UNSUPPORTED;
+    return dev->host->on_usb_interrupt(dev->host, endpoint, data, length, actual);
+}
+
+sdf_status_t sdf_usb_clear_halt(sdf_device_t* dev, uint8_t endpoint) {
+    (void)endpoint;
+    if (dev == NULL) return SDF_ERR_INVALID;
+    if (!dev->host->usb_present) return SDF_ERR_UNSUPPORTED;
+    ++dev->host->usb_clear_halt_calls;
+    return SDF_OK;
+}

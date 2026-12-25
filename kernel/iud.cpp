@@ -21,6 +21,7 @@
 #include "kernel/sx.hpp"
 #include "kernel/timer.hpp"
 #include "kernel/uacpi_glue.hpp"
+#include "kernel/usb.hpp"
 
 namespace iud {
 
@@ -58,6 +59,7 @@ struct ClaimDmaSlot {
 struct ClaimObject {
     object::Header header = {};
     bool in_use = false;
+    bool is_usb = false;
     uint8_t slot_index = 0;
     bool confined = false;
     bool faulted = false;
@@ -65,6 +67,7 @@ struct ClaimObject {
     uint32_t instance_id = 0;
     char driver_name[SXN_DEVICE_DRIVER_CAPACITY] = {};
     pci::DeviceInfo pci = {};
+    usb::client::Claim usb_claim = {};
     dma::Context dma;
 
     ClaimBar bars[6] = {};
@@ -335,6 +338,14 @@ void destroy_claim(object::Header* header) {
         claim->nic_attached = false;
     }
 
+    if (claim->is_usb) {
+        usb::client::release_interface(claim->usb_claim);
+        const uint8_t saved_slot = claim->slot_index;
+        *claim = {};
+        claim->slot_index = saved_slot;
+        return;
+    }
+
     // 2. Mask and unroute IRQ.
     const uint16_t cmd = pci::read_config_u16(claim->pci.bus, claim->pci.slot, claim->pci.function, kPciCommandOffset);
     pci::write_config_u16(claim->pci.bus, claim->pci.slot, claim->pci.function, kPciCommandOffset,
@@ -452,11 +463,6 @@ int create_claim(const sxn_device_claim_request& req, ClaimObject*& out_claim, s
     out_claim = nullptr;
     out_info = {};
 
-    pci::DeviceInfo pci_dev = {};
-    if (!inventory::pci_device_by_id(req.instance_id, pci_dev)) {
-        return sx::negative_error(SX_ENOENT);
-    }
-
     char name[SXN_DEVICE_DRIVER_CAPACITY] = {};
     size_t len = 0;
     while (len + 1 < sizeof(name) && req.driver_name[len] != '\0') {
@@ -465,6 +471,45 @@ int create_claim(const sxn_device_claim_request& req, ClaimObject*& out_claim, s
     }
     if (len == 0) {
         return sx::negative_error(SX_EINVAL);
+    }
+
+    pci::DeviceInfo pci_dev = {};
+    const bool is_pci = (req.flags & SXN_DEVICE_CLAIM_USB) == 0 &&
+        inventory::pci_device_by_id(req.instance_id, pci_dev);
+    if (!is_pci) {
+        // USB interface claim (F4): no IOMMU needed because the host controller
+        // TKD owns DMA, so a USB IUD is always confined.
+        ClaimObject* slot = nullptr;
+        for (size_t i = 0; i < kMaxClaims; ++i) {
+            if (!g_claims[i].in_use) {
+                slot = &g_claims[i];
+                slot->slot_index = static_cast<uint8_t>(i);
+                break;
+            }
+        }
+        if (slot == nullptr) {
+            return sx::negative_error(SX_ENOMEM);
+        }
+        usb::client::Claim uclaim = {};
+        const int rc = usb::client::claim_interface(req.instance_id, name, uclaim);
+        if (rc < 0) {
+            return rc;
+        }
+        slot->header.type = object::Type::device_claim;
+        slot->header.destroy = &destroy_claim;
+        slot->header.refcount = 0;
+        slot->in_use = true;
+        slot->is_usb = true;
+        slot->confined = true;
+        slot->faulted = false;
+        slot->instance_id = req.instance_id;
+        memcpy(slot->driver_name, name, sizeof(name));
+        slot->usb_claim = uclaim;
+
+        out_info.instance_id = req.instance_id;
+        out_info.isolation_mode = SXN_DEVICE_MODE_CONFINED;
+        out_claim = slot;
+        return 0;
     }
 
     const bool can_confine = iommu::translating() && iommu::remapping_interrupts();
@@ -833,6 +878,44 @@ int nic_notify(ClaimObject& claim, uint32_t) {
     }
     proxy_drain_rx(claim);
     return 0;
+}
+
+int usb_get_info(const ClaimObject& claim, sxn_device_usb_info& out) {
+    if (!claim.in_use || !claim.is_usb) {
+        return sx::negative_error(SX_ENODEV);
+    }
+    return usb::client::get_info(claim.usb_claim, out);
+}
+
+int usb_control(ClaimObject& claim, uint8_t request_type, uint8_t request, uint16_t value,
+    uint16_t index, void* data, uint16_t length, uint32_t& actual) {
+    if (!claim.in_use || !claim.is_usb) {
+        return sx::negative_error(SX_ENODEV);
+    }
+    return usb::client::control_transfer(claim.usb_claim, request_type, request, value, index, data, length, actual);
+}
+
+int usb_bulk(ClaimObject& claim, uint8_t endpoint, void* data, uint32_t length,
+    uint32_t& actual, uint32_t timeout_ms) {
+    if (!claim.in_use || !claim.is_usb) {
+        return sx::negative_error(SX_ENODEV);
+    }
+    return usb::client::bulk_transfer(claim.usb_claim, endpoint, data, length, actual, timeout_ms);
+}
+
+int usb_interrupt(ClaimObject& claim, uint8_t endpoint, void* data, uint32_t length,
+    uint32_t& actual, uint32_t timeout_ms) {
+    if (!claim.in_use || !claim.is_usb) {
+        return sx::negative_error(SX_ENODEV);
+    }
+    return usb::client::interrupt_transfer(claim.usb_claim, endpoint, data, length, actual, timeout_ms);
+}
+
+int usb_clear_halt(ClaimObject& claim, uint8_t endpoint) {
+    if (!claim.in_use || !claim.is_usb) {
+        return sx::negative_error(SX_ENODEV);
+    }
+    return usb::client::clear_halt(claim.usb_claim, endpoint);
 }
 
 } // namespace iud

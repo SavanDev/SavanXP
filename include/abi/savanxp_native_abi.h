@@ -613,6 +613,7 @@ enum sxn_syscall_number {
     SXN_SYS_DEVICE_NIC_ATTACH = 0x106F,
     SXN_SYS_DEVICE_NIC_NOTIFY = 0x1070,
     SXN_SYS_DEVICE_POLICY = 0x1071,
+    SXN_SYS_DEVICE_USB_OP = 0x1072,
 };
 
 /* SXN_SYS_SET_OWNER: leave this id as it is. */
@@ -1184,6 +1185,7 @@ struct sxn_io_interest {
 /* --- IUD device surface structs (SXN_SYS_DEVICE_CLAIM .. POLICY) ----------- */
 
 #define SXN_DEVICE_CLAIM_REQUIRE_CONFINED (1u << 0)
+#define SXN_DEVICE_CLAIM_USB              (1u << 1)
 
 enum sxn_device_isolation_mode {
     SXN_DEVICE_MODE_UNCONFINED = 0,
@@ -1306,4 +1308,51 @@ enum sxn_device_policy_op {
     SXN_DEVICE_POLICY_SET_CONFINEMENT = 1,
     SXN_DEVICE_POLICY_GET_LIVE_CLAIMS = 2,
     SXN_DEVICE_POLICY_MARK_GAVE_UP = 3, /* value = instance_id, system-only */
+};
+
+/* --- IUD USB client surface (SXN_SYS_DEVICE_USB_OP, F4) -------------------- */
+
+#define SXN_USB_MAX_ENDPOINTS 16u
+
+enum sxn_device_usb_op_kind {
+    SXN_DEVICE_USB_GET_INFO = 0,
+    SXN_DEVICE_USB_CONTROL = 1,
+    SXN_DEVICE_USB_BULK = 2,
+    SXN_DEVICE_USB_INTERRUPT = 3,
+    SXN_DEVICE_USB_CLEAR_HALT = 4,
+};
+
+struct sxn_device_usb_endpoint {
+    uint8_t address;
+    uint8_t attributes;
+    uint16_t max_packet_size;
+    uint8_t interval;
+    uint8_t reserved[3];
+};
+
+struct sxn_device_usb_info {
+    uint16_t vendor_id;
+    uint16_t product_id;
+    uint16_t bcd_device;
+    uint8_t speed;
+    uint8_t interface_number;
+    uint8_t interface_class;
+    uint8_t interface_subclass;
+    uint8_t interface_protocol;
+    uint8_t endpoint_count;
+    struct sxn_device_usb_endpoint endpoints[SXN_USB_MAX_ENDPOINTS];
+};
+
+struct sxn_device_usb_op {
+    uint32_t op;          /* enum sxn_device_usb_op_kind */
+    uint8_t endpoint;     /* bulk/interrupt/clear_halt */
+    uint8_t request_type; /* control setup */
+    uint8_t request;      /* control setup */
+    uint8_t reserved;
+    uint16_t value;       /* control setup */
+    uint16_t index;       /* control setup */
+    uint32_t length;      /* in: buffer bytes */
+    uint32_t timeout_ms;  /* in: timeout (ms) */
+    uint32_t actual;      /* out: bytes transferred */
+    uint64_t buffer;      /* in/out: user pointer (or sxn_device_usb_info* for GET_INFO) */
 };

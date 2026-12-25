@@ -12,7 +12,9 @@
 #include "arch/cpu.hpp"
 #include "arch/x86/io.hpp"
 #include "kernel/console.hpp"
+#include "kernel/credentials.hpp"
 #include "kernel/dma.hpp"
+#include "kernel/heap.hpp"
 #include "kernel/inventory.hpp"
 #include "kernel/ioapic.hpp"
 #include "kernel/iommu.hpp"
@@ -21,8 +23,10 @@
 #include "kernel/string.hpp"
 #include "kernel/timer.hpp"
 #include "kernel/uacpi_glue.hpp"
+#include "kernel/vfs.hpp"
 #include "kernel/vmm.hpp"
 #include "sdf/sdf_nic.h"
+#include "sdf/sdf_usb.h"
 
 extern "C" const sdf_driver_t sdf_driver_rtl8139;
 
@@ -991,6 +995,82 @@ void sdf_nic_report_status(sdf_nic_t* nic, sdf_nic_status_t status) {
         nic->events.status(net_status);
     }
 }
+
+static bool valid_firmware_name(const char* name) {
+    if (name == nullptr || name[0] == '\0') return false;
+    if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) return false;
+    size_t len = 0;
+    while (name[len] != '\0') {
+        const char c = name[len];
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok || len >= 64) return false;
+        ++len;
+    }
+    return true;
+}
+
+sdf_status_t sdf_firmware_load(sdf_device_t* dev, const char* name, sdf_firmware_t* out) {
+    if (dev == nullptr || out == nullptr || !valid_firmware_name(name)) {
+        return SDF_ERR_INVALID;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!vfs::ready()) {
+        return SDF_ERR_AGAIN;
+    }
+    char path[96] = "/system/firmware/";
+    const size_t prefix = 17;
+    size_t n = 0;
+    while (name[n] != '\0' && prefix + n + 1 < sizeof(path)) {
+        path[prefix + n] = name[n];
+        ++n;
+    }
+    path[prefix + n] = '\0';
+
+    vfs::Vnode* node = nullptr;
+    if (vfs::open(cred::system(), path, SAVANXP_OPEN_READ, 0, node) != 0 || node == nullptr) {
+        return SDF_ERR_NOT_FOUND;
+    }
+    constexpr size_t kMaxFirmwareBytes = 4u * 1024u * 1024u;
+    if (node->size == 0 || node->size > kMaxFirmwareBytes) {
+        vfs::release(*node);
+        return SDF_ERR_IO;
+    }
+    auto* buf = static_cast<uint8_t*>(heap::allocate(node->size));
+    if (buf == nullptr) {
+        vfs::release(*node);
+        return SDF_ERR_NO_MEMORY;
+    }
+    size_t got = 0;
+    while (got < node->size) {
+        const vfs::Transfer xfer = vfs::read(*node, got, buf + got, node->size - got);
+        if (xfer.error != 0 || xfer.length == 0) {
+            heap::free(buf);
+            vfs::release(*node);
+            return SDF_ERR_IO;
+        }
+        got += xfer.length;
+    }
+    vfs::release(*node);
+    out->data = buf;
+    out->size = got;
+    out->_host_ptr = buf;
+    return SDF_OK;
+}
+
+void sdf_firmware_free(sdf_device_t*, sdf_firmware_t* fw) {
+    if (fw == nullptr) return;
+    if (fw->_host_ptr != nullptr) {
+        heap::free(fw->_host_ptr);
+    }
+    memset(fw, 0, sizeof(*fw));
+}
+
+sdf_status_t sdf_usb_get_info(sdf_device_t*, sdf_usb_info_t*) { return SDF_ERR_UNSUPPORTED; }
+sdf_status_t sdf_usb_control(sdf_device_t*, const sdf_usb_setup_t*, void*, uint32_t*) { return SDF_ERR_UNSUPPORTED; }
+sdf_status_t sdf_usb_bulk(sdf_device_t*, uint8_t, void*, uint32_t, uint32_t*, uint32_t) { return SDF_ERR_UNSUPPORTED; }
+sdf_status_t sdf_usb_interrupt(sdf_device_t*, uint8_t, void*, uint32_t, uint32_t*, uint32_t) { return SDF_ERR_UNSUPPORTED; }
+sdf_status_t sdf_usb_clear_halt(sdf_device_t*, uint8_t) { return SDF_ERR_UNSUPPORTED; }
 
 } // extern "C"
 

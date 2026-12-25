@@ -1,5 +1,6 @@
 #pragma once
 
+#include "abi/savanxp_native_abi.h"
 #include "kernel/block.hpp"
 
 namespace inventory {
@@ -56,5 +57,33 @@ const lifecycle::Subject& lifecycle_subject();
 namespace xhci {
 const lifecycle::Subject& lifecycle_subject();
 }
+
+// USB client API for IUDs (F4 of DRIVER_FRAMEWORK_ROADMAP.md). Allows claiming
+// an unclaimed USB interface by its inventory ID and submitting control, bulk,
+// and interrupt transfers through the kernel host controller without touching
+// host controller or class drivers.
+namespace client {
+
+struct Claim {
+    uint32_t device_index = 0;
+    uint32_t generation = 0;
+    uint8_t interface_slot = 0;
+    uint8_t interface_number = 0;
+    uint32_t configured_ep_mask = 0;
+    bool active = false;
+};
+
+int claim_interface(uint32_t inventory_id, const char* driver_name, Claim& out);
+void release_interface(Claim& claim);
+int get_info(const Claim& claim, sxn_device_usb_info& out);
+int control_transfer(Claim& claim, uint8_t request_type, uint8_t request, uint16_t value,
+    uint16_t index, void* data, uint16_t length, uint32_t& actual);
+int bulk_transfer(Claim& claim, uint8_t endpoint, void* data, uint32_t length,
+    uint32_t& actual, uint32_t timeout_ms);
+int interrupt_transfer(Claim& claim, uint8_t endpoint, void* data, uint32_t length,
+    uint32_t& actual, uint32_t timeout_ms);
+int clear_halt(Claim& claim, uint8_t endpoint);
+
+} // namespace client
 
 } // namespace usb

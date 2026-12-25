@@ -11,6 +11,7 @@
 
 #include "sdf/sdf.h"
 #include "sdf/sdf_nic.h"
+#include "sdf/sdf_usb.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -92,6 +93,24 @@ struct sdf_test_host {
     /* Fault reports. */
     unsigned fault_count;
 
+    /* F4: Firmware fixtures and USB simulation. */
+    struct {
+        char name[68];
+        const uint8_t* data;
+        size_t size;
+        bool used;
+    } firmwares[8];
+    unsigned firmware_load_calls;
+    unsigned fail_firmware_load_at;
+    size_t active_firmwares;
+
+    bool usb_present;
+    sdf_usb_info_t usb_info;
+    sdf_status_t (*on_usb_control)(sdf_test_host_t* host, const sdf_usb_setup_t* setup, void* data, uint32_t* actual);
+    sdf_status_t (*on_usb_bulk)(sdf_test_host_t* host, uint8_t ep, void* data, uint32_t len, uint32_t* actual);
+    sdf_status_t (*on_usb_interrupt)(sdf_test_host_t* host, uint8_t ep, void* data, uint32_t len, uint32_t* actual);
+    unsigned usb_clear_halt_calls;
+
     /* Instance state. */
     bool started;
     bool retained_on_failed_quiesce;
@@ -116,6 +135,8 @@ void sdf_test_trigger_dma_fault(sdf_test_host_t* host, uint64_t dev_addr, bool i
 
 size_t sdf_test_active_bars(const sdf_test_host_t* host);
 size_t sdf_test_active_dma_bufs(const sdf_test_host_t* host);
+bool sdf_test_add_firmware(sdf_test_host_t* host, const char* name, const uint8_t* data, size_t size);
+size_t sdf_test_active_firmwares(const sdf_test_host_t* host);
 
 #ifdef __cplusplus
 }
