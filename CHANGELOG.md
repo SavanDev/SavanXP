@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Plug and Play matching, surprise removal and device event notifications (D5):** `pnp::DriverRegistry` (specificity
+  matching with tie refusal), `pnp::RemovalTracker` and `lifecycle::request_remove` (orderly vs surprise removal with
+  `Holder::handle`), and generation-based `SXN_SYS_DEVICE_EVENTS` (`sxn_device_events`) with overflow detection. Host test `pnp-test`.
 - **SDF driver promotion and qualification gates (F5):** `cmake/Drivers.cmake` defines declarative TKD and IUD driver
   lists; `SDF_TKD_FORBIDDEN_CAPS` and `SDF_ASSERT_TKD_ELIGIBLE` enforce kernel-host eligibility at compile time and
   runtime (`sdf_host::driver_supported`). Host test `sdf-qualification-test` verifies gating and 20-cycle zero-leak start/stop/recover.

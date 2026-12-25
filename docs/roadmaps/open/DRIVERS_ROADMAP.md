@@ -16,7 +16,13 @@
 > state machine (`io::Queue`, `io::wait_for_request`, `Holder::request`/`callback`)
 > and draining stop (`lifecycle::request_stop_wait`), with host tests (`dma-test`,
 > `io-request-test`) and QEMU smokes (`dma-io-smoke`, `dma-io-iommu`).
-> D5-D7 are planned, not implemented. The application is a SUN program
+> **D5 core contracts landed 2026-12-25**: central PnP match registry with
+> tie refusal (`pnp::DriverRegistry`), orderly vs surprise removal state machine
+> with `Holder::handle` (`pnp::RemovalTracker`, `lifecycle::request_remove`),
+> and generation-based device change notifications (`pnp::EventRing`,
+> `SXN_SYS_DEVICE_EVENTS`, `sxn_device_events`), with host test `pnp-test` and
+> `native-test`/`usb-hotplug-smoke`.
+> D6-D7 are planned, not implemented. The application is a SUN program
 > inspired by Windows XP's Device Manager; it does not depend on the Win32
 > subsystem, MMC or Windows driver compatibility.
 
@@ -365,8 +371,23 @@ tests retain their guarantees.
 
 ## D5 — general Plug and Play and safe removal
 
-**Planned; builds on D3/D4 and VFS lifetime/removal contracts.** From D3 it
-takes three pieces: `remove` on the lifecycle contracts (the surprise
+**Core contracts landed 2026-12-25; builds on D3/D4 and VFS lifetime/removal contracts.**
+- **Central binding and removal (`include/kernel/pnp_rules.hpp`, `kernel/pnp_rules.cpp`):**
+  `pnp::DriverRegistry` matches PCI instances by specificity (exact vendor/device >
+  class/subclass/prog-if > class) with priority tie-break and explicit refusal on
+  ties (`MatchStatus::ambiguous`); `pnp::RemovalTracker` enforces orderly removal
+  (refuses while `Holder::handle`/`session`/`request` is held, flushes when quiet)
+  and surprise removal (never flushes absent hardware, blocks new opens immediately,
+  releases resources once the final holder drops); `lifecycle::request_remove`
+  and `inventory::pci_removed` wire surprise removal into the lifecycle contracts.
+- **Generation-based change notifications (`SXN_SYS_DEVICE_EVENTS`, `sxn_device_events`):**
+  `pnp::EventRing` records generation-tagged device events with slow-consumer
+  overflow detection so callers know when to refresh a full snapshot.
+- **Verified with:** host test `pnp-test` and QEMU smokes `native-test` and
+  `usb-hotplug-smoke`. Extended mounted-volume hotplug soak under full CPU load
+  remains tracked for D7/future storage work.
+
+From D3 it takes three pieces: `remove` on the lifecycle contracts (the surprise
 removal below, for a driver whose device is gone); holders for handles
 (`lifecycle::Holder::handle`), so an open file or mapping on a device keeps
 it from being stopped and its removal waits for the last one; and central

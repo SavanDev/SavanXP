@@ -1683,6 +1683,32 @@ int native_device_usb_op(Process& caller, uint64_t handle, uint64_t op_addr) {
     return rc;
 }
 
+int native_device_events(uint64_t since_gen, uint64_t out_addr, uint64_t capacity, uint64_t status_addr) {
+    if (capacity > 64u) {
+        capacity = 64u;
+    }
+    sxn_device_event events[64] = {};
+    uint64_t cur_gen = 0;
+    bool overflow = false;
+    const size_t total = inventory::read_events(since_gen, events, static_cast<size_t>(capacity), cur_gen, overflow);
+    const size_t copy = total < capacity ? total : static_cast<size_t>(capacity);
+    if (copy > 0 && out_addr != 0) {
+        if (!sx::copy_to_user(out_addr, events, copy * sizeof(sxn_device_event))) {
+            return sx::negative_error(SX_EINVAL);
+        }
+    }
+    if (status_addr != 0) {
+        sxn_device_events_status st = {};
+        st.current_generation = cur_gen;
+        st.count = static_cast<uint32_t>(total);
+        st.overflow = overflow ? 1u : 0u;
+        if (!sx::copy_to_user(status_addr, &st, sizeof(st))) {
+            return sx::negative_error(SX_EINVAL);
+        }
+    }
+    return static_cast<int>(copy);
+}
+
 // Whether `handle` names an open entry of the caller's table.
 bool handle_is_open(const Process& proc, int32_t handle) {
     return handle >= 0 && handle < static_cast<int32_t>(process::kMaxFileHandles) &&
@@ -2763,6 +2789,10 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             return context;
         case SXN_SYS_DEVICE_USB_OP:
             context->rax = static_cast<uint64_t>(native_device_usb_op(*caller, context->rdi, context->rsi));
+            return context;
+        case SXN_SYS_DEVICE_EVENTS:
+            context->rax = static_cast<uint64_t>(
+                native_device_events(context->rdi, context->rsi, context->rdx, context->r10));
             return context;
         default:
             break;

@@ -5,6 +5,7 @@
 
 #include "kernel/console.hpp"
 #include "kernel/pci.hpp"
+#include "kernel/pnp_rules.hpp"
 #include "kernel/string.hpp"
 #include "kernel/usb.hpp"
 
@@ -264,8 +265,36 @@ uint32_t root_id() {
     return g_root_id;
 }
 
+pnp::EventRing g_event_ring;
+
 void changed() {
     ++g_generation;
+    g_event_ring.push(g_generation, 0, SXN_DEVICE_EVENT_CHANGED, 0, 0);
+}
+
+uint64_t generation() {
+    return g_generation;
+}
+
+size_t read_events(uint64_t since_generation, sxn_device_event* out, size_t capacity,
+    uint64_t& current_generation, bool& overflow) {
+    pnp::ChangeEvent tmp[pnp::kEventRingCapacity] = {};
+    const size_t total = g_event_ring.read_since(since_generation, tmp, pnp::kEventRingCapacity,
+        current_generation, overflow);
+    if (current_generation < g_generation) {
+        current_generation = g_generation;
+    }
+    const size_t copy = total < capacity ? total : capacity;
+    if (out != nullptr) {
+        for (size_t i = 0; i < copy; ++i) {
+            out[i].generation = tmp[i].generation;
+            out[i].instance_id = tmp[i].instance_id;
+            out[i].kind = tmp[i].kind;
+            out[i].state = tmp[i].state;
+            out[i].reason = tmp[i].reason;
+        }
+    }
+    return total;
 }
 
 bool pci_claim(const pci::DeviceInfo& device, const char* driver, uint32_t device_class) {
@@ -397,6 +426,22 @@ lifecycle::References pci_references(const pci::DeviceInfo& device) {
 void pci_failed(const pci::DeviceInfo& device) {
     if (PciBinding* binding = binding_of(device)) {
         set_state(*binding, SXN_DEVICE_FAILED, SXN_DEVICE_REASON_START_FAILED);
+    }
+}
+
+void pci_removed(const pci::DeviceInfo& device) {
+    if (PciBinding* binding = binding_of(device)) {
+        set_state(*binding, SXN_DEVICE_REMOVED, SXN_DEVICE_REASON_NONE);
+        g_event_ring.push(g_generation, binding->id, SXN_DEVICE_EVENT_REMOVED,
+            SXN_DEVICE_REMOVED, SXN_DEVICE_REASON_NONE);
+    }
+}
+
+void pci_disabled(const pci::DeviceInfo& device) {
+    if (PciBinding* binding = binding_of(device)) {
+        set_state(*binding, SXN_DEVICE_DISABLED, SXN_DEVICE_REASON_DISABLED);
+        g_event_ring.push(g_generation, binding->id, SXN_DEVICE_EVENT_STATE,
+            SXN_DEVICE_DISABLED, SXN_DEVICE_REASON_DISABLED);
     }
 }
 

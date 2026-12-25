@@ -442,4 +442,12 @@ void run_boot_selftest(const char* names, size_t length) {
     }
 }
 
+bool request_remove(const Subject& subject, const pci::DeviceInfo& device) {
+    inventory::pci_removed(device);
+    if (subject.remove != nullptr) {
+        return subject.remove(device);
+    }
+    return true;
+}
+
 } // namespace lifecycle

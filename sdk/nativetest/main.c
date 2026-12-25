@@ -7113,6 +7113,17 @@ int main(int argc, char** argv) {
         check(rc == -SX_ENOENT || rc == -SX_EPERM);
     }
 
+    /* D5: generation-based device change notifications. */
+    {
+        struct sxn_device_event evs[8];
+        struct sxn_device_events_status st;
+        memset(&st, 0, sizeof(st));
+        const long n = sxn_device_events(0, evs, 8, &st);
+        check(n >= 0 && st.current_generation >= 1u);
+        const long n2 = sxn_device_events(st.current_generation, evs, 8, &st);
+        check(n2 == 0 && st.overflow == 0u);
+    }
+
     sxn_exit(g_failures == 0 ? 0 : 1);
     __builtin_unreachable();
 }

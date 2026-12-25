@@ -614,6 +614,7 @@ enum sxn_syscall_number {
     SXN_SYS_DEVICE_NIC_NOTIFY = 0x1070,
     SXN_SYS_DEVICE_POLICY = 0x1071,
     SXN_SYS_DEVICE_USB_OP = 0x1072,
+    SXN_SYS_DEVICE_EVENTS = 0x1073,
 };
 
 /* SXN_SYS_SET_OWNER: leave this id as it is. */
@@ -960,6 +961,7 @@ enum sxn_device_reason {
                                          * supports on it (HD Audio with no analog codec) */
     SXN_DEVICE_REASON_CONFINEMENT_REQUIRED = 5, /* IUD refused: confinement required and no IOMMU */
     SXN_DEVICE_REASON_HOST_GAVE_UP = 6,         /* driverd gave up after repeated host failures */
+    SXN_DEVICE_REASON_DISABLED = 7,             /* administratively disabled (D6) */
 };
 
 enum sxn_device_flags {
@@ -1355,4 +1357,27 @@ struct sxn_device_usb_op {
     uint32_t timeout_ms;  /* in: timeout (ms) */
     uint32_t actual;      /* out: bytes transferred */
     uint64_t buffer;      /* in/out: user pointer (or sxn_device_usb_info* for GET_INFO) */
+};
+
+/* --- Generation-based device change notifications (SXN_SYS_DEVICE_EVENTS, D5) --- */
+
+enum sxn_device_event_kind {
+    SXN_DEVICE_EVENT_CHANGED = 1,
+    SXN_DEVICE_EVENT_ARRIVED = 2,
+    SXN_DEVICE_EVENT_REMOVED = 3,
+    SXN_DEVICE_EVENT_STATE = 4,
+};
+
+struct sxn_device_event {
+    uint64_t generation;
+    uint32_t instance_id;
+    uint32_t kind;
+    uint32_t state;
+    uint32_t reason;
+};
+
+struct sxn_device_events_status {
+    uint64_t current_generation;
+    uint32_t count;    /* total matching events (may exceed capacity) */
+    uint32_t overflow; /* non-zero if caller fell behind the ring and must refresh snapshot */
 };

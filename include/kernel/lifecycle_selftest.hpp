@@ -42,6 +42,8 @@ struct Subject {
     // keeps everything and stays FAILED (false). nullptr while the driver
     // has none (docs/kernel/DRIVER_LIFECYCLE.md#recover).
     bool (*recover)(const pci::DeviceInfo& device) = nullptr;
+    // Surprise removal (D5): stop new work without flushing absent hardware.
+    bool (*remove)(const pci::DeviceInfo& device) = nullptr;
 };
 
 // What came of a stop asked for from outside the driver.
@@ -87,6 +89,10 @@ enum class RecoverResult {
 // same gate as request_stop(): refused while the device has holders, and
 // only for a device its driver holds in the FAILED state.
 RecoverResult request_recover(const Subject& subject, const pci::DeviceInfo& device);
+
+// Surprise removal (D5): marks the device REMOVED in inventory and invokes
+// subject.remove if provided (never attempts to flush absent hardware).
+bool request_remove(const Subject& subject, const pci::DeviceInfo& device);
 
 // Boot option `lifecycle-selftest=<driver>[,<driver>...]`, run right after
 // the inventory, before any class core takes a device. Each named driver

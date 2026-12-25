@@ -33,6 +33,9 @@ uint32_t allocate_id();
 uint32_t root_id();
 // Something listed changed: an instance came, went or changed state.
 void changed();
+uint64_t generation();
+size_t read_events(uint64_t since_generation, sxn_device_event* out, size_t capacity,
+    uint64_t& current_generation, bool& overflow);
 
 // A driver takes the PCI function to start it, before it touches anything
 // of the function (sizing a BAR with pci::bar_info() included). Ownership
@@ -80,6 +83,9 @@ bool pci_holder(const pci::DeviceInfo& device, const char*& driver, uint32_t& st
 void pci_started(const pci::DeviceInfo& device);
 // Taken, then lost: a NIC that does not come up when asked.
 void pci_failed(const pci::DeviceInfo& device);
+// Surprise-removed (D5) or administratively disabled (D6).
+void pci_removed(const pci::DeviceInfo& device);
+void pci_disabled(const pci::DeviceInfo& device);
 // Taken, started, and nothing on it the driver supports: released.
 void pci_unsupported(const pci::DeviceInfo& device);
 // What the hardware calls itself (an NVMe model, the codec an HD Audio
