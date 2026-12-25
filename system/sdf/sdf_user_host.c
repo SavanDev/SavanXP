@@ -64,6 +64,10 @@ struct sdf_device {
 };
 
 static struct sdf_device g_dev;
+static bool g_fail_start = false;
+static bool g_fault_dma = false;
+static bool g_drop_irq = false;
+static bool g_fault_dma_fired = false;
 
 /* --- SDF C API implementation (user host over SXN_SYS_DEVICE_*) ------------ */
 
@@ -258,6 +262,9 @@ sdf_status_t sdf_irq_request(sdf_device_t* dev, uint32_t flags, sdf_irq_handler_
 }
 
 void sdf_irq_ack_rearm(sdf_irq_t* irq) {
+    if (g_drop_irq) {
+        return;
+    }
     if (irq != NULL && irq->active) {
         (void)sxn_device_irq_rearm(g_dev.claim_fd);
     }
@@ -419,6 +426,11 @@ static void service_nic_pass(struct sdf_device* dev) {
         return;
     }
 
+    if (ring->bring_up_failed != 0u) {
+        (void)sxn_log("iud_rtl8139: device faulted; exiting for restart");
+        sxn_exit(3);
+    }
+
     if (ring->bring_up_requested != 0u && ring->link_up == 0u && ring->bring_up_failed == 0u) {
         if (nic->ops.bring_up != NULL && nic->ops.bring_up(nic->drv_ctx) == SDF_OK) {
             if (nic->ops.get_mac != NULL) {
@@ -431,9 +443,17 @@ static void service_nic_pass(struct sdf_device* dev) {
             __sync_synchronize();
             ring->link_up = 1u;
             (void)sxn_log("iud_rtl8139: link up");
+            if (g_fault_dma && !g_fault_dma_fired) {
+                g_fault_dma_fired = true;
+                /* Deliberately program an unmapped DMA address outside the
+                 * IOMMU domain (0x90000000) to exercise F3 DMA fault containment. */
+                sdf_bar_write32(&dev->bars[0], 0x20u, 0x90000000u);
+                sdf_bar_write32(&dev->bars[0], 0x10u, 60u);
+            }
         } else {
             ring->bring_up_failed = 1u;
             (void)sxn_log("iud_rtl8139: bring_up failed");
+            sxn_exit(2);
         }
     }
 
@@ -477,8 +497,22 @@ static void service_nic_pass(struct sdf_device* dev) {
     }
 }
 
-int main(void) {
+int main(int argc, char** argv) {
     memset(&g_dev, 0, sizeof(g_dev));
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--fail-start") == 0) {
+            g_fail_start = true;
+        } else if (strcmp(argv[i], "--fault-dma") == 0) {
+            g_fault_dma = true;
+        } else if (strcmp(argv[i], "--drop-irq") == 0) {
+            g_drop_irq = true;
+        }
+    }
+    if (g_fail_start) {
+        (void)sxn_log("iud_rtl8139: failing start as requested (--fail-start)");
+        sxn_exit(2);
+    }
+
     g_dev.claim_fd = IUD_CLAIM_FD;
     g_dev.driver = &sdf_driver_rtl8139;
 
@@ -494,18 +528,21 @@ int main(void) {
         int tx_idx = -1;
         int irq_idx = -1;
 
-        if (g_dev.nic.registered && g_dev.nic.tx_event_fd >= 0) {
-            tx_idx = (int)wait_count;
-            wait_handles[wait_count++] = g_dev.nic.tx_event_fd;
-        }
         if (g_dev.irq.active && g_dev.irq.event_fd >= 0) {
             irq_idx = (int)wait_count;
             wait_handles[wait_count++] = g_dev.irq.event_fd;
         }
+        if (g_dev.nic.registered && g_dev.nic.tx_event_fd >= 0) {
+            tx_idx = (int)wait_count;
+            wait_handles[wait_count++] = g_dev.nic.tx_event_fd;
+        }
 
         const long woken = wait_count > 0 ? sxn_wait_many(wait_handles, wait_count, 5) : -1;
-        if (woken >= 0 && woken == irq_idx && g_dev.irq.handler != NULL) {
-            g_dev.irq.handler(&g_dev, &g_dev.irq, g_dev.irq.drv_ctx);
+        if (g_dev.irq.active && g_dev.irq.handler != NULL) {
+            if ((woken >= 0 && woken == irq_idx) ||
+                (woken != irq_idx && sxn_wait_one(g_dev.irq.event_fd, 0) == 0)) {
+                g_dev.irq.handler(&g_dev, &g_dev.irq, g_dev.irq.drv_ctx);
+            }
         }
         (void)tx_idx;
         service_nic_pass(&g_dev);

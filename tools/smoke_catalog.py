@@ -457,6 +457,50 @@ SCENARIOS: dict[str, Scenario] = {
         120.0,
         boot_options="iud-rtl8139 require-confinement",
     ),
+    # F3: supervision and containment (20-restart leak-free soak, repeated
+    # failure give-up, confined DMA fault recovery, unacknowledged IRQ deadline).
+    "iud-f3-soak20": _qemu_scenario(
+        "iud-f3-soak20",
+        "NET SMOKE PASS",
+        "soak FAIL",
+        "F3 unconfined: 20 host kill/restart cycles with zero leaked claims, then netsmoke passes",
+        180.0,
+        boot_options="iud-rtl8139",
+    ),
+    "iud-f3-soak20-confined": _qemu_scenario(
+        "iud-f3-soak20",
+        "NET SMOKE PASS",
+        "soak FAIL",
+        "F3 confined (AMD-Vi): 20 host kill/restart cycles with zero leaked claims/domains, then netsmoke passes",
+        180.0,
+        iommu="amd",
+        boot_options="iommu iud-rtl8139",
+    ),
+    "iud-f3-giveup": _qemu_scenario(
+        "iud-f3-giveup",
+        "driverd: giving up on rtl8139",
+        "NET SMOKE FAIL",
+        "F3 give-up policy: repeated rapid start failures hit backoff limit and mark device HOST_GAVE_UP",
+        120.0,
+        boot_options="iud-rtl8139",
+    ),
+    "iud-f3-dma-fault": _qemu_scenario(
+        "iud-f3-dma-fault",
+        "IUD F3 DMA RECOVER PASS",
+        "soak FAIL",
+        "F3 confined DMA fault: unmapped DMA address faults in AMD-Vi, kernel stays up, driverd restarts clean host and network recovers",
+        180.0,
+        iommu="amd",
+        boot_options="iommu iud-rtl8139",
+    ),
+    "iud-f3-irq-timeout": _qemu_scenario(
+        "iud-f3-irq-timeout",
+        "IUD F3 IRQ RECOVER PASS",
+        "soak FAIL",
+        "F3 IRQ storm/deadline: host stops re-arming INTx, kernel faults device past deadline, driverd restarts clean host and network recovers",
+        180.0,
+        boot_options="iud-rtl8139",
+    ),
     # The AC'97 on the same contracts: its fifth cycle-free check is that the
     # stream still plays once audio:: takes the controller back.
     "lifecycle-ac97": _qemu_scenario(

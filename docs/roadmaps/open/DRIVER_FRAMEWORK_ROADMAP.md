@@ -1,6 +1,6 @@
 # The driver framework: TKD, IUD and one driver API
 
-Status: **M1 to M4 landed in QEMU (M1, M2 and M4 also on the Ryzen), and F1 + F2 landed 2026-12-25.** Today the RTL8139 (`drivers/rtl8139/rtl8139_sdf.c`) runs from one unchanged C source as a TKD (`kernel/sdf_host.cpp`), as an IUD (`/system/iud_rtl8139.sxe` over `system/sdf/sdf_user_host.c`, supervised by `driverd`, in both confined AMD-Vi and unconfined modes), and under the CTest test host (`sdf-rtl8139-test`). Every other driver is still a C++ file linked into the kernel and registered by hand in `kernel/kernel_main.cpp`
+Status: **M1 to M4 landed in QEMU (M1, M2 and M4 also on the Ryzen), and F1 to F3 landed 2026-12-25.** Today the RTL8139 (`drivers/rtl8139/rtl8139_sdf.c`) runs from one unchanged C source as a TKD (`kernel/sdf_host.cpp`), as an IUD (`/system/iud_rtl8139.sxe` over `system/sdf/sdf_user_host.c`, supervised by `driverd` with restart/backoff/give-up and full containment in both confined AMD-Vi and unconfined modes), and under the CTest test host (`sdf-rtl8139-test`). Every other driver is still a C++ file linked into the kernel and registered by hand in `kernel/kernel_main.cpp`
 ([DRIVERS_ROADMAP.md](DRIVERS_ROADMAP.md#current-implementation)).
 
 This page is the plan for two kinds of driver over one API, and for the IOMMU
@@ -415,6 +415,18 @@ becomes a test.
 
 **Done when:** all of those are smokes, and none leaks a claim, a domain, a
 section or an interrupt route across twenty restarts.
+
+**State:** **done (2026-12-25).** `driverd` supervises managed IUD hosts with
+automatic restart, exponential backoff and a 5-failure give-up limit
+(`SXN_DEVICE_REASON_HOST_GAVE_UP`, shown in Device Manager). `kernel/iud.cpp`
+calls `net::interface_lost()` on teardown (preserving static IPv4 for non-DHCP
+NICs), enforces a 500 ms masked-INTx re-arm deadline (`iud::tick`), blocks the
+device on DMA/IRQ faults, and exposes `SXN_DEVICE_POLICY_GET_LIVE_CLAIMS`.
+QEMU smokes `iud-f3-soak20` (unconfined), `iud-f3-soak20-confined` (AMD-Vi,
+20 restarts with zero leaked claims/domains), `iud-f3-giveup`,
+`iud-f3-dma-fault` (confined DMA fault + automatic network recovery),
+`iud-f3-irq-timeout` (masked-IRQ deadline + recovery) and `devmgmt-smoke` all
+pass.
 
 ### F4 — firmware files and the USB client API
 

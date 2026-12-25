@@ -1633,6 +1633,63 @@ int main(int argc, char** argv) {
                 sleep_ms(1000);
             }
         }
+        if (strcmp(automation_spec, "iud-f3-soak20") == 0) {
+            const char* driverd_argv[] = {"/system/driverd.sxe", "--soak-restarts", "20", 0};
+            (void)spawn("/system/driverd.sxe", driverd_argv, 3);
+            /* Wait until driverd finishes all 20 restarts and publishes sys.driverd. */
+            for (int tries = 0; tries < 200; ++tries) {
+                int32_t handles[2] = {-1, -1};
+                if (sxn_port_connect("sys.driverd", handles) == 0) {
+                    sxn_close(handles[0]);
+                    sxn_close(handles[1]);
+                    break;
+                }
+                sleep_ms(100);
+            }
+            sleep_ms(200);
+            (void)run_automation_spec("netsmoke");
+            for (;;) {
+                sleep_ms(1000);
+            }
+        }
+        if (strcmp(automation_spec, "iud-f3-giveup") == 0) {
+            const char* driverd_argv[] = {"/system/driverd.sxe", "--host-arg-always", "--fail-start", 0};
+            long pid = spawn("/system/driverd.sxe", driverd_argv, 3);
+            if (pid > 0) {
+                int st = 0;
+                (void)savanxp_waitpid((int)pid, &st);
+            }
+            printf("IUD F3 GIVEUP DONE\n");
+            for (;;) {
+                sleep_ms(1000);
+            }
+        }
+        if (strcmp(automation_spec, "iud-f3-dma-fault") == 0) {
+            const char* driverd_argv[] = {"/system/driverd.sxe", "--host-arg-once", "--fault-dma", 0};
+            (void)spawn("/system/driverd.sxe", driverd_argv, 3);
+            sleep_ms(300);
+            (void)run_automation_spec("netsmoke");
+            sleep_ms(600);
+            if (run_automation_spec("netsmoke") == 0) {
+                printf("IUD F3 DMA RECOVER PASS\n");
+            }
+            for (;;) {
+                sleep_ms(1000);
+            }
+        }
+        if (strcmp(automation_spec, "iud-f3-irq-timeout") == 0) {
+            const char* driverd_argv[] = {"/system/driverd.sxe", "--host-arg-once", "--drop-irq", 0};
+            (void)spawn("/system/driverd.sxe", driverd_argv, 3);
+            sleep_ms(300);
+            (void)run_automation_spec("netsmoke");
+            sleep_ms(1200);
+            if (run_automation_spec("netsmoke") == 0) {
+                printf("IUD F3 IRQ RECOVER PASS\n");
+            }
+            for (;;) {
+                sleep_ms(1000);
+            }
+        }
         (void)run_automation_spec(automation_spec);
         for (;;) {
             sleep_ms(1000);

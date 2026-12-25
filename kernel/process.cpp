@@ -18,6 +18,7 @@
 #include "kernel/heap.hpp"
 #include "kernel/input.hpp"
 #include "kernel/iommu.hpp"
+#include "kernel/iud.hpp"
 #include "kernel/net.hpp"
 #include "kernel/random.hpp"
 #include "kernel/panic.hpp"
@@ -3773,6 +3774,8 @@ static SavedContext* schedule_timer_tick(SavedContext* context) {
         }
         // What the IOMMU logged since the last look: faults, mostly.
         iommu::tick(current_tick);
+        // Check IUD masked-interrupt deadlines (F3).
+        iud::tick(current_tick);
         // Sections of views unmapped while another core shared the address
         // space, once every such core has flushed.
         vm::reclaim_deferred_views();

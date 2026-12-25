@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **IUD supervision, containment and automatic recovery (F3):** `driverd` restarts crashed or faulted IUD hosts with
+  backoff and gives up after 5 rapid failures (`SXN_DEVICE_REASON_HOST_GAVE_UP`, shown in Device Manager); the kernel
+  enforces a 500 ms masked-INTx deadline (`iud::tick`) and contains AMD-Vi DMA faults without rebooting. Scenarios `iud-f3-soak20`, `iud-f3-soak20-confined`, `iud-f3-giveup`, `iud-f3-dma-fault`, `iud-f3-irq-timeout`.
 - **Isolated Userland Drivers (IUDs), `driverd` and the Sx device surface (F2):** `SXN_SYS_DEVICE_CLAIM`..`POLICY`,
   kernel teardown on handle close, non-blocking NIC proxy (`nic::unbind`), SDF user host (`system/sdf/sdf_user_host.c`),
   and `/system/driverd.sxe` launching `/system/iud_rtl8139.sxe` (confined with AMD-Vi or unconfined; refused under `require-confinement`). Scenarios `iud-rtl8139-unconfined`, `iud-rtl8139-confined`, `iud-rtl8139-refused`.

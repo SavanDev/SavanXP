@@ -11,6 +11,7 @@
 #include "kernel/ioapic.hpp"
 #include "kernel/iommu.hpp"
 #include "kernel/lifecycle.hpp"
+#include "kernel/net.hpp"
 #include "kernel/nic.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
@@ -35,6 +36,7 @@ constexpr uint16_t kPciCommandIntxDisable = 1u << 10;
 
 constexpr size_t kMaxClaims = 8;
 constexpr size_t kMaxDmaSlots = 16;
+constexpr uint64_t kIrqRearmDeadlineMs = 500;
 
 bool g_require_confinement = false;
 
@@ -72,6 +74,7 @@ struct ClaimObject {
     bool irq_active = false;
     uint32_t irq_gsi = 0;
     uint8_t irq_vector = 0;
+    uint64_t irq_masked_since_ms = 0;
     object::EventObject* irq_event = nullptr;
 
     // Optional NIC class proxy state.
@@ -103,6 +106,10 @@ void iud_dma_fault(void* context, uint16_t, uint64_t device_address, bool write)
         claim->nic_ring->link_up = 0;
         claim->nic_ring->bring_up_failed = 1;
     }
+    if (claim->nic_tx_event != nullptr) {
+        object::set_event(claim->nic_tx_event);
+        process::notify_object_signal(&claim->nic_tx_event->header);
+    }
     inventory::pci_failed(claim->pci);
     console::printf("iud: %s %x:%x.%u DMA %s fault at 0x%llx; device stopped and blocked\n",
         claim->driver_name, static_cast<unsigned>(claim->pci.bus), static_cast<unsigned>(claim->pci.slot),
@@ -120,6 +127,9 @@ void iud_irq_trampoline() {
     const uint16_t cmd = pci::read_config_u16(claim.pci.bus, claim.pci.slot, claim.pci.function, kPciCommandOffset);
     pci::write_config_u16(claim.pci.bus, claim.pci.slot, claim.pci.function, kPciCommandOffset,
         static_cast<uint16_t>(cmd | kPciCommandIntxDisable));
+    if (claim.irq_masked_since_ms == 0) {
+        claim.irq_masked_since_ms = timer::monotonic_ms();
+    }
     if (claim.irq_event != nullptr) {
         object::set_event(claim.irq_event);
         process::notify_object_signal(&claim.irq_event->header);
@@ -307,6 +317,7 @@ void destroy_claim(object::Header* header) {
     // 1. Detach NIC proxy first so net:: stops submitting frames.
     if (claim->nic_attached) {
         if (g_nic_claim == claim) {
+            net::interface_lost();
             (void)nic::unbind(kProxyDriver);
             g_nic_claim = nullptr;
         }
@@ -385,6 +396,56 @@ bool require_confinement() {
 
 void set_require_confinement(bool require) {
     g_require_confinement = require;
+}
+
+uint32_t active_claim_count() {
+    uint32_t count = 0;
+    for (const ClaimObject& claim : g_claims) {
+        if (claim.in_use) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+int mark_host_gave_up(uint32_t instance_id) {
+    pci::DeviceInfo pci_dev = {};
+    if (!inventory::pci_device_by_id(instance_id, pci_dev)) {
+        return sx::negative_error(SX_ENOENT);
+    }
+    inventory::pci_failed(pci_dev);
+    inventory::pci_set_reason(pci_dev, SXN_DEVICE_REASON_HOST_GAVE_UP);
+    return 0;
+}
+
+void tick(uint64_t now_ms) {
+    for (ClaimObject& claim : g_claims) {
+        if (!claim.in_use || claim.faulted || !claim.irq_active || claim.irq_masked_since_ms == 0) {
+            continue;
+        }
+        if (now_ms >= claim.irq_masked_since_ms && (now_ms - claim.irq_masked_since_ms) >= kIrqRearmDeadlineMs) {
+            claim.faulted = true;
+            const uint16_t cmd =
+                pci::read_config_u16(claim.pci.bus, claim.pci.slot, claim.pci.function, kPciCommandOffset);
+            pci::write_config_u16(claim.pci.bus, claim.pci.slot, claim.pci.function, kPciCommandOffset,
+                static_cast<uint16_t>((cmd & ~kPciCommandBusMaster) | kPciCommandIntxDisable));
+            if (claim.dma.isolated()) {
+                iommu::block(claim.pci);
+            }
+            if (claim.nic_ring != nullptr) {
+                claim.nic_ring->link_up = 0;
+                claim.nic_ring->bring_up_failed = 1;
+            }
+            if (claim.nic_tx_event != nullptr) {
+                object::set_event(claim.nic_tx_event);
+                process::notify_object_signal(&claim.nic_tx_event->header);
+            }
+            inventory::pci_failed(claim.pci);
+            console::printf("iud: %s %x:%x.%u interrupt left masked past deadline; faulting device\n",
+                claim.driver_name, static_cast<unsigned>(claim.pci.bus), static_cast<unsigned>(claim.pci.slot),
+                static_cast<unsigned>(claim.pci.function));
+        }
+    }
 }
 
 int create_claim(const sxn_device_claim_request& req, ClaimObject*& out_claim, sxn_device_claim_info& out_info) {
@@ -650,6 +711,7 @@ int irq_rearm(ClaimObject& claim) {
     if (!claim.in_use || claim.faulted || !claim.irq_active) {
         return sx::negative_error(SX_EINVAL);
     }
+    claim.irq_masked_since_ms = 0;
     const uint16_t cmd = pci::read_config_u16(claim.pci.bus, claim.pci.slot, claim.pci.function, kPciCommandOffset);
     pci::write_config_u16(claim.pci.bus, claim.pci.slot, claim.pci.function, kPciCommandOffset,
         static_cast<uint16_t>(cmd & ~kPciCommandIntxDisable));

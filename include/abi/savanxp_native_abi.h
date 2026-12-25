@@ -958,6 +958,7 @@ enum sxn_device_reason {
     SXN_DEVICE_REASON_UNSUPPORTED = 4,  /* the driver took it and found nothing it
                                          * supports on it (HD Audio with no analog codec) */
     SXN_DEVICE_REASON_CONFINEMENT_REQUIRED = 5, /* IUD refused: confinement required and no IOMMU */
+    SXN_DEVICE_REASON_HOST_GAVE_UP = 6,         /* driverd gave up after repeated host failures */
 };
 
 enum sxn_device_flags {
@@ -1303,4 +1304,6 @@ struct sxn_device_nic_attach {
 enum sxn_device_policy_op {
     SXN_DEVICE_POLICY_GET_CONFINEMENT = 0,
     SXN_DEVICE_POLICY_SET_CONFINEMENT = 1,
+    SXN_DEVICE_POLICY_GET_LIVE_CLAIMS = 2,
+    SXN_DEVICE_POLICY_MARK_GAVE_UP = 3, /* value = instance_id, system-only */
 };

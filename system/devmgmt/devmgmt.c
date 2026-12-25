@@ -1013,6 +1013,14 @@ static void status_sentences(const struct sxn_device_info *device, const char **
             *first = "No driver is using this device.";
             *second = "Its driver gave up while starting it and gave everything back.";
             return;
+        case SXN_DEVICE_REASON_CONFINEMENT_REQUIRED:
+            *first = "This device was not started.";
+            *second = "Confinement is required and no IOMMU is available.";
+            return;
+        case SXN_DEVICE_REASON_HOST_GAVE_UP:
+            *first = "This device is stopped after repeated driver failures.";
+            *second = "The driver supervisor gave up restarting its userland host.";
+            return;
         default:
             *first = "No driver is using this device.";
             *second = "No built-in driver took it, or its class uses another device.";

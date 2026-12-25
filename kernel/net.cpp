@@ -2657,7 +2657,14 @@ void initialize() {
 
 void interface_lost() {
     g_up = false;
-    g_ipv4 = g_mask = g_gateway = g_dns = 0;
+    if (uses_dhcp()) {
+        g_ipv4 = g_mask = g_gateway = g_dns = 0;
+    } else {
+        g_ipv4 = kStaticIpv4;
+        g_mask = kStaticMask;
+        g_gateway = kStaticGateway;
+        g_dns = kStaticDns;
+    }
     g_dhcp = {};
     flush_arp_cache();
     nic::discard_transmit();

@@ -297,6 +297,11 @@ static sdf_status_t rtl_start(sdf_device_t* dev, void* drv_ctx) {
         return SDF_ERR_UNSUPPORTED;
     }
 
+    /* Silence any stale interrupts left by a previously crashed host before
+     * requesting the IRQ line. */
+    sdf_bar_write16(s->io, RTL_REG_IMR, 0x0000u);
+    rtl_clear_isr(s);
+
     st = sdf_irq_request(dev, SDF_IRQ_INTX, rtl_irq_handler, s, &s->irq);
     if (st == SDF_OK) {
         s->irq_routed = true;

@@ -1602,6 +1602,15 @@ int native_device_policy(const Process& caller, uint64_t op, uint64_t value) {
         iud::set_require_confinement(value != 0);
         return 0;
     }
+    if (op == SXN_DEVICE_POLICY_GET_LIVE_CLAIMS) {
+        return static_cast<int>(iud::active_claim_count());
+    }
+    if (op == SXN_DEVICE_POLICY_MARK_GAVE_UP) {
+        if (!cred::acts_as_system(caller.credentials)) {
+            return sx::negative_error(SX_EPERM);
+        }
+        return iud::mark_host_gave_up(static_cast<uint32_t>(value));
+    }
     return sx::negative_error(SX_EINVAL);
 }
 

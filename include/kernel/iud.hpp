@@ -23,6 +23,12 @@ ClaimObject* as_claim(object::Header* header);
 // per-device IOMMU domain + interrupt remapping is refused with -SX_ENODEV.
 bool require_confinement();
 void set_require_confinement(bool require);
+uint32_t active_claim_count();
+int mark_host_gave_up(uint32_t instance_id);
+
+// Called from the BSP tick alongside iommu::tick: faults any IUD claim whose
+// masked interrupt was not re-armed before the deadline.
+void tick(uint64_t now_ms);
 
 // Claims an inventory PCI instance for an IUD host. On success, returns 0 with
 // `out_claim` (no reference yet; caller installs it into a handle) and fills
