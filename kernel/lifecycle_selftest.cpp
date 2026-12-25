@@ -2,6 +2,8 @@
 
 #include "kernel/lifecycle_selftest.hpp"
 
+#include "abi/savanxp_abi.h"
+#include "abi/savanxp_native_abi.h"
 #include "arch/cpu.hpp"
 #include "kernel/ac97.hpp"
 #include "kernel/ahci.hpp"
@@ -16,6 +18,7 @@
 #include "kernel/rtl8139.hpp"
 #include "kernel/smp.hpp"
 #include "kernel/string.hpp"
+#include "kernel/sx.hpp"
 #include "kernel/timer.hpp"
 #include "kernel/usb.hpp"
 #include "kernel/virtio_blk.hpp"
@@ -448,6 +451,105 @@ bool request_remove(const Subject& subject, const pci::DeviceInfo& device) {
         return subject.remove(device);
     }
     return true;
+}
+
+const Subject* find_subject(const char* driver) {
+    if (driver == nullptr || driver[0] == '\0') {
+        return nullptr;
+    }
+    size_t len = 0;
+    while (driver[len] != '\0') {
+        ++len;
+    }
+    return subject_named(driver, len);
+}
+
+int control_device(uint32_t instance_id, uint32_t op) {
+    if (op == SXN_DEVICE_CTL_RESCAN) {
+        // Safe runtime rescan: service pending USB hotplug events without
+        // rerunning boot-only pci::initialize() over live state.
+        (void)usb::service();
+        inventory::changed();
+        return 0;
+    }
+    if (op < SXN_DEVICE_CTL_DISABLE || op > SXN_DEVICE_CTL_EJECT) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    if (op == SXN_DEVICE_CTL_EJECT) {
+        // PCI functions in this tree are non-removable; eject is refused cleanly.
+        return sx::negative_error(SX_EINVAL);
+    }
+    pci::DeviceInfo dev = {};
+    if (!inventory::pci_device_by_id(instance_id, dev)) {
+        return sx::negative_error(SX_ENOENT);
+    }
+    // Protect boot-path devices (storage controllers, display, input) from disable/restart.
+    const uint32_t cls = inventory::classify_pci(dev.class_code, dev.subclass, dev.prog_if);
+    if (cls == SXN_DEVICE_CLASS_STORAGE || cls == SXN_DEVICE_CLASS_DISPLAY || cls == SXN_DEVICE_CLASS_INPUT) {
+        return sx::negative_error(SX_EBUSY);
+    }
+
+    const char* driver = nullptr;
+    uint32_t state = 0;
+    uint32_t reason = 0;
+    if (!inventory::pci_holder(dev, driver, state, reason)) {
+        return sx::negative_error(SX_ENOENT);
+    }
+    const Subject* subj = find_subject(driver);
+    if (subj == nullptr) {
+        return sx::negative_error(SX_ENOSYS);
+    }
+
+    if (op == SXN_DEVICE_CTL_DISABLE) {
+        if (state == SXN_DEVICE_DISABLED) {
+            return 0;
+        }
+        const StopResult sr = request_stop(*subj, dev);
+        if (sr == StopResult::busy) {
+            return sx::negative_error(SX_EBUSY);
+        }
+        if (sr == StopResult::failed) {
+            return sx::negative_error(SX_EIO);
+        }
+        inventory::pci_disabled(dev);
+        return 0;
+    }
+
+    if (op == SXN_DEVICE_CTL_ENABLE) {
+        if (state != SXN_DEVICE_DISABLED) {
+            return sx::negative_error(SX_EINVAL);
+        }
+        if (!subj->start(dev)) {
+            return sx::negative_error(SX_EIO);
+        }
+        if (subj->bring_up != nullptr) {
+            (void)subj->bring_up(dev);
+        }
+        return 0;
+    }
+
+    // SXN_DEVICE_CTL_RESTART
+    if (state == SXN_DEVICE_FAILED) {
+        const RecoverResult rr = request_recover(*subj, dev);
+        if (rr == RecoverResult::busy) return sx::negative_error(SX_EBUSY);
+        if (rr == RecoverResult::unsupported) return sx::negative_error(SX_ENOSYS);
+        if (rr == RecoverResult::recovered) return 0;
+        return sx::negative_error(SX_EIO);
+    }
+    const StopResult sr = request_stop(*subj, dev);
+    if (sr == StopResult::busy) {
+        return sx::negative_error(SX_EBUSY);
+    }
+    if (sr == StopResult::failed) {
+        return sx::negative_error(SX_EIO);
+    }
+    if (!subj->start(dev)) {
+        return sx::negative_error(SX_EIO);
+    }
+    if (subj->bring_up != nullptr) {
+        (void)subj->bring_up(dev);
+    }
+    return 0;
 }
 
 } // namespace lifecycle

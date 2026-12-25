@@ -94,6 +94,11 @@ RecoverResult request_recover(const Subject& subject, const pci::DeviceInfo& dev
 // subject.remove if provided (never attempts to flush absent hardware).
 bool request_remove(const Subject& subject, const pci::DeviceInfo& device);
 
+// D6 management actions: looks up a driver's lifecycle subject by name and
+// executes validated rescan/disable/enable/restart/eject operations.
+const Subject* find_subject(const char* driver);
+int control_device(uint32_t instance_id, uint32_t op);
+
 // Boot option `lifecycle-selftest=<driver>[,<driver>...]`, run right after
 // the inventory, before any class core takes a device. Each named driver
 // must have at least one device to test, and every one must pass; the log

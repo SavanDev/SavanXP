@@ -506,6 +506,10 @@ static inline long sxn_device_events(uint64_t since_generation, struct sxn_devic
     return sxn_trap4(SXN_SYS_DEVICE_EVENTS, since_generation, (unsigned long)out, capacity, (unsigned long)status);
 }
 
+static inline long sxn_device_manage(uint32_t instance_id, uint32_t op, uint32_t flags) {
+    return sxn_trap(SXN_SYS_DEVICE_MANAGE, instance_id, op, flags);
+}
+
 /* Raw sectors of a storage device, by its snapshot id; at most
  * SXN_STORAGE_MAX_TRANSFER per call. The system only. A write overlapping a
  * mounted volume is -EBUSY. */

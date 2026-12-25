@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Device management control actions (`SXN_SYS_DEVICE_MANAGE`, D6):** privileged `sxn_device_manage` supports
+  runtime rescan, disable, enable, restart and eject with boot-path and holder protection (`lifecycle::control_device`);
+  Device Manager adds "Scan for hardware changes" and displays `SXN_DEVICE_REASON_DISABLED`.
 - **Plug and Play matching, surprise removal and device event notifications (D5):** `pnp::DriverRegistry` (specificity
   matching with tie refusal), `pnp::RemovalTracker` and `lifecycle::request_remove` (orderly vs surprise removal with
   `Holder::handle`), and generation-based `SXN_SYS_DEVICE_EVENTS` (`sxn_device_events`) with overflow detection. Host test `pnp-test`.

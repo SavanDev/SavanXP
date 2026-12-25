@@ -615,6 +615,7 @@ enum sxn_syscall_number {
     SXN_SYS_DEVICE_POLICY = 0x1071,
     SXN_SYS_DEVICE_USB_OP = 0x1072,
     SXN_SYS_DEVICE_EVENTS = 0x1073,
+    SXN_SYS_DEVICE_MANAGE = 0x1074,
 };
 
 /* SXN_SYS_SET_OWNER: leave this id as it is. */
@@ -1380,4 +1381,14 @@ struct sxn_device_events_status {
     uint64_t current_generation;
     uint32_t count;    /* total matching events (may exceed capacity) */
     uint32_t overflow; /* non-zero if caller fell behind the ring and must refresh snapshot */
+};
+
+/* --- Device management control actions (SXN_SYS_DEVICE_CONTROL, D6) -------- */
+
+enum sxn_device_control_op {
+    SXN_DEVICE_CTL_RESCAN = 1,
+    SXN_DEVICE_CTL_DISABLE = 2,
+    SXN_DEVICE_CTL_ENABLE = 3,
+    SXN_DEVICE_CTL_RESTART = 4,
+    SXN_DEVICE_CTL_EJECT = 5,
 };

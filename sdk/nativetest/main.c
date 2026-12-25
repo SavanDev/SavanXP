@@ -7124,6 +7124,16 @@ int main(int argc, char** argv) {
         check(n2 == 0 && st.overflow == 0u);
     }
 
+    /* D6: device management control actions (credentials, stale IDs, invalid ops). */
+    {
+        const long r_bad_flags = sxn_device_manage(0, SXN_DEVICE_CTL_RESCAN, 1);
+        check(r_bad_flags == -SX_EINVAL);
+        const long r_stale = sxn_device_manage(0x7fffffffu, SXN_DEVICE_CTL_DISABLE, 0);
+        check(r_stale == -SX_ENOENT || r_stale == -SX_EPERM);
+        const long r_eject = sxn_device_manage(0x7fffffffu, SXN_DEVICE_CTL_EJECT, 0);
+        check(r_eject == -SX_EINVAL || r_eject == -SX_EPERM);
+    }
+
     sxn_exit(g_failures == 0 ? 0 : 1);
     __builtin_unreachable();
 }

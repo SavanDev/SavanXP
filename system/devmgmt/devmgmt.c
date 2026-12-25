@@ -1021,6 +1021,10 @@ static void status_sentences(const struct sxn_device_info *device, const char **
             *first = "This device is stopped after repeated driver failures.";
             *second = "The driver supervisor gave up restarting its userland host.";
             return;
+        case SXN_DEVICE_REASON_DISABLED:
+            *first = "This device is disabled.";
+            *second = "Disabled by an administrator.";
+            return;
         default:
             *first = "No driver is using this device.";
             *second = "No built-in driver took it, or its class uses another device.";
@@ -1319,6 +1323,7 @@ static char g_status_right[48];
 enum dv_command {
     DV_CMD_EXIT = 1,
     DV_CMD_REFRESH,
+    DV_CMD_RESCAN,
     DV_CMD_PROPERTIES,
     DV_CMD_BY_TYPE,
     DV_CMD_BY_CONNECTION,
@@ -1332,10 +1337,11 @@ static struct sxgui_menu_item k_file_items[] = {
 };
 static struct sxgui_menu_item k_action_items[] = {
     {"Refresh\tF5", DV_CMD_REFRESH, 0},
+    {"Scan for hardware changes", DV_CMD_RESCAN, 0},
     {0, 0, 0},
     {"Properties\tAlt+Enter", DV_CMD_PROPERTIES, 0},
 };
-#define DV_ITEM_PROPERTIES 2
+#define DV_ITEM_PROPERTIES 3
 static struct sxgui_menu_item k_view_items[] = {
     {"Devices by type", DV_CMD_BY_TYPE, SXGUI_MENU_CHECKED},
     {"Devices by connection", DV_CMD_BY_CONNECTION, 0},
@@ -1860,6 +1866,11 @@ static void on_menu_command(int id, void *user)
         sxngui_app_quit(&g_app, 0);
         break;
     case DV_CMD_REFRESH:
+        g_inventory.generation = 0u;
+        reload();
+        break;
+    case DV_CMD_RESCAN:
+        (void)sxn_device_manage(0u, SXN_DEVICE_CTL_RESCAN, 0u);
         g_inventory.generation = 0u;
         reload();
         break;

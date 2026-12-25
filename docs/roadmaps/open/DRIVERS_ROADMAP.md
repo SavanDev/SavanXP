@@ -22,7 +22,12 @@
 > and generation-based device change notifications (`pnp::EventRing`,
 > `SXN_SYS_DEVICE_EVENTS`, `sxn_device_events`), with host test `pnp-test` and
 > `native-test`/`usb-hotplug-smoke`.
-> D6-D7 are planned, not implemented. The application is a SUN program
+> **D6 management actions landed 2026-12-25**: privileged `SXN_SYS_DEVICE_MANAGE`
+> (`sxn_device_manage`: rescan, disable, enable, restart, eject) enforcing system
+> credentials, boot-path protection, and holder checks via `lifecycle::control_device`,
+> plus "Scan for hardware changes" and disabled-state display in Device Manager.
+> Power transitions (suspend/resume) remain deferred until consumers and hardware exist.
+> D7 qualification is next. The application is a SUN program
 > inspired by Windows XP's Device Manager; it does not depend on the Win32
 > subsystem, MMC or Windows driver compatibility.
 
@@ -429,7 +434,18 @@ exhaustion do not crash the kernel or affect unrelated devices.
 
 ## D6 — management actions and power transitions
 
-**Planned; expose actions individually after lifecycle support.** Add supported
+**Management actions landed 2026-12-25; power transitions deferred until consumers exist.**
+- **`SXN_SYS_DEVICE_MANAGE` (`sxn_device_manage`, `lifecycle::control_device`):**
+  supports `RESCAN` (safe runtime USB service without rerunning `pci::initialize()`),
+  `DISABLE`, `ENABLE`, `RESTART` and `EJECT`. Enforces system credentials (`-SX_EPERM`
+  for unprivileged callers), protects boot-path storage/display/input classes (`-SX_EBUSY`),
+  refuses busy/held devices (`-SX_EBUSY`), stale IDs (`-SX_ENOENT`), non-removable ejects
+  (`-SX_EINVAL`), and drivers without a lifecycle subject (`-SX_ENOSYS`).
+- **Device Manager (`system/devmgmt/devmgmt.c`):** adds `Scan for hardware changes`
+  to the Action menu and renders `SXN_DEVICE_REASON_DISABLED` honestly.
+- **Verified with:** `native-test`, `devmgmt-smoke`, `sxgui-smoke`.
+
+Expose actions individually after lifecycle support. Add supported
 bus rescan, enable/disable, recovery/restart and orderly remove/eject operations
 to the management API and Device Manager. Revalidate instance id, current state,
 capability and caller credentials at execution, including elevated requests.

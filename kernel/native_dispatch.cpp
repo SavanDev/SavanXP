@@ -15,6 +15,7 @@
 #include "kernel/heap.hpp"
 #include "kernel/inventory.hpp"
 #include "kernel/iud.hpp"
+#include "kernel/lifecycle_selftest.hpp"
 #include "kernel/klog.hpp"
 #include "kernel/object.hpp"
 #include "kernel/net.hpp"
@@ -1709,6 +1710,16 @@ int native_device_events(uint64_t since_gen, uint64_t out_addr, uint64_t capacit
     return static_cast<int>(copy);
 }
 
+int native_device_manage(const Process& caller, uint64_t instance_id, uint64_t op, uint64_t flags) {
+    if (flags != 0) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    if (!cred::acts_as_system(caller.credentials)) {
+        return sx::negative_error(SX_EPERM);
+    }
+    return lifecycle::control_device(static_cast<uint32_t>(instance_id), static_cast<uint32_t>(op));
+}
+
 // Whether `handle` names an open entry of the caller's table.
 bool handle_is_open(const Process& proc, int32_t handle) {
     return handle >= 0 && handle < static_cast<int32_t>(process::kMaxFileHandles) &&
@@ -2793,6 +2804,10 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
         case SXN_SYS_DEVICE_EVENTS:
             context->rax = static_cast<uint64_t>(
                 native_device_events(context->rdi, context->rsi, context->rdx, context->r10));
+            return context;
+        case SXN_SYS_DEVICE_MANAGE:
+            context->rax = static_cast<uint64_t>(
+                native_device_manage(*caller, context->rdi, context->rsi, context->rdx));
             return context;
         default:
             break;
