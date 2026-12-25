@@ -1,27 +1,23 @@
 #pragma once
 
-#include "kernel/nic.hpp"
+// RTL8139 network driver, hosted through the SDF kernel host (F1 of
+// docs/roadmaps/open/DRIVER_FRAMEWORK_ROADMAP.md). The driver source lives in
+// drivers/rtl8139/rtl8139_sdf.c.
 
-namespace lifecycle {
-struct Subject;
-}
+#include "kernel/lifecycle_selftest.hpp"
+#include "kernel/nic.hpp"
+#include "kernel/sdf_host.hpp"
 
 namespace rtl8139 {
 
-// Driver del Realtek RTL8139 (PCI 10ec:8139), el NIC que emulan QEMU y
-// VirtualBox por defecto. TX por bus-master DMA con 4 slots y RX por ring
-// circular; la INTx se rutea por _PRT/IOAPIC y, si eso falla, el camino cae
-// solo a polling.
-const nic::Driver& driver();
+inline const nic::Driver& driver() { return sdf_host::rtl8139_nic_driver(); }
 
-/* Boot option `rtl8139-unmapped-tx`: with the IOMMU translating, transmit
- * buffer 0 is left out of the card's domain, so the first frame it sends
- * faults and the card ends blocked (docs/kernel/IOMMU.md#testing). Call
- * before the card is brought up. */
-void leave_transmit_buffer_unmapped(bool leave);
+inline void leave_transmit_buffer_unmapped(bool leave) {
+    sdf_host::rtl8139_leave_transmit_buffer_unmapped(leave);
+}
 
-/* Its start and stop, for `lifecycle-selftest=rtl8139`
- * (docs/kernel/DRIVER_LIFECYCLE.md). */
-const lifecycle::Subject& lifecycle_subject();
+inline const lifecycle::Subject& lifecycle_subject() {
+    return sdf_host::rtl8139_lifecycle_subject();
+}
 
 } // namespace rtl8139

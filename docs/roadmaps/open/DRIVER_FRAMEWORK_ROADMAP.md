@@ -1,14 +1,11 @@
 # The driver framework: TKD, IUD and one driver API
 
-Status: **M1 to M4 landed in QEMU, M1, M2 and M4 also on the Ryzen; no other phase.** Today every driver is a
-C++ file linked into the kernel and registered by hand in
-`kernel/kernel_main.cpp`
+Status: **M1 to M4 landed in QEMU (M1, M2 and M4 also on the Ryzen), and F1 landed 2026-12-25.** Today the RTL8139 is the first SDF driver (`drivers/rtl8139/rtl8139_sdf.c`), hosted as a TKD by the kernel host (`kernel/sdf_host.cpp`) and tested unchanged on the host (`sdf-rtl8139-test`); every other driver is still a C++ file linked into the kernel and registered by hand in `kernel/kernel_main.cpp`
 ([DRIVERS_ROADMAP.md](DRIVERS_ROADMAP.md#current-implementation)). The kernel
 reports the IOMMU and, with the `iommu` boot option, turns AMD-Vi on with one
 identity domain, from which a driver can move its device into a domain of
 its own, and remaps interrupts ([IOMMU.md](../../kernel/IOMMU.md)); there is no driver
-outside the kernel, and no API a driver is written against other than the
-kernel's own internals.
+outside the kernel yet (F2).
 
 This page is the plan for two kinds of driver over one API, and for the IOMMU
 work that gives an IUD its confined mode. It builds on the common device foundation in
@@ -360,6 +357,17 @@ sees them, so the two are designed together and neither defines them twice.
 **Done when:** the network smokes pass on the SDF RTL8139; the same source
 passes the test host's suite, including injected failure at every start
 step; the legacy `rtl8139.cpp` is gone.
+
+**State:** **done (2026-12-25).** The freestanding C headers (`include/sdf/sdf.h`,
+`include/sdf/sdf_nic.h`), the kernel host (`include/kernel/sdf_host.hpp`,
+`kernel/sdf_host.cpp` over D3 lifecycle/claims and D4 `dma::Context`), and the
+CTest host harness (`tests/host/sdf_test_host.{h,c}`) landed with the RTL8139
+(`drivers/rtl8139/rtl8139_sdf.c`) as first consumer; legacy `kernel/rtl8139.cpp`
+is removed. `sdf-rtl8139-test` (57 checks, including injected failure at every
+start step, polling fallback, reset timeout, failed quiesce + recover, and DMA
+fault) and QEMU smokes `net-smoke`, `tcp-smoke`, `lifecycle-rtl8139`,
+`lifecycle-rtl8139-iommu`, `iommu-rtl8139-fault`, `dma-io-smoke`, and
+`dma-io-iommu` all pass.
 
 ### F2 — the Sx device surface, the user host and `driverd`
 

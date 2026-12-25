@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Savan Driver Framework (SDF) C API, kernel host and test host (F1):** freestanding C driver headers (`include/sdf/`),
+  the TKD kernel host (`kernel/sdf_host.cpp`) over D3/D4, and the CTest test host (`sdf-rtl8139-test`). The RTL8139 is
+  rewritten as the first SDF driver (`drivers/rtl8139/rtl8139_sdf.c`) and legacy `kernel/rtl8139.cpp` is removed.
 - **Common bus-DMA and asynchronous I/O request contracts (`dma::`, `io::`, D4):** drivers allocate and map DMA buffers
   with address/alignment/boundary constraints, optional per-device IOMMU IOVA domains, and failed-quiesce retention (RTL8139
   migrated first); `io::Queue` tracks `Holder::request`/`callback` references with strictly-once completion and draining stops (`lifecycle::request_stop_wait`). Scenarios `dma-io-smoke`, `dma-io-iommu`.
