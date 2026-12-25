@@ -1,6 +1,6 @@
 # The driver framework: TKD, IUD and one driver API
 
-Status: **M1 to M5 landed in QEMU (M1, M2 and M4 also on the Ryzen), and F1 to F4 landed 2026-12-25.** Today the RTL8139 (`drivers/rtl8139/rtl8139_sdf.c`) runs from one unchanged C source as a TKD (`kernel/sdf_host.cpp`), as an IUD (`/system/iud_rtl8139.sxe` over `system/sdf/sdf_user_host.c`, supervised by `driverd` with restart/backoff/give-up and full containment in both confined AMD-Vi/VT-d and unconfined modes), and under the CTest test host (`sdf-rtl8139-test`). Firmware loading (`sdf_firmware_load`) and the USB client API (`include/sdf/sdf_usb.h`, `SXN_SYS_DEVICE_USB_OP`, `usb::client::`) landed in F4 (`sdf-f4-test`). Every other driver is still a C++ file linked into the kernel and registered by hand in `kernel/kernel_main.cpp`
+Status: **M1 to M5 and F1 to F5 landed in QEMU (2026-12-25; M1, M2 and M4 also verified on the Ryzen).** Today the RTL8139 (`drivers/rtl8139/rtl8139_sdf.c`) runs from one unchanged C source as a TKD (`kernel/sdf_host.cpp`), as an IUD (`/system/iud_rtl8139.sxe` over `system/sdf/sdf_user_host.c`, supervised by `driverd` with restart/backoff/give-up and full containment in both confined AMD-Vi/VT-d and unconfined modes), and under the CTest test host (`sdf-rtl8139-test`, `sdf-qualification-test`). Firmware loading (`sdf_firmware_load`), the USB client API (`include/sdf/sdf_usb.h`, `SXN_SYS_DEVICE_USB_OP`), and declarative TKD/IUD promotion lists (`cmake/Drivers.cmake`) with compile-time capability gates (`SDF_TKD_FORBIDDEN_CAPS`) are all in place. Remaining hardware-only work: physical Intel VT-d check, per-driver hardware soaks before promotion, and the standalone RTL8188CE Wi-Fi driver project. Every other driver is still a C++ file linked into the kernel and registered by hand in `kernel/kernel_main.cpp`
 ([DRIVERS_ROADMAP.md](DRIVERS_ROADMAP.md#current-implementation)).
 
 This page is the plan for two kinds of driver over one API, and for the IOMMU
@@ -470,6 +470,14 @@ and the evidence is recorded with the change:
 - repeated start, stop and reset leak nothing;
 - it is not on the boot path by accident: a TKD starts before the root, and
   its start must not depend on files.
+
+**State:** **done for the framework gates (2026-12-25).** `cmake/Drivers.cmake`
+holds the declarative TKD and IUD driver lists (`SAVANXP_TKD_SDF_SOURCES`,
+`SAVANXP_IUD_SDF_DRIVERS`), `include/sdf/sdf.h` enforces compile-time TKD
+eligibility (`SDF_TKD_FORBIDDEN_CAPS`, `SDF_ASSERT_TKD_ELIGIBLE`) mirrored by
+`sdf_host::driver_supported()`, and `sdf-qualification-test` verifies capability
+gating and 20-cycle start/stop/recover zero-leak qualification for the RTL8139.
+Physical-hardware soak evidence is recorded per driver as each is promoted.
 
 ## Wi-Fi: the RTL8188CE
 

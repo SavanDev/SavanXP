@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **SDF driver promotion and qualification gates (F5):** `cmake/Drivers.cmake` defines declarative TKD and IUD driver
+  lists; `SDF_TKD_FORBIDDEN_CAPS` and `SDF_ASSERT_TKD_ELIGIBLE` enforce kernel-host eligibility at compile time and
+  runtime (`sdf_host::driver_supported`). Host test `sdf-qualification-test` verifies gating and 20-cycle zero-leak start/stop/recover.
 - **SDF firmware loading and USB client API (F4):** `sdf_firmware_load`/`sdf_firmware_free` load validated bare-name
   images from `/system/firmware/` across all three hosts; `sdf_usb_*` and `SXN_SYS_DEVICE_USB_OP` (`usb::client::`)
   let confined USB IUDs claim unclaimed interfaces and run control/bulk/interrupt transfers. Host test `sdf-f4-test`.

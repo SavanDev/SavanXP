@@ -1083,8 +1083,8 @@ bool driver_supported(const sdf_driver_t* driver) {
     if (driver->sdf_major != SDF_VERSION_MAJOR || driver->sdf_minor > SDF_VERSION_MINOR) {
         return false;
     }
-    // Kernel host cannot host blocking or userland-only drivers.
-    if ((driver->capabilities & (SDF_CAP_BLOCKING | SDF_CAP_USERLAND_ONLY)) != 0) {
+    // Kernel host cannot host drivers declaring TKD-forbidden capabilities.
+    if ((driver->capabilities & SDF_TKD_FORBIDDEN_CAPS) != 0) {
         return false;
     }
     return true;

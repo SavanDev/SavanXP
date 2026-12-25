@@ -64,6 +64,22 @@ typedef enum sdf_device_class {
 #define SDF_CAP_USB           (1u << 9)
 #define SDF_CAP_FIRMWARE      (1u << 10)
 
+/* Capabilities forbidden in a TKD (kernel host): a TKD cannot block on the
+ * syscall stack, cannot be userland-only, does not use the IUD USB client
+ * proxy, and cannot require root-filesystem firmware during pre-root boot. */
+#define SDF_TKD_FORBIDDEN_CAPS \
+    (SDF_CAP_BLOCKING | SDF_CAP_USERLAND_ONLY | SDF_CAP_USB | SDF_CAP_FIRMWARE)
+
+#if defined(__cplusplus)
+#define SDF_ASSERT_TKD_ELIGIBLE(caps) \
+    static_assert(((caps) & SDF_TKD_FORBIDDEN_CAPS) == 0u, \
+        "SDF driver declares capabilities forbidden in a TKD kernel host")
+#else
+#define SDF_ASSERT_TKD_ELIGIBLE(caps) \
+    _Static_assert(((caps) & SDF_TKD_FORBIDDEN_CAPS) == 0u, \
+        "SDF driver declares capabilities forbidden in a TKD kernel host")
+#endif
+
 /* PCI match wildcard values. */
 #define SDF_PCI_ANY_ID    0xffffu
 #define SDF_PCI_ANY_CLASS 0xffu
