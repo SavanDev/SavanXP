@@ -34,10 +34,9 @@ struct Buffer {
 };
 
 // A mapped external CPU buffer represented as scatter-gather segments obeying
-// the requested constraints. Uses an internal bounce buffer when the caller's
-// buffer cannot be directly reached by the device (for example under an IOMMU
-// domain or when its physical address violates the device's address mask or
-// alignment).
+// the requested constraints. The current implementation always allocates and
+// copies through an internal bounce buffer on map/unmap (zero-copy direct
+// mapping is not yet implemented).
 struct Mapping {
     static constexpr size_t kMaxInlineSegments = 8;
 
@@ -72,9 +71,11 @@ public:
     // Allocates coherent DMA memory obeying `constraints`. Zeroed on return.
     bool allocate(uint64_t bytes, const Constraints& constraints, unsigned access, Buffer& out);
 
-    // Unmaps (when isolated) and frees `buffer`. Caller must ensure the device
-    // can no longer access the buffer before calling this.
-    void free(Buffer& buffer);
+    // Unmaps (when isolated) and optionally frees `buffer`'s physical pages.
+    // Pass `release_pages == false` when ownership of the physical pages has
+    // been transferred to a SectionObject so they are freed after user views
+    // and TLB shootdowns finish.
+    void free(Buffer& buffer, bool release_pages = true);
 
     // Maps an existing kernel buffer `[cpu_buffer, cpu_buffer + length)` for
     // DMA. If `access & kDeviceReads`, syncs CPU writes to the device (copying

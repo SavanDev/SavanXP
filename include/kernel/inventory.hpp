@@ -85,7 +85,9 @@ void pci_started(const pci::DeviceInfo& device);
 void pci_failed(const pci::DeviceInfo& device);
 // Surprise-removed (D5) or administratively disabled (D6).
 void pci_removed(const pci::DeviceInfo& device);
-void pci_disabled(const pci::DeviceInfo& device);
+void pci_disabled(const pci::DeviceInfo& device, const char* driver = nullptr);
+// Re-enables a disabled PCI instance so its driver can claim and start it again.
+bool pci_reenable(const pci::DeviceInfo& device);
 // Taken, started, and nothing on it the driver supports: released.
 void pci_unsupported(const pci::DeviceInfo& device);
 // What the hardware calls itself (an NVMe model, the codec an HD Audio

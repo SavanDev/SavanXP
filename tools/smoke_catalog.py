@@ -260,6 +260,15 @@ SCENARIOS: dict[str, Scenario] = {
         iommu="amd",
         boot_options="iommu rtl8139-unmapped-tx",
     ),
+    "iommu-rtl8139-fault-intel": _qemu_scenario(
+        "netsmoke",
+        "the card is stopped and blocked",
+        "NET SMOKE PASS",
+        "Intel VT-d: a DMA outside the RTL8139's own domain is named, the card blocked",
+        180.0,
+        iommu="intel",
+        boot_options="iommu rtl8139-unmapped-tx",
+    ),
     "iommu-none": _qemu_scenario(
         "uname",
         "iommu: none",
@@ -496,6 +505,15 @@ SCENARIOS: dict[str, Scenario] = {
         iommu="amd",
         boot_options="iommu iud-rtl8139",
     ),
+    "iud-f3-soak20-confined-intel": _qemu_scenario(
+        "iud-f3-soak20",
+        "NET SMOKE PASS",
+        "soak FAIL",
+        "F3 confined (Intel VT-d): 20 host kill/restart cycles with zero leaked claims/domains, then netsmoke passes",
+        180.0,
+        iommu="intel",
+        boot_options="iommu iud-rtl8139",
+    ),
     "iud-f3-giveup": _qemu_scenario(
         "iud-f3-giveup",
         "driverd: giving up on rtl8139",
@@ -511,6 +529,15 @@ SCENARIOS: dict[str, Scenario] = {
         "F3 confined DMA fault: unmapped DMA address faults in AMD-Vi, kernel stays up, driverd restarts clean host and network recovers",
         180.0,
         iommu="amd",
+        boot_options="iommu iud-rtl8139",
+    ),
+    "iud-f3-dma-fault-intel": _qemu_scenario(
+        "iud-f3-dma-fault",
+        "IUD F3 DMA RECOVER PASS",
+        "soak FAIL",
+        "F3 confined DMA fault (Intel VT-d): unmapped DMA address faults in VT-d, kernel stays up, driverd restarts clean host and network recovers",
+        180.0,
+        iommu="intel",
         boot_options="iommu iud-rtl8139",
     ),
     "iud-f3-irq-timeout": _qemu_scenario(

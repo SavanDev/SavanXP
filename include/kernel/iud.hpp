@@ -40,11 +40,13 @@ int bar_map(ClaimObject& claim, uint32_t bar_index, bool& is_io, uint64_t& lengt
     object::SectionObject*& out_mmio_section);
 int port_io(ClaimObject& claim, sxn_device_port_io& io);
 int irq_create(ClaimObject& claim, uint32_t flags, object::EventObject*& out_event);
+void irq_detach(ClaimObject& claim);
 int irq_rearm(ClaimObject& claim);
 int dma_alloc(ClaimObject& claim, sxn_device_dma_alloc& req, object::SectionObject*& out_section);
 int dma_free(ClaimObject& claim, uint32_t slot_id);
 int nic_attach(ClaimObject& claim, object::SectionObject*& out_ring_section,
     object::EventObject*& out_tx_event);
+void nic_detach(ClaimObject& claim);
 int nic_notify(ClaimObject& claim, uint32_t flags);
 
 // F4: USB client operations on a USB interface claim.

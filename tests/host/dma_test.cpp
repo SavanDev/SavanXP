@@ -87,6 +87,12 @@ void test_build_segments() {
 
     // Exceeds address_mask: fails cleanly.
     check(dma::build_segments(0xffffc000ull, 32768, c, segs, 4) == 0, "refused past address_mask");
+
+    // Non-multiple max_segment_bytes would misalign segment 1: refused.
+    dma::Constraints aligned = dma::Constraints::dma32(4096, 0, 4);
+    aligned.max_segment_bytes = 6144;
+    check(dma::build_segments(0x10000, 12288, aligned, segs, 4) == 0,
+        "refused when segment 1 violates alignment");
 }
 
 void test_iova_space() {

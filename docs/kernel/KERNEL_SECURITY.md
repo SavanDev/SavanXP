@@ -640,6 +640,29 @@ SxFS, FAT, partition tables, USB descriptors and virtio rings; validate every PC
 regions and already assigned windows; and add finite waits to legacy I/O
 paths such as UART and AC'97.
 
+## Isolated Userland Drivers (IUD)
+
+An IUD host process (`system/sdf/sdf_user_host.c`, spawned by `driverd`) runs
+under a dedicated unprivileged identity (`uid=65534, euid=65534, gid=65534`,
+not `acts_as_system`). Its only device authority is the pre-opened
+`device_claim` handle passed at fd 3:
+
+- **What a compromised host can reach:** its own claimed PCI function's
+  filtered config space (excluding Command, BARs, and interrupt/cap registers),
+  mapped BARs, checked I/O ports within those BARs, allocated DMA buffers, and
+  for a NIC the network frames it carries; or for a USB claim, only its claimed
+  interface's endpoints and interface/endpoint-scoped control requests.
+- **What it cannot reach:** other PCI functions or USB interfaces, raw block
+  devices (`/dev/*`), `/system/*` writes, `SXN_SYS_DEVICE_CLAIM`,
+  `SXN_SYS_DEVICE_POLICY` mutations, or `SXN_SYS_DEVICE_MANAGE` state changes.
+- **Confined vs unconfined mode:** with an active IOMMU and interrupt remapping
+  (AMD-Vi or Intel VT-d), DMA is restricted to the claim's per-device domain
+  and faults block the function and trigger supervisor restart; without an
+  IOMMU (`unconfined`), a bus-mastering PCI device can still DMA arbitrarily
+  (refused when `require-confinement` is set). Physical DMA/ring pages are
+  owned by their `SectionObject` and freed only after all user views, handles
+  and TLB shootdowns complete.
+
 ## Verification
 
 At minimum, a security change is accepted only after:

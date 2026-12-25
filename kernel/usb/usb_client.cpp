@@ -7,6 +7,7 @@
 #include "abi/savanxp_abi.h"
 #include "arch/cpu.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/smp.hpp"
 #include "kernel/string.hpp"
 #include "kernel/sx.hpp"
 #include "kernel/timer.hpp"
@@ -78,6 +79,17 @@ bool find_endpoint(const Device& dev, uint8_t iface_num, uint8_t ep_addr, uint8_
     return false;
 }
 
+bool has_interface_endpoint(const Device& dev, uint8_t iface_num, uint8_t ep_addr) {
+    EndpointDescriptor eps[SXN_USB_MAX_ENDPOINTS] = {};
+    const uint8_t count = collect_interface_endpoints(dev, iface_num, eps, SXN_USB_MAX_ENDPOINTS);
+    for (uint8_t i = 0; i < count; ++i) {
+        if (eps[i].address == ep_addr) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int usb_status_to_sx(int status) {
     switch (status) {
     case status_ok: return 0;
@@ -88,28 +100,39 @@ int usb_status_to_sx(int status) {
     }
 }
 
-struct SyncInterruptState {
+constexpr size_t kMaxSyncInterrupts = 8;
+
+struct SyncInterruptSlot {
     bool active;
     bool done;
+    Device* dev;
+    uint32_t generation;
+    uint8_t endpoint;
     int status;
     uint32_t actual;
     uint8_t* dest;
     uint32_t capacity;
 };
 
-SyncInterruptState g_sync_int = {};
+SyncInterruptSlot g_int_slots[kMaxSyncInterrupts] = {};
 
-void sync_interrupt_cb(Device&, uint8_t, int status, const uint8_t* data, uint32_t length) {
-    if (!g_sync_int.active || g_sync_int.done) {
+void sync_interrupt_cb(Device& dev, uint8_t endpoint, int status, const uint8_t* data, uint32_t length) {
+    for (SyncInterruptSlot& slot : g_int_slots) {
+        if (!slot.active || slot.done) {
+            continue;
+        }
+        if (slot.dev != &dev || slot.generation != dev.generation || slot.endpoint != endpoint) {
+            continue;
+        }
+        slot.status = status;
+        if (status == status_ok && data != nullptr && slot.dest != nullptr) {
+            const uint32_t copy = length < slot.capacity ? length : slot.capacity;
+            memcpy(slot.dest, data, copy);
+            slot.actual = copy;
+        }
+        slot.done = true;
         return;
     }
-    g_sync_int.status = status;
-    if (status == status_ok && data != nullptr && g_sync_int.dest != nullptr) {
-        const uint32_t copy = length < g_sync_int.capacity ? length : g_sync_int.capacity;
-        memcpy(g_sync_int.dest, data, copy);
-        g_sync_int.actual = copy;
-    }
-    g_sync_int.done = true;
 }
 
 } // namespace
@@ -204,6 +227,22 @@ int control_transfer(Claim& claim, uint8_t request_type, uint8_t request, uint16
     if (dev == nullptr) {
         return sx::negative_error(SX_ENODEV);
     }
+    // Scope control requests strictly to the claimed interface or one of its
+    // endpoints so a USB IUD on a composite device cannot issue device-wide
+    // requests (SET_ADDRESS, SET_CONFIGURATION) or touch another interface.
+    const uint8_t recipient = request_type & 0x1fu;
+    if (recipient == kRequestToInterface) {
+        if ((index & 0xffu) != claim.interface_number) {
+            return sx::negative_error(SX_EPERM);
+        }
+    } else if (recipient == kRequestToEndpoint) {
+        const uint8_t ep = static_cast<uint8_t>(index & 0xffu);
+        if (!has_interface_endpoint(*dev, claim.interface_number, ep)) {
+            return sx::negative_error(SX_EPERM);
+        }
+    } else {
+        return sx::negative_error(SX_EPERM);
+    }
     SetupPacket setup = {};
     setup.request_type = request_type;
     setup.request = request;
@@ -266,35 +305,62 @@ int interrupt_transfer(Claim& claim, uint8_t endpoint, void* data, uint32_t leng
     if (timeout_ms == 0 || timeout_ms > kMaxTimeoutMs) {
         timeout_ms = kMaxTimeoutMs;
     }
-    g_sync_int = {};
-    g_sync_int.active = true;
-    g_sync_int.dest = static_cast<uint8_t*>(data);
-    g_sync_int.capacity = length;
+    SyncInterruptSlot* slot = nullptr;
+    for (SyncInterruptSlot& candidate : g_int_slots) {
+        if (!candidate.active) {
+            slot = &candidate;
+            break;
+        }
+    }
+    if (slot == nullptr) {
+        return sx::negative_error(SX_EBUSY);
+    }
+    *slot = {};
+    slot->active = true;
+    slot->dev = dev;
+    slot->generation = dev->generation;
+    slot->endpoint = endpoint;
+    slot->dest = static_cast<uint8_t*>(data);
+    slot->capacity = length;
     if (!hc::submit_interrupt(*dev, endpoint, static_cast<uint16_t>(length), &sync_interrupt_cb)) {
-        g_sync_int.active = false;
+        *slot = {};
         return sx::negative_error(SX_EIO);
     }
     const uint64_t deadline = timer::monotonic_ms() + timeout_ms;
-    while (!g_sync_int.done) {
+    while (!slot->done) {
         hc::poll();
-        if (g_sync_int.done) {
+        if (slot->done) {
             break;
         }
+        Device* current = resolve_claim(claim);
+        if (current == nullptr) {
+            *slot = {};
+            return sx::negative_error(SX_ENODEV);
+        }
         if (timer::monotonic_ms() > deadline) {
-            g_sync_int.active = false;
+            // Cancel/reset the endpoint in the HC before releasing the slot so
+            // no stale completion callback can fire later.
+            (void)hc::reset_endpoint(*current, endpoint);
+            *slot = {};
             return sx::negative_error(SX_ETIMEDOUT);
         }
-        arch::cpu_relax();
+        // Release the kernel lock while waiting for the next tick/IRQ instead
+        // of busy-spinning under the BKL.
+        smp::wait_for_interrupt();
     }
-    g_sync_int.active = false;
-    actual = g_sync_int.actual;
-    return usb_status_to_sx(g_sync_int.status);
+    const int status = slot->status;
+    actual = slot->actual;
+    *slot = {};
+    return usb_status_to_sx(status);
 }
 
 int clear_halt(Claim& claim, uint8_t endpoint) {
     Device* dev = resolve_claim(claim);
     if (dev == nullptr) {
         return sx::negative_error(SX_ENODEV);
+    }
+    if (!has_interface_endpoint(*dev, claim.interface_number, endpoint)) {
+        return sx::negative_error(SX_EPERM);
     }
     (void)hc::reset_endpoint(*dev, endpoint);
     return usb_status_to_sx(usb::clear_halt(*dev, endpoint));

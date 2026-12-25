@@ -433,8 +433,9 @@ calls `net::interface_lost()` on teardown (preserving static IPv4 for non-DHCP
 NICs), enforces a 500 ms masked-INTx re-arm deadline (`iud::tick`), blocks the
 device on DMA/IRQ faults, and exposes `SXN_DEVICE_POLICY_GET_LIVE_CLAIMS`.
 QEMU smokes `iud-f3-soak20` (unconfined), `iud-f3-soak20-confined` (AMD-Vi,
-20 restarts with zero leaked claims/domains), `iud-f3-giveup`,
-`iud-f3-dma-fault` (confined DMA fault + automatic network recovery),
+20 restarts with zero leaked claims/domains), `iud-f3-soak20-confined-intel`
+(Intel VT-d), `iud-f3-giveup`, `iud-f3-dma-fault` (AMD-Vi confined DMA fault +
+automatic network recovery), `iud-f3-dma-fault-intel` (Intel VT-d),
 `iud-f3-irq-timeout` (masked-IRQ deadline + recovery) and `devmgmt-smoke` all
 pass.
 
@@ -539,8 +540,9 @@ second set.
   matching writes. The accessors carry the rules of
   [VIRTIO.md](../../kernel/VIRTIO.md): a 64-bit register is two 32-bit
   halves, low first, unless the driver asks otherwise. Mapped uncached and
-  never executable. A page that holds the MSI-X table is not mapped writable
-  into an IUD.
+  never executable. *(Pending for MSI-X drivers: excluding MSI-X table pages
+  from writable IUD BAR mappings; current `iud::bar_map` maps the full BAR R/W
+  because no IUD uses MSI-X yet.)*
 - **Port I/O:** the same shape. In the user host each access is a checked
   system call, which is slow and acceptable for the legacy devices that need
   it. Using it marks the driver PC-only ([ARCH.md](../../kernel/ARCH.md)).
@@ -642,8 +644,11 @@ F2 lands; each call gets its SUN wrapper and `nativetest` assertion.
 
 The teardown is the important part, and it runs in the kernel because the
 process may already be dead: interrupts masked and unrouted, bus mastering
-off, the function moved to the blocked domain, a reset attempted, then the
-regions unmapped and the DMA pages freed.
+off, the function moved to the blocked domain, then the regions unmapped and
+the DMA pages freed once all user views and TLB shootdowns complete. *(PCI
+Function-Level Reset on teardown is planned when FLR-capable PCIe IUDs are
+added; current teardown relies on clearing Bus Master + masking INTx +
+blocking the IOMMU domain.)*
 
 ## Order of work
 
@@ -663,9 +668,9 @@ The Ryzen's Ethernet (HW-1, an RTL8168) is not held back by any of this. If
 it is written before F1 it lands as a legacy TKD and moves later; if after,
 it is written against SDF from the start.
 
-[KERNEL_SECURITY.md](../../kernel/KERNEL_SECURITY.md) gains the IUD trust
-boundary when F2 lands: what a compromised host can reach (its device, and
-through a NIC the traffic it carries) and what it cannot.
+[KERNEL_SECURITY.md](../../kernel/KERNEL_SECURITY.md#isolated-userland-drivers-iud)
+documents the IUD trust boundary: what a compromised host can reach (its
+device, and through a NIC the traffic it carries) and what it cannot.
 
 ## Open questions
 

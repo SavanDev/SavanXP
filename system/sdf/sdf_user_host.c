@@ -23,6 +23,7 @@ extern const sdf_driver_t sdf_driver_rtl8139;
 
 #define IUD_CLAIM_FD 3
 #define IUD_MAX_DMA_BUFS 16u
+#define IUD_MAX_FW_BUFS 8u
 
 struct sdf_bar {
     uint8_t index;
@@ -62,6 +63,7 @@ struct sdf_device {
         int32_t sec_fd;
         void* view;
     } dma_slots[IUD_MAX_DMA_BUFS];
+    void* fw_bufs[IUD_MAX_FW_BUFS];
     uint8_t drv_ctx[1024];
 };
 
@@ -76,11 +78,26 @@ static bool g_fault_dma_fired = false;
 sdf_status_t sdf_pci_get_info(sdf_device_t* dev, sdf_pci_info_t* out) {
     if (dev == NULL || out == NULL) return SDF_ERR_INVALID;
     memset(out, 0, sizeof(*out));
-    uint32_t id = 0;
-    if (sxn_device_config(dev->claim_fd, SXN_DEVICE_CFG_READ32, 0x00u, (unsigned long)&id) == 0) {
-        out->vendor_id = (uint16_t)(id & 0xffffu);
-        out->device_id = (uint16_t)(id >> 16);
+    uint32_t id = 0, class_rev = 0, subsys = 0, irq_reg = 0, bdf = 0;
+    if (sxn_device_config(dev->claim_fd, SXN_DEVICE_CFG_READ32, 0x00u, (unsigned long)&id) < 0 ||
+        sxn_device_config(dev->claim_fd, SXN_DEVICE_CFG_READ32, 0x08u, (unsigned long)&class_rev) < 0 ||
+        sxn_device_config(dev->claim_fd, SXN_DEVICE_CFG_READ32, 0x2cu, (unsigned long)&subsys) < 0 ||
+        sxn_device_config(dev->claim_fd, SXN_DEVICE_CFG_READ32, 0x3cu, (unsigned long)&irq_reg) < 0 ||
+        sxn_device_config(dev->claim_fd, SXN_DEVICE_CFG_GET_BDF, 0x00u, (unsigned long)&bdf) < 0) {
+        return SDF_ERR_IO;
     }
+    out->bus = (uint8_t)((bdf >> 16) & 0xffu);
+    out->slot = (uint8_t)((bdf >> 8) & 0xffu);
+    out->function = (uint8_t)(bdf & 0xffu);
+    out->vendor_id = (uint16_t)(id & 0xffffu);
+    out->device_id = (uint16_t)(id >> 16);
+    out->revision = (uint8_t)(class_rev & 0xffu);
+    out->prog_if = (uint8_t)((class_rev >> 8) & 0xffu);
+    out->subclass = (uint8_t)((class_rev >> 16) & 0xffu);
+    out->class_code = (uint8_t)((class_rev >> 24) & 0xffu);
+    out->subvendor_id = (uint16_t)(subsys & 0xffffu);
+    out->subdevice_id = (uint16_t)(subsys >> 16);
+    out->irq_line = (uint8_t)(irq_reg & 0xffu);
     return SDF_OK;
 }
 
@@ -190,7 +207,7 @@ uint8_t sdf_bar_read8(sdf_bar_t* bar, uint64_t offset) {
 }
 
 uint16_t sdf_bar_read16(sdf_bar_t* bar, uint64_t offset) {
-    if (bar == NULL || !bar->mapped || offset + 2u > bar->length) return 0xffffu;
+    if (bar == NULL || !bar->mapped || offset > bar->length || bar->length - offset < 2u) return 0xffffu;
     if (bar->is_io) {
         struct sxn_device_port_io io = {bar->index, SXN_DEVICE_PORT_READ16, offset, 0, 0};
         return sxn_device_port_io(g_dev.claim_fd, &io) == 0 ? (uint16_t)io.value : 0xffffu;
@@ -199,7 +216,7 @@ uint16_t sdf_bar_read16(sdf_bar_t* bar, uint64_t offset) {
 }
 
 uint32_t sdf_bar_read32(sdf_bar_t* bar, uint64_t offset) {
-    if (bar == NULL || !bar->mapped || offset + 4u > bar->length) return 0xffffffffu;
+    if (bar == NULL || !bar->mapped || offset > bar->length || bar->length - offset < 4u) return 0xffffffffu;
     if (bar->is_io) {
         struct sxn_device_port_io io = {bar->index, SXN_DEVICE_PORT_READ32, offset, 0, 0};
         return sxn_device_port_io(g_dev.claim_fd, &io) == 0 ? io.value : 0xffffffffu;
@@ -208,6 +225,7 @@ uint32_t sdf_bar_read32(sdf_bar_t* bar, uint64_t offset) {
 }
 
 uint64_t sdf_bar_read64(sdf_bar_t* bar, uint64_t offset) {
+    if (bar == NULL || !bar->mapped || offset > bar->length || bar->length - offset < 8u) return ~0ull;
     const uint64_t lo = sdf_bar_read32(bar, offset);
     const uint64_t hi = sdf_bar_read32(bar, offset + 4u);
     return lo | (hi << 32);
@@ -224,7 +242,7 @@ void sdf_bar_write8(sdf_bar_t* bar, uint64_t offset, uint8_t value) {
 }
 
 void sdf_bar_write16(sdf_bar_t* bar, uint64_t offset, uint16_t value) {
-    if (bar == NULL || !bar->mapped || offset + 2u > bar->length) return;
+    if (bar == NULL || !bar->mapped || offset > bar->length || bar->length - offset < 2u) return;
     if (bar->is_io) {
         struct sxn_device_port_io io = {bar->index, SXN_DEVICE_PORT_WRITE16, offset, value, 0};
         (void)sxn_device_port_io(g_dev.claim_fd, &io);
@@ -234,7 +252,7 @@ void sdf_bar_write16(sdf_bar_t* bar, uint64_t offset, uint16_t value) {
 }
 
 void sdf_bar_write32(sdf_bar_t* bar, uint64_t offset, uint32_t value) {
-    if (bar == NULL || !bar->mapped || offset + 4u > bar->length) return;
+    if (bar == NULL || !bar->mapped || offset > bar->length || bar->length - offset < 4u) return;
     if (bar->is_io) {
         struct sxn_device_port_io io = {bar->index, SXN_DEVICE_PORT_WRITE32, offset, value, 0};
         (void)sxn_device_port_io(g_dev.claim_fd, &io);
@@ -244,6 +262,7 @@ void sdf_bar_write32(sdf_bar_t* bar, uint64_t offset, uint32_t value) {
 }
 
 void sdf_bar_write64(sdf_bar_t* bar, uint64_t offset, uint64_t value) {
+    if (bar == NULL || !bar->mapped || offset > bar->length || bar->length - offset < 8u) return;
     sdf_bar_write32(bar, offset, (uint32_t)value);
     sdf_bar_write32(bar, offset + 4u, (uint32_t)(value >> 32));
 }
@@ -438,15 +457,35 @@ sdf_status_t sdf_firmware_load(sdf_device_t* dev, const char* name, sdf_firmware
         return SDF_ERR_INVALID;
     }
     memset(out, 0, sizeof(*out));
+    size_t fw_slot = IUD_MAX_FW_BUFS;
+    for (size_t i = 0; i < IUD_MAX_FW_BUFS; ++i) {
+        if (dev->fw_bufs[i] == NULL) {
+            fw_slot = i;
+            break;
+        }
+    }
+    if (fw_slot == IUD_MAX_FW_BUFS) {
+        return SDF_ERR_NO_MEMORY;
+    }
     char path[96];
     snprintf(path, sizeof(path), "/system/firmware/%s", name);
+    /* Refuse symlinks and non-regular nodes under /system/firmware/. */
+    struct sxn_file_info linfo;
+    memset(&linfo, 0, sizeof(linfo));
+    if (sxn_query_link(path, &linfo) < 0) {
+        return SDF_ERR_NOT_FOUND;
+    }
+    if (linfo.type != SXN_FILE_TYPE_FILE) {
+        return SDF_ERR_INVALID;
+    }
     const long fd = sxn_open_file(path, SXN_FILE_READ);
     if (fd < 0) {
         return SDF_ERR_NOT_FOUND;
     }
     struct sxn_file_info fi;
     memset(&fi, 0, sizeof(fi));
-    if (sxn_query_file(fd, &fi) < 0 || fi.size == 0u || fi.size > (4u * 1024u * 1024u)) {
+    if (sxn_query_file(fd, &fi) < 0 || fi.type != SXN_FILE_TYPE_FILE ||
+        fi.size == 0u || fi.size > (4u * 1024u * 1024u)) {
         sxn_close((int)fd);
         return SDF_ERR_IO;
     }
@@ -466,6 +505,7 @@ sdf_status_t sdf_firmware_load(sdf_device_t* dev, const char* name, sdf_firmware
         got += (size_t)n;
     }
     sxn_close((int)fd);
+    dev->fw_bufs[fw_slot] = buf;
     out->data = buf;
     out->size = got;
     out->_host_ptr = buf;
@@ -473,9 +513,16 @@ sdf_status_t sdf_firmware_load(sdf_device_t* dev, const char* name, sdf_firmware
 }
 
 void sdf_firmware_free(sdf_device_t* dev, sdf_firmware_t* fw) {
-    (void)dev;
     if (fw == NULL) return;
     if (fw->_host_ptr != NULL) {
+        if (dev != NULL) {
+            for (size_t i = 0; i < IUD_MAX_FW_BUFS; ++i) {
+                if (dev->fw_bufs[i] == fw->_host_ptr) {
+                    dev->fw_bufs[i] = NULL;
+                    break;
+                }
+            }
+        }
         free(fw->_host_ptr);
     }
     memset(fw, 0, sizeof(*fw));
@@ -665,6 +712,12 @@ int main(int argc, char** argv) {
     g_dev.driver = &sdf_driver_rtl8139;
 
     if (sdf_driver_rtl8139.start(&g_dev, g_dev.drv_ctx) != SDF_OK) {
+        for (size_t i = 0; i < IUD_MAX_FW_BUFS; ++i) {
+            if (g_dev.fw_bufs[i] != NULL) {
+                free(g_dev.fw_bufs[i]);
+                g_dev.fw_bufs[i] = NULL;
+            }
+        }
         (void)sxn_log("iud_rtl8139: driver start failed");
         sxn_exit(1);
     }

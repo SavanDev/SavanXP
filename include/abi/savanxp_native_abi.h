@@ -1229,6 +1229,7 @@ enum sxn_device_config_op {
     SXN_DEVICE_CFG_WRITE32 = 6,
     SXN_DEVICE_CFG_SET_BUS_MASTER = 7,
     SXN_DEVICE_CFG_GET_BUS_MASTER = 8,
+    SXN_DEVICE_CFG_GET_BDF = 9, /* returns (bus << 16) | (slot << 8) | function */
 };
 
 struct sxn_device_bar_info {

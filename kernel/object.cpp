@@ -306,8 +306,9 @@ SectionObject* create_section(uint64_t size_bytes, uint32_t access_mask) {
 }
 
 SectionObject* create_external_section(uint64_t physical_base, uint64_t page_count,
-    uint32_t access_mask, bool uncached) {
-    if (page_count == 0 || (physical_base & (memory::kPageSize - 1)) != 0) {
+    uint32_t access_mask, bool uncached, bool own_pages) {
+    if (page_count == 0 || (physical_base & (memory::kPageSize - 1)) != 0 ||
+        page_count > (kMaxSectionBytes / memory::kPageSize)) {
         return nullptr;
     }
     const uint32_t safe_access = access_mask & (access_read | access_write);
@@ -330,7 +331,7 @@ SectionObject* create_external_section(uint64_t physical_base, uint64_t page_cou
         section_object.header.type = Type::section;
         section_object.header.destroy = destroy_section;
         section_object.in_use = true;
-        section_object.external_memory = 1;
+        section_object.external_memory = own_pages ? 0 : 1;
         section_object.uncached = uncached ? 1 : 0;
         section_object.access_mask = safe_access;
         section_object.size_bytes = page_count * memory::kPageSize;

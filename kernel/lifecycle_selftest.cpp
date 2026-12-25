@@ -249,6 +249,35 @@ bool run_device(const lifecycle::Subject& subject, const pci::DeviceInfo& device
     if (subject.recover != nullptr && !run_recover(subject, device, free_pages)) {
         return false;
     }
+    // D6: exercise control_device DISABLE -> DISABLE (idempotent) -> ENABLE -> RESTART
+    // on non-boot-path PCI devices and verify zero leaked resources afterward.
+    const uint32_t cls = inventory::classify_pci(device.class_code, device.subclass, device.prog_if);
+    const uint32_t dev_id = inventory::pci_id(device.bus, device.slot, device.function);
+    if (dev_id != 0 && cls != SXN_DEVICE_CLASS_STORAGE && cls != SXN_DEVICE_CLASS_DISPLAY &&
+        cls != SXN_DEVICE_CLASS_INPUT) {
+        if (!subject.start(device)) {
+            return fail(subject, "D6 start before disable failed");
+        }
+        if (lifecycle::control_device(dev_id, SXN_DEVICE_CTL_DISABLE) != 0) {
+            return fail(subject, "D6 DISABLE failed");
+        }
+        if (lifecycle::control_device(dev_id, SXN_DEVICE_CTL_DISABLE) != 0) {
+            return fail(subject, "D6 idempotent DISABLE failed");
+        }
+        if (inventory::pci_available(device, subject.driver)) {
+            return fail(subject, "D6 disabled device remained claimable");
+        }
+        if (lifecycle::control_device(dev_id, SXN_DEVICE_CTL_ENABLE) != 0) {
+            return fail(subject, "D6 ENABLE failed");
+        }
+        if (lifecycle::control_device(dev_id, SXN_DEVICE_CTL_RESTART) != 0) {
+            return fail(subject, "D6 RESTART failed");
+        }
+        if (!subject.stop(device) ||
+            !nothing_left(subject, device, free_pages, "", SXN_DEVICE_UNBOUND, SXN_DEVICE_REASON_NOT_CLAIMED)) {
+            return fail(subject, "D6 stop after restart left something behind");
+        }
+    }
     console::printf("lifecycle: %s %x:%x.%u: %u injected failures and %u start/stop cycles%s, nothing left\n",
         subject.driver, static_cast<unsigned>(device.bus), static_cast<unsigned>(device.slot),
         static_cast<unsigned>(device.function), subject.stages, kCycles,
@@ -504,6 +533,12 @@ int control_device(uint32_t instance_id, uint32_t op) {
         if (state == SXN_DEVICE_DISABLED) {
             return 0;
         }
+        char saved_driver[SXN_DEVICE_DRIVER_CAPACITY] = {};
+        size_t len = 0;
+        while (len + 1 < sizeof(saved_driver) && driver[len] != '\0') {
+            saved_driver[len] = driver[len];
+            ++len;
+        }
         const StopResult sr = request_stop(*subj, dev);
         if (sr == StopResult::busy) {
             return sx::negative_error(SX_EBUSY);
@@ -511,7 +546,7 @@ int control_device(uint32_t instance_id, uint32_t op) {
         if (sr == StopResult::failed) {
             return sx::negative_error(SX_EIO);
         }
-        inventory::pci_disabled(dev);
+        inventory::pci_disabled(dev, saved_driver);
         return 0;
     }
 
@@ -519,7 +554,17 @@ int control_device(uint32_t instance_id, uint32_t op) {
         if (state != SXN_DEVICE_DISABLED) {
             return sx::negative_error(SX_EINVAL);
         }
+        char saved_driver[SXN_DEVICE_DRIVER_CAPACITY] = {};
+        size_t len = 0;
+        while (len + 1 < sizeof(saved_driver) && driver[len] != '\0') {
+            saved_driver[len] = driver[len];
+            ++len;
+        }
+        if (!inventory::pci_reenable(dev)) {
+            return sx::negative_error(SX_EINVAL);
+        }
         if (!subj->start(dev)) {
+            inventory::pci_disabled(dev, saved_driver);
             return sx::negative_error(SX_EIO);
         }
         if (subj->bring_up != nullptr) {

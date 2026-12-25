@@ -46,6 +46,14 @@ static void release_all_resources(sdf_test_host_t* host) {
     host->irq_handler = NULL;
     host->irq_drv_ctx = NULL;
 
+    for (size_t i = 0; i < 8; ++i) {
+        if (host->fw_bufs[i] != NULL) {
+            free(host->fw_bufs[i]);
+            host->fw_bufs[i] = NULL;
+        }
+    }
+    host->active_firmwares = 0;
+
     for (size_t i = 0; i < 6; ++i) {
         host->bar_mapped[i] = false;
     }
@@ -266,20 +274,29 @@ uint64_t sdf_bar_length(const sdf_bar_t* bar) {
 
 uint8_t sdf_bar_read8(sdf_bar_t* bar, uint64_t offset) {
     if (bar == NULL || !bar->host->bar_mapped[bar->index] || bar->host->on_reg_read == NULL) return 0xffu;
+    const uint64_t len = bar->host->bar_cfg[bar->index].length;
+    if (offset >= len) return 0xffu;
     return (uint8_t)bar->host->on_reg_read(bar->host, bar->index, offset, 1u);
 }
 
 uint16_t sdf_bar_read16(sdf_bar_t* bar, uint64_t offset) {
     if (bar == NULL || !bar->host->bar_mapped[bar->index] || bar->host->on_reg_read == NULL) return 0xffffu;
+    const uint64_t len = bar->host->bar_cfg[bar->index].length;
+    if (offset > len || len - offset < 2u) return 0xffffu;
     return (uint16_t)bar->host->on_reg_read(bar->host, bar->index, offset, 2u);
 }
 
 uint32_t sdf_bar_read32(sdf_bar_t* bar, uint64_t offset) {
     if (bar == NULL || !bar->host->bar_mapped[bar->index] || bar->host->on_reg_read == NULL) return 0xffffffffu;
+    const uint64_t len = bar->host->bar_cfg[bar->index].length;
+    if (offset > len || len - offset < 4u) return 0xffffffffu;
     return bar->host->on_reg_read(bar->host, bar->index, offset, 4u);
 }
 
 uint64_t sdf_bar_read64(sdf_bar_t* bar, uint64_t offset) {
+    if (bar == NULL || !bar->host->bar_mapped[bar->index] || bar->host->on_reg_read == NULL) return ~0ull;
+    const uint64_t len = bar->host->bar_cfg[bar->index].length;
+    if (offset > len || len - offset < 8u) return ~0ull;
     const uint64_t lo = sdf_bar_read32(bar, offset);
     const uint64_t hi = sdf_bar_read32(bar, offset + 4u);
     return lo | (hi << 32);
@@ -287,25 +304,39 @@ uint64_t sdf_bar_read64(sdf_bar_t* bar, uint64_t offset) {
 
 void sdf_bar_write8(sdf_bar_t* bar, uint64_t offset, uint8_t value) {
     if (bar != NULL && bar->host->bar_mapped[bar->index] && bar->host->on_reg_write != NULL) {
-        bar->host->on_reg_write(bar->host, bar->index, offset, 1u, value);
+        const uint64_t len = bar->host->bar_cfg[bar->index].length;
+        if (offset < len) {
+            bar->host->on_reg_write(bar->host, bar->index, offset, 1u, value);
+        }
     }
 }
 
 void sdf_bar_write16(sdf_bar_t* bar, uint64_t offset, uint16_t value) {
     if (bar != NULL && bar->host->bar_mapped[bar->index] && bar->host->on_reg_write != NULL) {
-        bar->host->on_reg_write(bar->host, bar->index, offset, 2u, value);
+        const uint64_t len = bar->host->bar_cfg[bar->index].length;
+        if (offset <= len && len - offset >= 2u) {
+            bar->host->on_reg_write(bar->host, bar->index, offset, 2u, value);
+        }
     }
 }
 
 void sdf_bar_write32(sdf_bar_t* bar, uint64_t offset, uint32_t value) {
     if (bar != NULL && bar->host->bar_mapped[bar->index] && bar->host->on_reg_write != NULL) {
-        bar->host->on_reg_write(bar->host, bar->index, offset, 4u, value);
+        const uint64_t len = bar->host->bar_cfg[bar->index].length;
+        if (offset <= len && len - offset >= 4u) {
+            bar->host->on_reg_write(bar->host, bar->index, offset, 4u, value);
+        }
     }
 }
 
 void sdf_bar_write64(sdf_bar_t* bar, uint64_t offset, uint64_t value) {
-    sdf_bar_write32(bar, offset, (uint32_t)value);
-    sdf_bar_write32(bar, offset + 4u, (uint32_t)(value >> 32));
+    if (bar != NULL && bar->host->bar_mapped[bar->index] && bar->host->on_reg_write != NULL) {
+        const uint64_t len = bar->host->bar_cfg[bar->index].length;
+        if (offset <= len && len - offset >= 8u) {
+            sdf_bar_write32(bar, offset, (uint32_t)value);
+            sdf_bar_write32(bar, offset + 4u, (uint32_t)(value >> 32));
+        }
+    }
 }
 
 sdf_status_t sdf_irq_request(sdf_device_t* dev, uint32_t flags, sdf_irq_handler_t handler,
@@ -501,11 +532,20 @@ sdf_status_t sdf_firmware_load(sdf_device_t* dev, const char* name, sdf_firmware
     if (host->fail_firmware_load_at != 0 && host->firmware_load_calls == host->fail_firmware_load_at) {
         return SDF_ERR_IO;
     }
+    size_t fw_slot = 8;
+    for (size_t i = 0; i < 8; ++i) {
+        if (host->fw_bufs[i] == NULL) {
+            fw_slot = i;
+            break;
+        }
+    }
+    if (fw_slot == 8) return SDF_ERR_NO_MEMORY;
     for (size_t i = 0; i < 8; ++i) {
         if (host->firmwares[i].used && strcmp(host->firmwares[i].name, name) == 0) {
             uint8_t* copy = (uint8_t*)malloc(host->firmwares[i].size);
             if (copy == NULL) return SDF_ERR_NO_MEMORY;
             memcpy(copy, host->firmwares[i].data, host->firmwares[i].size);
+            host->fw_bufs[fw_slot] = copy;
             out->data = copy;
             out->size = host->firmwares[i].size;
             out->_host_ptr = copy;
@@ -519,10 +559,18 @@ sdf_status_t sdf_firmware_load(sdf_device_t* dev, const char* name, sdf_firmware
 void sdf_firmware_free(sdf_device_t* dev, sdf_firmware_t* fw) {
     if (fw == NULL) return;
     if (fw->_host_ptr != NULL) {
-        free(fw->_host_ptr);
-        if (dev != NULL && dev->host != NULL && dev->host->active_firmwares > 0) {
-            --dev->host->active_firmwares;
+        if (dev != NULL && dev->host != NULL) {
+            for (size_t i = 0; i < 8; ++i) {
+                if (dev->host->fw_bufs[i] == fw->_host_ptr) {
+                    dev->host->fw_bufs[i] = NULL;
+                    break;
+                }
+            }
+            if (dev->host->active_firmwares > 0) {
+                --dev->host->active_firmwares;
+            }
         }
+        free(fw->_host_ptr);
     }
     memset(fw, 0, sizeof(*fw));
 }

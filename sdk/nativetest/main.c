@@ -7111,6 +7111,10 @@ int main(int argc, char** argv) {
         /* nativetest runs as normal user or system; either -EPERM or -ENOENT is valid. */
         const long rc = sxn_device_claim(&ureq, &uinfo);
         check(rc == -SX_ENOENT || rc == -SX_EPERM);
+        /* Unknown claim flags are rejected with -EINVAL (or -EPERM if unprivileged). */
+        ureq.flags = 0x80000000u;
+        const long rc_flags = sxn_device_claim(&ureq, &uinfo);
+        check(rc_flags == -SX_EINVAL || rc_flags == -SX_EPERM);
     }
 
     /* D5: generation-based device change notifications. */
@@ -7124,14 +7128,35 @@ int main(int argc, char** argv) {
         check(n2 == 0 && st.overflow == 0u);
     }
 
-    /* D6: device management control actions (credentials, stale IDs, invalid ops). */
+    /* D6: device management control actions (RESCAN, credentials, DISABLE->ENABLE->RESTART). */
     {
         const long r_bad_flags = sxn_device_manage(0, SXN_DEVICE_CTL_RESCAN, 1);
         check(r_bad_flags == -SX_EINVAL);
+        const long r_rescan = sxn_device_manage(0, SXN_DEVICE_CTL_RESCAN, 0);
+        check(r_rescan == 0);
         const long r_stale = sxn_device_manage(0x7fffffffu, SXN_DEVICE_CTL_DISABLE, 0);
         check(r_stale == -SX_ENOENT || r_stale == -SX_EPERM);
         const long r_eject = sxn_device_manage(0x7fffffffu, SXN_DEVICE_CTL_EJECT, 0);
         check(r_eject == -SX_EINVAL || r_eject == -SX_EPERM);
+
+        /* When running as system, verify holder protection on held PCI devices
+         * (-EBUSY while class cores/services hold sessions). Full unheld
+         * DISABLE -> DISABLE -> ENABLE -> RESTART is exercised by lifecycle-rtl8139. */
+        struct sxn_identity me;
+        memset(&me, 0, sizeof(me));
+        if (sxn_query_identity(&me) == 0 && me.euid == 0u) {
+            static struct sxn_device_info devs[64];
+            const long total = sxn_device_snapshot(devs, 64);
+            const long count = total > 64 ? 64 : total;
+            for (long i = 0; i < count; ++i) {
+                if (devs[i].bus == SXN_DEVICE_BUS_PCI &&
+                    devs[i].state == SXN_DEVICE_STARTED &&
+                    streq(devs[i].driver, "virtio-rng")) {
+                    check(sxn_device_manage(devs[i].id, SXN_DEVICE_CTL_DISABLE, 0) == -SX_EBUSY);
+                    break;
+                }
+            }
+        }
     }
 
     sxn_exit(g_failures == 0 ? 0 : 1);

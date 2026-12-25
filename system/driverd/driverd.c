@@ -106,7 +106,16 @@ static long spawn_managed_host(struct managed_iud* m) {
     spawn.handles[0] = (int32_t)claim_fd;
     spawn.handle_count = 1u;
 
-    const long pid = sxn_spawn_ex(&spawn);
+    /* Run each IUD host under a dedicated unprivileged identity so it does not
+     * inherit uid=0 (acts_as_system) from driverd; its only authority is the
+     * pre-opened device_claim handle at fd 3. */
+    struct sxn_identity iud_identity;
+    memset(&iud_identity, 0, sizeof(iud_identity));
+    iud_identity.uid = 65534u;
+    iud_identity.euid = 65534u;
+    iud_identity.gid = 65534u;
+
+    const long pid = sxn_spawn_ex_as(&spawn, &iud_identity);
     /* Close our copy so closing the host's last handle triggers kernel teardown. */
     sxn_close(claim_fd);
 
@@ -239,7 +248,7 @@ int main(int argc, char** argv) {
                 continue;
             }
 
-            const long backoff_ms = 25L * (long)(m->rapid_failures + 1u);
+            const long backoff_ms = 25L << m->rapid_failures;
             ++m->restart_count;
             snprintf(line, sizeof(line),
                 "driverd: %s (pid=%ld) exited (%d); restarting #%u in %ld ms",

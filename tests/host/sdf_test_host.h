@@ -103,6 +103,7 @@ struct sdf_test_host {
     unsigned firmware_load_calls;
     unsigned fail_firmware_load_at;
     size_t active_firmwares;
+    void* fw_bufs[8];
 
     bool usb_present;
     sdf_usb_info_t usb_info;

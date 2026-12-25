@@ -232,6 +232,18 @@ int main(void) {
     CHECK(sdf_test_active_firmwares(&host) == 0);
     sdf_test_host_destroy(&host);
 
+    /* 3. Automatic firmware rollback when driver->start() fails after loading firmware. */
+    {
+        sdf_test_host_t rb_host;
+        sdf_test_host_init(&rb_host, &kFakeUsbDriver, &empty_pci);
+        CHECK(sdf_test_add_firmware(&rb_host, "test_chip.bin", kFwBlob, sizeof(kFwBlob)));
+        /* usb_present == false causes fake_usb_start to fail AFTER sdf_firmware_load(). */
+        rb_host.usb_present = false;
+        CHECK(sdf_test_start(&rb_host) != SDF_OK);
+        CHECK(sdf_test_active_firmwares(&rb_host) == 0);
+        sdf_test_host_destroy(&rb_host);
+    }
+
     if (g_failures != 0) {
         fprintf(stderr, "sdf_f4_test: %d failure(s)\n", g_failures);
         return 1;

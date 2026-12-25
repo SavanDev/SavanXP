@@ -60,6 +60,7 @@ struct sdf_nic {
 
 struct sdf_device {
     static constexpr size_t kMaxDmaBufs = 16;
+    static constexpr size_t kMaxFirmwareBufs = 8;
     static constexpr size_t kMaxDrvCtxBytes = 1024;
 
     bool in_use = false;
@@ -77,6 +78,7 @@ struct sdf_device {
     sdf_irq irq = {};
     dma::Buffer dma_bufs[kMaxDmaBufs] = {};
     bool dma_buf_used[kMaxDmaBufs] = {};
+    void* fw_bufs[kMaxFirmwareBufs] = {};
     sdf_nic nic = {};
 
     // Per-start stage injection tracking so lifecycle-selftest exercises
@@ -241,6 +243,16 @@ void release_all_dma_buffers(void* ctx) {
     }
 }
 
+void release_all_firmwares(void* ctx) {
+    auto* dev = static_cast<sdf_device*>(ctx);
+    for (size_t i = 0; i < sdf_device::kMaxFirmwareBufs; ++i) {
+        if (dev->fw_bufs[i] != nullptr) {
+            heap::free(dev->fw_bufs[i]);
+            dev->fw_bufs[i] = nullptr;
+        }
+    }
+}
+
 void release_bar(void* ctx) {
     auto* bar = static_cast<sdf_bar*>(ctx);
     bar->mapped = false;
@@ -292,6 +304,9 @@ void reset_device_slot(sdf_device& dev) {
         dev.dma_bufs[i] = {};
         dev.dma_buf_used[i] = false;
     }
+    for (size_t i = 0; i < sdf_device::kMaxFirmwareBufs; ++i) {
+        dev.fw_bufs[i] = nullptr;
+    }
     dev.nic.registered = false;
     dev.nic.ops = {};
     dev.nic.drv_ctx = nullptr;
@@ -322,9 +337,9 @@ bool host_start(sdf_device& dev, const sdf_driver_t& drv, const pci::DeviceInfo&
         return false;
     }
 
-    bool ok = true;
+    bool ok = dev.acquired.push("firmware", &release_all_firmwares, &dev);
     // Stage 2: DMA context (creates per-device IOMMU domain when translating).
-    if ((drv.capabilities & SDF_CAP_DMA) != 0) {
+    if (ok && (drv.capabilities & SDF_CAP_DMA) != 0) {
         ok = !stage_failed(&drv, 2, "dma") && dev.dma.initialize(pci_dev, &host_dma_fault, &dev);
         if (ok) {
             ok = dev.acquired.push("dma", &release_dma_context, &dev);
@@ -729,18 +744,19 @@ uint8_t sdf_bar_read8(sdf_bar_t* bar, uint64_t offset) {
 }
 
 uint16_t sdf_bar_read16(sdf_bar_t* bar, uint64_t offset) {
-    if (bar == nullptr || !bar->mapped || offset + 2 > bar->length) return 0xffffu;
+    if (bar == nullptr || !bar->mapped || offset > bar->length || bar->length - offset < 2) return 0xffffu;
     if (bar->io_space) return in16(static_cast<uint16_t>(bar->io_base + offset));
     return *reinterpret_cast<volatile uint16_t*>(bar->mmio_base + offset);
 }
 
 uint32_t sdf_bar_read32(sdf_bar_t* bar, uint64_t offset) {
-    if (bar == nullptr || !bar->mapped || offset + 4 > bar->length) return 0xffffffffu;
+    if (bar == nullptr || !bar->mapped || offset > bar->length || bar->length - offset < 4) return 0xffffffffu;
     if (bar->io_space) return in32(static_cast<uint16_t>(bar->io_base + offset));
     return *reinterpret_cast<volatile uint32_t*>(bar->mmio_base + offset);
 }
 
 uint64_t sdf_bar_read64(sdf_bar_t* bar, uint64_t offset) {
+    if (bar == nullptr || !bar->mapped || offset > bar->length || bar->length - offset < 8) return ~0ull;
     const uint64_t lo = sdf_bar_read32(bar, offset);
     const uint64_t hi = sdf_bar_read32(bar, offset + 4);
     return lo | (hi << 32);
@@ -756,7 +772,7 @@ void sdf_bar_write8(sdf_bar_t* bar, uint64_t offset, uint8_t value) {
 }
 
 void sdf_bar_write16(sdf_bar_t* bar, uint64_t offset, uint16_t value) {
-    if (bar == nullptr || !bar->mapped || offset + 2 > bar->length) return;
+    if (bar == nullptr || !bar->mapped || offset > bar->length || bar->length - offset < 2) return;
     if (bar->io_space) {
         out16(static_cast<uint16_t>(bar->io_base + offset), value);
     } else {
@@ -765,7 +781,7 @@ void sdf_bar_write16(sdf_bar_t* bar, uint64_t offset, uint16_t value) {
 }
 
 void sdf_bar_write32(sdf_bar_t* bar, uint64_t offset, uint32_t value) {
-    if (bar == nullptr || !bar->mapped || offset + 4 > bar->length) return;
+    if (bar == nullptr || !bar->mapped || offset > bar->length || bar->length - offset < 4) return;
     if (bar->io_space) {
         out32(static_cast<uint16_t>(bar->io_base + offset), value);
     } else {
@@ -774,6 +790,7 @@ void sdf_bar_write32(sdf_bar_t* bar, uint64_t offset, uint32_t value) {
 }
 
 void sdf_bar_write64(sdf_bar_t* bar, uint64_t offset, uint64_t value) {
+    if (bar == nullptr || !bar->mapped || offset > bar->length || bar->length - offset < 8) return;
     sdf_bar_write32(bar, offset, static_cast<uint32_t>(value));
     sdf_bar_write32(bar, offset + 4, static_cast<uint32_t>(value >> 32));
 }
@@ -1015,8 +1032,23 @@ sdf_status_t sdf_firmware_load(sdf_device_t* dev, const char* name, sdf_firmware
         return SDF_ERR_INVALID;
     }
     memset(out, 0, sizeof(*out));
+    // SDF_CAP_FIRMWARE is userland-only (SDF_CAPS_USERLAND_ONLY) so a TKD
+    // never performs synchronous multi-megabyte disk reads under the BKL.
+    if (dev->driver == nullptr || (dev->driver->capabilities & SDF_CAP_FIRMWARE) == 0) {
+        return SDF_ERR_UNSUPPORTED;
+    }
     if (!vfs::ready()) {
         return SDF_ERR_AGAIN;
+    }
+    size_t fw_slot = sdf_device::kMaxFirmwareBufs;
+    for (size_t i = 0; i < sdf_device::kMaxFirmwareBufs; ++i) {
+        if (dev->fw_bufs[i] == nullptr) {
+            fw_slot = i;
+            break;
+        }
+    }
+    if (fw_slot == sdf_device::kMaxFirmwareBufs) {
+        return SDF_ERR_NO_MEMORY;
     }
     char path[96] = "/system/firmware/";
     const size_t prefix = 17;
@@ -1027,9 +1059,22 @@ sdf_status_t sdf_firmware_load(sdf_device_t* dev, const char* name, sdf_firmware
     }
     path[prefix + n] = '\0';
 
+    // Refuse symlinks and non-regular nodes under /system/firmware/.
+    const vfs::Vnode* meta = nullptr;
+    if (vfs::lookup_nofollow(cred::system(), path, meta) != 0 || meta == nullptr) {
+        return SDF_ERR_NOT_FOUND;
+    }
+    if (meta->type != vfs::NodeType::file || meta->backend == vfs::Backend::device) {
+        return SDF_ERR_INVALID;
+    }
+
     vfs::Vnode* node = nullptr;
     if (vfs::open(cred::system(), path, SAVANXP_OPEN_READ, 0, node) != 0 || node == nullptr) {
         return SDF_ERR_NOT_FOUND;
+    }
+    if (node->type != vfs::NodeType::file || node->backend == vfs::Backend::device) {
+        vfs::release(*node);
+        return SDF_ERR_INVALID;
     }
     constexpr size_t kMaxFirmwareBytes = 4u * 1024u * 1024u;
     if (node->size == 0 || node->size > kMaxFirmwareBytes) {
@@ -1052,15 +1097,24 @@ sdf_status_t sdf_firmware_load(sdf_device_t* dev, const char* name, sdf_firmware
         got += xfer.length;
     }
     vfs::release(*node);
+    dev->fw_bufs[fw_slot] = buf;
     out->data = buf;
     out->size = got;
     out->_host_ptr = buf;
     return SDF_OK;
 }
 
-void sdf_firmware_free(sdf_device_t*, sdf_firmware_t* fw) {
+void sdf_firmware_free(sdf_device_t* dev, sdf_firmware_t* fw) {
     if (fw == nullptr) return;
     if (fw->_host_ptr != nullptr) {
+        if (dev != nullptr) {
+            for (size_t i = 0; i < sdf_device::kMaxFirmwareBufs; ++i) {
+                if (dev->fw_bufs[i] == fw->_host_ptr) {
+                    dev->fw_bufs[i] = nullptr;
+                    break;
+                }
+            }
+        }
         heap::free(fw->_host_ptr);
     }
     memset(fw, 0, sizeof(*fw));

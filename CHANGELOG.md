@@ -8,12 +8,12 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
-- **Device management control actions (`SXN_SYS_DEVICE_MANAGE`, D6):** privileged `sxn_device_manage` supports
-  runtime rescan, disable, enable, restart and eject with boot-path and holder protection (`lifecycle::control_device`);
-  Device Manager adds "Scan for hardware changes" and displays `SXN_DEVICE_REASON_DISABLED`.
-- **Plug and Play matching, surprise removal and device event notifications (D5):** `pnp::DriverRegistry` (specificity
-  matching with tie refusal), `pnp::RemovalTracker` and `lifecycle::request_remove` (orderly vs surprise removal with
-  `Holder::handle`), and generation-based `SXN_SYS_DEVICE_EVENTS` (`sxn_device_events`) with overflow detection. Host test `pnp-test`.
+- **Device management control actions (`SXN_SYS_DEVICE_MANAGE`, D6):** `sxn_device_manage` supports runtime rescan
+  and privileged (`uid=0`) disable, enable, restart and eject with boot-path and holder protection
+  (`lifecycle::control_device`); Device Manager adds "Scan for hardware changes" and displays disabled/gave-up reasons.
+- **Plug and Play rules and device event notifications (D5):** generation-based `SXN_SYS_DEVICE_EVENTS`
+  (`sxn_device_events`, `pnp::EventRing`) with overflow detection, plus pure matching/removal rules
+  (`pnp::DriverRegistry`, `pnp::RemovalTracker`, `lifecycle::request_remove`; host test `pnp-test`; kernel probe and VFS handle wiring pending).
 - **SDF driver promotion and qualification gates (F5):** `cmake/Drivers.cmake` defines declarative TKD and IUD driver
   lists; `SDF_TKD_FORBIDDEN_CAPS` and `SDF_ASSERT_TKD_ELIGIBLE` enforce kernel-host eligibility at compile time and
   runtime (`sdf_host::driver_supported`). Host test `sdf-qualification-test` verifies gating and 20-cycle zero-leak start/stop/recover.
@@ -22,10 +22,11 @@ changes not released yet; each released version has its own file in
   let confined USB IUDs claim unclaimed interfaces and run control/bulk/interrupt transfers. Host test `sdf-f4-test`.
 - **Intel VT-d IOMMU driver (`vt_d::`, M5):** drives Intel DMAR units with 39/48-bit second-level page tables,
   per-device domains, queued invalidation, fault recording and interrupt remapping (`iommu::format_msi`,
-  `iommu::format_ioapic_rte`). Host test `vt-d-tables-test`; scenarios `iommu-intel-on`, `iud-rtl8139-confined-intel`.
-- **IUD supervision, containment and automatic recovery (F3):** `driverd` restarts crashed or faulted IUD hosts with
-  backoff and gives up after 5 rapid failures (`SXN_DEVICE_REASON_HOST_GAVE_UP`, shown in Device Manager); the kernel
-  enforces a 500 ms masked-INTx deadline (`iud::tick`) and contains AMD-Vi DMA faults without rebooting. Scenarios `iud-f3-soak20`, `iud-f3-soak20-confined`, `iud-f3-giveup`, `iud-f3-dma-fault`, `iud-f3-irq-timeout`.
+  `iommu::format_ioapic_rte`). Host test `vt-d-tables-test`; scenarios `iommu-intel-on`, `iommu-rtl8139-fault-intel`, `iud-rtl8139-confined-intel`.
+- **IUD supervision, containment and automatic recovery (F3):** `driverd` launches hosts under an unprivileged identity,
+  restarts crashed or faulted IUD hosts with exponential backoff and gives up after 5 rapid failures
+  (`SXN_DEVICE_REASON_HOST_GAVE_UP`); the kernel enforces a 500 ms masked-INTx deadline (`iud::tick`) and contains
+  AMD-Vi and Intel VT-d DMA faults without rebooting. Scenarios `iud-f3-soak20`, `iud-f3-soak20-confined`, `iud-f3-soak20-confined-intel`, `iud-f3-giveup`, `iud-f3-dma-fault`, `iud-f3-dma-fault-intel`, `iud-f3-irq-timeout`.
 - **Isolated Userland Drivers (IUDs), `driverd` and the Sx device surface (F2):** `SXN_SYS_DEVICE_CLAIM`..`POLICY`,
   kernel teardown on handle close, non-blocking NIC proxy (`nic::unbind`), SDF user host (`system/sdf/sdf_user_host.c`),
   and `/system/driverd.sxe` launching `/system/iud_rtl8139.sxe` (confined with AMD-Vi or unconfined; refused under `require-confinement`). Scenarios `iud-rtl8139-unconfined`, `iud-rtl8139-confined`, `iud-rtl8139-refused`.

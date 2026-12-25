@@ -102,6 +102,9 @@ size_t build_segments(uint64_t base_address, uint64_t length, const Constraints&
         if (count >= limit) {
             return 0;
         }
+        if ((current & (constraints.alignment - 1)) != 0) {
+            return 0;
+        }
         uint64_t chunk = remaining;
         if (constraints.max_segment_bytes != 0 && chunk > constraints.max_segment_bytes) {
             chunk = constraints.max_segment_bytes;

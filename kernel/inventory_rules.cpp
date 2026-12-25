@@ -169,6 +169,9 @@ bool claim_allowed(const char* holder, uint32_t state, const char* claimant) {
     if (claimant == nullptr || claimant[0] == 0) {
         return false;
     }
+    if (state == SXN_DEVICE_DISABLED || state == SXN_DEVICE_REMOVED) {
+        return false;
+    }
     if (holder == nullptr || holder[0] == 0 || state == SXN_DEVICE_UNBOUND) {
         return true;
     }

@@ -67,7 +67,7 @@ constexpr uint32_t kDeviceCount = 65536;
 constexpr int kFirstOwnDomain = 2;
 constexpr uint64_t kWaitMs = 1000;
 constexpr uint32_t kMaxInterruptDestination = 254;
-constexpr uint64_t kUnitWindowBytes = 4096;
+constexpr uint64_t kUnitWindowBytes = 16 * 1024;
 
 struct UnitState {
     volatile uint8_t* registers;
@@ -96,11 +96,13 @@ struct IrteSlot {
     bool level;
 };
 
+const Report* g_report = nullptr;
 UnitState g_units[iommu_tables::kMaxUnits];
 size_t g_unit_count = 0;
 bool g_running = false;
 unsigned g_levels = kLevels39;
 bool g_allow_2m = false;
+size_t g_max_domains = kMaxDomains;
 
 DomainState g_domains[kMaxDomains];
 uint8_t g_owner[kDeviceCount];
@@ -352,14 +354,35 @@ bool set_device_domain(uint16_t requester, int slot) {
         g_bus_context[bus] = static_cast<uint64_t*>(virt);
         uint64_t re[2] = {};
         root_entry(phys, re);
-        g_root_table[bus * 2] = re[0];
         g_root_table[bus * 2 + 1] = re[1];
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        g_root_table[bus * 2] = re[0];
     }
     uint64_t ce[2] = {};
     context_entry(g_domains[slot].root, domain_id(slot), g_levels, ce);
-    g_bus_context[bus][devfn * 2] = ce[0];
+    // VT-d Spec 6.5.3.3: when translation is active, clear P=0 and invalidate
+    // context-cache + IOTLB before installing the new {DID, SLPTPTR} pair so
+    // hardware never observes a torn {new_root, old_did} entry.
+    if (g_running) {
+        g_bus_context[bus][devfn * 2] = 0;
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        (void)flush_context_and_iotlb_all();
+    }
     g_bus_context[bus][devfn * 2 + 1] = ce[1];
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    g_bus_context[bus][devfn * 2] = ce[0];
     g_owner[requester] = static_cast<uint8_t>(slot);
+    return true;
+}
+
+bool move_group(const iommu_tables::Group& group, int slot) {
+    for (size_t i = 0; i < group.range_count; ++i) {
+        for (uint32_t device = group.ranges[i].first; device <= group.ranges[i].last; ++device) {
+            if (!set_device_domain(static_cast<uint16_t>(device), slot)) {
+                return false;
+            }
+        }
+    }
     return true;
 }
 
@@ -440,11 +463,18 @@ bool start(const Report& report, volatile uint8_t* const* registers, const boot:
     if (report.unit_count == 0) {
         return false;
     }
+    g_report = &report;
     g_unit_count = report.unit_count;
-    g_levels = kLevels48;
+    uint64_t common_sagaw = kCapSagaw39 | kCapSagaw48;
     g_allow_2m = true;
+    size_t hw_domain_cap = kMaxDomains;
 
     for (size_t i = 0; i < g_unit_count; ++i) {
+        if (report.units[i].segment != 0) {
+            console::printf("iommu: unit %u is on PCI segment %u (only segment 0 supported); VT-d stays off\n",
+                static_cast<unsigned>(i), static_cast<unsigned>(report.units[i].segment));
+            return false;
+        }
         if (registers[i] == nullptr) {
             console::printf("iommu: unit %u registers are not mapped; VT-d stays off\n", static_cast<unsigned>(i));
             return false;
@@ -462,18 +492,31 @@ bool start(const Report& report, volatile uint8_t* const* registers, const boot:
             console::printf("iommu: unit %u lacks queued invalidation; VT-d stays off\n", static_cast<unsigned>(i));
             return false;
         }
-        if ((u.cap & kCapSagaw48) == 0) {
-            if ((u.cap & kCapSagaw39) == 0) {
-                console::printf("iommu: unit %u supports neither 39-bit nor 48-bit tables; VT-d stays off\n",
-                    static_cast<unsigned>(i));
-                return false;
-            }
-            g_levels = kLevels39;
+        common_sagaw &= (u.cap & (kCapSagaw39 | kCapSagaw48));
+        const unsigned nd = static_cast<unsigned>(u.cap & 0x7u);
+        const size_t unit_domains = 1u << (4u + 2u * nd);
+        // domain_id(slot) == slot + 1, so usable slots < unit_domains - 1.
+        const size_t usable_slots = unit_domains > 1 ? unit_domains - 1 : 0;
+        if (usable_slots < hw_domain_cap) {
+            hw_domain_cap = usable_slots;
         }
         if ((u.cap & kCapSllps2m) == 0) {
             g_allow_2m = false;
         }
     }
+    if ((common_sagaw & kCapSagaw48) != 0) {
+        g_levels = kLevels48;
+    } else if ((common_sagaw & kCapSagaw39) != 0) {
+        g_levels = kLevels39;
+    } else {
+        console::printf("iommu: VT-d units share neither 39-bit nor 48-bit page tables; VT-d stays off\n");
+        return false;
+    }
+    if (hw_domain_cap <= static_cast<size_t>(kFirstOwnDomain)) {
+        console::printf("iommu: VT-d CAP.ND provides too few domains; VT-d stays off\n");
+        return false;
+    }
+    g_max_domains = hw_domain_cap;
 
     // Allocate shared completion page, root table, identity context table,
     // identity domain and blocked domain.
@@ -646,11 +689,7 @@ void drain_events() {
     for (size_t u = 0; u < g_unit_count; ++u) {
         UnitState& unit = g_units[u];
         const uint32_t fsts = read32(unit, kFsts);
-        if ((fsts & kFstsPfo) != 0) {
-            ++g_overflow_count;
-            console::printf("iommu: unit %u fault log overflowed\n", static_cast<unsigned>(u));
-            write32(unit, kFsts, kFstsPfo);
-        }
+        const bool had_overflow = (fsts & kFstsPfo) != 0;
         for (uint32_t i = 0; i < unit.frr_count; ++i) {
             const uint32_t off = unit.frr_offset + i * 16;
             if (off + 16 > kUnitWindowBytes) {
@@ -681,11 +720,18 @@ void drain_events() {
                     fault.write ? "write" : "read",
                     static_cast<unsigned>(domain_id(owner)),
                     fault_reason_name(fault.reason));
-                if (owner >= kFirstOwnDomain && owner < static_cast<int>(kMaxDomains) &&
+                if (owner >= kFirstOwnDomain && owner < static_cast<int>(g_max_domains) &&
                     g_domains[owner].used && g_domains[owner].handler != nullptr) {
                     g_domains[owner].handler(g_domains[owner].context, fault.source_id, fault.address, fault.write);
                 }
             }
+        }
+        // VT-d Spec 7.2.1: clear FSTS.PFO only AFTER draining FRCD_REG[i].F
+        // so hardware does not immediately re-overflow into full registers.
+        if (had_overflow) {
+            ++g_overflow_count;
+            console::printf("iommu: unit %u fault log overflowed\n", static_cast<unsigned>(u));
+            write32(unit, kFsts, kFstsPfo);
         }
     }
 }
@@ -720,7 +766,7 @@ int create_domain(FaultHandler handler, void* context) {
     if (!g_running) {
         return -1;
     }
-    for (int slot = kFirstOwnDomain; slot < static_cast<int>(kMaxDomains); ++slot) {
+    for (int slot = kFirstOwnDomain; slot < static_cast<int>(g_max_domains); ++slot) {
         if (!g_domains[slot].used) {
             const uint64_t root = allocate_table_page(nullptr);
             if (root == 0) {
@@ -734,7 +780,7 @@ int create_domain(FaultHandler handler, void* context) {
 }
 
 void destroy_domain(int domain) {
-    if (!g_running || domain < kFirstOwnDomain || domain >= static_cast<int>(kMaxDomains) ||
+    if (!g_running || domain < kFirstOwnDomain || domain >= static_cast<int>(g_max_domains) ||
         !g_domains[domain].used) {
         return;
     }
@@ -755,15 +801,23 @@ void destroy_domain(int domain) {
 }
 
 bool attach(int domain, uint16_t requester) {
-    if (!g_running || domain < kFirstOwnDomain || domain >= static_cast<int>(kMaxDomains) ||
-        !g_domains[domain].used) {
+    if (!g_running || g_report == nullptr || domain < kFirstOwnDomain ||
+        domain >= static_cast<int>(g_max_domains) || !g_domains[domain].used) {
         return false;
     }
-    const int current = g_owner[requester];
-    if (current >= kFirstOwnDomain && current != domain) {
+    iommu_tables::Group group = {};
+    if (!iommu_tables::isolation_group(*g_report, requester, group)) {
         return false;
     }
-    if (!set_device_domain(requester, domain)) {
+    for (size_t i = 0; i < group.range_count; ++i) {
+        for (uint32_t device = group.ranges[i].first; device <= group.ranges[i].last; ++device) {
+            const int current = g_owner[device];
+            if (current >= kFirstOwnDomain && current != domain) {
+                return false;
+            }
+        }
+    }
+    if (!move_group(group, domain)) {
         return false;
     }
     return flush_context_and_iotlb_all();
@@ -773,7 +827,15 @@ void block(uint16_t requester) {
     if (!g_running) {
         return;
     }
-    if (set_device_domain(requester, kBlockedDomain)) {
+    iommu_tables::Group group = {};
+    if (g_report == nullptr || !iommu_tables::isolation_group(*g_report, requester, group)) {
+        group.range_count = 0;
+        group.ranges[group.range_count++] = {requester, requester};
+        if (group.alias != requester) {
+            group.ranges[group.range_count++] = {group.alias, group.alias};
+        }
+    }
+    if (move_group(group, kBlockedDomain)) {
         (void)flush_context_and_iotlb_all();
     }
 }
@@ -783,7 +845,7 @@ int domain_of(uint16_t requester) {
 }
 
 bool map(int domain, uint64_t device_address, uint64_t physical, uint64_t bytes, uint64_t access) {
-    if (!g_running || domain < kFirstOwnDomain || domain >= static_cast<int>(kMaxDomains) ||
+    if (!g_running || domain < kFirstOwnDomain || domain >= static_cast<int>(g_max_domains) ||
         !g_domains[domain].used) {
         return false;
     }
@@ -795,7 +857,7 @@ bool map(int domain, uint64_t device_address, uint64_t physical, uint64_t bytes,
 }
 
 bool unmap(int domain, uint64_t device_address, uint64_t bytes) {
-    if (!g_running || domain < kFirstOwnDomain || domain >= static_cast<int>(kMaxDomains) ||
+    if (!g_running || domain < kFirstOwnDomain || domain >= static_cast<int>(g_max_domains) ||
         !g_domains[domain].used) {
         return false;
     }

@@ -232,10 +232,12 @@ const SemaphoreObject* as_semaphore(const Header* object);
 EventObject* create_event(bool manual_reset, bool initial_state);
 TimerObject* create_timer(bool manual_reset);
 SectionObject* create_section(uint64_t size_bytes, uint32_t access_mask);
-// Section backed by externally owned contiguous physical pages (DMA buffer or
-// MMIO BAR). destroy_section() does not free the pages; never executable.
+// Section backed by contiguous physical pages (DMA buffer, shared ring, or
+// MMIO BAR). When `own_pages` is false (MMIO), destroy_section() does not free
+// the pages; when `own_pages` is true (RAM), destroy_section() frees them once
+// all handles, views and TLB shootdowns have completed. Never executable.
 SectionObject* create_external_section(uint64_t physical_base, uint64_t page_count,
-    uint32_t access_mask, bool uncached);
+    uint32_t access_mask, bool uncached, bool own_pages = false);
 // Devuelve una seccion respaldada por el archivo, REUSANDO la existente si ya
 // hay una para ese inode. Devuelve nullptr solo si no se pudo crear ninguna.
 // No deja referencia puesta, igual que create_section: la que instala el handle

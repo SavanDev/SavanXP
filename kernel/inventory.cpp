@@ -41,7 +41,8 @@ constexpr size_t kMaxPlatform = 8;
 bool g_ready = false;
 uint32_t g_next_id = 1;
 uint32_t g_root_id = 0;
-uint32_t g_generation = 1;
+uint64_t g_generation = 1;
+pnp::EventRing g_event_ring;
 size_t g_pci_count = 0;
 PciBinding g_pci[inventory::kMaxPciNodes] = {};
 Platform g_platform[kMaxPlatform] = {};
@@ -123,10 +124,15 @@ PciBinding* binding_of(const pci::DeviceInfo& device) {
     return nullptr;
 }
 
-void set_state(PciBinding& binding, uint32_t state, uint32_t reason) {
+void set_state_event(PciBinding& binding, uint32_t state, uint32_t reason, uint32_t event_kind) {
     binding.state = state;
     binding.reason = reason;
-    inventory::changed();
+    ++g_generation;
+    g_event_ring.push(g_generation, binding.id, event_kind, state, reason);
+}
+
+void set_state(PciBinding& binding, uint32_t state, uint32_t reason) {
+    set_state_event(binding, state, reason, SXN_DEVICE_EVENT_CHANGED);
 }
 
 void describe_pci(inventory::Sink& sink) {
@@ -264,8 +270,6 @@ uint32_t allocate_id() {
 uint32_t root_id() {
     return g_root_id;
 }
-
-pnp::EventRing g_event_ring;
 
 void changed() {
     ++g_generation;
@@ -431,18 +435,26 @@ void pci_failed(const pci::DeviceInfo& device) {
 
 void pci_removed(const pci::DeviceInfo& device) {
     if (PciBinding* binding = binding_of(device)) {
-        set_state(*binding, SXN_DEVICE_REMOVED, SXN_DEVICE_REASON_NONE);
-        g_event_ring.push(g_generation, binding->id, SXN_DEVICE_EVENT_REMOVED,
-            SXN_DEVICE_REMOVED, SXN_DEVICE_REASON_NONE);
+        set_state_event(*binding, SXN_DEVICE_REMOVED, SXN_DEVICE_REASON_NONE, SXN_DEVICE_EVENT_REMOVED);
     }
 }
 
-void pci_disabled(const pci::DeviceInfo& device) {
+void pci_disabled(const pci::DeviceInfo& device, const char* driver) {
     if (PciBinding* binding = binding_of(device)) {
-        set_state(*binding, SXN_DEVICE_DISABLED, SXN_DEVICE_REASON_DISABLED);
-        g_event_ring.push(g_generation, binding->id, SXN_DEVICE_EVENT_STATE,
-            SXN_DEVICE_DISABLED, SXN_DEVICE_REASON_DISABLED);
+        if (driver != nullptr && driver[0] != 0) {
+            copy_text(binding->driver, sizeof(binding->driver), driver);
+        }
+        set_state_event(*binding, SXN_DEVICE_DISABLED, SXN_DEVICE_REASON_DISABLED, SXN_DEVICE_EVENT_STATE);
     }
+}
+
+bool pci_reenable(const pci::DeviceInfo& device) {
+    PciBinding* binding = binding_of(device);
+    if (binding == nullptr || binding->state != SXN_DEVICE_DISABLED) {
+        return false;
+    }
+    set_state_event(*binding, SXN_DEVICE_UNBOUND, SXN_DEVICE_REASON_NOT_CLAIMED, SXN_DEVICE_EVENT_STATE);
+    return true;
 }
 
 void pci_unsupported(const pci::DeviceInfo& device) {

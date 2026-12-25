@@ -152,6 +152,13 @@ void test_map_unmap(unsigned levels) {
     CHECK(d.lookup(levels, kRx + 4096, vt_d::kWrite) == ~0ull);
     CHECK(vt_d::unmap_pages(d.source, d.root, levels, kRx + 4096, 2 * 4096) == 0);
 
+    // 2 MiB superpage collision: map_pages/unmap_pages must not corrupt a 2 MiB leaf.
+    CHECK(vt_d::map_identity(d.source, d.root, levels, 0x400000, 0x600000, true));
+    CHECK(d.lookup(levels, 0x400000, vt_d::kRead | vt_d::kWrite) == 0x400000);
+    CHECK(!vt_d::map_pages(d.source, d.root, levels, 0x401000, 0x9000000, 4096, vt_d::kRead));
+    CHECK(vt_d::unmap_pages(d.source, d.root, levels, 0x401000, 4096) == 0);
+    CHECK(d.lookup(levels, 0x401000, vt_d::kRead | vt_d::kWrite) == 0x401000);
+
     vt_d::free_tables(d.source, d.root, levels);
     CHECK(d.memory.live == 0);
 }

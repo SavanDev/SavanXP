@@ -52,6 +52,7 @@ struct ClaimBar {
 struct ClaimDmaSlot {
     bool used = false;
     dma::Buffer buf = {};
+    object::SectionObject* section = nullptr;
 };
 
 } // namespace
@@ -82,7 +83,7 @@ struct ClaimObject {
 
     // Optional NIC class proxy state.
     bool nic_attached = false;
-    memory::PageAllocation nic_ring_pages = {};
+    object::SectionObject* nic_ring_section = nullptr;
     sxn_nic_ring* nic_ring = nullptr;
     object::EventObject* nic_tx_event = nullptr;
 };
@@ -317,27 +318,6 @@ void destroy_claim(object::Header* header) {
         return;
     }
 
-    // 1. Detach NIC proxy first so net:: stops submitting frames.
-    if (claim->nic_attached) {
-        if (g_nic_claim == claim) {
-            net::interface_lost();
-            (void)nic::unbind(kProxyDriver);
-            g_nic_claim = nullptr;
-        }
-        (void)inventory::pci_unreference(claim->pci, lifecycle::Holder::session);
-        if (claim->nic_tx_event != nullptr) {
-            object::Header* ev = &claim->nic_tx_event->header;
-            object::release(ev);
-            claim->nic_tx_event = nullptr;
-        }
-        if (claim->nic_ring_pages.physical_address != 0) {
-            (void)memory::free_allocation(claim->nic_ring_pages);
-            claim->nic_ring_pages = {};
-            claim->nic_ring = nullptr;
-        }
-        claim->nic_attached = false;
-    }
-
     if (claim->is_usb) {
         usb::client::release_interface(claim->usb_claim);
         const uint8_t saved_slot = claim->slot_index;
@@ -346,29 +326,27 @@ void destroy_claim(object::Header* header) {
         return;
     }
 
+    // 1. Detach NIC proxy first so net:: stops submitting frames.
+    nic_detach(*claim);
+
     // 2. Mask and unroute IRQ.
     const uint16_t cmd = pci::read_config_u16(claim->pci.bus, claim->pci.slot, claim->pci.function, kPciCommandOffset);
     pci::write_config_u16(claim->pci.bus, claim->pci.slot, claim->pci.function, kPciCommandOffset,
         static_cast<uint16_t>((cmd & ~kPciCommandBusMaster) | kPciCommandIntxDisable));
-    if (claim->irq_active) {
-        (void)ioapic::unroute_gsi(claim->irq_gsi, kIrqTrampolines[claim->slot_index]);
-        claim->irq_active = false;
-        claim->irq_gsi = 0;
-        claim->irq_vector = 0;
-    }
-    if (claim->irq_event != nullptr) {
-        object::Header* ev = &claim->irq_event->header;
-        object::release(ev);
-        claim->irq_event = nullptr;
-    }
+    irq_detach(*claim);
 
-    // 3. Block device in IOMMU before freeing any DMA pages, then destroy domain.
+    // 3. Block device in IOMMU before releasing any DMA section references, then destroy domain.
     if (claim->dma.isolated()) {
         iommu::block(claim->pci);
     }
     for (ClaimDmaSlot& slot : claim->dma_slots) {
         if (slot.used) {
-            claim->dma.free(slot.buf);
+            claim->dma.free(slot.buf, /*release_pages=*/false);
+            if (slot.section != nullptr) {
+                object::Header* sec_h = &slot.section->header;
+                object::release(sec_h);
+                slot.section = nullptr;
+            }
             slot.used = false;
         }
     }
@@ -473,10 +451,12 @@ int create_claim(const sxn_device_claim_request& req, ClaimObject*& out_claim, s
         return sx::negative_error(SX_EINVAL);
     }
 
-    pci::DeviceInfo pci_dev = {};
-    const bool is_pci = (req.flags & SXN_DEVICE_CLAIM_USB) == 0 &&
-        inventory::pci_device_by_id(req.instance_id, pci_dev);
-    if (!is_pci) {
+    constexpr uint32_t kKnownClaimFlags = SXN_DEVICE_CLAIM_REQUIRE_CONFINED | SXN_DEVICE_CLAIM_USB;
+    if ((req.flags & ~kKnownClaimFlags) != 0) {
+        return sx::negative_error(SX_EINVAL);
+    }
+
+    if ((req.flags & SXN_DEVICE_CLAIM_USB) != 0) {
         // USB interface claim (F4): no IOMMU needed because the host controller
         // TKD owns DMA, so a USB IUD is always confined.
         ClaimObject* slot = nullptr;
@@ -510,6 +490,11 @@ int create_claim(const sxn_device_claim_request& req, ClaimObject*& out_claim, s
         out_info.isolation_mode = SXN_DEVICE_MODE_CONFINED;
         out_claim = slot;
         return 0;
+    }
+
+    pci::DeviceInfo pci_dev = {};
+    if (!inventory::pci_device_by_id(req.instance_id, pci_dev)) {
+        return sx::negative_error(SX_ENOENT);
     }
 
     const bool can_confine = iommu::translating() && iommu::remapping_interrupts();
@@ -582,6 +567,9 @@ int create_claim(const sxn_device_claim_request& req, ClaimObject*& out_claim, s
 }
 
 int config_op(ClaimObject& claim, uint32_t op, uint32_t offset, uint64_t& value_inout) {
+    if (claim.is_usb) {
+        return sx::negative_error(SX_ENODEV);
+    }
     if (!claim.in_use || claim.faulted) {
         return sx::negative_error(SX_EIO);
     }
@@ -625,6 +613,11 @@ int config_op(ClaimObject& claim, uint32_t op, uint32_t offset, uint64_t& value_
         value_inout = (cmd & kPciCommandBusMaster) != 0 ? 1u : 0u;
         return 0;
     }
+    case SXN_DEVICE_CFG_GET_BDF:
+        value_inout = (static_cast<uint64_t>(claim.pci.bus) << 16) |
+            (static_cast<uint64_t>(claim.pci.slot) << 8) |
+            static_cast<uint64_t>(claim.pci.function);
+        return 0;
     default:
         return sx::negative_error(SX_EINVAL);
     }
@@ -633,6 +626,9 @@ int config_op(ClaimObject& claim, uint32_t op, uint32_t offset, uint64_t& value_
 int bar_map(ClaimObject& claim, uint32_t bar_index, bool& is_io, uint64_t& length,
     object::SectionObject*& out_mmio_section) {
     out_mmio_section = nullptr;
+    if (claim.is_usb) {
+        return sx::negative_error(SX_ENODEV);
+    }
     if (!claim.in_use || claim.faulted || bar_index >= 6) {
         return sx::negative_error(SX_EINVAL);
     }
@@ -675,6 +671,9 @@ int bar_map(ClaimObject& claim, uint32_t bar_index, bool& is_io, uint64_t& lengt
 }
 
 int port_io(ClaimObject& claim, sxn_device_port_io& io) {
+    if (claim.is_usb) {
+        return sx::negative_error(SX_ENODEV);
+    }
     if (!claim.in_use || claim.faulted || io.bar_index >= 6) {
         return sx::negative_error(SX_EINVAL);
     }
@@ -682,30 +681,44 @@ int port_io(ClaimObject& claim, sxn_device_port_io& io) {
     if (!bar.mapped || !bar.io_space) {
         return sx::negative_error(SX_EINVAL);
     }
+    uint64_t width = 0;
+    switch (io.op) {
+    case SXN_DEVICE_PORT_READ8:
+    case SXN_DEVICE_PORT_WRITE8:
+        width = 1;
+        break;
+    case SXN_DEVICE_PORT_READ16:
+    case SXN_DEVICE_PORT_WRITE16:
+        width = 2;
+        break;
+    case SXN_DEVICE_PORT_READ32:
+    case SXN_DEVICE_PORT_WRITE32:
+        width = 4;
+        break;
+    default:
+        return sx::negative_error(SX_EINVAL);
+    }
+    if (io.offset > bar.length || bar.length - io.offset < width) {
+        return sx::negative_error(SX_EINVAL);
+    }
     const uint16_t port = static_cast<uint16_t>(bar.io_base + io.offset);
     switch (io.op) {
     case SXN_DEVICE_PORT_READ8:
-        if (io.offset + 1 > bar.length) return sx::negative_error(SX_EINVAL);
         io.value = in8(port);
         return 0;
     case SXN_DEVICE_PORT_READ16:
-        if (io.offset + 2 > bar.length) return sx::negative_error(SX_EINVAL);
         io.value = in16(port);
         return 0;
     case SXN_DEVICE_PORT_READ32:
-        if (io.offset + 4 > bar.length) return sx::negative_error(SX_EINVAL);
         io.value = in32(port);
         return 0;
     case SXN_DEVICE_PORT_WRITE8:
-        if (io.offset + 1 > bar.length) return sx::negative_error(SX_EINVAL);
         out8(port, static_cast<uint8_t>(io.value));
         return 0;
     case SXN_DEVICE_PORT_WRITE16:
-        if (io.offset + 2 > bar.length) return sx::negative_error(SX_EINVAL);
         out16(port, static_cast<uint16_t>(io.value));
         return 0;
     case SXN_DEVICE_PORT_WRITE32:
-        if (io.offset + 4 > bar.length) return sx::negative_error(SX_EINVAL);
         out32(port, io.value);
         return 0;
     default:
@@ -715,6 +728,9 @@ int port_io(ClaimObject& claim, sxn_device_port_io& io) {
 
 int irq_create(ClaimObject& claim, uint32_t flags, object::EventObject*& out_event) {
     out_event = nullptr;
+    if (claim.is_usb) {
+        return sx::negative_error(SX_ENODEV);
+    }
     if (!claim.in_use || claim.faulted || claim.irq_active || (flags & 1u) == 0) {
         return sx::negative_error(SX_EINVAL);
     }
@@ -752,7 +768,28 @@ int irq_create(ClaimObject& claim, uint32_t flags, object::EventObject*& out_eve
     return 0;
 }
 
+void irq_detach(ClaimObject& claim) {
+    if (claim.irq_active) {
+        const uint16_t cmd = pci::read_config_u16(claim.pci.bus, claim.pci.slot, claim.pci.function, kPciCommandOffset);
+        pci::write_config_u16(claim.pci.bus, claim.pci.slot, claim.pci.function, kPciCommandOffset,
+            static_cast<uint16_t>(cmd | kPciCommandIntxDisable));
+        (void)ioapic::unroute_gsi(claim.irq_gsi, kIrqTrampolines[claim.slot_index]);
+        claim.irq_active = false;
+        claim.irq_gsi = 0;
+        claim.irq_vector = 0;
+        claim.irq_masked_since_ms = 0;
+    }
+    if (claim.irq_event != nullptr) {
+        object::Header* ev = &claim.irq_event->header;
+        object::release(ev);
+        claim.irq_event = nullptr;
+    }
+}
+
 int irq_rearm(ClaimObject& claim) {
+    if (claim.is_usb) {
+        return sx::negative_error(SX_ENODEV);
+    }
     if (!claim.in_use || claim.faulted || !claim.irq_active) {
         return sx::negative_error(SX_EINVAL);
     }
@@ -765,6 +802,9 @@ int irq_rearm(ClaimObject& claim) {
 
 int dma_alloc(ClaimObject& claim, sxn_device_dma_alloc& req, object::SectionObject*& out_section) {
     out_section = nullptr;
+    if (claim.is_usb) {
+        return sx::negative_error(SX_ENODEV);
+    }
     if (!claim.in_use || claim.faulted || req.bytes == 0) {
         return sx::negative_error(SX_EINVAL);
     }
@@ -793,15 +833,20 @@ int dma_alloc(ClaimObject& claim, sxn_device_dma_alloc& req, object::SectionObje
         return sx::negative_error(SX_ENOMEM);
     }
 
+    // Transfer physical page ownership to the section so pages are freed only
+    // in destroy_section() after all user views, handles, TLB shootdowns and
+    // this DMA slot's reference are gone.
     object::SectionObject* sec = object::create_external_section(buf.physical_address, buf.page_count,
-        object::access_read | object::access_write, /*uncached=*/false);
+        object::access_read | object::access_write, /*uncached=*/false, /*own_pages=*/true);
     if (sec == nullptr) {
         claim.dma.free(buf);
         return sx::negative_error(SX_ENOMEM);
     }
+    object::retain(&sec->header);
 
     claim.dma_slots[slot_idx].used = true;
     claim.dma_slots[slot_idx].buf = buf;
+    claim.dma_slots[slot_idx].section = sec;
     req.slot_id = static_cast<uint32_t>(slot_idx);
     req.device_address = buf.device_address;
     out_section = sec;
@@ -809,18 +854,53 @@ int dma_alloc(ClaimObject& claim, sxn_device_dma_alloc& req, object::SectionObje
 }
 
 int dma_free(ClaimObject& claim, uint32_t slot_id) {
+    if (claim.is_usb) {
+        return sx::negative_error(SX_ENODEV);
+    }
     if (!claim.in_use || slot_id >= kMaxDmaSlots || !claim.dma_slots[slot_id].used) {
         return sx::negative_error(SX_EINVAL);
     }
-    claim.dma.free(claim.dma_slots[slot_id].buf);
+    claim.dma.free(claim.dma_slots[slot_id].buf, /*release_pages=*/false);
+    if (claim.dma_slots[slot_id].section != nullptr) {
+        object::Header* sec_h = &claim.dma_slots[slot_id].section->header;
+        object::release(sec_h);
+        claim.dma_slots[slot_id].section = nullptr;
+    }
     claim.dma_slots[slot_id].used = false;
     return 0;
+}
+
+void nic_detach(ClaimObject& claim) {
+    if (!claim.nic_attached) {
+        return;
+    }
+    if (g_nic_claim == &claim) {
+        net::interface_lost();
+        (void)nic::unbind(kProxyDriver);
+        g_nic_claim = nullptr;
+    }
+    (void)inventory::pci_unreference(claim.pci, lifecycle::Holder::session);
+    if (claim.nic_tx_event != nullptr) {
+        object::Header* ev = &claim.nic_tx_event->header;
+        object::release(ev);
+        claim.nic_tx_event = nullptr;
+    }
+    claim.nic_ring = nullptr;
+    if (claim.nic_ring_section != nullptr) {
+        object::Header* sec_h = &claim.nic_ring_section->header;
+        object::release(sec_h);
+        claim.nic_ring_section = nullptr;
+    }
+    claim.nic_attached = false;
 }
 
 int nic_attach(ClaimObject& claim, object::SectionObject*& out_ring_section,
     object::EventObject*& out_tx_event) {
     out_ring_section = nullptr;
     out_tx_event = nullptr;
+    if (claim.is_usb) {
+        return sx::negative_error(SX_ENODEV);
+    }
     if (!claim.in_use || claim.faulted || claim.nic_attached || g_nic_claim != nullptr) {
         return sx::negative_error(SX_EBUSY);
     }
@@ -832,22 +912,25 @@ int nic_attach(ClaimObject& claim, object::SectionObject*& out_ring_section,
     }
     memset(alloc.virtual_address, 0, static_cast<size_t>(ring_pages * memory::kPageSize));
 
+    // Hand ownership of the ring pages to ring_sec so destroy_section() frees
+    // them only after both the claim and every user mapping/shootdown finish.
     object::SectionObject* ring_sec = object::create_external_section(alloc.physical_address, ring_pages,
-        object::access_read | object::access_write, /*uncached=*/false);
+        object::access_read | object::access_write, /*uncached=*/false, /*own_pages=*/true);
     if (ring_sec == nullptr) {
         (void)memory::free_allocation(alloc);
         return sx::negative_error(SX_ENOMEM);
     }
+    object::retain(&ring_sec->header);
 
     object::EventObject* tx_ev = object::create_event(/*manual_reset=*/false, /*initial_state=*/false);
     if (tx_ev == nullptr) {
-        ring_sec->header.destroy(&ring_sec->header);
-        (void)memory::free_allocation(alloc);
+        object::Header* sec_h = &ring_sec->header;
+        object::release(sec_h);
         return sx::negative_error(SX_ENOMEM);
     }
     object::retain(&tx_ev->header);
 
-    claim.nic_ring_pages = alloc;
+    claim.nic_ring_section = ring_sec;
     claim.nic_ring = static_cast<sxn_nic_ring*>(alloc.virtual_address);
     claim.nic_tx_event = tx_ev;
     claim.nic_attached = true;
@@ -859,10 +942,10 @@ int nic_attach(ClaimObject& claim, object::SectionObject*& out_ring_section,
         object::Header* ev_h = &tx_ev->header;
         object::release(ev_h);
         claim.nic_tx_event = nullptr;
-        ring_sec->header.destroy(&ring_sec->header);
-        (void)memory::free_allocation(alloc);
-        claim.nic_ring_pages = {};
         claim.nic_ring = nullptr;
+        object::Header* sec_h = &ring_sec->header;
+        object::release(sec_h);
+        claim.nic_ring_section = nullptr;
         return sx::negative_error(SX_EBUSY);
     }
 
@@ -873,6 +956,9 @@ int nic_attach(ClaimObject& claim, object::SectionObject*& out_ring_section,
 }
 
 int nic_notify(ClaimObject& claim, uint32_t) {
+    if (claim.is_usb) {
+        return sx::negative_error(SX_ENODEV);
+    }
     if (!claim.in_use || !claim.nic_attached || claim.nic_ring == nullptr) {
         return sx::negative_error(SX_EINVAL);
     }

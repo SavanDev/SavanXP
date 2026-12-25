@@ -16,12 +16,13 @@
 > state machine (`io::Queue`, `io::wait_for_request`, `Holder::request`/`callback`)
 > and draining stop (`lifecycle::request_stop_wait`), with host tests (`dma-test`,
 > `io-request-test`) and QEMU smokes (`dma-io-smoke`, `dma-io-iommu`).
-> **D5 core contracts landed 2026-12-25**: central PnP match registry with
-> tie refusal (`pnp::DriverRegistry`), orderly vs surprise removal state machine
-> with `Holder::handle` (`pnp::RemovalTracker`, `lifecycle::request_remove`),
-> and generation-based device change notifications (`pnp::EventRing`,
-> `SXN_SYS_DEVICE_EVENTS`, `sxn_device_events`), with host test `pnp-test` and
-> `native-test`/`usb-hotplug-smoke`.
+> **D5 core contracts landed 2026-12-25**: generation-based device change
+> notifications (`pnp::EventRing`, `SXN_SYS_DEVICE_EVENTS`, `sxn_device_events`)
+> and the pure PnP matching / removal rules (`pnp::DriverRegistry`,
+> `pnp::RemovalTracker`, `lifecycle::request_remove`) verified by host test
+> `pnp-test` and `native-test`/`usb-hotplug-smoke`. Wiring `DriverRegistry` into
+> kernel probes, `Subject::remove` into drivers, and `Holder::handle` into VFS
+> and device opens remains open.
 > **D6 management actions landed 2026-12-25**: privileged `SXN_SYS_DEVICE_MANAGE`
 > (`sxn_device_manage`: rescan, disable, enable, restart, eject) enforcing system
 > credentials, boot-path protection, and holder checks via `lifecycle::control_device`,
@@ -343,11 +344,14 @@ Unavailable operations have explicit capability/reason results.
   completion across normal completion, timeout, cancellation and removal,
   taking `lifecycle::Holder::request` and `Holder::callback` via
   `io::pci_device_hooks`. `io::wait_for_request` and
-  `lifecycle::request_stop_wait` release the kernel lock via
-  `smp::wait_for_interrupt()` while waiting. Host test `io-request-test`;
+  `lifecycle::request_stop_wait` sleep on the ring-0 stack via
+  `smp::wait_for_interrupt()`, releasing the kernel lock between interrupts and
+  re-acquiring it on each tick/IRQ to run `poll`. Host test `io-request-test`;
   QEMU smokes `dma-io-smoke` and `dma-io-iommu` (`dma-io-selftest`).
 - **Still open in D4:** migrating additional drivers and class-core queues
-  onto `dma::Context` and `io::Queue` as they are touched or before F1/D5.
+  onto `dma::Context` and `io::Queue` as they are touched or before F1/D5, and
+  recording KVM `smp-stats:`/`timer-stats:` measurements for long device-path
+  waits.
 
 From D3 it takes two pieces of
 the references ([References](../../kernel/DRIVER_LIFECYCLE.md#references)):
@@ -384,21 +388,21 @@ tests retain their guarantees.
 
 ## D5 — general Plug and Play and safe removal
 
-**Core contracts landed 2026-12-25; builds on D3/D4 and VFS lifetime/removal contracts.**
-- **Central binding and removal (`include/kernel/pnp_rules.hpp`, `kernel/pnp_rules.cpp`):**
-  `pnp::DriverRegistry` matches PCI instances by specificity (exact vendor/device >
-  class/subclass/prog-if > class) with priority tie-break and explicit refusal on
-  ties (`MatchStatus::ambiguous`); `pnp::RemovalTracker` enforces orderly removal
-  (refuses while `Holder::handle`/`session`/`request` is held, flushes when quiet)
-  and surprise removal (never flushes absent hardware, blocks new opens immediately,
-  releases resources once the final holder drops); `lifecycle::request_remove`
-  and `inventory::pci_removed` wire surprise removal into the lifecycle contracts.
+**Core rules and event ring landed 2026-12-25; kernel probe and VFS handle wiring remains open.**
+- **Pure PnP rules (`include/kernel/pnp_rules.hpp`, `kernel/pnp_rules.cpp`):**
+  `pnp::DriverRegistry` (specificity matching with tie refusal) and
+  `pnp::RemovalTracker` (orderly vs surprise removal state machine) are
+  implemented and unit-tested in `pnp-test`, alongside
+  `lifecycle::request_remove` and `inventory::pci_removed`. Kernel driver
+  probes do not yet instantiate `DriverRegistry`, no driver defines
+  `Subject::remove` yet, and VFS/device opens do not yet take
+  `lifecycle::Holder::handle`.
 - **Generation-based change notifications (`SXN_SYS_DEVICE_EVENTS`, `sxn_device_events`):**
   `pnp::EventRing` records generation-tagged device events with slow-consumer
   overflow detection so callers know when to refresh a full snapshot.
 - **Verified with:** host test `pnp-test` and QEMU smokes `native-test` and
-  `usb-hotplug-smoke`. Extended mounted-volume hotplug soak under full CPU load
-  remains tracked for D7/future storage work.
+  `usb-hotplug-smoke`. Kernel probe wiring, `Holder::handle` in VFS/device
+  opens, and extended mounted-volume hotplug soak remain open.
 
 From D3 it takes three pieces: `remove` on the lifecycle contracts (the surprise
 removal below, for a driver whose device is gone); holders for handles

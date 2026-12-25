@@ -219,6 +219,10 @@ void test_claims() {
     check(!inventory::claim_allowed("ehci2", SXN_DEVICE_STARTED, "ehci"), "a shorter name is another driver");
     check(!inventory::claim_allowed("", SXN_DEVICE_UNBOUND, ""), "an empty claimant is refused");
     check(!inventory::claim_allowed("", SXN_DEVICE_UNBOUND, nullptr), "a missing claimant is refused");
+    check(!inventory::claim_allowed("rtl8139", SXN_DEVICE_DISABLED, "rtl8139"), "a disabled device is refused");
+    check(!inventory::claim_allowed("", SXN_DEVICE_DISABLED, "rtl8139"), "an unbound disabled device is refused");
+    check(!inventory::claim_allowed("rtl8139", SXN_DEVICE_REMOVED, "rtl8139"), "a removed device is refused");
+    check(!inventory::claim_allowed("", SXN_DEVICE_REMOVED, "rtl8139"), "an unbound removed device is refused");
 }
 
 void test_resource_conflicts() {

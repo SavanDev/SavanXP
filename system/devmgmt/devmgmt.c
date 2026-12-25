@@ -995,6 +995,12 @@ static void status_sentences(const struct sxn_device_info *device, const char **
         }
         return;
     case SXN_DEVICE_FAILED:
+        if (device->reason == SXN_DEVICE_REASON_HOST_GAVE_UP)
+        {
+            *first = "This device is stopped after repeated driver failures.";
+            *second = "The driver supervisor gave up restarting its userland host.";
+            return;
+        }
         *first = "This device cannot start.";
         *second = "Its driver gave up while starting it; the boot log says where.";
         return;
@@ -1017,14 +1023,6 @@ static void status_sentences(const struct sxn_device_info *device, const char **
             *first = "This device was not started.";
             *second = "Confinement is required and no IOMMU is available.";
             return;
-        case SXN_DEVICE_REASON_HOST_GAVE_UP:
-            *first = "This device is stopped after repeated driver failures.";
-            *second = "The driver supervisor gave up restarting its userland host.";
-            return;
-        case SXN_DEVICE_REASON_DISABLED:
-            *first = "This device is disabled.";
-            *second = "Disabled by an administrator.";
-            return;
         default:
             *first = "No driver is using this device.";
             *second = "No built-in driver took it, or its class uses another device.";
@@ -1032,6 +1030,10 @@ static void status_sentences(const struct sxn_device_info *device, const char **
         }
     case SXN_DEVICE_DISABLED:
         *first = "This device is disabled.";
+        if (device->reason == SXN_DEVICE_REASON_DISABLED)
+        {
+            *second = "Disabled by an administrator.";
+        }
         return;
     default:
         *first = "The state of this device is not known.";
@@ -1869,11 +1871,18 @@ static void on_menu_command(int id, void *user)
         g_inventory.generation = 0u;
         reload();
         break;
-    case DV_CMD_RESCAN:
-        (void)sxn_device_manage(0u, SXN_DEVICE_CTL_RESCAN, 0u);
+    case DV_CMD_RESCAN: {
+        const long rc = sxn_device_manage(0u, SXN_DEVICE_CTL_RESCAN, 0u);
+        if (rc < 0)
+        {
+            char detail[96];
+            snprintf(detail, sizeof(detail), "Hardware rescan failed (error %ld).", -rc);
+            show_message("Scan for hardware changes", "Hardware rescan failed", detail);
+        }
         g_inventory.generation = 0u;
         reload();
         break;
+    }
     case DV_CMD_PROPERTIES:
         show_properties();
         break;

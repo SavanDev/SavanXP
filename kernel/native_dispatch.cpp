@@ -1414,7 +1414,8 @@ int native_device_config(Process& caller, uint64_t handle, uint64_t op, uint64_t
     }
     const uint32_t op32 = static_cast<uint32_t>(op);
     const bool is_read = op32 == SXN_DEVICE_CFG_READ8 || op32 == SXN_DEVICE_CFG_READ16 ||
-        op32 == SXN_DEVICE_CFG_READ32 || op32 == SXN_DEVICE_CFG_GET_BUS_MASTER;
+        op32 == SXN_DEVICE_CFG_READ32 || op32 == SXN_DEVICE_CFG_GET_BUS_MASTER ||
+        op32 == SXN_DEVICE_CFG_GET_BDF;
     uint64_t val = is_read ? 0 : arg;
     const int status = iud::config_op(*claim, op32, static_cast<uint32_t>(offset), val);
     if (status < 0) {
@@ -1498,6 +1499,7 @@ int native_device_irq_create(Process& caller, uint64_t handle, uint64_t flags) {
     const int fd = detail::allocate_fd(caller, &ev->header,
         object::access_synchronize | object::access_read | object::access_modify, object::handle_none);
     if (fd < 0) {
+        iud::irq_detach(*claim);
         return sx::negative_error(SX_ENOMEM);
     }
     return fd;
@@ -1528,7 +1530,6 @@ int native_device_dma_alloc(Process& caller, uint64_t handle, uint64_t user_req)
     const int sec_fd = detail::allocate_fd(caller, &sec->header,
         object::access_read | object::access_write | object::access_query, object::handle_none);
     if (sec_fd < 0) {
-        sec->header.destroy(&sec->header);
         (void)iud::dma_free(*claim, req.slot_id);
         return sx::negative_error(SX_ENOMEM);
     }
@@ -1566,19 +1567,21 @@ int native_device_nic_attach(Process& caller, uint64_t handle, uint64_t user_out
     const int ring_fd = detail::allocate_fd(caller, &ring_sec->header,
         object::access_read | object::access_write | object::access_query, object::handle_none);
     if (ring_fd < 0) {
-        ring_sec->header.destroy(&ring_sec->header);
+        iud::nic_detach(*claim);
         return sx::negative_error(SX_ENOMEM);
     }
     const int ev_fd = detail::allocate_fd(caller, &tx_ev->header,
         object::access_synchronize | object::access_read | object::access_modify, object::handle_none);
     if (ev_fd < 0) {
         sx::close_handle(caller, ring_fd);
+        iud::nic_detach(*claim);
         return sx::negative_error(SX_ENOMEM);
     }
     sxn_device_nic_attach out = {ring_fd, ev_fd};
     if (!sx::copy_to_user(user_out, &out, sizeof(out))) {
         sx::close_handle(caller, ev_fd);
         sx::close_handle(caller, ring_fd);
+        iud::nic_detach(*claim);
         return sx::negative_error(SX_EINVAL);
     }
     return 0;
@@ -1626,6 +1629,9 @@ int native_device_usb_op(Process& caller, uint64_t handle, uint64_t op_addr) {
     }
     int rc = sx::negative_error(SX_EINVAL);
     if (req.op == SXN_DEVICE_USB_GET_INFO) {
+        if (req.length < sizeof(sxn_device_usb_info)) {
+            return sx::negative_error(SX_EINVAL);
+        }
         sxn_device_usb_info info = {};
         rc = iud::usb_get_info(*claim, info);
         if (rc == 0) {
@@ -1714,7 +1720,9 @@ int native_device_manage(const Process& caller, uint64_t instance_id, uint64_t o
     if (flags != 0) {
         return sx::negative_error(SX_EINVAL);
     }
-    if (!cred::acts_as_system(caller.credentials)) {
+    // RESCAN only services hotplug queues and bumps inventory generation; all
+    // state-mutating operations (DISABLE/ENABLE/RESTART/EJECT) require system.
+    if (op != SXN_DEVICE_CTL_RESCAN && !cred::acts_as_system(caller.credentials)) {
         return sx::negative_error(SX_EPERM);
     }
     return lifecycle::control_device(static_cast<uint32_t>(instance_id), static_cast<uint32_t>(op));

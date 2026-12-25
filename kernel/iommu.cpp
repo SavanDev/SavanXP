@@ -39,10 +39,11 @@ constexpr uint32_t kAmdBaseLowMask = 0xffffc000u;
 constexpr uint16_t kPciCapabilityFirst = 0x40;
 constexpr uint16_t kPciCapabilityLast = 0xf0;
 
-constexpr uint64_t kPageSize = 4096;
 // What is mapped of each unit's registers: AMD-Vi's go up to the status
-// register at 0x2020; VT-d's first page holds every one read here.
+// register at 0x2020; VT-d's CAP.FRO can place Fault Recording Registers up to
+// 0x3ff0 (16 KiB).
 constexpr uint64_t kAmdRegisterWindow = 16 * 1024;
+constexpr uint64_t kVtdRegisterWindow = 16 * 1024;
 // How often the BSP's tick drains the event logs.
 constexpr uint64_t kDrainIntervalMs = 100;
 
@@ -152,7 +153,7 @@ uint64_t read64(const volatile uint8_t* registers, uint32_t offset) {
 // Reads, never writes: discovery leaves every unit exactly as firmware left
 // it. The window stays mapped for start().
 void read_unit_state(const boot::BootInfo& boot_info, Kind kind, size_t index, Unit& unit) {
-    const uint64_t window = kind == Kind::amd_vi ? kAmdRegisterWindow : kPageSize;
+    const uint64_t window = kind == Kind::amd_vi ? kAmdRegisterWindow : kVtdRegisterWindow;
     if (!window_outside_memory(boot_info, unit.register_base, window)) {
         return;
     }

@@ -3,8 +3,9 @@
 // Kernel glue for io::Queue (D4 of docs/roadmaps/open/DRIVERS_ROADMAP.md):
 // - Binds an io::Queue to a PCI device's lifecycle::References in the
 //   hardware inventory.
-// - Waits for an in-flight request without holding the kernel lock across the
-//   wait (yielding via smp::wait_for_interrupt() when the lock is held).
+// - Waits for an in-flight request by sleeping on the ring-0 syscall stack via
+//   smp::wait_for_interrupt(), releasing the kernel lock between interrupts
+//   and re-acquiring it on each tick/IRQ to run `poll`.
 // - Boot selftest `dma-io-selftest` exercising bus-DMA, request races and
 //   draining stop in QEMU.
 

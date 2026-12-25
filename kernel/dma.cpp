@@ -56,6 +56,9 @@ bool Context::allocate(uint64_t bytes, const Constraints& constraints, unsigned 
     if (!active_ || bytes == 0 || !valid_constraints(constraints)) {
         return false;
     }
+    if (access == 0 || (access & ~kBidirectional) != 0) {
+        return false;
+    }
     if (bytes > UINT64_MAX - (kPageSize - 1)) {
         return false;
     }
@@ -69,15 +72,77 @@ bool Context::allocate(uint64_t bytes, const Constraints& constraints, unsigned 
         }
     } else {
         const uint64_t limit = allocation_limit(constraints);
-        const bool allocated = limit != 0
-            ? memory::allocate_contiguous_pages_below(page_count, limit, pages)
-            : memory::allocate_contiguous_pages(page_count, pages);
-        if (!allocated) {
+        const uint64_t effective_align = constraints.alignment > kPageSize ? constraints.alignment : kPageSize;
+        if (constraints.boundary != 0 && rounded_bytes > constraints.boundary) {
             return false;
         }
-        if (!range_satisfies(pages.physical_address, bytes, constraints)) {
-            (void)memory::free_allocation(pages);
-            return false;
+        if (effective_align <= kPageSize && constraints.boundary == 0) {
+            const bool allocated = limit != 0
+                ? memory::allocate_contiguous_pages_below(page_count, limit, pages)
+                : memory::allocate_contiguous_pages(page_count, pages);
+            if (!allocated) {
+                return false;
+            }
+            if (!range_satisfies(pages.physical_address, bytes, constraints)) {
+                (void)memory::free_allocation(pages);
+                return false;
+            }
+        } else {
+            // Over-allocate contiguous pages and trim leading/trailing pages to
+            // satisfy alignment > 4 KiB and/or non-crossing boundary constraints.
+            const uint64_t align_slack = (effective_align / kPageSize) - 1;
+            const uint64_t boundary_slack = constraints.boundary != 0 ? page_count : 0;
+            if (align_slack > UINT64_MAX - boundary_slack ||
+                page_count > UINT64_MAX - (align_slack + boundary_slack)) {
+                return false;
+            }
+            const uint64_t total_pages = page_count + align_slack + boundary_slack;
+            memory::PageAllocation raw = {};
+            const bool allocated = limit != 0
+                ? memory::allocate_contiguous_pages_below(total_pages, limit, raw)
+                : memory::allocate_contiguous_pages(total_pages, raw);
+            if (!allocated) {
+                return false;
+            }
+            const uint64_t raw_start = raw.physical_address;
+            const uint64_t raw_end = raw_start + total_pages * kPageSize;
+            uint64_t candidate = (raw_start + effective_align - 1) & ~(effective_align - 1);
+            bool found = false;
+            while (candidate >= raw_start && candidate <= raw_end - rounded_bytes) {
+                if (range_satisfies(candidate, bytes, constraints)) {
+                    found = true;
+                    break;
+                }
+                if (constraints.boundary != 0) {
+                    const uint64_t next_b = (candidate & ~(constraints.boundary - 1)) + constraints.boundary;
+                    const uint64_t aligned_b = (next_b + effective_align - 1) & ~(effective_align - 1);
+                    if (aligned_b <= candidate) {
+                        break;
+                    }
+                    candidate = aligned_b;
+                } else {
+                    if (candidate > UINT64_MAX - effective_align) {
+                        break;
+                    }
+                    candidate += effective_align;
+                }
+            }
+            if (!found) {
+                (void)memory::free_allocation(raw);
+                return false;
+            }
+            const uint64_t lead_bytes = candidate - raw_start;
+            const uint64_t lead_pages = lead_bytes / kPageSize;
+            const uint64_t tail_pages = total_pages - lead_pages - page_count;
+            if (lead_pages != 0) {
+                (void)memory::free_pages(raw_start, lead_pages);
+            }
+            if (tail_pages != 0) {
+                (void)memory::free_pages(candidate + rounded_bytes, tail_pages);
+            }
+            pages.physical_address = candidate;
+            pages.virtual_address = static_cast<uint8_t*>(raw.virtual_address) + lead_bytes;
+            pages.page_count = page_count;
         }
     }
 
@@ -112,7 +177,7 @@ bool Context::allocate(uint64_t bytes, const Constraints& constraints, unsigned 
     return true;
 }
 
-void Context::free(Buffer& buffer) {
+void Context::free(Buffer& buffer, bool release_pages) {
     if (!buffer.valid()) {
         buffer = {};
         return;
@@ -124,7 +189,7 @@ void Context::free(Buffer& buffer) {
     if (iova_.initialized() && buffer.device_address >= iova_.base() && buffer.device_address < iova_.limit()) {
         (void)iova_.free(buffer.device_address, rounded_bytes);
     }
-    if (buffer.physical_address != 0 && buffer.page_count != 0) {
+    if (release_pages && buffer.physical_address != 0 && buffer.page_count != 0) {
         (void)memory::free_pages(buffer.physical_address, buffer.page_count);
     }
     if (active_allocations_ != 0) {
