@@ -434,6 +434,39 @@ uint32_t pci_id(uint8_t bus, uint8_t slot, uint8_t function) {
     return binding != nullptr ? binding->id : 0;
 }
 
+bool pci_device_by_id(uint32_t id, pci::DeviceInfo& out) {
+    if (!g_ready || id == 0) {
+        return false;
+    }
+    for (size_t index = 0; index < g_pci_count; ++index) {
+        if (g_pci[index].id == id) {
+            return pci::device_info(index, out);
+        }
+    }
+    return false;
+}
+
+void pci_set_flags(const pci::DeviceInfo& device, uint32_t add_flags, uint32_t clear_flags) {
+    PciBinding* binding = binding_of(device);
+    if (binding == nullptr) {
+        return;
+    }
+    binding->flags = (binding->flags & ~clear_flags) | add_flags;
+    changed();
+}
+
+void pci_set_reason(const pci::DeviceInfo& device, uint32_t reason, const char* driver) {
+    PciBinding* binding = binding_of(device);
+    if (binding == nullptr) {
+        return;
+    }
+    if (driver != nullptr) {
+        copy_text(binding->driver, sizeof(binding->driver), driver);
+    }
+    binding->reason = reason;
+    changed();
+}
+
 uint32_t platform_add(const PlatformDevice& device) {
     if (g_platform_count >= kMaxPlatform) {
         return 0;

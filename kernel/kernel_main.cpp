@@ -26,6 +26,7 @@
 #include "kernel/heap.hpp"
 #include "kernel/input.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/iud.hpp"
 #include "kernel/io_wait.hpp"
 #include "kernel/lifecycle_selftest.hpp"
 #include "kernel/ioapic.hpp"
@@ -420,13 +421,20 @@ namespace
         console::printf("audio: no driver claimed any sound hardware\n");
     }
     audio_device::initialize();
+    if (boot::has_option(boot_info.cmdline, "require-confinement"))
+    {
+        iud::set_require_confinement(true);
+    }
     // An enabled USB tether takes precedence over PCI NICs. Each probe
     // recognizes the device; net:: brings up the selected interface.
     if (!boot::has_option(boot_info.cmdline, "rndis-only"))
     {
         nic::register_driver(virtio_net::driver());
-        rtl8139::leave_transmit_buffer_unmapped(boot::has_option(boot_info.cmdline, "rtl8139-unmapped-tx"));
-        nic::register_driver(rtl8139::driver());
+        if (!boot::has_option(boot_info.cmdline, "iud-rtl8139"))
+        {
+            rtl8139::leave_transmit_buffer_unmapped(boot::has_option(boot_info.cmdline, "rtl8139-unmapped-tx"));
+            nic::register_driver(rtl8139::driver());
+        }
         nic::register_driver(rtl8168::driver());
     }
     nic::register_driver(usb::rndis_nic_driver());

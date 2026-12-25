@@ -1,11 +1,7 @@
 # The driver framework: TKD, IUD and one driver API
 
-Status: **M1 to M4 landed in QEMU (M1, M2 and M4 also on the Ryzen), and F1 landed 2026-12-25.** Today the RTL8139 is the first SDF driver (`drivers/rtl8139/rtl8139_sdf.c`), hosted as a TKD by the kernel host (`kernel/sdf_host.cpp`) and tested unchanged on the host (`sdf-rtl8139-test`); every other driver is still a C++ file linked into the kernel and registered by hand in `kernel/kernel_main.cpp`
-([DRIVERS_ROADMAP.md](DRIVERS_ROADMAP.md#current-implementation)). The kernel
-reports the IOMMU and, with the `iommu` boot option, turns AMD-Vi on with one
-identity domain, from which a driver can move its device into a domain of
-its own, and remaps interrupts ([IOMMU.md](../../kernel/IOMMU.md)); there is no driver
-outside the kernel yet (F2).
+Status: **M1 to M4 landed in QEMU (M1, M2 and M4 also on the Ryzen), and F1 + F2 landed 2026-12-25.** Today the RTL8139 (`drivers/rtl8139/rtl8139_sdf.c`) runs from one unchanged C source as a TKD (`kernel/sdf_host.cpp`), as an IUD (`/system/iud_rtl8139.sxe` over `system/sdf/sdf_user_host.c`, supervised by `driverd`, in both confined AMD-Vi and unconfined modes), and under the CTest test host (`sdf-rtl8139-test`). Every other driver is still a C++ file linked into the kernel and registered by hand in `kernel/kernel_main.cpp`
+([DRIVERS_ROADMAP.md](DRIVERS_ROADMAP.md#current-implementation)).
 
 This page is the plan for two kinds of driver over one API, and for the IOMMU
 work that gives an IUD its confined mode. It builds on the common device foundation in
@@ -389,6 +385,16 @@ smokes pass through it, and the inventory reports the mode it got (confined,
 unconfined). With confinement required and no IOMMU, the host is not started
 and the instance says why. The TKD build still passes the same smokes;
 throughput in each mode is measured and recorded, with no promise attached.
+
+**State:** **done (2026-12-25).** The Sx device surface (`SXN_SYS_DEVICE_CLAIM`
+through `SXN_SYS_DEVICE_POLICY`, `kernel/iud.cpp`, `include/sxn/sxn.h`,
+`nativetest`), late-arriving/leaving `nic::unbind`, the SDF user host
+(`system/sdf/sdf_user_host.c`), `/system/iud_rtl8139.sxe` (compiling
+`drivers/rtl8139/rtl8139_sdf.c` unchanged) and `/system/driverd.sxe` landed.
+`iud-rtl8139-unconfined` (`iommu: none`), `iud-rtl8139-confined` (AMD-Vi +
+interrupt remapping, domain 3), `iud-rtl8139-refused` (`require-confinement`),
+`native-test` and TKD `net-smoke` all pass in QEMU. (Throughput comparison
+between TKD and IUD modes remains to be measured under KVM.)
 
 ### F3 — supervision and containment
 

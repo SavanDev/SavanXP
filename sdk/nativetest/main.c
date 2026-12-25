@@ -4931,6 +4931,29 @@ static void test_device_snapshot(void) {
         -SAVANXP_EINVAL);
     check(sxn_trap(SXN_SYS_DEVICE_SNAPSHOT, 16ul, 1, sizeof(g_devices[0])) == -SAVANXP_EINVAL);
     check(sxn_trap(SXN_SYS_DEVICE_SNAPSHOT, 16ul, 0, sizeof(g_devices[0])) == count);
+
+    /* F2 IUD device surface validation: policy query, invalid claim id, and
+     * bad handle checks. */
+    {
+        long pol = sxn_device_policy(SXN_DEVICE_POLICY_GET_CONFINEMENT, 0);
+        check(pol == 0 || pol == 1);
+        check(sxn_device_policy(99, 0) == -SAVANXP_EINVAL);
+
+        struct sxn_device_claim_request bad_req;
+        struct sxn_device_claim_info info;
+        memset(&bad_req, 0, sizeof(bad_req));
+        bad_req.instance_id = 0xdeadbeefu;
+        bad_req.driver_name[0] = 'x';
+        long res = sxn_device_claim(&bad_req, &info);
+        check(res == -SAVANXP_ENOENT || res == -SAVANXP_EPERM);
+
+        struct sxn_device_bar_info bar_info;
+        check(sxn_device_bar_map(99, 0, &bar_info) == -SAVANXP_EBADF);
+        check(sxn_device_irq_rearm(99) == -SAVANXP_EBADF);
+        check(sxn_device_dma_free(99, 0) == -SAVANXP_EBADF);
+        check(sxn_device_nic_notify(99, 0) == -SAVANXP_EBADF);
+    }
+
     check(sxn_log("nativetest: device snapshot done") == 0);
 }
 

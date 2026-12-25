@@ -598,6 +598,21 @@ enum sxn_syscall_number {
      * the other. What the C library's time(), gettimeofday() and
      * CLOCK_REALTIME stand on in every subsystem. */
     SXN_SYS_SYSTEM_TIME_NS = 0x1066,
+    /* Isolated Userland Driver (IUD) device surface (F2 of
+     * docs/roadmaps/open/DRIVER_FRAMEWORK_ROADMAP.md). Creating a device claim
+     * requires system credentials; handles are passed to driver hosts via
+     * SXN_SYS_SPAWN_EX. Closing the last handle runs kernel teardown. */
+    SXN_SYS_DEVICE_CLAIM = 0x1067,
+    SXN_SYS_DEVICE_CONFIG = 0x1068,
+    SXN_SYS_DEVICE_BAR_MAP = 0x1069,
+    SXN_SYS_DEVICE_PORT_IO = 0x106A,
+    SXN_SYS_DEVICE_IRQ_CREATE = 0x106B,
+    SXN_SYS_DEVICE_IRQ_REARM = 0x106C,
+    SXN_SYS_DEVICE_DMA_ALLOC = 0x106D,
+    SXN_SYS_DEVICE_DMA_FREE = 0x106E,
+    SXN_SYS_DEVICE_NIC_ATTACH = 0x106F,
+    SXN_SYS_DEVICE_NIC_NOTIFY = 0x1070,
+    SXN_SYS_DEVICE_POLICY = 0x1071,
 };
 
 /* SXN_SYS_SET_OWNER: leave this id as it is. */
@@ -942,12 +957,15 @@ enum sxn_device_reason {
     SXN_DEVICE_REASON_BOOT_OPTION = 3,  /* a boot option kept the drivers away (nousb) */
     SXN_DEVICE_REASON_UNSUPPORTED = 4,  /* the driver took it and found nothing it
                                          * supports on it (HD Audio with no analog codec) */
+    SXN_DEVICE_REASON_CONFINEMENT_REQUIRED = 5, /* IUD refused: confinement required and no IOMMU */
 };
 
 enum sxn_device_flags {
     SXN_DEVICE_SYNTHETIC = 1u << 0, /* no hardware behind it: the LiveCD's RAM disk */
     SXN_DEVICE_FIRMWARE = 1u << 1,  /* set up by the firmware and used as it left it */
     SXN_DEVICE_REMOVABLE = 1u << 2, /* can go away while the system runs (USB) */
+    SXN_DEVICE_IUD_CONFINED = 1u << 3,   /* IUD with per-device IOMMU domain and IRQ remapping */
+    SXN_DEVICE_IUD_UNCONFINED = 1u << 4, /* IUD without IOMMU confinement */
 };
 
 enum sxn_device_resource_kind {
@@ -1160,4 +1178,129 @@ enum sxn_io_flags {
 struct sxn_io_interest {
     int32_t handle;
     uint32_t interests;
+};
+
+/* --- IUD device surface structs (SXN_SYS_DEVICE_CLAIM .. POLICY) ----------- */
+
+#define SXN_DEVICE_CLAIM_REQUIRE_CONFINED (1u << 0)
+
+enum sxn_device_isolation_mode {
+    SXN_DEVICE_MODE_UNCONFINED = 0,
+    SXN_DEVICE_MODE_CONFINED = 1,
+};
+
+struct sxn_device_claim_request {
+    uint32_t instance_id;
+    uint32_t device_class; /* enum sxn_device_class */
+    uint32_t flags;        /* SXN_DEVICE_CLAIM_* */
+    uint32_t reserved;
+    char driver_name[SXN_DEVICE_DRIVER_CAPACITY];
+};
+
+struct sxn_device_claim_info {
+    uint32_t instance_id;
+    uint32_t isolation_mode; /* enum sxn_device_isolation_mode */
+    uint8_t bus;
+    uint8_t slot;
+    uint8_t function;
+    uint8_t revision;
+    uint16_t vendor_id;
+    uint16_t device_id;
+    uint16_t subvendor_id;
+    uint16_t subdevice_id;
+    uint8_t class_code;
+    uint8_t subclass;
+    uint8_t prog_if;
+    uint8_t irq_line;
+};
+
+enum sxn_device_config_op {
+    SXN_DEVICE_CFG_READ8 = 1,
+    SXN_DEVICE_CFG_READ16 = 2,
+    SXN_DEVICE_CFG_READ32 = 3,
+    SXN_DEVICE_CFG_WRITE8 = 4,
+    SXN_DEVICE_CFG_WRITE16 = 5,
+    SXN_DEVICE_CFG_WRITE32 = 6,
+    SXN_DEVICE_CFG_SET_BUS_MASTER = 7,
+    SXN_DEVICE_CFG_GET_BUS_MASTER = 8,
+};
+
+struct sxn_device_bar_info {
+    uint32_t is_io;
+    int32_t section_handle; /* >= 0 for MMIO BARs, -1 for I/O BARs */
+    uint64_t length;
+};
+
+enum sxn_device_port_op {
+    SXN_DEVICE_PORT_READ8 = 1,
+    SXN_DEVICE_PORT_READ16 = 2,
+    SXN_DEVICE_PORT_READ32 = 3,
+    SXN_DEVICE_PORT_WRITE8 = 4,
+    SXN_DEVICE_PORT_WRITE16 = 5,
+    SXN_DEVICE_PORT_WRITE32 = 6,
+};
+
+struct sxn_device_port_io {
+    uint32_t bar_index;
+    uint32_t op; /* enum sxn_device_port_op */
+    uint64_t offset;
+    uint32_t value; /* in for write, out for read */
+    uint32_t reserved;
+};
+
+struct sxn_device_dma_alloc {
+    uint64_t bytes;
+    uint64_t address_mask;
+    uint64_t alignment;
+    uint64_t boundary;
+    uint32_t access; /* bit 0 = device reads, bit 1 = device writes */
+    uint32_t slot_id;        /* out */
+    int32_t section_handle;  /* out */
+    uint32_t reserved;
+    uint64_t device_address; /* out */
+};
+
+#define SXN_NIC_RING_SLOTS 16u
+#define SXN_NIC_FRAME_CAPACITY 1600u
+
+struct sxn_nic_ring_slot {
+    uint32_t length;
+    uint32_t flags;
+    uint8_t data[SXN_NIC_FRAME_CAPACITY];
+};
+
+/* Shared memory ring between the kernel NIC proxy and an IUD NIC host. */
+struct sxn_nic_ring {
+    volatile uint32_t host_ready;
+    volatile uint32_t link_up;
+    volatile uint32_t bring_up_requested;
+    volatile uint32_t bring_up_failed;
+    volatile uint32_t irq_routed;
+    volatile uint32_t irq_delivered;
+    volatile uint32_t tx_frames;
+    volatile uint32_t rx_frames;
+    volatile uint32_t tx_errors;
+    volatile uint32_t rx_errors;
+    uint8_t mac[6];
+    uint8_t reserved[2];
+
+    /* Kernel -> Host TX ring */
+    volatile uint32_t tx_head; /* written by host */
+    volatile uint32_t tx_tail; /* written by kernel */
+    struct sxn_nic_ring_slot tx[SXN_NIC_RING_SLOTS];
+
+    /* Host -> Kernel RX ring */
+    volatile uint32_t rx_head; /* written by kernel */
+    volatile uint32_t rx_tail; /* written by host */
+    struct sxn_nic_ring_slot rx[SXN_NIC_RING_SLOTS];
+};
+
+struct sxn_device_nic_attach {
+    int32_t ring_section_handle; /* out */
+    int32_t tx_event_handle;     /* out: signaled by kernel on TX or bring_up */
+};
+
+enum sxn_device_policy_op {
+    SXN_DEVICE_POLICY_GET_CONFINEMENT = 0,
+    SXN_DEVICE_POLICY_SET_CONFINEMENT = 1,
 };

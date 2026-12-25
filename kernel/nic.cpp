@@ -101,6 +101,24 @@ bool bind_if_unassigned(const Driver& driver) {
     g_bound_driver = &driver;
     g_nic = &driver.nic();
     g_nic->attach(g_events);
+    g_ticks_to_safety_poll = 0;
+    g_interrupts_at_safety_poll = 0;
+    g_unannounced_polls = 0;
+    g_tick_polls_always = false;
+    return true;
+}
+
+bool unbind(const Driver& driver) {
+    if (g_bound_driver != &driver) {
+        return false;
+    }
+    g_bound_driver = nullptr;
+    g_nic = nullptr;
+    discard_transmit();
+    g_ticks_to_safety_poll = 0;
+    g_interrupts_at_safety_poll = 0;
+    g_unannounced_polls = 0;
+    g_tick_polls_always = false;
     return true;
 }
 

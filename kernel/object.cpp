@@ -54,9 +54,11 @@ void destroy_section(Header* header) {
     }
 
     if (section_object->physical_pages != nullptr) {
-        for (uint64_t page_index = 0; page_index < section_object->page_count; ++page_index) {
-            if (section_object->physical_pages[page_index] != 0) {
-                (void)memory::free_pages(section_object->physical_pages[page_index], 1);
+        if (section_object->external_memory == 0) {
+            for (uint64_t page_index = 0; page_index < section_object->page_count; ++page_index) {
+                if (section_object->physical_pages[page_index] != 0) {
+                    (void)memory::free_pages(section_object->physical_pages[page_index], 1);
+                }
             }
         }
         heap::free(section_object->physical_pages);
@@ -301,6 +303,46 @@ SectionObject* create_section(uint64_t size_bytes, uint32_t access_mask) {
     }
 
     return allocate_section(aligned_size, page_count, access_mask);
+}
+
+SectionObject* create_external_section(uint64_t physical_base, uint64_t page_count,
+    uint32_t access_mask, bool uncached) {
+    if (page_count == 0 || (physical_base & (memory::kPageSize - 1)) != 0) {
+        return nullptr;
+    }
+    const uint32_t safe_access = access_mask & (access_read | access_write);
+    if (safe_access == 0) {
+        return nullptr;
+    }
+    for (SectionObject& section_object : g_section_objects) {
+        if (section_object.in_use) {
+            continue;
+        }
+        memset(&section_object, 0, sizeof(section_object));
+        section_object.physical_pages = static_cast<uint64_t*>(
+            heap::allocate(static_cast<size_t>(page_count * sizeof(uint64_t)), alignof(uint64_t)));
+        if (section_object.physical_pages == nullptr) {
+            return nullptr;
+        }
+        for (uint64_t i = 0; i < page_count; ++i) {
+            section_object.physical_pages[i] = physical_base + (i * memory::kPageSize);
+        }
+        section_object.header.type = Type::section;
+        section_object.header.destroy = destroy_section;
+        section_object.in_use = true;
+        section_object.external_memory = 1;
+        section_object.uncached = uncached ? 1 : 0;
+        section_object.access_mask = safe_access;
+        section_object.size_bytes = page_count * memory::kPageSize;
+        section_object.page_count = page_count;
+        section_object.allocation = {
+            .physical_address = physical_base,
+            .virtual_address = nullptr,
+            .page_count = page_count,
+        };
+        return &section_object;
+    }
+    return nullptr;
 }
 
 /* Devuelve la seccion ya cargada para este inode, o nullptr. Solo hay una por * inode: la tabla tiene 256 lugares y el punto de este cache es no multiplicar

@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Isolated Userland Drivers (IUDs), `driverd` and the Sx device surface (F2):** `SXN_SYS_DEVICE_CLAIM`..`POLICY`,
+  kernel teardown on handle close, non-blocking NIC proxy (`nic::unbind`), SDF user host (`system/sdf/sdf_user_host.c`),
+  and `/system/driverd.sxe` launching `/system/iud_rtl8139.sxe` (confined with AMD-Vi or unconfined; refused under `require-confinement`). Scenarios `iud-rtl8139-unconfined`, `iud-rtl8139-confined`, `iud-rtl8139-refused`.
 - **Savan Driver Framework (SDF) C API, kernel host and test host (F1):** freestanding C driver headers (`include/sdf/`),
   the TKD kernel host (`kernel/sdf_host.cpp`) over D3/D4, and the CTest test host (`sdf-rtl8139-test`). The RTL8139 is
   rewritten as the first SDF driver (`drivers/rtl8139/rtl8139_sdf.c`) and legacy `kernel/rtl8139.cpp` is removed.

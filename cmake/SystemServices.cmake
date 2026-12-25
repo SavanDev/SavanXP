@@ -76,6 +76,12 @@ target_compile_options(audiod PRIVATE -O2)
 # a program elevated once windowd's prompt says yes. init starts it.
 savanxp_system_service(NAME elevationd SOURCES elevationd.c)
 
+# Isolated Userland Driver (IUD) supervisor and SDF RTL8139 user host
+# (F2 of docs/roadmaps/open/DRIVER_FRAMEWORK_ROADMAP.md).
+savanxp_system_service(NAME driverd SOURCES driverd.c)
+savanxp_program(NAME iud_rtl8139 NATIVE
+    SOURCES system/sdf/sdf_user_host.c drivers/rtl8139/rtl8139_sdf.c)
+
 # Task Manager (docs/userland/SYSTEM_MONITORING.md): an application like the
 # console, and the first SUN program drawn with SXGUI (include/sxn/sxngui.h).
 savanxp_system_service(NAME taskmgr LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} SOURCES taskmgr.c)

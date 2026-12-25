@@ -100,6 +100,12 @@ bool pci_unreference(const pci::DeviceInfo& device, lifecycle::Holder holder);
 lifecycle::References pci_references(const pci::DeviceInfo& device);
 // The id of the function at bus:slot.function; 0 when it was not scanned.
 uint32_t pci_id(uint8_t bus, uint8_t slot, uint8_t function);
+// Reverse lookup of a PCI function from its inventory instance id.
+bool pci_device_by_id(uint32_t id, pci::DeviceInfo& out);
+// Updates flags on a PCI instance (for example SXN_DEVICE_IUD_CONFINED / UNCONFINED).
+void pci_set_flags(const pci::DeviceInfo& device, uint32_t add_flags, uint32_t clear_flags);
+// Records a reason on an unbound PCI instance (for example confinement required).
+void pci_set_reason(const pci::DeviceInfo& device, uint32_t reason, const char* driver = nullptr);
 
 // A device a driver found without a bus to list it: the PS/2 keyboard and
 // mouse, the boot framebuffer, the LiveCD's RAM disk. Its parent is the

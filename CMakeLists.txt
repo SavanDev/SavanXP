@@ -253,6 +253,7 @@ set(SAVANXP_KERNEL_SOURCES
     kernel/ramdisk.cpp
     kernel/nic.cpp
     kernel/sdf_host.cpp
+    kernel/iud.cpp
     drivers/rtl8139/rtl8139_sdf.c
     kernel/rtl8168.cpp
     kernel/virtio_net.cpp

@@ -451,6 +451,52 @@ static inline long sxn_device_snapshot(struct sxn_device_info* out, unsigned lon
     return sxn_trap(SXN_SYS_DEVICE_SNAPSHOT, (unsigned long)out, capacity, sizeof(*out));
 }
 
+/* Isolated Userland Driver (IUD) device surface (F2 of DRIVER_FRAMEWORK_ROADMAP.md). */
+static inline long sxn_device_claim(const struct sxn_device_claim_request* req,
+                                    struct sxn_device_claim_info* out_info) {
+    return sxn_trap(SXN_SYS_DEVICE_CLAIM, (unsigned long)req, (unsigned long)out_info, 0);
+}
+
+static inline long sxn_device_config(int handle, uint32_t op, uint32_t offset, unsigned long arg) {
+    return sxn_trap4(SXN_SYS_DEVICE_CONFIG, (unsigned long)handle, op, offset, arg);
+}
+
+static inline long sxn_device_bar_map(int handle, uint32_t bar_index, struct sxn_device_bar_info* out) {
+    return sxn_trap(SXN_SYS_DEVICE_BAR_MAP, (unsigned long)handle, bar_index, (unsigned long)out);
+}
+
+static inline long sxn_device_port_io(int handle, struct sxn_device_port_io* io) {
+    return sxn_trap(SXN_SYS_DEVICE_PORT_IO, (unsigned long)handle, (unsigned long)io, 0);
+}
+
+static inline long sxn_device_irq_create(int handle, uint32_t flags) {
+    return sxn_trap(SXN_SYS_DEVICE_IRQ_CREATE, (unsigned long)handle, flags, 0);
+}
+
+static inline long sxn_device_irq_rearm(int handle) {
+    return sxn_trap(SXN_SYS_DEVICE_IRQ_REARM, (unsigned long)handle, 0, 0);
+}
+
+static inline long sxn_device_dma_alloc(int handle, struct sxn_device_dma_alloc* req) {
+    return sxn_trap(SXN_SYS_DEVICE_DMA_ALLOC, (unsigned long)handle, (unsigned long)req, 0);
+}
+
+static inline long sxn_device_dma_free(int handle, uint32_t slot_id) {
+    return sxn_trap(SXN_SYS_DEVICE_DMA_FREE, (unsigned long)handle, slot_id, 0);
+}
+
+static inline long sxn_device_nic_attach(int handle, struct sxn_device_nic_attach* out) {
+    return sxn_trap(SXN_SYS_DEVICE_NIC_ATTACH, (unsigned long)handle, (unsigned long)out, 0);
+}
+
+static inline long sxn_device_nic_notify(int handle, uint32_t flags) {
+    return sxn_trap(SXN_SYS_DEVICE_NIC_NOTIFY, (unsigned long)handle, flags, 0);
+}
+
+static inline long sxn_device_policy(uint32_t op, uint32_t value) {
+    return sxn_trap(SXN_SYS_DEVICE_POLICY, op, value, 0);
+}
+
 /* Raw sectors of a storage device, by its snapshot id; at most
  * SXN_STORAGE_MAX_TRANSFER per call. The system only. A write overlapping a
  * mounted volume is -EBUSY. */

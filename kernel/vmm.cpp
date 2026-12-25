@@ -1181,6 +1181,9 @@ bool map_section_view(VmSpace& space, object::SectionObject& section, uint32_t a
     if (!wants_execute) {
         page_flags |= kPageNoExecute;
     }
+    if (section.uncached != 0) {
+        page_flags |= kPageCacheDisable | kPageWriteThrough;
+    }
 
     for (uint64_t page_index = 0; page_index < section.page_count; ++page_index) {
         const uint64_t virtual_address = base_address + (page_index * memory::kPageSize);

@@ -65,6 +65,7 @@ enum class Type : uint8_t {
     timer = 6,
     section = 7,
     port = 8,
+    device_claim = 9,
 };
 
 enum Access : uint32_t {
@@ -135,7 +136,8 @@ struct SectionObject {
     // File-backed ones are shared across processes by source file; anonymous
     // ones never are.
     uint8_t file_backed;
-    uint16_t reserved1;
+    uint8_t external_memory;
+    uint8_t uncached;
     uint32_t access_mask;
     // Valid only with file_backed. The cache key: two requests for the same
     // file find the same section and so the same physical pages. The vnode is
@@ -230,6 +232,10 @@ const SemaphoreObject* as_semaphore(const Header* object);
 EventObject* create_event(bool manual_reset, bool initial_state);
 TimerObject* create_timer(bool manual_reset);
 SectionObject* create_section(uint64_t size_bytes, uint32_t access_mask);
+// Section backed by externally owned contiguous physical pages (DMA buffer or
+// MMIO BAR). destroy_section() does not free the pages; never executable.
+SectionObject* create_external_section(uint64_t physical_base, uint64_t page_count,
+    uint32_t access_mask, bool uncached);
 // Devuelve una seccion respaldada por el archivo, REUSANDO la existente si ya
 // hay una para ese inode. Devuelve nullptr solo si no se pudo crear ninguna.
 // No deja referencia puesta, igual que create_section: la que instala el handle

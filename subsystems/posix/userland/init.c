@@ -1612,6 +1612,27 @@ int main(int argc, char** argv) {
             static const char* const driver[] = {"/bin/nativetest.sxe", "power-button", 0};
             run_system(driver);
         }
+        if (strcmp(automation_spec, "iud-netsmoke") == 0) {
+            const char* driverd_argv[] = {"/system/driverd.sxe", 0};
+            (void)spawn("/system/driverd.sxe", driverd_argv, 1);
+            sleep_ms(300);
+            (void)run_automation_spec("netsmoke");
+            for (;;) {
+                sleep_ms(1000);
+            }
+        }
+        if (strcmp(automation_spec, "iud-refused") == 0) {
+            const char* driverd_argv[] = {"/system/driverd.sxe", 0};
+            long pid = spawn("/system/driverd.sxe", driverd_argv, 1);
+            if (pid > 0) {
+                int st = 0;
+                (void)savanxp_waitpid((int)pid, &st);
+            }
+            printf("IUD REFUSED CHECK DONE\n");
+            for (;;) {
+                sleep_ms(1000);
+            }
+        }
         (void)run_automation_spec(automation_spec);
         for (;;) {
             sleep_ms(1000);
@@ -1634,6 +1655,13 @@ __attribute__((noreturn)) static void run_system(const char* const* driver) {
     apply_pointer_speed_preference();
     apply_audio_preference();
     start_shutdown_service();
+
+    /* Start the IUD supervisor (driverd) before the session so any unclaimed
+     * PCI device with an installed IUD gets its host process. */
+    {
+        const char* driverd_argv[] = {"/system/driverd.sxe", 0};
+        (void)spawn("/system/driverd.sxe", driverd_argv, 1);
+    }
 
     /* The audio daemon before windowd, so it always wins the race for
      * /dev/audio0 and clients find it already listening. Without a network or

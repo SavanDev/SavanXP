@@ -429,6 +429,34 @@ SCENARIOS: dict[str, Scenario] = {
         iommu="amd",
         boot_options="iommu dma-io-selftest",
     ),
+    # F2: RTL8139 SDF driver running as an Isolated Userland Driver (IUD)
+    # launched by driverd, in unconfined (no IOMMU), confined (AMD-Vi + IR),
+    # and confinement-required-refused modes.
+    "iud-rtl8139-unconfined": _qemu_scenario(
+        "iud-netsmoke",
+        "NET SMOKE PASS",
+        "iud_rtl8139: driver start failed",
+        "F2 RTL8139 IUD without IOMMU: driverd claims unconfined and starts iud_rtl8139.sxe, then netsmoke passes",
+        180.0,
+        boot_options="iud-rtl8139",
+    ),
+    "iud-rtl8139-confined": _qemu_scenario(
+        "iud-netsmoke",
+        "NET SMOKE PASS",
+        "iud_rtl8139: driver start failed",
+        "F2 RTL8139 IUD with AMD-Vi: driverd claims confined (IOMMU domain + IR) and starts iud_rtl8139.sxe, then netsmoke passes",
+        180.0,
+        iommu="amd",
+        boot_options="iommu iud-rtl8139",
+    ),
+    "iud-rtl8139-refused": _qemu_scenario(
+        "iud-refused",
+        "confinement required",
+        "driverd: started rtl8139",
+        "F2 confinement policy: with require-confinement and no IOMMU, driverd refuses rtl8139 and does not start host",
+        120.0,
+        boot_options="iud-rtl8139 require-confinement",
+    ),
     # The AC'97 on the same contracts: its fifth cycle-free check is that the
     # stream still plays once audio:: takes the controller back.
     "lifecycle-ac97": _qemu_scenario(

@@ -14,6 +14,7 @@
 #include "kernel/file_lock.hpp"
 #include "kernel/heap.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/iud.hpp"
 #include "kernel/klog.hpp"
 #include "kernel/object.hpp"
 #include "kernel/net.hpp"
@@ -1367,6 +1368,243 @@ int native_storage_unmount(const Process& caller, uint64_t user_path) {
     return storage::unmount(path);
 }
 
+// --- IUD device surface (F2 of DRIVER_FRAMEWORK_ROADMAP.md) -----------------
+
+iud::ClaimObject* lookup_claim(Process& caller, uint64_t handle) {
+    object::Header* header = detail::lookup_handle(caller, handle, object::access_read | object::access_write);
+    return iud::as_claim(header);
+}
+
+int native_device_claim(Process& caller, uint64_t user_req, uint64_t user_info) {
+    if (!cred::acts_as_system(caller.credentials)) {
+        return sx::negative_error(SX_EPERM);
+    }
+    sxn_device_claim_request req = {};
+    if (!sx::copy_from_user(&req, user_req, sizeof(req))) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    if (user_info != 0 && !sx::validate_user_range(user_info, sizeof(sxn_device_claim_info), true)) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    iud::ClaimObject* claim = nullptr;
+    sxn_device_claim_info info = {};
+    const int status = iud::create_claim(req, claim, info);
+    if (status < 0) {
+        return status;
+    }
+    const int fd = detail::allocate_fd(caller, reinterpret_cast<object::Header*>(claim),
+        object::access_read | object::access_write, object::handle_none);
+    if (fd < 0) {
+        object::Header* h = reinterpret_cast<object::Header*>(claim);
+        h->destroy(h);
+        return sx::negative_error(SX_ENOMEM);
+    }
+    if (user_info != 0 && !sx::copy_to_user(user_info, &info, sizeof(info))) {
+        sx::close_handle(caller, fd);
+        return sx::negative_error(SX_EINVAL);
+    }
+    return fd;
+}
+
+int native_device_config(Process& caller, uint64_t handle, uint64_t op, uint64_t offset, uint64_t arg) {
+    iud::ClaimObject* claim = lookup_claim(caller, handle);
+    if (claim == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    const uint32_t op32 = static_cast<uint32_t>(op);
+    const bool is_read = op32 == SXN_DEVICE_CFG_READ8 || op32 == SXN_DEVICE_CFG_READ16 ||
+        op32 == SXN_DEVICE_CFG_READ32 || op32 == SXN_DEVICE_CFG_GET_BUS_MASTER;
+    uint64_t val = is_read ? 0 : arg;
+    const int status = iud::config_op(*claim, op32, static_cast<uint32_t>(offset), val);
+    if (status < 0) {
+        return status;
+    }
+    if (is_read) {
+        const uint32_t out32 = static_cast<uint32_t>(val);
+        if (!sx::validate_user_range(arg, sizeof(out32), true) || !sx::copy_to_user(arg, &out32, sizeof(out32))) {
+            return sx::negative_error(SX_EINVAL);
+        }
+    }
+    return 0;
+}
+
+int native_device_bar_map(Process& caller, uint64_t handle, uint64_t bar_index, uint64_t user_out) {
+    iud::ClaimObject* claim = lookup_claim(caller, handle);
+    if (claim == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    if (!sx::validate_user_range(user_out, sizeof(sxn_device_bar_info), true)) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    bool is_io = false;
+    uint64_t length = 0;
+    object::SectionObject* mmio_section = nullptr;
+    const int status = iud::bar_map(*claim, static_cast<uint32_t>(bar_index), is_io, length, mmio_section);
+    if (status < 0) {
+        return status;
+    }
+    int sec_fd = -1;
+    if (mmio_section != nullptr) {
+        sec_fd = detail::allocate_fd(caller, &mmio_section->header,
+            object::access_read | object::access_write | object::access_query, object::handle_none);
+        if (sec_fd < 0) {
+            mmio_section->header.destroy(&mmio_section->header);
+            return sx::negative_error(SX_ENOMEM);
+        }
+    }
+    sxn_device_bar_info out = {};
+    out.is_io = is_io ? 1u : 0u;
+    out.section_handle = sec_fd;
+    out.length = length;
+    if (!sx::copy_to_user(user_out, &out, sizeof(out))) {
+        if (sec_fd >= 0) {
+            sx::close_handle(caller, sec_fd);
+        }
+        return sx::negative_error(SX_EINVAL);
+    }
+    return 0;
+}
+
+int native_device_port_io(Process& caller, uint64_t handle, uint64_t user_io) {
+    iud::ClaimObject* claim = lookup_claim(caller, handle);
+    if (claim == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    sxn_device_port_io io = {};
+    if (!sx::copy_from_user(&io, user_io, sizeof(io))) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    const int status = iud::port_io(*claim, io);
+    if (status < 0) {
+        return status;
+    }
+    if (!sx::copy_to_user(user_io, &io, sizeof(io))) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    return 0;
+}
+
+int native_device_irq_create(Process& caller, uint64_t handle, uint64_t flags) {
+    iud::ClaimObject* claim = lookup_claim(caller, handle);
+    if (claim == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    object::EventObject* ev = nullptr;
+    const int status = iud::irq_create(*claim, static_cast<uint32_t>(flags), ev);
+    if (status < 0) {
+        return status;
+    }
+    const int fd = detail::allocate_fd(caller, &ev->header,
+        object::access_synchronize | object::access_read | object::access_modify, object::handle_none);
+    if (fd < 0) {
+        return sx::negative_error(SX_ENOMEM);
+    }
+    return fd;
+}
+
+int native_device_irq_rearm(Process& caller, uint64_t handle) {
+    iud::ClaimObject* claim = lookup_claim(caller, handle);
+    if (claim == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    return iud::irq_rearm(*claim);
+}
+
+int native_device_dma_alloc(Process& caller, uint64_t handle, uint64_t user_req) {
+    iud::ClaimObject* claim = lookup_claim(caller, handle);
+    if (claim == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    sxn_device_dma_alloc req = {};
+    if (!sx::copy_from_user(&req, user_req, sizeof(req))) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    object::SectionObject* sec = nullptr;
+    const int status = iud::dma_alloc(*claim, req, sec);
+    if (status < 0) {
+        return status;
+    }
+    const int sec_fd = detail::allocate_fd(caller, &sec->header,
+        object::access_read | object::access_write | object::access_query, object::handle_none);
+    if (sec_fd < 0) {
+        sec->header.destroy(&sec->header);
+        (void)iud::dma_free(*claim, req.slot_id);
+        return sx::negative_error(SX_ENOMEM);
+    }
+    req.section_handle = sec_fd;
+    if (!sx::copy_to_user(user_req, &req, sizeof(req))) {
+        sx::close_handle(caller, sec_fd);
+        (void)iud::dma_free(*claim, req.slot_id);
+        return sx::negative_error(SX_EINVAL);
+    }
+    return 0;
+}
+
+int native_device_dma_free(Process& caller, uint64_t handle, uint64_t slot_id) {
+    iud::ClaimObject* claim = lookup_claim(caller, handle);
+    if (claim == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    return iud::dma_free(*claim, static_cast<uint32_t>(slot_id));
+}
+
+int native_device_nic_attach(Process& caller, uint64_t handle, uint64_t user_out) {
+    iud::ClaimObject* claim = lookup_claim(caller, handle);
+    if (claim == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    if (!sx::validate_user_range(user_out, sizeof(sxn_device_nic_attach), true)) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    object::SectionObject* ring_sec = nullptr;
+    object::EventObject* tx_ev = nullptr;
+    const int status = iud::nic_attach(*claim, ring_sec, tx_ev);
+    if (status < 0) {
+        return status;
+    }
+    const int ring_fd = detail::allocate_fd(caller, &ring_sec->header,
+        object::access_read | object::access_write | object::access_query, object::handle_none);
+    if (ring_fd < 0) {
+        ring_sec->header.destroy(&ring_sec->header);
+        return sx::negative_error(SX_ENOMEM);
+    }
+    const int ev_fd = detail::allocate_fd(caller, &tx_ev->header,
+        object::access_synchronize | object::access_read | object::access_modify, object::handle_none);
+    if (ev_fd < 0) {
+        sx::close_handle(caller, ring_fd);
+        return sx::negative_error(SX_ENOMEM);
+    }
+    sxn_device_nic_attach out = {ring_fd, ev_fd};
+    if (!sx::copy_to_user(user_out, &out, sizeof(out))) {
+        sx::close_handle(caller, ev_fd);
+        sx::close_handle(caller, ring_fd);
+        return sx::negative_error(SX_EINVAL);
+    }
+    return 0;
+}
+
+int native_device_nic_notify(Process& caller, uint64_t handle, uint64_t flags) {
+    iud::ClaimObject* claim = lookup_claim(caller, handle);
+    if (claim == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    return iud::nic_notify(*claim, static_cast<uint32_t>(flags));
+}
+
+int native_device_policy(const Process& caller, uint64_t op, uint64_t value) {
+    if (op == SXN_DEVICE_POLICY_GET_CONFINEMENT) {
+        return iud::require_confinement() ? 1 : 0;
+    }
+    if (op == SXN_DEVICE_POLICY_SET_CONFINEMENT) {
+        if (!cred::acts_as_system(caller.credentials)) {
+            return sx::negative_error(SX_EPERM);
+        }
+        iud::set_require_confinement(value != 0);
+        return 0;
+    }
+    return sx::negative_error(SX_EINVAL);
+}
+
 // Whether `handle` names an open entry of the caller's table.
 bool handle_is_open(const Process& proc, int32_t handle) {
     return handle >= 0 && handle < static_cast<int32_t>(process::kMaxFileHandles) &&
@@ -2409,6 +2647,41 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             return context;
         case SXN_SYS_STORAGE_UNMOUNT:
             context->rax = static_cast<uint64_t>(native_storage_unmount(*caller, context->rdi));
+            return context;
+        case SXN_SYS_DEVICE_CLAIM:
+            context->rax = static_cast<uint64_t>(native_device_claim(*caller, context->rdi, context->rsi));
+            return context;
+        case SXN_SYS_DEVICE_CONFIG:
+            context->rax = static_cast<uint64_t>(
+                native_device_config(*caller, context->rdi, context->rsi, context->rdx, context->r10));
+            return context;
+        case SXN_SYS_DEVICE_BAR_MAP:
+            context->rax = static_cast<uint64_t>(
+                native_device_bar_map(*caller, context->rdi, context->rsi, context->rdx));
+            return context;
+        case SXN_SYS_DEVICE_PORT_IO:
+            context->rax = static_cast<uint64_t>(native_device_port_io(*caller, context->rdi, context->rsi));
+            return context;
+        case SXN_SYS_DEVICE_IRQ_CREATE:
+            context->rax = static_cast<uint64_t>(native_device_irq_create(*caller, context->rdi, context->rsi));
+            return context;
+        case SXN_SYS_DEVICE_IRQ_REARM:
+            context->rax = static_cast<uint64_t>(native_device_irq_rearm(*caller, context->rdi));
+            return context;
+        case SXN_SYS_DEVICE_DMA_ALLOC:
+            context->rax = static_cast<uint64_t>(native_device_dma_alloc(*caller, context->rdi, context->rsi));
+            return context;
+        case SXN_SYS_DEVICE_DMA_FREE:
+            context->rax = static_cast<uint64_t>(native_device_dma_free(*caller, context->rdi, context->rsi));
+            return context;
+        case SXN_SYS_DEVICE_NIC_ATTACH:
+            context->rax = static_cast<uint64_t>(native_device_nic_attach(*caller, context->rdi, context->rsi));
+            return context;
+        case SXN_SYS_DEVICE_NIC_NOTIFY:
+            context->rax = static_cast<uint64_t>(native_device_nic_notify(*caller, context->rdi, context->rsi));
+            return context;
+        case SXN_SYS_DEVICE_POLICY:
+            context->rax = static_cast<uint64_t>(native_device_policy(*caller, context->rdi, context->rsi));
             return context;
         default:
             break;

@@ -73,6 +73,10 @@ const Driver* bound_driver();
 // Dispatcher. Todo es no-op seguro si no quedo ningun NIC atado.
 bool present();
 bool bind_if_unassigned(const Driver& driver);
+// Releases the bound NIC if it belongs to `driver`, discarding pending TX
+// frames so a late-arriving or restarted driver (such as an IUD proxy) can
+// rebind cleanly.
+bool unbind(const Driver& driver);
 void discard_transmit();
 void attach(const Events& events);
 bool bring_up();
