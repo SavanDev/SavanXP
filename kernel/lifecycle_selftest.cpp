@@ -14,7 +14,9 @@
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/rtl8139.hpp"
+#include "kernel/smp.hpp"
 #include "kernel/string.hpp"
+#include "kernel/timer.hpp"
 #include "kernel/usb.hpp"
 #include "kernel/virtio_blk.hpp"
 #include "kernel/virtio_gpu.hpp"
@@ -295,6 +297,36 @@ StopResult request_stop(const Subject& subject, const pci::DeviceInfo& device) {
         return StopResult::busy;
     }
     return subject.stop(device) ? StopResult::stopped : StopResult::failed;
+}
+
+StopResult request_stop_wait(const Subject& subject, const pci::DeviceInfo& device, uint64_t timeout_ns,
+    void (*poll)(void*), void* poll_context) {
+    const uint64_t deadline_ns = timeout_ns != 0 ? timer::monotonic_ns() + timeout_ns : 0;
+    for (;;) {
+        const References references = inventory::pci_references(device);
+        if (!references.held()) {
+            return subject.stop(device) ? StopResult::stopped : StopResult::failed;
+        }
+        // Only queued requests and callbacks can drain on their own; open
+        // handles and class sessions must be released by their owners first.
+        if (references.count(Holder::handle) != 0 || references.count(Holder::session) != 0) {
+            return request_stop(subject, device);
+        }
+        if (poll != nullptr) {
+            poll(poll_context);
+        }
+        if (!inventory::pci_references(device).held()) {
+            return subject.stop(device) ? StopResult::stopped : StopResult::failed;
+        }
+        if (deadline_ns == 0 || timer::monotonic_ns() >= deadline_ns) {
+            return request_stop(subject, device);
+        }
+        if (smp::kernel_locked_here()) {
+            smp::wait_for_interrupt();
+        } else {
+            arch::cpu_relax();
+        }
+    }
 }
 
 RecoverResult request_recover(const Subject& subject, const pci::DeviceInfo& device) {

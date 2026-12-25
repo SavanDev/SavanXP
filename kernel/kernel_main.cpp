@@ -26,6 +26,7 @@
 #include "kernel/heap.hpp"
 #include "kernel/input.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/io_wait.hpp"
 #include "kernel/lifecycle_selftest.hpp"
 #include "kernel/ioapic.hpp"
 #include "kernel/iommu.hpp"
@@ -326,6 +327,10 @@ namespace
             boot::option_value(boot_info.cmdline, "lifecycle-selftest", lifecycle_length))
     {
         lifecycle::run_boot_selftest(lifecycle_names, lifecycle_length);
+    }
+    if (boot::has_option(boot_info.cmdline, "dma-io-selftest"))
+    {
+        io::run_boot_selftest();
     }
     // USB before input and storage: its class drivers register keyboards,
     // pointers and disks like any other driver (docs/roadmaps/done/USB_ROADMAP.md).

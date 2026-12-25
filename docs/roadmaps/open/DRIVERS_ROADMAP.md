@@ -11,7 +11,12 @@
 > host controllers on them, a stop refused while a device has holders, and
 > `recover` on every one of them. What it left open moved to the phase that
 > needs it ([where each went](#d3--instance-binding-resources-and-lifecycle)).
-> D4-D7 are planned, not implemented. The application is a SUN program
+> **D4 core contracts landed 2026-12-25**: bus-DMA (`dma::Context`/`Buffer`/`Mapping`,
+> IOVA allocator, failed-quiesce retention, RTL8139 migrated), async request
+> state machine (`io::Queue`, `io::wait_for_request`, `Holder::request`/`callback`)
+> and draining stop (`lifecycle::request_stop_wait`), with host tests (`dma-test`,
+> `io-request-test`) and QEMU smokes (`dma-io-smoke`, `dma-io-iommu`).
+> D5-D7 are planned, not implemented. The application is a SUN program
 > inspired by Windows XP's Device Manager; it does not depend on the Win32
 > subsystem, MMC or Windows driver compatibility.
 
@@ -306,7 +311,26 @@ Unavailable operations have explicit capability/reason results.
 
 ## D4 — DMA and asynchronous I/O contracts
 
-**Planned; consumes D3 ownership/lifetime.** From D3 it takes two pieces of
+**Core contracts landed 2026-12-25; consumes D3 ownership/lifetime.**
+- **Bus-DMA (`include/kernel/dma_rules.hpp`, `dma.hpp`):** `dma::Constraints`
+  (address mask, alignment, boundary, segment limits), scatter-gather
+  `build_segments`, per-domain `dma::IovaSpace`, `dma::Context` with optional
+  per-device IOMMU isolation, bounce-buffer `map_buffer`/`unmap_buffer`,
+  `dma::sync` barriers below driver code, and `shutdown(false)` retaining DMA
+  memory when quiesce fails. RTL8139 is the first driver on `dma::Context`;
+  host test `dma-test`.
+- **Async I/O requests and draining stop (`include/kernel/io_request.hpp`,
+  `io_wait.hpp`):** `io::Queue` and `io::Request` guarantee strictly-once
+  completion across normal completion, timeout, cancellation and removal,
+  taking `lifecycle::Holder::request` and `Holder::callback` via
+  `io::pci_device_hooks`. `io::wait_for_request` and
+  `lifecycle::request_stop_wait` release the kernel lock via
+  `smp::wait_for_interrupt()` while waiting. Host test `io-request-test`;
+  QEMU smokes `dma-io-smoke` and `dma-io-iommu` (`dma-io-selftest`).
+- **Still open in D4:** migrating additional drivers and class-core queues
+  onto `dma::Context` and `io::Queue` as they are touched or before F1/D5.
+
+From D3 it takes two pieces of
 the references ([References](../../kernel/DRIVER_LIFECYCLE.md#references)):
 a queued request and a registered callback each hold the device
 (`lifecycle::Holder::request` and `callback`, counted but not yet taken by

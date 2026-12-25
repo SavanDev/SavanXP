@@ -440,9 +440,12 @@ what was a limitation written down below is now enforced. Handles, queued
 requests and callbacks have no holder yet; they come with the consumers
 that need them (D4's requests, D5's removal).
 
-**Waiting is not done.** A stop that would wait for its holders to let go
-needs the caller to park instead of spinning under the kernel lock; it
-comes with the first management action that stops a device in use (D6).
+**Waiting for drainable holders (D4):** `lifecycle::request_stop_wait(subject,
+device, timeout_ns, poll, poll_context)` waits for `Holder::request` and
+`Holder::callback` references to drop (as `io::Queue` takes and drops them)
+without holding the kernel lock across the wait (`smp::wait_for_interrupt()`),
+stopping the device once drained or returning `busy` on timeout. Open handles
+and class sessions are still refused immediately until their owners release them.
 
 The snapshot shows the count: version 2 of `sxn_device_info` (and POSIX's
 `savanxp_device_info`) ends in `handles`, `sessions`, `requests` and

@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Common bus-DMA and asynchronous I/O request contracts (`dma::`, `io::`, D4):** drivers allocate and map DMA buffers
+  with address/alignment/boundary constraints, optional per-device IOMMU IOVA domains, and failed-quiesce retention (RTL8139
+  migrated first); `io::Queue` tracks `Holder::request`/`callback` references with strictly-once completion and draining stops (`lifecycle::request_stop_wait`). Scenarios `dma-io-smoke`, `dma-io-iommu`.
 - **Win32 programs built with Visual Studio 2015 or later find their C runtime:** SSW's own `ucrtbase.dll`,
   `vcruntime140.dll` and `msvcp140.dll`, the `api-ms-win-crt-*` names resolved by the loader, and SEH4
   (`_except_handler4_common`). No redistributable needed; the `ucrt.exe` fixture. See [`WIN32.md`](docs/userland/WIN32.md#the-c-runtimes).

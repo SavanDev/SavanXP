@@ -8,6 +8,7 @@
 #include "arch/cpu.hpp"
 #include "arch/x86/io.hpp"
 #include "kernel/console.hpp"
+#include "kernel/dma.hpp"
 #include "kernel/inventory.hpp"
 #include "kernel/ioapic.hpp"
 #include "kernel/iommu.hpp"
@@ -70,20 +71,10 @@ constexpr uint32_t kRcrAcceptPhysical = 1u << 1;
 constexpr uint32_t kRcrAcceptMulticast = 1u << 2;
 constexpr uint32_t kRcrAcceptBroadcast = 1u << 3;
 
-/* With the IOMMU translating, the card gets a domain of its own
- * (docs/kernel/IOMMU.md) and sees its buffers here, not at their physical
- * addresses. 2 GiB is not memory on the QEMU boards, so a card left in the
- * shared identity domain by mistake faults instead of writing somewhere. */
-constexpr uint32_t kRxDeviceAddress = 0x80000000u;
-constexpr uint32_t kTxDeviceAddress = 0x80010000u;
-
 pci::DeviceInfo g_pci_device = {};
-memory::PageAllocation g_rx_allocation = {};
-memory::PageAllocation g_tx_allocation[4] = {};
-// What the card is told: physical addresses, or its domain's.
-uint32_t g_rx_device_address = 0;
-uint32_t g_tx_device_address[4] = {};
-iommu::Domain g_domain;
+dma::Context g_dma;
+dma::Buffer g_rx_buffer = {};
+dma::Buffer g_tx_buffer[4] = {};
 // Boot option rtl8139-unmapped-tx: transmit buffer 0 is left out of the
 // domain, so the first frame sent faults (the M3 fault scenario).
 bool g_leave_tx_unmapped = false;
@@ -147,12 +138,14 @@ bool transmit(const void* frame, size_t length) {
         if (status & kTxErr) { ++g_tx_errors; report(SAVANXP_NET_STATUS_TX_FAILED); }
         g_tx_busy[tx_slot] = false;
     }
-    auto* tx_buffer = static_cast<uint8_t*>(g_tx_allocation[tx_slot].virtual_address);
+    auto* tx_buffer = static_cast<uint8_t*>(g_tx_buffer[tx_slot].cpu_address);
     const size_t wire_length = length < 60 ? 60 : length;
     memset(tx_buffer, 0, wire_length);
     memcpy(tx_buffer, frame, length);
+    g_dma.sync(g_tx_buffer[tx_slot], dma::SyncDirection::to_device);
 
-    out32(static_cast<uint16_t>(g_io_base + kRegTxAddress0 + tx_slot * 4), g_tx_device_address[tx_slot]);
+    out32(static_cast<uint16_t>(g_io_base + kRegTxAddress0 + tx_slot * 4),
+        static_cast<uint32_t>(g_tx_buffer[tx_slot].device_address));
     out32(static_cast<uint16_t>(g_io_base + kRegTxStatus0 + tx_slot * 4), static_cast<uint32_t>(wire_length));
 
     g_tx_busy[tx_slot] = true;
@@ -170,7 +163,8 @@ void poll_receive() {
     // A fixed budget also bounds a pass while the device keeps receiving.
     const uint64_t flags = arch::save_and_disable_interrupts();
     clear_interrupt_status();
-    auto* rx = static_cast<uint8_t*>(g_rx_allocation.virtual_address);
+    g_dma.sync(g_rx_buffer, dma::SyncDirection::from_device);
+    auto* rx = static_cast<uint8_t*>(g_rx_buffer.cpu_address);
     for (size_t budget = 0; budget < 16 &&
          (in8(static_cast<uint16_t>(g_io_base + kRegCommand)) & kCommandRxBufferEmpty) == 0; ++budget) {
         uint8_t* packet = rx + g_cur_rx;
@@ -275,39 +269,6 @@ void dma_fault(void*, uint16_t, uint64_t, bool write) {
         write ? "write" : "read");
 }
 
-/* Where the card is told its buffers are. Without translation, or when no
- * domain can be had, the physical addresses, as before; otherwise the card
- * moves into a domain that maps its buffers and nothing else. */
-void set_up_dma() {
-    g_rx_device_address = static_cast<uint32_t>(g_rx_allocation.physical_address);
-    for (size_t index = 0; index < 4; ++index) {
-        g_tx_device_address[index] = static_cast<uint32_t>(g_tx_allocation[index].physical_address);
-    }
-    if (g_domain.valid() || !iommu::translating() || !iommu::create_domain(&dma_fault, nullptr, g_domain)) {
-        return;
-    }
-    // The card only writes what it receives and only reads what it sends.
-    bool mapped = iommu::map(g_domain, kRxDeviceAddress, g_rx_allocation.physical_address,
-        g_rx_allocation.page_count * memory::kPageSize, iommu::kDeviceWrites);
-    for (size_t index = 0; index < 4 && mapped; ++index) {
-        if (index == 0 && g_leave_tx_unmapped) {
-            console::printf("rtl8139: transmit buffer 0 left out of the card's domain (rtl8139-unmapped-tx)\n");
-            continue;
-        }
-        mapped = iommu::map(g_domain, kTxDeviceAddress + index * memory::kPageSize,
-            g_tx_allocation[index].physical_address, memory::kPageSize, iommu::kDeviceReads);
-    }
-    if (!mapped || !iommu::attach(g_domain, g_pci_device)) {
-        console::printf("rtl8139: no IOMMU domain of its own; the card stays in the shared one\n");
-        iommu::destroy_domain(g_domain);
-        return;
-    }
-    g_rx_device_address = kRxDeviceAddress;
-    for (size_t index = 0; index < 4; ++index) {
-        g_tx_device_address[index] = static_cast<uint32_t>(kTxDeviceAddress + index * memory::kPageSize);
-    }
-}
-
 // The reset in progress, across calls of prepare().
 unsigned g_phase = 0;
 uint64_t g_deadline = 0;
@@ -325,9 +286,9 @@ int prepare() {
         command = static_cast<uint16_t>(command | kPciCommandIo | kPciCommandBusMaster);
         pci::write_config_u16(g_pci_device.bus, g_pci_device.slot, g_pci_device.function, kPciCommandOffset, command);
 
-        memset(g_rx_allocation.virtual_address, 0, g_rx_allocation.page_count * memory::kPageSize);
+        memset(g_rx_buffer.cpu_address, 0, g_rx_buffer.page_count * memory::kPageSize);
         for (size_t index = 0; index < 4; ++index) {
-            memset(g_tx_allocation[index].virtual_address, 0, memory::kPageSize);
+            memset(g_tx_buffer[index].cpu_address, 0, g_tx_buffer[index].page_count * memory::kPageSize);
         }
 
         out8(static_cast<uint16_t>(g_io_base + kRegConfig1), 0x00);
@@ -346,7 +307,7 @@ int prepare() {
         g_mac[index] = in8(static_cast<uint16_t>(g_io_base + kRegMac0 + index));
     }
 
-    out32(static_cast<uint16_t>(g_io_base + kRegRxBuffer), g_rx_device_address);
+    out32(static_cast<uint16_t>(g_io_base + kRegRxBuffer), static_cast<uint32_t>(g_rx_buffer.device_address));
     out16(static_cast<uint16_t>(g_io_base + kRegImr), 0x0000);
     out16(static_cast<uint16_t>(g_io_base + kRegIsr), 0xffff);
     out32(static_cast<uint16_t>(g_io_base + kRegTcr), 0x03000700u);
@@ -443,21 +404,15 @@ void release_interrupt(void*) {
 }
 
 void release_buffers(void*) {
-    if (g_rx_allocation.physical_address != 0) {
-        (void)memory::free_allocation(g_rx_allocation);
-        g_rx_allocation = {};
-    }
+    g_dma.free(g_rx_buffer);
     for (size_t index = 0; index < 4; ++index) {
-        if (g_tx_allocation[index].physical_address != 0) {
-            (void)memory::free_allocation(g_tx_allocation[index]);
-            g_tx_allocation[index] = {};
-        }
+        g_dma.free(g_tx_buffer[index]);
     }
 }
 
-void release_translation(void*) {
-    // The card goes to the blocked domain and the tables are freed.
-    iommu::destroy_domain(g_domain);
+void release_dma(void*) {
+    // The card goes to the blocked domain and its page tables are freed.
+    g_dma.shutdown(true);
 }
 
 bool stage_failed(unsigned stage, const char* name) {
@@ -517,27 +472,28 @@ bool start(const pci::DeviceInfo& card) {
         }
     }
     if (ok) {
-        // Recorded first, so a partial allocation is freed too.
         ++stage;
-        ok = !stage_failed(stage, "buffers") && g_acquired.push("buffers", &release_buffers, nullptr);
+        ok = !stage_failed(stage, "dma") && g_dma.initialize(g_pci_device, &dma_fault, nullptr);
         if (ok) {
-            ok = memory::allocate_contiguous_pages(
-                (kRxBufferBytes + memory::kPageSize - 1) / memory::kPageSize, g_rx_allocation);
-            for (size_t index = 0; index < 4 && ok; ++index) {
-                ok = memory::allocate_page(g_tx_allocation[index]);
+            ok = g_acquired.push("dma", &release_dma, nullptr);
+            if (!ok) {
+                release_dma(nullptr);
             }
         }
     }
     if (ok) {
+        // Recorded first, so a partial allocation is freed too.
         ++stage;
-        ok = !stage_failed(stage, "translation");
+        ok = !stage_failed(stage, "buffers") && g_acquired.push("buffers", &release_buffers, nullptr);
         if (ok) {
-            set_up_dma();
-            if (g_domain.valid()) {
-                ok = g_acquired.push("translation", &release_translation, nullptr);
-                if (!ok) {
-                    release_translation(nullptr);
-                }
+            const dma::Constraints c32 = dma::Constraints::dma32();
+            ok = g_dma.allocate(kRxBufferBytes, c32, dma::kDeviceWrites, g_rx_buffer);
+            for (size_t index = 0; index < 4 && ok; ++index) {
+                ok = g_dma.allocate(kTxBufferBytes, c32, dma::kDeviceReads, g_tx_buffer[index]);
+            }
+            if (ok && g_leave_tx_unmapped && g_dma.isolated()) {
+                console::printf("rtl8139: transmit buffer 0 left out of the card's domain (rtl8139-unmapped-tx)\n");
+                (void)g_dma.unmap_for_fault_test(g_tx_buffer[0]);
             }
         }
     }
@@ -675,7 +631,7 @@ void leave_transmit_buffer_unmapped(bool leave) { g_leave_tx_unmapped = leave; }
 namespace {
 
 bool idle() {
-    return !g_started && g_acquired.count() == 0 && !g_domain.valid();
+    return !g_started && g_acquired.count() == 0 && !g_dma.active();
 }
 
 uint8_t vector() {

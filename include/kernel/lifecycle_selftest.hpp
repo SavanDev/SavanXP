@@ -57,8 +57,16 @@ enum class StopResult {
 
 // A stop as anything but the driver itself asks for it: refused, before the
 // driver is called, while the inventory counts any holder of the device.
-// Waiting for the holders to let go is not done yet.
 StopResult request_stop(const Subject& subject, const pci::DeviceInfo& device);
+
+// Like request_stop(), but when only drainable holders (Holder::request and
+// Holder::callback) remain, waits up to `timeout_ns` for them to drop without
+// holding the kernel lock through the wait (calling `poll` if provided and
+// yielding via smp::wait_for_interrupt() when locked). Refuses immediately
+// if a handle or session still holds the device, or if drainable holders do
+// not clear within `timeout_ns`.
+StopResult request_stop_wait(const Subject& subject, const pci::DeviceInfo& device, uint64_t timeout_ns,
+    void (*poll)(void*) = nullptr, void* poll_context = nullptr);
 
 // What came of a recovery asked for from outside the driver.
 enum class RecoverResult {

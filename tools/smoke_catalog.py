@@ -409,6 +409,26 @@ SCENARIOS: dict[str, Scenario] = {
         iommu="amd",
         boot_options="iommu lifecycle-selftest=rtl8139",
     ),
+    # D4: bus-DMA contracts (constraints, bounce/SG mapping, failed-quiesce
+    # retention), io::Queue request/callback references and draining stop,
+    # then the network works.
+    "dma-io-smoke": _qemu_scenario(
+        "netsmoke",
+        "NET SMOKE PASS",
+        "dma-io: selftest failed",
+        "D4 bus-DMA and async I/O contracts: constraints, bounce mapping, request draining and timeout, then the network works",
+        180.0,
+        boot_options="dma-io-selftest",
+    ),
+    "dma-io-iommu": _qemu_scenario(
+        "netsmoke",
+        "NET SMOKE PASS",
+        "dma-io: selftest failed",
+        "D4 bus-DMA and async I/O contracts with AMD-Vi translating: per-device IOVA domain and request draining",
+        180.0,
+        iommu="amd",
+        boot_options="iommu dma-io-selftest",
+    ),
     # The AC'97 on the same contracts: its fifth cycle-free check is that the
     # stream still plays once audio:: takes the controller back.
     "lifecycle-ac97": _qemu_scenario(
