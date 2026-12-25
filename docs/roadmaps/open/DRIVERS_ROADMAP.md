@@ -27,7 +27,15 @@
 > credentials, boot-path protection, and holder checks via `lifecycle::control_device`,
 > plus "Scan for hardware changes" and disabled-state display in Device Manager.
 > Power transitions (suspend/resume) remain deferred until consumers and hardware exist.
-> D7 qualification is next. The application is a SUN program
+> **D7 software qualification completed 2026-12-25**: all 116 host tests
+> (`100%`, 5 Win32 fixture tests skipped without `SAVANXP_WIN32_FIXTURES`),
+> `./tools/verify_doom_persistence.sh` (`PASS`), and QEMU smokes (`smoke`,
+> `native-test`, `devmgmt-smoke`, `sxgui-smoke`, `usb-hotplug-smoke`,
+> `lifecycle-rtl8139`, `dma-io-smoke`, `iommu-amd-on`, `iommu-intel-on`,
+> `iud-rtl8139-confined-intel`, `iud-f3-soak20`) passed. Physical-hardware
+> checks (RTL8168 cable/lifecycle H-2, Intel VT-d metal, VirtualBox virtio
+> queue check, and power transitions) remain tracked as hardware-only follow-ups.
+> The application is a SUN program
 > inspired by Windows XP's Device Manager; it does not depend on the Win32
 > subsystem, MMC or Windows driver compatibility.
 
@@ -472,7 +480,22 @@ working hardware and expose failures rather than a false success state.
 
 ## D7 — qualify the common driver foundation
 
-**Planned; gates apply throughout D1-D6.** Add reusable fault-injecting tests for
+**Software qualification completed 2026-12-25; hardware-only checks remain tracked separately.**
+- **Host suite:** `100%` of runnable host tests pass (`116` registered, `5` Win32
+  fixture tests skipped when `SAVANXP_WIN32_FIXTURES` is unset), including
+  `device-inventory-test`, `lifecycle-test`, `dma-test`, `io-request-test`,
+  `pnp-test`, `iommu-tables-test`, `amd-vi-tables-test`, `vt-d-tables-test`,
+  `sdf-rtl8139-test`, `sdf-f4-test`, and `sdf-qualification-test`.
+- **Persistence:** `./tools/verify_doom_persistence.sh` passes (Doom and Windows
+  program persistence intact across full rebuild).
+- **QEMU smokes:** `smoke`, `native-test`, `devmgmt-smoke`, `sxgui-smoke`,
+  `usb-hotplug-smoke`, `lifecycle-rtl8139`, `dma-io-smoke`, `iommu-amd-on`,
+  `iommu-intel-on`, `iud-rtl8139-confined-intel`, and `iud-f3-soak20` all pass.
+- **Hardware-only follow-ups:** physical Intel VT-d verification, Ryzen RTL8168
+  cable + lifecycle check (polish H-2), VirtualBox virtio check, and future
+  power transitions.
+
+Gates apply throughout D1-D6. Add reusable fault-injecting tests for
 discovery, matching, resource claims, request lifetime and removal; combine them
 with class-specific integration and physical-hardware checks. Pin hardware and
 workload coverage instead of inferring compatibility from an ID match. Existing
