@@ -236,6 +236,17 @@ SCENARIOS: dict[str, Scenario] = {
         iommu="amd",
         boot_options="iommu iommu-selftest",
     ),
+    # M5: Intel VT-d on with one identity domain, per-device domains and
+    # interrupt remapping. Same edu self-test as AMD-Vi.
+    "iommu-intel-on": _qemu_scenario(
+        "uname",
+        "iommu: selftest passed",
+        "iommu: selftest failed",
+        "Intel VT-d translating: edu's DMA, domains, faults and remapped MSI pass",
+        180.0,
+        iommu="intel",
+        boot_options="iommu iommu-selftest",
+    ),
     # M3: the RTL8139 in a domain of its own, with transmit buffer 0 left out
     # of it. The first frame sent faults; the card must be stopped and moved
     # to the blocked domain, and the kernel carries on (netsmoke then fails
@@ -447,6 +458,15 @@ SCENARIOS: dict[str, Scenario] = {
         "F2 RTL8139 IUD with AMD-Vi: driverd claims confined (IOMMU domain + IR) and starts iud_rtl8139.sxe, then netsmoke passes",
         180.0,
         iommu="amd",
+        boot_options="iommu iud-rtl8139",
+    ),
+    "iud-rtl8139-confined-intel": _qemu_scenario(
+        "iud-netsmoke",
+        "NET SMOKE PASS",
+        "iud_rtl8139: driver start failed",
+        "M5/F2 RTL8139 IUD with Intel VT-d: driverd claims confined (VT-d domain + IR) and starts iud_rtl8139.sxe, then netsmoke passes",
+        180.0,
+        iommu="intel",
         boot_options="iommu iud-rtl8139",
     ),
     "iud-rtl8139-refused": _qemu_scenario(

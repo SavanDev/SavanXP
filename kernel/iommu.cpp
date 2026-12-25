@@ -7,6 +7,8 @@
 #include "kernel/console.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/vmm.hpp"
+#include "kernel/vt_d.hpp"
+#include "kernel/vt_d_tables.hpp"
 
 namespace iommu {
 
@@ -62,7 +64,8 @@ const amd_vi::InterruptSources* interrupt_sources(const boot::BootInfo& boot_inf
         return nullptr;
     }
     if (!g_report.remapping_available) {
-        console::printf("iommu: interrupt remapping stays off: the IVRS names no I/O APIC\n");
+        console::printf("iommu: interrupt remapping stays off: the %s does not support it\n",
+            g_report.kind == Kind::amd_vi ? "IVRS" : "DMAR");
         return nullptr;
     }
     const acpi_tables::SdtHeader* madt = acpi::find_table("APIC");
@@ -96,8 +99,8 @@ const amd_vi::InterruptSources* interrupt_sources(const boot::BootInfo& boot_inf
             }
         }
         if (!named) {
-            console::printf("iommu: interrupt remapping stays off: I/O APIC %u is not in the IVRS\n",
-                static_cast<unsigned>(id));
+            console::printf("iommu: interrupt remapping stays off: I/O APIC %u is not in the %s\n",
+                static_cast<unsigned>(id), g_report.kind == Kind::amd_vi ? "IVRS" : "DMAR");
             return nullptr;
         }
     }
@@ -327,8 +330,10 @@ void start(const boot::BootInfo& boot_info) {
         console::printf("iommu: translation stays off; boot with the iommu option to turn it on\n");
         return;
     }
-    if (g_report.kind != Kind::amd_vi) {
-        console::printf("iommu: VT-d is not driven yet; translation stays off\n");
+    amd_vi::InterruptSources sources = {};
+    const amd_vi::InterruptSources* irq_sources = interrupt_sources(boot_info, sources);
+    if (g_report.kind == Kind::vt_d) {
+        vt_d::start(g_report, g_registers, boot_info, irq_sources);
         return;
     }
     for (size_t i = 0; i < g_report.unit_count; ++i) {
@@ -336,22 +341,29 @@ void start(const boot::BootInfo& boot_info) {
             (void)turn_on_register_window(boot_info, i, g_report.units[i]);
         }
     }
-    amd_vi::InterruptSources sources = {};
-    amd_vi::start(g_report, g_registers, boot_info, interrupt_sources(boot_info, sources));
+    amd_vi::start(g_report, g_registers, boot_info, irq_sources);
 }
 
 bool translating() {
-    return amd_vi::running();
+    return amd_vi::running() || vt_d::running();
 }
 
 bool create_domain(FaultHandler handler, void* context, Domain& domain) {
-    domain.index = amd_vi::create_domain(handler, context);
+    if (vt_d::running()) {
+        domain.index = vt_d::create_domain(handler, context);
+    } else {
+        domain.index = amd_vi::create_domain(handler, context);
+    }
     return domain.valid();
 }
 
 void destroy_domain(Domain& domain) {
     if (domain.valid()) {
-        amd_vi::destroy_domain(domain.index);
+        if (vt_d::running()) {
+            vt_d::destroy_domain(domain.index);
+        } else {
+            amd_vi::destroy_domain(domain.index);
+        }
     }
     domain.index = -1;
 }
@@ -361,48 +373,133 @@ uint16_t requester_id(const pci::DeviceInfo& device) {
 }
 
 bool attach(const Domain& domain, const pci::DeviceInfo& device) {
-    return domain.valid() && amd_vi::attach(domain.index, requester_id(device));
+    if (!domain.valid()) {
+        return false;
+    }
+    return vt_d::running() ? vt_d::attach(domain.index, requester_id(device))
+                           : amd_vi::attach(domain.index, requester_id(device));
 }
 
 void block(const pci::DeviceInfo& device) {
-    amd_vi::block(requester_id(device));
+    if (vt_d::running()) {
+        vt_d::block(requester_id(device));
+    } else {
+        amd_vi::block(requester_id(device));
+    }
 }
 
 namespace {
 
-uint64_t unit_access(unsigned access) {
+uint64_t amd_access(unsigned access) {
     return ((access & kDeviceReads) != 0 ? amd_vi::kReadable : 0) |
         ((access & kDeviceWrites) != 0 ? amd_vi::kWritable : 0);
+}
+
+uint64_t vtd_access(unsigned access) {
+    return ((access & kDeviceReads) != 0 ? vt_d::kRead : 0) |
+        ((access & kDeviceWrites) != 0 ? vt_d::kWrite : 0);
 }
 
 } // namespace
 
 bool map(const Domain& domain, uint64_t device_address, uint64_t physical, uint64_t bytes, unsigned access) {
-    return domain.valid() && amd_vi::map(domain.index, device_address, physical, bytes, unit_access(access));
+    if (!domain.valid()) {
+        return false;
+    }
+    return vt_d::running()
+        ? vt_d::map(domain.index, device_address, physical, bytes, vtd_access(access))
+        : amd_vi::map(domain.index, device_address, physical, bytes, amd_access(access));
 }
 
 bool unmap(const Domain& domain, uint64_t device_address, uint64_t bytes) {
-    return domain.valid() && amd_vi::unmap(domain.index, device_address, bytes);
+    if (!domain.valid()) {
+        return false;
+    }
+    return vt_d::running()
+        ? vt_d::unmap(domain.index, device_address, bytes)
+        : amd_vi::unmap(domain.index, device_address, bytes);
 }
 
 bool remapping_interrupts() {
-    return amd_vi::remapping_interrupts();
+    return amd_vi::remapping_interrupts() || vt_d::remapping_interrupts();
 }
 
 bool allow_interrupt(const pci::DeviceInfo& device, uint8_t vector, uint32_t apic_id) {
-    return amd_vi::allow_interrupt(requester_id(device), vector, apic_id);
+    return vt_d::running()
+        ? vt_d::allow_interrupt(requester_id(device), vector, apic_id)
+        : amd_vi::allow_interrupt(requester_id(device), vector, apic_id);
 }
 
-bool allow_ioapic_interrupt(uint8_t ioapic_id, uint8_t vector, uint32_t apic_id) {
-    return amd_vi::allow_ioapic_interrupt(ioapic_id, vector, apic_id);
+bool allow_ioapic_interrupt(uint8_t ioapic_id, uint8_t vector, uint32_t apic_id, bool level) {
+    return vt_d::running()
+        ? vt_d::allow_ioapic_interrupt(ioapic_id, vector, apic_id, level)
+        : amd_vi::allow_ioapic_interrupt(ioapic_id, vector, apic_id);
+}
+
+bool format_msi(const pci::DeviceInfo& device, uint8_t vector, uint32_t apic_id,
+    uint64_t& address, uint32_t& data) {
+    if (vt_d::running()) {
+        return vt_d::format_msi(requester_id(device), vector, apic_id, address, data);
+    }
+    if (!amd_vi::allow_interrupt(requester_id(device), vector, apic_id)) {
+        return false;
+    }
+    address = 0xfee00000ull | ((static_cast<uint64_t>(apic_id) & 0xffu) << 12);
+    data = vector;
+    return true;
+}
+
+bool format_ioapic_rte(uint8_t ioapic_id, uint8_t vector, uint32_t apic_id, bool level,
+    uint32_t& low_extra, uint32_t& high) {
+    if (vt_d::running()) {
+        return vt_d::format_ioapic_rte(ioapic_id, vector, apic_id, level, low_extra, high);
+    }
+    if (!amd_vi::allow_ioapic_interrupt(ioapic_id, vector, apic_id)) {
+        return false;
+    }
+    low_extra = 0;
+    high = (apic_id & 0xffu) << 24;
+    return true;
+}
+
+void drain_events() {
+    if (vt_d::running()) {
+        vt_d::drain_events();
+    } else if (amd_vi::running()) {
+        amd_vi::drain_events();
+    }
+}
+
+uint64_t fault_count() {
+    return vt_d::running() ? vt_d::fault_count() : amd_vi::fault_count();
+}
+
+bool last_fault(uint16_t& device, uint64_t& address) {
+    return vt_d::running() ? vt_d::last_fault(device, address) : amd_vi::last_fault(device, address);
+}
+
+bool identity_maps(uint64_t address) {
+    return vt_d::running() ? vt_d::identity_maps(address) : amd_vi::identity_maps(address);
+}
+
+int domain_of(uint16_t requester) {
+    return vt_d::running() ? vt_d::domain_of(requester) : amd_vi::domain_of(requester);
+}
+
+uint64_t table_pages() {
+    return vt_d::running() ? vt_d::table_pages() : amd_vi::table_pages();
+}
+
+uint64_t refused_interrupt_count() {
+    return vt_d::running() ? vt_d::refused_interrupt_count() : amd_vi::refused_interrupt_count();
 }
 
 void tick(uint64_t now_ms) {
-    if (!amd_vi::running() || now_ms < g_next_drain_ms) {
+    if (!translating() || now_ms < g_next_drain_ms) {
         return;
     }
     g_next_drain_ms = now_ms + kDrainIntervalMs;
-    amd_vi::drain_events();
+    drain_events();
 }
 
 } // namespace iommu

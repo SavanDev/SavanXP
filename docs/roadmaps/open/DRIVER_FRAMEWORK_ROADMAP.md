@@ -1,6 +1,6 @@
 # The driver framework: TKD, IUD and one driver API
 
-Status: **M1 to M4 landed in QEMU (M1, M2 and M4 also on the Ryzen), and F1 to F3 landed 2026-12-25.** Today the RTL8139 (`drivers/rtl8139/rtl8139_sdf.c`) runs from one unchanged C source as a TKD (`kernel/sdf_host.cpp`), as an IUD (`/system/iud_rtl8139.sxe` over `system/sdf/sdf_user_host.c`, supervised by `driverd` with restart/backoff/give-up and full containment in both confined AMD-Vi and unconfined modes), and under the CTest test host (`sdf-rtl8139-test`). Every other driver is still a C++ file linked into the kernel and registered by hand in `kernel/kernel_main.cpp`
+Status: **M1 to M5 landed in QEMU (M1, M2 and M4 also on the Ryzen), and F1 to F3 landed 2026-12-25.** Today the RTL8139 (`drivers/rtl8139/rtl8139_sdf.c`) runs from one unchanged C source as a TKD (`kernel/sdf_host.cpp`), as an IUD (`/system/iud_rtl8139.sxe` over `system/sdf/sdf_user_host.c`, supervised by `driverd` with restart/backoff/give-up and full containment in both confined AMD-Vi/VT-d and unconfined modes), and under the CTest test host (`sdf-rtl8139-test`). Every other driver is still a C++ file linked into the kernel and registered by hand in `kernel/kernel_main.cpp`
 ([DRIVERS_ROADMAP.md](DRIVERS_ROADMAP.md#current-implementation)).
 
 This page is the plan for two kinds of driver over one API, and for the IOMMU
@@ -333,6 +333,16 @@ refused; a refusal on hardware has still not been provoked.
 The same `iommu::` API over Intel's DMAR units, tested with QEMU's
 `intel-iommu` and on whichever Intel target reports one. It can land any time
 after M3 and gates nothing on the Ryzen.
+
+**State:** **done in QEMU (2026-12-25).** `vt_d_tables.{hpp,cpp}` and
+`vt_d.{hpp,cpp}` implement 39-bit/48-bit second-level page tables, copy-on-write
+per-bus context tables, queued invalidation, fault recording drain, per-device
+domains with blocked-domain teardown, and interrupt remapping (remappable MSI
+and I/O APIC redirection formats via `iommu::format_msi` /
+`iommu::format_ioapic_rte`). `vt-d-tables-test` and QEMU smokes `iommu-intel`,
+`iommu-intel-on`, `net-smoke` (with `SAVANXP_IOMMU=intel`), and
+`iud-rtl8139-confined-intel` all pass. Physical Intel VT-d hardware verification
+remains pending.
 
 ## The framework phases
 

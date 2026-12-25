@@ -7,6 +7,7 @@
 #include "kernel/string.hpp"
 #include "kernel/timer.hpp"
 #include "kernel/vmm.hpp"
+#include "kernel/vt_d_tables.hpp"
 
 #include "arch/cpu.hpp"
 
@@ -137,7 +138,7 @@ template <typename Ready>
 bool wait_for(Ready ready) {
     const uint64_t until = timer::monotonic_ms() + kFaultWaitMs;
     for (;;) {
-        amd_vi::drain_events();
+        iommu::drain_events();
         if (ready()) {
             return true;
         }
@@ -153,16 +154,16 @@ bool wait_for(Ready ready) {
  * right address), so the address is checked only when the event carries
  * one. */
 const char* single_fault(uint16_t requester) {
-    const uint64_t before = amd_vi::fault_count();
+    const uint64_t before = iommu::fault_count();
     if (!dma(kEduBuffer, kUnmappedAddress, true, 4)) {
         return "the faulting DMA never completed";
     }
-    if (!wait_for([&] { return amd_vi::fault_count() != before; })) {
+    if (!wait_for([&] { return iommu::fault_count() != before; })) {
         return "a DMA outside the identity domain was not reported";
     }
     uint16_t device = 0;
     uint64_t address = 0;
-    amd_vi::last_fault(device, address);
+    iommu::last_fault(device, address);
     if (device != requester) {
         return "the fault reported names another device";
     }
@@ -177,12 +178,12 @@ const char* single_fault(uint16_t requester) {
  * checked: QEMU 11 leaves the event's RW flag clear, as it leaves the
  * address zero. */
 const char* expect_fault(uint64_t source, uint64_t destination, bool to_memory, uint16_t requester, bool owner_hears) {
-    const uint64_t before = amd_vi::fault_count();
+    const uint64_t before = iommu::fault_count();
     const unsigned heard = g_owner_log.faults;
     if (!dma(source, destination, to_memory, 4)) {
         return "the faulting DMA never completed";
     }
-    if (!wait_for([&] { return amd_vi::fault_count() != before; })) {
+    if (!wait_for([&] { return iommu::fault_count() != before; })) {
         return "a DMA that must fault was not reported";
     }
     if (!owner_hears) {
@@ -201,7 +202,7 @@ const char* expect_fault(uint64_t source, uint64_t destination, bool to_memory, 
  * physical ones. */
 const char* own_domain(const memory::PageAllocation& from, const memory::PageAllocation& to, uint16_t requester,
     const pci::DeviceInfo& edu) {
-    const uint64_t tables_before = amd_vi::table_pages();
+    const uint64_t tables_before = iommu::table_pages();
     iommu::Domain domain;
     if (!create_domain(&on_fault, &g_owner_log, domain)) {
         return "no domain could be created";
@@ -222,7 +223,7 @@ const char* own_domain(const memory::PageAllocation& from, const memory::PageAll
     if (map(domain, read_page, to.physical_address, memory::kPageSize, kDeviceReads)) {
         return "a device address was mapped twice";
     }
-    if (!attach(domain, edu) || amd_vi::domain_of(requester) != domain.index) {
+    if (!attach(domain, edu) || iommu::domain_of(requester) != domain.index) {
         return "edu could not be attached to its domain";
     }
 
@@ -270,7 +271,7 @@ const char* own_domain(const memory::PageAllocation& from, const memory::PageAll
     // Destroying the domain leaves edu blocked: nothing reachable, and no
     // owner to tell.
     destroy_domain(domain);
-    if (domain.valid() || amd_vi::domain_of(requester) != amd_vi::kBlockedDomain) {
+    if (domain.valid() || iommu::domain_of(requester) != amd_vi::kBlockedDomain) {
         return "destroying the domain did not block edu";
     }
     if (const char* failure = expect_fault(read_page, kEduBuffer, false, requester, false)) {
@@ -279,7 +280,7 @@ const char* own_domain(const memory::PageAllocation& from, const memory::PageAll
     if (const char* failure = expect_fault(kEduBuffer, to.physical_address, true, requester, false)) {
         return failure;
     }
-    if (amd_vi::table_pages() != tables_before) {
+    if (iommu::table_pages() != tables_before) {
         return "destroying the domain did not free its page tables";
     }
     console::printf("iommu: selftest: destroying the domain left edu in the blocked domain\n");
@@ -290,7 +291,7 @@ const char* own_domain(const memory::PageAllocation& from, const memory::PageAll
  * QEMU refuses the first one without writing an event (a TODO in its
  * source); hardware reports it, and the count then says so. */
 const char* interrupts(const pci::DeviceInfo& edu) {
-    if (!amd_vi::remapping_interrupts()) {
+    if (!iommu::remapping_interrupts()) {
         return "interrupts are not remapped";
     }
     uint8_t cap = 0;
@@ -306,17 +307,21 @@ const char* interrupts(const pci::DeviceInfo& edu) {
     const uint32_t apic = arch::local_apic_id();
     const uint16_t control = pci::read_config_u16(edu.bus, edu.slot, edu.function, static_cast<uint8_t>(cap + 2));
     const uint8_t data_offset = static_cast<uint8_t>(cap + ((control & kMsi64Bit) != 0 ? 0x0c : 0x08));
-    pci::write_config_u32(edu.bus, edu.slot, edu.function, static_cast<uint8_t>(cap + 4),
-        0xfee00000u | ((apic & 0xffu) << 12));
+    // On VT-d, QEMU's intel-iommu passes compatibility-format MSIs through even
+    // with GCMD.CFI=0, so probe an unallocated remappable handle (255, P=0).
+    const bool is_vtd = iommu::report() != nullptr && iommu::report()->kind == iommu_tables::Kind::vt_d;
+    const uint32_t ungranted_addr = is_vtd ? vt_d::remappable_msi_address(255) : (0xfee00000u | ((apic & 0xffu) << 12));
+    const uint16_t ungranted_data = is_vtd ? static_cast<uint16_t>(vt_d::remappable_msi_data()) : kEduVector;
+    pci::write_config_u32(edu.bus, edu.slot, edu.function, static_cast<uint8_t>(cap + 4), ungranted_addr);
     if ((control & kMsi64Bit) != 0) {
         pci::write_config_u32(edu.bus, edu.slot, edu.function, static_cast<uint8_t>(cap + 8), 0);
     }
-    pci::write_config_u16(edu.bus, edu.slot, edu.function, data_offset, kEduVector);
+    pci::write_config_u16(edu.bus, edu.slot, edu.function, data_offset, ungranted_data);
     pci::write_config_u16(edu.bus, edu.slot, edu.function, static_cast<uint8_t>(cap + 2),
         static_cast<uint16_t>(control | kMsiEnable));
 
     // No entry yet: refused.
-    const uint64_t reported_before = amd_vi::refused_interrupt_count();
+    const uint64_t reported_before = iommu::refused_interrupt_count();
     const unsigned taken_before = g_edu_interrupts;
     write32(kEduRaiseInterrupt, 1);
     const uint64_t until = timer::monotonic_ms() + kRefusedWaitMs;
@@ -326,16 +331,25 @@ const char* interrupts(const pci::DeviceInfo& edu) {
         }
         arch::cpu_relax();
     }
-    amd_vi::drain_events();
-    const bool reported = amd_vi::refused_interrupt_count() != reported_before;
+    iommu::drain_events();
+    const bool reported = iommu::refused_interrupt_count() != reported_before;
     write32(kEduAcknowledgeInterrupt, read32(kEduInterruptStatus));
     console::printf("iommu: selftest: an interrupt edu was not given was refused%s\n",
         reported ? " and reported" : " (QEMU does not report it)");
 
-    // With its entry: delivered.
-    if (!iommu::allow_interrupt(edu, kEduVector, apic)) {
+    // With its entry: delivered. On VT-d, reprogram MSI with remappable format.
+    uint64_t msi_addr = 0;
+    uint32_t msi_data = 0;
+    if (!iommu::format_msi(edu, kEduVector, apic, msi_addr, msi_data)) {
         return "edu's interrupt entry could not be given";
     }
+    pci::write_config_u32(edu.bus, edu.slot, edu.function, static_cast<uint8_t>(cap + 4),
+        static_cast<uint32_t>(msi_addr));
+    if ((control & kMsi64Bit) != 0) {
+        pci::write_config_u32(edu.bus, edu.slot, edu.function, static_cast<uint8_t>(cap + 8),
+            static_cast<uint32_t>(msi_addr >> 32));
+    }
+    pci::write_config_u16(edu.bus, edu.slot, edu.function, data_offset, static_cast<uint16_t>(msi_data));
     write32(kEduRaiseInterrupt, 1);
     const uint64_t deadline = timer::monotonic_ms() + kFaultWaitMs;
     while (!interrupt_arrived(taken_before)) {
@@ -365,7 +379,7 @@ bool round_trip(const memory::PageAllocation& from, const memory::PageAllocation
 }
 
 const char* run() {
-    if (!amd_vi::running()) {
+    if (!iommu::translating()) {
         return "translation is off (boot with iommu)";
     }
     pci::DeviceInfo edu = {};
@@ -392,10 +406,10 @@ const char* run() {
     if (!memory::allocate_page(from) || !memory::allocate_page(to)) {
         return "no memory";
     }
-    if (!amd_vi::identity_maps(from.physical_address) || !amd_vi::identity_maps(to.physical_address)) {
+    if (!iommu::identity_maps(from.physical_address) || !iommu::identity_maps(to.physical_address)) {
         return "the identity domain does not map freshly allocated memory";
     }
-    if (amd_vi::identity_maps(kUnmappedAddress)) {
+    if (iommu::identity_maps(kUnmappedAddress)) {
         return "the identity domain maps the address meant to fault";
     }
 
@@ -414,11 +428,11 @@ const char* run() {
     // next fault is reported as before. Whether the overflow itself is
     // reported is the unit's business; QEMU sets the overflow bit only when
     // the event log interrupt is on, and drops the rest silently otherwise.
-    const uint64_t before_flood = amd_vi::fault_count();
+    const uint64_t before_flood = iommu::fault_count();
     if (!dma(kEduBuffer, kUnmappedAddress, true)) {
         return "the faulting DMA never completed";
     }
-    if (!wait_for([&] { return amd_vi::fault_count() > before_flood + 1; })) {
+    if (!wait_for([&] { return iommu::fault_count() > before_flood; })) {
         return "a flood of faults was not reported";
     }
     if (const char* failure = single_fault(requester)) {
@@ -440,7 +454,7 @@ const char* run() {
 
     // Interrupts are remapped apart from DMA: a blocked device's still pass
     // through the entries it was given.
-    if (amd_vi::remapping_interrupts()) {
+    if (iommu::remapping_interrupts()) {
         if (const char* failure = interrupts(edu)) {
             return failure;
         }

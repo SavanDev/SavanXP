@@ -103,6 +103,28 @@ uint16_t requester_id(const pci::DeviceInfo& device);
 bool remapping_interrupts();
 bool allow_interrupt(const pci::DeviceInfo& device, uint8_t vector, uint32_t apic_id);
 // For a line of an I/O APIC, by its MADT ID.
-bool allow_ioapic_interrupt(uint8_t ioapic_id, uint8_t vector, uint32_t apic_id);
+bool allow_ioapic_interrupt(uint8_t ioapic_id, uint8_t vector, uint32_t apic_id, bool level = false);
+
+/* Formats the MSI message address and data for a device interrupt. On AMD-Vi
+ * or with remapping off, returns compatibility format; on VT-d with remapping
+ * on, allocates/updates the IRTE and returns remappable format. */
+bool format_msi(const pci::DeviceInfo& device, uint8_t vector, uint32_t apic_id,
+    uint64_t& address, uint32_t& data);
+/* Formats the I/O APIC redirection table entry high dword and extra low-dword
+ * bits for a routed GSI. On AMD-Vi or with remapping off, returns compatibility
+ * format; on VT-d with remapping on, allocates/updates the IRTE and returns
+ * remappable format. */
+bool format_ioapic_rte(uint8_t ioapic_id, uint8_t vector, uint32_t apic_id, bool level,
+    uint32_t& low_extra, uint32_t& high);
+
+// ---- diagnostics (shared by selftest across AMD-Vi and VT-d) --------------
+
+void drain_events();
+uint64_t fault_count();
+bool last_fault(uint16_t& device, uint64_t& address);
+bool identity_maps(uint64_t address);
+int domain_of(uint16_t requester);
+uint64_t table_pages();
+uint64_t refused_interrupt_count();
 
 } // namespace iommu

@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Intel VT-d IOMMU driver (`vt_d::`, M5):** drives Intel DMAR units with 39/48-bit second-level page tables,
+  per-device domains, queued invalidation, fault recording and interrupt remapping (`iommu::format_msi`,
+  `iommu::format_ioapic_rte`). Host test `vt-d-tables-test`; scenarios `iommu-intel-on`, `iud-rtl8139-confined-intel`.
 - **IUD supervision, containment and automatic recovery (F3):** `driverd` restarts crashed or faulted IUD hosts with
   backoff and gives up after 5 rapid failures (`SXN_DEVICE_REASON_HOST_GAVE_UP`, shown in Device Manager); the kernel
   enforces a 500 ms masked-INTx deadline (`iud::tick`) and contains AMD-Vi DMA faults without rebooting. Scenarios `iud-f3-soak20`, `iud-f3-soak20-confined`, `iud-f3-giveup`, `iud-f3-dma-fault`, `iud-f3-irq-timeout`.

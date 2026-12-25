@@ -248,17 +248,20 @@ bool enable_msix(Device& device, uint8_t apic_vector) {
     }
 
     // With interrupt remapping on, the IOMMU delivers only the vectors it was
-    // told about; the message names APIC 0, and so does the entry.
-    if (!iommu::allow_interrupt(device.pci_device, apic_vector, 0)) {
+    // told about; format_msi produces compatibility format on AMD-Vi and
+    // remappable format on VT-d.
+    uint64_t msi_address = kMsixMessageAddressBase;
+    uint32_t msi_data = apic_vector;
+    if (!iommu::format_msi(device.pci_device, apic_vector, 0, msi_address, msi_data)) {
         console::printf("virtio-pci: the IOMMU did not take msi-x vector %u\n", static_cast<unsigned>(apic_vector));
         return false;
     }
 
     // Program table entry 0: route to apic_vector on the boot CPU, then unmask.
     volatile uint32_t* entry = reinterpret_cast<volatile uint32_t*>(mapped_bar->base + table_offset);
-    entry[0] = kMsixMessageAddressBase;
-    entry[1] = 0u;
-    entry[2] = apic_vector;
+    entry[0] = static_cast<uint32_t>(msi_address);
+    entry[1] = static_cast<uint32_t>(msi_address >> 32);
+    entry[2] = msi_data;
     memory_barrier();
     entry[3] = 0u;
     memory_barrier();

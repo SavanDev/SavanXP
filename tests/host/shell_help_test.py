@@ -28,6 +28,8 @@ NOT_COMMANDS = {
     "sessiond": "a desktop service",
     "elevationd": "a desktop service",
     "windowd": "a desktop service",
+    "driverd": "the IUD supervisor service started by init",
+    "iud_rtl8139": "an isolated userland driver host spawned by driverd with a device claim handle",
     "x11d": "the X server the linux launcher starts",
     "mediaplayer": "only built when FFmpeg is installed",
 }

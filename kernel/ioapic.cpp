@@ -89,18 +89,19 @@ IoApic* owner_of_gsi(uint32_t gsi) {
     return nullptr;
 }
 
-// Escribe una entrada de la redirection table (64 bits = 2 regs de 32).
-// Layout: [7:0] vector, [10:8] delivery mode (0=fixed), [11] dest mode
-// (0=physical), [13] polarity (1=active low), [15] trigger (1=level),
-// [16] mask, [63:56] destino (APIC id fisico).
+// Writes a redirection table entry (64 bits = two 32-bit registers).
+// Compatibility format: [7:0] vector, [10:8] delivery mode (0=fixed), [11] dest
+// mode (0=physical), [13] polarity (1=active low), [15] trigger (1=level),
+// [16] mask, [63:56] destination APIC ID. Remappable format (VT-d) passes the
+// encoded high dword and optional low_extra bits from iommu::format_ioapic_rte.
 void write_redirection(IoApic& io, uint32_t gsi, uint8_t vector,
-                       bool active_low, bool level, bool masked, uint8_t dest_apic) {
+                       bool active_low, bool level, bool masked,
+                       uint32_t low_extra, uint32_t high) {
     const uint32_t index = 0x10 + (gsi - io.gsi_base) * 2;
-    uint32_t low = vector;
+    uint32_t low = static_cast<uint32_t>(vector) | low_extra;
     if (active_low) low |= (1u << 13);
     if (level)      low |= (1u << 15);
     if (masked)     low |= (1u << 16);
-    const uint32_t high = uint32_t(dest_apic) << 24; // bits [63:56] del qword
     ioapic_write(io, index + 1, high);
     ioapic_write(io, index, low);
 }
@@ -258,14 +259,15 @@ uint8_t route_gsi(uint32_t gsi, Polarity pol, Trigger trg, arch::IrqHandler hand
     // entry is unmasked: one it refused would leave a level line's remote IRR
     // set with no EOI coming (docs/kernel/IOMMU.md).
     const uint32_t destination = arch::local_apic_id();
-    if (!iommu::allow_ioapic_interrupt(static_cast<uint8_t>(io->id), vector, destination)) {
+    uint32_t low_extra = 0;
+    uint32_t high = (destination & 0xffu) << 24;
+    if (!iommu::format_ioapic_rte(static_cast<uint8_t>(io->id), vector, destination, level, low_extra, high)) {
         console::printf("ioapic: GSI %u: the IOMMU did not take vector %u\n", unsigned(gsi), unsigned(vector));
     }
-    // Destination: this core, in physical mode. During boot that is the BSP;
-    // spread() moves every GSI to the APs once they schedule.
+    // Destination: this core, in physical mode (or remappable handle on VT-d).
+    // During boot that is the BSP; spread() moves every GSI to the APs once they schedule.
     write_redirection(*io, gsi, vector, active_low, level,
-                      /*masked=*/false,
-                      /*dest_apic=*/static_cast<uint8_t>(destination));
+                      /*masked=*/false, low_extra, high);
     g_routed[g_routed_count++] = Routed{gsi, vector, active_low, level};
     return vector;
 }
@@ -285,12 +287,17 @@ uint32_t spread(const uint32_t* lapic_ids, uint32_t count) {
         const uint32_t lapic = lapic_ids[i % count];
         if (lapic > kMaxDestination) continue;
         // With interrupt remapping on, the remapping entry is what names the
-        // core; the redirection entry's destination is then ignored.
-        if (!iommu::allow_ioapic_interrupt(static_cast<uint8_t>(io->id), g_routed[i].vector, lapic)) continue;
+        // core; on VT-d format_ioapic_rte updates the IRTE and keeps the handle.
+        uint32_t low_extra = 0;
+        uint32_t high = (lapic & 0xffu) << 24;
+        if (!iommu::format_ioapic_rte(static_cast<uint8_t>(io->id), g_routed[i].vector, lapic, g_routed[i].level,
+                low_extra, high)) {
+            continue;
+        }
         // Only the high half: one 32-bit write, so the entry never names half
         // an old destination. The vector, mask and trigger stay as routed.
         const uint32_t index = 0x10 + (g_routed[i].gsi - io->gsi_base) * 2;
-        ioapic_write(*io, index + 1, lapic << 24);
+        ioapic_write(*io, index + 1, high);
         console::printf("ioapic: GSI %u (vector %u) -> lapic %u\n",
                         unsigned(g_routed[i].gsi), unsigned(g_routed[i].vector), unsigned(lapic));
         ++moved;

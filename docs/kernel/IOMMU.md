@@ -1,15 +1,15 @@
 # The IOMMU layer
 
-Status: **phases M1 to M4 of
+Status: **phases M1 to M5 of
 [DRIVER_FRAMEWORK_ROADMAP.md](../roadmaps/open/DRIVER_FRAMEWORK_ROADMAP.md#m1--discovery-and-report)
-landed; M1, M2 and M4 verified on the Ryzen 5 1600.** The kernel reads the firmware's description of the IOMMU
+landed in QEMU; M1, M2 and M4 verified on the Ryzen 5 1600.** The kernel reads the firmware's description of the IOMMU
 at boot and says what it found (M1). With the `iommu` boot option it turns
-AMD-Vi on with one identity domain shared by every device, and logs the
-faults the units report (M2). A driver can move its device into a domain of
+AMD-Vi or Intel VT-d on with one identity domain shared by every device, and logs the
+faults the units report (M2/M5). A driver can move its device into a domain of
 its own, where the device reaches only what the driver mapped; the RTL8139
 does (M3). Interrupts are remapped as well: a device or I/O APIC raises only
-the vectors the kernel gave it (M4). Without the option nothing changes what
-the hardware does. M5 (VT-d) is next.
+the vectors the kernel gave it (M4/M5). Without the option nothing changes what
+the hardware does.
 
 ## Where it lives
 
@@ -19,12 +19,13 @@ the hardware does. M5 (VT-d) is next.
 | `include/kernel/iommu.hpp`, `kernel/iommu.cpp` | `iommu::discover` and `iommu::start`, called in `kernel_main` right after `acpi::initialize`; `iommu::tick`, from the BSP's tick |
 | `include/kernel/amd_vi_tables.hpp`, `kernel/amd_vi_tables.cpp` | AMD-Vi's memory formats: identity page tables, device table entries, commands, event log entries. No access to the machine |
 | `include/kernel/amd_vi.hpp`, `kernel/amd_vi.cpp` | Taking the units over, the device table, the command and event rings, draining the event log, the domains |
-| `include/kernel/iommu.hpp` (`iommu::Domain` and below) | The driver-facing domain API (M3) |
-| `kernel/iommu_selftest.cpp` | `iommu::selftest`, boot option `iommu-selftest`, driving QEMU's `edu` device |
-| `kernel/rtl8139.cpp` | The first driver in a domain of its own; boot option `rtl8139-unmapped-tx` |
-| `kernel/ioapic.cpp`, `kernel/virtio_pci.cpp` | Give the IOMMU each vector before an I/O APIC entry or an MSI-X entry can raise it (M4) |
-| `tests/host/iommu_tables_test.cpp`, `tests/host/amd_vi_tables_test.cpp` | `iommu-tables-test`, `amd-vi-tables-test` |
-| `tools/smoke_catalog.py` | `iommu-amd`, `iommu-intel`, `iommu-none`, `iommu-amd-on`, `iommu-rtl8139-fault` |
+| `include/kernel/vt_d_tables.hpp`, `kernel/vt_d_tables.cpp` | Intel VT-d second-level page tables (39-bit and 48-bit), root/context/IRTE entries, queued invalidation descriptors and fault record decoding |
+| `include/kernel/vt_d.hpp`, `kernel/vt_d.cpp` | Taking VT-d units over, copy-on-write per-bus context tables, queued invalidation, fault recording drain, per-device domains and remappable interrupt format (M5) |
+| `include/kernel/iommu.hpp` (`iommu::Domain` and below) | The driver-facing domain and interrupt-formatting API (M3-M5) |
+| `kernel/iommu_selftest.cpp` | `iommu::selftest`, boot option `iommu-selftest`, driving QEMU's `edu` device on AMD-Vi and VT-d |
+| `kernel/ioapic.cpp`, `kernel/virtio_pci.cpp` | Format I/O APIC redirection entries and MSI-X entries through `iommu::format_ioapic_rte` / `iommu::format_msi` (M4/M5) |
+| `tests/host/iommu_tables_test.cpp`, `amd_vi_tables_test.cpp`, `vt_d_tables_test.cpp` | `iommu-tables-test`, `amd-vi-tables-test`, `vt-d-tables-test` |
+| `tools/smoke_catalog.py` | `iommu-amd`, `iommu-intel`, `iommu-none`, `iommu-amd-on`, `iommu-intel-on`, `iommu-rtl8139-fault`, `iud-rtl8139-confined-intel` |
 
 ## What the boot log says
 
@@ -70,8 +71,8 @@ from that state.
 
 The option is opt-in until a target has been verified with it on; it becomes
 the default per target after that. The ISO's **SavanXP (IOMMU on)** entry
-passes it. On a VT-d machine the option logs that VT-d
-is not driven yet (M5) and changes nothing.
+passes it. Both AMD-Vi and Intel VT-d (M5) are driven behind the same `iommu::`
+API.
 
 - **One domain, every device.** The 65536 entries of the device table all
   point at the same four-level page tables, domain 1. Those tables map, to
@@ -235,6 +236,18 @@ iommu: interrupts remapped; a device raises only the vectors it was given
   refuses an access the cached permissions forbid without an event. A write
   to a read-only page the device has already read is stopped, but not
   reported. Hardware walks the tables again and reports it.
+
+### QEMU's intel-iommu, as measured (QEMU 11.1)
+
+- Supports 48-bit (4-level) or 39-bit (3-level) second-level page tables
+  (`CAP.SAGAW`), queued invalidation (`ECAP.QI`), and interrupt remapping
+  (`ECAP.IR`) with `-device intel-iommu,intremap=on`.
+- Records exact faulting page addresses and read/write direction in the fault
+  recording registers, and reports refused remappable interrupts (reason `0x22`,
+  interrupt entry not present).
+- Passes compatibility-format MSIs through even with `GCMD.CFI=0`, so
+  `iommu-intel-on` probes an unallocated remappable handle (255) to verify
+  interrupt refusal.
 
 ### VirtualBox's AMD IOMMU, as measured (VirtualBox 7.2.22)
 
