@@ -163,6 +163,31 @@ imports it, so Claude Code loads the rules when it works in the area.
 - Only a gap that cannot be closed (the platform has no way to do it) may be
   worked around, and the subsystem's document says why, as parity requires.
 
+## Secondary VM target: VMware replaces VirtualBox
+
+> **Notice:** Oracle VirtualBox is no longer a supported or planned virtual
+> machine target for SavanXP. Due to the project's decline and stalled
+> development, and its poor support for newer platform features, **VMware**
+> replaces VirtualBox as the second supported VM alongside QEMU.
+
+- **No new VirtualBox work.** New features, drivers, tests, harnesses and
+  roadmaps do not target VirtualBox, do not add VirtualBox-specific
+  workarounds, and do not gate changes on VirtualBox runs. When verification
+  outside QEMU is needed, VMware is the second VM target.
+- **Gradual migration.** Existing VirtualBox code paths, quirks and
+  documentation are not removed in bulk. Migrate them as each area is touched
+  for other work (translating any surrounding comments per "Code language"):
+  - Update VirtualBox references in active documentation, roadmaps and
+    verification checklists to target VMware instead (do not edit closed
+    files under `docs/changelog/`).
+  - Keep existing generic fallbacks and spec-compliant rules that also apply
+    to real hardware or other hypervisors (for example `fb_gpu`, `ac97`, xAPIC
+    over MMIO, and the two-32-bit-half MMIO rule in `docs/kernel/VIRTIO.md`).
+    Retire only VirtualBox-specific assumptions, notes and tooling.
+  - Where an open roadmap or gate currently calls for VirtualBox (for example,
+    phase 3 of `docs/roadmaps/open/VMSVGA_ROADMAP.md`), redirect it to VMware
+    when that work is picked up.
+
 ## Repository rules
 
 - Do not break the persistence of external apps installed in `build/disk.img`.
