@@ -37,6 +37,8 @@ ports/*
 ports/doomgeneric/wad/*.wad
 !ports/doomgeneric/wad/
 !ports/doomgeneric/wad/README.md
+ports/**/__pycache__/
+ports/**/*.pyc
 
 # The icon art generators are kept on the maintainer's machine only: the
 # checked-in PNGs (and the player's icons.inc) are the source of the art.
