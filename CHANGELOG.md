@@ -107,6 +107,9 @@ changes not released yet; each released version has its own file in
 
 ### Changed
 
+- **`rtl8168` now acquires its IPv4 address, gateway and DNS server through DHCP** instead of QEMU's static `10.0.2.15`/`10.0.2.3`
+  setup, outgoing UDP datagrams carry computed checksums, `net: DHCP ready` logs the gateway and DNS server, and `rtl8168: link up`
+  is logged once per link transition. See [`docs/net/NETWORKING.md`](docs/net/NETWORKING.md#usb-tethering).
 - **The Linux Python profile pins Python 3.14.11-r0**, with `sqlite-libs` 3.54.1-r1 and `libffi` 3.8.3-r0:
   Alpine's mirror dropped 3.14.10-r2, so `profile.sh setup` and `setup-python` failed with a 404.
 - **A clang or lld update rebuilds the Linux fixtures** and no longer fails `linux-fixture-hash-test` by

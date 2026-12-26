@@ -36,8 +36,10 @@ The USB class driver negotiates RNDIS and reads the MAC address during USB
 enumeration. It uses one asynchronous bulk transfer per direction, with at most
 16 received frames delivered per network pass. Only xHCI provides asynchronous
 bulk transfers. The shared IPv4 stack acquires the address, mask, gateway and
-first DNS server from DHCP, then tries to rebind before expiry. PCI NICs retain
-their existing static IPv4 setup. `NET_IOC_GET_DNS` on `/dev/net0` returns the
+first DNS server from DHCP on USB RNDIS and `rtl8168`, then tries to rebind
+before expiry. `rtl8139` and `virtio-net` retain their static IPv4 setup
+(`10.0.2.15/24`, gateway `10.0.2.2`, DNS `10.0.2.3`) for QEMU user-mode
+networking. `NET_IOC_GET_DNS` on `/dev/net0` returns the
 current DNS server as a 32-bit host-order address, or `-EAGAIN` while the lease
 is pending. The default SUN resolver uses that address.
 
@@ -452,5 +454,6 @@ Not defects — scope. In rough order of when each would start to hurt:
 - **A single fault-injection stash** shared across sockets. It is a test hook,
   sized for tests, and only the system may set it.
 - **No IPv4 reassembly.** Fragments are dropped.
-- **No IPv6.** The address configuration is static IPv4
-  (`10.0.2.15/24`, gateway `10.0.2.2`) matching QEMU's user-mode network.
+- **No IPv6.** `rtl8139` and `virtio-net` keep static IPv4 (`10.0.2.15/24`,
+  gateway `10.0.2.2`, DNS `10.0.2.3`) matching QEMU's user-mode network;
+  `rtl8168` and USB RNDIS acquire IPv4, gateway and DNS through DHCP.

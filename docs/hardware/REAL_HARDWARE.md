@@ -93,7 +93,7 @@ boot; a machine that fails a soft one boots with something missing.
 | Storage | AHCI: the first HBA only, four disks. ATA: the two legacy channels at `0x1F0`/`0x170`, PIO, 28-bit LBA commands. USB mass storage behind xHCI. NVMe: two controllers, 512-byte namespaces, read-only without the `nvme-rw` boot option ([NVME.md](../kernel/NVME.md)), written but not yet run on metal. No ATAPI | `kernel/ahci.cpp`, `kernel/ata.cpp`, `kernel/nvme.cpp`, `kernel/usb/umass.cpp` |
 | USB | xHCI, EHCI, UHCI and OHCI. Low speed and split transactions have not been run: QEMU cannot show them | [USB_HOST_CONTROLLERS.md](../kernel/USB_HOST_CONTROLLERS.md) |
 | Input | PS/2 (8042) keyboard and mouse, or USB HID behind xHCI | `kernel/ps2.cpp`, [INPUT.md](../kernel/INPUT.md) |
-| Network | Realtek RTL8139 (`10ec:8139`). The RTL8111/8168 family (`10ec:8168`, `8161`, `8136`, `8169`, `8167`), written but not yet run on metal (HW-1). PCI NICs use static QEMU addressing. USB RNDIS on xHCI uses DHCP ([USB tethering](../net/NETWORKING.md#usb-tethering)) | `kernel/rtl8139.cpp`, `kernel/rtl8168.cpp` |
+| Network | Realtek RTL8139 (`10ec:8139`, static QEMU addressing). The RTL8111/8168 family (`10ec:8168`, `8161`, `8136`, `8169`, `8167`), verified on metal for link and ICMP (`RTL8168H/8111H`, HW-1), using DHCP. USB RNDIS on xHCI uses DHCP ([USB tethering](../net/NETWORKING.md#usb-tethering)) | `drivers/rtl8139/rtl8139_sdf.c`, `kernel/rtl8168.cpp` |
 | Audio | HD Audio: any class `04/03` controller, with the PCI quirk of one (`1022:1457`). AC'97: any class `04/01` function, driven as an Intel ICH. No HDMI or DisplayPort audio | [AZALIA.md](../kernel/AZALIA.md), `kernel/ac97.cpp` |
 | PCI | Configuration mechanism #1, every bus scanned, a flat table of 256 functions. Each one is logged as a `pci:` line; what does not fit is counted in `pci: table full` | `kernel/pci.cpp` |
 | Power | Power button, S5 and reboot. No sleep, no CPU frequency or idle states, no thermal handling; every GPE is masked | `kernel/acpi.cpp`, `kernel/power.cpp` |
@@ -168,36 +168,33 @@ the family. Adapted from OpenBSD `re(4)` into `kernel/rtl8168.cpp` (BSD-4,
 see the [provenance registry](../third-party/THIRD_PARTY_PROVENANCE.md)),
 registered with `nic::register_driver` beside `rtl8139`.
 
-**Status: written, not run.** QEMU has no model of this family, so the driver
-has only been checked to build and to leave the QEMU NICs alone. At probe it
+**Status: link and ICMP verified on metal (2026-12-26); DHCP and lifecycle contracts pending.** QEMU has no model of this family, so the driver
+has only been checked to build and to leave the QEMU NICs alone in CI. At probe it
 logs one line with the chip it found, for example
 `rtl8168: 10ec:8168 at 1:0.0, RTL8168E/8111E (TxConfig 0x2c00), mmio, pcie, mac ..., polled`,
 and `nic: driver 'rtl8168'`; bring-up logs `rtl8168: link up, 1000 Mbit/s, full duplex`
 or `rtl8168: no link yet`. The revision is the `TxConfig` field, not the PCI
 revision byte: the same `10ec:8168` covers chips from the 8168B to the 8168H,
-each with its own quirks. What a first run on metal should report is that
-line, the link line, and whether `rx_frames` grows on a live LAN.
+each with its own quirks.
 
-Bring-up is now resumable (`prepare`: chip reset, PHY reset, then up to four
+Bring-up is resumable (`prepare`: chip reset, PHY reset, then up to four
 seconds of link negotiation), and transmit returns without waiting for DMA;
 see [NETWORKING.md](../net/NETWORKING.md#native-setup-and-route-waits).
-Neither path has run on metal. On 2026-11-20 the Ryzen's RTL8168H probed
-(`TxConfig 0x5400`) with no cable in the port, so only the probe line is
-verified.
-The first run with a link should bring the link up both ways, through `NET_IOC_UP` (the
-blocking `bring_up`) and through a SUN socket (`prepare` advanced by the
-heartbeat), and report `tx_errors` beside `rx_frames`.
+On 2026-11-20 the Ryzen's RTL8168H probed (`TxConfig 0x5400`) with no cable in
+the port. On 2026-12-26, with Ethernet connected on the same machine, the driver
+brought the link up at `1000 Mbit/s, full duplex` and `ping 8.8.8.8` succeeded,
+while Web Viewer could not resolve DNS because the driver still had DHCP off and
+used QEMU's static `10.0.2.3`. `rtl8168` now enables DHCP (same client as USB
+RNDIS) so real LANs acquire their IPv4 address, gateway and DNS server
+automatically; verifying that lease and DNS resolution on metal, plus moving the
+driver onto the start/stop lifecycle contracts (`lifecycle-selftest=rtl8168`),
+remains owed.
 
 What the driver leaves out: offloads, VLAN, jumbo frames, interrupt
 moderation, Wake-on-LAN, and the old 8169S PHY DSP fixups. Devices behind a
 PCIe root port are polled, because `route_pci_intx` looks the device up in
 the root bus `_PRT` without walking bridges; every machine on this list has
 its NIC behind one.
-
-A link is not yet a usable network on a LAN: the stack's addressing is static
-and matches QEMU's user network (`10.0.2.15/24`, gateway `10.0.2.2`, see
-[NETWORKING.md](../net/NETWORKING.md)). On metal the driver can be checked by
-its counters and by traffic on a matching subnet until there is DHCP.
 
 This is the single package with the most reach: the development host and the
 Compaq 21N2F7AR both have a `10ec:8168`, and it is what stands between them

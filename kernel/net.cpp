@@ -1219,6 +1219,8 @@ bool send_udp_datagram(
     udp->checksum = 0;
 
     memcpy(out_payload, payload, payload_length);
+    udp->checksum = host_to_be16(compute_transport_checksum(
+        source_ip, destination_ip, kIpProtocolUdp, udp, sizeof(UdpHeader) + payload_length));
     ipv4->checksum = host_to_be16(compute_checksum(ipv4, sizeof(Ipv4Header)));
     return nic::transmit(frame, sizeof(EthernetHeader) + sizeof(Ipv4Header) + sizeof(UdpHeader) + payload_length);
 }
@@ -1288,23 +1290,28 @@ void handle_dhcp(const uint8_t* data, size_t length) {
         lease.mask == 0 || lease.gateway == 0 || lease.seconds == 0) {
         return;
     }
-    const bool changed = !g_up || g_mask != lease.mask || g_gateway != lease.gateway;
+    const uint32_t dns = lease.dns != 0 ? lease.dns : g_dhcp.lease.dns;
+    const bool changed = !g_up || g_ipv4 != lease.address || g_mask != lease.mask ||
+        g_gateway != lease.gateway || g_dns != dns;
     if (changed) {
         flush_arp_cache();
     }
     g_ipv4 = lease.address;
     g_mask = lease.mask;
     g_gateway = lease.gateway;
-    g_dns = lease.dns;
+    g_dns = dns;
     g_dhcp.lease = lease;
+    g_dhcp.lease.dns = dns;
     g_dhcp.phase = DhcpPhase::bound;
     g_dhcp.rebind_ms = now + uint64_t(lease.seconds) * 875;
     g_dhcp.expires_ms = now + uint64_t(lease.seconds) * 1000;
     g_up = true;
     if (changed) {
         set_status(SAVANXP_NET_STATUS_READY);
-        console::printf("net: DHCP ready %u.%u.%u.%u\n",
-            g_ipv4 >> 24, (g_ipv4 >> 16) & 255, (g_ipv4 >> 8) & 255, g_ipv4 & 255);
+        console::printf("net: DHCP ready %u.%u.%u.%u gw %u.%u.%u.%u dns %u.%u.%u.%u\n",
+            g_ipv4 >> 24, (g_ipv4 >> 16) & 255, (g_ipv4 >> 8) & 255, g_ipv4 & 255,
+            g_gateway >> 24, (g_gateway >> 16) & 255, (g_gateway >> 8) & 255, g_gateway & 255,
+            g_dns >> 24, (g_dns >> 16) & 255, (g_dns >> 8) & 255, g_dns & 255);
     }
 }
 

@@ -654,7 +654,9 @@ int prepare() {
         return -SX_EAGAIN;
     phase = 4;
     const uint8_t link = read8(kRegPhyStatus);
-    log_link(link);
+    if (!g_link_reported || (link & kPhyStatusLink) == 0) {
+        log_link(link);
+    }
     g_link_reported = (link & kPhyStatusLink) != 0;
     return 0;
 }
@@ -849,6 +851,7 @@ const nic::Driver kDriver = {
     kDriverPriority,
     &probe,
     &nic_of,
+    true,
 };
 
 } // namespace
