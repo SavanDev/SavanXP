@@ -5015,6 +5015,47 @@ static int log_scan(const char* marker, struct sxn_log_record* found, int* saw_k
     return count == 0 && hit;
 }
 
+/* As unprivileged user 65534 (same identity as IUD hosts): RESCAN and read-only
+ * policy queries are allowed; all device claims, policy mutations, and
+ * state-mutating manage actions are refused with -SX_EPERM. */
+static void device_user_child(void) {
+    struct sxn_identity me;
+    struct sxn_device_claim_request req;
+    struct sxn_device_claim_info info;
+
+    memset(&me, 0, sizeof(me));
+    if (sxn_query_identity(&me) != 0) sxn_exit(1);
+    if (me.uid != 65534u || me.euid != 65534u || me.gid != 65534u) sxn_exit(2);
+
+    /* D6: normal users may rescan; non-zero flags are still -EINVAL. */
+    if (sxn_device_manage(0u, SXN_DEVICE_CTL_RESCAN, 1u) != -SX_EINVAL) sxn_exit(3);
+    if (sxn_device_manage(0u, SXN_DEVICE_CTL_RESCAN, 0u) != 0) sxn_exit(4);
+
+    /* D6: all state-mutating control ops require system credentials. */
+    if (sxn_device_manage(0x7fffffffu, SXN_DEVICE_CTL_DISABLE, 0u) != -SX_EPERM) sxn_exit(5);
+    if (sxn_device_manage(0x7fffffffu, SXN_DEVICE_CTL_ENABLE, 0u) != -SX_EPERM) sxn_exit(6);
+    if (sxn_device_manage(0x7fffffffu, SXN_DEVICE_CTL_RESTART, 0u) != -SX_EPERM) sxn_exit(7);
+    if (sxn_device_manage(0x7fffffffu, SXN_DEVICE_CTL_EJECT, 0u) != -SX_EPERM) sxn_exit(8);
+
+    /* F2/F4: claiming any PCI or USB device requires system credentials. */
+    memset(&req, 0, sizeof(req));
+    req.instance_id = 0x7fffffffu;
+    memcpy(req.driver_name, "unprivtest", 11);
+    if (sxn_device_claim(&req, &info) != -SX_EPERM) sxn_exit(9);
+    req.flags = SXN_DEVICE_CLAIM_USB;
+    if (sxn_device_claim(&req, &info) != -SX_EPERM) sxn_exit(10);
+    req.flags = 0x80000000u;
+    if (sxn_device_claim(&req, &info) != -SX_EPERM) sxn_exit(11);
+
+    /* F2/F3: read-only policy queries succeed; mutations fail with -EPERM. */
+    if (sxn_device_policy(SXN_DEVICE_POLICY_GET_CONFINEMENT, 0u) < 0) sxn_exit(12);
+    if (sxn_device_policy(SXN_DEVICE_POLICY_GET_LIVE_CLAIMS, 0u) < 0) sxn_exit(13);
+    if (sxn_device_policy(SXN_DEVICE_POLICY_SET_CONFINEMENT, 1u) != -SX_EPERM) sxn_exit(14);
+    if (sxn_device_policy(SXN_DEVICE_POLICY_MARK_GAVE_UP, 0u) != -SX_EPERM) sxn_exit(15);
+
+    sxn_exit(0);
+}
+
 /* As user 1001: its own line and the system's are readable. */
 static void log_user_child(void) {
     struct sxn_native_info self;
@@ -6036,6 +6077,9 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && streq(argv[1], "log-user")) {
         log_user_child();
+    }
+    if (argc > 1 && streq(argv[1], "device-user")) {
+        device_user_child();
     }
     if (argc > 1 && streq(argv[1], "log-other")) {
         log_other_child();
@@ -7096,11 +7140,17 @@ int main(int argc, char** argv) {
     }
 
     /* F4: USB client syscall validation (bad handle rejected with -EBADF,
-     * unknown USB interface claim rejected with -ENOENT). */
+     * unknown USB interface claim rejected with -ENOENT, unknown flags with -EINVAL). */
     {
         struct sxn_device_usb_op uop;
         struct sxn_device_claim_request ureq;
         struct sxn_device_claim_info uinfo;
+        struct sxn_identity me;
+        int is_sys = 0;
+        memset(&me, 0, sizeof(me));
+        if (sxn_query_identity(&me) == 0 && me.euid == 0u) {
+            is_sys = 1;
+        }
         memset(&uop, 0, sizeof(uop));
         uop.op = SXN_DEVICE_USB_GET_INFO;
         check(sxn_device_usb_op(-1, &uop) == -SX_EBADF);
@@ -7108,43 +7158,70 @@ int main(int argc, char** argv) {
         ureq.instance_id = 0x7fffffffu;
         ureq.flags = SXN_DEVICE_CLAIM_USB;
         memcpy(ureq.driver_name, "nativetest", 11);
-        /* nativetest runs as normal user or system; either -EPERM or -ENOENT is valid. */
         const long rc = sxn_device_claim(&ureq, &uinfo);
-        check(rc == -SX_ENOENT || rc == -SX_EPERM);
-        /* Unknown claim flags are rejected with -EINVAL (or -EPERM if unprivileged). */
+        check(is_sys ? (rc == -SX_ENOENT) : (rc == -SX_EPERM));
+        /* Unknown claim flags are rejected with -EINVAL for system, -EPERM for normal user. */
         ureq.flags = 0x80000000u;
         const long rc_flags = sxn_device_claim(&ureq, &uinfo);
-        check(rc_flags == -SX_EINVAL || rc_flags == -SX_EPERM);
+        check(is_sys ? (rc_flags == -SX_EINVAL) : (rc_flags == -SX_EPERM));
     }
 
-    /* D5: generation-based device change notifications. */
+    /* D5: generation-based device change notifications (1-to-1 generation/event invariant). */
     {
         struct sxn_device_event evs[8];
         struct sxn_device_events_status st;
         memset(&st, 0, sizeof(st));
         const long n = sxn_device_events(0, evs, 8, &st);
         check(n >= 0 && st.current_generation >= 1u);
-        const long n2 = sxn_device_events(st.current_generation, evs, 8, &st);
+        const uint64_t gen_before = st.current_generation;
+        const long n2 = sxn_device_events(gen_before, evs, 8, &st);
         check(n2 == 0 && st.overflow == 0u);
+        /* RESCAN must bump generation by 1 and emit exactly 1 event per increment. */
+        check(sxn_device_manage(0, SXN_DEVICE_CTL_RESCAN, 0) == 0);
+        const long n3 = sxn_device_events(gen_before, evs, 8, &st);
+        check(st.current_generation >= gen_before + 1u);
+        check(st.overflow == 0u);
+        check((uint64_t)n3 == (st.current_generation - gen_before));
+        check(n3 >= 1 && evs[n3 - 1].generation == st.current_generation);
     }
 
-    /* D6: device management control actions (RESCAN, credentials, DISABLE->ENABLE->RESTART). */
+    /* D6: device management control actions (privileged vs unprivileged checks). */
     {
+        struct sxn_identity me;
+        int is_sys = 0;
+        memset(&me, 0, sizeof(me));
+        if (sxn_query_identity(&me) == 0 && me.euid == 0u) {
+            is_sys = 1;
+        }
         const long r_bad_flags = sxn_device_manage(0, SXN_DEVICE_CTL_RESCAN, 1);
         check(r_bad_flags == -SX_EINVAL);
         const long r_rescan = sxn_device_manage(0, SXN_DEVICE_CTL_RESCAN, 0);
         check(r_rescan == 0);
         const long r_stale = sxn_device_manage(0x7fffffffu, SXN_DEVICE_CTL_DISABLE, 0);
-        check(r_stale == -SX_ENOENT || r_stale == -SX_EPERM);
+        check(is_sys ? (r_stale == -SX_ENOENT) : (r_stale == -SX_EPERM));
         const long r_eject = sxn_device_manage(0x7fffffffu, SXN_DEVICE_CTL_EJECT, 0);
-        check(r_eject == -SX_EINVAL || r_eject == -SX_EPERM);
+        check(is_sys ? (r_eject == -SX_EINVAL) : (r_eject == -SX_EPERM));
+        const long r_bad_op = sxn_device_manage(0, 99u, 0);
+        check(is_sys ? (r_bad_op == -SX_EINVAL) : (r_bad_op == -SX_EPERM));
+        check(sxn_device_policy(99u, 0) == -SX_EINVAL);
 
-        /* When running as system, verify holder protection on held PCI devices
-         * (-EBUSY while class cores/services hold sessions). Full unheld
-         * DISABLE -> DISABLE -> ENABLE -> RESTART is exercised by lifecycle-rtl8139. */
-        struct sxn_identity me;
-        memset(&me, 0, sizeof(me));
-        if (sxn_query_identity(&me) == 0 && me.euid == 0u) {
+        if (is_sys) {
+            /* Spawn an unprivileged child (uid=euid=gid=65534, matching IUD host
+             * identity) to assert exact permission boundaries without ambiguity. */
+            struct sxn_identity unpriv = {65534u, 65534u, 65534u, 0u};
+            struct sxn_spawn_request request;
+            char* args[] = {"/bin/nativetest.sxe", "device-user"};
+            int status = -1;
+            sxn_spawn_request_init(&request, args[0], args, 2);
+            const long child = sxn_spawn_ex_as(&request, &unpriv);
+            check(child > 0);
+            if (child > 0) {
+                check(sxn_waitpid(child, &status) == child && status == 0);
+            }
+
+            /* Verify holder protection on held PCI devices (-EBUSY while class
+             * cores/services hold sessions). Full unheld DISABLE -> DISABLE ->
+             * ENABLE -> RESTART is exercised by lifecycle-rtl8139. */
             static struct sxn_device_info devs[64];
             const long total = sxn_device_snapshot(devs, 64);
             const long count = total > 64 ? 64 : total;

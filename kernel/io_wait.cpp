@@ -88,6 +88,102 @@ bool test_dma_context(const pci::DeviceInfo& device) {
     ctx.sync(rx, dma::SyncDirection::to_device);
     ctx.sync(rx, dma::SyncDirection::from_device);
 
+    // Access-mask validation: zero and unknown bits must be refused without leaking.
+    {
+        const size_t before_bad = ctx.active_allocations();
+        const uint64_t pages_before_bad = memory::free_page_count();
+        dma::Buffer bad = {};
+        if (ctx.allocate(4096, c32, 0u, bad) ||
+            ctx.allocate(4096, c32, 0x80u, bad) ||
+            ctx.active_allocations() != before_bad ||
+            memory::free_page_count() != pages_before_bad) {
+            ctx.free(rx);
+            ctx.shutdown(true);
+            return selftest_fail("invalid DMA access flags were not rejected cleanly");
+        }
+    }
+
+    // Alignment > 4 KiB and non-crossing boundary constraints (exercises both
+    // IOVA placement with IOMMU and physical over-allocate + trim without IOMMU).
+    {
+        const uint64_t pages_before = memory::free_page_count();
+        const dma::Constraints c_align64 = dma::Constraints::dma32(65536, 0);
+        dma::Buffer b64 = {};
+        if (!ctx.allocate(8192, c_align64, dma::kBidirectional, b64) ||
+            !dma::range_satisfies(b64.device_address, b64.size, c_align64) ||
+            (b64.device_address & 65535ull) != 0) {
+            if (b64.valid()) {
+                ctx.free(b64);
+            }
+            ctx.free(rx);
+            ctx.shutdown(true);
+            return selftest_fail("64 KiB aligned DMA allocation failed or violated alignment");
+        }
+        ctx.free(b64);
+        if (memory::free_page_count() != pages_before) {
+            ctx.free(rx);
+            ctx.shutdown(true);
+            return selftest_fail("64 KiB aligned DMA allocation leaked trimmed pages");
+        }
+
+        const dma::Constraints c_bound = dma::Constraints::dma32(16384, 65536);
+        dma::Buffer bb = {};
+        if (!ctx.allocate(12000, c_bound, dma::kDeviceReads, bb) ||
+            !dma::range_satisfies(bb.device_address, bb.size, c_bound)) {
+            if (bb.valid()) {
+                ctx.free(bb);
+            }
+            ctx.free(rx);
+            ctx.shutdown(true);
+            return selftest_fail("16 KiB aligned / 64 KiB bounded DMA allocation failed");
+        }
+        ctx.free(bb);
+        if (memory::free_page_count() != pages_before) {
+            ctx.free(rx);
+            ctx.shutdown(true);
+            return selftest_fail("bounded DMA allocation leaked trimmed pages");
+        }
+
+        // Hold multiple tight-boundary buffers simultaneously to force candidate
+        // advancement across misaligned and boundary-straddling ranges.
+        const dma::Constraints c_tight = dma::Constraints::dma32(4096, 16384);
+        dma::Buffer held[8] = {};
+        for (size_t i = 0; i < 8; ++i) {
+            if (!ctx.allocate(8192, c_tight, dma::kBidirectional, held[i]) ||
+                !dma::range_satisfies(held[i].device_address, held[i].size, c_tight)) {
+                for (size_t j = 0; j <= i; ++j) {
+                    if (held[j].valid()) {
+                        ctx.free(held[j]);
+                    }
+                }
+                ctx.free(rx);
+                ctx.shutdown(true);
+                return selftest_fail("tight-boundary DMA allocation failed or crossed boundary");
+            }
+        }
+        for (size_t i = 0; i < 8; ++i) {
+            ctx.free(held[i]);
+        }
+        if (memory::free_page_count() != pages_before) {
+            ctx.free(rx);
+            ctx.shutdown(true);
+            return selftest_fail("tight-boundary DMA allocations leaked pages");
+        }
+
+        // Size exceeding boundary must be refused cleanly.
+        const dma::Constraints c_too_small = dma::Constraints::dma32(4096, 8192);
+        dma::Buffer nope = {};
+        if (ctx.allocate(12288, c_too_small, dma::kDeviceReads, nope) ||
+            memory::free_page_count() != pages_before) {
+            if (nope.valid()) {
+                ctx.free(nope);
+            }
+            ctx.free(rx);
+            ctx.shutdown(true);
+            return selftest_fail("oversized boundary DMA allocation was not rejected cleanly");
+        }
+    }
+
     // Bounce-mapped stack buffer with multi-segment constraints.
     uint8_t payload[512];
     for (size_t i = 0; i < sizeof(payload); ++i) {
