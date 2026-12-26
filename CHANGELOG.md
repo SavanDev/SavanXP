@@ -24,14 +24,14 @@ changes not released yet; each released version has its own file in
   runtime (`sdf_host::driver_supported`). Host test `sdf-qualification-test` verifies gating and 20-cycle zero-leak start/stop/recover.
 - **SDF firmware loading and USB client API (F4):** `sdf_firmware_load`/`sdf_firmware_free` load validated bare-name
   images from `/system/firmware/` across all three hosts; `sdf_usb_*` and `SXN_SYS_DEVICE_USB_OP` (`usb::client::`)
-  let confined USB IUDs claim unclaimed interfaces and run control/bulk/interrupt transfers. Host test `sdf-f4-test`.
+  let confined USB IUDs claim unclaimed interfaces and run control/bulk/interrupt transfers. Host tests `sdf-f4-test`, `usb-client-rules-test`; scenario `iud-usb-smoke`.
 - **Intel VT-d IOMMU driver (`vt_d::`, M5):** drives Intel DMAR units with 39/48-bit second-level page tables,
   per-device domains, queued invalidation, fault recording and interrupt remapping (`iommu::format_msi`,
   `iommu::format_ioapic_rte`). Host test `vt-d-tables-test`; scenarios `iommu-intel-on`, `iommu-rtl8139-fault-intel`, `lifecycle-rtl8139-iommu-intel`, `dma-io-iommu-intel`, `iud-rtl8139-confined-intel`.
 - **IUD supervision, containment and automatic recovery (F3):** `driverd` launches hosts under an unprivileged identity,
   restarts crashed or faulted IUD hosts with exponential backoff and gives up after 5 rapid failures
   (`SXN_DEVICE_REASON_HOST_GAVE_UP`); the kernel enforces a 500 ms masked-INTx deadline (`iud::tick`) and contains
-  AMD-Vi and Intel VT-d DMA faults without rebooting. Scenarios `iud-f3-soak20`, `iud-f3-soak20-confined`, `iud-f3-soak20-confined-intel`, `iud-f3-giveup`, `iud-f3-dma-fault`, `iud-f3-dma-fault-intel`, `iud-f3-irq-timeout`, `iud-security-smoke`, `iud-security-confined`, `iud-security-confined-intel`.
+  AMD-Vi and Intel VT-d DMA faults without rebooting. Host test `driver-policy-test`; scenarios `iud-f3-soak20`, `iud-f3-soak20-confined`, `iud-f3-soak20-confined-intel`, `iud-f3-giveup`, `iud-f3-dma-fault`, `iud-f3-dma-fault-intel`, `iud-f3-irq-timeout`, `iud-security-smoke`, `iud-security-confined`, `iud-security-confined-intel`.
 - **Isolated Userland Drivers (IUDs), `driverd` and the Sx device surface (F2):** `SXN_SYS_DEVICE_CLAIM`..`POLICY`,
   kernel teardown on handle close, non-blocking NIC proxy (`nic::unbind`), SDF user host (`system/sdf/sdf_user_host.c`),
   and `/system/driverd.sxe` launching `/system/iud_rtl8139.sxe` (confined with AMD-Vi or unconfined; refused under `require-confinement`). Scenarios `iud-rtl8139-unconfined`, `iud-rtl8139-confined`, `iud-rtl8139-refused`.

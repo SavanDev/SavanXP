@@ -395,4 +395,67 @@ const char* fault_reason_name(uint8_t reason) {
     }
 }
 
+NegotiateStatus negotiate_units(const UnitCaps* units, size_t count, size_t max_domains_cap,
+    size_t first_own_domain, uint32_t mmio_window_bytes, NegotiatedConfig& out, size_t* failed_unit) {
+    out = {};
+    if (failed_unit != nullptr) {
+        *failed_unit = 0;
+    }
+    if (units == nullptr || count == 0) {
+        return NegotiateStatus::no_units;
+    }
+    constexpr uint64_t kCapSagaw39 = 1ull << 9;
+    constexpr uint64_t kCapSagaw48 = 1ull << 10;
+    constexpr uint64_t kCapSllps2m = 1ull << 34;
+    constexpr uint64_t kEcapQi = 1ull << 1;
+
+    uint64_t common_sagaw = kCapSagaw39 | kCapSagaw48;
+    bool allow_2m = true;
+    size_t hw_domain_cap = max_domains_cap;
+
+    for (size_t i = 0; i < count; ++i) {
+        const UnitCaps& u = units[i];
+        if (u.segment != 0) {
+            if (failed_unit != nullptr) *failed_unit = i;
+            return NegotiateStatus::bad_segment;
+        }
+        if ((u.ecap & kEcapQi) == 0) {
+            if (failed_unit != nullptr) *failed_unit = i;
+            return NegotiateStatus::no_qi;
+        }
+        const uint32_t fro = static_cast<uint32_t>(((u.cap >> 24) & 0x3ffu) * 16u);
+        if (fro + 16u > mmio_window_bytes) {
+            if (failed_unit != nullptr) *failed_unit = i;
+            return NegotiateStatus::bad_fro;
+        }
+        common_sagaw &= (u.cap & (kCapSagaw39 | kCapSagaw48));
+        const unsigned nd = static_cast<unsigned>(u.cap & 0x7u);
+        const size_t unit_domains = size_t{1} << (4u + 2u * nd);
+        // domain_id(slot) == slot + 1, so usable slots < unit_domains - 1.
+        const size_t usable_slots = unit_domains > 1 ? unit_domains - 1 : 0;
+        if (usable_slots < hw_domain_cap) {
+            hw_domain_cap = usable_slots;
+        }
+        if ((u.cap & kCapSllps2m) == 0) {
+            allow_2m = false;
+        }
+    }
+
+    unsigned levels = 0;
+    if ((common_sagaw & kCapSagaw48) != 0) {
+        levels = kLevels48;
+    } else if ((common_sagaw & kCapSagaw39) != 0) {
+        levels = kLevels39;
+    } else {
+        return NegotiateStatus::no_common_sagaw;
+    }
+    if (hw_domain_cap <= first_own_domain) {
+        return NegotiateStatus::too_few_domains;
+    }
+    out.levels = levels;
+    out.max_domains = hw_domain_cap;
+    out.allow_2m = allow_2m;
+    return NegotiateStatus::ok;
+}
+
 } // namespace vt_d

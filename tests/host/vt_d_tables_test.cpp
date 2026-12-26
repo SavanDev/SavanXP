@@ -233,6 +233,64 @@ void test_structures_and_encodings() {
     CHECK(fir.valid && !fir.write && fir.is_interrupt && fir.source_id == 0x0028);
 }
 
+void test_unit_negotiation() {
+    constexpr uint64_t kSagaw39 = 1ull << 9;
+    constexpr uint64_t kSagaw48 = 1ull << 10;
+    constexpr uint64_t kSllps2m = 1ull << 34;
+    constexpr uint64_t kQi = 1ull << 1;
+    constexpr uint32_t kWin16k = 16 * 1024;
+    constexpr uint32_t kWin4k = 4096;
+
+    vt_d::NegotiatedConfig cfg = {};
+    size_t failed = 99;
+
+    // Empty unit list rejected.
+    CHECK(vt_d::negotiate_units(nullptr, 0, 64, 2, kWin16k, cfg) == vt_d::NegotiateStatus::no_units);
+
+    // Single full-featured unit with high CAP.FRO (0x3ff * 16 = 0x3ff0, inside 16 KiB).
+    const vt_d::UnitCaps high_fro = {0, (0x3ffull << 24) | kSagaw39 | kSagaw48 | kSllps2m | 2u, kQi};
+    CHECK(vt_d::negotiate_units(&high_fro, 1, 64, 2, kWin16k, cfg) == vt_d::NegotiateStatus::ok);
+    CHECK(cfg.levels == vt_d::kLevels48 && cfg.max_domains == 64 && cfg.allow_2m);
+    // Same high CAP.FRO must fail against a 4 KiB window.
+    CHECK(vt_d::negotiate_units(&high_fro, 1, 64, 2, kWin4k, cfg, &failed) == vt_d::NegotiateStatus::bad_fro);
+    CHECK(failed == 0);
+
+    // Heterogeneous pair: unit 0 supports 39+48+2M (ND=2 -> 256 domains),
+    // unit 1 supports only 39-bit, no 2M, ND=0 (16 domains -> 15 usable slots).
+    const vt_d::UnitCaps hetero[2] = {
+        {0, (0x10ull << 24) | kSagaw39 | kSagaw48 | kSllps2m | 2u, kQi},
+        {0, (0x20ull << 24) | kSagaw39 | 0u, kQi},
+    };
+    CHECK(vt_d::negotiate_units(hetero, 2, 64, 2, kWin16k, cfg) == vt_d::NegotiateStatus::ok);
+    CHECK(cfg.levels == vt_d::kLevels39 && cfg.max_domains == 15 && !cfg.allow_2m);
+
+    // Disjoint SAGAW (unit 0 only 48-bit, unit 1 only 39-bit) must fail.
+    const vt_d::UnitCaps disjoint[2] = {
+        {0, kSagaw48 | 2u, kQi},
+        {0, kSagaw39 | 2u, kQi},
+    };
+    CHECK(vt_d::negotiate_units(disjoint, 2, 64, 2, kWin16k, cfg) == vt_d::NegotiateStatus::no_common_sagaw);
+
+    // Non-zero PCI segment on unit 1 must fail and identify unit 1.
+    const vt_d::UnitCaps bad_seg[2] = {
+        {0, kSagaw48 | 2u, kQi},
+        {1, kSagaw48 | 2u, kQi},
+    };
+    CHECK(vt_d::negotiate_units(bad_seg, 2, 64, 2, kWin16k, cfg, &failed) == vt_d::NegotiateStatus::bad_segment);
+    CHECK(failed == 1);
+
+    // Missing queued invalidation on unit 1 must fail.
+    const vt_d::UnitCaps no_qi[2] = {
+        {0, kSagaw48 | 2u, kQi},
+        {0, kSagaw48 | 2u, 0u},
+    };
+    CHECK(vt_d::negotiate_units(no_qi, 2, 64, 2, kWin16k, cfg, &failed) == vt_d::NegotiateStatus::no_qi);
+    CHECK(failed == 1);
+
+    // Too few domains when caller's cap is <= first_own_domain.
+    CHECK(vt_d::negotiate_units(&high_fro, 1, 2, 2, kWin16k, cfg) == vt_d::NegotiateStatus::too_few_domains);
+}
+
 } // namespace
 
 int main() {
@@ -242,6 +300,7 @@ int main() {
     test_map_unmap(vt_d::kLevels48);
     test_oom_rollback();
     test_structures_and_encodings();
+    test_unit_negotiation();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vt_d_tables_test: %d failure(s)\n", g_failures);

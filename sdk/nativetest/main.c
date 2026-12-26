@@ -5015,6 +5015,212 @@ static int log_scan(const char* marker, struct sxn_log_record* found, int* saw_k
     return count == 0 && hit;
 }
 
+static void test_usb_iud(void) {
+    static struct sxn_device_info devs[128];
+    const long total = sxn_device_snapshot(devs, 128);
+    const long count = total > 128 ? 128 : total;
+    uint32_t target_id = 0u;
+    for (long i = 0; i < count; ++i) {
+        if (devs[i].bus == SXN_DEVICE_BUS_USB_INTERFACE &&
+            devs[i].vendor_id == 0x0403u &&
+            devs[i].product_id == 0x6001u &&
+            devs[i].state == SXN_DEVICE_UNBOUND) {
+            target_id = devs[i].id;
+            break;
+        }
+    }
+    check(target_id != 0u);
+    if (target_id == 0u) {
+        return;
+    }
+
+    /* 1. Claim unclaimed USB interface (confined) and refuse double-claim. */
+    struct sxn_device_claim_request creq;
+    struct sxn_device_claim_info cinfo;
+    memset(&creq, 0, sizeof(creq));
+    creq.instance_id = target_id;
+    creq.flags = SXN_DEVICE_CLAIM_USB;
+    memcpy(creq.driver_name, "usb_iud_test", 13);
+    const long claim_fd = sxn_device_claim(&creq, &cinfo);
+    check(claim_fd >= 0);
+    if (claim_fd < 0) {
+        return;
+    }
+    check(cinfo.isolation_mode == SXN_DEVICE_MODE_CONFINED);
+    check(sxn_device_claim(&creq, &cinfo) == -SX_EBUSY);
+
+    /* 2. Cross-type confusion: every PCI IUD syscall must reject a USB claim with -ENODEV. */
+    {
+        uint32_t cfg_val = 0u;
+        struct sxn_device_bar_info binfo;
+        struct sxn_device_port_io pio = {0u, SXN_DEVICE_PORT_READ8, 0u, 0u, 0u};
+        struct sxn_device_dma_alloc dreq;
+        struct sxn_device_nic_attach natt;
+        memset(&binfo, 0, sizeof(binfo));
+        memset(&dreq, 0, sizeof(dreq));
+        dreq.bytes = 4096u;
+        dreq.address_mask = 0xffffffffull;
+        dreq.alignment = 4096u;
+        dreq.access = 3u;
+        memset(&natt, 0, sizeof(natt));
+
+        check(sxn_device_config((int)claim_fd, SXN_DEVICE_CFG_READ32, 0u, (unsigned long)&cfg_val) == -SX_ENODEV);
+        check(sxn_device_config((int)claim_fd, SXN_DEVICE_CFG_GET_BDF, 0u, (unsigned long)&cfg_val) == -SX_ENODEV);
+        check(sxn_device_bar_map((int)claim_fd, 0u, &binfo) == -SX_ENODEV);
+        check(sxn_device_port_io((int)claim_fd, &pio) == -SX_ENODEV);
+        check(sxn_device_irq_create((int)claim_fd, 1u) == -SX_ENODEV);
+        check(sxn_device_irq_rearm((int)claim_fd) == -SX_ENODEV);
+        check(sxn_device_dma_alloc((int)claim_fd, &dreq) == -SX_ENODEV);
+        check(sxn_device_dma_free((int)claim_fd, 0u) == -SX_ENODEV);
+        check(sxn_device_nic_attach((int)claim_fd, &natt) == -SX_ENODEV);
+        check(sxn_device_nic_notify((int)claim_fd, 0u) == -SX_ENODEV);
+    }
+
+    /* 3. GET_INFO buffer length validation + full descriptor readout. */
+    struct sxn_device_usb_info uinfo;
+    memset(&uinfo, 0, sizeof(uinfo));
+    {
+        struct sxn_device_usb_op op;
+        memset(&op, 0, sizeof(op));
+        op.op = SXN_DEVICE_USB_GET_INFO;
+        op.buffer = (uint64_t)(uintptr_t)&uinfo;
+        op.length = (uint32_t)(sizeof(uinfo) - 1u);
+        check(sxn_device_usb_op((int)claim_fd, &op) == -SX_EINVAL);
+
+        op.length = (uint32_t)sizeof(uinfo);
+        check(sxn_device_usb_op((int)claim_fd, &op) == 0);
+        check(op.actual == (uint32_t)sizeof(uinfo));
+        check(uinfo.vendor_id == 0x0403u && uinfo.product_id == 0x6001u);
+        check(uinfo.interface_number == 0u && uinfo.endpoint_count >= 2u);
+    }
+
+    /* Locate a claimed bulk-OUT endpoint for clear_halt and bulk transfer tests. */
+    uint8_t bulk_out_ep = 0u;
+    for (uint8_t i = 0u; i < uinfo.endpoint_count && i < SXN_USB_MAX_ENDPOINTS; ++i) {
+        if ((uinfo.endpoints[i].attributes & 3u) == 2u && (uinfo.endpoints[i].address & 0x80u) == 0u) {
+            bulk_out_ep = uinfo.endpoints[i].address;
+            break;
+        }
+    }
+    check(bulk_out_ep != 0u);
+
+    /* 4. Control transfer confinement: refuse device-wide, foreign interface/endpoint, OTHER. */
+    {
+        uint8_t ctrl_buf[18];
+        memset(ctrl_buf, 0, sizeof(ctrl_buf));
+        struct sxn_device_usb_op op;
+
+        /* Device-wide GET_DESCRIPTOR (recipient = 0: TO_DEVICE) -> -EPERM. */
+        memset(&op, 0, sizeof(op));
+        op.op = SXN_DEVICE_USB_CONTROL;
+        op.request_type = 0x80u;
+        op.request = 0x06u;
+        op.value = 0x0100u;
+        op.index = 0u;
+        op.length = 18u;
+        op.buffer = (uint64_t)(uintptr_t)ctrl_buf;
+        check(sxn_device_usb_op((int)claim_fd, &op) == -SX_EPERM);
+
+        /* Device-wide SET_CONFIGURATION (recipient = 0: TO_DEVICE) -> -EPERM. */
+        memset(&op, 0, sizeof(op));
+        op.op = SXN_DEVICE_USB_CONTROL;
+        op.request_type = 0x00u;
+        op.request = 0x09u;
+        op.value = 1u;
+        check(sxn_device_usb_op((int)claim_fd, &op) == -SX_EPERM);
+
+        /* Foreign interface (recipient = 1: TO_INTERFACE, index = 1 != 0) -> -EPERM. */
+        memset(&op, 0, sizeof(op));
+        op.op = SXN_DEVICE_USB_CONTROL;
+        op.request_type = 0x81u;
+        op.request = 0x00u;
+        op.index = 1u;
+        op.length = 2u;
+        op.buffer = (uint64_t)(uintptr_t)ctrl_buf;
+        check(sxn_device_usb_op((int)claim_fd, &op) == -SX_EPERM);
+
+        /* Foreign endpoint (recipient = 2: TO_ENDPOINT, ep = 0x85) -> -EPERM. */
+        memset(&op, 0, sizeof(op));
+        op.op = SXN_DEVICE_USB_CONTROL;
+        op.request_type = 0x82u;
+        op.request = 0x00u;
+        op.index = 0x85u;
+        op.length = 2u;
+        op.buffer = (uint64_t)(uintptr_t)ctrl_buf;
+        check(sxn_device_usb_op((int)claim_fd, &op) == -SX_EPERM);
+
+        /* Recipient OTHER (3) -> -EPERM. */
+        memset(&op, 0, sizeof(op));
+        op.op = SXN_DEVICE_USB_CONTROL;
+        op.request_type = 0x83u;
+        op.request = 0x00u;
+        op.index = 0u;
+        op.length = 2u;
+        op.buffer = (uint64_t)(uintptr_t)ctrl_buf;
+        check(sxn_device_usb_op((int)claim_fd, &op) == -SX_EPERM);
+
+        /* Valid claimed interface GET_INTERFACE (recipient = 1, index = 0) -> 0. */
+        memset(&op, 0, sizeof(op));
+        op.op = SXN_DEVICE_USB_CONTROL;
+        op.request_type = 0x81u;
+        op.request = 0x0Au;
+        op.index = 0u;
+        op.length = 1u;
+        op.buffer = (uint64_t)(uintptr_t)ctrl_buf;
+        check(sxn_device_usb_op((int)claim_fd, &op) == 0);
+        check(op.actual == 1u);
+    }
+
+    /* 5. CLEAR_HALT confinement: refuse foreign endpoint, allow claimed endpoint. */
+    {
+        struct sxn_device_usb_op op;
+        memset(&op, 0, sizeof(op));
+        op.op = SXN_DEVICE_USB_CLEAR_HALT;
+        op.endpoint = 0x85u;
+        check(sxn_device_usb_op((int)claim_fd, &op) == -SX_EPERM);
+
+        if (bulk_out_ep != 0u) {
+            op.endpoint = bulk_out_ep;
+            check(sxn_device_usb_op((int)claim_fd, &op) == 0);
+        }
+    }
+
+    /* 6. Bulk transfer: foreign endpoint rejected, claimed bulk-OUT succeeds. */
+    if (bulk_out_ep != 0u) {
+        uint8_t tx[4] = {'S', 'X', 'P', '!'};
+        struct sxn_device_usb_op op;
+        memset(&op, 0, sizeof(op));
+        op.op = SXN_DEVICE_USB_BULK;
+        op.endpoint = 0x05u;
+        op.length = sizeof(tx);
+        op.timeout_ms = 500u;
+        op.buffer = (uint64_t)(uintptr_t)tx;
+        check(sxn_device_usb_op((int)claim_fd, &op) == -SX_ENOENT);
+
+        op.endpoint = bulk_out_ep;
+        check(sxn_device_usb_op((int)claim_fd, &op) == 0);
+        check(op.actual == sizeof(tx));
+    }
+
+    /* 7. Release claim on close and verify clean re-claimability. */
+    check(sxn_close((int)claim_fd) == 0);
+    const long total2 = sxn_device_snapshot(devs, 128);
+    const long count2 = total2 > 128 ? 128 : total2;
+    int unbound_again = 0;
+    for (long i = 0; i < count2; ++i) {
+        if (devs[i].id == target_id && devs[i].state == SXN_DEVICE_UNBOUND) {
+            unbound_again = 1;
+            break;
+        }
+    }
+    check(unbound_again);
+    const long claim_fd2 = sxn_device_claim(&creq, &cinfo);
+    check(claim_fd2 >= 0);
+    if (claim_fd2 >= 0) {
+        check(sxn_close((int)claim_fd2) == 0);
+    }
+}
+
 /* As unprivileged user 65534 (same identity as IUD hosts): RESCAN and read-only
  * policy queries are allowed; all device claims, policy mutations, and
  * state-mutating manage actions are refused with -SX_EPERM. */
@@ -6006,6 +6212,11 @@ int main(int argc, char** argv) {
     if (argc > 1 && streq(argv[1], "random-unseeded")) {
         test_random_unseeded();
         sxn_log(g_failures ? "NATIVE RANDOM UNSEEDED FAIL" : "NATIVE RANDOM UNSEEDED PASS");
+        sxn_exit(g_failures ? 1 : 0);
+    }
+    if (argc > 1 && streq(argv[1], "usb-iud")) {
+        test_usb_iud();
+        sxn_log(g_failures ? "USB IUD SMOKE FAIL" : "USB IUD SMOKE PASS");
         sxn_exit(g_failures ? 1 : 0);
     }
     if (argc > 2 && streq(argv[1], "network") && streq(argv[2], "offline")) {

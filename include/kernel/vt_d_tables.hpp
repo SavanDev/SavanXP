@@ -115,4 +115,32 @@ struct FaultRecord {
 FaultRecord decode_fault(uint64_t low, uint64_t high);
 const char* fault_reason_name(uint8_t reason);
 
+// Multi-unit VT-d hardware capability negotiation (CAP.SAGAW, CAP.ND,
+// CAP.SLLPS, CAP.FRO, ECAP.QI and PCI segment). Pure so host tests exercise
+// the exact logic kernel/vt_d.cpp runs at start().
+struct UnitCaps {
+    uint16_t segment;
+    uint64_t cap;
+    uint64_t ecap;
+};
+
+struct NegotiatedConfig {
+    unsigned levels;
+    size_t max_domains;
+    bool allow_2m;
+};
+
+enum class NegotiateStatus {
+    ok,
+    no_units,
+    bad_segment,
+    no_qi,
+    no_common_sagaw,
+    too_few_domains,
+    bad_fro,
+};
+
+NegotiateStatus negotiate_units(const UnitCaps* units, size_t count, size_t max_domains_cap,
+    size_t first_own_domain, uint32_t mmio_window_bytes, NegotiatedConfig& out, size_t* failed_unit = nullptr);
+
 } // namespace vt_d

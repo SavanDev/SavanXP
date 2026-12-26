@@ -228,6 +228,7 @@ def build_qemu_args(
     usb_stick: Path | None = None,
     network: bool = True,
     usb_network: bool = False,
+    usb_serial: bool = False,
     ps2: bool = True,
     usb_pointer: str = "tablet",
     usb_hub: bool = False,
@@ -414,13 +415,20 @@ def build_qemu_args(
             "VGA,edid=on,xres=1280,yres=800",
         ]
     host_devices, usb_bus = usb_host_devices(usb_host)
-    if usb or usb_stick is not None or usb_network:
+    if usb or usb_stick is not None or usb_network or usb_serial:
         args_list += host_devices
         trace_path = os.environ.get("SAVANXP_USB_TRACE")
         if trace_path:
             args_list += ["-trace", f"enable=usb_xhci_*,file={trace_path}"]
     if usb_network:
         args_list += ["-device", f"usb-net,bus={usb_bus},netdev=net0,id=usbrndis"]
+    if usb_serial:
+        args_list += [
+            "-chardev",
+            "null,id=usbser0",
+            "-device",
+            f"usb-serial,bus={usb_bus},chardev=usbser0,always-plugged=on,id=usbserial",
+        ]
     if usb:
         if usb_pointer not in USB_POINTERS:
             raise SystemExit(f"unknown USB pointer {usb_pointer!r}; expected one of {', '.join(USB_POINTERS)}")

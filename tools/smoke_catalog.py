@@ -35,6 +35,7 @@ class Scenario:
     requires_virtio: bool = False
     no_network: bool = False
     usb_network: bool = False
+    usb_serial: bool = False
     # No virtio-rng and a CPU without RDRAND or RDSEED: a machine whose kernel
     # generator can never be seeded (docs/kernel/RANDOM.md).
     no_rng: bool = False
@@ -91,6 +92,7 @@ def _qemu_scenario(
     requires_virtio: bool = False,
     no_network: bool = False,
     usb_network: bool = False,
+    usb_serial: bool = False,
     no_rng: bool = False,
     no_disk: bool = False,
     extra_disk_mib: int = 0,
@@ -132,6 +134,7 @@ def _qemu_scenario(
         requires_virtio=requires_virtio,
         no_network=no_network,
         usb_network=usb_network,
+        usb_serial=usb_serial,
         no_rng=no_rng,
         no_disk=no_disk,
         extra_disk_mib=extra_disk_mib,
@@ -591,6 +594,17 @@ SCENARIOS: dict[str, Scenario] = {
         180.0,
         iommu="intel",
         boot_options="iommu iud-rtl8139",
+    ),
+    "iud-usb-smoke": _qemu_scenario(
+        "nativeusbiud",
+        "USB IUD SMOKE PASS",
+        "USB IUD SMOKE FAIL",
+        "F4 USB IUD client end-to-end on QEMU xHCI usb-serial: claim confinement, PCI/USB type confusion, GET_INFO length check, control/clear_halt scoping, bulk transfer, clean release",
+        180.0,
+        prepare=(
+            "./tools/build-user.sh --source sdk/nativetest --name nativetest --native",
+        ),
+        usb_serial=True,
     ),
     # The AC'97 on the same contracts: its fifth cycle-free check is that the
     # stream still plays once audio:: takes the controller back.
@@ -2171,6 +2185,7 @@ def main() -> int:
             "requires_virtio",
             "no_network",
             "usb_network",
+            "usb_serial",
             "no_rng",
             "no_disk",
             "extra_disk_mib",

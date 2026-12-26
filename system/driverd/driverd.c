@@ -14,11 +14,10 @@
 #include <string.h>
 
 #include "abi/savanxp_native_abi.h"
+#include "driverd_policy.h"
 #include "sxn/sxn.h"
 
 #define MAX_MANAGED_IUDS 8u
-#define MAX_RAPID_FAILURES 5u
-#define RAPID_WINDOW_NS 300000000ull /* 300 ms */
 
 struct iud_entry {
     uint16_t vendor_id;
@@ -230,14 +229,11 @@ int main(int argc, char** argv) {
             }
 
             const uint64_t runtime_ns = sxn_clock_ns() - m->last_start_ns;
-            if (runtime_ns < RAPID_WINDOW_NS && status != 0) {
-                ++m->rapid_failures;
-            } else {
-                m->rapid_failures = 0;
-            }
+            const struct driverd_restart_decision decision =
+                driverd_on_host_exit(&m->rapid_failures, runtime_ns, status);
 
             char line[180];
-            if (m->rapid_failures >= MAX_RAPID_FAILURES) {
+            if (decision.give_up) {
                 m->gave_up = true;
                 (void)sxn_device_policy(SXN_DEVICE_POLICY_MARK_GAVE_UP, m->instance_id);
                 snprintf(line, sizeof(line),
@@ -248,7 +244,7 @@ int main(int argc, char** argv) {
                 continue;
             }
 
-            const long backoff_ms = 25L << m->rapid_failures;
+            const long backoff_ms = decision.backoff_ms;
             ++m->restart_count;
             snprintf(line, sizeof(line),
                 "driverd: %s (pid=%ld) exited (%d); restarting #%u in %ld ms",

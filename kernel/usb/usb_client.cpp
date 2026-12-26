@@ -11,6 +11,7 @@
 #include "kernel/string.hpp"
 #include "kernel/sx.hpp"
 #include "kernel/timer.hpp"
+#include "kernel/usb_client_rules.hpp"
 #include "usb_internal.hpp"
 
 namespace usb::client {
@@ -79,15 +80,14 @@ bool find_endpoint(const Device& dev, uint8_t iface_num, uint8_t ep_addr, uint8_
     return false;
 }
 
-bool has_interface_endpoint(const Device& dev, uint8_t iface_num, uint8_t ep_addr) {
+uint8_t collect_interface_endpoint_addrs(const Device& dev, uint8_t iface_num, uint8_t* out, uint8_t capacity) {
     EndpointDescriptor eps[SXN_USB_MAX_ENDPOINTS] = {};
     const uint8_t count = collect_interface_endpoints(dev, iface_num, eps, SXN_USB_MAX_ENDPOINTS);
-    for (uint8_t i = 0; i < count; ++i) {
-        if (eps[i].address == ep_addr) {
-            return true;
-        }
+    const uint8_t limit = count < capacity ? count : capacity;
+    for (uint8_t i = 0; i < limit; ++i) {
+        out[i] = eps[i].address;
     }
-    return false;
+    return limit;
 }
 
 int usb_status_to_sx(int status) {
@@ -100,39 +100,11 @@ int usb_status_to_sx(int status) {
     }
 }
 
-constexpr size_t kMaxSyncInterrupts = 8;
-
-struct SyncInterruptSlot {
-    bool active;
-    bool done;
-    Device* dev;
-    uint32_t generation;
-    uint8_t endpoint;
-    int status;
-    uint32_t actual;
-    uint8_t* dest;
-    uint32_t capacity;
-};
-
-SyncInterruptSlot g_int_slots[kMaxSyncInterrupts] = {};
+InterruptSlotTable g_int_slots;
 
 void sync_interrupt_cb(Device& dev, uint8_t endpoint, int status, const uint8_t* data, uint32_t length) {
-    for (SyncInterruptSlot& slot : g_int_slots) {
-        if (!slot.active || slot.done) {
-            continue;
-        }
-        if (slot.dev != &dev || slot.generation != dev.generation || slot.endpoint != endpoint) {
-            continue;
-        }
-        slot.status = status;
-        if (status == status_ok && data != nullptr && slot.dest != nullptr) {
-            const uint32_t copy = length < slot.capacity ? length : slot.capacity;
-            memcpy(slot.dest, data, copy);
-            slot.actual = copy;
-        }
-        slot.done = true;
-        return;
-    }
+    (void)g_int_slots.complete(reinterpret_cast<uintptr_t>(&dev), dev.generation, endpoint,
+        status, status_ok, data, length);
 }
 
 } // namespace
@@ -230,17 +202,9 @@ int control_transfer(Claim& claim, uint8_t request_type, uint8_t request, uint16
     // Scope control requests strictly to the claimed interface or one of its
     // endpoints so a USB IUD on a composite device cannot issue device-wide
     // requests (SET_ADDRESS, SET_CONFIGURATION) or touch another interface.
-    const uint8_t recipient = request_type & 0x1fu;
-    if (recipient == kRequestToInterface) {
-        if ((index & 0xffu) != claim.interface_number) {
-            return sx::negative_error(SX_EPERM);
-        }
-    } else if (recipient == kRequestToEndpoint) {
-        const uint8_t ep = static_cast<uint8_t>(index & 0xffu);
-        if (!has_interface_endpoint(*dev, claim.interface_number, ep)) {
-            return sx::negative_error(SX_EPERM);
-        }
-    } else {
+    uint8_t ep_addrs[SXN_USB_MAX_ENDPOINTS] = {};
+    const uint8_t ep_count = collect_interface_endpoint_addrs(*dev, claim.interface_number, ep_addrs, SXN_USB_MAX_ENDPOINTS);
+    if (!control_request_allowed(claim.interface_number, ep_addrs, ep_count, request_type, index)) {
         return sx::negative_error(SX_EPERM);
     }
     SetupPacket setup = {};
@@ -305,25 +269,13 @@ int interrupt_transfer(Claim& claim, uint8_t endpoint, void* data, uint32_t leng
     if (timeout_ms == 0 || timeout_ms > kMaxTimeoutMs) {
         timeout_ms = kMaxTimeoutMs;
     }
-    SyncInterruptSlot* slot = nullptr;
-    for (SyncInterruptSlot& candidate : g_int_slots) {
-        if (!candidate.active) {
-            slot = &candidate;
-            break;
-        }
-    }
+    InterruptSlot* slot = g_int_slots.acquire(reinterpret_cast<uintptr_t>(dev), dev->generation,
+        endpoint, static_cast<uint8_t*>(data), length);
     if (slot == nullptr) {
         return sx::negative_error(SX_EBUSY);
     }
-    *slot = {};
-    slot->active = true;
-    slot->dev = dev;
-    slot->generation = dev->generation;
-    slot->endpoint = endpoint;
-    slot->dest = static_cast<uint8_t*>(data);
-    slot->capacity = length;
     if (!hc::submit_interrupt(*dev, endpoint, static_cast<uint16_t>(length), &sync_interrupt_cb)) {
-        *slot = {};
+        g_int_slots.release(slot);
         return sx::negative_error(SX_EIO);
     }
     const uint64_t deadline = timer::monotonic_ms() + timeout_ms;
@@ -334,14 +286,14 @@ int interrupt_transfer(Claim& claim, uint8_t endpoint, void* data, uint32_t leng
         }
         Device* current = resolve_claim(claim);
         if (current == nullptr) {
-            *slot = {};
+            g_int_slots.release(slot);
             return sx::negative_error(SX_ENODEV);
         }
         if (timer::monotonic_ms() > deadline) {
             // Cancel/reset the endpoint in the HC before releasing the slot so
             // no stale completion callback can fire later.
             (void)hc::reset_endpoint(*current, endpoint);
-            *slot = {};
+            g_int_slots.release(slot);
             return sx::negative_error(SX_ETIMEDOUT);
         }
         // Release the kernel lock while waiting for the next tick/IRQ instead
@@ -350,7 +302,7 @@ int interrupt_transfer(Claim& claim, uint8_t endpoint, void* data, uint32_t leng
     }
     const int status = slot->status;
     actual = slot->actual;
-    *slot = {};
+    g_int_slots.release(slot);
     return usb_status_to_sx(status);
 }
 
@@ -359,7 +311,9 @@ int clear_halt(Claim& claim, uint8_t endpoint) {
     if (dev == nullptr) {
         return sx::negative_error(SX_ENODEV);
     }
-    if (!has_interface_endpoint(*dev, claim.interface_number, endpoint)) {
+    uint8_t ep_addrs[SXN_USB_MAX_ENDPOINTS] = {};
+    const uint8_t ep_count = collect_interface_endpoint_addrs(*dev, claim.interface_number, ep_addrs, SXN_USB_MAX_ENDPOINTS);
+    if (!endpoint_allowed(ep_addrs, ep_count, endpoint)) {
         return sx::negative_error(SX_EPERM);
     }
     (void)hc::reset_endpoint(*dev, endpoint);

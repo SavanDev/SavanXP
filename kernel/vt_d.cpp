@@ -28,12 +28,8 @@ constexpr uint32_t kIrta = 0x00b8;
 
 // CAP_REG bits.
 constexpr uint64_t kCapRwbf = 1ull << 4;
-constexpr uint64_t kCapSagaw39 = 1ull << 9;
-constexpr uint64_t kCapSagaw48 = 1ull << 10;
-constexpr uint64_t kCapSllps2m = 1ull << 34;
 
 // ECAP_REG bits.
-constexpr uint64_t kEcapQi = 1ull << 1;
 constexpr uint64_t kEcapIr = 1ull << 3;
 
 // GCMD / GSTS bits.
@@ -465,16 +461,9 @@ bool start(const Report& report, volatile uint8_t* const* registers, const boot:
     }
     g_report = &report;
     g_unit_count = report.unit_count;
-    uint64_t common_sagaw = kCapSagaw39 | kCapSagaw48;
-    g_allow_2m = true;
-    size_t hw_domain_cap = kMaxDomains;
+    UnitCaps caps[iommu_tables::kMaxUnits] = {};
 
     for (size_t i = 0; i < g_unit_count; ++i) {
-        if (report.units[i].segment != 0) {
-            console::printf("iommu: unit %u is on PCI segment %u (only segment 0 supported); VT-d stays off\n",
-                static_cast<unsigned>(i), static_cast<unsigned>(report.units[i].segment));
-            return false;
-        }
         if (registers[i] == nullptr) {
             console::printf("iommu: unit %u registers are not mapped; VT-d stays off\n", static_cast<unsigned>(i));
             return false;
@@ -487,36 +476,41 @@ bool start(const Report& report, volatile uint8_t* const* registers, const boot:
         u.frr_offset = static_cast<uint32_t>(((u.cap >> 24) & 0x3ffu) * 16u);
         u.frr_count = static_cast<uint32_t>(((u.cap >> 40) & 0xffu) + 1u);
         u.rwbf = (u.cap & kCapRwbf) != 0;
+        caps[i] = {report.units[i].segment, u.cap, u.ecap};
+    }
 
-        if ((u.ecap & kEcapQi) == 0) {
-            console::printf("iommu: unit %u lacks queued invalidation; VT-d stays off\n", static_cast<unsigned>(i));
-            return false;
+    NegotiatedConfig negotiated = {};
+    size_t failed_unit = 0;
+    const NegotiateStatus neg = negotiate_units(caps, g_unit_count, kMaxDomains,
+        static_cast<size_t>(kFirstOwnDomain), static_cast<uint32_t>(kUnitWindowBytes), negotiated, &failed_unit);
+    if (neg != NegotiateStatus::ok) {
+        switch (neg) {
+        case NegotiateStatus::bad_segment:
+            console::printf("iommu: unit %u is on PCI segment %u (only segment 0 supported); VT-d stays off\n",
+                static_cast<unsigned>(failed_unit), static_cast<unsigned>(report.units[failed_unit].segment));
+            break;
+        case NegotiateStatus::no_qi:
+            console::printf("iommu: unit %u lacks queued invalidation; VT-d stays off\n",
+                static_cast<unsigned>(failed_unit));
+            break;
+        case NegotiateStatus::bad_fro:
+            console::printf("iommu: unit %u CAP.FRO exceeds 16 KiB MMIO window; VT-d stays off\n",
+                static_cast<unsigned>(failed_unit));
+            break;
+        case NegotiateStatus::no_common_sagaw:
+            console::printf("iommu: VT-d units share neither 39-bit nor 48-bit page tables; VT-d stays off\n");
+            break;
+        case NegotiateStatus::too_few_domains:
+            console::printf("iommu: VT-d CAP.ND provides too few domains; VT-d stays off\n");
+            break;
+        default:
+            break;
         }
-        common_sagaw &= (u.cap & (kCapSagaw39 | kCapSagaw48));
-        const unsigned nd = static_cast<unsigned>(u.cap & 0x7u);
-        const size_t unit_domains = 1u << (4u + 2u * nd);
-        // domain_id(slot) == slot + 1, so usable slots < unit_domains - 1.
-        const size_t usable_slots = unit_domains > 1 ? unit_domains - 1 : 0;
-        if (usable_slots < hw_domain_cap) {
-            hw_domain_cap = usable_slots;
-        }
-        if ((u.cap & kCapSllps2m) == 0) {
-            g_allow_2m = false;
-        }
-    }
-    if ((common_sagaw & kCapSagaw48) != 0) {
-        g_levels = kLevels48;
-    } else if ((common_sagaw & kCapSagaw39) != 0) {
-        g_levels = kLevels39;
-    } else {
-        console::printf("iommu: VT-d units share neither 39-bit nor 48-bit page tables; VT-d stays off\n");
         return false;
     }
-    if (hw_domain_cap <= static_cast<size_t>(kFirstOwnDomain)) {
-        console::printf("iommu: VT-d CAP.ND provides too few domains; VT-d stays off\n");
-        return false;
-    }
-    g_max_domains = hw_domain_cap;
+    g_levels = negotiated.levels;
+    g_max_domains = negotiated.max_domains;
+    g_allow_2m = negotiated.allow_2m;
 
     // Allocate shared completion page, root table, identity context table,
     // identity domain and blocked domain.

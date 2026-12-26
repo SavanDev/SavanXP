@@ -324,6 +324,7 @@ static int run_automation_spec(const char* spec) {
     const char* nativetztransition_argv[] = {"/bin/nativetest.sxe", "timezone-transition", 0};
     const char* nativepower_argv[] = {"/bin/nativetest.sxe", "power", 0};
     const char* nativerandom_argv[] = {"/bin/nativetest.sxe", "random-unseeded", 0};
+    const char* nativeusbiud_argv[] = {"/bin/nativetest.sxe", "usb-iud", 0};
     const char* nightwood_argv[] = {"/system/nightwood.sxe", "--selftest", 0};
     const char* timedate_argv[] = {"/system/timedate.sxe", "--selftest", 0};
     const char* sxgltest_argv[] = {"/system/sxgltest.sxe", 0};
@@ -612,6 +613,10 @@ static int run_automation_spec(const char* spec) {
              * (docs/kernel/RANDOM.md). */
             path = "/bin/nativetest.sxe";
             argv = nativerandom_argv;
+            argc = 2;
+        } else if (strcmp(spec, "nativeusbiud") == 0) {
+            path = "/bin/nativetest.sxe";
+            argv = nativeusbiud_argv;
             argc = 2;
         } else if (strcmp(spec, "nativepreferences") == 0) {
             path = "/bin/nativetest.sxe";
