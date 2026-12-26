@@ -307,11 +307,80 @@ static void test_reset_timeout_quiesce_recover_and_dma_fault(void) {
     sdf_test_host_destroy(&host);
 }
 
+static sdf_status_t bar_bounds_start(sdf_device_t* dev, void* drv_ctx) {
+    (void)drv_ctx;
+    sdf_bar_t* bar = NULL;
+    check(sdf_bar_map(dev, 0, &bar) == SDF_OK && bar != NULL, "map bar0 for bounds test");
+    const uint64_t len = sdf_bar_length(bar);
+    check(len == 256u, "bar0 length is 256");
+
+    /* Near-UINT64_MAX offsets must not wrap around offset + width <= length. */
+    check(sdf_bar_read8(bar, UINT64_MAX) == 0xffu, "read8 UINT64_MAX refused");
+    check(sdf_bar_read8(bar, len) == 0xffu, "read8 at length refused");
+    check(sdf_bar_read16(bar, UINT64_MAX) == 0xffffu, "read16 UINT64_MAX refused");
+    check(sdf_bar_read16(bar, UINT64_MAX - 1u) == 0xffffu, "read16 UINT64_MAX-1 refused");
+    check(sdf_bar_read16(bar, len - 1u) == 0xffffu, "read16 straddling end refused");
+    check(sdf_bar_read32(bar, UINT64_MAX) == 0xffffffffu, "read32 UINT64_MAX refused");
+    check(sdf_bar_read32(bar, UINT64_MAX - 3u) == 0xffffffffu, "read32 UINT64_MAX-3 refused");
+    check(sdf_bar_read32(bar, len - 3u) == 0xffffffffu, "read32 straddling end refused");
+    check(sdf_bar_read64(bar, UINT64_MAX) == ~0ull, "read64 UINT64_MAX refused");
+    check(sdf_bar_read64(bar, UINT64_MAX - 7u) == ~0ull, "read64 UINT64_MAX-7 refused");
+    check(sdf_bar_read64(bar, len - 7u) == ~0ull, "read64 straddling end refused");
+
+    /* Out-of-bounds/wrapping writes must not reach the register callback. */
+    sdf_bar_write8(bar, UINT64_MAX, 0x99u);
+    sdf_bar_write16(bar, UINT64_MAX - 1u, 0x9999u);
+    sdf_bar_write32(bar, UINT64_MAX - 3u, 0x99999999u);
+    sdf_bar_write64(bar, UINT64_MAX - 7u, 0x9999999999999999ull);
+    return SDF_OK;
+}
+
+static sdf_status_t bar_bounds_quiesce(sdf_device_t* dev, void* drv_ctx) {
+    (void)dev;
+    (void)drv_ctx;
+    return SDF_OK;
+}
+
+static void bar_bounds_stop(sdf_device_t* dev, void* drv_ctx) {
+    (void)dev;
+    (void)drv_ctx;
+}
+
+static const sdf_driver_t kBarBoundsDriver = {
+    .name = "bar_bounds_test",
+    .version = "1.0",
+    .sdf_major = SDF_VERSION_MAJOR,
+    .sdf_minor = SDF_VERSION_MINOR,
+    .device_class = SDF_CLASS_OTHER,
+    .priority = 1,
+    .capabilities = SDF_CAP_PORT_IO,
+    .instance_size = 16,
+    .start = bar_bounds_start,
+    .quiesce = bar_bounds_quiesce,
+    .stop = bar_bounds_stop,
+};
+
+static void test_bar_bounds_overflow(void) {
+    fake_rtl8139_t nic;
+    sdf_test_host_t host;
+    setup_host(&host, &nic);
+    host.driver = &kBarBoundsDriver;
+    nic.command = 0x12u;
+
+    check(sdf_test_start(&host) == SDF_OK, "bar bounds driver starts");
+    check(nic.command == 0x12u, "overflow writes did not mutate device state");
+    check(sdf_test_stop(&host) == SDF_OK, "bar bounds driver stops cleanly");
+    check(sdf_test_active_bars(&host) == 0u, "bar bounds stop released BAR");
+
+    sdf_test_host_destroy(&host);
+}
+
 int main(void) {
     test_probe_and_descriptor();
     test_injected_start_failures();
     test_tx_rx_and_polling_fallback();
     test_reset_timeout_quiesce_recover_and_dma_fault();
+    test_bar_bounds_overflow();
     printf("sdf-rtl8139-test: %d checks passed\n", g_checks);
     return 0;
 }

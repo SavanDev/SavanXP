@@ -566,6 +566,32 @@ SCENARIOS: dict[str, Scenario] = {
         180.0,
         boot_options="iud-rtl8139",
     ),
+    "iud-security-smoke": _qemu_scenario(
+        "iud-security",
+        "IUD SECURITY RECOVER PASS",
+        "IUD SECURITY AUDIT FAIL",
+        "IUD security audit (unconfined): verifies uid=65534, pci_get_info, PCI/USB type confusion, BAR uint64 overflow, FD/bad-ptr rollback, anti-UAF section lifetime, then netsmoke recovers",
+        180.0,
+        boot_options="iud-rtl8139",
+    ),
+    "iud-security-confined": _qemu_scenario(
+        "iud-security",
+        "IUD SECURITY RECOVER PASS",
+        "IUD SECURITY AUDIT FAIL",
+        "IUD security audit (AMD-Vi confined): verifies uid=65534, rollback, anti-UAF section lifetime with IOMMU teardown, then netsmoke recovers",
+        180.0,
+        iommu="amd",
+        boot_options="iommu iud-rtl8139",
+    ),
+    "iud-security-confined-intel": _qemu_scenario(
+        "iud-security",
+        "IUD SECURITY RECOVER PASS",
+        "IUD SECURITY AUDIT FAIL",
+        "IUD security audit (Intel VT-d confined): verifies uid=65534, rollback, anti-UAF section lifetime with VT-d teardown, then netsmoke recovers",
+        180.0,
+        iommu="intel",
+        boot_options="iommu iud-rtl8139",
+    ),
     # The AC'97 on the same contracts: its fifth cycle-free check is that the
     # stream still plays once audio:: takes the controller back.
     "lifecycle-ac97": _qemu_scenario(

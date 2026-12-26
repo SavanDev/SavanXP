@@ -108,6 +108,16 @@ bool start(const pci::DeviceInfo& pci_device) {
     }
     bool ok = g_acquired.push("transport", &release_transport, nullptr);
     if (ok) {
+        // virtio-rng is polling-only (no IRQ handler): keep legacy INTx
+        // masked at the PCI function and clear any latched ISR state so it
+        // never causes a level-triggered IRQ storm on a shared GSI.
+        const uint16_t cmd = pci::read_config_u16(
+            pci_device.bus, pci_device.slot, pci_device.function, virtio_pci::kPciCommandOffset);
+        pci::write_config_u16(pci_device.bus, pci_device.slot, pci_device.function,
+            virtio_pci::kPciCommandOffset, static_cast<uint16_t>(cmd | virtio_pci::kPciCommandInterruptDisable));
+        (void)virtio_pci::read_isr_status(g_device);
+    }
+    if (ok) {
         ++stage;
         ok = !stage_failed(stage, "features");
         if (ok) {
@@ -122,6 +132,10 @@ bool start(const pci::DeviceInfo& pci_device) {
         ++stage;
         ok = !stage_failed(stage, "queue") && g_acquired.push("queue", &release_queue, nullptr) &&
             virtio_pci::setup_queue(g_device, kRequestQueue, kQueueLimit, kRequestBytes, 16, g_queue);
+        if (ok) {
+            // VRING_AVAIL_F_NO_INTERRUPT: suppress used-buffer notifications.
+            virtio_pci::queue_avail_header(g_queue)->flags = 1u;
+        }
     }
     if (ok) {
         ++stage;

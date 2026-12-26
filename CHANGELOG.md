@@ -31,7 +31,7 @@ changes not released yet; each released version has its own file in
 - **IUD supervision, containment and automatic recovery (F3):** `driverd` launches hosts under an unprivileged identity,
   restarts crashed or faulted IUD hosts with exponential backoff and gives up after 5 rapid failures
   (`SXN_DEVICE_REASON_HOST_GAVE_UP`); the kernel enforces a 500 ms masked-INTx deadline (`iud::tick`) and contains
-  AMD-Vi and Intel VT-d DMA faults without rebooting. Scenarios `iud-f3-soak20`, `iud-f3-soak20-confined`, `iud-f3-soak20-confined-intel`, `iud-f3-giveup`, `iud-f3-dma-fault`, `iud-f3-dma-fault-intel`, `iud-f3-irq-timeout`.
+  AMD-Vi and Intel VT-d DMA faults without rebooting. Scenarios `iud-f3-soak20`, `iud-f3-soak20-confined`, `iud-f3-soak20-confined-intel`, `iud-f3-giveup`, `iud-f3-dma-fault`, `iud-f3-dma-fault-intel`, `iud-f3-irq-timeout`, `iud-security-smoke`, `iud-security-confined`, `iud-security-confined-intel`.
 - **Isolated Userland Drivers (IUDs), `driverd` and the Sx device surface (F2):** `SXN_SYS_DEVICE_CLAIM`..`POLICY`,
   kernel teardown on handle close, non-blocking NIC proxy (`nic::unbind`), SDF user host (`system/sdf/sdf_user_host.c`),
   and `/system/driverd.sxe` launching `/system/iud_rtl8139.sxe` (confined with AMD-Vi or unconfined; refused under `require-confinement`). Scenarios `iud-rtl8139-unconfined`, `iud-rtl8139-confined`, `iud-rtl8139-refused`.
@@ -145,6 +145,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **Polling-only `virtio-rng` no longer causes a level-triggered INTx storm when sharing a PCI GSI:** `virtio-rng`
+  keeps PCI `InterruptDisable` set, clears any latched ISR bit and sets `VRING_AVAIL_F_NO_INTERRUPT` on its request
+  queue (preventing a ~100 kHz GSI 11 storm under AMD-Vi alongside `iud_rtl8139`).
 - **A directory of any size on an SxFS v3 volume lists and looks up without filling the node pool (`ENOSPC`) or holding
   the kernel lock for its whole contents:** a lookup publishes one name and a listing none (`fs::Driver::lookup`,
   `read_directory`, `file_id`; VFS-C slice 7), and the cache gives back single entries. Linux `st_ino` and `d_ino` are the

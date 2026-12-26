@@ -72,6 +72,7 @@ static bool g_fail_start = false;
 static bool g_fault_dma = false;
 static bool g_drop_irq = false;
 static bool g_fault_dma_fired = false;
+static bool g_audit_security = false;
 
 /* --- SDF C API implementation (user host over SXN_SYS_DEVICE_*) ------------ */
 
@@ -692,6 +693,227 @@ static void service_nic_pass(struct sdf_device* dev) {
     }
 }
 
+static void audit_fail(const char* step) {
+    char msg[128];
+    snprintf(msg, sizeof(msg), "IUD SECURITY AUDIT FAIL: %s", step);
+    (void)sxn_log(msg);
+    sxn_exit(3);
+}
+
+/* Exercises IUD security, rollback, integer-overflow and anti-UAF invariants
+ * from inside a real driverd-spawned host process holding fd 3 (claim_fd),
+ * then exits so driverd restarts a clean host for netsmoke recovery. */
+static void run_security_audit(void) {
+    /* 1. Unprivileged identity and privilege boundary checks. */
+    struct sxn_identity id;
+    memset(&id, 0, sizeof(id));
+    if (sxn_query_identity(&id) != 0 || id.uid != 65534u || id.euid != 65534u || id.gid != 65534u) {
+        audit_fail("identity is not unprivileged 65534");
+    }
+    if (sxn_open_file("/system/driverd.sxe", SXN_FILE_WRITE) >= 0) {
+        audit_fail("unprivileged IUD opened /system file for write");
+    }
+    struct sxn_device_claim_request creq;
+    struct sxn_device_claim_info cinfo;
+    memset(&creq, 0, sizeof(creq));
+    creq.instance_id = 0x7fffffffu;
+    memcpy(creq.driver_name, "rogue", 6);
+    if (sxn_device_claim(&creq, &cinfo) != -SX_EPERM) {
+        audit_fail("unprivileged IUD claim was not -EPERM");
+    }
+    if (sxn_device_manage(0x7fffffffu, SXN_DEVICE_CTL_DISABLE, 0u) != -SX_EPERM) {
+        audit_fail("unprivileged IUD manage DISABLE was not -EPERM");
+    }
+    if (sxn_device_policy(SXN_DEVICE_POLICY_SET_CONFINEMENT, 1u) != -SX_EPERM) {
+        audit_fail("unprivileged IUD policy SET was not -EPERM");
+    }
+    if (sxn_port_create("sys.rogue_iud") != -SX_EPERM) {
+        audit_fail("unprivileged IUD created sys.* service port");
+    }
+
+    /* 2. Full sdf_pci_get_info() population (including BDF, class, irq). */
+    sdf_pci_info_t pci;
+    if (sdf_pci_get_info(&g_dev, &pci) != SDF_OK ||
+        pci.vendor_id != 0x10ecu || pci.device_id != 0x8139u ||
+        pci.class_code != 0x02u || pci.irq_line == 0u || pci.slot == 0u) {
+        audit_fail("sdf_pci_get_info incomplete or mismatched");
+    }
+
+    /* 3. Cross-type claim confusion: USB op on a PCI claim must fail with -ENODEV. */
+    struct sxn_device_usb_op uop;
+    memset(&uop, 0, sizeof(uop));
+    uop.op = SXN_DEVICE_USB_GET_INFO;
+    uop.length = sizeof(struct sxn_device_usb_info);
+    if (sxn_device_usb_op(g_dev.claim_fd, &uop) != -SX_ENODEV) {
+        audit_fail("USB op on PCI claim was not -ENODEV");
+    }
+
+    /* 4. Filtered PCI config space writes must be rejected with -EPERM. */
+    if (sxn_device_config(g_dev.claim_fd, SXN_DEVICE_CFG_WRITE16, 0x04u, 0u) != -SX_EPERM ||
+        sxn_device_config(g_dev.claim_fd, SXN_DEVICE_CFG_WRITE32, 0x10u, 0u) != -SX_EPERM) {
+        audit_fail("filtered config write was not -EPERM");
+    }
+
+    /* 5. BAR / port_io uint64_t integer-overflow bounds checks. */
+    sdf_bar_t* bar0 = NULL;
+    if (sdf_bar_map(&g_dev, 0u, &bar0) != SDF_OK || bar0 == NULL || !bar0->is_io || bar0->length < 4u) {
+        audit_fail("bar0 map failed");
+    }
+    const uint64_t bad_offsets16[] = {UINT64_MAX, UINT64_MAX - 1u, bar0->length, bar0->length - 1u};
+    for (size_t i = 0; i < sizeof(bad_offsets16) / sizeof(bad_offsets16[0]); ++i) {
+        struct sxn_device_port_io pio = {0u, SXN_DEVICE_PORT_READ16, bad_offsets16[i], 0u, 0u};
+        if (sxn_device_port_io(g_dev.claim_fd, &pio) != -SX_EINVAL) {
+            audit_fail("port_io READ16 accepted out-of-bounds/overflow offset");
+        }
+        pio.op = SXN_DEVICE_PORT_WRITE16;
+        if (sxn_device_port_io(g_dev.claim_fd, &pio) != -SX_EINVAL) {
+            audit_fail("port_io WRITE16 accepted out-of-bounds/overflow offset");
+        }
+    }
+    const uint64_t bad_offsets32[] = {UINT64_MAX, UINT64_MAX - 1u, UINT64_MAX - 3u, bar0->length, bar0->length - 3u};
+    for (size_t i = 0; i < sizeof(bad_offsets32) / sizeof(bad_offsets32[0]); ++i) {
+        struct sxn_device_port_io pio = {0u, SXN_DEVICE_PORT_READ32, bad_offsets32[i], 0u, 0u};
+        if (sxn_device_port_io(g_dev.claim_fd, &pio) != -SX_EINVAL) {
+            audit_fail("port_io READ32 accepted out-of-bounds/overflow offset");
+        }
+    }
+    if (sdf_bar_read16(bar0, UINT64_MAX - 1u) != 0xffffu ||
+        sdf_bar_read32(bar0, UINT64_MAX - 3u) != 0xffffffffu ||
+        sdf_bar_read64(bar0, UINT64_MAX - 7u) != ~0ull) {
+        audit_fail("sdf_bar_read wrapped on near-UINT64_MAX offset");
+    }
+
+    /* 6. Syscall error-path rollback under FD exhaustion and bad user pointers. */
+    const long base_ev = sxn_event_create(0u);
+    if (base_ev < 0) {
+        audit_fail("base event create failed");
+    }
+    int dummy_fds[128];
+    size_t dummy_count = 0;
+    while (dummy_count < 128u) {
+        const long dup = sxn_duplicate(base_ev);
+        if (dup < 0) {
+            break;
+        }
+        dummy_fds[dummy_count++] = (int)dup;
+    }
+    if (dummy_count == 0u) {
+        audit_fail("could not fill FD table");
+    }
+    /* 6a. 0 free FDs: irq_create, dma_alloc and nic_attach must fail and roll back. */
+    if (sxn_device_irq_create(g_dev.claim_fd, 1u) != -SX_ENOMEM) {
+        audit_fail("irq_create did not fail with -ENOMEM when FD table full");
+    }
+    struct sxn_device_dma_alloc dma_req;
+    memset(&dma_req, 0, sizeof(dma_req));
+    dma_req.bytes = 4096u;
+    dma_req.address_mask = 0xffffffffull;
+    dma_req.alignment = 4096u;
+    dma_req.access = 3u;
+    if (sxn_device_dma_alloc(g_dev.claim_fd, &dma_req) != -SX_ENOMEM) {
+        audit_fail("dma_alloc did not fail with -ENOMEM when FD table full");
+    }
+    struct sxn_device_nic_attach nic_ch = {-1, -1};
+    if (sxn_device_nic_attach(g_dev.claim_fd, &nic_ch) != -SX_ENOMEM) {
+        audit_fail("nic_attach (0 FDs) did not fail with -ENOMEM");
+    }
+    /* 6b. 1 free FD: nic_attach allocates ring_fd then fails on ev_fd; must roll back both. */
+    sxn_close(dummy_fds[--dummy_count]);
+    if (sxn_device_nic_attach(g_dev.claim_fd, &nic_ch) != -SX_ENOMEM) {
+        audit_fail("nic_attach (1 FD) did not fail with -ENOMEM");
+    }
+    while (dummy_count > 0u) {
+        sxn_close(dummy_fds[--dummy_count]);
+    }
+    sxn_close((int)base_ev);
+
+    /* 6c. Bad user pointer in nic_attach must roll back both FDs and kernel proxy. */
+    if (sxn_device_nic_attach(g_dev.claim_fd, (struct sxn_device_nic_attach*)(uintptr_t)1u) != -SX_EINVAL) {
+        audit_fail("nic_attach with bad pointer did not return -EINVAL");
+    }
+
+    /* 6d. All three operations must succeed cleanly now (proving rollback left no residue). */
+    const long irq_fd = sxn_device_irq_create(g_dev.claim_fd, 1u);
+    if (irq_fd < 0) {
+        audit_fail("irq_create retry after rollback failed");
+    }
+    if (sxn_device_nic_attach(g_dev.claim_fd, &nic_ch) != 0 ||
+        nic_ch.ring_section_handle < 0 || nic_ch.tx_event_handle < 0) {
+        audit_fail("nic_attach retry after rollback failed");
+    }
+    memset(&dma_req, 0, sizeof(dma_req));
+    dma_req.bytes = 4096u;
+    dma_req.address_mask = 0xffffffffull;
+    dma_req.alignment = 4096u;
+    dma_req.access = 3u;
+    if (sxn_device_dma_alloc(g_dev.claim_fd, &dma_req) != 0 || dma_req.section_handle < 0) {
+        audit_fail("dma_alloc retry after rollback failed");
+    }
+
+    /* 7. Anti-UAF lifetime: mapped DMA & NIC ring sections must keep their physical
+     * pages alive after dma_free + close(claim_fd) under physical page churn. */
+    const long dma_view_addr = sxn_map_view(dma_req.section_handle, SXN_SECTION_READ | SXN_SECTION_WRITE);
+    const long ring_view_addr = sxn_map_view(nic_ch.ring_section_handle, SXN_SECTION_READ | SXN_SECTION_WRITE);
+    if (dma_view_addr < 0 || ring_view_addr < 0) {
+        audit_fail("mapping DMA/ring views failed");
+    }
+    uint8_t* dma_bytes = (uint8_t*)(uintptr_t)dma_view_addr;
+    struct sxn_nic_ring* ring = (struct sxn_nic_ring*)(uintptr_t)ring_view_addr;
+    memset(dma_bytes, 0x5Au, 4096u);
+    dma_bytes[0] = 0x11u;
+    dma_bytes[4095] = 0xEEu;
+
+    if (sxn_device_dma_free(g_dev.claim_fd, dma_req.slot_id) != 0) {
+        audit_fail("dma_free before teardown failed");
+    }
+    /* Close the claim handle so kernel destroy_claim() runs while views stay mapped. */
+    if (sxn_close(g_dev.claim_fd) != 0) {
+        audit_fail("close(claim_fd) failed");
+    }
+    g_dev.claim_fd = -1;
+
+    /* Write ring sentinel after teardown detached the kernel NIC proxy. */
+    for (size_t i = 0; i < 64u; ++i) {
+        ring->rx[0].data[i] = (uint8_t)(0xA0u ^ (uint8_t)i);
+    }
+
+    /* Churn physical memory via fresh anonymous sections to detect premature page free. */
+    for (unsigned round = 0; round < 4u; ++round) {
+        const long sec = sxn_section_create(256u * 1024u, SXN_SECTION_READ | SXN_SECTION_WRITE);
+        if (sec < 0) {
+            audit_fail("churn section_create failed");
+        }
+        const long addr = sxn_map_view((int)sec, SXN_SECTION_READ | SXN_SECTION_WRITE);
+        if (addr < 0) {
+            sxn_close((int)sec);
+            audit_fail("churn map_view failed");
+        }
+        memset((void*)(uintptr_t)addr, 0xCC, 256u * 1024u);
+        (void)sxn_unmap_view((uint64_t)addr);
+        sxn_close((int)sec);
+    }
+
+    if (dma_bytes[0] != 0x11u || dma_bytes[2048] != 0x5Au || dma_bytes[4095] != 0xEEu) {
+        audit_fail("DMA section pages were corrupted after claim teardown (UAF)");
+    }
+    for (size_t i = 0; i < 64u; ++i) {
+        if (ring->rx[0].data[i] != (uint8_t)(0xA0u ^ (uint8_t)i)) {
+            audit_fail("NIC ring section pages were corrupted after claim teardown (UAF)");
+        }
+    }
+
+    (void)sxn_unmap_view((uint64_t)dma_view_addr);
+    (void)sxn_unmap_view((uint64_t)ring_view_addr);
+    sxn_close(dma_req.section_handle);
+    sxn_close(nic_ch.ring_section_handle);
+    sxn_close(nic_ch.tx_event_handle);
+    sxn_close((int)irq_fd);
+
+    (void)sxn_log("IUD SECURITY AUDIT PASS");
+    /* Exit non-zero so driverd restarts a fresh production host for netsmoke. */
+    sxn_exit(2);
+}
+
 int main(int argc, char** argv) {
     memset(&g_dev, 0, sizeof(g_dev));
     for (int i = 1; i < argc; ++i) {
@@ -701,6 +923,8 @@ int main(int argc, char** argv) {
             g_fault_dma = true;
         } else if (strcmp(argv[i], "--drop-irq") == 0) {
             g_drop_irq = true;
+        } else if (strcmp(argv[i], "--audit-security") == 0) {
+            g_audit_security = true;
         }
     }
     if (g_fail_start) {
@@ -710,6 +934,9 @@ int main(int argc, char** argv) {
 
     g_dev.claim_fd = IUD_CLAIM_FD;
     g_dev.driver = &sdf_driver_rtl8139;
+    if (g_audit_security) {
+        run_security_audit();
+    }
 
     if (sdf_driver_rtl8139.start(&g_dev, g_dev.drv_ctx) != SDF_OK) {
         for (size_t i = 0; i < IUD_MAX_FW_BUFS; ++i) {

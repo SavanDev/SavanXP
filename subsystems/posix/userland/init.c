@@ -1690,6 +1690,32 @@ int main(int argc, char** argv) {
                 sleep_ms(1000);
             }
         }
+        if (strcmp(automation_spec, "iud-security") == 0) {
+            const char* driverd_argv[] = {"/system/driverd.sxe", "--host-arg-once", "--audit-security", 0};
+            (void)spawn("/system/driverd.sxe", driverd_argv, 3);
+            /* Wait for the audit host to finish and driverd to restart a clean
+             * production host, polling /dev/net0 until its NIC proxy is bound. */
+            sleep_ms(1000);
+            for (int tries = 0; tries < 50; ++tries) {
+                long nfd = savanxp_open_mode("/dev/net0", SAVANXP_OPEN_READ);
+                if (nfd >= 0) {
+                    struct savanxp_net_info ninfo;
+                    memset(&ninfo, 0, sizeof(ninfo));
+                    long rc = savanxp_ioctl((int)nfd, NET_IOC_GET_INFO, (unsigned long)&ninfo);
+                    savanxp_close((int)nfd);
+                    if (rc == 0 && ninfo.present) {
+                        break;
+                    }
+                }
+                sleep_ms(100);
+            }
+            if (run_automation_spec("netsmoke") == 0) {
+                printf("IUD SECURITY RECOVER PASS\n");
+            }
+            for (;;) {
+                sleep_ms(1000);
+            }
+        }
         (void)run_automation_spec(automation_spec);
         for (;;) {
             sleep_ms(1000);
