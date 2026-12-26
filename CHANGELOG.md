@@ -8,6 +8,11 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Image Viewer roadmap completed (EXIF orientation, GIF, view rotation, clipboard copy, wallpaper, slideshow, Paint JPEG/GIF):**
+  `libsximg` adds EXIF `APP1` orientation (1..8) for JPEG and a GIF87a/89a decoder (`sx_gif_info`, `sx_gif_decode_into`,
+  `sx_gif_decode_argb_into`, `SX_IMAGE_FORMAT_GIF`); `imgview` adds Rotate Left/Right (`L`/`R`), Edit > Copy (`Ctrl+C`,
+  `image/bmp`), File > Set as Desktop Background and View > Slideshow (`F5`/`Space`); Paint reads JPEG and GIF via the
+  common API (auto-reducing oversized JPEGs to 512x384) and Display Properties lists `.gif`. See [`IMAGE_VIEWER.md`](docs/desktop/IMAGE_VIEWER.md) and [`IMAGE_FORMATS.md`](docs/media/IMAGE_FORMATS.md).
 - **Device management control actions (`SXN_SYS_DEVICE_MANAGE`, D6):** `sxn_device_manage` supports runtime rescan
   and privileged (`uid=0`) disable, enable, restart and eject with boot-path and holder protection
   (`lifecycle::control_device`); Device Manager adds "Scan for hardware changes" and displays disabled/gave-up reasons.

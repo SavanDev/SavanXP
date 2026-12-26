@@ -408,6 +408,10 @@ all its phases have landed; the links to it move with it.
   SUN host, no Windows code in the kernel), the paths rejected, the two
   kernel slices, and phases W0-W7 with their acceptance gates. Closed: later
   profiles are added as [`WIN32.md`](userland/WIN32.md#profiles) describes.
+- [`IMAGE_VIEWER_ROADMAP.md`](roadmaps/done/IMAGE_VIEWER_ROADMAP.md) — completed
+  roadmap for Image Viewer and `libsximg` (BMP, PNG, sequential/progressive JPEG
+  with EXIF orientation, GIF, view rotation, clipboard copy, wallpaper, slideshow
+  and Paint JPEG/GIF support).
 
 ### Open — `roadmaps/open/`
 
@@ -491,10 +495,6 @@ all its phases have landed; the links to it move with it.
   the Ryzen/ALC892 host, six-stage completion contract, software evidence, the
   2026-11-11 audit with the remaining physical checks and software backlog;
   HDMI is a separate future objective.
-- [`IMAGE_VIEWER_ROADMAP.md`](roadmaps/open/IMAGE_VIEWER_ROADMAP.md) — an image viewer
-  for BMP, PNG and JPEG and the decoders under it in `libsximg`: what exists, the
-  decisions (memory-only decoders, caller-owned pixels, JPEG written from T.81,
-  size limits, who opens an image by default) and phases I1-I7.
 - [`MIDI_ROADMAP.md`](roadmaps/open/MIDI_ROADMAP.md) — `libsxmidi` from Doom's
   music to a system synthesizer: an event engine split from the SMF player, s16
   stereo output, the OPL voice in the library and DMX sequencing in the port,

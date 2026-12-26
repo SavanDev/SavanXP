@@ -1,8 +1,9 @@
 # Image Viewer and the image formats
 
-Status: **phases I1–I7 landed**: shared BMP/PNG/JPEG decoders, reduced JPEG,
-wallpaper integration, the native viewer with Open/Edit associations, and
-progressive JPEG. What remains is the unordered list under "Later".
+Status: **complete**: phases I1–I7 and every item under "Later" have landed —
+shared BMP/PNG/JPEG/GIF decoders, EXIF orientation, reduced and progressive
+JPEG, wallpaper integration, the native viewer with rotate/copy/wallpaper/slideshow,
+and JPEG/GIF reading in Paint.
 
 This page is the plan for an image viewer that opens BMP, JPEG and PNG, and
 for the image library under it: what the system has today, the decisions
@@ -261,17 +262,39 @@ Image Viewer's `06-progressive.jpg` is now a real progressive file that
 must open with exact pixels. See
 [IMAGE_FORMATS.md](../../media/IMAGE_FORMATS.md#progressive-jpeg).
 
-### Later, unordered
+### Later, unordered (done)
 
-EXIF orientation; rotate the view; copy the image to the clipboard (it holds
-named formats, [CLIPBOARD.md](../../desktop/CLIPBOARD.md)); "Set as desktop
-background"; a slideshow; GIF. A PNG encoder, so that Paint can save PNG, is
-a separate decision and not part of this plan.
+All items in this section have landed:
 
-**JPEG in Paint (pending).** The I6 defaults route JPEG Edit to Paint on
-purpose, before Paint can read JPEG; until then Edit opens Paint, which
-reports that it cannot read the file. The work is Paint's: read through the
-common API (`sx_image_info`, `sx_image_decode_into`), which already decodes
-JPEG. What its 512x384 canvas limit does with a larger photo (refuse it, as
-for BMP and PNG, or decode it at a reduced scale) is decided then. See
-[PAINT.md](../../desktop/PAINT.md#files-bmp-in-bmp-out-png-in-read-through-libsximg).
+- **EXIF orientation:** `libsximg`'s JPEG decoder parses `APP1` (`Exif\0\0`)
+  IFD0 orientation tag `0x0112` (1..8, little- or big-endian TIFF), adjusts
+  `source_width`/`source_height` and `width`/`height` in `sx_jpeg_info` /
+  `sx_image_info` (including limit checks on oriented dimensions), and writes
+  pixels directly in their oriented positions for sequential, progressive,
+  greyscale, colour and reduced decodes. Malformed or out-of-range EXIF tags
+  are ignored.
+- **GIF:** `libsximg` adds `sx_gif_info`, `sx_gif_decode_into`,
+  `sx_gif_decode_argb_into` and `SX_IMAGE_FORMAT_GIF` in the common API
+  (GIF87a/89a, global/local colour tables, LZW up to 12-bit codes with deferred
+  clear, interlacing, graphic-control transparency, first frame). Image Viewer,
+  Display Properties, desktop wallpapers, Paint and `/system/assoc.ini` all
+  support `.gif`.
+- **View rotation:** Image Viewer adds **View > Rotate Left** (`L`) and
+  **View > Rotate Right** (`R`), rotating the decoded view 90 degrees without
+  modifying the file on disk.
+- **Copy to clipboard:** Image Viewer adds **Edit > Copy** (`Ctrl+C`), encoding
+  the current view as 24-bit `image/bmp` on `/dev/clipboard` (within the 1 MiB
+  clipboard capacity).
+- **Set as desktop background:** Image Viewer adds **File > Set as Desktop
+  Background**, updating `desktop.cfg` through `sxgfx/wallpaper.h` with the
+  desktop's 2048-side wallpaper budget.
+- **Slideshow:** Image Viewer adds **View > Slideshow** (`F5` / `Space`, `Esc`
+  to stop), advancing through the folder every 3 seconds and wrapping from the
+  last image back to the first.
+- **JPEG (and GIF) in Paint:** Paint reads BMP, PNG, JPEG and GIF through the
+  common `libsximg` API (`sx_image_info`, `sx_image_decode_into`) with
+  automatic JPEG reduction to fit its 512x384 canvas; saving remains 24-bit BMP
+  only and refuses `.png`, `.jpg`, `.jpeg` and `.gif` names.
+
+A PNG encoder, so that Paint can save PNG, remains a separate decision and is
+not part of this plan.

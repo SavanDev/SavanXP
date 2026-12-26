@@ -1411,7 +1411,7 @@ struct jpeg_state
     unsigned scale_denom, frame, components, hmax, vmax;
     struct jpeg_component component[3];
     unsigned scan_count, scan[3], decoded;
-    unsigned restart_interval, jfif, adobe, transform;
+    unsigned restart_interval, jfif, adobe, transform, orientation;
     /* Progressive scan parameters and, per component and coefficient, the
      * successive-approximation bit already coded plus one (0: not coded). */
     unsigned progressive, ss, se, ah, al;
@@ -1549,6 +1549,69 @@ static int jpeg_rgb(const struct jpeg_state *state)
            state->component[2].id == 'B';
 }
 
+static uint32_t exif_u16(const unsigned char *p, int little_endian)
+{
+    return little_endian ? read_u16le(p) : read_u16be(p);
+}
+
+static uint32_t exif_u32(const unsigned char *p, int little_endian)
+{
+    return little_endian ? read_u32le(p) : read_u32be(p);
+}
+
+/* Parse EXIF APP1 orientation tag (0x0112) from IFD0. Malformed or
+ * out-of-range EXIF metadata is ignored rather than failing the JPEG. */
+static unsigned jpeg_parse_exif_orientation(const unsigned char *body, size_t length)
+{
+    const unsigned char *tiff;
+    size_t tiff_len, i;
+    int le;
+    uint32_t ifd, count;
+    if (length < 14u || memcmp(body, "Exif\0\0", 6u) != 0) return 0u;
+    tiff = body + 6u;
+    tiff_len = length - 6u;
+    if (tiff[0] == 'I' && tiff[1] == 'I') le = 1;
+    else if (tiff[0] == 'M' && tiff[1] == 'M') le = 0;
+    else return 0u;
+    if (exif_u16(tiff + 2u, le) != 42u) return 0u;
+    ifd = exif_u32(tiff + 4u, le);
+    if (ifd < 8u || ifd > tiff_len - 2u) return 0u;
+    count = exif_u16(tiff + ifd, le);
+    for (i = 0u; i < count; ++i)
+    {
+        size_t off = (size_t)ifd + 2u + i * 12u;
+        if (off + 12u > tiff_len) break;
+        if (exif_u16(tiff + off, le) == 0x0112u)
+        {
+            uint32_t type = exif_u16(tiff + off + 2u, le);
+            uint32_t cnt = exif_u32(tiff + off + 4u, le);
+            if (type == 3u && cnt == 1u)
+            {
+                uint32_t val = exif_u16(tiff + off + 8u, le);
+                if (val >= 1u && val <= 8u) return val;
+            }
+            break;
+        }
+    }
+    return 0u;
+}
+
+static size_t jpeg_orient_index(const struct jpeg_state *state, uint32_t sx, uint32_t sy)
+{
+    uint32_t w = state->output_width, h = state->output_height;
+    switch (state->orientation)
+    {
+        case 2u: return (size_t)sy * w + (w - 1u - sx);
+        case 3u: return (size_t)(h - 1u - sy) * w + (w - 1u - sx);
+        case 4u: return (size_t)(h - 1u - sy) * w + sx;
+        case 5u: return (size_t)sx * h + sy;
+        case 6u: return (size_t)sx * h + (h - 1u - sy);
+        case 7u: return (size_t)(w - 1u - sx) * h + (h - 1u - sy);
+        case 8u: return (size_t)(w - 1u - sx) * h + sy;
+        default: return (size_t)sy * w + sx;
+    }
+}
+
 static int jpeg_application(struct jpeg_state *state, unsigned marker,
                             const unsigned char *body, size_t length)
 {
@@ -1557,6 +1620,10 @@ static int jpeg_application(struct jpeg_state *state, unsigned marker,
         if (length < 14u || length < 14u + (size_t)body[12] * body[13] * 3u)
             return SX_IMAGE_ERROR_HEADER;
         state->jfif = 1u;
+    }
+    if (marker == 0xe1u && !state->orientation && state->entropy == 0u)
+    {
+        state->orientation = jpeg_parse_exif_orientation(body, length);
     }
     if (marker == 0xeeu && length >= 5u && memcmp(body, "Adobe", 5u) == 0)
     {
@@ -1941,9 +2008,10 @@ static void jpeg_store_block(const struct jpeg_state *state, const struct jpeg_c
     for (y = 0u; y < n && by + y < component->sample_height; ++y)
         for (x = 0u; x < n && bx + x < component->sample_width; ++x)
         {
-            size_t at = (size_t)(by + y) * component->sample_width + bx + x;
-            if (state->components == 1u) pixels[at] = (uint32_t)samples[y * n + x] * 0x010101u;
-            else component->samples[at] = samples[y * n + x];
+            if (state->components == 1u)
+                pixels[jpeg_orient_index(state, bx + x, by + y)] = (uint32_t)samples[y * n + x] * 0x010101u;
+            else
+                component->samples[(size_t)(by + y) * component->sample_width + bx + x] = samples[y * n + x];
         }
 }
 
@@ -2281,12 +2349,314 @@ static int jpeg_decode(struct jpeg_state *state, uint32_t *pixels)
                 sample[c] = component->samples[(size_t)(y * component->v / state->vmax) * component->sample_width +
                                                x * component->h / state->hmax];
             }
-            pixels[(size_t)y * state->output_width + x] = rgb ? (sample[0] << 16) | (sample[1] << 8) | sample[2] :
-                                                       jpeg_ycbcr(sample[0], sample[1], sample[2]);
+            pixels[jpeg_orient_index(state, x, y)] = rgb ? (sample[0] << 16) | (sample[1] << 8) | sample[2] :
+                                                           jpeg_ycbcr(sample[0], sample[1], sample[2]);
         }
     }
     free(workspace);
     return result == 1;
+}
+
+/* --- GIF87a / GIF89a decoder ---------------------------------------------- */
+
+struct gif_layout
+{
+    uint32_t width, height;
+    uint32_t gct[256];
+    unsigned gct_size;
+    size_t data_offset;
+};
+
+static int gif_parse_header(const unsigned char *data, size_t size, struct gif_layout *layout)
+{
+    unsigned packed;
+    size_t offset = 13u;
+    memset(layout, 0, sizeof(*layout));
+    if (data == 0 || size < 13u) return SX_IMAGE_ERROR_HEADER;
+    if (memcmp(data, "GIF87a", 6u) != 0 && memcmp(data, "GIF89a", 6u) != 0) return SX_IMAGE_ERROR_HEADER;
+    layout->width = read_u16le(data + 6u);
+    layout->height = read_u16le(data + 8u);
+    if (layout->width == 0u || layout->height == 0u) return SX_IMAGE_ERROR_HEADER;
+    if (layout->width > SX_GIF_MAX_DIMENSION || layout->height > SX_GIF_MAX_DIMENSION) return SX_IMAGE_ERROR_LIMIT;
+    packed = data[10u];
+    if (packed & 0x80u)
+    {
+        unsigned i, count = 1u << ((packed & 7u) + 1u);
+        if (size - offset < (size_t)count * 3u) return SX_IMAGE_ERROR_HEADER;
+        for (i = 0u; i < count; ++i)
+        {
+            layout->gct[i] = ((uint32_t)data[offset] << 16) |
+                             ((uint32_t)data[offset + 1u] << 8) |
+                             (uint32_t)data[offset + 2u];
+            offset += 3u;
+        }
+        layout->gct_size = count;
+    }
+    layout->data_offset = offset;
+    return SX_IMAGE_OK;
+}
+
+static int gif_skip_subblocks(const unsigned char *data, size_t size, size_t *pos)
+{
+    for (;;)
+    {
+        unsigned block_len;
+        if (*pos >= size) return 0;
+        block_len = data[(*pos)++];
+        if (block_len == 0u) return 1;
+        if (block_len > size - *pos) return 0;
+        *pos += block_len;
+    }
+}
+
+struct gif_lzw
+{
+    uint16_t prefix[4096];
+    unsigned char suffix[4096];
+    unsigned char stack[4096];
+};
+
+struct gif_bitstream
+{
+    const unsigned char *data;
+    size_t size, pos;
+    unsigned block_rem;
+    uint32_t bitbuf;
+    unsigned bitcount;
+    int eof;
+};
+
+static int gif_read_code(struct gif_bitstream *bs, unsigned code_size, unsigned *out)
+{
+    while (bs->bitcount < code_size)
+    {
+        if (bs->block_rem == 0u)
+        {
+            if (bs->eof || bs->pos >= bs->size) return 0;
+            bs->block_rem = bs->data[bs->pos++];
+            if (bs->block_rem == 0u)
+            {
+                bs->eof = 1;
+                return 0;
+            }
+            if (bs->block_rem > bs->size - bs->pos) return 0;
+        }
+        bs->bitbuf |= (uint32_t)bs->data[bs->pos++] << bs->bitcount;
+        bs->bitcount += 8u;
+        --bs->block_rem;
+    }
+    *out = bs->bitbuf & ((1u << code_size) - 1u);
+    bs->bitbuf >>= code_size;
+    bs->bitcount -= code_size;
+    return 1;
+}
+
+static int gif_decode_into(const unsigned char *data, size_t size, uint32_t *pixels, size_t pixel_count, int argb)
+{
+    struct gif_layout layout;
+    size_t pos, total_canvas, i;
+    int has_transparent = 0;
+    unsigned transparent_index = 0u;
+    uint32_t bg_fill = argb ? 0x00000000u : 0x00ffffffu;
+    uint32_t alpha_mask = argb ? 0xff000000u : 0x00000000u;
+    uint32_t lct[256];
+    const uint32_t *palette = 0;
+    unsigned palette_size = 0u;
+    uint32_t left = 0u, top = 0u, img_w = 0u, img_h = 0u;
+    int interlaced = 0;
+    unsigned min_code_size, clear_code, eoi_code, code_size, next_code, prev_code, first_char;
+    struct gif_lzw *lzw = 0;
+    struct gif_bitstream bs;
+    uint32_t px = 0u, py = 0u, pass = 0u;
+    uint64_t emitted = 0u, expected = 0u;
+    static const uint32_t pass_start[4] = {0u, 4u, 2u, 1u};
+    static const uint32_t pass_step[4] = {8u, 8u, 4u, 2u};
+
+    if (pixels == 0) return -1;
+    if (gif_parse_header(data, size, &layout) != SX_IMAGE_OK) return -1;
+    total_canvas = (size_t)layout.width * layout.height;
+    if (pixel_count < total_canvas) return -1;
+
+    pos = layout.data_offset;
+    for (;;)
+    {
+        unsigned intro;
+        if (pos >= size) return -1;
+        intro = data[pos++];
+        if (intro == 0x21u)
+        {
+            unsigned label;
+            if (pos >= size) return -1;
+            label = data[pos++];
+            if (label == 0xf9u)
+            {
+                if (size - pos < 6u || data[pos] != 4u || data[pos + 5u] != 0u) return -1;
+                has_transparent = (data[pos + 1u] & 1u) != 0u;
+                transparent_index = data[pos + 4u];
+                pos += 6u;
+            }
+            else if (!gif_skip_subblocks(data, size, &pos))
+            {
+                return -1;
+            }
+        }
+        else if (intro == 0x2cu)
+        {
+            unsigned packed;
+            if (size - pos < 9u) return -1;
+            left = read_u16le(data + pos);
+            top = read_u16le(data + pos + 2u);
+            img_w = read_u16le(data + pos + 4u);
+            img_h = read_u16le(data + pos + 6u);
+            packed = data[pos + 8u];
+            pos += 9u;
+            if (img_w == 0u || img_h == 0u ||
+                (uint64_t)left + img_w > layout.width ||
+                (uint64_t)top + img_h > layout.height) return -1;
+            interlaced = (packed & 0x40u) != 0u;
+            if (packed & 0x80u)
+            {
+                unsigned count = 1u << ((packed & 7u) + 1u);
+                if (size - pos < (size_t)count * 3u) return -1;
+                for (i = 0u; i < count; ++i)
+                {
+                    lct[i] = ((uint32_t)data[pos] << 16) |
+                             ((uint32_t)data[pos + 1u] << 8) |
+                             (uint32_t)data[pos + 2u];
+                    pos += 3u;
+                }
+                palette = lct;
+                palette_size = count;
+            }
+            else
+            {
+                palette = layout.gct;
+                palette_size = layout.gct_size;
+            }
+            if (palette_size == 0u) return -1;
+            break;
+        }
+        else
+        {
+            return -1;
+        }
+    }
+
+    if (pos >= size) return -1;
+    min_code_size = data[pos++];
+    if (min_code_size < 2u || min_code_size > 8u) return -1;
+
+    lzw = (struct gif_lzw *)malloc(sizeof(*lzw));
+    if (lzw == 0) return -1;
+
+    for (i = 0u; i < total_canvas; ++i) pixels[i] = bg_fill;
+
+    clear_code = 1u << min_code_size;
+    eoi_code = clear_code + 1u;
+    code_size = min_code_size + 1u;
+    next_code = eoi_code + 1u;
+    prev_code = 4096u;
+    first_char = 0u;
+    for (i = 0u; i < clear_code; ++i)
+    {
+        lzw->prefix[i] = 0u;
+        lzw->suffix[i] = (unsigned char)i;
+    }
+
+    memset(&bs, 0, sizeof(bs));
+    bs.data = data;
+    bs.size = size;
+    bs.pos = pos;
+    expected = (uint64_t)img_w * img_h;
+    py = interlaced ? pass_start[0] : 0u;
+
+    while (emitted < expected)
+    {
+        unsigned code, sp = 0u, cur;
+        if (!gif_read_code(&bs, code_size, &code)) { free(lzw); return -1; }
+        if (code == clear_code)
+        {
+            code_size = min_code_size + 1u;
+            next_code = eoi_code + 1u;
+            prev_code = 4096u;
+            continue;
+        }
+        if (code == eoi_code) break;
+        if (code > next_code) { free(lzw); return -1; }
+
+        cur = code;
+        if (cur == next_code)
+        {
+            if (prev_code == 4096u) { free(lzw); return -1; }
+            lzw->stack[sp++] = (unsigned char)first_char;
+            cur = prev_code;
+        }
+        while (cur >= clear_code)
+        {
+            if (sp >= 4096u) { free(lzw); return -1; }
+            lzw->stack[sp++] = lzw->suffix[cur];
+            cur = lzw->prefix[cur];
+        }
+        first_char = lzw->suffix[cur];
+        if (sp >= 4096u) { free(lzw); return -1; }
+        lzw->stack[sp++] = (unsigned char)first_char;
+
+        if (prev_code != 4096u && next_code < 4096u)
+        {
+            lzw->prefix[next_code] = (uint16_t)prev_code;
+            lzw->suffix[next_code] = (unsigned char)first_char;
+            ++next_code;
+            if (next_code == (1u << code_size) && code_size < 12u) ++code_size;
+        }
+        prev_code = code;
+
+        while (sp > 0u && emitted < expected)
+        {
+            unsigned index = lzw->stack[--sp];
+            if (!has_transparent || index != transparent_index)
+            {
+                if (index >= palette_size) { free(lzw); return -1; }
+                pixels[(size_t)(top + py) * layout.width + (left + px)] = alpha_mask | palette[index];
+            }
+            ++emitted;
+            if (++px == img_w)
+            {
+                px = 0u;
+                if (interlaced)
+                {
+                    py += pass_step[pass];
+                    while (py >= img_h && pass < 3u) py = pass_start[++pass];
+                }
+                else
+                {
+                    ++py;
+                }
+            }
+        }
+    }
+
+    free(lzw);
+    return emitted == expected ? 0 : -1;
+}
+
+int sx_gif_info(const unsigned char *data, size_t size, uint32_t *width, uint32_t *height)
+{
+    struct gif_layout layout;
+    if (width == 0 || height == 0) return -1;
+    if (gif_parse_header(data, size, &layout) != SX_IMAGE_OK) return -1;
+    *width = layout.width;
+    *height = layout.height;
+    return 0;
+}
+
+int sx_gif_decode_into(const unsigned char *data, size_t size, uint32_t *pixels, size_t pixel_count)
+{
+    return gif_decode_into(data, size, pixels, pixel_count, 0);
+}
+
+int sx_gif_decode_argb_into(const unsigned char *data, size_t size, uint32_t *pixels, size_t pixel_count)
+{
+    return gif_decode_into(data, size, pixels, pixel_count, 1);
 }
 
 /* --- Common image interface ----------------------------------------------- */
@@ -2298,6 +2668,8 @@ uint32_t sx_image_format(const unsigned char *data, size_t size)
     if (size >= 8u && memcmp(data, png_signature, 8u) == 0) return SX_IMAGE_FORMAT_PNG;
     if (size >= 2u && data[0] == 'B' && data[1] == 'M') return SX_IMAGE_FORMAT_BMP;
     if (size >= 2u && data[0] == 0xffu && data[1] == 0xd8u) return SX_IMAGE_FORMAT_JPEG;
+    if (size >= 6u && (memcmp(data, "GIF87a", 6u) == 0 || memcmp(data, "GIF89a", 6u) == 0))
+        return SX_IMAGE_FORMAT_GIF;
     return SX_IMAGE_FORMAT_UNKNOWN;
 }
 
@@ -2341,6 +2713,15 @@ int sx_image_info(const unsigned char *data, size_t size,
             break;
         }
         case SX_IMAGE_FORMAT_JPEG: return sx_jpeg_info(data, size, options, out);
+        case SX_IMAGE_FORMAT_GIF:
+        {
+            struct gif_layout layout;
+            result = gif_parse_header(data, size, &layout);
+            if (result != SX_IMAGE_OK) return result;
+            metadata.source_width = layout.width;
+            metadata.source_height = layout.height;
+            break;
+        }
         default: return SX_IMAGE_ERROR_FORMAT;
     }
     /* BMP/PNG have no decoder-level reduction. Do not silently resample or
@@ -2372,16 +2753,28 @@ static int jpeg_plan(const unsigned char *data, size_t size, const struct sx_ima
     result = jpeg_prepare(data, size, state);
     if (result != SX_IMAGE_OK) return result;
     state->scale_denom = options->scale_denom ? options->scale_denom : 1u;
-    for (;;)
     {
-        state->output_width = (state->width + state->scale_denom - 1u) / state->scale_denom;
-        state->output_height = (state->height + state->scale_denom - 1u) / state->scale_denom;
-        if (state->output_width <= image_limit(options->max_width, SX_IMAGE_MAX_DIMENSION) &&
-            state->output_height <= image_limit(options->max_height, SX_IMAGE_MAX_DIMENSION) &&
-            (uint64_t)state->output_width * state->output_height <= image_limit(options->max_pixels, SX_IMAGE_MAX_PIXELS))
-            break;
-        if (options->scale_denom != 0u || state->scale_denom == 8u) return SX_IMAGE_ERROR_LIMIT;
-        state->scale_denom *= 2u;
+        int swap = state->orientation >= 5u && state->orientation <= 8u;
+        uint32_t oriented_w, oriented_h;
+        for (;;)
+        {
+            state->output_width = (state->width + state->scale_denom - 1u) / state->scale_denom;
+            state->output_height = (state->height + state->scale_denom - 1u) / state->scale_denom;
+            oriented_w = swap ? state->output_height : state->output_width;
+            oriented_h = swap ? state->output_width : state->output_height;
+            if (oriented_w <= image_limit(options->max_width, SX_IMAGE_MAX_DIMENSION) &&
+                oriented_h <= image_limit(options->max_height, SX_IMAGE_MAX_DIMENSION) &&
+                (uint64_t)oriented_w * oriented_h <= image_limit(options->max_pixels, SX_IMAGE_MAX_PIXELS))
+                break;
+            if (options->scale_denom != 0u || state->scale_denom == 8u) return SX_IMAGE_ERROR_LIMIT;
+            state->scale_denom *= 2u;
+        }
+        metadata.format = SX_IMAGE_FORMAT_JPEG;
+        metadata.source_width = swap ? state->height : state->width;
+        metadata.source_height = swap ? state->width : state->height;
+        metadata.width = oriented_w;
+        metadata.height = oriented_h;
+        metadata.scale_denom = state->scale_denom;
     }
     {
         unsigned c;
@@ -2402,12 +2795,6 @@ static int jpeg_plan(const unsigned char *data, size_t size, const struct sx_ima
          * output scale, so its source size is bounded by this store. */
         if (state->progressive && coefficients > JPEG_PROGRESSIVE_MAX_COEFFICIENTS) return SX_IMAGE_ERROR_LIMIT;
     }
-    metadata.format = SX_IMAGE_FORMAT_JPEG;
-    metadata.source_width = state->width;
-    metadata.source_height = state->height;
-    metadata.width = state->output_width;
-    metadata.height = state->output_height;
-    metadata.scale_denom = state->scale_denom;
     *out = metadata;
     return SX_IMAGE_OK;
 }
@@ -2453,6 +2840,7 @@ int sx_image_decode_into(const unsigned char *data, size_t size,
         case SX_IMAGE_FORMAT_PNG: result = sx_png_decode_into(data, size, pixels, pixel_count); break;
         case SX_IMAGE_FORMAT_BMP: result = sx_bmp_decode_into(data, size, pixels, pixel_count); break;
         case SX_IMAGE_FORMAT_JPEG: return sx_jpeg_decode_into(data, size, options, pixels, pixel_count, out);
+        case SX_IMAGE_FORMAT_GIF: result = sx_gif_decode_into(data, size, pixels, pixel_count); break;
         default: return SX_IMAGE_ERROR_UNSUPPORTED;
     }
     if (result != 0) return SX_IMAGE_ERROR_DECODE;

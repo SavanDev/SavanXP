@@ -151,9 +151,12 @@ report: pass, or a filed defect with the serial log.
 
 | # | Item | Recorded in | Closed when |
 | --- | --- | --- | --- |
-| D-1 | **Edit on a JPEG opens Paint, which cannot read it.** The association is shipped on purpose; Paint reads through `libsximg`, which decodes JPEG | [IMAGE_VIEWER_ROADMAP.md](IMAGE_VIEWER_ROADMAP.md#later-unordered), [PAINT.md](../../desktop/PAINT.md) | Paint opens a JPEG (and decides what its 512x384 canvas does with a larger one), or the Edit association is withdrawn until it can |
+| D-1 | **Edit on a JPEG opens Paint, which cannot read it (done).** Paint now reads BMP, PNG, JPEG and GIF through `libsximg`'s common API (auto-reducing larger JPEGs to fit 512x384) | [IMAGE_VIEWER_ROADMAP.md](../done/IMAGE_VIEWER_ROADMAP.md#later-unordered-done), [PAINT.md](../../desktop/PAINT.md) | Done |
 | D-2 | **Add to Favorites blocks Web Viewer's UI thread** on `sxn_write_file`, which syncs the whole volume; once a click was handled late enough to look lost | `tools/shoot_session.py` (webview) | The write leaves the UI thread, or its duration is measured and stated as acceptable |
 | D-3 | Device Manager: Scan for hardware changes waits for a bus rescan; a live plug-and-pull scenario with the window open | [DEVICE_MANAGER.md](../../userland/DEVICE_MANAGER.md#pending) | The scenario exists; Scan stays disabled until the rescan exists, and says so |
+| D-4 | **PNG encoder in `libsximg` and saving PNG in Paint.** Paint currently saves 24-bit BMP only and refuses `.png` names | [IMAGE_VIEWER_ROADMAP.md](../done/IMAGE_VIEWER_ROADMAP.md#later-unordered-done), [PAINT.md](../../desktop/PAINT.md) | `libsximg` encodes PNG with host round-trip tests and Paint saves `.png` directly |
+| D-5 | **Animated GIF playback.** `libsximg` currently decodes only the first frame of GIF87a/GIF89a files | [IMAGE_FORMATS.md](../../media/IMAGE_FORMATS.md#gif), [IMAGE_VIEWER.md](../../desktop/IMAGE_VIEWER.md) | Multi-frame GIF decoding (disposal methods, frame delays, loop count) in `libsximg` and animated playback in Image Viewer |
+| D-6 | **Re-decode reduced JPEGs on zoom in Image Viewer.** JPEGs auto-reduced at 1/2, 1/4 or 1/8 keep those decoded pixels when zooming past 100% | [IMAGE_VIEWER.md](../../desktop/IMAGE_VIEWER.md#viewing-controls) | Zooming a reduced JPEG re-decodes at a finer scale denominator when memory limits permit |
 
 ## 10. Audit evidence
 

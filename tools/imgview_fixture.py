@@ -90,6 +90,84 @@ def progressive_jpeg(width: int, height: int) -> bytes:
     return bytes(data)
 
 
+def gif_lzw(indices: list[int], min_code_size: int) -> bytes:
+    """Minimal GIF LZW encoder for deterministic test fixtures."""
+    clear_code = 1 << min_code_size
+    eoi_code = clear_code + 1
+    code_size = min_code_size + 1
+    next_code = eoi_code + 1
+    table: dict[tuple[int, ...], int] = {(i,): i for i in range(clear_code)}
+    bits = 0
+    nbits = 0
+    stream = bytearray()
+
+    def emit(code: int) -> None:
+        nonlocal bits, nbits
+        bits |= code << nbits
+        nbits += code_size
+        while nbits >= 8:
+            stream.append(bits & 0xff)
+            bits >>= 8
+            nbits -= 8
+
+    emit(clear_code)
+    seq: tuple[int, ...] = ()
+    for idx in indices:
+        cand = seq + (idx,)
+        if cand in table:
+            seq = cand
+        else:
+            emit(table[seq])
+            if next_code < 4096:
+                table[cand] = next_code
+                next_code += 1
+                if next_code > (1 << code_size) and code_size < 12:
+                    code_size += 1
+            else:
+                emit(clear_code)
+                table = {(i,): i for i in range(clear_code)}
+                code_size = min_code_size + 1
+                next_code = eoi_code + 1
+            seq = (idx,)
+    if seq:
+        emit(table[seq])
+    emit(eoi_code)
+    if nbits:
+        stream.append(bits & 0xff)
+    out = bytearray([min_code_size])
+    for off in range(0, len(stream), 255):
+        chunk = stream[off:off + 255]
+        out.append(len(chunk))
+        out += chunk
+    out.append(0)
+    return bytes(out)
+
+
+def gif(width: int, height: int, cell: int) -> bytes:
+    gct = b''.join(bytes(c) for c in PALETTE)
+    indices = [(y // cell % 2) * 2 + (x // cell % 2) for y in range(height) for x in range(width)]
+    header = b'GIF89a' + struct.pack('<HHBBB', width, height, 0x81, 0, 0) + gct
+    descriptor = b'\x2c' + struct.pack('<HHHHB', 0, 0, width, height, 0)
+    return header + descriptor + gif_lzw(indices, 2) + b'\x3b'
+
+
+def exif_app1(orientation: int) -> bytes:
+    tiff = (
+        b'II' + struct.pack('<HI', 42, 8) +
+        struct.pack('<H', 1) +
+        struct.pack('<HHIHH', 0x0112, 3, 1, orientation, 0) +
+        struct.pack('<I', 0)
+    )
+    payload = b'Exif\x00\x00' + tiff
+    return b'\xff\xe1' + struct.pack('>H', len(payload) + 2) + payload
+
+
+def exif_jpeg(width: int, height: int, orientation: int) -> bytes:
+    raw = rgb_jpeg(width, height)
+    assert raw[:2] == b'\xff\xd8'
+    return raw[:2] + exif_app1(orientation) + raw[2:]
+
+
 def install_fixtures(cli: Path, image: Path, directory: Path) -> None:
     directory.mkdir(parents=True,exist_ok=True)
     small=pixels(16,16,8); jpeg=rgb_jpeg(16,16)
@@ -103,7 +181,9 @@ def install_fixtures(cli: Path, image: Path, directory: Path) -> None:
     }
     targets={f'imgview-test/{name}':data for name,data in files.items()}
     targets['imgview-unsupported/arithmetic.jpg']=bytes(arithmetic)
-    lines=['mkdir\timgview-test','mkdir\timgview-unsupported']
+    targets['imgview-extra/sample.gif']=gif(16,16,8)
+    targets['imgview-extra/exif-rot90.jpg']=exif_jpeg(16,8,6)
+    lines=['mkdir\timgview-test','mkdir\timgview-unsupported','mkdir\timgview-extra']
     for target,data in targets.items():
         file=directory/target.replace('/','-'); file.write_bytes(data)
         lines += [f'file\t{target}\t{file.resolve()}',f'owner\t{target}\t0\t0\t100644']

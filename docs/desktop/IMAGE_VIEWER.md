@@ -1,8 +1,9 @@
 # Image Viewer
 
 Image Viewer is the SUN program `/system/imgview.sxe` (`system/imgview`),
-launched as `imgview` or from Accessories. It reads BMP, PNG and sequential
-or progressive JPEG through the common, memory-only `libsximg` API. Its native SXGUI menus,
+launched as `imgview` or from Accessories. It reads BMP, PNG, sequential or
+progressive JPEG (with EXIF orientation) and GIF through the common,
+memory-only `libsximg` API. Its native SXGUI menus,
 toolbar, file dialog, scrollbars and status panes share the desktop's fonts,
 bevels and [icon rules](ICON_STYLE.md).
 
@@ -10,9 +11,9 @@ bevels and [icon rules](ICON_STYLE.md).
 
 `imgview /system/wallpapers/Mountains.bmp` opens an absolute path. With no
 argument, the window offers **File > Open** (`Ctrl+O`), the common SUN
-[Open dialog](FILE_DIALOG.md), filtered to `.bmp`, `.png`, `.jpg` and `.jpeg`
-without regard to case. Cancelling keeps the current image. The argument must
-be absolute; relative names can be entered in the dialog's current folder.
+[Open dialog](FILE_DIALOG.md), filtered to `.bmp`, `.png`, `.jpg`, `.jpeg` and
+`.gif` without regard to case. Cancelling keeps the current image. The argument
+must be absolute; relative names can be entered in the dialog's current folder.
 The file's content determines its format, independently of its name.
 
 **Previous / Next**, Left/Right and PageUp/PageDown visit image names in the
@@ -22,15 +23,14 @@ on every open observes additions and removals; streaming the directory avoids
 a fixed-size navigation list. The status index counts matching extensions,
 including files that fail to decode, so navigation can continue past an error.
 
-The `.sxres` declares `ext_open` and `mime_open` capabilities for these four
-extensions and three media types. Shipped `/system/assoc.ini` makes Image
+The `.sxres` declares `ext_open` and `mime_open` capabilities for these five
+extensions and four media types. Shipped `/system/assoc.ini` makes Image
 Viewer the default **Open** action (including double click and Enter) in
 Files and on the desktop, and associates **Edit** with Paint. User choices
 in `Settings/assoc.ini` override each action independently; existing `.ext=`
 lines remain Open, while `edit:.ext=` selects an editor. See
 [SXE_FORMAT.md](../userland/SXE_FORMAT.md#file-associations-phase-5).
-JPEG Edit is associated too, but Paint still cannot decode JPEG; adding that
-support is separate work. No user policy file is rewritten by the build.
+No user policy file is rewritten by the build.
 
 ## Viewing controls
 
@@ -39,21 +39,25 @@ support is separate work. No user policy file is rewritten by the build.
 | Fit, `F` | Fit inside the viewport, preserving aspect ratio and never enlarging; follow window resizes |
 | Actual Size, `1` | One decoded image pixel per screen pixel |
 | Zoom In/Out, `+`/`-` | Steps from 12.5% to 1600%, preserving the viewport's source centre where possible |
+| Rotate Left/Right, `L`/`R` | Rotate the displayed view 90° counter-clockwise or clockwise without modifying the file |
+| Copy, `Ctrl+C` | Encode the displayed view as 24-bit `image/bmp` on `/dev/clipboard` (up to 1 MiB) |
+| Set as Desktop Background | Write the current image path to `desktop.cfg` (honouring the 2048-side wallpaper budget) |
+| Slideshow, `F5` / `Space` | Advance through the folder every 3 seconds, wrapping from last to first; `Esc` stops it |
 | Scrollbars, wheel | Scroll an image larger than the viewport; wheel moves vertically in 48-pixel increments |
 | Left-button drag on the image | Pan, clamped to the image edges |
 | Full Screen, `F11` | Toggle fullscreen and hide the menus and toolbar; keep the status |
-| `Esc` in fullscreen | Restore the window |
+| `Esc` in fullscreen or slideshow | Stop the slideshow and/or restore the window |
 
 Fit can go below the manual 12.5% minimum. Sampling is bilinear below 200%
 and nearest-neighbour from 200% up. Opening another file returns to Fit.
 Status panes show name, original dimensions, format, rounded-up KiB, zoom,
-JPEG decode reduction when used, and position in the folder.
+JPEG decode reduction when used, and position in the folder (plus `[Play]`
+during a slideshow).
 
 **Zoom is relative to decoded pixels.** For a JPEG automatically decoded at
 1/2, `100.0% | Decode 1/2` means one reduced pixel per screen pixel; the
-original dimensions still appear separately. The first delivery does not
-re-decode at a finer scale when zooming. It does not add image editing,
-saving, printing, rotation or wallpaper commands.
+original dimensions still appear separately. Image Viewer does not re-decode at
+a finer scale when zooming and does not modify image files on disk.
 
 ## Loading and errors
 

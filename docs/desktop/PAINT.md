@@ -66,25 +66,20 @@ changes size. The selftest below proves push, pop, and empty-pop.
 
 - **Save:** 24-bit `BI_RGB` BMP at the document's size — a 54-byte header
   plus padded rows, bottom-up.
-- **Never BMP bytes under a `.png` name.** There is no PNG encoder, so
-  `paint_save_bmp` refuses any path ending in `.png` (any case). Save on a
-  document opened from a PNG opens Save As with the same name as `.bmp`;
-  Save As refuses a `.png` name and keeps the dialog open. A failed Save As
-  leaves the document's name unchanged.
-- **Load BMP:** through `libsximg` (`sx_bmp_info`, `sx_bmp_decode_into`),
-  decoded straight into the new document: 1/4/8-bit palettes, RGB555,
-  24/32-bit RGB, 16/32-bit masks (including alpha composited onto white),
-  and RLE4/RLE8. Uncompressed rows may be bottom-up or top-down; RLE is
-  bottom-up only. Images larger than 512x384 are refused.
-- **Load PNG:** through `libsximg.so.0.4` (`savanxp/img.h`): indexed colour,
-  greyscale, greyscale-alpha, RGB and RGBA at every legal PNG depth, including
-  `tRNS` and Adam7. Samples are rescaled to 8 bits with nearest rounding and
-  composited over white; images larger than 512x384 are refused.
-- **JPEG: not read yet, deliberately.** The shipped `/system/assoc.ini`
-  already makes Paint the Edit action for `.jpg` and `.jpeg`, so Edit on a
-  JPEG opens Paint, which reports that it cannot read the file. Reading JPEG
-  is pending work, tracked in
-  [IMAGE_VIEWER_ROADMAP.md](../roadmaps/open/IMAGE_VIEWER_ROADMAP.md#later-unordered).
+- **Never BMP bytes under a read-only image extension.** There is no PNG, JPEG
+  or GIF encoder, so `paint_save_bmp` refuses any path ending in `.png`,
+  `.jpg`, `.jpeg` or `.gif` (any case). Save on a document opened from one of
+  those formats opens Save As with the same name as `.bmp`; Save As refuses
+  those extensions and keeps the dialog open. A failed Save As leaves the
+  document's name unchanged.
+- **Load BMP, PNG, JPEG and GIF:** through `libsximg`'s common API
+  (`sx_image_info`, `sx_image_decode_into`) with `max_width = 512`,
+  `max_height = 384`, and `scale_denom = 0` (auto). BMP, PNG and GIF decode at
+  1:1 and are refused if larger than 512x384; JPEGs larger than 512x384
+  automatically decode at the first 1/2/4/8 reduction that fits the canvas
+  (and are refused if still too large at 1/8). EXIF orientation is applied by
+  `libsximg`, and transparency is composited onto white. See
+  [IMAGE_VIEWER_ROADMAP.md](../roadmaps/done/IMAGE_VIEWER_ROADMAP.md).
 
 ## Verification
 

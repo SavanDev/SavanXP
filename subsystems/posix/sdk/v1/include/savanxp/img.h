@@ -47,7 +47,7 @@ int sx_png_decode_into(const unsigned char *data, size_t size, uint32_t *pixels,
  * bpp, BI_BITFIELDS at 16/32 bpp (including V4/V5 alpha), BI_RLE4/BI_RLE8.
  * Uncompressed rows may be top-down. BI_RGB's high byte and palette reserved
  * bytes are ignored. Works on memory only; the caller owns the pixels.
- * Roadmap: docs/roadmaps/open/IMAGE_VIEWER_ROADMAP.md. */
+ * Roadmap: docs/roadmaps/done/IMAGE_VIEWER_ROADMAP.md. */
 
 #define SX_BMP_MAX_DIMENSION 4096u
 
@@ -65,6 +65,28 @@ int sx_bmp_decode_into(const unsigned char *data, size_t size, uint32_t *pixels,
  * explicit alpha mask pixels are opaque. RLE skips use palette entry zero. */
 int sx_bmp_decode_argb_into(const unsigned char *data, size_t size, uint32_t *pixels, size_t pixel_count);
 
+/* System GIF decoder: GIF87a and GIF89a, global and local colour tables,
+ * LZW decompression (up to 12-bit codes with deferred clear codes),
+ * interlacing, and GIF89a graphic-control transparency. Decodes the first
+ * image frame onto the logical screen. Works on memory only; the caller owns
+ * the pixels. */
+
+#define SX_GIF_MAX_DIMENSION 4096u
+
+/* Reads logical screen dimensions from the GIF header and validates global
+ * colour table bounds. Image blocks and LZW data are checked only by decode,
+ * which may still fail. Returns 0 or a negative error. */
+int sx_gif_info(const unsigned char *data, size_t size, uint32_t *width, uint32_t *height);
+
+/* Decodes the first frame onto white into `pixels`, top-down 0x00RRGGBB,
+ * `pixel_count` entries long (at least width*height). Returns 0 or a negative
+ * error; on error the buffer may hold part of the image. */
+int sx_gif_decode_into(const unsigned char *data, size_t size, uint32_t *pixels, size_t pixel_count);
+
+/* Same buffer contract, retaining straight alpha as 0xAARRGGBB (0x00000000
+ * for transparent/uncovered pixels, 0xFFRRGGBB for opaque pixels). */
+int sx_gif_decode_argb_into(const unsigned char *data, size_t size, uint32_t *pixels, size_t pixel_count);
+
 /* Common image API. These structures use fixed-width fields in both SUN and
  * POSIX. Detection uses only signatures; successful detection is not validation.
  * Data, options, output metadata and pixels must not overlap. */
@@ -75,7 +97,8 @@ enum sx_image_format_id {
     SX_IMAGE_FORMAT_UNKNOWN = 0,
     SX_IMAGE_FORMAT_BMP = 1,
     SX_IMAGE_FORMAT_PNG = 2,
-    SX_IMAGE_FORMAT_JPEG = 3
+    SX_IMAGE_FORMAT_JPEG = 3,
+    SX_IMAGE_FORMAT_GIF = 4
 };
 
 enum sx_image_result {

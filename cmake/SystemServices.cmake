@@ -260,7 +260,7 @@ endif()
 
 # Native image viewer over the common memory-only decoder.
 savanxp_system_service(NAME imgview LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} libsximg
-    SOURCES imgview.c view.c)
+    SOURCES imgview.c view.c SHARED_SOURCES system/gfx/wallpaper.c)
 
 # SxBASIC (docs/userland/SXBASIC.md). libsxbasic carries the Savan BASIC core
 # -- compiler, virtual machine, program image and Make SXE's writer, call-free

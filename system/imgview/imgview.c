@@ -3,8 +3,11 @@
 #include <stdio.h>
 #include <string.h>
 #include "sxn/sxn.h"
+#include "sxn/sxnclip.h"
 #include "sxn/sxngui.h"
 #include "sxn/sxnfiledlg.h"
+#include "sxn/sxnprofile.h"
+#include "sxgfx/wallpaper.h"
 #include "savanxp/img.h"
 #include "view.h"
 #include "imgview.sunres.h"
@@ -16,6 +19,7 @@
 #define IV_CANVAS 0x004e4e4eu
 #define IV_WIDTH 960
 #define IV_HEIGHT 660
+#define IV_SLIDESHOW_MS 3000u
 
 enum {
     W_OPEN,
@@ -39,7 +43,23 @@ enum {
     W_INDEX,
     W_COUNT
 };
-enum { C_OPEN = 1, C_EXIT, C_PREVIOUS, C_NEXT, C_IN, C_OUT, C_FIT, C_ACTUAL, C_FULL, C_ABOUT };
+enum {
+    C_OPEN = 1,
+    C_WALLPAPER,
+    C_EXIT,
+    C_COPY,
+    C_PREVIOUS,
+    C_NEXT,
+    C_IN,
+    C_OUT,
+    C_FIT,
+    C_ACTUAL,
+    C_ROTATE_LEFT,
+    C_ROTATE_RIGHT,
+    C_SLIDESHOW,
+    C_FULL,
+    C_ABOUT
+};
 struct iv_section {
     long handle;
     void *data;
@@ -60,17 +80,23 @@ static const struct sx_bitmap *g_icon_refs[8];
 static struct sxgui_dialog g_about;
 static struct sxgui_widget g_about_widgets[3];
 static char g_path[IV_PATH], g_folder[IV_PATH] = "/system/wallpapers";
-static char g_previous[SXN_NAME_MAX], g_next[SXN_NAME_MAX];
+static char g_first[SXN_NAME_MAX], g_previous[SXN_NAME_MAX], g_next[SXN_NAME_MAX];
 static unsigned g_index, g_total;
 static int g_listed;
 static char g_error[160], g_dimensions[96], g_format[16], g_bytes[40], g_zoom[64], g_position[64];
 static int g_prev_left;
-static int g_window, g_fullscreen, g_dragging, g_drag_x, g_drag_y, g_drag_scroll_x, g_drag_scroll_y;
+static int g_window, g_fullscreen, g_slideshow, g_dragging, g_drag_x, g_drag_y, g_drag_scroll_x, g_drag_scroll_y;
+static unsigned long g_slide_next_ms;
 static void layout(struct sxngui_app *app);
 static void sync_controls(void);
+static void open_image(const char *path);
 static void show_message(const char *title, const char *first, const char *second);
 
-static struct sxgui_menu_item file_items[] = {{"Open...\tCtrl+O", C_OPEN, 0}, {0, 0, 0}, {"Exit", C_EXIT, 0}};
+static struct sxgui_menu_item file_items[] = {{"Open...\tCtrl+O", C_OPEN, 0},
+                                              {"Set as Desktop Background", C_WALLPAPER, 0},
+                                              {0, 0, 0},
+                                              {"Exit", C_EXIT, 0}};
+static struct sxgui_menu_item edit_items[] = {{"Copy\tCtrl+C", C_COPY, 0}};
 static struct sxgui_menu_item view_items[] = {{"Previous\tLeft", C_PREVIOUS, 0},
                                               {"Next\tRight", C_NEXT, 0},
                                               {0, 0, 0},
@@ -79,10 +105,14 @@ static struct sxgui_menu_item view_items[] = {{"Previous\tLeft", C_PREVIOUS, 0},
                                               {"Fit to Window\tF", C_FIT, 0},
                                               {"Actual Size\t1", C_ACTUAL, 0},
                                               {0, 0, 0},
+                                              {"Rotate Left\tL", C_ROTATE_LEFT, 0},
+                                              {"Rotate Right\tR", C_ROTATE_RIGHT, 0},
+                                              {0, 0, 0},
+                                              {"Slideshow\tF5", C_SLIDESHOW, 0},
                                               {"Full Screen\tF11", C_FULL, 0}};
 static const struct sxgui_menu_item help_items[] = {{"About Image Viewer", C_ABOUT, 0}};
 static const struct sxgui_menu menus[] = {
-    {"File", file_items, 3}, {"View", view_items, 9}, {"Help", help_items, 1}};
+    {"File", file_items, 4}, {"Edit", edit_items, 1}, {"View", view_items, 13}, {"Help", help_items, 1}};
 static struct sxgui_menubar g_menubar;
 
 static void section_release(struct iv_section *section)
@@ -215,7 +245,7 @@ static void scan_folder(void)
     const char *slash = strrchr(g_path, '/');
     long dir, result;
     size_t length = slash ? (size_t)(slash - g_path) : 0;
-    g_previous[0] = g_next[0] = 0;
+    g_first[0] = g_previous[0] = g_next[0] = 0;
     g_index = g_total = 0;
     g_listed = 0;
     if (length == 0) {
@@ -234,6 +264,9 @@ static void scan_folder(void)
             continue;
         }
         ++g_total;
+        if (!g_first[0] || name_order(entry.name, g_first) < 0) {
+            snprintf(g_first, sizeof(g_first), "%s", entry.name);
+        }
         order = name_order(entry.name, current);
         if (order <= 0) {
             ++g_index;
@@ -250,9 +283,191 @@ static void scan_folder(void)
     }
     (void)sxn_close(dir);
     if (result < 0) {
-        g_previous[0] = g_next[0] = 0;
+        g_first[0] = g_previous[0] = g_next[0] = 0;
         g_index = g_total = 0;
         g_listed = 0;
+    }
+}
+static void stop_slideshow(void)
+{
+    g_slideshow = 0;
+    g_app.tick_interval_ms = 0;
+}
+static int rotate_image(struct iv_image *image, int clockwise)
+{
+    struct iv_section rotated = {0};
+    struct savanxp_fb_info info = {0};
+    uint32_t old_w = image->info.width, old_h = image->info.height;
+    uint32_t new_w = old_h, new_h = old_w;
+    if (!image->memory.data || !old_w || !old_h) {
+        return -1;
+    }
+    if (!section_allocate(&rotated, (uint64_t)new_w * new_h * 4u)) {
+        return -1;
+    }
+    iv_rotate_pixels(image->memory.data, rotated.data, old_w, old_h, clockwise);
+    section_release(&image->memory);
+    image->memory = rotated;
+    image->info.width = new_w;
+    image->info.height = new_h;
+    info.width = new_w;
+    info.height = new_h;
+    info.pitch = new_w * 4u;
+    info.bpp = 32;
+    info.buffer_size = info.pitch * new_h;
+    sx_bitmap_wrap(&image->bitmap, image->memory.data, &info, SX_PIXEL_FORMAT_BGRX8888);
+    return 0;
+}
+static int copy_image_to_clipboard(const struct iv_image *image, char *error, size_t capacity)
+{
+    struct iv_section buffer = {0};
+    struct savanxp_clipboard_entry entry;
+    size_t bmp_bytes, encoded = 0;
+    long clip, result;
+    if (!image->memory.data || !image->info.width || !image->info.height) {
+        snprintf(error, capacity, "No image is loaded.");
+        return -1;
+    }
+    bmp_bytes = iv_bmp_size(image->info.width, image->info.height);
+    if (!bmp_bytes || bmp_bytes > SAVANXP_CLIPBOARD_CAPACITY) {
+        snprintf(error, capacity, "Image exceeds the 1 MiB clipboard limit.");
+        return -1;
+    }
+    if (!section_allocate(&buffer, bmp_bytes)) {
+        snprintf(error, capacity, "Not enough memory to copy the image.");
+        return -1;
+    }
+    if (iv_encode_bmp(image->memory.data, image->info.width, image->info.height,
+                      buffer.data, bmp_bytes, &encoded) != 0) {
+        section_release(&buffer);
+        snprintf(error, capacity, "Cannot encode the image as BMP.");
+        return -1;
+    }
+    clip = sxn_clipboard_open(1);
+    if (clip < 0) {
+        section_release(&buffer);
+        return io_error(error, capacity, "Cannot open the clipboard", clip);
+    }
+    memset(&entry, 0, sizeof(entry));
+    snprintf(entry.name, sizeof(entry.name), "image/bmp");
+    entry.data = (uint64_t)(uintptr_t)buffer.data;
+    entry.length = (uint32_t)encoded;
+    result = sxn_clipboard_set(clip, &entry, 1);
+    (void)sxn_close(clip);
+    section_release(&buffer);
+    if (result < 0) {
+        return io_error(error, capacity, "Cannot copy image to the clipboard", result);
+    }
+    error[0] = 0;
+    return 0;
+}
+static int read_small_setting(const char *path, char *out, size_t capacity)
+{
+    long fd = sxn_open_file(path, SXN_FILE_READ);
+    size_t total = 0;
+    if (fd < 0) {
+        return -1;
+    }
+    while (total + 1 < capacity) {
+        long got = sxn_read(fd, out + total, (unsigned long)(capacity - 1 - total));
+        if (got < 0) {
+            (void)sxn_close(fd);
+            return -1;
+        }
+        if (got == 0) {
+            break;
+        }
+        total += (size_t)got;
+    }
+    (void)sxn_close(fd);
+    out[total] = 0;
+    return 0;
+}
+static int set_as_wallpaper(const struct iv_image *image, const char *path, char *error, size_t capacity)
+{
+    struct desktop_wallpaper_config config;
+    char cfg_path[DESKTOP_WALLPAPER_PATH_MAX];
+    char text[DESKTOP_WALLPAPER_CONFIG_BYTES];
+    int length;
+    long result;
+    if (!image->memory.data || !path || path[0] != '/') {
+        snprintf(error, capacity, "No image is loaded.");
+        return -1;
+    }
+    if (strlen(path) >= sizeof(config.path)) {
+        snprintf(error, capacity, "Image path is too long for desktop settings.");
+        return -1;
+    }
+    /* Match Display Properties' 2048-side wallpaper budget: BMP/PNG/GIF must
+     * fit directly; JPEG fits if its 1/8 reduction fits. */
+    if (image->info.format == SX_IMAGE_FORMAT_JPEG) {
+        if ((image->info.source_width + 7u) / 8u > DESKTOP_WALLPAPER_MAX_DIMENSION ||
+            (image->info.source_height + 7u) / 8u > DESKTOP_WALLPAPER_MAX_DIMENSION) {
+            snprintf(error, capacity, "Image exceeds the desktop wallpaper size limit.");
+            return -1;
+        }
+    } else if (image->info.source_width > DESKTOP_WALLPAPER_MAX_DIMENSION ||
+               image->info.source_height > DESKTOP_WALLPAPER_MAX_DIMENSION) {
+        snprintf(error, capacity, "Image exceeds the 2048x2048 desktop wallpaper limit.");
+        return -1;
+    }
+    if (sxn_settings_path(DESKTOP_WALLPAPER_CONFIG_NAME, 0, cfg_path, sizeof(cfg_path)) == 0 &&
+        read_small_setting(cfg_path, text, sizeof(text)) == 0) {
+        desktop_wallpaper_parse_config(&config, text);
+    } else {
+        desktop_wallpaper_default_config(&config);
+    }
+    snprintf(config.path, sizeof(config.path), "%s", path);
+    if (image->info.source_width <= 256u && image->info.source_height <= 256u) {
+        config.position = DESKTOP_WALLPAPER_TILE;
+    } else if (config.position == DESKTOP_WALLPAPER_TILE) {
+        config.position = DESKTOP_WALLPAPER_STRETCH;
+    }
+    length = desktop_wallpaper_format_config(&config, text, sizeof(text));
+    if (length < 0) {
+        snprintf(error, capacity, "Cannot format desktop wallpaper settings.");
+        return -1;
+    }
+    result = sxn_settings_path(DESKTOP_WALLPAPER_CONFIG_NAME, 1, cfg_path, sizeof(cfg_path));
+    if (result < 0) {
+        return io_error(error, capacity, "Cannot locate desktop settings", result);
+    }
+    result = sxn_write_file(cfg_path, text, (unsigned long)length);
+    if (result < 0) {
+        return io_error(error, capacity, "Cannot save desktop wallpaper settings", result);
+    }
+    error[0] = 0;
+    return 0;
+}
+static int slideshow_step(void)
+{
+    char path[IV_PATH];
+    const char *name = g_next[0] ? g_next : (g_total > 1 ? g_first : "");
+    int length;
+    if (!name[0]) {
+        stop_slideshow();
+        return 0;
+    }
+    length = snprintf(path, sizeof(path), "%s%s%s", g_folder, !strcmp(g_folder, "/") ? "" : "/", name);
+    if (length < 0 || (size_t)length >= sizeof(path)) {
+        stop_slideshow();
+        return 0;
+    }
+    open_image(path);
+    return 1;
+}
+static void on_tick(struct sxngui_app *app)
+{
+    unsigned long now;
+    (void)app;
+    if (!g_slideshow || sxgui_dialog_active(&g_app.ui)) {
+        return;
+    }
+    now = sxngui_uptime_ms();
+    if ((long)(now - g_slide_next_ms) >= 0) {
+        if (slideshow_step()) {
+            g_slide_next_ms = now + IV_SLIDESHOW_MS;
+        }
     }
 }
 static void open_image(const char *path)
@@ -261,7 +476,7 @@ static void open_image(const char *path)
     if (!path || strlen(path) >= sizeof(g_path)) {
         image_release(&g_image);
         snprintf(g_error, sizeof(g_error), "Image path is too long.");
-        g_path[0] = g_previous[0] = g_next[0] = 0;
+        g_path[0] = g_first[0] = g_previous[0] = g_next[0] = 0;
         g_index = g_total = 0;
         g_listed = 0;
     } else {
@@ -310,8 +525,8 @@ static void begin_open(void)
     request.mode = SXN_FILE_DIALOG_OPEN;
     request.title = "Open Image";
     request.initial_directory = g_folder;
-    request.filter_description = "Images (*.bmp; *.png; *.jpg; *.jpeg)";
-    request.filter_patterns = "*.bmp;*.png;*.jpg;*.jpeg";
+    request.filter_description = "Images (*.bmp; *.png; *.jpg; *.jpeg; *.gif)";
+    request.filter_patterns = "*.bmp;*.png;*.jpg;*.jpeg;*.gif";
     request.on_done = on_file;
     if (sxn_file_dialog_begin(&g_app, &request) < 0) {
         show_message("Image Viewer", "Cannot open the file dialog.", "Please try again.");
@@ -338,26 +553,51 @@ static void show_message(const char *title, const char *first, const char *secon
 }
 static void command(int id, void *user)
 {
+    char msg[160];
     (void)user;
     switch (id) {
     case C_OPEN:
+        stop_slideshow();
         begin_open();
+        return;
+    case C_WALLPAPER:
+        if (set_as_wallpaper(&g_image, g_path, msg, sizeof(msg)) < 0) {
+            show_message("Image Viewer", "Cannot set desktop background.", msg);
+        }
         return;
     case C_EXIT:
         sxngui_app_quit(&g_app, 0);
         return;
+    case C_COPY:
+        if (copy_image_to_clipboard(&g_image, msg, sizeof(msg)) < 0) {
+            show_message("Image Viewer", "Cannot copy image.", msg);
+        }
+        return;
     case C_PREVIOUS:
+        stop_slideshow();
         navigate(-1);
         return;
     case C_NEXT:
+        stop_slideshow();
         navigate(1);
+        return;
+    case C_SLIDESHOW:
+        if (g_slideshow) {
+            stop_slideshow();
+        } else if (g_total > 1) {
+            g_slideshow = 1;
+            g_slide_next_ms = sxngui_uptime_ms() + IV_SLIDESHOW_MS;
+            g_app.tick_interval_ms = 250;
+        }
+        sync_controls();
+        sxngui_app_request_repaint(&g_app);
         return;
     case C_FULL:
         (void)sxnwm_set_fullscreen(&g_app.wm, !g_fullscreen);
         layout(&g_app);
         return;
     case C_ABOUT:
-        show_message("About Image Viewer", "Image Viewer - SUN", "BMP, PNG and sequential JPEG images");
+        show_message("About Image Viewer", "Image Viewer - SUN", "BMP, PNG, JPEG and GIF images");
         return;
     default:
         break;
@@ -372,6 +612,12 @@ static void command(int id, void *user)
     } else if (id == C_FIT) {
         g_view.fit = 1;
         g_view.x = g_view.y = 0;
+    } else if (id == C_ROTATE_LEFT || id == C_ROTATE_RIGHT) {
+        if (rotate_image(&g_image, id == C_ROTATE_RIGHT) == 0) {
+            g_view.width = (int)g_image.info.width;
+            g_view.height = (int)g_image.info.height;
+            g_view.x = g_view.y = 0;
+        }
     }
     layout(&g_app);
 }
@@ -403,6 +649,7 @@ static void sync_controls(void)
     const char *format = g_image.info.format == SX_IMAGE_FORMAT_JPEG  ? "JPEG"
                          : g_image.info.format == SX_IMAGE_FORMAT_PNG ? "PNG"
                          : g_image.info.format == SX_IMAGE_FORMAT_BMP ? "BMP"
+                         : g_image.info.format == SX_IMAGE_FORMAT_GIF ? "GIF"
                                                                       : "";
     int loaded = g_image.memory.data != 0;
     enable(W_PREVIOUS, g_previous[0] != 0);
@@ -427,11 +674,17 @@ static void sync_controls(void)
         g_zoom[0] = 0;
     }
     if (g_total && g_listed) {
-        snprintf(g_position, sizeof(g_position), "%u of %u", g_index, g_total);
+        if (g_slideshow) {
+            snprintf(g_position, sizeof(g_position), "%u of %u [Play]", g_index, g_total);
+        } else {
+            snprintf(g_position, sizeof(g_position), "%u of %u", g_index, g_total);
+        }
     } else {
         g_position[0] = 0;
     }
     g_widgets[W_NAME].text = g_path[0] ? base_name(g_path) : "Open an image";
+    file_items[1].flags = loaded ? 0 : SXGUI_MENU_DISABLED;
+    edit_items[0].flags = loaded ? 0 : SXGUI_MENU_DISABLED;
     view_items[0].flags = g_previous[0] ? 0 : SXGUI_MENU_DISABLED;
     view_items[1].flags = g_next[0] ? 0 : SXGUI_MENU_DISABLED;
     for (int i = 3; i <= 6; ++i) {
@@ -440,7 +693,10 @@ static void sync_controls(void)
     if (g_view.fit && loaded) {
         view_items[5].flags |= SXGUI_MENU_CHECKED;
     }
-    view_items[8].flags = g_fullscreen ? SXGUI_MENU_CHECKED : 0;
+    view_items[8].flags = loaded ? 0 : SXGUI_MENU_DISABLED;
+    view_items[9].flags = loaded ? 0 : SXGUI_MENU_DISABLED;
+    view_items[11].flags = (g_total > 1 ? 0 : SXGUI_MENU_DISABLED) | (g_slideshow ? SXGUI_MENU_CHECKED : 0);
+    view_items[12].flags = g_fullscreen ? SXGUI_MENU_CHECKED : 0;
 }
 static void layout(struct sxngui_app *app)
 {
@@ -587,24 +843,40 @@ static int key(struct sxngui_app *app, const struct savanxp_input_event *event)
     }
     if ((event->modifiers & SAVANXP_KEY_MOD_CTRL) &&
         (event->ascii == 'o' || event->ascii == 'O' || event->ascii == 15)) {
-        begin_open();
+        command(C_OPEN, 0);
+        return 1;
+    }
+    if ((event->modifiers & SAVANXP_KEY_MOD_CTRL) &&
+        (event->ascii == 'c' || event->ascii == 'C' || event->ascii == 3)) {
+        command(C_COPY, 0);
+        return 1;
+    }
+    if (event->key == SAVANXP_KEY_F5) {
+        command(C_SLIDESHOW, 0);
         return 1;
     }
     if (event->key == SAVANXP_KEY_F11) {
         command(C_FULL, 0);
         return 1;
     }
-    if (event->key == SAVANXP_KEY_ESC && g_fullscreen) {
-        (void)sxnwm_set_fullscreen(&app->wm, 0);
-        layout(app);
+    if (event->key == SAVANXP_KEY_ESC && (g_slideshow || g_fullscreen)) {
+        if (g_slideshow) {
+            stop_slideshow();
+            sync_controls();
+            sxngui_app_request_repaint(app);
+        }
+        if (g_fullscreen) {
+            (void)sxnwm_set_fullscreen(&app->wm, 0);
+            layout(app);
+        }
         return 1;
     }
     if (event->key == SAVANXP_KEY_LEFT || event->key == SAVANXP_KEY_PAGE_UP) {
-        navigate(-1);
+        command(C_PREVIOUS, 0);
         return 1;
     }
     if (event->key == SAVANXP_KEY_RIGHT || event->key == SAVANXP_KEY_PAGE_DOWN) {
-        navigate(1);
+        command(C_NEXT, 0);
         return 1;
     }
     if (event->ascii == '+' || event->ascii == '=') {
@@ -621,6 +893,18 @@ static int key(struct sxngui_app *app, const struct savanxp_input_event *event)
     }
     if (event->ascii == 'f' || event->ascii == 'F') {
         command(C_FIT, 0);
+        return 1;
+    }
+    if (event->ascii == 'l' || event->ascii == 'L') {
+        command(C_ROTATE_LEFT, 0);
+        return 1;
+    }
+    if (event->ascii == 'r' || event->ascii == 'R') {
+        command(C_ROTATE_RIGHT, 0);
+        return 1;
+    }
+    if (event->ascii == ' ' && g_total > 1) {
+        command(C_SLIDESHOW, 0);
         return 1;
     }
     return 0;
@@ -673,12 +957,13 @@ static int run_window(const char *path)
     }
     g_window = 1;
     g_menubar.menus = menus;
-    g_menubar.menu_count = 3;
+    g_menubar.menu_count = 4;
     g_menubar.on_command = command;
     g_app.on_paint = paint;
     g_app.on_resize = layout;
     g_app.on_key = key;
     g_app.on_pointer = pointer;
+    g_app.on_tick = on_tick;
     g_view.fit = 1;
     g_view.zoom = 1000;
     (void)sxngui_app_set_content_size(&g_app, IV_WIDTH, IV_HEIGHT);
@@ -768,6 +1053,74 @@ static int selftest(void)
     navigate(1);
     CHECK(g_index == 8 && !g_next[0] && g_image.info.format == SX_IMAGE_FORMAT_PNG,
           "navigation stops at the last image");
+    /* Slideshow wraps from the last image back to the first. */
+    CHECK(slideshow_step() && g_index == 1 && g_image.info.format == SX_IMAGE_FORMAT_BMP,
+          "slideshow wraps to first image");
+    /* GIF decode through the actual SUN loader. */
+    CHECK(image_read(&image, "/imgview-extra/sample.gif", error, sizeof(error)) == 0 &&
+              image.info.format == SX_IMAGE_FORMAT_GIF && image.info.width == 16 &&
+              image.info.height == 16 && image.memory.data &&
+              ((uint32_t *)image.memory.data)[0] == 0xe03050 &&
+              ((uint32_t *)image.memory.data)[8] == 0x20d060 &&
+              ((uint32_t *)image.memory.data)[8 * 16] == 0x3050e0 &&
+              ((uint32_t *)image.memory.data)[8 * 16 + 8] == 0xe0d030,
+          "GIF through the actual loader");
+    /* EXIF orientation 6 (90 CW): 16x8 raw JPEG decodes as 8x16 with rotated quadrants. */
+    CHECK(image_read(&image, "/imgview-extra/exif-rot90.jpg", error, sizeof(error)) == 0 &&
+              image.info.format == SX_IMAGE_FORMAT_JPEG && image.info.width == 8 &&
+              image.info.height == 16 && image.info.source_width == 8 &&
+              image.info.source_height == 16 && image.memory.data &&
+              ((uint32_t *)image.memory.data)[0] == 0xe03050 &&
+              ((uint32_t *)image.memory.data)[8 * 8] == 0x20d060,
+          "EXIF orientation 6 applied on JPEG load");
+    /* Rotate right then left restores the original dimensions and pixels. */
+    CHECK(rotate_image(&image, 1) == 0 && image.info.width == 16 && image.info.height == 8 &&
+              ((uint32_t *)image.memory.data)[0] == 0x20d060 &&
+              ((uint32_t *)image.memory.data)[8] == 0xe03050,
+          "rotate view right");
+    CHECK(rotate_image(&image, 0) == 0 && image.info.width == 8 && image.info.height == 16 &&
+              ((uint32_t *)image.memory.data)[0] == 0xe03050 &&
+              ((uint32_t *)image.memory.data)[8 * 8] == 0x20d060,
+          "rotate view left restores");
+    /* Copy to clipboard publishes image/bmp and reads back as a valid BMP. */
+    {
+        unsigned char clip_buf[1024];
+        uint32_t clip_len = 0, bmp_w = 0, bmp_h = 0;
+        long clip;
+        CHECK(copy_image_to_clipboard(&image, error, sizeof(error)) == 0, "copy image to clipboard");
+        clip = sxn_clipboard_open(0);
+        CHECK(clip >= 0, "open clipboard for verification");
+        if (clip >= 0) {
+            long got = sxn_clipboard_get(clip, "image/bmp", clip_buf, sizeof(clip_buf), &clip_len);
+            (void)sxn_close(clip);
+            CHECK(got > 54 && clip_len == (uint32_t)got &&
+                      sx_bmp_info(clip_buf, (size_t)got, &bmp_w, &bmp_h) == 0 &&
+                      bmp_w == 8 && bmp_h == 16,
+                  "clipboard image/bmp round-trip");
+        }
+    }
+    /* Set as desktop background writes desktop.cfg; restore any prior file. */
+    {
+        char cfg_path[DESKTOP_WALLPAPER_PATH_MAX];
+        char prev_cfg[DESKTOP_WALLPAPER_CONFIG_BYTES];
+        char next_cfg[DESKTOP_WALLPAPER_CONFIG_BYTES];
+        int had_prev = sxn_settings_path(DESKTOP_WALLPAPER_CONFIG_NAME, 0, cfg_path, sizeof(cfg_path)) == 0 &&
+                       read_small_setting(cfg_path, prev_cfg, sizeof(prev_cfg)) == 0;
+        struct desktop_wallpaper_config parsed;
+        CHECK(set_as_wallpaper(&image, "/imgview-extra/exif-rot90.jpg", error, sizeof(error)) == 0,
+              "set as desktop background");
+        CHECK(sxn_settings_path(DESKTOP_WALLPAPER_CONFIG_NAME, 0, cfg_path, sizeof(cfg_path)) == 0 &&
+                  read_small_setting(cfg_path, next_cfg, sizeof(next_cfg)) == 0,
+              "read updated desktop.cfg");
+        desktop_wallpaper_parse_config(&parsed, next_cfg);
+        CHECK(strcmp(parsed.path, "/imgview-extra/exif-rot90.jpg") == 0 &&
+                  parsed.position == DESKTOP_WALLPAPER_TILE,
+              "desktop.cfg has wallpaper path and tile position for small image");
+        if (had_prev) {
+            (void)sxn_write_file(cfg_path, prev_cfg, (unsigned long)strlen(prev_cfg));
+        }
+    }
+    image_release(&image);
     image_release(&g_image);
 #undef CHECK
     selftest_message(failures ? "IMGVIEW SELFTEST FAIL" : "IMGVIEW SELFTEST PASS");

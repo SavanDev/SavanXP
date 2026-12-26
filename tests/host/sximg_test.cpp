@@ -1143,6 +1143,200 @@ static int decode(const unsigned char* data, size_t size, struct sx_png_image* o
     return sx_png_decode(data, size, out);
 }
 
+static std::vector<unsigned char> build_gif(
+    uint16_t screen_w, uint16_t screen_h,
+    const std::vector<uint32_t> &gct,
+    uint16_t left, uint16_t top, uint16_t img_w, uint16_t img_h,
+    const std::vector<uint8_t> &indices,
+    const std::vector<uint32_t> &lct = {},
+    bool interlaced = false,
+    int transparent_index = -1,
+    bool gif87a = false)
+{
+    std::vector<unsigned char> out;
+    const char *sig = gif87a ? "GIF87a" : "GIF89a";
+    out.insert(out.end(), sig, sig + 6);
+    out.push_back((unsigned char)(screen_w & 0xffu));
+    out.push_back((unsigned char)(screen_w >> 8));
+    out.push_back((unsigned char)(screen_h & 0xffu));
+    out.push_back((unsigned char)(screen_h >> 8));
+    unsigned gct_bits = 0;
+    if (!gct.empty()) {
+        unsigned sz = 2;
+        while (sz < gct.size()) { sz <<= 1; ++gct_bits; }
+        out.push_back((unsigned char)(0x80u | gct_bits));
+    } else {
+        out.push_back(0);
+    }
+    out.push_back(0);
+    out.push_back(0);
+    if (!gct.empty()) {
+        unsigned sz = 1u << (gct_bits + 1u);
+        for (unsigned i = 0; i < sz; ++i) {
+            uint32_t c = i < gct.size() ? gct[i] : 0u;
+            out.push_back((unsigned char)((c >> 16) & 0xffu));
+            out.push_back((unsigned char)((c >> 8) & 0xffu));
+            out.push_back((unsigned char)(c & 0xffu));
+        }
+    }
+    if (transparent_index >= 0) {
+        out.push_back(0x21);
+        out.push_back(0xf9);
+        out.push_back(4);
+        out.push_back(1);
+        out.push_back(0);
+        out.push_back(0);
+        out.push_back((unsigned char)transparent_index);
+        out.push_back(0);
+    }
+    /* Comment extension to verify sub-block skipping */
+    if (!gif87a) {
+        out.push_back(0x21);
+        out.push_back(0xfe);
+        out.push_back(3);
+        out.push_back('s'); out.push_back('x'); out.push_back('p');
+        out.push_back(0);
+    }
+    out.push_back(0x2c);
+    out.push_back((unsigned char)(left & 0xffu)); out.push_back((unsigned char)(left >> 8));
+    out.push_back((unsigned char)(top & 0xffu));  out.push_back((unsigned char)(top >> 8));
+    out.push_back((unsigned char)(img_w & 0xffu)); out.push_back((unsigned char)(img_w >> 8));
+    out.push_back((unsigned char)(img_h & 0xffu)); out.push_back((unsigned char)(img_h >> 8));
+    unsigned lct_bits = 0;
+    unsigned char img_packed = interlaced ? 0x40u : 0u;
+    if (!lct.empty()) {
+        unsigned sz = 2;
+        while (sz < lct.size()) { sz <<= 1; ++lct_bits; }
+        img_packed |= (unsigned char)(0x80u | lct_bits);
+    }
+    out.push_back(img_packed);
+    if (!lct.empty()) {
+        unsigned sz = 1u << (lct_bits + 1u);
+        for (unsigned i = 0; i < sz; ++i) {
+            uint32_t c = i < lct.size() ? lct[i] : 0u;
+            out.push_back((unsigned char)((c >> 16) & 0xffu));
+            out.push_back((unsigned char)((c >> 8) & 0xffu));
+            out.push_back((unsigned char)(c & 0xffu));
+        }
+    }
+    unsigned max_idx = 0;
+    for (uint8_t v : indices) if (v > max_idx) max_idx = v;
+    unsigned min_code = 2;
+    while ((1u << min_code) <= max_idx) ++min_code;
+    out.push_back((unsigned char)min_code);
+
+    /* Uncompressed-style LZW stream with periodic clear codes (always valid GIF LZW) */
+    unsigned clear_code = 1u << min_code;
+    unsigned eoi_code = clear_code + 1u;
+    unsigned code_size = min_code + 1u;
+    unsigned next_code = eoi_code + 1u;
+    uint32_t bitbuf = 0;
+    unsigned bitcnt = 0;
+    std::vector<unsigned char> lzw;
+    auto emit = [&](unsigned code) {
+        bitbuf |= code << bitcnt;
+        bitcnt += code_size;
+        while (bitcnt >= 8) {
+            lzw.push_back((unsigned char)(bitbuf & 0xffu));
+            bitbuf >>= 8;
+            bitcnt -= 8;
+        }
+    };
+    emit(clear_code);
+    for (size_t i = 0; i < indices.size(); ++i) {
+        emit(indices[i]);
+        if (i > 0) {
+            ++next_code;
+            if (next_code == (1u << code_size) && code_size < 12u) ++code_size;
+            if (next_code >= 4094u) {
+                emit(clear_code);
+                code_size = min_code + 1u;
+                next_code = eoi_code + 1u;
+            }
+        }
+    }
+    emit(eoi_code);
+    if (bitcnt > 0) lzw.push_back((unsigned char)(bitbuf & 0xffu));
+    for (size_t pos = 0; pos < lzw.size(); pos += 255) {
+        size_t chunk = lzw.size() - pos;
+        if (chunk > 255) chunk = 255;
+        out.push_back((unsigned char)chunk);
+        out.insert(out.end(), lzw.begin() + pos, lzw.begin() + pos + chunk);
+    }
+    out.push_back(0);
+    out.push_back(0x3b);
+    return out;
+}
+
+static void gif_tests()
+{
+    /* GIF87a basic 2x2 with global colour table */
+    {
+        auto gif = build_gif(2, 2, {0xff0000u, 0x00ff00u, 0x0000ffu, 0xffff00u},
+                             0, 0, 2, 2, {0, 1, 2, 3}, {}, false, -1, true);
+        uint32_t w = 0, h = 0, px[4] = {0};
+        struct sx_image_metadata meta = {};
+        check(sx_image_format(gif.data(), gif.size()) == SX_IMAGE_FORMAT_GIF, "gif87a format");
+        check(sx_gif_info(gif.data(), gif.size(), &w, &h) == 0 && w == 2 && h == 2, "gif87a info");
+        check(sx_gif_decode_into(gif.data(), gif.size(), px, 4) == 0 &&
+              px[0] == 0xff0000u && px[1] == 0x00ff00u && px[2] == 0x0000ffu && px[3] == 0xffff00u,
+              "gif87a pixels");
+        check(sx_image_info(gif.data(), gif.size(), 0, &meta) == SX_IMAGE_OK &&
+              meta.format == SX_IMAGE_FORMAT_GIF && meta.width == 2 && meta.height == 2 &&
+              meta.scale_denom == 1, "common gif info");
+        memset(px, 0, sizeof(px));
+        check(sx_image_decode_into(gif.data(), gif.size(), 0, px, 4, &meta) == SX_IMAGE_OK &&
+              px[0] == 0xff0000u && px[3] == 0xffff00u, "common gif decode");
+        struct sx_image_options scale2 = {0, 0, 0, 2};
+        check(sx_image_info(gif.data(), gif.size(), &scale2, &meta) == SX_IMAGE_ERROR_SCALE,
+              "gif refuses scale 2");
+    }
+    /* GIF89a transparency + partial rect + local colour table, RGB (white) and ARGB */
+    {
+        auto gif = build_gif(4, 3, {0x111111u, 0x222222u},
+                             1, 1, 2, 1, {0, 1}, {0x00aa55u, 0x990000u}, false, 0, false);
+        uint32_t rgb[12] = {0}, argb[12] = {0};
+        check(sx_gif_decode_into(gif.data(), gif.size(), rgb, 12) == 0, "gif89a trans rgb");
+        check(rgb[0] == 0x00ffffffu && rgb[1 * 4 + 1] == 0x00ffffffu && rgb[1 * 4 + 2] == 0x00990000u,
+              "gif89a trans rgb pixels");
+        check(sx_gif_decode_argb_into(gif.data(), gif.size(), argb, 12) == 0, "gif89a trans argb");
+        check(argb[0] == 0x00000000u && argb[1 * 4 + 1] == 0x00000000u && argb[1 * 4 + 2] == 0xff990000u,
+              "gif89a trans argb pixels");
+    }
+    /* Interlaced 2x9 GIF (exercises all 4 Adam/GIF interlace passes) */
+    {
+        std::vector<uint32_t> pal;
+        for (unsigned r = 0; r < 9; ++r) pal.push_back((r + 1u) * 0x110000u);
+        /* Interlaced row order for height 9: pass0(0,8), pass1(4), pass2(2,6), pass3(1,3,5,7) */
+        const uint8_t order[9] = {0, 8, 4, 2, 6, 1, 3, 5, 7};
+        std::vector<uint8_t> idx;
+        for (int i = 0; i < 9; ++i) { idx.push_back(order[i]); idx.push_back(order[i]); }
+        auto gif = build_gif(2, 9, pal, 0, 0, 2, 9, idx, {}, true, -1, false);
+        uint32_t px[18] = {0};
+        check(sx_gif_decode_into(gif.data(), gif.size(), px, 18) == 0, "gif interlaced decode");
+        bool ok = true;
+        for (unsigned r = 0; r < 9; ++r) {
+            if (px[r * 2] != pal[r] || px[r * 2 + 1] != pal[r]) ok = false;
+        }
+        check(ok, "gif interlaced row placement");
+    }
+    /* Malformed / truncated / out-of-range GIF rejected */
+    {
+        auto gif = build_gif(2, 2, {0xff0000u, 0x00ff00u}, 0, 0, 2, 2, {0, 1, 1, 0});
+        uint32_t px[4];
+        check(sx_gif_decode_into(gif.data(), gif.size() - 3, px, 4) != 0, "gif truncated rejected");
+        check(sx_gif_decode_into(gif.data(), gif.size(), px, 3) != 0, "gif short buffer rejected");
+        auto bad_dim = gif;
+        bad_dim[6] = 0; bad_dim[7] = 0;
+        check(sx_gif_info(bad_dim.data(), bad_dim.size(), &px[0], &px[1]) != 0, "gif zero width rejected");
+        auto huge_dim = gif;
+        huge_dim[6] = 1; huge_dim[7] = 0x10; /* 4097 */
+        struct sx_image_metadata meta = {};
+        check(sx_image_info(huge_dim.data(), huge_dim.size(), 0, &meta) == SX_IMAGE_ERROR_LIMIT,
+              "gif >4096 returns LIMIT");
+    }
+}
+
 int main() {
     /* stored + filtros + RGB */
     {
@@ -1333,6 +1527,7 @@ int main() {
     png_into_tests();
     png_extended_tests();
     common_image_tests();
+    gif_tests();
 
     /* free tolera vacia y nula */
     {

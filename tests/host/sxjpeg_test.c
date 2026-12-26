@@ -963,10 +963,122 @@ static void progressive_fixtures(void)
     }
 }
 
+static size_t insert_exif_app1(unsigned char *dst, const unsigned char *src, size_t src_size,
+                               unsigned orientation, int big_endian)
+{
+    unsigned char app1[40];
+    size_t pos = 0;
+    app1[pos++] = 0xff; app1[pos++] = 0xe1;
+    app1[pos++] = 0x00; app1[pos++] = 34; /* length = 32 payload + 2 */
+    memcpy(app1 + pos, "Exif\0\0", 6); pos += 6;
+    if (big_endian) {
+        app1[pos++] = 'M'; app1[pos++] = 'M';
+        app1[pos++] = 0; app1[pos++] = 42;
+        app1[pos++] = 0; app1[pos++] = 0; app1[pos++] = 0; app1[pos++] = 8;
+        app1[pos++] = 0; app1[pos++] = 1;
+        app1[pos++] = 0x01; app1[pos++] = 0x12;
+        app1[pos++] = 0; app1[pos++] = 3;
+        app1[pos++] = 0; app1[pos++] = 0; app1[pos++] = 0; app1[pos++] = 1;
+        app1[pos++] = (unsigned char)(orientation >> 8);
+        app1[pos++] = (unsigned char)(orientation & 0xffu);
+        app1[pos++] = 0; app1[pos++] = 0;
+    } else {
+        app1[pos++] = 'I'; app1[pos++] = 'I';
+        app1[pos++] = 42; app1[pos++] = 0;
+        app1[pos++] = 8; app1[pos++] = 0; app1[pos++] = 0; app1[pos++] = 0;
+        app1[pos++] = 1; app1[pos++] = 0;
+        app1[pos++] = 0x12; app1[pos++] = 0x01;
+        app1[pos++] = 3; app1[pos++] = 0;
+        app1[pos++] = 1; app1[pos++] = 0; app1[pos++] = 0; app1[pos++] = 0;
+        app1[pos++] = (unsigned char)(orientation & 0xffu);
+        app1[pos++] = (unsigned char)(orientation >> 8);
+        app1[pos++] = 0; app1[pos++] = 0;
+    }
+    app1[pos++] = 0; app1[pos++] = 0; app1[pos++] = 0; app1[pos++] = 0;
+    memcpy(dst, src, 2);
+    memcpy(dst + 2, app1, pos);
+    memcpy(dst + 2 + pos, src + 2, src_size - 2);
+    return src_size + pos;
+}
+
+static void exif_orientation_tests(void)
+{
+    /* Use a non-square colour fixture (17x19) and a non-square greyscale fixture. */
+    const unsigned char *base = jpeg_color_y420;
+    size_t base_size = sizeof(jpeg_color_y420);
+    static uint32_t ref[17 * 19], out[17 * 19];
+    struct sx_image_metadata base_meta = {0};
+    CHECK(sx_jpeg_decode_into(base, base_size, NULL, ref, 17 * 19, &base_meta) == 0 &&
+          base_meta.width == 17 && base_meta.height == 19, "exif base decode");
+
+    for (unsigned orient = 1; orient <= 8; ++orient) {
+        for (int be = 0; be <= 1; ++be) {
+            size_t sz = insert_exif_app1(fixture, base, base_size, orient, be);
+            struct sx_image_metadata info = {0};
+            int swap = orient >= 5;
+            uint32_t exp_w = swap ? 19u : 17u, exp_h = swap ? 17u : 19u;
+            CHECK(sx_jpeg_info(fixture, sz, NULL, &info) == 0 &&
+                  info.width == exp_w && info.height == exp_h &&
+                  info.source_width == exp_w && info.source_height == exp_h,
+                  "exif info dimensions");
+            CHECK(sx_jpeg_decode_into(fixture, sz, NULL, out, exp_w * exp_h, &info) == 0 &&
+                  info.width == exp_w && info.height == exp_h,
+                  "exif decode");
+            int exact = 1;
+            for (uint32_t y = 0; y < 19; ++y) for (uint32_t x = 0; x < 17; ++x) {
+                uint32_t dx = x, dy = y;
+                switch (orient) {
+                    case 2: dx = 16 - x; dy = y; break;
+                    case 3: dx = 16 - x; dy = 18 - y; break;
+                    case 4: dx = x; dy = 18 - y; break;
+                    case 5: dx = y; dy = x; break;
+                    case 6: dx = 18 - y; dy = x; break;
+                    case 7: dx = 18 - y; dy = 16 - x; break;
+                    case 8: dx = y; dy = 16 - x; break;
+                    default: break;
+                }
+                if (out[dy * exp_w + dx] != ref[y * 17 + x]) exact = 0;
+            }
+            CHECK(exact, "exif oriented pixels match reference");
+        }
+    }
+    /* Oriented dimension limit check: 17x19 rotated 90 CW is 19x17 -> max_width=18 auto-reduces to scale 2! */
+    {
+        size_t sz = insert_exif_app1(fixture, base, base_size, 6, 0);
+        struct sx_image_options opt = {18, 20, 0, 0};
+        struct sx_image_metadata info = {0};
+        CHECK(sx_jpeg_info(fixture, sz, &opt, &info) == 0 && info.scale_denom == 2 &&
+              info.width == 10 && info.height == 9, "exif oriented auto-reduction");
+    }
+    /* Greyscale EXIF orientation 8 (90 CCW) directly writes oriented pixels without workspace. */
+    {
+        static uint32_t gref[64 * 64], gout[64 * 64];
+        struct sx_image_metadata ginfo = {0}, grot = {0};
+        CHECK(sx_jpeg_decode_into(jpeg_grain, sizeof(jpeg_grain), NULL, gref, 64 * 64, &ginfo) == 0 &&
+              ginfo.width * ginfo.height <= 64 * 64, "exif grey base");
+        size_t sz = insert_exif_app1(fixture, jpeg_grain, sizeof(jpeg_grain), 8, 1);
+        CHECK(sx_jpeg_decode_into(fixture, sz, NULL, gout, 64 * 64, &grot) == 0 &&
+              grot.width == ginfo.height && grot.height == ginfo.width, "exif grey orient 8");
+        int exact = 1;
+        for (uint32_t y = 0; y < ginfo.height; ++y) for (uint32_t x = 0; x < ginfo.width; ++x)
+            if (gout[(ginfo.width - 1u - x) * ginfo.height + y] != gref[y * ginfo.width + x]) exact = 0;
+        CHECK(exact, "exif grey oriented pixels");
+    }
+    /* Malformed / out-of-range EXIF orientation (9) is ignored, keeping normal orientation. */
+    {
+        size_t sz = insert_exif_app1(fixture, base, base_size, 9, 0);
+        struct sx_image_metadata info = {0};
+        CHECK(sx_jpeg_decode_into(fixture, sz, NULL, out, 17 * 19, &info) == 0 &&
+              info.width == 17 && info.height == 19 &&
+              memcmp(out, ref, sizeof(ref)) == 0, "invalid exif orientation ignored");
+    }
+}
+
 int main(void) {
     stages(); reduced_stages(); fixtures(); color_fixtures(); color_scans(); color_malformed(); malformed();
     reduced_fixtures(); scale_plans(); reduced_errors();
     progressive_stages(); progressive_synthetic(); progressive_fixtures();
+    exif_orientation_tests();
     if(failures) { printf("SXJPEG TEST FAIL %d\n",failures); return 1; }
     puts("SXJPEG TEST PASS"); return 0;
 }

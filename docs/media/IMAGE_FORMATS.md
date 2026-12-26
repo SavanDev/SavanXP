@@ -4,15 +4,16 @@
 library shared by SUN and POSIX. It opens no files and makes no system calls.
 The caller supplies the file bytes and owns the destination pixels. Format
 support and its history are tracked in
-[the Image Viewer roadmap](../roadmaps/open/IMAGE_VIEWER_ROADMAP.md).
+[the Image Viewer roadmap](../roadmaps/done/IMAGE_VIEWER_ROADMAP.md).
 
 ## Common interface
 
 - `sx_image_format(data, size)` identifies BMP (`BM`), PNG (its eight-byte
-  signature) or JPEG (`FF D8`). It returns `SX_IMAGE_FORMAT_UNKNOWN` for
-  unknown or insufficient input, including a null pointer. Detection does
-  not validate the file. Sequential and progressive greyscale/RGB/YCbCr JPEG
-  supports full resolution and decoder-level reduction by 2, 4 or 8.
+  signature), JPEG (`FF D8`) or GIF (`GIF87a`/`GIF89a`). It returns
+  `SX_IMAGE_FORMAT_UNKNOWN` for unknown or insufficient input, including a null
+  pointer. Detection does not validate the file. Sequential and progressive
+  greyscale/RGB/YCbCr JPEG supports full resolution, EXIF orientation and
+  decoder-level reduction by 2, 4 or 8.
 - `sx_image_info(data, size, options, out)` validates supported metadata and
   plans the output. It allocates nothing. `out` is required and zeroed on
   error; on success it contains the format, original `source_width` and
@@ -150,10 +151,14 @@ Colour interpretation follows file conventions in frame component order:
   other identifiers default to YCbCr. One component is always greyscale.
 
 Recognized APP0/APP14 payloads are length-checked; JFIF thumbnail bytes must
-fit the segment. Unrecognized APP/COM metadata is skipped by bounded length.
+fit the segment. `APP1` (`Exif\0\0`) is parsed for IFD0 orientation tag
+`0x0112` (1..8, little- or big-endian TIFF) before the first SOS: orientations
+5..8 swap `source_width`/`source_height` and `width`/`height` (limits apply to
+the oriented dimensions), and pixels are written directly into their oriented
+positions for both greyscale and colour decodes. Malformed or out-of-range EXIF
+metadata is ignored. Unrecognized APP/COM metadata is skipped by bounded length.
 Colour hints may occur between scans; the final interpretation is applied
-only after a complete frame. ICC profiles, Exif orientation and colour
-management are not applied. YCbCr converts with the JFIF matrix using Q16
+only after a complete frame. ICC profiles and colour management are not applied. YCbCr converts with the JFIF matrix using Q16
 integer arithmetic, rounding and clamping to 0..255. Lower-resolution samples
 are replicated by their integer horizontal/vertical ratios; no interpolation
 filter is applied.
@@ -293,3 +298,18 @@ before any write. A 64x48 own-sample 4:2:0 image at quality 50 (long EOB runs)
 is also compared with libjpeg-turbo's own decode of the progressive file
 (`JDCT_ISLOW`, no fancy upsampling) within three RGB levels. Random mutations
 of a deep-script stream stay bounded and release their workspace.
+
+## GIF
+
+`sx_gif_info`, `sx_gif_decode_into`, `sx_gif_decode_argb_into` and the common
+API (`SX_IMAGE_FORMAT_GIF`) decode GIF87a and GIF89a files up to 4096 pixels
+per side (`SX_GIF_MAX_DIMENSION`), scale denominator 1 only. The decoder
+handles global and local colour tables, LZW compression up to 12-bit codes
+(including deferred clear codes), 4-pass interlacing, GIF89a graphic-control
+transparency and sub-block skipping, rendering the first image frame onto the
+logical screen. `sx_gif_decode_into` and `sx_image_decode_into` composite
+transparent or uncovered pixels onto white (`0x00ffffff`);
+`sx_gif_decode_argb_into` retains straight alpha (`0x00000000` for transparent,
+`0xffRRGGBB` for opaque). `tests/host/sximg_test.cpp` covers GIF87a/89a,
+global/local palettes, transparency, interlacing, partial rects, malformed
+inputs and common API integration.

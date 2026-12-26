@@ -150,7 +150,7 @@ commit. Only the slice SxBASIC uses lands, not the rest of the other phase.
 |---|---|---|
 | [VFS_ROADMAP.md](../open/VFS_ROADMAP.md#vfs-a--common-io-results-and-the-native-file-surface), VFS-A | the SUN path operations (mkdir, rename, unlink) that VFS-A keeps "for a New Folder button", and seek. The kernel already has the replacing rename a safe save needs (VFS-D); SUN only lacks the call | 4 |
 | [SYSTEM_LIMITS_ROADMAP.md](../open/SYSTEM_LIMITS_ROADMAP.md) | none at first: the IDE is one main window with its panes inside it, as Visual Basic's docked layout, so it fits in the 4 owned windows per process and the 12 application windows of the session. A running program with several forms is the first that could hit the 12, and that raise is planned there | 2, 5 |
-| [IMAGE_VIEWER_ROADMAP.md](../open/IMAGE_VIEWER_ROADMAP.md) | the picture control decodes with `libsximg`, for whatever formats it reads by then | 2 |
+| [IMAGE_VIEWER_ROADMAP.md](IMAGE_VIEWER_ROADMAP.md) | the picture control decodes with `libsximg`, for whatever formats it reads by then | 2 |
 | [SXE_FORMAT.md](../../userland/SXE_FORMAT.md) | the project section of a made executable, and a writer for `.sxmeta` and `.sxicon` in C next to the Python generator | 3 |
 
 ## Phases

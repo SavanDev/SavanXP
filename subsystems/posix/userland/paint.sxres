@@ -1,14 +1,14 @@
-# Recursos SXE de Paint. Ver docs/userland/SXE_FORMAT.md.
+# Paint SXE resources. See docs/userland/SXE_FORMAT.md.
 #
-# mime_open/ext_open declaran CAPACIDAD, igual que en notepad: que pueda abrir
-# BMP no lo convierte en el visor por omision. Esa es politica del usuario y
-# se resuelve en el registro (fase 5).
+# mime_open/ext_open declare capability, as in Notepad: being able to open
+# an image format does not make Paint the default viewer. Default Open/Edit
+# policy lives in assoc.ini (SXE phase 5).
 name=Paint
 description=Draw and edit bitmap pictures
 version=system
 vendor=SavanXP
 accent=2b579a
 icon=app-paint
-mime_open=image/bmp,image/png
-ext_open=.bmp,.png
+mime_open=image/bmp,image/png,image/jpeg,image/gif
+ext_open=.bmp,.png,.jpg,.jpeg,.gif
 category=Accessories

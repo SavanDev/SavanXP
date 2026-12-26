@@ -357,6 +357,7 @@ static int has_image_extension(const char *name)
     return length > 4 && (compare_names(name + length - 4, ".bmp") == 0 ||
                           compare_names(name + length - 4, ".png") == 0 ||
                           compare_names(name + length - 4, ".jpg") == 0 ||
+                          compare_names(name + length - 4, ".gif") == 0 ||
                           (length > 5 && compare_names(name + length - 5, ".jpeg") == 0));
 }
 
@@ -1821,8 +1822,8 @@ static void on_browse(struct sxgui_widget *widget, void *user)
     request.mode = SXN_FILE_DIALOG_OPEN;
     request.title = "Browse";
     request.initial_directory = directory;
-    request.filter_description = "Images (*.bmp;*.png;*.jpg;*.jpeg)";
-    request.filter_patterns = "*.bmp;*.png;*.jpg;*.jpeg";
+    request.filter_description = "Images (*.bmp;*.png;*.jpg;*.jpeg;*.gif)";
+    request.filter_patterns = "*.bmp;*.png;*.jpg;*.jpeg;*.gif";
     request.on_done = on_browse_done;
     (void)sxn_file_dialog_begin(&g_app, &request);
 }

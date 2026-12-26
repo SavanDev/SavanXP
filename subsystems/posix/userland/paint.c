@@ -316,13 +316,16 @@ static int read_all(int fd, unsigned char *data, size_t size)
     return 0;
 }
 
-/* Paint writes BMP only. A name ending in .png must never receive BMP bytes:
- * other programs trust the extension, and the original PNG would be lost. */
-static int path_is_png(const char *path)
+/* Paint writes BMP only. A name ending in a read-only image extension must
+ * never receive BMP bytes: other programs trust the extension, and the
+ * original file would be lost. */
+static int path_is_non_bmp_image(const char *path)
 {
     const char *dot = path != 0 ? strrchr(path, '.') : 0;
 
-    return dot != 0 && strchr(dot, '/') == 0 && strcasecmp(dot, ".png") == 0;
+    return dot != 0 && strchr(dot, '/') == 0 &&
+           (strcasecmp(dot, ".png") == 0 || strcasecmp(dot, ".jpg") == 0 ||
+            strcasecmp(dot, ".jpeg") == 0 || strcasecmp(dot, ".gif") == 0);
 }
 
 static int paint_save_bmp(const char *path)
@@ -337,7 +340,7 @@ static int paint_save_bmp(const char *path)
     int result = -1;
     int y;
 
-    if (path == 0 || path[0] == '\0' || path_is_png(path))
+    if (path == 0 || path[0] == '\0' || path_is_non_bmp_image(path))
     {
         return -1;
     }
@@ -415,48 +418,23 @@ static void paint_adopt_doc(struct sx_bitmap *next)
     sx_painter_init(&g_doc_painter, &g_doc);
 }
 
-/* Opens a decoded PNG as a document of its own size. */
-static int paint_insert_png(const unsigned char *data, uint32_t size)
-{
-    struct sx_png_image image = {0, 0u, 0u};
-    struct sx_bitmap next;
-
-    if (sx_png_decode(data, (size_t)size, &image) != 0)
-    {
-        return -1;
-    }
-    if (image.width == 0u || image.height == 0u || image.width > (uint32_t)PAINT_DOC_W ||
-        image.height > (uint32_t)PAINT_DOC_H ||
-        !sx_bitmap_create(&next, (int)image.width, (int)image.height, SX_PIXEL_FORMAT_BGRX8888))
-    {
-        sx_png_free(&image);
-        return -1;
-    }
-    memcpy(next.pixels, image.pixels, (size_t)image.width * (size_t)image.height * 4u);
-    sx_png_free(&image);
-    paint_adopt_doc(&next);
-    return 0;
-}
-
 static int paint_load_image(const char *path)
 {
-    static const unsigned char k_png_signature[8] = {137, 80, 78, 71, 13, 10, 26, 10};
     struct savanxp_stat info = {0};
+    struct sx_image_options options = {0};
+    struct sx_image_metadata meta = {0};
     struct sx_bitmap next;
     long fd = -1;
     unsigned char *data = 0;
-    uint32_t width = 0u;
-    uint32_t height = 0u;
-    int result;
 
     if (path == 0 || path[0] == '\0')
     {
         return -1;
     }
-    /* 4 MB is enough for any PNG or BMP that fits on the canvas; libsximg
-     * validates the contents. */
-    if (savanxp_stat(path, &info) != 0 || info.st_size < 8u ||
-        info.st_size > 4u * 1024u * 1024u)
+    /* 16 MiB is enough for any image (including reduced JPEGs) that fits on
+     * the 512x384 canvas; libsximg validates the contents. */
+    if (savanxp_stat(path, &info) != 0 || info.st_size < 6u ||
+        info.st_size > 16u * 1024u * 1024u)
     {
         return -1;
     }
@@ -477,22 +455,22 @@ static int paint_load_image(const char *path)
     }
     savanxp_close((int)fd);
 
-    if (info.st_size >= 8u && memcmp(data, k_png_signature, 8) == 0)
-    {
-        result = paint_insert_png(data, info.st_size);
-        free(data);
-        return result;
-    }
-    /* The BMP subset is libsximg's (savanxp/img.h); Paint adds its canvas
-     * limit and decodes straight into the new document. */
-    if (sx_bmp_info(data, info.st_size, &width, &height) != 0 || width > (uint32_t)PAINT_DOC_W ||
-        height > (uint32_t)PAINT_DOC_H ||
-        !sx_bitmap_create(&next, (int)width, (int)height, SX_PIXEL_FORMAT_BGRX8888))
+    /* Read BMP, PNG, JPEG and GIF through libsximg's common API. Auto scale
+     * keeps BMP/PNG/GIF at 1:1 (refusing images larger than 512x384) while
+     * letting larger JPEGs decode at the first 1/2/4/8 scale that fits. */
+    options.max_width = (uint32_t)PAINT_DOC_W;
+    options.max_height = (uint32_t)PAINT_DOC_H;
+    options.max_pixels = (uint32_t)PAINT_DOC_W * (uint32_t)PAINT_DOC_H;
+    options.scale_denom = 0u;
+    if (sx_image_info(data, info.st_size, &options, &meta) != SX_IMAGE_OK ||
+        meta.width == 0u || meta.height == 0u ||
+        !sx_bitmap_create(&next, (int)meta.width, (int)meta.height, SX_PIXEL_FORMAT_BGRX8888))
     {
         free(data);
         return -1;
     }
-    if (sx_bmp_decode_into(data, info.st_size, next.pixels, (size_t)width * (size_t)height) != 0)
+    if (sx_image_decode_into(data, info.st_size, &options, next.pixels,
+                             (size_t)meta.width * (size_t)meta.height, 0) != SX_IMAGE_OK)
     {
         sx_bitmap_destroy(&next);
         free(data);
@@ -588,7 +566,7 @@ static int paint_open_file(const char *path)
     }
     if (paint_load_image(path) != 0)
     {
-        update_status("Cannot open: BMP 24-bit or PNG 8-bit RGB/RGBA, 512x384 max.");
+        update_status("Cannot open: BMP, PNG, JPEG or GIF, 512x384 max.");
         return -1;
     }
     snprintf(g_path, sizeof(g_path), "%s", path);
@@ -604,8 +582,8 @@ static void paint_path_dialog(int save_as);
 
 static int paint_save(void)
 {
-    /* No name yet, or a PNG Paint cannot write back: ask for a BMP name. */
-    if (g_path[0] == '\0' || path_is_png(g_path))
+    /* No name yet, or a read-only image format Paint cannot write back: ask for a BMP name. */
+    if (g_path[0] == '\0' || path_is_non_bmp_image(g_path))
     {
         paint_path_dialog(1);
         return -1;
@@ -667,7 +645,7 @@ static void on_open_accept(struct sxgui_widget *widget, void *user)
     }
     if (g_open_mode == 1)
     {
-        if (path_is_png(g_open_path))
+        if (path_is_non_bmp_image(g_open_path))
         {
             /* Keep the dialog open: the name is the thing to fix. */
             g_open_widgets[0].text = "Paint saves BMP only. Use a .bmp name:";
@@ -715,10 +693,10 @@ static void paint_path_dialog(int save_as)
 
         snprintf(g_open_path, sizeof(g_open_path), "%s%s", profile, strcmp(profile, "/") == 0 ? "" : "/");
     }
-    if (save_as && path_is_png(g_open_path))
+    if (save_as && path_is_non_bmp_image(g_open_path))
     {
-        /* Offer the same name as a BMP: same length, so it always fits. */
-        memcpy(strrchr(g_open_path, '.'), ".bmp", 4);
+        /* Offer the same name as a BMP: .png/.jpg/.gif/.jpeg are all at least 4 bytes. */
+        memcpy(strrchr(g_open_path, '.'), ".bmp", 5);
     }
     g_open_widgets[0].text = "File name:";
     g_open_widgets[1].caret = (int)strlen(g_open_path);
@@ -1948,13 +1926,88 @@ static int paint_selftest(void)
         return paint_selftest_fail("png pixels");
     }
 
-    /* A .png name never receives BMP bytes, whatever its case. */
+    /* A .png, .jpg, .jpeg or .gif name never receives BMP bytes, whatever its case. */
     (void)remove(PAINT_SELFTEST_PNG);
-    if (paint_save_bmp(PAINT_SELFTEST_PNG) == 0 || savanxp_stat(PAINT_SELFTEST_PNG, &info) == 0)
+    if (paint_save_bmp(PAINT_SELFTEST_PNG) == 0 || savanxp_stat(PAINT_SELFTEST_PNG, &info) == 0 ||
+        paint_save_bmp("/tmp/paint-selftest.JPG") == 0 ||
+        paint_save_bmp("/tmp/paint-selftest.jpeg") == 0 ||
+        paint_save_bmp("/tmp/paint-selftest.GIF") == 0)
     {
         free(reference);
         sx_bitmap_destroy(&g_doc);
-        return paint_selftest_fail("png overwritten");
+        return paint_selftest_fail("non-bmp overwritten");
+    }
+
+    /* Decode a minimal 1x1 greyscale JPEG (value 0x80) and a 2x1 GIF (red, blue). */
+    {
+        static const unsigned char k_jpeg_1x1[] = {
+            0xff,0xd8,
+            0xff,0xdb,0x00,0x43,0x00,
+            1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1,
+            1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1,
+            0xff,0xc0,0x00,0x0b,0x08,0x00,0x01,0x00,0x01,0x01,0x01,0x11,0x00,
+            0xff,0xc4,0x00,0x14,0x00, 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0x00,
+            0xff,0xc4,0x00,0x14,0x10, 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0x00,
+            0xff,0xda,0x00,0x08,0x01,0x01,0x00,0x00,0x3f,0x00,
+            0x3f,
+            0xff,0xd9
+        };
+        static const unsigned char k_gif_2x1[] = {
+            'G','I','F','8','9','a',
+            2,0, 1,0, 0x80,0,0,
+            0xff,0x00,0x00, 0x00,0x00,0xff,
+            0x2c, 0,0, 0,0, 2,0, 1,0, 0,
+            2, 2, 0x44,0x0a, 0, 0x3b
+        };
+        const char *jpeg_path = "/tmp/paint-selftest.jpg";
+        const char *gif_path = "/tmp/paint-selftest.gif";
+
+        probe = fopen(jpeg_path, "wb");
+        if (probe == 0 || fwrite(k_jpeg_1x1, 1, sizeof(k_jpeg_1x1), probe) != sizeof(k_jpeg_1x1))
+        {
+            if (probe != 0) fclose(probe);
+            free(reference);
+            sx_bitmap_destroy(&g_doc);
+            return paint_selftest_fail("jpeg setup");
+        }
+        fclose(probe);
+        if (paint_load_image(jpeg_path) != 0 || doc_w() != 1 || doc_h() != 1 ||
+            g_doc.pixels[0] != SXGUI_RGB(0x80, 0x80, 0x80))
+        {
+            (void)remove(jpeg_path);
+            free(reference);
+            sx_bitmap_destroy(&g_doc);
+            return paint_selftest_fail("jpeg load");
+        }
+        (void)remove(jpeg_path);
+
+        probe = fopen(gif_path, "wb");
+        if (probe == 0 || fwrite(k_gif_2x1, 1, sizeof(k_gif_2x1), probe) != sizeof(k_gif_2x1))
+        {
+            if (probe != 0) fclose(probe);
+            free(reference);
+            sx_bitmap_destroy(&g_doc);
+            return paint_selftest_fail("gif setup");
+        }
+        fclose(probe);
+        if (paint_load_image(gif_path) != 0 || doc_w() != 2 || doc_h() != 1 ||
+            g_doc.pixels[0] != SXGUI_RGB(0xFF, 0x00, 0x00) ||
+            g_doc.pixels[1] != SXGUI_RGB(0x00, 0x00, 0xFF))
+        {
+            (void)remove(gif_path);
+            free(reference);
+            sx_bitmap_destroy(&g_doc);
+            return paint_selftest_fail("gif load");
+        }
+        (void)remove(gif_path);
+
+        /* Re-load the 16x16 PNG so the small-save round-trip below keeps testing it. */
+        if (paint_load_image("/system/selftests/paint-test.png") != 0)
+        {
+            free(reference);
+            sx_bitmap_destroy(&g_doc);
+            return paint_selftest_fail("png reload");
+        }
     }
 
     /* Saving keeps the opened size: 16x16 out, 16x16 back, same pixels. */
