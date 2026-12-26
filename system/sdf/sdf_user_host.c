@@ -64,7 +64,7 @@ struct sdf_device {
         void* view;
     } dma_slots[IUD_MAX_DMA_BUFS];
     void* fw_bufs[IUD_MAX_FW_BUFS];
-    uint8_t drv_ctx[1024];
+    _Alignas(16) uint8_t drv_ctx[1024];
 };
 
 static struct sdf_device g_dev;

@@ -115,6 +115,11 @@ struct sdf_test_host {
     /* Instance state. */
     bool started;
     bool retained_on_failed_quiesce;
+#if defined(__cplusplus)
+    alignas(16)
+#else
+    _Alignas(16)
+#endif
     uint8_t drv_ctx[1024];
 };
 

@@ -59,6 +59,15 @@ void count_callback(Request& request, Status, size_t) {
 }
 
 bool test_dma_context(const pci::DeviceInfo& device) {
+    // Prime any one-time per-bus IOMMU structures (such as VT-d's lazily
+    // allocated bus context table) before measuring per-cycle page leaks.
+    {
+        dma::Context prime;
+        if (!prime.initialize(device)) {
+            return selftest_fail("prime dma::Context::initialize failed");
+        }
+        prime.shutdown(true);
+    }
     const uint64_t free_pages = memory::free_page_count();
     dma::Context ctx;
     if (!ctx.initialize(device)) {

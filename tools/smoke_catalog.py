@@ -418,8 +418,8 @@ SCENARIOS: dict[str, Scenario] = {
         180.0,
         boot_options="lifecycle-selftest=rtl8139",
     ),
-    # The same with AMD-Vi translating: every start creates the card's
-    # domain and every stop destroys it.
+    # The same with AMD-Vi / Intel VT-d translating: every start creates the
+    # card's domain and every stop destroys it.
     "lifecycle-rtl8139-iommu": _qemu_scenario(
         "netsmoke",
         "NET SMOKE PASS",
@@ -427,6 +427,15 @@ SCENARIOS: dict[str, Scenario] = {
         "RTL8139 start and stop with AMD-Vi: the card's domain comes and goes with it, then the network works",
         180.0,
         iommu="amd",
+        boot_options="iommu lifecycle-selftest=rtl8139",
+    ),
+    "lifecycle-rtl8139-iommu-intel": _qemu_scenario(
+        "netsmoke",
+        "NET SMOKE PASS",
+        "lifecycle: selftest failed",
+        "RTL8139 start and stop with Intel VT-d: the card's domain comes and goes with it, then the network works",
+        180.0,
+        iommu="intel",
         boot_options="iommu lifecycle-selftest=rtl8139",
     ),
     # D4: bus-DMA contracts (constraints, bounce/SG mapping, failed-quiesce
@@ -447,6 +456,15 @@ SCENARIOS: dict[str, Scenario] = {
         "D4 bus-DMA and async I/O contracts with AMD-Vi translating: per-device IOVA domain and request draining",
         180.0,
         iommu="amd",
+        boot_options="iommu dma-io-selftest",
+    ),
+    "dma-io-iommu-intel": _qemu_scenario(
+        "netsmoke",
+        "NET SMOKE PASS",
+        "dma-io: selftest failed",
+        "D4 bus-DMA and async I/O contracts with Intel VT-d translating: per-device IOVA domain and request draining",
+        180.0,
+        iommu="intel",
         boot_options="iommu dma-io-selftest",
     ),
     # F2: RTL8139 SDF driver running as an Isolated Userland Driver (IUD)

@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib.util
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -379,6 +381,29 @@ def main() -> int:
     ):
         ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     subprocess.run(["bash", "-n", str(root / "tools" / "build-user.sh")], check=True)
+
+    # IOMMU backend parity: every AMD-Vi smoke scenario must have an Intel VT-d
+    # counterpart exercising the same command and boot options (and vice versa)
+    # so regressions do not drift between IOMMU backends.
+    spec = importlib.util.spec_from_file_location("smoke_catalog", root / "tools" / "smoke_catalog.py")
+    assert spec is not None and spec.loader is not None
+    catalog_mod = importlib.util.module_from_spec(spec)
+    sys.modules["smoke_catalog"] = catalog_mod
+    spec.loader.exec_module(catalog_mod)
+    amd_keys = {
+        (sc.command, sc.boot_options): name
+        for name, sc in catalog_mod.SCENARIOS.items()
+        if sc.iommu == "amd"
+    }
+    intel_keys = {
+        (sc.command, sc.boot_options): name
+        for name, sc in catalog_mod.SCENARIOS.items()
+        if sc.iommu == "intel"
+    }
+    missing_intel = [name for key, name in amd_keys.items() if key not in intel_keys]
+    missing_amd = [name for key, name in intel_keys.items() if key not in amd_keys]
+    assert not missing_intel, f"AMD-Vi scenarios missing an Intel VT-d counterpart: {sorted(missing_intel)}"
+    assert not missing_amd, f"Intel VT-d scenarios missing an AMD-Vi counterpart: {sorted(missing_amd)}"
 
     result = subprocess.run(
         ["python3", str(root / "tools" / "smoke_catalog.py"), "smoke", "--field", "success"],

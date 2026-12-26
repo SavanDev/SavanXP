@@ -1706,6 +1706,47 @@ target_compile_options(savanxp-pnp-test PRIVATE -O1 -Wall -Wextra -Werror)
 set_target_properties(savanxp-pnp-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
 add_test(NAME pnp-test COMMAND savanxp-pnp-test)
 
+# Run ASan + UBSan (with fatal undefined-behavior checks) on kernel, IOMMU,
+# DMA, lifecycle, PnP and SDF host tests whenever the host toolchain links them.
+include(CheckCXXSourceCompiles)
+set(SAVANXP_SAVED_TRY_COMPILE_TYPE "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
+set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+set(CMAKE_REQUIRED_FLAGS -fsanitize=address,undefined -fno-sanitize-recover=all)
+set(CMAKE_REQUIRED_LINK_OPTIONS -fsanitize=address,undefined)
+check_c_source_compiles("int main(void) { return 0; }" SAVANXP_HOST_LINKS_ASAN_UBSAN_C)
+check_cxx_source_compiles("int main() { return 0; }" SAVANXP_HOST_LINKS_ASAN_UBSAN_CXX)
+unset(CMAKE_REQUIRED_FLAGS)
+unset(CMAKE_REQUIRED_LINK_OPTIONS)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE "${SAVANXP_SAVED_TRY_COMPILE_TYPE}")
+if(SAVANXP_HOST_LINKS_ASAN_UBSAN_C)
+    foreach(test_target
+            savanxp-sdf-rtl8139-test
+            savanxp-sdf-f4-test
+            savanxp-sdf-qualification-test)
+        target_compile_options(${test_target} PRIVATE
+            -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+        target_link_options(${test_target} PRIVATE -fsanitize=address,undefined)
+    endforeach()
+endif()
+if(SAVANXP_HOST_LINKS_ASAN_UBSAN_CXX)
+    foreach(test_target
+            savanxp-acpi-tables-test
+            savanxp-lock-rank-test
+            savanxp-iommu-tables-test
+            savanxp-amd-vi-tables-test
+            savanxp-vt-d-tables-test
+            savanxp-physical-memory-test
+            savanxp-device-inventory-test
+            savanxp-lifecycle-test
+            savanxp-dma-test
+            savanxp-io-request-test
+            savanxp-pnp-test)
+        target_compile_options(${test_target} PRIVATE
+            -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+        target_link_options(${test_target} PRIVATE -fsanitize=address,undefined)
+    endforeach()
+endif()
+
 add_test(NAME audio-wav-test COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_SOURCE_DIR}/tests/host/audio_wav_test.py")
 

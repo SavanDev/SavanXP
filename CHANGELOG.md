@@ -27,7 +27,7 @@ changes not released yet; each released version has its own file in
   let confined USB IUDs claim unclaimed interfaces and run control/bulk/interrupt transfers. Host test `sdf-f4-test`.
 - **Intel VT-d IOMMU driver (`vt_d::`, M5):** drives Intel DMAR units with 39/48-bit second-level page tables,
   per-device domains, queued invalidation, fault recording and interrupt remapping (`iommu::format_msi`,
-  `iommu::format_ioapic_rte`). Host test `vt-d-tables-test`; scenarios `iommu-intel-on`, `iommu-rtl8139-fault-intel`, `iud-rtl8139-confined-intel`.
+  `iommu::format_ioapic_rte`). Host test `vt-d-tables-test`; scenarios `iommu-intel-on`, `iommu-rtl8139-fault-intel`, `lifecycle-rtl8139-iommu-intel`, `dma-io-iommu-intel`, `iud-rtl8139-confined-intel`.
 - **IUD supervision, containment and automatic recovery (F3):** `driverd` launches hosts under an unprivileged identity,
   restarts crashed or faulted IUD hosts with exponential backoff and gives up after 5 rapid failures
   (`SXN_DEVICE_REASON_HOST_GAVE_UP`); the kernel enforces a 500 ms masked-INTx deadline (`iud::tick`) and contains
@@ -40,7 +40,7 @@ changes not released yet; each released version has its own file in
   rewritten as the first SDF driver (`drivers/rtl8139/rtl8139_sdf.c`) and legacy `kernel/rtl8139.cpp` is removed.
 - **Common bus-DMA and asynchronous I/O request contracts (`dma::`, `io::`, D4):** drivers allocate and map DMA buffers
   with address/alignment/boundary constraints, optional per-device IOMMU IOVA domains, and failed-quiesce retention (RTL8139
-  migrated first); `io::Queue` tracks `Holder::request`/`callback` references with strictly-once completion and draining stops (`lifecycle::request_stop_wait`). Scenarios `dma-io-smoke`, `dma-io-iommu`.
+  migrated first); `io::Queue` tracks `Holder::request`/`callback` references with strictly-once completion and draining stops (`lifecycle::request_stop_wait`). Scenarios `dma-io-smoke`, `dma-io-iommu`, `dma-io-iommu-intel`.
 - **Win32 programs built with Visual Studio 2015 or later find their C runtime:** SSW's own `ucrtbase.dll`,
   `vcruntime140.dll` and `msvcp140.dll`, the `api-ms-win-crt-*` names resolved by the loader, and SEH4
   (`_except_handler4_common`). No redistributable needed; the `ucrt.exe` fixture. See [`WIN32.md`](docs/userland/WIN32.md#the-c-runtimes).
