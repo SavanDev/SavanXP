@@ -28,6 +28,9 @@ struct Device {
     // per successful open, including a failed handle installation, not per dup.
     int (*open_state)(Device& device, const cred::Credentials& who, uint64_t& state) = nullptr;
     void (*close_state)(uint64_t state) = nullptr;
+    // Optional hardware inventory instance id of the backing PCI controller
+    // so open handles take lifecycle::Holder::handle references (D5).
+    uint32_t (*backing_pci_id)() = nullptr;
 };
 
 void initialize();

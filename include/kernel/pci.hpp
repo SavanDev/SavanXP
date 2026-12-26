@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "kernel/pci_rules.hpp"
+
 namespace pci {
 
 struct DeviceInfo {
@@ -56,6 +58,15 @@ bool bar_info(const DeviceInfo& device, uint8_t bar_index, BarInfo& info);
 bool find_vendor_capability(const DeviceInfo& device, uint8_t cfg_type, VendorCapabilityInfo& info);
 // Locate a standard PCI capability by id (e.g. 0x11 MSI-X); returns its config-space offset.
 bool find_capability(const DeviceInfo& device, uint8_t cap_id, uint8_t& cap_offset);
+// Decodes the function's MSI-X capability (0x11) if present.
+bool msix_layout(const DeviceInfo& device, pci_rules::MsixLayout& out);
+// Collects host-owned PCI capability ranges (PM, MSI, PCIe, MSI-X, AF) that
+// an IUD must not write through filtered config-space access.
+size_t protected_cap_ranges(const DeviceInfo& device, pci_rules::ProtectedCapRange* out, size_t capacity);
+// Issues PCIe or PCI AF Function-Level Reset if the function advertises FLR,
+// saving and restoring BARs/config state while leaving bus mastering disabled
+// and INTx masked. Returns true if FLR ran, false if unsupported.
+bool function_level_reset(const DeviceInfo& device);
 uint8_t read_config_u8(uint8_t bus, uint8_t slot, uint8_t function, uint8_t offset);
 uint16_t read_config_u16(uint8_t bus, uint8_t slot, uint8_t function, uint8_t offset);
 uint32_t read_config_u32(uint8_t bus, uint8_t slot, uint8_t function, uint8_t offset);

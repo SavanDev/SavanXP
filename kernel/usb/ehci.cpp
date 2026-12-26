@@ -24,6 +24,7 @@
 #include "arch/cpu.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/pnp.hpp"
 #include "kernel/lifecycle.hpp"
 #include "kernel/lifecycle_selftest.hpp"
 #include "kernel/pci.hpp"
@@ -875,10 +876,6 @@ constexpr unsigned kStartStages = 5;
 constexpr uint8_t kPciCommandOffset = 0x04;
 constexpr uint16_t kPciCommandBusMaster = 1u << 2;
 
-bool is_ehci(const pci::DeviceInfo& info) {
-    return info.class_code == hc::kClassSerialBus && info.subclass == hc::kSubclassUsb &&
-        info.prog_if == hc::kProgIfEhci;
-}
 
 Controller* started_at(const pci::DeviceInfo& info) {
     for (Controller& controller : g_controllers) {
@@ -1218,20 +1215,29 @@ bool idle(const pci::DeviceInfo& info) {
     return started_at(info) == nullptr;
 }
 
-// The nth EHCI function no other driver holds, in PCI scan order.
-bool find_controller(size_t nth, pci::DeviceInfo& found) {
-    if (!pci::ready()) {
-        return false;
+bool remove(const pci::DeviceInfo& info) {
+    Controller* controller = started_at(info);
+    if (controller == nullptr || !controller->started) {
+        return true;
     }
-    for (size_t index = 0; index < pci::device_count(); ++index) {
-        pci::DeviceInfo info = {};
-        if (pci::device_info(index, info) && is_ehci(info) && inventory::pci_available(info, kDriverName)) {
-            if (nth == 0) {
-                found = info;
-                return true;
-            }
-            --nth;
+    controller->acquired.unwind();
+    controller->started = false;
+    controller->in_use = false;
+    return true;
+}
+
+// The nth EHCI function matched by central PnP and held by no other driver.
+bool find_controller(size_t nth, pci::DeviceInfo& found) {
+    size_t from = 0;
+    size_t index = 0;
+    pci::DeviceInfo info = {};
+    while (pnp::find_pci_device(kDriverName, from, info, index)) {
+        from = index + 1;
+        if (nth == 0) {
+            found = info;
+            return true;
         }
+        --nth;
     }
     return false;
 }
@@ -1275,18 +1281,20 @@ const lifecycle::Subject kSubject = {
     &idle,
     nullptr,
     &recover,
+    &remove,
 };
 
 } // namespace
 
-// Every EHCI function no other driver holds, started in PCI scan order and
-// added to hc.cpp's table under its slot's index.
+// Every EHCI function matched by central PnP and held by no other driver.
 size_t start() {
     size_t started = 0;
-    for (size_t index = 0; index < pci::device_count(); ++index) {
-        pci::DeviceInfo info = {};
-        if (!pci::device_info(index, info) || !is_ehci(info) || !inventory::pci_available(info, kDriverName) ||
-            !start_controller(info)) {
+    size_t from = 0;
+    size_t index = 0;
+    pci::DeviceInfo info = {};
+    while (pnp::find_pci_device(kDriverName, from, info, index)) {
+        from = index + 1;
+        if (!start_controller(info)) {
             continue;
         }
         Controller* controller = started_at(info);

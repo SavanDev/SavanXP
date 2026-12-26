@@ -337,10 +337,11 @@ bool forget_disk(size_t index) {
             continue;
         }
         if (is_root_mount(mount) || strcmp(mounted.mount_point, fs::kBootMountPoint) == 0 ||
-            fs::release(mount, &vfs::is_held) != 0) {
+            fs::release(mount, &vfs::is_held, /*device_gone=*/true) != 0) {
             return false;
         }
-        console::printf("storage: %s released, its disk is gone\n", mounted.mount_point);
+        console::printf("storage: %s released (%s), its disk is gone (detached without sync)\n",
+            mounted.mount_point, mounted.driver_name != nullptr ? mounted.driver_name : "?");
     }
     if (!partition::drop(index) || !block::unregister_device(index)) {
         return false;

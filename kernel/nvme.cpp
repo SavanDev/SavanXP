@@ -27,6 +27,7 @@
 #include "arch/cpu.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/pnp.hpp"
 #include "kernel/lifecycle.hpp"
 #include "kernel/lifecycle_selftest.hpp"
 #include "kernel/pci.hpp"
@@ -39,9 +40,6 @@ namespace {
 
 // PCI class of an NVMe controller: mass storage, non-volatile memory, NVM
 // Express programming interface.
-constexpr uint8_t kClassMassStorage = 0x01;
-constexpr uint8_t kSubclassNvm = 0x08;
-constexpr uint8_t kProgIfNvme = 0x02;
 constexpr uint8_t kBarIndex = 0;
 
 constexpr uint8_t kPciCommandOffset = 0x04;
@@ -986,25 +984,31 @@ bool idle(const pci::DeviceInfo& device) {
     return controller_of(device) == nullptr;
 }
 
-bool is_nvme(const pci::DeviceInfo& info) {
-    return info.class_code == kClassMassStorage && info.subclass == kSubclassNvm && info.prog_if == kProgIfNvme;
+bool remove(const pci::DeviceInfo& device) {
+    Controller* controller = controller_of(device);
+    if (controller == nullptr || !controller->started) {
+        return true;
+    }
+    controller->failed = true;
+    controller->acquired.unwind();
+    controller->disk_count = 0;
+    controller->started = false;
+    controller->in_use = false;
+    return true;
 }
 
-// The nth NVMe function no other driver holds, in PCI scan order.
+// The nth NVMe function matched by central PnP and held by no other driver.
 bool find_controller(size_t nth, pci::DeviceInfo& found) {
-    if (!pci::ready()) {
-        return false;
-    }
-    const size_t count = pci::device_count();
-    for (size_t index = 0; index < count; ++index) {
-        pci::DeviceInfo info = {};
-        if (pci::device_info(index, info) && is_nvme(info) && inventory::pci_available(info, kDriverName)) {
-            if (nth == 0) {
-                found = info;
-                return true;
-            }
-            --nth;
+    size_t from = 0;
+    size_t index = 0;
+    pci::DeviceInfo info = {};
+    while (pnp::find_pci_device(kDriverName, from, info, index)) {
+        from = index + 1;
+        if (nth == 0) {
+            found = info;
+            return true;
         }
+        --nth;
     }
     return false;
 }
@@ -1034,19 +1038,18 @@ const lifecycle::Subject kSubject = {
     &idle,
     nullptr,
     &recover,
+    &remove,
 };
 
-// Every NVMe function no other driver holds, each started and its namespaces
-// registered, in PCI scan order.
+// Every NVMe function matched by central PnP and held by no other driver,
+// each started and its namespaces registered, in PCI scan order.
 void enumerate() {
-    if (!pci::ready()) {
-        return;
-    }
-    const size_t count = pci::device_count();
-    for (size_t index = 0; index < count; ++index) {
-        pci::DeviceInfo info = {};
-        if (!pci::device_info(index, info) || !is_nvme(info) || !inventory::pci_available(info, kDriverName) ||
-            !start(info)) {
+    size_t from = 0;
+    size_t index = 0;
+    pci::DeviceInfo info = {};
+    while (pnp::find_pci_device(kDriverName, from, info, index)) {
+        from = index + 1;
+        if (!start(info)) {
             continue;
         }
         // block:: holds the controller and its namespaces for good.
@@ -1054,7 +1057,9 @@ void enumerate() {
         Controller& controller = *controller_of(info);
         for (size_t disk_index = 0; disk_index < controller.disk_count; ++disk_index) {
             Disk& disk = controller.disks[disk_index];
-            (void)block::register_device(kOps, &disk, disk.sector_count, g_writable, disk.name, &disk.identity);
+            const size_t block_idx = block::register_device(kOps, &disk, disk.sector_count, g_writable, disk.name,
+                &disk.identity);
+            block::set_pci_id(block_idx, inventory::pci_id(info.bus, info.slot, info.function));
             console::printf("nvme: %s namespace %u, %u sectors, \"%s\" serial \"%s\"%s\n", disk.name,
                 static_cast<unsigned>(disk.nsid), static_cast<unsigned>(disk.sector_count),
                 disk.identity.model, disk.identity.serial, g_writable ? "" : ", read-only");

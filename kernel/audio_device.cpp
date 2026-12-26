@@ -310,6 +310,7 @@ bool initialize() {
     g_audio_device.write = audio_write;
     g_audio_device.ioctl = audio_ioctl;
     g_audio_device.close_access = audio_close;
+    g_audio_device.backing_pci_id = audio::backing_pci_id;
     return device::register_node("/dev/audio0", &g_audio_device, true);
 }
 

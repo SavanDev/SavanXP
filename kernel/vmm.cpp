@@ -1186,10 +1186,19 @@ bool map_section_view(VmSpace& space, object::SectionObject& section, uint32_t a
     }
 
     for (uint64_t page_index = 0; page_index < section.page_count; ++page_index) {
+        // Excluded pages in an external MMIO section (such as MSI-X table/PBA
+        // pages inside an IUD BAR) carry 0 and stay unmapped so userland
+        // cannot tamper with kernel-owned interrupt tables.
+        if (section.external_memory != 0 && section.physical_pages[page_index] == 0) {
+            continue;
+        }
         const uint64_t virtual_address = base_address + (page_index * memory::kPageSize);
         if (!map_page(space, virtual_address, section.physical_pages[page_index], page_flags)) {
             g_view_failure = 6;
             for (uint64_t rollback = 0; rollback < page_index; ++rollback) {
+                if (section.external_memory != 0 && section.physical_pages[rollback] == 0) {
+                    continue;
+                }
                 (void)unmap_page(space, base_address + (rollback * memory::kPageSize), nullptr);
             }
             // A sibling thread on another core may already have touched the
@@ -1239,14 +1248,20 @@ ViewProtect protect_section_view(VmSpace& space, uint64_t base_address, uint32_t
     if ((access_mask & object::access_execute) == 0) {
         page_flags |= kPageNoExecute;
     }
+    if (view->section != nullptr && view->section->uncached != 0) {
+        page_flags |= kPageCacheDisable | kPageWriteThrough;
+    }
     const uint64_t page_count = view->size_bytes / memory::kPageSize;
     for (uint64_t page_index = 0; page_index < page_count; ++page_index) {
         const uint64_t page = view->base_address + (page_index * memory::kPageSize);
         uint64_t* table = leaf_table(space, page);
         if (table == nullptr) {
-            continue; /* every page of a view is mapped, so its table exists */
+            continue;
         }
         uint64_t& entry = table[pt_index(page)];
+        if ((entry & kPagePresent) == 0) {
+            continue; // keep excluded MMIO pages unmapped
+        }
         entry = (entry & kPageMask) | page_flags | kPagePresent;
         note_user_unmap(space, page);
     }

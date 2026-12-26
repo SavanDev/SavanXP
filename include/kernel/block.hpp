@@ -110,6 +110,12 @@ size_t register_device(
 // nothing else (a mount, a partition) still uses the index.
 bool unregister_device(size_t index);
 
+// Associates a registered block device (or partition) with the hardware
+// inventory instance id of its backing PCI controller, so open file handles
+// on volumes mounted from it take Holder::handle references (D5).
+void set_pci_id(size_t index, uint32_t pci_id);
+uint32_t device_pci_id(size_t index);
+
 // Copies an ATA IDENTIFY string (`word_count` words from `first_word`, two
 // characters per word, high byte first) into `out`, without the padding
 // spaces. Shared by the AHCI and ATA drivers.

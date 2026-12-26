@@ -25,6 +25,8 @@ struct Device {
     // background write failed and the queue for it is stuck (see fail()).
     bool unflushed;
     bool failed;
+    // Hardware inventory instance id of the backing PCI controller (0 if none).
+    uint32_t pci_id;
 };
 
 Device g_devices[kMaxBlockDevices] = {};
@@ -533,6 +535,18 @@ bool unregister_device(size_t index) {
     }
     ++g_generation;
     return true;
+}
+
+void set_pci_id(size_t index, uint32_t pci_id) {
+    Device* device = nullptr;
+    if (device_for_index(index, device)) {
+        device->pci_id = pci_id;
+    }
+}
+
+uint32_t device_pci_id(size_t index) {
+    Device* device = nullptr;
+    return device_for_index(index, device) ? device->pci_id : 0;
 }
 
 size_t probe_all() {

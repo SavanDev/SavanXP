@@ -242,4 +242,9 @@ bool capture_stop() {
     g_capture_active = false;
     return true;
 }
+uint32_t backing_pci_id() {
+    if (g_playback && g_playback->pci_id) return g_playback->pci_id(g_playback->context);
+    if (g_capture && g_capture->pci_id) return g_capture->pci_id(g_capture->context);
+    return 0;
+}
 } // namespace audio

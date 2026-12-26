@@ -11,18 +11,25 @@
 > host controllers on them, a stop refused while a device has holders, and
 > `recover` on every one of them. What it left open moved to the phase that
 > needs it ([where each went](#d3--instance-binding-resources-and-lifecycle)).
-> **D4 core contracts landed 2026-12-25**: bus-DMA (`dma::Context`/`Buffer`/`Mapping`,
-> IOVA allocator, failed-quiesce retention, RTL8139 migrated), async request
-> state machine (`io::Queue`, `io::wait_for_request`, `Holder::request`/`callback`)
-> and draining stop (`lifecycle::request_stop_wait`), with host tests (`dma-test`,
-> `io-request-test`) and QEMU smokes (`dma-io-smoke`, `dma-io-iommu`).
-> **D5 core contracts landed 2026-12-25**: generation-based device change
-> notifications (`pnp::EventRing`, `SXN_SYS_DEVICE_EVENTS`, `sxn_device_events`)
-> and the pure PnP matching / removal rules (`pnp::DriverRegistry`,
-> `pnp::RemovalTracker`, `lifecycle::request_remove`) verified by host test
-> `pnp-test` and `native-test`/`usb-hotplug-smoke`. Wiring `DriverRegistry` into
-> kernel probes, `Subject::remove` into drivers, and `Holder::handle` into VFS
-> and device opens remains open.
+> **D4 core contracts landed 2026-12-25 (AC'97 migrated 2026-12-26)**: bus-DMA
+> (`dma::Context`/`Buffer`/`Mapping`, IOVA allocator, failed-quiesce retention;
+> RTL8139 and AC'97 migrated), async request state machine (`io::Queue`,
+> `io::wait_for_request`, `Holder::request`/`callback`) and draining stop
+> (`lifecycle::request_stop_wait`), with host tests (`dma-test`,
+> `io-request-test`) and QEMU smokes (`dma-io-smoke`, `dma-io-iommu`,
+> `dma-io-iommu-intel`, `lifecycle-ac97`, `ac97-stream`).
+> **D5 core contracts and kernel wiring landed 2026-12-25/26**: generation-based
+> device change notifications (`pnp::EventRing`, `SXN_SYS_DEVICE_EVENTS`,
+> `sxn_device_events`), central PCI matching (`pnp::DriverRegistry` wired into
+> all 17 kernel PCI probes via `kernel/pnp.cpp`), surprise removal
+> (`Subject::remove` implemented across all 16 lifecycle drivers and exercised
+> by `lifecycle-selftest`), `Holder::handle` reference tracking on open VFS
+> volume files and `/dev/audio0` + `/dev/gpu0`, and device-gone volume teardown
+> (`fs::release(..., device_gone=true)` in `storage::forget_disk` so removed
+> SxFS/FAT media detaches without requiring a write once handles close).
+> Verified by `pnp-test`, `fs-registry-test`, `native-test`, `lifecycle-*`, and
+> `usb-hotplug-smoke`. Extended mounted-volume hotplug soak under load remains
+> open.
 > **D6 management actions landed 2026-12-25**: privileged `SXN_SYS_DEVICE_MANAGE`
 > (`sxn_device_manage`: rescan, disable, enable, restart, eject) enforcing system
 > credentials, boot-path protection, and holder checks via `lifecycle::control_device`,
@@ -337,7 +344,7 @@ Unavailable operations have explicit capability/reason results.
   `build_segments`, per-domain `dma::IovaSpace`, `dma::Context` with optional
   per-device IOMMU isolation, bounce-buffer `map_buffer`/`unmap_buffer`,
   `dma::sync` barriers below driver code, and `shutdown(false)` retaining DMA
-  memory when quiesce fails. RTL8139 is the first driver on `dma::Context`;
+  memory when quiesce fails. RTL8139 and AC'97 are migrated onto `dma::Context`;
   host test `dma-test`.
 - **Async I/O requests and draining stop (`include/kernel/io_request.hpp`,
   `io_wait.hpp`):** `io::Queue` and `io::Request` guarantee strictly-once
@@ -388,21 +395,23 @@ tests retain their guarantees.
 
 ## D5 — general Plug and Play and safe removal
 
-**Core rules and event ring landed 2026-12-25; kernel probe and VFS handle wiring remains open.**
-- **Pure PnP rules (`include/kernel/pnp_rules.hpp`, `kernel/pnp_rules.cpp`):**
-  `pnp::DriverRegistry` (specificity matching with tie refusal) and
-  `pnp::RemovalTracker` (orderly vs surprise removal state machine) are
-  implemented and unit-tested in `pnp-test`, alongside
-  `lifecycle::request_remove` and `inventory::pci_removed`. Kernel driver
-  probes do not yet instantiate `DriverRegistry`, no driver defines
-  `Subject::remove` yet, and VFS/device opens do not yet take
-  `lifecycle::Holder::handle`.
+**Core rules, event ring, central PCI binding, `Subject::remove`, `Holder::handle` and device-gone volume teardown landed 2026-12-25/26.**
+- **Central PnP matching and surprise removal (`include/kernel/pnp.hpp`, `pnp_rules.hpp`, `kernel/pnp.cpp`):**
+  `pnp::DriverRegistry` (specificity matching including subsystem IDs, with tie
+  refusal) is instantiated at boot and wired into all 17 kernel PCI driver probes.
+  `Subject::remove` (surprise removal without touching absent hardware) is wired
+  across all 16 lifecycle drivers and exercised by `lifecycle-selftest`.
+- **Open-handle tracking and device-gone volume teardown:**
+  Opening VFS files on PCI-backed volumes (via `block::set_pci_id` /
+  `vfs::mount_of_node`) or `/dev/audio0` and `/dev/gpu0` takes and drops
+  `lifecycle::Holder::handle` on the backing PCI controller (`nativetest`).
+  `storage::forget_disk()` uses `fs::release(..., device_gone=true)` so a pulled
+  SxFS/SxFS3/FAT medium skips flushing absent hardware while still keeping
+  referenced vnodes alive until closed (`fs-registry-test`).
 - **Generation-based change notifications (`SXN_SYS_DEVICE_EVENTS`, `sxn_device_events`):**
   `pnp::EventRing` records generation-tagged device events with slow-consumer
   overflow detection so callers know when to refresh a full snapshot.
-- **Verified with:** host test `pnp-test` and QEMU smokes `native-test` and
-  `usb-hotplug-smoke`. Kernel probe wiring, `Holder::handle` in VFS/device
-  opens, and extended mounted-volume hotplug soak remain open.
+- **Still open:** extended mounted-volume hotplug soak under CPU load.
 
 From D3 it takes three pieces: `remove` on the lifecycle contracts (the surprise
 removal below, for a driver whose device is gone); holders for handles

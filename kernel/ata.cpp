@@ -4,6 +4,7 @@
 #include "arch/x86/io.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/pnp.hpp"
 #include "kernel/lifecycle.hpp"
 #include "kernel/lifecycle_selftest.hpp"
 #include "kernel/pci.hpp"
@@ -461,9 +462,12 @@ constexpr PortRange kPortRanges[] = {
     {kSecondaryControlBase, 1},
 };
 
-void register_drive(size_t index) {
-    (void)block::register_device(kOps, &g_slots[index], g_slots[index].sector_count,
+void register_drive(size_t index, uint32_t pci_id = 0) {
+    const size_t block_idx = block::register_device(kOps, &g_slots[index], g_slots[index].sector_count,
         /*writable=*/true, kSlotNames[index], &g_slots[index].identity);
+    if (pci_id != 0) {
+        block::set_pci_id(block_idx, pci_id);
+    }
     console::printf("ata: %s %u sectors, \"%s\" serial \"%s\"\n", kSlotNames[index],
         static_cast<unsigned>(g_slots[index].sector_count),
         g_slots[index].identity.model, g_slots[index].identity.serial);
@@ -680,7 +684,17 @@ bool idle(const pci::DeviceInfo&) {
 }
 
 bool find_function(size_t nth, pci::DeviceInfo& found) {
-    return nth == 0 && pci::ready() && find_ide_function(found) && inventory::pci_available(found, kDriverName);
+    return nth == 0 && pci::ready() && find_ide_function(found) &&
+        pnp::pci_matches_driver(found, kDriverName) && inventory::pci_available(found, kDriverName);
+}
+
+bool remove(const pci::DeviceInfo&) {
+    if (!g_started) {
+        return true;
+    }
+    g_acquired.unwind();
+    g_started = false;
+    return true;
 }
 
 // Sector 0 of every drive found, read as block:: would.
@@ -708,6 +722,7 @@ const lifecycle::Subject kSubject = {
     &idle,
     nullptr,
     &recover,
+    &remove,
 };
 
 void enumerate() {
@@ -715,14 +730,16 @@ void enumerate() {
     // takes it and them before they are probed, and its drives registered.
     pci::DeviceInfo ide = {};
     if (find_ide_function(ide)) {
-        if (!inventory::pci_available(ide, kDriverName) || !start(ide)) {
+        if (!pnp::pci_matches_driver(ide, kDriverName) || !inventory::pci_available(ide, kDriverName) ||
+            !start(ide)) {
             return;
         }
         // block:: holds the function and its drives for good.
         (void)inventory::pci_reference(ide, lifecycle::Holder::session);
+        const uint32_t ide_pci_id = inventory::pci_id(ide.bus, ide.slot, ide.function);
         for (size_t index = 0; index < kSlotCount; ++index) {
             if (g_slots[index].sector_count != 0) {
-                register_drive(index);
+                register_drive(index, ide_pci_id);
             }
         }
         return;

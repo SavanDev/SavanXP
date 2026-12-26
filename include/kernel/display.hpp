@@ -68,6 +68,8 @@ struct Backend {
     // It must not allocate, wait or take a lock. Optional: null when the
     // console's buffer is always the one shown.
     void (*emergency_console)();
+    // Optional hardware inventory instance id of the backing PCI GPU (0 for firmware FB).
+    uint32_t (*pci_id)() = nullptr;
 };
 
 // Un driver de display candidato. El core no conoce a ninguno por nombre: cada
@@ -156,5 +158,6 @@ void gpu3d_release_for(uint32_t pid);
 // The bound backend's emergency_console, if it has one. For panic() and the
 // power-off screen.
 void emergency_console();
+uint32_t backing_pci_id();
 
 } // namespace display

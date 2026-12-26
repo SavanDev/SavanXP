@@ -1526,6 +1526,48 @@ bool detach_subtree(const char* path, bool (*referenced)(const Vnode& node)) {
     return true;
 }
 
+size_t mount_of_node(const Vnode& node) {
+    if (!g_ready || (node.backend != Backend::volume && node.volume_driver == nullptr)) {
+        return fs::kInvalidMount;
+    }
+    const char* parts[kMaxNormalizedPathComponents] = {};
+    size_t depth = 0;
+    const Vnode* cur = &node;
+    while (cur != nullptr && cur->parent >= 0) {
+        if (depth >= kMaxNormalizedPathComponents) {
+            return fs::kInvalidMount;
+        }
+        parts[depth++] = cur->name != nullptr ? cur->name : "";
+        const int parent = cur->parent;
+        if (parent == 0 || static_cast<size_t>(parent) >= g_node_count) {
+            break;
+        }
+        cur = &g_nodes[parent].vnode;
+    }
+    PathBuffer path;
+    if (path == nullptr) {
+        return fs::kInvalidMount;
+    }
+    size_t pos = 0;
+    if (depth == 0) {
+        path[pos++] = '/';
+        path[pos] = '\0';
+        return fs::owner_of(path);
+    }
+    for (size_t i = depth; i > 0; --i) {
+        const char* comp = parts[i - 1];
+        const size_t len = strlen(comp);
+        if (pos + 1 + len >= path.capacity()) {
+            return fs::kInvalidMount;
+        }
+        path[pos++] = '/';
+        memcpy(path + pos, comp, len);
+        pos += len;
+    }
+    path[pos] = '\0';
+    return fs::owner_of(path);
+}
+
 static Vnode* do_mkdir(const cred::Credentials& who, const char* path, uint16_t permissions) {
     g_last_error = SX_ENOENT;
     if (!g_ready || path == nullptr || *path == '\0') {

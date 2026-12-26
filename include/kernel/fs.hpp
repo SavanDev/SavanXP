@@ -269,12 +269,14 @@ bool attach(size_t mount_index, bool read_only = false);
 // could only bring up that way (a device that refuses writes, a recovery
 // that could not be persisted).
 bool read_only(size_t mount_index);
-// Detaches the volume from the VFS and releases it: synced, its tree gone
-// from the VFS (vfs::detach_subtree), the driver's state freed, the slot
-// free. 0; -EBUSY when `referenced` says a node of it is still held (an open
-// file, a mapped program), and nothing changes; -EINVAL for "/" or a driver
-// without unmount; -EIO if the sync failed.
-int release(size_t mount_index, bool (*referenced)(const vfs::Vnode& node));
+// Detaches the volume from the VFS and releases it: synced (unless
+// `device_gone` is true, for surprise-removed media whose backing disk is
+// absent and cannot be flushed), its tree gone from the VFS
+// (vfs::detach_subtree), the driver's state freed, the slot free. 0; -EBUSY
+// when `referenced` says a node of it is still held (an open file, a mapped
+// program), and nothing changes; -EINVAL for "/" or a driver without unmount;
+// -EIO if the sync failed.
+int release(size_t mount_index, bool (*referenced)(const vfs::Vnode& node), bool device_gone = false);
 // Bumps on every mount and release.
 uint32_t generation();
 

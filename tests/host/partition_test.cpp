@@ -69,6 +69,7 @@ struct Device {
     uint8_t* image;
     const block::DeviceOps* ops;
     void* context;
+    uint32_t pci_id;
 };
 
 Device g_devices[kMaxDevices] = {};
@@ -770,6 +771,16 @@ bool register_driver(const Driver&) {
 
 size_t probe_all() {
     return g_device_count;
+}
+
+void set_pci_id(size_t index, uint32_t pci_id) {
+    if (index < g_device_count && g_devices[index].present) {
+        g_devices[index].pci_id = pci_id;
+    }
+}
+
+uint32_t device_pci_id(size_t index) {
+    return (index < g_device_count && g_devices[index].present) ? g_devices[index].pci_id : 0u;
 }
 
 } // namespace block

@@ -6,6 +6,7 @@
 #include "kernel/audio.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/pnp.hpp"
 #include "kernel/lifecycle.hpp"
 #include "kernel/lifecycle_selftest.hpp"
 #include "kernel/process.hpp"
@@ -14,8 +15,6 @@
 
 namespace {
 
-constexpr uint16_t kVirtioSoundModernDevice = 0x1059u;
-constexpr uint16_t kVirtioSoundSubsystemDevice = 25u;
 constexpr uint16_t kVirtioSoundControlQueue = 0;
 constexpr uint16_t kVirtioSoundEventQueue = 1;
 constexpr uint16_t kVirtioSoundTxQueue = 2;
@@ -721,6 +720,10 @@ const audio::Backend g_backend = {
     .capture_read_period = [](void*, void* b, uint32_t n) { return vs_capture_read_period(b,n); },
     .capture_stop = [](void*) { vs_capture_stop(); },
     .capture_available = [](void*) { return vs_capture_available(); },
+    .pci_id = [](void*) -> uint32_t {
+        return g_ready ? inventory::pci_id(g_device.pci_device.bus, g_device.pci_device.slot,
+            g_device.pci_device.function) : 0u;
+    },
 };
 
 /* ---- start and stop (docs/kernel/DRIVER_LIFECYCLE.md) --------------------- */
@@ -769,20 +772,10 @@ void reset_state() {
     reset_stream_state(g_capture);
 }
 
-// The first virtio-sound no other driver holds.
+// The first virtio-sound matched by central PnP and held by no other driver.
 bool find_device(pci::DeviceInfo& found) {
-    size_t from = 0;
     size_t index = 0;
-    pci::DeviceInfo candidate = {};
-    while (pci::ready() && virtio_pci::find_modern_device_from(from, kVirtioSoundModernDevice,
-               kVirtioSoundSubsystemDevice, candidate, index)) {
-        if (inventory::pci_available(candidate, kDriverName)) {
-            found = candidate;
-            return true;
-        }
-        from = index + 1;
-    }
-    return false;
+    return pnp::find_pci_device(kDriverName, 0, found, index);
 }
 
 // The transport, the features, the four queues, DRIVER_OK, an output stream
@@ -997,6 +990,17 @@ bool subject_idle(const pci::DeviceInfo&) {
     return idle();
 }
 
+bool subject_remove(const pci::DeviceInfo&) {
+    if (!g_started) {
+        return true;
+    }
+    g_ready = false;
+    g_acquired.unwind();
+    g_started = false;
+    reset_state();
+    return true;
+}
+
 const lifecycle::Subject kSubject = {
     kDriverName,
     kStartStages,
@@ -1007,6 +1011,7 @@ const lifecycle::Subject kSubject = {
     &subject_idle,
     nullptr,
     &recover,
+    &subject_remove,
 };
 
 } // namespace

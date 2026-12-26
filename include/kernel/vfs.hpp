@@ -217,6 +217,10 @@ void unpublish_device(Vnode& node);
 // predicate is how the caller proves nobody does.
 bool detach_subtree(const char* path, bool (*referenced)(const Vnode& node));
 
+// Returns the mount index in fs:: that owns `node`, or fs::kInvalidMount for
+// in-memory/device nodes.
+size_t mount_of_node(const Vnode& node);
+
 Vnode* install_volume_file(const char* path, const fs::Driver& driver, void* data, size_t size, bool writable);
 // What a driver's lookup (fs::Driver::lookup) publishes: the entry `name` of
 // `directory`, of `type`, with no path to walk. A directory is published

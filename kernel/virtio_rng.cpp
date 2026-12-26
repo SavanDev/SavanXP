@@ -7,6 +7,7 @@
 #include "kernel/inventory.hpp"
 #include "kernel/lifecycle.hpp"
 #include "kernel/lifecycle_selftest.hpp"
+#include "kernel/pnp.hpp"
 #include "kernel/random.hpp"
 #include "kernel/random_crypto.hpp"
 #include "kernel/string.hpp"
@@ -14,8 +15,6 @@
 
 namespace {
 
-constexpr uint16_t kVirtioRngModernDevice = 0x1044u;
-constexpr uint16_t kVirtioRngSubsystemDevice = 4u;
 constexpr uint16_t kRequestQueue = 0;
 constexpr uint16_t kQueueLimit = 4;
 // One request at a time: 64 bytes is 512 bits, two seeds' worth.
@@ -71,20 +70,10 @@ bool stage_failed(unsigned stage, const char* name) {
     return true;
 }
 
-// The first virtio-rng no other driver holds.
+// The first virtio-rng matched by central PnP and held by no other driver.
 bool find_device(pci::DeviceInfo& found) {
-    size_t from = 0;
     size_t index = 0;
-    pci::DeviceInfo candidate = {};
-    while (pci::ready() && virtio_pci::find_modern_device_from(from, kVirtioRngModernDevice,
-               kVirtioRngSubsystemDevice, candidate, index)) {
-        if (inventory::pci_available(candidate, kDriverName)) {
-            found = candidate;
-            return true;
-        }
-        from = index + 1;
-    }
-    return false;
+    return pnp::find_pci_device(kDriverName, 0, found, index);
 }
 
 // The transport, the features, the request queue, then DRIVER_OK and the
@@ -233,6 +222,19 @@ bool subject_idle(const pci::DeviceInfo&) {
     return idle();
 }
 
+// Surprise removal (D5): stop new work and unwind software state without
+// touching absent hardware registers.
+bool subject_remove(const pci::DeviceInfo&) {
+    if (!g_started) {
+        return true;
+    }
+    g_present = false;
+    g_pending = false;
+    g_acquired.unwind();
+    g_started = false;
+    return true;
+}
+
 const lifecycle::Subject kSubject = {
     kDriverName,
     kStartStages,
@@ -243,6 +245,7 @@ const lifecycle::Subject kSubject = {
     &subject_idle,
     nullptr,
     &recover,
+    &subject_remove,
 };
 
 } // namespace

@@ -9,6 +9,12 @@ int match_score(const MatchRule& rule, const PciIdentity& id) {
     if (rule.device_id != kAnyId && rule.device_id != id.device_id) {
         return 0;
     }
+    if (rule.subsystem_vendor_id != kAnyId && rule.subsystem_vendor_id != id.subsystem_vendor_id) {
+        return 0;
+    }
+    if (rule.subsystem_device_id != kAnyId && rule.subsystem_device_id != id.subsystem_device_id) {
+        return 0;
+    }
     if (rule.class_code != kAnyClass && rule.class_code != id.class_code) {
         return 0;
     }
@@ -18,8 +24,14 @@ int match_score(const MatchRule& rule, const PciIdentity& id) {
     if (rule.prog_if != kAnyClass && rule.prog_if != id.prog_if) {
         return 0;
     }
+    if (rule.vendor_id != kAnyId && rule.device_id != kAnyId && rule.subsystem_device_id != kAnyId) {
+        return 120;
+    }
     if (rule.vendor_id != kAnyId && rule.device_id != kAnyId) {
         return 100;
+    }
+    if (rule.vendor_id != kAnyId && rule.subsystem_device_id != kAnyId) {
+        return 80;
     }
     if (rule.class_code != kAnyClass && rule.subclass != kAnyClass && rule.prog_if != kAnyClass) {
         return 30;

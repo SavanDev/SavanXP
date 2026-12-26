@@ -467,7 +467,7 @@ SectionObject* acquire_file_range_section(
 }
 
 SectionObject* clone_section(const SectionObject& source) {
-    if (!source.in_use) {
+    if (!source.in_use || source.external_memory != 0) {
         return nullptr;
     }
 

@@ -15,6 +15,7 @@
 
 #include <stdio.h>
 
+#include "abi/savanxp_abi.h"
 #include "kernel/block.hpp"
 #include "kernel/fs.hpp"
 #include "kernel/vfs.hpp"
@@ -50,9 +51,18 @@ bool device_info(size_t index, DeviceInfo& info) {
 // --- The VFS calls fs.cpp makes, none of them reached here ------------------
 
 namespace vfs {
+bool g_detach_busy = false;
+int g_last_err = 0;
 bool is_memory_path(const char*) { return false; }
-int last_error() { return 0; }
-bool detach_subtree(const char*, bool (*)(const Vnode&)) { return true; }
+int last_error() { return g_last_err; }
+bool detach_subtree(const char*, bool (*referenced)(const Vnode&)) {
+    if (referenced != nullptr && g_detach_busy) {
+        g_last_err = SX_EBUSY;
+        return false;
+    }
+    g_last_err = 0;
+    return true;
+}
 } // namespace vfs
 
 // --- Fake drivers -----------------------------------------------------------
@@ -91,10 +101,18 @@ fs::VolumeId probe_fat_format(size_t device, const char* mount_point) {
     return device < kDevices && g_fat_format_on[device] ? device : fs::kInvalidVolume;
 }
 
+bool g_sync_ok = true;
+size_t g_sync_calls = 0;
+size_t g_unmount_calls = 0;
+
 bool attach(fs::VolumeId, bool) { return true; }
 fs::Status read(vfs::Vnode&, size_t, void*, size_t) { return fs::Status::ok; }
 void refresh(vfs::Vnode&) {}
-void unmount(fs::VolumeId) {}
+void unmount(fs::VolumeId) { ++g_unmount_calls; }
+bool sync_vol(fs::VolumeId) {
+    ++g_sync_calls;
+    return g_sync_ok;
+}
 
 const fs::Driver kRootDriver = {
     .name = "rootfs",
@@ -116,7 +134,7 @@ const fs::Driver kRootDriver = {
     .replaces_on_rename = false,
     .set_ownership = nullptr,
     .stats = nullptr,
-    .sync = nullptr,
+    .sync = &sync_vol,
     .adopt_owner = nullptr,
 };
 
@@ -220,6 +238,40 @@ void elsewhere_any_driver() {
     check(fs::mount(0, "/mnt/plain") != fs::kInvalidMount && !g_adopt_called, "no owner, no call");
 }
 
+bool dummy_referenced(const vfs::Vnode&) { return true; }
+
+void device_gone_teardown() {
+    // Surprise-removed SxFS volume whose sync() fails on the absent disk:
+    // normal release fails with -EIO; device_gone=true skips sync, still
+    // refuses while a file handle holds a vnode (-EBUSY), and releases once
+    // all handles close.
+    reset(true, false, false, false, false, false);
+    const size_t stick = fs::mount(0, "/mnt/usb");
+    check(stick != fs::kInvalidMount && fs::attach(stick), "mount & attach removable volume");
+
+    g_sync_ok = false;
+    g_sync_calls = 0;
+    g_unmount_calls = 0;
+    vfs::g_detach_busy = false;
+    check(fs::release(stick, &dummy_referenced, /*device_gone=*/false) == -SX_EIO,
+          "normal unmount fails with -EIO when sync fails");
+    check(g_sync_calls == 1 && g_unmount_calls == 0, "normal unmount tried sync and did not unmount");
+
+    // Surprise removal while open file holds vnode: skips sync, returns -EBUSY.
+    vfs::g_detach_busy = true;
+    check(fs::release(stick, &dummy_referenced, /*device_gone=*/true) == -SX_EBUSY,
+          "device_gone unmount still refuses while a vnode is held");
+    check(g_sync_calls == 1 && g_unmount_calls == 0, "device_gone skipped sync and kept volume while busy");
+
+    // Once open handles close, device_gone tears down cleanly without sync.
+    vfs::g_detach_busy = false;
+    check(fs::release(stick, &dummy_referenced, /*device_gone=*/true) == 0,
+          "device_gone unmount succeeds once vnodes are released");
+    check(g_sync_calls == 1 && g_unmount_calls == 1, "unmounted cleanly with no extra sync attempts");
+    check(fs::find("/mnt/usb") == fs::kInvalidMount, "mount slot freed after device_gone release");
+    g_sync_ok = true;
+}
+
 } // namespace
 
 int main() {
@@ -229,6 +281,7 @@ int main() {
     boot_drive_ahead_of_the_system_disk();
     no_system_disk();
     elsewhere_any_driver();
+    device_gone_teardown();
 
     if (g_failures != 0) {
         printf("fs-registry-test: %d failure(s)\n", g_failures);

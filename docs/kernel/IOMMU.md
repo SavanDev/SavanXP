@@ -2,12 +2,16 @@
 
 Status: **phases M1 to M5 of
 [DRIVER_FRAMEWORK_ROADMAP.md](../roadmaps/open/DRIVER_FRAMEWORK_ROADMAP.md#m1--discovery-and-report)
-landed in QEMU; M1, M2 and M4 verified on the Ryzen 5 1600.** The kernel reads the firmware's description of the IOMMU
+landed in QEMU; M1, M2 and M4 verified on the Ryzen 5 1600.** **Policy: IOMMU
+is strictly optional and will never become a mandatory requirement of SavanXP.**
+Every system feature and driver (including IUDs, which run unconfined when no
+IOMMU is active) works without an IOMMU or with translation off. The kernel
+reads the firmware's description of the IOMMU
 at boot and says what it found (M1). With the `iommu` boot option it turns
 AMD-Vi or Intel VT-d on with one identity domain shared by every device, and logs the
 faults the units report (M2/M5). A driver can move its device into a domain of
-its own, where the device reaches only what the driver mapped; the RTL8139
-does (M3). Interrupts are remapped as well: a device or I/O APIC raises only
+its own, where the device reaches only what the driver mapped; the RTL8139 and
+AC'97 do (M3/D4). Interrupts are remapped as well: a device or I/O APIC raises only
 the vectors the kernel gave it (M4/M5). Without the option nothing changes what
 the hardware does.
 
@@ -69,10 +73,11 @@ from that state.
 | `iommu` | AMD-Vi translating: `iommu: AMD-Vi translating, 1 unit, one identity domain` |
 | `noiommu` | Off, whatever else is given: `noiommu` always wins |
 
-The option is opt-in until a target has been verified with it on; it becomes
-the default per target after that. The ISO's **SavanXP (IOMMU on)** entry
-passes it. Both AMD-Vi and Intel VT-d (M5) are driven behind the same `iommu::`
-API.
+IOMMU translation is permanently **optional** — it will never become a hard
+system requirement, and `noiommu` always disables it even when hardware is
+present. The ISO's **SavanXP (IOMMU on)** entry passes `iommu` for machines
+whose firmware exposes a working unit. Both AMD-Vi and Intel VT-d (M5) are
+driven behind the same `iommu::` API.
 
 - **One domain, every device.** The 65536 entries of the device table all
   point at the same four-level page tables, domain 1. Those tables map, to

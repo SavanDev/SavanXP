@@ -249,6 +249,24 @@ bool run_device(const lifecycle::Subject& subject, const pci::DeviceInfo& device
     if (subject.recover != nullptr && !run_recover(subject, device, free_pages)) {
         return false;
     }
+    // D5: exercise surprise removal (Subject::remove) without hardware flush,
+    // verifying zero leaked pages/claims and idle driver state.
+    if (subject.remove != nullptr) {
+        if (!subject.start(device)) {
+            return fail(subject, "D5 start before remove failed");
+        }
+        if (!subject.remove(device)) {
+            return fail(subject, "D5 surprise remove returned false");
+        }
+        if (!nothing_left(subject, device, free_pages, "", SXN_DEVICE_UNBOUND, SXN_DEVICE_REASON_NOT_CLAIMED)) {
+            return fail(subject, "D5 surprise remove left something behind");
+        }
+        // Re-start and clean stop so hardware is left quiet for the class core.
+        if (!subject.start(device) || !subject.stop(device) ||
+            !nothing_left(subject, device, free_pages, "", SXN_DEVICE_UNBOUND, SXN_DEVICE_REASON_NOT_CLAIMED)) {
+            return fail(subject, "D5 restart/stop after remove failed");
+        }
+    }
     // D6: exercise control_device DISABLE -> DISABLE (idempotent) -> ENABLE -> RESTART
     // on non-boot-path PCI devices and verify zero leaked resources afterward.
     const uint32_t cls = inventory::classify_pci(device.class_code, device.subclass, device.prog_if);
@@ -475,11 +493,12 @@ void run_boot_selftest(const char* names, size_t length) {
 }
 
 bool request_remove(const Subject& subject, const pci::DeviceInfo& device) {
-    inventory::pci_removed(device);
+    bool ok = true;
     if (subject.remove != nullptr) {
-        return subject.remove(device);
+        ok = subject.remove(device);
     }
-    return true;
+    inventory::pci_removed(device);
+    return ok;
 }
 
 const Subject* find_subject(const char* driver) {

@@ -53,6 +53,33 @@ void test_central_binding() {
     pnp::PciIdentity tied = {0x1234, 0x5678, 0x00, 0x00, 0x00};
     CHECK(reg.select_best(tied, winner) == pnp::MatchStatus::ambiguous);
     CHECK(winner == nullptr);
+
+    // Subsystem matching (virtio transitional vs modern vs generic audio class).
+    pnp::DriverRegistry virtio_reg;
+    static const pnp::MatchRule kVirtioSound[] = {
+        {0x1af4, 0x1059, pnp::kAnyClass, pnp::kAnyClass, pnp::kAnyClass, pnp::kAnyId, pnp::kAnyId},
+        {0x1af4, pnp::kAnyId, pnp::kAnyClass, pnp::kAnyClass, pnp::kAnyClass, pnp::kAnyId, 25},
+    };
+    static const pnp::MatchRule kAc97[] = {
+        {pnp::kAnyId, pnp::kAnyId, 0x04, 0x01, pnp::kAnyClass},
+    };
+    CHECK(virtio_reg.register_driver({"virtio-sound", 100, kVirtioSound, 2}));
+    CHECK(virtio_reg.register_driver({"ac97", 50, kAc97, 1}));
+
+    // Modern virtio-sound with class 04/01 beats AC'97 (score 100 > 20).
+    pnp::PciIdentity vs_modern = {0x1af4, 0x1059, 0x04, 0x01, 0x00, 0x1af4, 0x1100};
+    CHECK(virtio_reg.select_best(vs_modern, winner) == pnp::MatchStatus::matched);
+    CHECK(winner != nullptr && std::strcmp(winner->name, "virtio-sound") == 0);
+
+    // Transitional virtio-sound matched by vendor + subsystem device (score 80 > 20).
+    pnp::PciIdentity vs_trans = {0x1af4, 0x1018, 0x04, 0x01, 0x00, 0x1af4, 25};
+    CHECK(virtio_reg.select_best(vs_trans, winner) == pnp::MatchStatus::matched);
+    CHECK(winner != nullptr && std::strcmp(winner->name, "virtio-sound") == 0);
+
+    // Intel ICH AC'97 matches ac97.
+    pnp::PciIdentity ich_ac97 = {0x8086, 0x2415, 0x04, 0x01, 0x00, 0x8086, 0x0000};
+    CHECK(virtio_reg.select_best(ich_ac97, winner) == pnp::MatchStatus::matched);
+    CHECK(winner != nullptr && std::strcmp(winner->name, "ac97") == 0);
 }
 
 void test_orderly_and_surprise_removal() {

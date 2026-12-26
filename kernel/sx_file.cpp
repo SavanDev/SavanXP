@@ -10,9 +10,13 @@
 #include <stdint.h>
 
 #include "abi/savanxp_abi.h"
+#include "kernel/block.hpp"
 #include "kernel/credentials.hpp"
 #include "kernel/file_lock.hpp"
+#include "kernel/fs.hpp"
 #include "kernel/heap.hpp"
+#include "kernel/inventory.hpp"
+#include "kernel/lifecycle.hpp"
 #include "kernel/object.hpp"
 #include "kernel/process.hpp"
 #include "kernel/process_detail.hpp"
@@ -77,6 +81,14 @@ sx_status open_file(const cred::Credentials& who, const char* path, uint32_t fla
         if (node->type == vfs::NodeType::directory) {
             vfs::open_cursor(file->cursor, *node);
         }
+        const size_t mount = vfs::mount_of_node(*node);
+        fs::MountInfo minfo = {};
+        if (mount != fs::kInvalidMount && fs::mount_info(mount, minfo)) {
+            const uint32_t pci_id = block::device_pci_id(minfo.device_index);
+            if (pci_id != 0 && inventory::pci_reference_by_id(pci_id, lifecycle::Holder::handle)) {
+                file->held_pci_id = pci_id;
+            }
+        }
     }
     if (is_device) {
         auto* driver = static_cast<device::Device*>(node->data);
@@ -87,6 +99,12 @@ sx_status open_file(const cred::Credentials& who, const char* path, uint32_t fla
                 return static_cast<sx_status>(error);
             }
             vfs::retain(*node);
+        }
+        if (driver != nullptr && driver->backing_pci_id != nullptr) {
+            const uint32_t pci_id = driver->backing_pci_id();
+            if (pci_id != 0 && inventory::pci_reference_by_id(pci_id, lifecycle::Holder::handle)) {
+                file->held_pci_id = pci_id;
+            }
         }
         file->device = driver;
     }

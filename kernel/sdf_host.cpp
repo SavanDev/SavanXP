@@ -20,6 +20,7 @@
 #include "kernel/iommu.hpp"
 #include "kernel/lifecycle.hpp"
 #include "kernel/pci.hpp"
+#include "kernel/pnp.hpp"
 #include "kernel/string.hpp"
 #include "kernel/timer.hpp"
 #include "kernel/uacpi_glue.hpp"
@@ -167,7 +168,7 @@ void fill_pci_info(const pci::DeviceInfo& src, sdf_pci_info_t& dst) {
 }
 
 bool driver_matches_pci(const sdf_driver_t& drv, const pci::DeviceInfo& info) {
-    if (!inventory::pci_available(info, drv.name)) {
+    if (!pnp::pci_matches_driver(info, drv.name) || !inventory::pci_available(info, drv.name)) {
         return false;
     }
     bool table_hit = false;
@@ -403,6 +404,24 @@ bool host_stop(sdf_device& dev) {
     return true;
 }
 
+bool host_remove(sdf_device& dev) {
+    if (!dev.started) {
+        return true;
+    }
+    dev.started = false;
+    if (dev.driver != nullptr && dev.driver->remove != nullptr) {
+        dev.driver->remove(&dev, dev.drv_ctx);
+    }
+    // Surprise removal: never touch absent hardware registers; block in IOMMU
+    // if isolated and unwind software/host resources cleanly.
+    if (dev.dma.isolated()) {
+        iommu::block(dev.pci);
+    }
+    dev.acquired.unwind();
+    reset_device_slot(dev);
+    return true;
+}
+
 bool host_recover(sdf_device& dev, const pci::DeviceInfo& pci_dev) {
     if (!dev.started || dev.driver == nullptr || dev.driver->recover == nullptr) {
         return false;
@@ -569,6 +588,10 @@ bool rtl_subj_recover(const pci::DeviceInfo& device) {
     return host_recover(rtl_slot(), device);
 }
 
+bool rtl_subj_remove(const pci::DeviceInfo&) {
+    return host_remove(rtl_slot());
+}
+
 const lifecycle::Subject kRtlSubject = {
     "rtl8139",
     5,
@@ -579,6 +602,7 @@ const lifecycle::Subject kRtlSubject = {
     &rtl_subj_idle,
     &rtl_subj_vector,
     &rtl_subj_recover,
+    &rtl_subj_remove,
 };
 
 } // namespace

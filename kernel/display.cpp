@@ -104,6 +104,9 @@ void emergency_console() {
         g_backend->emergency_console();
     }
 }
+uint32_t backing_pci_id() {
+    return (g_backend != nullptr && g_backend->pci_id != nullptr) ? g_backend->pci_id() : 0u;
+}
 void release_session_resources() { if (g_backend != nullptr) { g_backend->release_session_resources(); } }
 int create_present_event() { return g_backend != nullptr ? g_backend->create_present_event() : -static_cast<int>(SX_ENOSYS); }
 int create_scanout_event() { return g_backend != nullptr ? g_backend->create_scanout_event() : -static_cast<int>(SX_ENOSYS); }

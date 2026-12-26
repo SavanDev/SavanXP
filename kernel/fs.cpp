@@ -192,7 +192,7 @@ bool read_only(size_t mount_index) {
         (slot.driver->stats != nullptr && slot.driver->stats(slot.volume, stats) && !stats.writable);
 }
 
-int release(size_t mount_index, bool (*referenced)(const vfs::Vnode& node)) {
+int release(size_t mount_index, bool (*referenced)(const vfs::Vnode& node), bool device_gone) {
     if (mount_index >= g_mount_count || !g_mounts[mount_index].in_use) {
         return -SX_EINVAL;
     }
@@ -200,7 +200,10 @@ int release(size_t mount_index, bool (*referenced)(const vfs::Vnode& node)) {
     if (strcmp(slot.mount_point, kRootMountPoint) == 0 || slot.driver->unmount == nullptr) {
         return -SX_EINVAL;
     }
-    if (slot.attached && slot.driver->sync != nullptr && !slot.driver->sync(slot.volume)) {
+    // Surprise-removed media cannot be flushed (D5): skip sync so a pulled
+    // SxFS/FAT volume does not stay wedged forever trying to write to absent
+    // hardware, while still refusing detach until all open handles close.
+    if (!device_gone && slot.attached && slot.driver->sync != nullptr && !slot.driver->sync(slot.volume)) {
         return -SX_EIO;
     }
     // A volume that never attached may still have published part of its tree

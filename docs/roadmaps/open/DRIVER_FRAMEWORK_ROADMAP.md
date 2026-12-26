@@ -21,14 +21,15 @@ not replace it.
   doubtful driver starts as an IUD. It may be promoted to a TKD after it
   passes the [promotion gates](#f5--promotion-and-qualification), and it may
   equally stay an IUD forever. "Experimental" is a separate label.
-- **The IOMMU is the strong mode, not a requirement.** With one, an IUD for a
-  bus-mastering PCI device is confined against its device too. Without one,
-  the device can still write anywhere in physical memory, so the same IUD
-  runs unconfined: no safer than a TKD against its device, safer than a TKD
-  against its own code. The system, and every driver in it, runs on a
-  machine without an IOMMU ([Without an IOMMU](#without-an-iommu)). Phases
-  M1 to M4 landed before any SDF code so that the confined mode exists from
-  the first IUD.
+- **The IOMMU is strictly optional, never a fixed system requirement.** With
+  one enabled (`iommu` boot option), an IUD for a bus-mastering PCI device is
+  confined against its device too. Without one (no IOMMU hardware, disabled in
+  firmware, or `noiommu`), the device can still write anywhere in physical
+  memory, so the same IUD runs unconfined: no safer than a TKD against its
+  device, safer than a TKD against its own code. The system, and every driver
+  in it, is guaranteed to run without an IOMMU ([Without an IOMMU](#without-an-iommu)).
+  Phases M1 to M4 landed before any SDF code so that the confined mode exists
+  from the first IUD, not because an IOMMU is required.
 - **The motivating device** is the Ryzen host's Wi-Fi card, a Realtek
   RTL8188CE (`10ec:8176`,
   [RYZEN5_1600_VEGA56.md](../../hardware/RYZEN5_1600_VEGA56.md)), whose Linux
@@ -177,10 +178,12 @@ and must stay correct when the host on the other side is dead.
 
 ### Without an IOMMU
 
-Most of the older targets ([REAL_HARDWARE.md](../../hardware/REAL_HARDWARE.md))
-are unlikely to have an IOMMU, and the Ryzen turns its on only with the `iommu`
-boot option. The framework is useful on all of them, so no part of it waits
-for one.
+**Policy: IOMMU is permanently optional and will never become a mandatory
+requirement of SavanXP.** Most of the older targets
+([REAL_HARDWARE.md](../../hardware/REAL_HARDWARE.md)) do not have an IOMMU,
+and even on machines that have one it stays opt-in via the `iommu` boot option
+(`noiommu` always wins). The framework and every driver are designed to be
+useful with or without an IOMMU, so no part of the OS requires one.
 
 - **Refusing an unconfined IUD protects nothing.** On a machine without an
   IOMMU the alternative is the TKD of the same driver, which is equally
@@ -252,8 +255,8 @@ Turn translation on without changing what any driver sees.
   addresses to their devices unchanged.
 - I/O page faults are read from the event log and written to the system log
   with the offending function and address.
-- Opt in at first with an `iommu` boot option; `noiommu` always wins. It
-  becomes the default per target, as each is verified.
+- Opt in with the `iommu` boot option; `noiommu` always wins. IOMMU remains
+  strictly optional across all targets rather than a mandatory requirement.
 
 **Done when:** the core, network, audio, USB and disk smokes pass in QEMU
 with `amd-iommu` and the option on; a Ryzen run with the firmware's IOMMU
@@ -266,7 +269,7 @@ enabled is recorded on its hardware page; a fault is reported and survived;
 with no I/O page fault logged; `iommu-amd-on` reports and survives faults. On
 2026-11-20 the Ryzen ran three minutes with `iommu`, every device in use and
 no fault ([RYZEN5_1600_VEGA56.md](../../hardware/RYZEN5_1600_VEGA56.md#the-iommu-runs-2026-11-20)).
-Done; the option stays opt-in until it is made the Ryzen's default.
+Done; translation stays strictly optional (`iommu` opt-in, `noiommu` always wins).
 
 ### M3 — per-device domains and the `iommu::` API
 
@@ -540,9 +543,11 @@ second set.
   matching writes. The accessors carry the rules of
   [VIRTIO.md](../../kernel/VIRTIO.md): a 64-bit register is two 32-bit
   halves, low first, unless the driver asks otherwise. Mapped uncached and
-  never executable. *(Pending for MSI-X drivers: excluding MSI-X table pages
-  from writable IUD BAR mappings; current `iud::bar_map` maps the full BAR R/W
-  because no IUD uses MSI-X yet.)*
+  never executable. Pages overlapping the function's MSI-X vector table or PBA
+  (`pci_rules::page_excluded_by_msix`) are left unmapped in `iud::bar_map` (and
+  a dedicated MSI-X-only BAR is refused with `-SX_EPERM`). Host-owned PCI
+  capabilities (PM, MSI, PCIe, MSI-X, AF) are likewise blocked from IUD
+  config-space writes (`pci-rules-test`).
 - **Port I/O:** the same shape. In the user host each access is a checked
   system call, which is slow and acceptable for the legacy devices that need
   it. Using it marks the driver PC-only ([ARCH.md](../../kernel/ARCH.md)).
@@ -644,11 +649,12 @@ F2 lands; each call gets its SUN wrapper and `nativetest` assertion.
 
 The teardown is the important part, and it runs in the kernel because the
 process may already be dead: interrupts masked and unrouted, bus mastering
-off, the function moved to the blocked domain, then the regions unmapped and
-the DMA pages freed once all user views and TLB shootdowns complete. *(PCI
-Function-Level Reset on teardown is planned when FLR-capable PCIe IUDs are
-added; current teardown relies on clearing Bus Master + masking INTx +
-blocking the IOMMU domain.)*
+off, the function moved to the blocked domain, PCIe/PCI AF Function-Level Reset
+issued when advertised (`pci::function_level_reset`, saving/restoring BARs and
+routing without holding the kernel lock across the 100 ms delay), then the
+regions unmapped and the DMA pages freed once all user views and TLB shootdowns
+complete. Functions without FLR fall back cleanly to Bus Master off + INTx
+masked + IOMMU blocked.
 
 ## Order of work
 

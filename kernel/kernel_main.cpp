@@ -39,6 +39,7 @@
 #include "kernel/panic.hpp"
 #include "kernel/partition.hpp"
 #include "kernel/pci.hpp"
+#include "kernel/pnp.hpp"
 #include "kernel/pcspeaker.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/power.hpp"
@@ -314,8 +315,9 @@ namespace
     boot_screen::show("Scanning PCI bus");
     pci::initialize();
     // Ids for the computer and every function, before any driver takes one
-    // (docs/kernel/DEVICE_INVENTORY.md).
+    // (docs/kernel/DEVICE_INVENTORY.md), followed by the central PnP match registry.
     inventory::initialize();
+    pnp::initialize();
     if (boot::has_option(boot_info.cmdline, "iommu-selftest"))
     {
         iommu::selftest();

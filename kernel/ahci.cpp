@@ -6,6 +6,7 @@
 #include "arch/cpu.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/pnp.hpp"
 #include "kernel/lifecycle.hpp"
 #include "kernel/lifecycle_selftest.hpp"
 #include "kernel/pci.hpp"
@@ -17,9 +18,6 @@
 namespace {
 
 // PCI class of an AHCI HBA: mass storage, SATA, AHCI 1.0 programming interface.
-constexpr uint8_t kClassMassStorage = 0x01;
-constexpr uint8_t kSubclassSata = 0x06;
-constexpr uint8_t kProgIfAhci = 0x01;
 constexpr uint8_t kAbarIndex = 5;
 
 constexpr uint8_t kPciCommandOffset = 0x04;
@@ -458,9 +456,6 @@ bool bring_up_port(Controller& controller, uint8_t port_index, size_t disk_numbe
     return true;
 }
 
-bool is_hba(const pci::DeviceInfo& info) {
-    return info.class_code == kClassMassStorage && info.subclass == kSubclassSata && info.prog_if == kProgIfAhci;
-}
 
 /* ---- start and stop (docs/kernel/DRIVER_LIFECYCLE.md) ---------------------
  *
@@ -734,21 +729,29 @@ bool idle(const pci::DeviceInfo& hba) {
     return controller_of(hba) == nullptr;
 }
 
-// The nth AHCI function no other driver holds, in PCI scan order.
-bool find_hba(size_t nth, pci::DeviceInfo& found) {
-    if (!pci::ready()) {
-        return false;
+bool remove(const pci::DeviceInfo& hba) {
+    Controller* controller = controller_of(hba);
+    if (controller == nullptr || !controller->started) {
+        return true;
     }
-    const size_t count = pci::device_count();
-    for (size_t index = 0; index < count; ++index) {
-        pci::DeviceInfo info = {};
-        if (pci::device_info(index, info) && is_hba(info) && inventory::pci_available(info, kDriverName)) {
-            if (nth == 0) {
-                found = info;
-                return true;
-            }
-            --nth;
+    controller->acquired.unwind();
+    controller->started = false;
+    controller->in_use = false;
+    return true;
+}
+
+// The nth AHCI function matched by central PnP and held by no other driver.
+bool find_hba(size_t nth, pci::DeviceInfo& found) {
+    size_t from = 0;
+    size_t index = 0;
+    pci::DeviceInfo info = {};
+    while (pnp::find_pci_device(kDriverName, from, info, index)) {
+        from = index + 1;
+        if (nth == 0) {
+            found = info;
+            return true;
         }
+        --nth;
     }
     return false;
 }
@@ -779,19 +782,18 @@ const lifecycle::Subject kSubject = {
     &idle,
     nullptr,
     &recover,
+    &remove,
 };
 
-// Every AHCI function no other driver holds, each started with its own ports
-// and its disks registered, in PCI scan order.
+// Every AHCI function matched by central PnP and held by no other driver,
+// each started with its own ports and its disks registered, in PCI scan order.
 void enumerate() {
-    if (!pci::ready()) {
-        return;
-    }
-    const size_t count = pci::device_count();
-    for (size_t index = 0; index < count; ++index) {
-        pci::DeviceInfo hba = {};
-        if (!pci::device_info(index, hba) || !is_hba(hba) || !inventory::pci_available(hba, kDriverName) ||
-            !start(hba)) {
+    size_t from = 0;
+    size_t index = 0;
+    pci::DeviceInfo hba = {};
+    while (pnp::find_pci_device(kDriverName, from, hba, index)) {
+        from = index + 1;
+        if (!start(hba)) {
             continue;
         }
         // block:: holds the HBA and its disks for good.
@@ -799,8 +801,9 @@ void enumerate() {
         Controller& controller = *controller_of(hba);
         for (size_t disk_index = 0; disk_index < controller.disk_count; ++disk_index) {
             Disk& disk = controller.disks[disk_index];
-            (void)block::register_device(kOps, &disk, disk.sector_count, /*writable=*/true, disk.name,
-                &disk.identity);
+            const size_t block_idx = block::register_device(kOps, &disk, disk.sector_count, /*writable=*/true,
+                disk.name, &disk.identity);
+            block::set_pci_id(block_idx, inventory::pci_id(hba.bus, hba.slot, hba.function));
             console::printf("ahci: %s port %u, %u sectors, \"%s\" serial \"%s\"\n", disk.name,
                 static_cast<unsigned>(disk.port_index), static_cast<unsigned>(disk.sector_count),
                 disk.identity.model, disk.identity.serial);

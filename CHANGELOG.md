@@ -16,9 +16,11 @@ changes not released yet; each released version has its own file in
 - **Device management control actions (`SXN_SYS_DEVICE_MANAGE`, D6):** `sxn_device_manage` supports runtime rescan
   and privileged (`uid=0`) disable, enable, restart and eject with boot-path and holder protection
   (`lifecycle::control_device`); Device Manager adds "Scan for hardware changes" and displays disabled/gave-up reasons.
-- **Plug and Play rules and device event notifications (D5):** generation-based `SXN_SYS_DEVICE_EVENTS`
-  (`sxn_device_events`, `pnp::EventRing`) with overflow detection, plus pure matching/removal rules
-  (`pnp::DriverRegistry`, `pnp::RemovalTracker`, `lifecycle::request_remove`; host test `pnp-test`; kernel probe and VFS handle wiring pending).
+- **Plug and Play central binding, surprise removal, open-handle tracking and device-gone volume teardown (D5):**
+  `SXN_SYS_DEVICE_EVENTS` (`sxn_device_events`, `pnp::EventRing`), central PCI matching (`pnp::DriverRegistry` wired
+  into all kernel PCI probes), `Subject::remove` across all lifecycle drivers, `Holder::handle` tracking on VFS volume
+  files and `/dev/audio0`+`/dev/gpu0`, and sync-free teardown of pulled SxFS/FAT volumes (`fs::release(..., device_gone=true)`).
+  Host tests `pnp-test`, `fs-registry-test`; `nativetest` and `lifecycle-*` assertions.
 - **SDF driver promotion and qualification gates (F5):** `cmake/Drivers.cmake` defines declarative TKD and IUD driver
   lists; `SDF_TKD_FORBIDDEN_CAPS` and `SDF_ASSERT_TKD_ELIGIBLE` enforce kernel-host eligibility at compile time and
   runtime (`sdf_host::driver_supported`). Host test `sdf-qualification-test` verifies gating and 20-cycle zero-leak start/stop/recover.
@@ -33,14 +35,15 @@ changes not released yet; each released version has its own file in
   (`SXN_DEVICE_REASON_HOST_GAVE_UP`); the kernel enforces a 500 ms masked-INTx deadline (`iud::tick`) and contains
   AMD-Vi and Intel VT-d DMA faults without rebooting. Host test `driver-policy-test`; scenarios `iud-f3-soak20`, `iud-f3-soak20-confined`, `iud-f3-soak20-confined-intel`, `iud-f3-giveup`, `iud-f3-dma-fault`, `iud-f3-dma-fault-intel`, `iud-f3-irq-timeout`, `iud-security-smoke`, `iud-security-confined`, `iud-security-confined-intel`.
 - **Isolated Userland Drivers (IUDs), `driverd` and the Sx device surface (F2):** `SXN_SYS_DEVICE_CLAIM`..`POLICY`,
-  kernel teardown on handle close, non-blocking NIC proxy (`nic::unbind`), SDF user host (`system/sdf/sdf_user_host.c`),
-  and `/system/driverd.sxe` launching `/system/iud_rtl8139.sxe` (confined with AMD-Vi or unconfined; refused under `require-confinement`). Scenarios `iud-rtl8139-unconfined`, `iud-rtl8139-confined`, `iud-rtl8139-refused`.
+  kernel teardown on handle close (with PCIe/AF FLR when advertised), MSI-X BAR page exclusion and host-capability
+  config-write filtering (`pci-rules-test`), non-blocking NIC proxy (`nic::unbind`), SDF user host, and `/system/driverd.sxe`
+  launching `/system/iud_rtl8139.sxe` (confined when optional IOMMU is enabled, or unconfined). Scenarios `iud-rtl8139-*`.
 - **Savan Driver Framework (SDF) C API, kernel host and test host (F1):** freestanding C driver headers (`include/sdf/`),
   the TKD kernel host (`kernel/sdf_host.cpp`) over D3/D4, and the CTest test host (`sdf-rtl8139-test`). The RTL8139 is
   rewritten as the first SDF driver (`drivers/rtl8139/rtl8139_sdf.c`) and legacy `kernel/rtl8139.cpp` is removed.
 - **Common bus-DMA and asynchronous I/O request contracts (`dma::`, `io::`, D4):** drivers allocate and map DMA buffers
   with address/alignment/boundary constraints, optional per-device IOMMU IOVA domains, and failed-quiesce retention (RTL8139
-  migrated first); `io::Queue` tracks `Holder::request`/`callback` references with strictly-once completion and draining stops (`lifecycle::request_stop_wait`). Scenarios `dma-io-smoke`, `dma-io-iommu`, `dma-io-iommu-intel`.
+  and AC'97 migrated); `io::Queue` tracks `Holder::request`/`callback` references with strictly-once completion and draining stops (`lifecycle::request_stop_wait`). Scenarios `dma-io-smoke`, `dma-io-iommu`, `dma-io-iommu-intel`, `lifecycle-ac97`.
 - **Win32 programs built with Visual Studio 2015 or later find their C runtime:** SSW's own `ucrtbase.dll`,
   `vcruntime140.dll` and `msvcp140.dll`, the `api-ms-win-crt-*` names resolved by the loader, and SEH4
   (`_except_handler4_common`). No redistributable needed; the `ucrt.exe` fixture. See [`WIN32.md`](docs/userland/WIN32.md#the-c-runtimes).

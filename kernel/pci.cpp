@@ -1,8 +1,11 @@
 #include "kernel/pci.hpp"
 
+#include "arch/cpu.hpp"
 #include "arch/x86/io.hpp"
 #include "kernel/console.hpp"
+#include "kernel/smp.hpp"
 #include "kernel/string.hpp"
+#include "kernel/timer.hpp"
 
 namespace {
 
@@ -369,6 +372,147 @@ bool find_capability(const DeviceInfo& device, uint8_t cap_id, uint8_t& cap_offs
     }
 
     return false;
+}
+
+bool msix_layout(const DeviceInfo& device, pci_rules::MsixLayout& out) {
+    out = {};
+    uint8_t cap_offset = 0;
+    if (!find_capability(device, pci_rules::kCapMsix, cap_offset)) {
+        return false;
+    }
+    const uint16_t msg_ctrl = read_config_u16(device.bus, device.slot, device.function,
+        static_cast<uint8_t>(cap_offset + 2u));
+    const uint32_t table_reg = read_config_u32(device.bus, device.slot, device.function,
+        static_cast<uint8_t>(cap_offset + 4u));
+    const uint32_t pba_reg = read_config_u32(device.bus, device.slot, device.function,
+        static_cast<uint8_t>(cap_offset + 8u));
+    out = pci_rules::decode_msix_layout(msg_ctrl, table_reg, pba_reg);
+    return true;
+}
+
+size_t protected_cap_ranges(const DeviceInfo& device, pci_rules::ProtectedCapRange* out, size_t capacity) {
+    if (!device.present || out == nullptr || capacity == 0) {
+        return 0;
+    }
+    const uint16_t status = read_config_u16(device.bus, device.slot, device.function, kPciStatusOffset);
+    if ((status & kPciStatusCapabilities) == 0) {
+        return 0;
+    }
+    uint8_t pointer = static_cast<uint8_t>(read_config_u8(
+        device.bus, device.slot, device.function, kPciCapabilitiesPointerOffset) & 0xfcu);
+    size_t count = 0;
+    for (size_t visited = 0; pointer >= 0x40u && visited < 64 && count < capacity; ++visited) {
+        const uint8_t id = read_config_u8(device.bus, device.slot, device.function, pointer);
+        const uint8_t next = static_cast<uint8_t>(
+            read_config_u8(device.bus, device.slot, device.function, static_cast<uint8_t>(pointer + 1u)) & 0xfcu);
+        const uint16_t flags = read_config_u16(
+            device.bus, device.slot, device.function, static_cast<uint8_t>(pointer + 2u));
+        const uint8_t len = pci_rules::protected_cap_length(id, flags);
+        if (len != 0) {
+            out[count++] = {pointer, len};
+        }
+        if (next == pointer) {
+            break;
+        }
+        pointer = next;
+    }
+    return count;
+}
+
+bool function_level_reset(const DeviceInfo& device) {
+    if (!device.present) {
+        return false;
+    }
+    uint8_t pcie_cap = 0;
+    bool use_pcie = false;
+    if (find_capability(device, pci_rules::kCapPcie, pcie_cap)) {
+        const uint32_t dev_cap = read_config_u32(device.bus, device.slot, device.function,
+            static_cast<uint8_t>(pcie_cap + 4u));
+        use_pcie = pci_rules::pcie_supports_flr(dev_cap);
+    }
+    uint8_t af_cap = 0;
+    bool use_af = false;
+    if (!use_pcie && find_capability(device, pci_rules::kCapAf, af_cap)) {
+        const uint8_t af_caps = read_config_u8(device.bus, device.slot, device.function,
+            static_cast<uint8_t>(af_cap + 3u));
+        use_af = pci_rules::af_supports_flr(af_caps);
+    }
+    if (!use_pcie && !use_af) {
+        return false;
+    }
+
+    // Save config state that FLR resets so the next driver start sees valid BARs.
+    uint32_t saved_bars[6] = {};
+    for (uint8_t i = 0; i < 6; ++i) {
+        saved_bars[i] = read_config_u32(device.bus, device.slot, device.function,
+            static_cast<uint8_t>(0x10u + i * 4u));
+    }
+    const uint32_t saved_0c = read_config_u32(device.bus, device.slot, device.function, 0x0cu);
+    const uint32_t saved_3c = read_config_u32(device.bus, device.slot, device.function, 0x3cu);
+
+    // Disable bus mastering and mask INTx before waiting for pending transactions.
+    const uint16_t cmd = read_config_u16(device.bus, device.slot, device.function, kPciCommandOffset);
+    write_config_u16(device.bus, device.slot, device.function, kPciCommandOffset,
+        static_cast<uint16_t>((cmd & ~0x0004u) | 0x0400u));
+
+    auto wait_bounded = [](uint64_t ms, bool (*done)(void*), void* ctx) {
+        const uint64_t now = timer::monotonic_ns();
+        const uint64_t deadline = now != 0 ? now + ms * 1000000ull : 0;
+        for (uint32_t iter = 0; iter < 100000u; ++iter) {
+            if (done != nullptr && done(ctx)) {
+                return;
+            }
+            if (deadline != 0 && timer::monotonic_ns() >= deadline) {
+                return;
+            }
+            if (smp::kernel_locked_here()) {
+                smp::wait_for_interrupt();
+            } else {
+                arch::cpu_relax();
+            }
+        }
+    };
+
+    struct TpCtx {
+        const DeviceInfo* dev;
+        uint8_t cap;
+        bool pcie;
+    } tp_ctx = {&device, use_pcie ? pcie_cap : af_cap, use_pcie};
+    wait_bounded(10, [](void* raw) -> bool {
+        const auto* c = static_cast<const TpCtx*>(raw);
+        if (c->pcie) {
+            const uint16_t dev_sta = read_config_u16(c->dev->bus, c->dev->slot, c->dev->function,
+                static_cast<uint8_t>(c->cap + 10u));
+            return (dev_sta & (1u << 5)) == 0;
+        }
+        const uint8_t af_sta = read_config_u8(c->dev->bus, c->dev->slot, c->dev->function,
+            static_cast<uint8_t>(c->cap + 5u));
+        return (af_sta & 0x01u) == 0;
+    }, &tp_ctx);
+
+    if (use_pcie) {
+        const uint16_t dev_ctl = read_config_u16(device.bus, device.slot, device.function,
+            static_cast<uint8_t>(pcie_cap + 8u));
+        write_config_u16(device.bus, device.slot, device.function,
+            static_cast<uint8_t>(pcie_cap + 8u), static_cast<uint16_t>(dev_ctl | (1u << 15)));
+    } else {
+        write_config_u8(device.bus, device.slot, device.function,
+            static_cast<uint8_t>(af_cap + 4u), 0x01u);
+    }
+
+    // PCIe spec 6.6.2: allow at least 100 ms after initiating FLR without holding BKL.
+    wait_bounded(100, nullptr, nullptr);
+
+    // Restore BARs and header routing; keep bus mastering off and INTx masked.
+    for (uint8_t i = 0; i < 6; ++i) {
+        write_config_u32(device.bus, device.slot, device.function,
+            static_cast<uint8_t>(0x10u + i * 4u), saved_bars[i]);
+    }
+    write_config_u32(device.bus, device.slot, device.function, 0x0cu, saved_0c);
+    write_config_u32(device.bus, device.slot, device.function, 0x3cu, saved_3c);
+    write_config_u16(device.bus, device.slot, device.function, kPciCommandOffset,
+        static_cast<uint16_t>((cmd & ~0x0004u) | 0x0400u));
+    return true;
 }
 
 uint8_t read_config_u8(uint8_t bus, uint8_t slot, uint8_t function, uint8_t offset) {

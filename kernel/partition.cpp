@@ -186,6 +186,7 @@ bool add_slice(
         slice = {};
         return false;
     }
+    block::set_pci_id(slice.device_index, block::device_pci_id(parent_index));
     return true;
 }
 

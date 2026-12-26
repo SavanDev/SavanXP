@@ -22,6 +22,8 @@ struct PciIdentity {
     uint8_t class_code = 0;
     uint8_t subclass = 0;
     uint8_t prog_if = 0;
+    uint16_t subsystem_vendor_id = 0;
+    uint16_t subsystem_device_id = 0;
 };
 
 struct MatchRule {
@@ -30,10 +32,14 @@ struct MatchRule {
     uint8_t class_code = kAnyClass;
     uint8_t subclass = kAnyClass;
     uint8_t prog_if = kAnyClass;
+    uint16_t subsystem_vendor_id = kAnyId;
+    uint16_t subsystem_device_id = kAnyId;
 };
 
 // Returns specificity score (> 0 on match, 0 on no match):
+//   exact vendor + device + subsystem device = 120
 //   exact vendor + device = 100
+//   exact vendor + subsystem device = 80 (e.g. transitional virtio-pci)
 //   class + subclass + prog_if = 30
 //   class + subclass = 20
 //   class only = 10

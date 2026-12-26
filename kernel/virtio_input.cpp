@@ -5,6 +5,7 @@
 
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/pnp.hpp"
 #include "kernel/lifecycle.hpp"
 #include "kernel/lifecycle_selftest.hpp"
 #include "kernel/input.hpp"
@@ -14,8 +15,6 @@
 
 namespace {
 
-constexpr uint16_t kVirtioInputModernDevice = 0x1052u;
-constexpr uint16_t kVirtioInputSubsystemDevice = 18u;
 constexpr uint16_t kVirtioInputEventQueue = 0;
 constexpr uint16_t kMaxEventQueueSize = 64;
 
@@ -456,17 +455,16 @@ Role* role_of(const pci::DeviceInfo& pci_device) {
     return nullptr;
 }
 
-// The nth virtio-input function no other driver holds and this one does not
-// drive already (pci_available grants a driver its own functions).
+// The nth virtio-input function matched by central PnP, held by no other
+// driver, and not already driven by this driver.
 bool find_device(size_t nth, pci::DeviceInfo& found) {
     size_t from = 0;
     size_t index = 0;
     size_t seen = 0;
     pci::DeviceInfo candidate = {};
-    while (pci::ready() && virtio_pci::find_modern_device_from(from, kVirtioInputModernDevice,
-               kVirtioInputSubsystemDevice, candidate, index)) {
+    while (pnp::find_pci_device(kDriverName, from, candidate, index)) {
         from = index + 1;
-        if (inventory::pci_available(candidate, kDriverName) && role_of(candidate) == nullptr && seen++ == nth) {
+        if (role_of(candidate) == nullptr && seen++ == nth) {
             found = candidate;
             return true;
         }
@@ -621,6 +619,17 @@ bool idle(const pci::DeviceInfo& pci_device) {
         (g_keyboard_role.started || g_keyboard_role.acquired.count() == 0);
 }
 
+bool remove(const pci::DeviceInfo& pci_device) {
+    Role* role = role_of(pci_device);
+    if (role == nullptr) {
+        return true;
+    }
+    *role->ready = false;
+    role->acquired.unwind();
+    role->started = false;
+    return true;
+}
+
 const lifecycle::Subject kSubject = {
     kDriverName,
     kStartStages,
@@ -631,6 +640,7 @@ const lifecycle::Subject kSubject = {
     &idle,
     nullptr,
     &recover,
+    &remove,
 };
 
 void poll_pointer_queue() {

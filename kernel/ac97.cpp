@@ -6,11 +6,14 @@
 #include "arch/x86/io.hpp"
 #include "kernel/audio.hpp"
 #include "kernel/console.hpp"
+#include "kernel/dma.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/iommu.hpp"
 #include "kernel/lifecycle.hpp"
 #include "kernel/lifecycle_selftest.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
+#include "kernel/pnp.hpp"
 #include "kernel/process.hpp"
 #include "kernel/string.hpp"
 #include "kernel/timer.hpp"
@@ -82,13 +85,14 @@ struct [[gnu::packed]] BdlEntry {
 };
 
 pci::DeviceInfo g_pci = {};
-uint16_t g_nam_base = 0;   // I/O base del mixer (BAR0)
-uint16_t g_nabm_base = 0;  // I/O base del bus master (BAR1)
+uint16_t g_nam_base = 0;   // Mixer I/O base (BAR0)
+uint16_t g_nabm_base = 0;  // Bus master I/O base (BAR1)
 
-memory::PageAllocation g_dma = {};
-volatile BdlEntry* g_bdl = nullptr;  // 32 entradas al inicio de la region DMA
-uint8_t* g_buffers = nullptr;        // 32 buffers de kPeriodBytes
-uint64_t g_buffers_phys = 0;
+dma::Context g_dma_ctx;
+dma::Buffer g_dma_buf = {};
+volatile BdlEntry* g_bdl = nullptr;  // 32 entries at the start of the DMA region
+uint8_t* g_buffers = nullptr;        // 32 period buffers of kPeriodBytes
+uint64_t g_buffers_dev = 0;          // Device (IOMMU or physical) base of buffers
 
 savanxp_audio_info g_info = {};
 uint32_t g_head = 0;       // proxima ranura del BDL a llenar
@@ -114,21 +118,15 @@ inline void compiler_barrier() {
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
 }
 
-// The first AC'97 controller no other driver holds: PCI class 0x04
-// multimedia, subclass 0x01 audio (QEMU's -device AC97 and VirtualBox's;
-// 0x03 would be HD Audio), with the mixer (NAM) and bus master (NABM)
-// registers as I/O BARs 0 and 1. The class alone also matches other audio
-// devices, virtio-sound among them, whose BARs are memory. The BARs are read
-// as the boot scan left them: sizing one would write to the device.
+// The first AC'97 controller matched by central PnP and held by no other
+// driver, with Intel ICH I/O BARs 0 and 1.
 bool find_controller(pci::DeviceInfo& out) {
-    const size_t count = pci::device_count();
-    for (size_t index = 0; index < count; ++index) {
-        pci::DeviceInfo info = {};
-        if (!pci::device_info(index, info)) {
-            continue;
-        }
-        if (info.class_code == 0x04u && info.subclass == 0x01u && (info.bar[0] & 0x1u) != 0 &&
-            (info.bar[1] & 0x1u) != 0 && inventory::pci_available(info, "ac97")) {
+    size_t from = 0;
+    size_t index = 0;
+    pci::DeviceInfo info = {};
+    while (pnp::find_pci_device("ac97", from, info, index)) {
+        from = index + 1;
+        if ((info.bar[0] & 0x1u) != 0 && (info.bar[1] & 0x1u) != 0) {
             out = info;
             return true;
         }
@@ -221,7 +219,7 @@ void reclaim_consumed() {
 
 void set_bdl_descriptor(uint32_t index, uint32_t byte_count) {
     volatile BdlEntry& entry = g_bdl[index];
-    entry.address = static_cast<uint32_t>(g_buffers_phys + static_cast<uint64_t>(index) * kPeriodBytes);
+    entry.address = static_cast<uint32_t>(g_buffers_dev + static_cast<uint64_t>(index) * kPeriodBytes);
     entry.samples = static_cast<uint16_t>(byte_count / sizeof(int16_t));
     entry.control = kBdlControlNone;
 }
@@ -252,11 +250,10 @@ bool copy_period(uint64_t user_buffer, uint32_t byte_count) {
     return true;
 }
 
-// Publica `lvi` como ultima ranura valida y (re)arranca el motor: limpia el
-// status RWC y asegura RPBM. Si el DMA se habia detenido por underrun, fijar
-// LVI+RPBM lo reanuda.
+// Publishes `lvi` as the last valid index and (re)starts the DMA engine:
+// clears RWC status bits and ensures RPBM is set.
 void publish(uint8_t lvi) {
-    compiler_barrier();
+    g_dma_ctx.sync(g_dma_buf, dma::SyncDirection::to_device);
     out8(static_cast<uint16_t>(g_nabm_base + kPoLvi), lvi);
     out16(static_cast<uint16_t>(g_nabm_base + kPoSr), kSrStatusClear);
     const uint8_t control = in8(static_cast<uint16_t>(g_nabm_base + kPoCr));
@@ -302,7 +299,7 @@ bool ac97_configure() {
 
     halt_engine();
     memset(const_cast<BdlEntry*>(g_bdl), 0, sizeof(BdlEntry) * kRingSlots);
-    out32(static_cast<uint16_t>(g_nabm_base + kPoBdbar), static_cast<uint32_t>(g_dma.physical_address));
+    out32(static_cast<uint16_t>(g_nabm_base + kPoBdbar), static_cast<uint32_t>(g_dma_buf.device_address));
     g_head = 0;
     g_tail = 0;
     g_in_flight = 0;
@@ -429,6 +426,9 @@ const audio::Backend g_backend = {
     .capture_configure = nullptr,
     .capture_read_period = nullptr,
     .capture_stop = nullptr,
+    .pci_id = [](void*) -> uint32_t {
+        return g_ready ? inventory::pci_id(g_pci.bus, g_pci.slot, g_pci.function) : 0u;
+    },
 };
 
 /* ---- start and stop (docs/kernel/DRIVER_LIFECYCLE.md) ---------------------
@@ -460,14 +460,29 @@ void release_function(void*) {
     g_nabm_base = 0;
 }
 
+void ac97_dma_fault(void*, uint16_t, uint64_t device_address, bool write) {
+    g_ready = false;
+    g_prepared = false;
+    if (g_nabm_base != 0) {
+        halt_engine();
+    }
+    set_pci_command(static_cast<uint16_t>(pci_command() & ~kPciCommandBusMaster));
+    iommu::block(g_pci);
+    inventory::pci_failed(g_pci);
+    console::printf("ac97: DMA %s fault at 0x%llx; controller stopped and blocked\n",
+        write ? "write" : "read", device_address);
+}
+
 void release_buffers(void*) {
-    if (g_dma.physical_address != 0) {
-        (void)memory::free_allocation(g_dma);
-        g_dma = {};
+    if (g_dma_buf.valid()) {
+        g_dma_ctx.free(g_dma_buf);
+    }
+    if (g_dma_ctx.active()) {
+        g_dma_ctx.shutdown(true);
     }
     g_bdl = nullptr;
     g_buffers = nullptr;
-    g_buffers_phys = 0;
+    g_buffers_dev = 0;
 }
 
 bool stage_failed(unsigned stage, const char* name) {
@@ -518,16 +533,16 @@ bool start(const pci::DeviceInfo& controller) {
         }
     }
     if (ok) {
-        // The BDL (256 bytes) and 32 buffers of kPeriodBytes, physically
-        // contiguous. The BDL takes the first page and the buffers start on
-        // the next, so each one is page aligned. The release is recorded
-        // first, so a failed allocation leaves nothing.
+        // The BDL (256 bytes) and 32 buffers of kPeriodBytes allocated via
+        // dma::Context with 32-bit DMA constraints (and per-device IOMMU
+        // domain when translation is enabled). The BDL takes the first page
+        // and the buffers start on the next, so each one is page aligned.
         ++stage;
         ok = !stage_failed(stage, "buffers") && g_acquired.push("buffers", &release_buffers, nullptr);
         if (ok) {
             const uint64_t needed_bytes = memory::kPageSize + kRingBytes;
-            const uint64_t page_count = (needed_bytes + memory::kPageSize - 1) / memory::kPageSize;
-            if (!memory::allocate_contiguous_pages(page_count, g_dma)) {
+            if (!g_dma_ctx.initialize(g_pci, &ac97_dma_fault, nullptr) ||
+                !g_dma_ctx.allocate(needed_bytes, dma::Constraints::dma32(), dma::kDeviceReads, g_dma_buf)) {
                 console::write_line("ac97: could not allocate DMA memory");
                 ok = false;
             }
@@ -537,13 +552,13 @@ bool start(const pci::DeviceInfo& controller) {
         ++stage;
         ok = !stage_failed(stage, "engine");
         if (ok) {
-            g_bdl = reinterpret_cast<volatile BdlEntry*>(g_dma.virtual_address);
-            g_buffers = reinterpret_cast<uint8_t*>(g_dma.virtual_address) + memory::kPageSize;
-            g_buffers_phys = g_dma.physical_address + memory::kPageSize;
+            g_bdl = reinterpret_cast<volatile BdlEntry*>(g_dma_buf.cpu_address);
+            g_buffers = static_cast<uint8_t*>(g_dma_buf.cpu_address) + memory::kPageSize;
+            g_buffers_dev = g_dma_buf.device_address + memory::kPageSize;
             memset(const_cast<BdlEntry*>(g_bdl), 0, sizeof(BdlEntry) * kRingSlots);
             set_pci_command(static_cast<uint16_t>(pci_command() | kPciCommandBusMaster));
             halt_engine();
-            out32(static_cast<uint16_t>(g_nabm_base + kPoBdbar), static_cast<uint32_t>(g_dma.physical_address));
+            out32(static_cast<uint16_t>(g_nabm_base + kPoBdbar), static_cast<uint32_t>(g_dma_buf.device_address));
         }
     }
     if (!ok) {
@@ -616,8 +631,23 @@ bool stop() {
     }
     if (!quiesce()) {
         console::write_line("ac97: the controller did not quiesce; it keeps its buffers");
+        g_dma_ctx.shutdown(false);
         inventory::pci_failed(g_pci);
         return false;
+    }
+    forget();
+    return true;
+}
+
+// Surprise removal (D5): detach without touching absent hardware registers.
+bool subject_remove(const pci::DeviceInfo&) {
+    if (!g_started) {
+        return true;
+    }
+    g_ready = false;
+    g_prepared = false;
+    if (g_dma_ctx.isolated()) {
+        iommu::block(g_pci);
     }
     forget();
     return true;
@@ -649,7 +679,7 @@ bool recover(const pci::DeviceInfo& controller) {
 }
 
 bool idle() {
-    return !g_started && g_acquired.count() == 0 && g_dma.physical_address == 0;
+    return !g_started && g_acquired.count() == 0 && !g_dma_buf.valid() && !g_dma_ctx.active();
 }
 
 bool bring_up() {
@@ -684,6 +714,7 @@ const lifecycle::Subject kSubject = {
     &subject_idle,
     nullptr,
     &recover,
+    &subject_remove,
 };
 
 } // namespace

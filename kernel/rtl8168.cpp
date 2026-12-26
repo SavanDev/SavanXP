@@ -49,6 +49,7 @@
 #include "arch/x86/io.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/pnp.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/string.hpp"
@@ -66,14 +67,6 @@ using namespace arch::x86::port_io;
 
 constexpr int kDriverPriority = 100;
 
-constexpr uint16_t kVendorRealtek = 0x10ecu;
-constexpr uint16_t kSupportedDevices[] = {
-    0x8168u, // RTL8111/8168, PCIe gigabit
-    0x8161u, // RTL8168 variant
-    0x8136u, // RTL810x, PCIe 10/100
-    0x8169u, // RTL8169/8110, PCI gigabit
-    0x8167u, // RTL8169SC/8110SC
-};
 
 constexpr uint8_t kPciCommandOffset = 0x04;
 constexpr uint16_t kPciCommandIo = 1u << 0;
@@ -673,26 +666,10 @@ bool bring_up() {
     return result == 0;
 }
 
-bool supported_device(uint16_t device_id) {
-    for (const uint16_t candidate : kSupportedDevices) {
-        if (candidate == device_id) {
-            return true;
-        }
-    }
-    return false;
-}
 
 bool find_device(pci::DeviceInfo& found) {
-    const size_t count = pci::device_count();
-    for (size_t index = 0; index < count; ++index) {
-        pci::DeviceInfo info = {};
-        if (pci::device_info(index, info) && info.vendor_id == kVendorRealtek &&
-            supported_device(info.device_id) && inventory::pci_available(info, "rtl8168")) {
-            found = info;
-            return true;
-        }
-    }
-    return false;
+    size_t index = 0;
+    return pnp::find_pci_device("rtl8168", 0, found, index);
 }
 
 // The memory BAR first, as re(4) does: 64-bit at BAR2 on PCIe parts, 32-bit

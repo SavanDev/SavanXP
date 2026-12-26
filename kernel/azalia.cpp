@@ -35,6 +35,7 @@
 #include "azalia/recovery.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/pnp.hpp"
 #include "kernel/lifecycle.hpp"
 #include "kernel/lifecycle_selftest.hpp"
 #include "kernel/pci.hpp"
@@ -410,6 +411,12 @@ struct Device {
             .context = this,
             .stop_checked = [](void* p) { return static_cast<Device*>(p)->stop(); },
             .capture_stop_checked = [](void* p) { return static_cast<Device*>(p)->capture_stop(); },
+            .pci_id = [](void* p) {
+                const auto* dev = static_cast<Device*>(p);
+                return (dev->ctrl && dev->ctrl->started)
+                    ? inventory::pci_id(dev->ctrl->pci.bus, dev->ctrl->pci.slot, dev->ctrl->pci.function)
+                    : 0u;
+            },
         };
     }
 };
@@ -467,7 +474,6 @@ constexpr uint8_t kPciCommandOffset = 4;
 constexpr uint16_t kPciCommandMemory = 1u << 1, kPciCommandBusMaster = 1u << 2;
 constexpr uint16_t kStreamControlActive = HDA_SD_CTL_RUN|HDA_SD_CTL_IOCE|HDA_SD_CTL_FEIE|HDA_SD_CTL_DEIE;
 
-bool is_controller(const pci::DeviceInfo& dev) { return dev.class_code == 4 && dev.subclass == 3; }
 
 bool any_device() {
     for (const Device& d : g_devices) if (d.in_use) return true;
@@ -805,12 +811,27 @@ bool idle(const pci::DeviceInfo& dev) {
     return true;
 }
 
-// The nth HD Audio function no other driver holds, in PCI scan order.
+bool remove(const pci::DeviceInfo& dev) {
+    Controller* c = controller_of(dev);
+    if (!c || !c->started) return true;
+    for (Device& d : g_devices) {
+        if (!d.in_use || d.ctrl != c) continue;
+        d.prepared = d.capture_prepared = false;
+        d.playback_dma_stopped = d.capture_dma_stopped = true;
+    }
+    c->acquired.unwind();
+    c->started = false;
+    c->in_use = false;
+    return true;
+}
+
+// The nth HD Audio function matched by central PnP and held by no other driver.
 bool find_controller(size_t nth, pci::DeviceInfo& found) {
-    if (!pci::ready()) return false;
-    for (size_t index = 0; index < pci::device_count(); ++index) {
-        pci::DeviceInfo dev;
-        if (!pci::device_info(index,dev) || !is_controller(dev) || !inventory::pci_available(dev,kDriverName)) continue;
+    size_t from = 0;
+    size_t index = 0;
+    pci::DeviceInfo dev = {};
+    while (pnp::find_pci_device(kDriverName, from, dev, index)) {
+        from = index + 1;
         if (nth-- == 0) { found = dev; return true; }
     }
     return false;
@@ -839,18 +860,21 @@ const lifecycle::Subject kSubject = {
     &idle,
     nullptr,
     &recover,
+    &remove,
 };
 
-// Every HD Audio function no other driver holds, started in PCI scan order.
+// Every HD Audio function matched by central PnP and held by no other driver.
 bool probe() {
     if (g_probed) return any_device();
     g_probed = true;
     if (!pci::ready() || !timer::monotonic_ns()) return false;
-    for (size_t index = 0; index < pci::device_count(); ++index) {
-        pci::DeviceInfo dev;
+    size_t from = 0;
+    size_t index = 0;
+    pci::DeviceInfo dev = {};
+    while (pnp::find_pci_device(kDriverName, from, dev, index)) {
+        from = index + 1;
         // audio:: keeps every codec published, so it holds the controller.
-        if (pci::device_info(index,dev) && is_controller(dev) && inventory::pci_available(dev,kDriverName) &&
-            start(dev))
+        if (start(dev))
             (void)inventory::pci_reference(dev,lifecycle::Holder::session);
     }
     return any_device();

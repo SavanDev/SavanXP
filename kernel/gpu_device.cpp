@@ -410,6 +410,7 @@ namespace gpu_device {
 bool initialize() {
     g_gpu_device.ioctl = gpu_ioctl;
     g_gpu_device.close = gpu_close;
+    g_gpu_device.backing_pci_id = display::backing_pci_id;
     return device::register_node("/dev/gpu0", &g_gpu_device, true);
 }
 

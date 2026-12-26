@@ -4954,6 +4954,68 @@ static void test_device_snapshot(void) {
         check(sxn_device_nic_notify(99, 0) == -SAVANXP_EBADF);
     }
 
+    /* D5 Holder::handle tracking: opening a file on a PCI-backed volume and
+     * opening /dev/audio0 must increment and release PCI handle counts. */
+    {
+        uint32_t storage_before = 0;
+        uint32_t audio_before = 0;
+        long n = sxn_device_snapshot(g_devices, 512);
+        check(n > 0 && n <= 512);
+        for (long i = 0; i < n; ++i) {
+            if (g_devices[i].bus == SXN_DEVICE_BUS_PCI) {
+                if (g_devices[i].device_class == SXN_DEVICE_CLASS_STORAGE) {
+                    storage_before += g_devices[i].handles;
+                } else if (g_devices[i].device_class == SXN_DEVICE_CLASS_SOUND) {
+                    audio_before += g_devices[i].handles;
+                }
+            }
+        }
+        long fd = sxn_open_file("/bin/init", SXN_FILE_READ);
+        check(fd >= 0);
+        uint32_t storage_during = 0;
+        n = sxn_device_snapshot(g_devices, 512);
+        for (long i = 0; i < n; ++i) {
+            if (g_devices[i].bus == SXN_DEVICE_BUS_PCI &&
+                g_devices[i].device_class == SXN_DEVICE_CLASS_STORAGE) {
+                storage_during += g_devices[i].handles;
+            }
+        }
+        check(storage_during == storage_before + 1u);
+        check(sxn_close(fd) == 0);
+        uint32_t storage_after = 0;
+        n = sxn_device_snapshot(g_devices, 512);
+        for (long i = 0; i < n; ++i) {
+            if (g_devices[i].bus == SXN_DEVICE_BUS_PCI &&
+                g_devices[i].device_class == SXN_DEVICE_CLASS_STORAGE) {
+                storage_after += g_devices[i].handles;
+            }
+        }
+        check(storage_after == storage_before);
+
+        long afd = sxn_open_device("audio0", SXN_DEVICE_READ);
+        if (afd >= 0) {
+            uint32_t audio_during = 0;
+            n = sxn_device_snapshot(g_devices, 512);
+            for (long i = 0; i < n; ++i) {
+                if (g_devices[i].bus == SXN_DEVICE_BUS_PCI &&
+                    g_devices[i].device_class == SXN_DEVICE_CLASS_SOUND) {
+                    audio_during += g_devices[i].handles;
+                }
+            }
+            check(audio_during == audio_before + 1u);
+            check(sxn_close(afd) == 0);
+            uint32_t audio_after = 0;
+            n = sxn_device_snapshot(g_devices, 512);
+            for (long i = 0; i < n; ++i) {
+                if (g_devices[i].bus == SXN_DEVICE_BUS_PCI &&
+                    g_devices[i].device_class == SXN_DEVICE_CLASS_SOUND) {
+                    audio_after += g_devices[i].handles;
+                }
+            }
+            check(audio_after == audio_before);
+        }
+    }
+
     check(sxn_log("nativetest: device snapshot done") == 0);
 }
 

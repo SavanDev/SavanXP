@@ -104,6 +104,10 @@ bool pci_reference(const pci::DeviceInfo& device, lifecycle::Holder holder);
 // The holder lets go. False, and nothing changes, when no holder of that
 // kind holds it.
 bool pci_unreference(const pci::DeviceInfo& device, lifecycle::Holder holder);
+// Reference/unreference by inventory instance id (used for open handles on
+// files and /dev nodes backed by a PCI device).
+bool pci_reference_by_id(uint32_t id, lifecycle::Holder holder);
+bool pci_unreference_by_id(uint32_t id, lifecycle::Holder holder);
 // Its holders; none for a function that was not scanned.
 lifecycle::References pci_references(const pci::DeviceInfo& device);
 // The id of the function at bus:slot.function; 0 when it was not scanned.

@@ -34,6 +34,8 @@ struct Backend {
     // legacy backends keep their existing void callbacks.
     bool (*stop_checked)(void*) = nullptr;
     bool (*capture_stop_checked)(void*) = nullptr;
+    // Hardware inventory instance id of the PCI controller backing this backend.
+    uint32_t (*pci_id)(void*) = nullptr;
 };
 
 // Registered hardware driver, probed by descending priority.
@@ -88,5 +90,6 @@ bool capture_ready();
 bool capture_configure();
 int capture_read_period(void* buffer, uint32_t byte_count);
 bool capture_stop();
+uint32_t backing_pci_id();
 
 } // namespace audio

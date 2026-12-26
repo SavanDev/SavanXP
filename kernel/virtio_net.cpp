@@ -5,6 +5,7 @@
 
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/pnp.hpp"
 #include "kernel/lifecycle.hpp"
 #include "kernel/lifecycle_selftest.hpp"
 #include "kernel/string.hpp"
@@ -13,8 +14,6 @@
 
 namespace {
 
-constexpr uint16_t kVirtioNetModernDevice = 0x1041u;
-constexpr uint16_t kVirtioNetSubsystemDevice = 1u;
 constexpr uint16_t kNetRxQueue = 0;
 constexpr uint16_t kNetTxQueue = 1;
 
@@ -287,20 +286,10 @@ bool bring_up() {
     return true;
 }
 
-// The first virtio-net no other driver holds.
+// The first virtio-net matched by central PnP and held by no other driver.
 bool find_device(pci::DeviceInfo& found) {
-    size_t from = 0;
     size_t index = 0;
-    pci::DeviceInfo candidate = {};
-    while (pci::ready() && virtio_pci::find_modern_device_from(from, kVirtioNetModernDevice,
-               kVirtioNetSubsystemDevice, candidate, index)) {
-        if (inventory::pci_available(candidate, kDriverName)) {
-            found = candidate;
-            return true;
-        }
-        from = index + 1;
-    }
-    return false;
+    return pnp::find_pci_device(kDriverName, 0, found, index);
 }
 
 // The transport, then the features and the MAC, without starting queues.
@@ -427,6 +416,18 @@ bool subject_idle(const pci::DeviceInfo&) {
     return idle();
 }
 
+bool subject_remove(const pci::DeviceInfo&) {
+    if (!g_started) {
+        return true;
+    }
+    g_up = false;
+    g_present = false;
+    g_tx_busy = false;
+    g_acquired.unwind();
+    g_started = false;
+    return true;
+}
+
 const lifecycle::Subject kSubject = {
     kDriverName,
     kStartStages,
@@ -437,6 +438,7 @@ const lifecycle::Subject kSubject = {
     &subject_idle,
     nullptr,
     &recover,
+    &subject_remove,
 };
 
 // Recognizes the device and takes it, without starting queues: NET_IOC_UP

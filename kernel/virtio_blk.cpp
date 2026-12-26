@@ -5,6 +5,7 @@
 
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/pnp.hpp"
 #include "kernel/lifecycle.hpp"
 #include "kernel/lifecycle_selftest.hpp"
 #include "kernel/string.hpp"
@@ -12,8 +13,6 @@
 
 namespace {
 
-constexpr uint16_t kVirtioBlkModernDevice = 0x1042u;
-constexpr uint16_t kVirtioBlkSubsystemDevice = 2u;
 constexpr uint16_t kRequestQueueIndex = 0;
 constexpr uint16_t kRequestQueueDescriptorLimit = 8;
 
@@ -259,20 +258,10 @@ bool stage_failed(unsigned stage, const char* name) {
     return true;
 }
 
-// The first virtio-blk no other driver holds.
+// The first virtio-blk matched by central PnP and held by no other driver.
 bool find_device(pci::DeviceInfo& found) {
-    size_t from = 0;
     size_t index = 0;
-    pci::DeviceInfo candidate = {};
-    while (pci::ready() && virtio_pci::find_modern_device_from(from, kVirtioBlkModernDevice,
-               kVirtioBlkSubsystemDevice, candidate, index)) {
-        if (inventory::pci_available(candidate, kDriverName)) {
-            found = candidate;
-            return true;
-        }
-        from = index + 1;
-    }
-    return false;
+    return pnp::find_pci_device(kDriverName, 0, found, index);
 }
 
 // The transport, the features, the capacity, the request queue, then
@@ -427,6 +416,16 @@ bool subject_idle(const pci::DeviceInfo&) {
     return idle();
 }
 
+bool subject_remove(const pci::DeviceInfo&) {
+    if (!g_started) {
+        return true;
+    }
+    g_ready = false;
+    g_acquired.unwind();
+    g_started = false;
+    return true;
+}
+
 const lifecycle::Subject kSubject = {
     kDriverName,
     kStartStages,
@@ -437,6 +436,7 @@ const lifecycle::Subject kSubject = {
     &subject_idle,
     nullptr,
     &recover,
+    &subject_remove,
 };
 
 void enumerate() {
@@ -448,8 +448,9 @@ void enumerate() {
     (void)inventory::pci_reference(pci_device, lifecycle::Holder::session);
 
     g_identity.full_sectors = g_capacity_sectors;
-    (void)block::register_device(kOps, nullptr, static_cast<uint32_t>(g_capacity_sectors), !g_read_only, "vblk0",
-        &g_identity);
+    const size_t block_idx = block::register_device(kOps, nullptr, static_cast<uint32_t>(g_capacity_sectors),
+        !g_read_only, "vblk0", &g_identity);
+    block::set_pci_id(block_idx, inventory::pci_id(pci_device.bus, pci_device.slot, pci_device.function));
 
     console::printf(
         "virtio-blk: ready pci=%x:%x.%u capacity=%u sectors flush=%s\n",

@@ -96,6 +96,7 @@ boot; a machine that fails a soft one boots with something missing.
 | Network | Realtek RTL8139 (`10ec:8139`, static QEMU addressing). The RTL8111/8168 family (`10ec:8168`, `8161`, `8136`, `8169`, `8167`), verified on metal for link and ICMP (`RTL8168H/8111H`, HW-1), using DHCP. USB RNDIS on xHCI uses DHCP ([USB tethering](../net/NETWORKING.md#usb-tethering)) | `drivers/rtl8139/rtl8139_sdf.c`, `kernel/rtl8168.cpp` |
 | Audio | HD Audio: any class `04/03` controller, with the PCI quirk of one (`1022:1457`). AC'97: any class `04/01` function, driven as an Intel ICH. No HDMI or DisplayPort audio | [AZALIA.md](../kernel/AZALIA.md), `kernel/ac97.cpp` |
 | PCI | Configuration mechanism #1, every bus scanned, a flat table of 256 functions. Each one is logged as a `pci:` line; what does not fit is counted in `pci: table full` | `kernel/pci.cpp` |
+| IOMMU, optional | Strictly optional (never a required hardware or boot dependency). AMD-Vi (`IVRS`) and Intel VT-d (`DMAR`) are discovered at boot and enabled only when requested via `iommu`; `noiommu` always disables translation, and the OS plus all drivers (including unconfined IUDs) run without one | `kernel/iommu.cpp`, [IOMMU.md](../kernel/IOMMU.md) |
 | Power | Power button, S5 and reboot. No sleep, no CPU frequency or idle states, no thermal handling; every GPE is masked | `kernel/acpi.cpp`, `kernel/power.cpp` |
 
 ### The instruction-set baseline is a compatibility rule

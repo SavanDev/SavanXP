@@ -6,6 +6,7 @@
 #include "arch/cpu.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/pnp.hpp"
 #include "kernel/lifecycle.hpp"
 #include "kernel/lifecycle_selftest.hpp"
 #include "kernel/device.hpp"
@@ -21,8 +22,6 @@
 
 namespace {
 
-constexpr uint16_t kVirtioGpuModernDevice = 0x1050u;
-constexpr uint16_t kVirtioGpuSubsystemDevice = 16u;
 constexpr uint16_t kVirtioGpuControlQueue = 0;
 constexpr uint16_t kVirtioGpuCursorQueue = 1;
 constexpr uint16_t kVirtioGpuQueueDescriptorLimit = 16;
@@ -3724,6 +3723,7 @@ bool g_started = false;
 // Set while a failed start unwinds: the function is then given back as a
 // failed start, not as a clean stop.
 bool g_start_failing = false;
+bool g_removing = false;
 // The PIC line the INTx fallback registered on; 0 when it did not.
 uint8_t g_legacy_irq_line = 0;
 
@@ -3732,7 +3732,9 @@ void release_transport(void*) {
 }
 
 void release_msix(void*) {
-    virtio_pci::disable_msix(g_device);
+    if (!g_removing) {
+        virtio_pci::disable_msix(g_device);
+    }
     (void)arch::unregister_interrupt_handler(kGpuMsixVector, gpu_irq);
     g_gpu_msix_enabled = false;
     g_irq_registered = false;
@@ -3768,20 +3770,10 @@ void reset_runtime() {
     atomic_store_u32(g_cursor_queue_access_active, 0u);
 }
 
-// The first virtio-gpu no other driver holds.
+// The first virtio-gpu matched by central PnP and held by no other driver.
 bool find_device(pci::DeviceInfo& found) {
-    size_t from = 0;
     size_t index = 0;
-    pci::DeviceInfo candidate = {};
-    while (pci::ready() && virtio_pci::find_modern_device_from(from, kVirtioGpuModernDevice,
-               kVirtioGpuSubsystemDevice, candidate, index)) {
-        if (inventory::pci_available(candidate, kDriverName)) {
-            found = candidate;
-            return true;
-        }
-        from = index + 1;
-    }
-    return false;
+    return pnp::find_pci_device(kDriverName, 0, found, index);
 }
 
 // The transport, the features, MSI-X when it can be had, the control and
@@ -3994,6 +3986,19 @@ uint8_t subject_vector(const pci::DeviceInfo&) {
     return g_gpu_msix_enabled ? kGpuMsixVector : 0;
 }
 
+bool subject_remove(const pci::DeviceInfo&) {
+    if (!g_started) {
+        return true;
+    }
+    g_ready = false;
+    g_removing = true;
+    g_acquired.unwind();
+    g_removing = false;
+    g_started = false;
+    reset_runtime();
+    return true;
+}
+
 const lifecycle::Subject kSubject = {
     kDriverName,
     kStartStages,
@@ -4004,6 +4009,7 @@ const lifecycle::Subject kSubject = {
     &subject_idle,
     &subject_vector,
     &recover,
+    &subject_remove,
 };
 
 } // namespace
@@ -4724,6 +4730,10 @@ const display::Backend kBackend = {
     // The console keeps its own scanout path; FB4 covers the firmware
     // framebuffer backend only.
     nullptr,
+    []() -> uint32_t {
+        return g_started ? inventory::pci_id(g_device.pci_device.bus, g_device.pci_device.slot,
+            g_device.pci_device.function) : 0u;
+    },
 };
 } // namespace
 

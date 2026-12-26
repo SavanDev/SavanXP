@@ -295,6 +295,9 @@ void register_disk(Disk& disk) {
     disk.block_index = block::register_device(kOps, &disk, disk.sector_count, /*writable=*/true, disk.name,
         &disk.identity);
     disk.registered = disk.block_index != block::kInvalidDevice;
+    if (disk.registered && disk.device != nullptr) {
+        block::set_pci_id(disk.block_index, usb::hc::inventory_id(disk.device->controller));
+    }
 }
 
 void forget(Disk& disk) {

@@ -422,6 +422,30 @@ bool pci_unreference(const pci::DeviceInfo& device, lifecycle::Holder holder) {
     return binding != nullptr && binding->references.drop(holder);
 }
 
+bool pci_reference_by_id(uint32_t id, lifecycle::Holder holder) {
+    if (!g_ready || id == 0) {
+        return false;
+    }
+    for (size_t index = 0; index < g_pci_count; ++index) {
+        if (g_pci[index].id == id) {
+            return g_pci[index].state == SXN_DEVICE_STARTED && g_pci[index].references.take(holder);
+        }
+    }
+    return false;
+}
+
+bool pci_unreference_by_id(uint32_t id, lifecycle::Holder holder) {
+    if (!g_ready || id == 0) {
+        return false;
+    }
+    for (size_t index = 0; index < g_pci_count; ++index) {
+        if (g_pci[index].id == id) {
+            return g_pci[index].references.drop(holder);
+        }
+    }
+    return false;
+}
+
 lifecycle::References pci_references(const pci::DeviceInfo& device) {
     const PciBinding* binding = binding_of(device);
     return binding != nullptr ? binding->references : lifecycle::References{};
@@ -435,6 +459,8 @@ void pci_failed(const pci::DeviceInfo& device) {
 
 void pci_removed(const pci::DeviceInfo& device) {
     if (PciBinding* binding = binding_of(device)) {
+        binding->driver[0] = 0;
+        drop_claims(binding->id);
         set_state_event(*binding, SXN_DEVICE_REMOVED, SXN_DEVICE_REASON_NONE, SXN_DEVICE_EVENT_REMOVED);
     }
 }

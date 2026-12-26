@@ -335,10 +335,12 @@ void destroy_claim(object::Header* header) {
         static_cast<uint16_t>((cmd & ~kPciCommandBusMaster) | kPciCommandIntxDisable));
     irq_detach(*claim);
 
-    // 3. Block device in IOMMU before releasing any DMA section references, then destroy domain.
+    // 3. Block device in IOMMU before releasing any DMA section references,
+    //    issue PCI FLR if supported, then destroy the domain.
     if (claim->dma.isolated()) {
         iommu::block(claim->pci);
     }
+    (void)pci::function_level_reset(claim->pci);
     for (ClaimDmaSlot& slot : claim->dma_slots) {
         if (slot.used) {
             claim->dma.free(slot.buf, /*release_pages=*/false);
@@ -361,13 +363,10 @@ void destroy_claim(object::Header* header) {
     claim->slot_index = saved_slot;
 }
 
-bool config_write_allowed(uint32_t offset, uint32_t width) {
-    const uint32_t end = offset + width;
-    if (end > 256) return false;
-    if (offset < 0x06 && end > 0x04) return false;
-    if (offset < 0x28 && end > 0x10) return false;
-    if (offset < 0x40 && end > 0x3c) return false;
-    return true;
+bool config_write_allowed(const pci::DeviceInfo& dev, uint32_t offset, uint32_t width) {
+    pci_rules::ProtectedCapRange caps[pci_rules::kMaxProtectedCaps] = {};
+    const size_t cap_count = pci::protected_cap_ranges(dev, caps, pci_rules::kMaxProtectedCaps);
+    return pci_rules::iud_config_write_allowed(offset, width, caps, cap_count);
 }
 
 } // namespace
@@ -587,17 +586,17 @@ int config_op(ClaimObject& claim, uint32_t op, uint32_t offset, uint64_t& value_
         value_inout = pci::read_config_u32(claim.pci.bus, claim.pci.slot, claim.pci.function, static_cast<uint8_t>(offset));
         return 0;
     case SXN_DEVICE_CFG_WRITE8:
-        if (!config_write_allowed(offset, 1)) return sx::negative_error(SX_EPERM);
+        if (!config_write_allowed(claim.pci, offset, 1)) return sx::negative_error(SX_EPERM);
         pci::write_config_u8(claim.pci.bus, claim.pci.slot, claim.pci.function, static_cast<uint8_t>(offset),
             static_cast<uint8_t>(value_inout));
         return 0;
     case SXN_DEVICE_CFG_WRITE16:
-        if ((offset & 1u) != 0 || !config_write_allowed(offset, 2)) return sx::negative_error(SX_EPERM);
+        if ((offset & 1u) != 0 || !config_write_allowed(claim.pci, offset, 2)) return sx::negative_error(SX_EPERM);
         pci::write_config_u16(claim.pci.bus, claim.pci.slot, claim.pci.function, static_cast<uint8_t>(offset),
             static_cast<uint16_t>(value_inout));
         return 0;
     case SXN_DEVICE_CFG_WRITE32:
-        if ((offset & 3u) != 0 || !config_write_allowed(offset, 4)) return sx::negative_error(SX_EPERM);
+        if ((offset & 3u) != 0 || !config_write_allowed(claim.pci, offset, 4)) return sx::negative_error(SX_EPERM);
         pci::write_config_u32(claim.pci.bus, claim.pci.slot, claim.pci.function, static_cast<uint8_t>(offset),
             static_cast<uint32_t>(value_inout));
         return 0;
@@ -661,10 +660,31 @@ int bar_map(ClaimObject& claim, uint32_t bar_index, bool& is_io, uint64_t& lengt
     length = bar.length;
     if (!bar.io_space) {
         const uint64_t pages = (bar.length + memory::kPageSize - 1) / memory::kPageSize;
+        pci_rules::MsixLayout msix = {};
+        const bool has_msix = pci::msix_layout(claim.pci, msix);
+        uint64_t mapped_pages = 0;
+        for (uint64_t p = 0; p < pages; ++p) {
+            if (!has_msix || !pci_rules::page_excluded_by_msix(msix, static_cast<uint8_t>(bar_index),
+                    p * memory::kPageSize, memory::kPageSize)) {
+                ++mapped_pages;
+            }
+        }
+        if (mapped_pages == 0) {
+            // Entire BAR holds kernel-owned MSI-X structures; refuse mapping.
+            return sx::negative_error(SX_EPERM);
+        }
         out_mmio_section = object::create_external_section(bar.phys_base, pages,
             object::access_read | object::access_write, /*uncached=*/true);
         if (out_mmio_section == nullptr) {
             return sx::negative_error(SX_ENOMEM);
+        }
+        if (has_msix) {
+            for (uint64_t p = 0; p < pages; ++p) {
+                if (pci_rules::page_excluded_by_msix(msix, static_cast<uint8_t>(bar_index),
+                        p * memory::kPageSize, memory::kPageSize)) {
+                    out_mmio_section->physical_pages[p] = 0;
+                }
+            }
         }
     }
     return 0;

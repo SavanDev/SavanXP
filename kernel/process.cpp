@@ -16,6 +16,8 @@
 #include "kernel/file_lock.hpp"
 #include "kernel/fs.hpp"
 #include "kernel/heap.hpp"
+#include "kernel/inventory.hpp"
+#include "kernel/lifecycle.hpp"
 #include "kernel/input.hpp"
 #include "kernel/iommu.hpp"
 #include "kernel/iud.hpp"
@@ -1332,8 +1334,12 @@ void discard_io_object(object::IoObject*& file_ptr) {
         released = file_ptr->node;
         if (file_ptr->device->close_state != nullptr) file_ptr->device->close_state(file_ptr->device_state);
     }
+    const uint32_t held_pci_id = file_ptr->held_pci_id;
     vfs::close_cursor(file_ptr->cursor);
     memset(file_ptr, 0, sizeof(*file_ptr));
+    if (held_pci_id != 0) {
+        (void)inventory::pci_unreference_by_id(held_pci_id, lifecycle::Holder::handle);
+    }
     if (released != nullptr) {
         vfs::release(*released);
     }
@@ -1697,8 +1703,12 @@ void destroy_io_object(object::Header* header) {
         net::close_socket(file->socket);
     }
 
+    const uint32_t held_pci_id = file->held_pci_id;
     vfs::close_cursor(file->cursor);
     memset(file, 0, sizeof(*file));
+    if (held_pci_id != 0) {
+        (void)inventory::pci_unreference_by_id(held_pci_id, lifecycle::Holder::handle);
+    }
     // After the handle is gone: the last close of an unlinked file is what
     // frees it.
     if (released != nullptr) {

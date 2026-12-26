@@ -114,6 +114,9 @@ struct IoObject {
     // A device's word of per-descriptor state (device::Device's *_state
     // hooks), zero when the handle is opened.
     uint64_t device_state;
+    // Hardware inventory PCI instance id held via lifecycle::Holder::handle
+    // while this I/O object is open (0 when not backed by a PCI device).
+    uint32_t held_pci_id;
 };
 
 struct EventObject {
