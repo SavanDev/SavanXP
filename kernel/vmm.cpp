@@ -9,6 +9,7 @@
 #include "kernel/physical_memory.hpp"
 #include "kernel/region_list.hpp"
 #include "kernel/smp.hpp"
+#include "kernel/spinlock.hpp"
 #include "kernel/string.hpp"
 
 /* vmm.hpp no puede incluir physical_memory.hpp (la dependencia va al reves),
@@ -60,6 +61,52 @@ uint64_t g_flush_done[arch::kMaxCpus] = {};
 uint32_t g_stale_cpus = 0;
 // Section references that wait for g_flush_done to catch up.
 object::SectionObject* g_deferred_views = nullptr;
+
+struct SpaceLockStats {
+    uint64_t acquisitions;
+    uint64_t contended;
+    uint64_t wait_cycles;
+    uint64_t wait_max;
+    uint64_t hold_cycles;
+    uint64_t hold_max;
+};
+
+SpaceLockStats g_space_lock_stats = {};
+
+void assert_space_held(const vm::VmSpace& space, const char* where) {
+    if (space.lock != nullptr) {
+        sync::assert_held(*space.lock, where);
+    }
+}
+
+void record_space_lock_acquire(bool waited, uint64_t wait_cycles) {
+    __atomic_fetch_add(&g_space_lock_stats.acquisitions, 1u, __ATOMIC_RELAXED);
+    if (waited) {
+        __atomic_fetch_add(&g_space_lock_stats.contended, 1u, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&g_space_lock_stats.wait_cycles, wait_cycles, __ATOMIC_RELAXED);
+        uint64_t cur = __atomic_load_n(&g_space_lock_stats.wait_max, __ATOMIC_RELAXED);
+        while (wait_cycles > cur &&
+               !__atomic_compare_exchange_n(&g_space_lock_stats.wait_max, &cur, wait_cycles,
+                                            true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+        }
+    }
+}
+
+void record_space_lock_release(uint64_t hold_cycles) {
+    __atomic_fetch_add(&g_space_lock_stats.hold_cycles, hold_cycles, __ATOMIC_RELAXED);
+    uint64_t cur = __atomic_load_n(&g_space_lock_stats.hold_max, __ATOMIC_RELAXED);
+    while (hold_cycles > cur &&
+           !__atomic_compare_exchange_n(&g_space_lock_stats.hold_max, &cur, hold_cycles,
+                                        true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    }
+}
+
+bool map_page_locked(vm::VmSpace& space, uint64_t virtual_address, uint64_t physical_address, uint64_t flags);
+bool unmap_page_locked(vm::VmSpace& space, uint64_t virtual_address, uint64_t* physical_address);
+bool ensure_user_stack_page_locked(vm::VmSpace& space, uint64_t address);
+bool fault_in_region_locked(vm::VmSpace& space, uint64_t address, bool write, bool execute);
+vm::RegionStatus map_region_locked(vm::VmSpace& space, uint64_t& address, uint64_t size, uint8_t access,
+                                   vm::RegionPlacement placement);
 
 uint64_t pml4_index(uint64_t virtual_address) {
     return (virtual_address >> 39) & 0x1ff;
@@ -431,7 +478,7 @@ void note_user_unmap(const vm::VmSpace& space, uint64_t virtual_address) {
         invalidate_page(virtual_address);
     }
     for (uint32_t cpu = 0; cpu < arch::kMaxCpus; ++cpu) {
-        if (cpu != self && g_loaded_pml4[cpu] == space.pml4_physical) {
+        if (cpu != self && __atomic_load_n(&g_loaded_pml4[cpu], __ATOMIC_SEQ_CST) == space.pml4_physical) {
             g_stale_cpus |= 1u << cpu;
         }
     }
@@ -469,9 +516,7 @@ uint64_t finish_shootdown(uint32_t& cpus) {
 // now when no other core can reach them; otherwise queued until the cores of
 // this shootdown have flushed. A section already queued waits for the newer
 // shootdown too, which is later than the one it waited for.
-void release_after_shootdown(object::SectionObject& section) {
-    uint32_t cpus = 0;
-    const uint64_t sequence = finish_shootdown(cpus);
+void release_section_after_shootdown(object::SectionObject& section, uint32_t cpus, uint64_t sequence) {
     if (sequence == 0) {
         object::Header* header = &section.header;
         object::release(header);
@@ -565,7 +610,7 @@ uint64_t* leaf_table(vm::VmSpace& space, uint64_t address) {
 bool loaded_on_another_core(const vm::VmSpace& space) {
     const uint32_t self = arch::cpu_index();
     for (uint32_t cpu = 0; cpu < arch::kMaxCpus; ++cpu) {
-        if (cpu != self && g_loaded_pml4[cpu] == space.pml4_physical) {
+        if (cpu != self && __atomic_load_n(&g_loaded_pml4[cpu], __ATOMIC_SEQ_CST) == space.pml4_physical) {
             return true;
         }
     }
@@ -617,7 +662,7 @@ bool release_mapped_pages(vm::VmSpace& space, uint64_t start, uint64_t end) {
     for (uint64_t page = next_mapped_page(space, start, end); page < end;
          page = next_mapped_page(space, page + memory::kPageSize, end)) {
         uint64_t physical = 0;
-        (void)vm::unmap_page(space, page, &physical);
+        (void)unmap_page_locked(space, page, &physical);
         if (filling == nullptr) {
             // No other core holds the space: this one already dropped the
             // translation, or never had it.
@@ -762,6 +807,168 @@ void move_page(vm::VmSpace& space, uint64_t from, uint64_t to) {
     to_table[pt_index(to)] = entry;
 }
 
+bool map_page_locked(vm::VmSpace& space, uint64_t virtual_address, uint64_t physical_address, uint64_t flags) {
+    assert_space_held(space, "vm::map_page_locked");
+    if (!g_ready || !canonical_user_address(virtual_address) ||
+        (virtual_address & 0xfff) != 0 || (physical_address & 0xfff) != 0) {
+        return false;
+    }
+
+    // NX is enforced at the leaf. Do not copy it into upper-level entries:
+    // an upper-level NX bit would constrain every executable page in that
+    // subtree when a later mapping needs different permissions.
+    const uint64_t table_flags = (flags & ~(vm::kPageNoExecute | kRegionHidden)) | vm::kPageUser;
+    uint64_t* pdpt = next_table(space.pml4_virtual, pml4_index(virtual_address), table_flags);
+    if (pdpt == nullptr) {
+        return false;
+    }
+
+    uint64_t* pd = next_table(pdpt, pdpt_index(virtual_address), table_flags);
+    if (pd == nullptr) {
+        return false;
+    }
+
+    uint64_t* pt = next_table(pd, pd_index(virtual_address), table_flags);
+    if (pt == nullptr) {
+        return false;
+    }
+
+    const uint64_t entry_index = pt_index(virtual_address);
+    if ((pt[entry_index] & vm::kPagePresent) != 0) {
+        return false;
+    }
+
+    pt[entry_index] = (physical_address & kPageMask) | flags | vm::kPagePresent;
+    if ((read_page_table_root() & kPageMask) == space.pml4_physical) {
+        invalidate_page(virtual_address);
+    }
+    return true;
+}
+
+bool unmap_page_locked(vm::VmSpace& space, uint64_t virtual_address, uint64_t* physical_address) {
+    assert_space_held(space, "vm::unmap_page_locked");
+    if (!g_ready || (virtual_address & 0xfff) != 0) {
+        return false;
+    }
+
+    uint64_t* pt = page_table_for(space, virtual_address, false, true);
+    if (pt == nullptr) {
+        return false;
+    }
+
+    const uint64_t entry_index = pt_index(virtual_address);
+    const uint64_t entry = pt[entry_index];
+    if ((entry & vm::kPagePresent) == 0) {
+        return false;
+    }
+
+    if (physical_address != nullptr) {
+        *physical_address = entry & kPageMask;
+    }
+    pt[entry_index] = 0;
+    note_user_unmap(space, virtual_address);
+    return true;
+}
+
+bool ensure_user_stack_page_locked(vm::VmSpace& space, uint64_t address) {
+    assert_space_held(space, "vm::ensure_user_stack_page_locked");
+    memory::PageAllocation allocation = {};
+    const uint64_t page = address & ~static_cast<uint64_t>(memory::kPageSize - 1);
+
+    if (!g_ready || address < vm::kUserStackBottom || address >= vm::kUserStackTop) {
+        return false;
+    }
+    if (page_table_for(space, page, true) != nullptr) {
+        return true;
+    }
+    if (!memory::allocate_page(allocation)) {
+        return false;
+    }
+    memset(allocation.virtual_address, 0, memory::kPageSize);
+    if (!map_page_locked(space, page, allocation.physical_address, vm::kPageUser | vm::kPageWrite | vm::kPageNoExecute)) {
+        (void)memory::free_allocation(allocation);
+        return false;
+    }
+    return true;
+}
+
+bool fault_in_region_locked(vm::VmSpace& space, uint64_t address, bool write, bool execute) {
+    assert_space_held(space, "vm::fault_in_region_locked");
+    if (!g_ready || space.regions == nullptr || !canonical_user_address(address)) {
+        return false;
+    }
+    const int32_t index = region::find(*space.regions, address);
+    if (index < 0) {
+        return false;
+    }
+    const uint8_t access = space.regions->entries[index].access;
+    if (access == 0 || (write && (access & region::kWrite) == 0) ||
+        (execute && (access & region::kExecute) == 0)) {
+        return false;
+    }
+    const uint64_t page = address & ~static_cast<uint64_t>(memory::kPageSize - 1);
+    if (page_table_for(space, page, false) != nullptr) {
+        return true;
+    }
+    if (!space.regions->entries[index].anonymous) return false;
+    memory::PageAllocation allocation = {};
+    if (!memory::allocate_page(allocation)) {
+        return false;
+    }
+    memset(allocation.virtual_address, 0, memory::kPageSize);
+    if (!map_page_locked(space, page, allocation.physical_address, region_page_flags(access))) {
+        (void)memory::free_allocation(allocation);
+        return false;
+    }
+    return true;
+}
+
+vm::RegionStatus map_region_locked(vm::VmSpace& space, uint64_t& address, uint64_t size, uint8_t access,
+                                   vm::RegionPlacement placement) {
+    assert_space_held(space, "vm::map_region_locked");
+    if (!g_ready || !valid_region_access(access) || size == 0 || (size & (memory::kPageSize - 1)) != 0) {
+        return vm::RegionStatus::invalid;
+    }
+    uint64_t start = address;
+    if (placement == vm::RegionPlacement::anywhere) {
+        const bool hint_free = start != 0 && region_range(start, size) &&
+                               !region_overlaps(space, start, start + size) &&
+                               other_mapping(&space, start, start + size) == 0;
+        if (!hint_free && !region::find_gap(regions_of(space), size, vm::kRegionBase, vm::kUserStackGuardBottom,
+                                            other_mapping, &space, start)) {
+            return vm::RegionStatus::no_memory;
+        }
+    } else {
+        if (!region_range(start, size)) {
+            return vm::RegionStatus::invalid;
+        }
+        const uint64_t end = start + size;
+        if (placement == vm::RegionPlacement::exact) {
+            if (region_overlaps(space, start, end) || other_mapping(&space, start, end) != 0) {
+                return vm::RegionStatus::occupied;
+            }
+        } else if (other_mapping(&space, start, end) != 0) {
+            return vm::RegionStatus::foreign;
+        }
+    }
+
+    if (!reserve_regions(space, 2 * region::kMaxGrowth)) {
+        return vm::RegionStatus::no_memory;
+    }
+    const uint64_t end = start + size;
+    if (placement == vm::RegionPlacement::replace) {
+        if (!release_mapped_pages(space, start, end)) {
+            return vm::RegionStatus::no_memory;
+        }
+        (void)region::remove(*space.regions, start, end);
+    }
+    if (!region::insert(*space.regions, start, end, access)) {
+        return vm::RegionStatus::no_memory;
+    }
+    address = start;
+    return vm::RegionStatus::ok;
+}
+
 } // namespace
 
 namespace vm {
@@ -826,6 +1033,58 @@ void randomize_section_base(VmSpace& space, uint64_t seed) {
     space.next_section_base = kSectionViewBase + offset;
 }
 
+ScopedSpaceLock::ScopedSpaceLock(const VmSpace& space) : lock_(space.lock), start_(0) {
+    if (lock_ == nullptr) {
+        return;
+    }
+    const uint64_t before = arch::read_timestamp_counter();
+    const bool waited = sync::acquire(*lock_);
+    const uint64_t now = arch::read_timestamp_counter();
+    start_ = now;
+    record_space_lock_acquire(waited, waited ? (now - before) : 0);
+}
+
+ScopedSpaceLock::~ScopedSpaceLock() {
+    if (lock_ == nullptr) {
+        return;
+    }
+    const uint64_t hold = arch::read_timestamp_counter() - start_;
+    record_space_lock_release(hold);
+    sync::release(*lock_);
+}
+
+void transfer_address_space(VmSpace& dst, VmSpace& src) {
+    sync::SpinLock* const dst_lock = dst.lock;
+    sync::SpinLock* const src_lock = src.lock;
+    dst = src;
+    dst.lock = dst_lock;
+    memset(&src, 0, sizeof(src));
+    src.lock = src_lock;
+}
+
+void report_space_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz) {
+    const uint64_t acq = __atomic_exchange_n(&g_space_lock_stats.acquisitions, 0u, __ATOMIC_RELAXED);
+    const uint64_t cont = __atomic_exchange_n(&g_space_lock_stats.contended, 0u, __ATOMIC_RELAXED);
+    const uint64_t wait_c = __atomic_exchange_n(&g_space_lock_stats.wait_cycles, 0u, __ATOMIC_RELAXED);
+    const uint64_t wait_m = __atomic_exchange_n(&g_space_lock_stats.wait_max, 0u, __ATOMIC_RELAXED);
+    const uint64_t hold_c = __atomic_exchange_n(&g_space_lock_stats.hold_cycles, 0u, __ATOMIC_RELAXED);
+    const uint64_t hold_m = __atomic_exchange_n(&g_space_lock_stats.hold_max, 0u, __ATOMIC_RELAXED);
+    if (window_cycles == 0 || tsc_khz == 0 || core_count <= 1 || acq == 0) {
+        return;
+    }
+    auto to_us = [tsc_khz](uint64_t cycles) { return (cycles * 1000ull) / tsc_khz; };
+    const uint64_t core_cycles = window_cycles * core_count;
+    console::printf(
+        "smp-stats: space-lock acq=%llu contended=%llu%% wait=%llu%% (max %llu us) "
+        "held=%llu%% (max %llu us)\n",
+        (unsigned long long)acq,
+        (unsigned long long)((cont * 100ull) / acq),
+        (unsigned long long)(core_cycles != 0 ? (wait_c * 100ull) / core_cycles : 0),
+        (unsigned long long)to_us(wait_m),
+        (unsigned long long)((hold_c * 100ull) / window_cycles),
+        (unsigned long long)to_us(hold_m));
+}
+
 void destroy_address_space(VmSpace& space) {
     if (!g_ready || space.pml4_physical == 0 || space.pml4_virtual == nullptr) {
         return;
@@ -836,13 +1095,13 @@ void destroy_address_space(VmSpace& space) {
     // itself), until the scheduler switches away before dropping the lock.
     const uint32_t self = arch::cpu_index();
     for (uint32_t cpu = 0; cpu < arch::kMaxCpus; ++cpu) {
-        if (g_loaded_pml4[cpu] != space.pml4_physical) {
+        if (__atomic_load_n(&g_loaded_pml4[cpu], __ATOMIC_SEQ_CST) != space.pml4_physical) {
             continue;
         }
         if (cpu != self) {
             panic("vm: destroying an address space another core has loaded");
         }
-        g_loaded_pml4[cpu] = 0;
+        __atomic_store_n(&g_loaded_pml4[cpu], 0ULL, __ATOMIC_SEQ_CST);
     }
 
     for (size_t index = 0; index < kMaxSectionViews; ++index) {
@@ -851,6 +1110,7 @@ void destroy_address_space(VmSpace& space) {
         }
     }
 
+    ScopedSpaceLock guard(space);
     for (uint64_t index = 0; index < kKernelPml4Start; ++index) {
         const uint64_t entry = space.pml4_virtual[index];
         if ((entry & kPagePresent) == 0) {
@@ -873,6 +1133,7 @@ void destroy_address_space(VmSpace& space) {
 }
 
 uint64_t resident_user_bytes(const VmSpace& space) {
+    ScopedSpaceLock guard(space);
     if (!g_ready || space.pml4_virtual == nullptr) {
         return 0;
     }
@@ -929,71 +1190,17 @@ uint64_t resident_user_bytes(const VmSpace& space) {
 }
 
 bool map_page(VmSpace& space, uint64_t virtual_address, uint64_t physical_address, uint64_t flags) {
-    // map_page es exclusivamente la API de mappings de usuario. El half kernel
-    // se copia de las tablas de Limine y nunca debe recibir entradas creadas por
-    // un proceso, aunque una imagen ELF manipulada lo intente.
-    if (!g_ready || !canonical_user_address(virtual_address) ||
-        (virtual_address & 0xfff) != 0 || (physical_address & 0xfff) != 0) {
-        return false;
-    }
-
-    // NX is enforced at the leaf. Do not copy it into upper-level entries:
-    // an upper-level NX bit would constrain every executable page in that
-    // subtree when a later mapping needs different permissions.
-    const uint64_t table_flags = (flags & ~(vm::kPageNoExecute | kRegionHidden)) | vm::kPageUser;
-    uint64_t* pdpt = next_table(space.pml4_virtual, pml4_index(virtual_address), table_flags);
-    if (pdpt == nullptr) {
-        return false;
-    }
-
-    uint64_t* pd = next_table(pdpt, pdpt_index(virtual_address), table_flags);
-    if (pd == nullptr) {
-        return false;
-    }
-
-    uint64_t* pt = next_table(pd, pd_index(virtual_address), table_flags);
-    if (pt == nullptr) {
-        return false;
-    }
-
-    const uint64_t entry_index = pt_index(virtual_address);
-    if ((pt[entry_index] & kPagePresent) != 0) {
-        return false;
-    }
-
-    pt[entry_index] = (physical_address & kPageMask) | flags | kPagePresent;
-    if ((read_page_table_root() & kPageMask) == space.pml4_physical) {
-        invalidate_page(virtual_address);
-    }
-    return true;
+    ScopedSpaceLock guard(space);
+    return map_page_locked(space, virtual_address, physical_address, flags);
 }
 
 bool unmap_page(VmSpace& space, uint64_t virtual_address, uint64_t* physical_address) {
-    if (!g_ready || (virtual_address & 0xfff) != 0) {
-        return false;
-    }
-
-    uint64_t* pt = page_table_for(space, virtual_address, false, true);
-    if (pt == nullptr) {
-        return false;
-    }
-
-    const uint64_t entry_index = pt_index(virtual_address);
-    const uint64_t entry = pt[entry_index];
-    if ((entry & kPagePresent) == 0) {
-        return false;
-    }
-
-    if (physical_address != nullptr) {
-        *physical_address = entry & kPageMask;
-    }
-    pt[entry_index] = 0;
-    note_user_unmap(space, virtual_address);
-    return true;
+    ScopedSpaceLock guard(space);
+    return unmap_page_locked(space, virtual_address, physical_address);
 }
 
 bool clone_address_space(const VmSpace& source, VmSpace& destination) {
-    if (!g_ready || source.pml4_physical == 0 || source.pml4_virtual == nullptr) {
+    if (!g_ready) {
         return false;
     }
 
@@ -1001,234 +1208,235 @@ bool clone_address_space(const VmSpace& source, VmSpace& destination) {
     if (!create_address_space(clone)) {
         return false;
     }
-    clone.next_section_base = source.next_section_base;
-    clone.image_end = source.image_end;
-    // The regions' pages are plain user pages, copied below like any other;
-    // the child needs the list that says what they are.
-    if (source.regions != nullptr && source.regions->count != 0) {
-        if (!reserve_regions(clone, source.regions->count)) {
-            destroy_address_space(clone);
-            return false;
-        }
-        memcpy(clone.regions->entries, source.regions->entries, source.regions->count * sizeof(region::Region));
-        clone.regions->count = source.regions->count;
-    }
 
-    for (uint64_t pml4_slot = 0; pml4_slot < kKernelPml4Start; ++pml4_slot) {
-        const uint64_t pml4e = source.pml4_virtual[pml4_slot];
-        if ((pml4e & kPagePresent) == 0 || (pml4e & kPageUser) == 0) {
-            continue;
-        }
-
-        uint64_t* pdpt = physical_to_virtual(pml4e & kPageMask);
-        if (pdpt == nullptr) {
-            destroy_address_space(clone);
-            return false;
-        }
-
-        for (uint64_t pdpt_slot = 0; pdpt_slot < 512; ++pdpt_slot) {
-            const uint64_t pdpte = pdpt[pdpt_slot];
-            if ((pdpte & kPagePresent) == 0 || (pdpte & kPageUser) == 0) {
-                continue;
+    // Snapshot section views while holding source's address-space lock, then
+    // release it before calling object::clone_section (Rank::object <
+    // Rank::address_space).
+    VmSpace::SectionView snapped_views[kMaxSectionViews] = {};
+    size_t snapped_count = 0;
+    bool copy_ok = true;
+    {
+        ScopedSpaceLock source_guard(source);
+        if (source.pml4_physical == 0 || source.pml4_virtual == nullptr) {
+            copy_ok = false;
+        } else {
+            clone.next_section_base = source.next_section_base;
+            clone.image_end = source.image_end;
+            if (source.regions != nullptr && source.regions->count != 0) {
+                if (!reserve_regions(clone, source.regions->count)) {
+                    copy_ok = false;
+                } else {
+                    memcpy(clone.regions->entries, source.regions->entries, source.regions->count * sizeof(region::Region));
+                    clone.regions->count = source.regions->count;
+                }
             }
-
-            uint64_t* pd = physical_to_virtual(pdpte & kPageMask);
-            if (pd == nullptr) {
-                destroy_address_space(clone);
-                return false;
-            }
-
-            for (uint64_t pd_slot = 0; pd_slot < 512; ++pd_slot) {
-                const uint64_t pde = pd[pd_slot];
-                if ((pde & kPagePresent) == 0 || (pde & kPageUser) == 0) {
+            for (uint64_t pml4_slot = 0; copy_ok && pml4_slot < kKernelPml4Start; ++pml4_slot) {
+                const uint64_t pml4e = source.pml4_virtual[pml4_slot];
+                if ((pml4e & kPagePresent) == 0 || (pml4e & kPageUser) == 0) {
                     continue;
                 }
-
-                uint64_t* pt = physical_to_virtual(pde & kPageMask);
-                if (pt == nullptr) {
-                    destroy_address_space(clone);
-                    return false;
+                uint64_t* pdpt = physical_to_virtual(pml4e & kPageMask);
+                if (pdpt == nullptr) {
+                    copy_ok = false;
+                    break;
                 }
-
-                for (uint64_t pt_slot = 0; pt_slot < 512; ++pt_slot) {
-                    const uint64_t pte = pt[pt_slot];
-                    if ((pte & kPagePresent) == 0 || ((pte & kPageUser) == 0 && (pte & kRegionHidden) == 0)) {
+                for (uint64_t pdpt_slot = 0; copy_ok && pdpt_slot < 512; ++pdpt_slot) {
+                    const uint64_t pdpte = pdpt[pdpt_slot];
+                    if ((pdpte & kPagePresent) == 0 || (pdpte & kPageUser) == 0) {
                         continue;
                     }
-
-                    // Las paginas de section views se re-mapean compartidas o
-                    // clonadas mas abajo; copiarlas aca solo perderia la copia.
-                    const uint64_t virtual_address =
-                        sign_extend_48((pml4_slot << 39) | (pdpt_slot << 30) | (pd_slot << 21) | (pt_slot << 12));
-                    if (section_view_for_address(source, virtual_address) != nullptr) {
+                    uint64_t* pd = physical_to_virtual(pdpte & kPageMask);
+                    if (pd == nullptr) {
+                        copy_ok = false;
+                        break;
+                    }
+                    for (uint64_t pd_slot = 0; copy_ok && pd_slot < 512; ++pd_slot) {
+                        const uint64_t pde = pd[pd_slot];
+                        if ((pde & kPagePresent) == 0 || (pde & kPageUser) == 0) {
+                            continue;
+                        }
+                        uint64_t* pt = physical_to_virtual(pde & kPageMask);
+                        if (pt == nullptr) {
+                            copy_ok = false;
+                            break;
+                        }
+                        for (uint64_t pt_slot = 0; pt_slot < 512; ++pt_slot) {
+                            const uint64_t pte = pt[pt_slot];
+                            if ((pte & kPagePresent) == 0 || ((pte & kPageUser) == 0 && (pte & kRegionHidden) == 0)) {
+                                continue;
+                            }
+                            const uint64_t virtual_address =
+                                sign_extend_48((pml4_slot << 39) | (pdpt_slot << 30) | (pd_slot << 21) | (pt_slot << 12));
+                            if (section_view_for_address(source, virtual_address) != nullptr) {
+                                continue;
+                            }
+                            memory::PageAllocation page = {};
+                            if (!memory::allocate_page(page)) {
+                                copy_ok = false;
+                                break;
+                            }
+                            const uint64_t source_physical = pte & kPageMask;
+                            uint64_t flags = pte & (kPageUser | kRegionHidden);
+                            if ((pte & kPageWrite) != 0) {
+                                flags |= kPageWrite;
+                            }
+                            if ((pte & kPageNoExecute) != 0) {
+                                flags |= kPageNoExecute;
+                            }
+                            memcpy(page.virtual_address, physical_to_virtual(source_physical), memory::kPageSize);
+                            if (!map_page_locked(clone, virtual_address, page.physical_address, flags)) {
+                                (void)memory::free_allocation(page);
+                                copy_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (copy_ok) {
+                for (const VmSpace::SectionView& view : source.section_views) {
+                    if (view.section == nullptr) {
                         continue;
                     }
-
-                    memory::PageAllocation page = {};
-                    if (!memory::allocate_page(page)) {
-                        destroy_address_space(clone);
-                        return false;
-                    }
-
-                    const uint64_t source_physical = pte & kPageMask;
-                    uint64_t flags = pte & (kPageUser | kRegionHidden);
-                    if ((pte & kPageWrite) != 0) {
-                        flags |= kPageWrite;
-                    }
-                    if ((pte & kPageNoExecute) != 0) {
-                        flags |= kPageNoExecute;
-                    }
-
-                    memcpy(page.virtual_address, physical_to_virtual(source_physical), memory::kPageSize);
-
-                    if (!map_page(clone, virtual_address, page.physical_address, flags)) {
-                        (void)memory::free_allocation(page);
-                        destroy_address_space(clone);
-                        return false;
-                    }
+                    object::retain(&view.section->header);
+                    snapped_views[snapped_count++] = view;
                 }
             }
         }
     }
 
-    for (const VmSpace::SectionView& view : source.section_views) {
-        if (view.section == nullptr) {
-            continue;
-        }
+    if (!copy_ok) {
+        destroy_address_space(clone);
+        return false;
+    }
 
+    for (size_t i = 0; i < snapped_count; ++i) {
+        const VmSpace::SectionView& view = snapped_views[i];
         uint64_t base_address = view.base_address;
+        bool mapped = false;
         if (view.share_on_fork != 0) {
-            if (!map_section_view(clone, *view.section, view.access_mask, view.max_access, base_address, true)) {
-                destroy_address_space(clone);
-                return false;
+            mapped = map_section_view(clone, *view.section, view.access_mask, view.max_access, base_address, true);
+        } else {
+            object::SectionObject* cloned_section = object::clone_section(*view.section);
+            if (cloned_section != nullptr) {
+                mapped = map_section_view(clone, *cloned_section, view.access_mask, view.max_access, base_address, false);
+                if (!mapped) {
+                    object::Header* header = &cloned_section->header;
+                    object::release(header);
+                }
             }
-            continue;
         }
-
-        object::SectionObject* cloned_section = object::clone_section(*view.section);
-        if (cloned_section == nullptr) {
+        if (!mapped) {
+            for (size_t j = i; j < snapped_count; ++j) {
+                object::Header* header = &snapped_views[j].section->header;
+                object::release(header);
+            }
             destroy_address_space(clone);
             return false;
         }
-
-        // A new section has no references; the view's is the clone's only one.
-        // Releasing it here as well freed the child's private pages while the
-        // child still mapped them (docs/kernel/KERNEL_SECURITY.md, F1).
-        if (!map_section_view(clone, *cloned_section, view.access_mask, view.max_access, base_address, false)) {
-            object::Header* header = &cloned_section->header;
-            object::release(header);
-            destroy_address_space(clone);
-            return false;
-        }
+        object::Header* header = &snapped_views[i].section->header;
+        object::release(header);
     }
 
-    destination = clone;
+    transfer_address_space(destination, clone);
     return true;
 }
 
 bool map_section_view(VmSpace& space, object::SectionObject& section, uint32_t access_mask, uint32_t max_access,
                       uint64_t& base_address, bool share_on_fork) {
-    g_view_failure = 1;
-    if (!g_ready || !section.in_use || section.page_count == 0 || section.physical_pages == nullptr) {
-        return false;
-    }
-
-    if ((access_mask & section.access_mask) != access_mask || (access_mask & max_access) != access_mask) {
-        g_view_failure = 2;
-        return false;
-    }
-
-    /* NX es un permiso de la vista, no un default del mapa: sale puesto salvo
-     * que la vista pida ejecucion, y para eso la seccion tiene que haberla
-     * concedido -- el chequeo de arriba ya exigio que requested este dentro
-     * del grant, asi que no hay forma de obtener exec de una seccion que no
-     * la da.
-     *
-     * W^X sigue siendo estructural: una vista escribible y ejecutable a la vez
-     * se rechaza aca. map_view_handle la rechaza tambien, porque ahi el rechazo
-     * se puede volver EINVAL en vez del ENOMEM generico que devuelve esta
-     * funcion, y el que programo el cargador merece un error que diga algo. */
-    const bool wants_execute = (access_mask & object::access_execute) != 0;
-    if (wants_execute && (access_mask & object::access_write) != 0) {
-        return false;
-    }
-
-    const uint64_t view_size = section.size_bytes;
-    if (view_size == 0) {
-        return false;
-    }
-
-    if (base_address == 0) {
-        if (!choose_section_view_base(space, view_size, base_address)) {
-            g_view_failure = 3;
+    bool rollback_release = false;
+    uint32_t rollback_cpus = 0;
+    uint64_t rollback_seq = 0;
+    {
+        ScopedSpaceLock guard(space);
+        g_view_failure = 1;
+        if (!g_ready || !section.in_use || section.page_count == 0 || section.physical_pages == nullptr) {
             return false;
         }
-    } else if (!user_range_is_free(space, base_address, view_size)) {
-        g_view_failure = 4;
-        return false;
-    }
 
-    VmSpace::SectionView* view = find_free_section_view(space);
-    if (view == nullptr) {
-        g_view_failure = 5;
-        return false;
-    }
-
-    uint64_t page_flags = kPageUser;
-    if ((access_mask & object::access_write) != 0) {
-        page_flags |= kPageWrite;
-    }
-    if (!wants_execute) {
-        page_flags |= kPageNoExecute;
-    }
-    if (section.uncached != 0) {
-        page_flags |= kPageCacheDisable | kPageWriteThrough;
-    }
-
-    for (uint64_t page_index = 0; page_index < section.page_count; ++page_index) {
-        // Excluded pages in an external MMIO section (such as MSI-X table/PBA
-        // pages inside an IUD BAR) carry 0 and stay unmapped so userland
-        // cannot tamper with kernel-owned interrupt tables.
-        if (section.external_memory != 0 && section.physical_pages[page_index] == 0) {
-            continue;
+        if ((access_mask & section.access_mask) != access_mask || (access_mask & max_access) != access_mask) {
+            g_view_failure = 2;
+            return false;
         }
-        const uint64_t virtual_address = base_address + (page_index * memory::kPageSize);
-        if (!map_page(space, virtual_address, section.physical_pages[page_index], page_flags)) {
-            g_view_failure = 6;
-            for (uint64_t rollback = 0; rollback < page_index; ++rollback) {
-                if (section.external_memory != 0 && section.physical_pages[rollback] == 0) {
-                    continue;
-                }
-                (void)unmap_page(space, base_address + (rollback * memory::kPageSize), nullptr);
+
+        const bool wants_execute = (access_mask & object::access_execute) != 0;
+        if (wants_execute && (access_mask & object::access_write) != 0) {
+            return false;
+        }
+
+        const uint64_t view_size = section.size_bytes;
+        if (view_size == 0) {
+            return false;
+        }
+
+        if (base_address == 0) {
+            if (!choose_section_view_base(space, view_size, base_address)) {
+                g_view_failure = 3;
+                return false;
             }
-            // A sibling thread on another core may already have touched the
-            // pages: the caller's reference must not be the one that frees
-            // them before that core flushes.
-            object::retain(&section.header);
-            release_after_shootdown(section);
+        } else if (!user_range_is_free(space, base_address, view_size)) {
+            g_view_failure = 4;
             return false;
         }
-    }
 
-    object::retain(&section.header);
-    view->base_address = base_address;
-    view->size_bytes = view_size;
-    view->section = &section;
-    view->access_mask = access_mask;
-    view->share_on_fork = share_on_fork ? 1u : 0u;
-    view->max_access = static_cast<uint8_t>(max_access & section.access_mask & kViewAccessBits);
-    view->reserved1 = 0;
-    if (base_address + view_size > space.next_section_base) {
-        space.next_section_base = base_address + view_size;
+        VmSpace::SectionView* view = find_free_section_view(space);
+        if (view == nullptr) {
+            g_view_failure = 5;
+            return false;
+        }
+
+        uint64_t page_flags = kPageUser;
+        if ((access_mask & object::access_write) != 0) {
+            page_flags |= kPageWrite;
+        }
+        if (!wants_execute) {
+            page_flags |= kPageNoExecute;
+        }
+        if (section.uncached != 0) {
+            page_flags |= kPageCacheDisable | kPageWriteThrough;
+        }
+
+        for (uint64_t page_index = 0; page_index < section.page_count; ++page_index) {
+            if (section.external_memory != 0 && section.physical_pages[page_index] == 0) {
+                continue;
+            }
+            const uint64_t virtual_address = base_address + (page_index * memory::kPageSize);
+            if (!map_page_locked(space, virtual_address, section.physical_pages[page_index], page_flags)) {
+                g_view_failure = 6;
+                for (uint64_t rollback = 0; rollback < page_index; ++rollback) {
+                    if (section.external_memory != 0 && section.physical_pages[rollback] == 0) {
+                        continue;
+                    }
+                    (void)unmap_page_locked(space, base_address + (rollback * memory::kPageSize), nullptr);
+                }
+                object::retain(&section.header);
+                rollback_seq = finish_shootdown(rollback_cpus);
+                rollback_release = true;
+                break;
+            }
+        }
+
+        if (!rollback_release) {
+            object::retain(&section.header);
+            view->base_address = base_address;
+            view->size_bytes = view_size;
+            view->section = &section;
+            view->access_mask = access_mask;
+            view->share_on_fork = share_on_fork ? 1u : 0u;
+            view->max_access = static_cast<uint8_t>(max_access & section.access_mask & kViewAccessBits);
+            view->reserved1 = 0;
+            if (base_address + view_size > space.next_section_base) {
+                space.next_section_base = base_address + view_size;
+            }
+            return true;
+        }
     }
-    return true;
+    release_section_after_shootdown(section, rollback_cpus, rollback_seq);
+    return false;
 }
 
-/* Rewrites the access bits of every page of the view in place. Another core
- * that holds the space keeps its old translation until finish_shootdown's
- * IPI reaches it, the same window an unmap followed by a map at the same base
- * leaves, which is what a loader did before this call existed. */
 ViewProtect protect_section_view(VmSpace& space, uint64_t base_address, uint32_t access_mask) {
+    ScopedSpaceLock guard(space);
     VmSpace::SectionView* view = find_section_view(space, base_address);
     if (!g_ready || view == nullptr) {
         return ViewProtect::not_a_view;
@@ -1272,6 +1480,7 @@ ViewProtect protect_section_view(VmSpace& space, uint64_t base_address, uint32_t
 }
 
 FixedRange classify_fixed_range(const VmSpace& space, uint64_t base_address, uint64_t size) {
+    ScopedSpaceLock guard(space);
     if (!canonical_user_range(base_address, size)) {
         return FixedRange::outside;
     }
@@ -1279,19 +1488,30 @@ FixedRange classify_fixed_range(const VmSpace& space, uint64_t base_address, uin
 }
 
 bool unmap_section_view(VmSpace& space, uint64_t base_address) {
-    VmSpace::SectionView* view = find_section_view(space, base_address);
-    if (view == nullptr) {
-        return false;
-    }
+    object::SectionObject* released_section = nullptr;
+    uint32_t cpus = 0;
+    uint64_t sequence = 0;
+    {
+        ScopedSpaceLock guard(space);
+        VmSpace::SectionView* view = find_section_view(space, base_address);
+        if (view == nullptr) {
+            return false;
+        }
 
-    const uint64_t page_count = view->size_bytes / memory::kPageSize;
-    for (uint64_t page_index = 0; page_index < page_count; ++page_index) {
-        (void)unmap_page(space, view->base_address + (page_index * memory::kPageSize), nullptr);
+        const uint64_t page_count = view->size_bytes / memory::kPageSize;
+        for (uint64_t page_index = 0; page_index < page_count; ++page_index) {
+            (void)unmap_page_locked(space, view->base_address + (page_index * memory::kPageSize), nullptr);
+        }
+
+        released_section = view->section;
+        sequence = finish_shootdown(cpus);
+        memset(view, 0, sizeof(*view));
     }
 
     reclaim_deferred_views();
-    release_after_shootdown(*view->section);
-    memset(view, 0, sizeof(*view));
+    if (released_section != nullptr) {
+        release_section_after_shootdown(*released_section, cpus, sequence);
+    }
     return true;
 }
 
@@ -1526,22 +1746,13 @@ uint64_t* physical_to_virtual(uint64_t physical_address) {
  * esta. Existe para los ELF donde dos PT_LOAD comparten una pagina: la pagina
  * tiene que quedar con la union de los permisos de los dos. */
 bool add_user_page_flags(VmSpace& space, uint64_t address, uint64_t flags) {
+    ScopedSpaceLock guard(space);
     const uint64_t page = address & ~static_cast<uint64_t>(memory::kPageSize - 1);
-    /* page_table_for devuelve la TABLA, no la entrada. */
     uint64_t* table = page_table_for(space, page, false);
 
     if (table == nullptr) {
         return false;
     }
-    /* Suma permisos, pero el bit de ejecucion se RESUELVE en vez de sumarse: si
-     * el segmento no ejecutable se mapea primero, la pagina queda con NX y un
-     * segmento de texto posterior no podria volver a ejecutarse nunca. Con solo
-     * OR el NX es irreversible, que es al reves de como funciona una union de
-     * permisos.
-     *
-     * El caso que se resuelve es R con R+X, que es el que produce cualquier
-     * binario con interprete. W^X no queda en manos de aca: la union escribible
-     * y ejecutable la rechaza el loader antes de mapear. */
     if ((flags & kPageNoExecute) == 0) {
         table[pt_index(page)] &= ~static_cast<uint64_t>(kPageNoExecute);
     }
@@ -1604,15 +1815,15 @@ void wait_for_kernel_tlb() {
 
 void load_address_space(const VmSpace& space) {
     const uint32_t cpu = arch::cpu_index();
-    g_loaded_pml4[cpu] = space.pml4_physical;
+    __atomic_store_n(&g_loaded_pml4[cpu], space.pml4_physical, __ATOMIC_SEQ_CST);
     if ((read_page_table_root() & kPageMask) == space.pml4_physical) {
         return;
     }
+    // Capture the shootdown request BEFORE reloading CR3 so a shootdown issued
+    // concurrently during the reload is never swallowed as already flushed.
+    const uint64_t requested = __atomic_load_n(&g_flush_requested[cpu], __ATOMIC_ACQUIRE);
     arch::load_page_table_root(space.pml4_physical);
-    // Reloading CR3 drops every user translation: whatever shootdown was asked
-    // of this core is done.
-    __atomic_store_n(&g_flush_done[cpu], __atomic_load_n(&g_flush_requested[cpu], __ATOMIC_ACQUIRE),
-                     __ATOMIC_RELEASE);
+    __atomic_store_n(&g_flush_done[cpu], requested, __ATOMIC_RELEASE);
 }
 
 void sync_user_tlb() {
@@ -1658,42 +1869,17 @@ void reclaim_deferred_views() {
 }
 
 bool ensure_user_stack_page(VmSpace& space, uint64_t address) {
-    memory::PageAllocation allocation = {};
-    const uint64_t page = address & ~static_cast<uint64_t>(memory::kPageSize - 1);
-
-    if (!g_ready || address < kUserStackBottom || address >= kUserStackTop) {
-        return false;
-    }
-    if (page_table_for(space, page, true) != nullptr) {
-        return true;
-    }
-    if (!memory::allocate_page(allocation)) {
-        return false;
-    }
-    memset(allocation.virtual_address, 0, memory::kPageSize);
-    if (!map_page(space, page, allocation.physical_address, kPageUser | kPageWrite | kPageNoExecute)) {
-        (void)memory::free_allocation(allocation);
-        return false;
-    }
-    return true;
+    ScopedSpaceLock guard(space);
+    return ensure_user_stack_page_locked(space, address);
 }
 
-/* NOTE: this query HAS a side effect on the stack and on regions.
- *
- * The user stack grows on demand from the #PF handler, and a region's pages
- * appear on first touch the same way, but the kernel does not fault when it
- * touches user memory: it checks the range with this function and then
- * copies. If pages not there yet counted as inaccessible, a read() into a
- * large array on the stack would fail with EFAULT instead of growing it --
- * which is what happened to the 64 KiB buffer windowd rereads a .sxicon
- * with -- and a read() into fresh mmap memory would fail the same way.
- *
- * Making the pages here and not in each caller is deliberate: some twenty
- * places in the kernel check user memory, and this is the one they all go
- * through. */
-bool is_user_range_accessible(const VmSpace& space, uint64_t virtual_address, size_t size, bool require_write) {
+bool is_user_range_accessible_locked(const VmSpace& space, uint64_t virtual_address, size_t size, bool require_write) {
+    assert_space_held(space, "vm::is_user_range_accessible_locked");
     if (size == 0) {
         return true;
+    }
+    if (space.pml4_virtual == nullptr) {
+        return false;
     }
 
     const uint64_t last = virtual_address + static_cast<uint64_t>(size - 1);
@@ -1707,8 +1893,8 @@ bool is_user_range_accessible(const VmSpace& space, uint64_t virtual_address, si
         if (page_table_for(space, page, require_write) == nullptr) {
             VmSpace& writable = const_cast<VmSpace&>(space);
             const bool made = (page >= kUserStackBottom && page < kUserStackTop)
-                ? ensure_user_stack_page(writable, page)
-                : fault_in_region(writable, page, require_write, false);
+                ? ensure_user_stack_page_locked(writable, page)
+                : fault_in_region_locked(writable, page, require_write, false);
             if (!made) {
                 return false;
             }
@@ -1721,60 +1907,25 @@ bool is_user_range_accessible(const VmSpace& space, uint64_t virtual_address, si
     return true;
 }
 
+bool is_user_range_accessible(const VmSpace& space, uint64_t virtual_address, size_t size, bool require_write) {
+    if (size == 0) {
+        return true;
+    }
+    ScopedSpaceLock guard(space);
+    return is_user_range_accessible_locked(space, virtual_address, size, require_write);
+}
+
 RegionStatus map_region(VmSpace& space, uint64_t& address, uint64_t size, uint8_t access,
                         RegionPlacement placement) {
-    if (!g_ready || !valid_region_access(access) || size == 0 || (size & (memory::kPageSize - 1)) != 0) {
-        return RegionStatus::invalid;
-    }
-    uint64_t start = address;
-    if (placement == RegionPlacement::anywhere) {
-        const bool hint_free = start != 0 && region_range(start, size) &&
-                               !region_overlaps(space, start, start + size) &&
-                               other_mapping(&space, start, start + size) == 0;
-        if (!hint_free && !region::find_gap(regions_of(space), size, kRegionBase, kUserStackGuardBottom,
-                                            other_mapping, &space, start)) {
-            return RegionStatus::no_memory;
-        }
-    } else {
-        if (!region_range(start, size)) {
-            return RegionStatus::invalid;
-        }
-        const uint64_t end = start + size;
-        if (placement == RegionPlacement::exact) {
-            if (region_overlaps(space, start, end) || other_mapping(&space, start, end) != 0) {
-                return RegionStatus::occupied;
-            }
-        } else if (other_mapping(&space, start, end) != 0) {
-            return RegionStatus::foreign;
-        }
-    }
-
-    // Replacing can split one region (one entry more) before the new one
-    // goes in (another).
-    if (!reserve_regions(space, 2 * region::kMaxGrowth)) {
-        return RegionStatus::no_memory;
-    }
-    const uint64_t end = start + size;
-    if (placement == RegionPlacement::replace) {
-        if (!release_mapped_pages(space, start, end)) {
-            return RegionStatus::no_memory;
-        }
-        (void)region::remove(*space.regions, start, end);
-    }
-    if (!region::insert(*space.regions, start, end, access)) {
-        return RegionStatus::no_memory;
-    }
-    address = start;
-    return RegionStatus::ok;
+    ScopedSpaceLock guard(space);
+    return map_region_locked(space, address, size, access, placement);
 }
 
 RegionStatus protect_regions(VmSpace& space, uint64_t address, uint64_t size, uint8_t access) {
+    ScopedSpaceLock guard(space);
     if (!g_ready || !region_range(address, size) || !valid_region_access(access)) return RegionStatus::invalid;
     const uint64_t end = address + size;
     if (!region::covers(regions_of(space), address, end)) return RegionStatus::not_mapped;
-    // No permission transition may race another CPU still using old access.
-    // SSLX is single-threaded today; a future threaded consumer needs a
-    // synchronous protection shootdown before this restriction can be lifted.
     if (loaded_on_another_core(space)) return RegionStatus::no_memory;
     if (!reserve_regions(space, 2) || !region::protect(*space.regions, address, end, access))
         return RegionStatus::no_memory;
@@ -1797,18 +1948,21 @@ RegionStatus map_private_file(VmSpace& space, uint64_t& address, uint64_t size, 
     if (!reader || !valid_region_access(access) || !size || (size & (memory::kPageSize - 1)) ||
         (offset & (memory::kPageSize - 1))) return RegionStatus::invalid;
     uint64_t target = address;
-    if (placement == RegionPlacement::anywhere) {
-        const bool free_hint = region_range(target, size) &&
-            !region_overlaps(space, target, target + size) && other_mapping(&space, target, target + size) == 0;
-        if (!free_hint && !region::find_gap(regions_of(space), size, kRegionBase, kUserStackGuardBottom,
-                                           other_mapping, &space, target)) return RegionStatus::no_memory;
-    } else if (!region_range(target, size)) return RegionStatus::invalid;
-    if (placement == RegionPlacement::exact &&
-        (region_overlaps(space, target, target + size) || other_mapping(&space, target, target + size)))
-        return RegionStatus::occupied;
-    if (placement == RegionPlacement::replace && other_mapping(&space, target, target + size))
-        return RegionStatus::foreign;
-    if (!reserve_regions(space, 4)) return RegionStatus::no_memory;
+    {
+        ScopedSpaceLock guard(space);
+        if (placement == RegionPlacement::anywhere) {
+            const bool free_hint = region_range(target, size) &&
+                !region_overlaps(space, target, target + size) && other_mapping(&space, target, target + size) == 0;
+            if (!free_hint && !region::find_gap(regions_of(space), size, kRegionBase, kUserStackGuardBottom,
+                                               other_mapping, &space, target)) return RegionStatus::no_memory;
+        } else if (!region_range(target, size)) return RegionStatus::invalid;
+        if (placement == RegionPlacement::exact &&
+            (region_overlaps(space, target, target + size) || other_mapping(&space, target, target + size)))
+            return RegionStatus::occupied;
+        if (placement == RegionPlacement::replace && other_mapping(&space, target, target + size))
+            return RegionStatus::foreign;
+        if (!reserve_regions(space, 4)) return RegionStatus::no_memory;
+    }
     const uint64_t available = offset < file_size ? file_size - offset : 0;
     const uint64_t bytes = available < size ? available : size;
     const size_t pages = (bytes + memory::kPageSize - 1) / memory::kPageSize;
@@ -1816,8 +1970,7 @@ RegionStatus map_private_file(VmSpace& space, uint64_t& address, uint64_t size, 
     if (pages && !backing) return RegionStatus::no_memory;
     size_t allocated = 0;
     RegionStatus status = RegionStatus::ok;
-    // Stage physical pages without a user-visible writable alias. All reads,
-    // allocations and destination tables precede a fixed replacement.
+    // Stage physical pages without holding space.lock across disk reads.
     for (size_t index = 0; index < pages; ++index) {
         memory::PageAllocation page{};
         if (!memory::allocate_page(page)) { status = RegionStatus::no_memory; break; }
@@ -1828,26 +1981,29 @@ RegionStatus map_private_file(VmSpace& space, uint64_t& address, uint64_t size, 
         if (!reader(context, offset + done, page.virtual_address, chunk)) {
             status = RegionStatus::io_error; break;
         }
+        ScopedSpaceLock guard(space);
         if (!leaf_table(space, target + done)) { status = RegionStatus::no_memory; break; }
     }
-    if (status == RegionStatus::ok)
-        status = map_region(space, target, size, access,
-                            placement == RegionPlacement::replace ? placement : RegionPlacement::exact);
     if (status == RegionStatus::ok) {
-        // Tables already exist and replacement left these leaf entries empty.
-        for (size_t index = 0; index < pages; ++index) {
-            const uint64_t page = target + index * memory::kPageSize;
-            uint64_t* table = leaf_table(space, page);
-            table[pt_index(page)] = backing[index] | kPagePresent |
-                (access ? region_page_flags(access) : kRegionHidden | kPageNoExecute);
-            note_user_unmap(space, page);
+        ScopedSpaceLock guard(space);
+        status = map_region_locked(space, target, size, access,
+                                   placement == RegionPlacement::replace ? placement : RegionPlacement::exact);
+        if (status == RegionStatus::ok) {
+            for (size_t index = 0; index < pages; ++index) {
+                const uint64_t page = target + index * memory::kPageSize;
+                uint64_t* table = leaf_table(space, page);
+                table[pt_index(page)] = backing[index] | kPagePresent |
+                    (access ? region_page_flags(access) : kRegionHidden | kPageNoExecute);
+                note_user_unmap(space, page);
+            }
+            uint32_t cpus = 0;
+            (void)finish_shootdown(cpus);
+            (void)region::remove(*space.regions, target, target + size);
+            (void)region::insert(*space.regions, target, target + size, access, false);
+            address = target;
         }
-        uint32_t cpus = 0;
-        (void)finish_shootdown(cpus);
-        (void)region::remove(*space.regions, target, target + size);
-        (void)region::insert(*space.regions, target, target + size, access, false);
-        address = target;
-    } else {
+    }
+    if (status != RegionStatus::ok) {
         for (size_t index = 0; index < allocated; ++index) (void)memory::free_pages(backing[index], 1);
     }
     if (backing) heap::free(backing);
@@ -1855,6 +2011,7 @@ RegionStatus map_private_file(VmSpace& space, uint64_t& address, uint64_t size, 
 }
 
 RegionStatus unmap_regions(VmSpace& space, uint64_t address, uint64_t size) {
+    ScopedSpaceLock guard(space);
     if (!g_ready || !region_range(address, size)) {
         return RegionStatus::invalid;
     }
@@ -1874,6 +2031,7 @@ RegionStatus unmap_regions(VmSpace& space, uint64_t address, uint64_t size) {
 
 RegionStatus remap_region(VmSpace& space, uint64_t address, uint64_t old_size, uint64_t new_size,
                           bool may_move, uint64_t& new_address) {
+    ScopedSpaceLock guard(space);
     if (!g_ready || !region_range(address, old_size) || new_size == 0 ||
         (new_size & (memory::kPageSize - 1)) != 0) {
         return RegionStatus::invalid;
@@ -1945,34 +2103,8 @@ RegionStatus remap_region(VmSpace& space, uint64_t address, uint64_t old_size, u
 }
 
 bool fault_in_region(VmSpace& space, uint64_t address, bool write, bool execute) {
-    if (!g_ready || space.regions == nullptr || !canonical_user_address(address)) {
-        return false;
-    }
-    const int32_t index = region::find(*space.regions, address);
-    if (index < 0) {
-        return false;
-    }
-    const uint8_t access = space.regions->entries[index].access;
-    if (access == 0 || (write && (access & region::kWrite) == 0) ||
-        (execute && (access & region::kExecute) == 0)) {
-        return false;
-    }
-    const uint64_t page = address & ~static_cast<uint64_t>(memory::kPageSize - 1);
-    // Mapped already, with the region's own access: asked twice.
-    if (page_table_for(space, page, false) != nullptr) {
-        return true;
-    }
-    if (!space.regions->entries[index].anonymous) return false;
-    memory::PageAllocation allocation = {};
-    if (!memory::allocate_page(allocation)) {
-        return false;
-    }
-    memset(allocation.virtual_address, 0, memory::kPageSize);
-    if (!map_page(space, page, allocation.physical_address, region_page_flags(access))) {
-        (void)memory::free_allocation(allocation);
-        return false;
-    }
-    return true;
+    ScopedSpaceLock guard(space);
+    return fault_in_region_locked(space, address, write, execute);
 }
 
 } // namespace vm

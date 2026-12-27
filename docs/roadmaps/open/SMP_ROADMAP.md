@@ -4,10 +4,9 @@
 > taking the big kernel lock apart, is in progress: 5.0 and most of 5.1 are
 > done, and slice 5.2 is closed (2026-12-12): writeback and reads run outside
 > the lock, and its loose ends are in [POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52).
-> 5.3's leaf locks are in, and 5.4 has its TLB half: an unmap waits for the
-> cores inside the kernel (2026-12-13). The split is paused there
-> (2026-12-17): the scheduler's lock waits for 5.5's first syscalls or a
-> trigger of the verdict.**
+> 5.3's leaf locks are in (2026-12-12), 5.4's TLB wait and scheduler lock are
+> in (2026-12-26), and 5.5's per-process handle tables, per-object/pipe/address-space
+> locks and first unlocked object syscalls are in (2026-12-27).**
 > The measurement it was waiting for is taken: on a desktop in use the lock is
 > free nine tenths of the time, so splitting it by subsystem waits. Storage was
 > the exception — a 4 MB copy held the lock for most of a minute; since 5.2 no
@@ -546,6 +545,12 @@ smp-stats: top held ms/max us/calls: native#4117=702/4156/48324 posix#39=391/577
   `timer-stats:` included, with the lock held. It is kept out of the window it
   opens — before, it was the "longest hold" of every quiet window, 25-40 ms
   under KVM — but the other cores' wait behind it is real and stays in `wait`.
+- `unlocked=` counts the calls that finished without taking the big kernel lock
+  (slices 5.4b and 5.5). The finer locks print their own lines in the same
+  `acq`/`contended`/`wait`/`held` shape: `sched-lock` for the scheduler lock,
+  `handle-lock` for per-process handle tables, `pipe-lock` for pipes,
+  `obj-pool-lock` for the event/timer/section/semaphore/port/thread-object
+  tables and ports, and `space-lock` for per-address-space page-table work.
 
 ### What the counters showed
 
@@ -1630,13 +1635,70 @@ IPI phase 3 set aside comes back, against cores that wait with interrupts on.
   contended=11% wait=0% (max 19 us) held=1% (max 23 us)`; 4-core `smoke` logged
   `unlocked=166608`–`262381`; 4-core `smp-stress` passed in 498 ms.
 
-**5.5 — objects.** Handle tables per process; pipes, ports, events and
+**5.5 — objects. Done (2026-12-27); started by decision, like 5.3 and 5.4.**
+Handle tables per process; pipes, ports, events and
 sections per object. The wakers are the hard part: a waker that completes a
 sleeper's read holds the object, the sleeper's thread and its address space at
 once, which fixes the order of those three ranks. The first syscalls that can
 be marked as running without the kernel lock are the ones the desktop's
 round trip is made of — pipe read and write, `WAIT_ONE`, `EVENT_SET` — and
 `spin` is the measurement.
+
+- *Object, handle and address-space locks, and the unlocked round trip.*
+  **Done (2026-12-27).** Four ranks in
+  [`lock_rank.hpp`](../../../include/kernel/lock_rank.hpp) now order the path:
+  `handle_table` (a per-process handle-table lock, `ScopedHandleTableLock`,
+  with retained lookups and entry copies for `native_dispatch`,
+  `posix_translation`, `linux_dispatch`, `sx_file`, `fb_gpu` and
+  `virtio_gpu`), `object` (per-pool locks in `kernel/object.cpp` for events,
+  timers, sections, semaphores, ports and thread objects, per-port locks, and
+  one lock per `Pipe`), `scheduler` (`g_scheduler_lock`), and `address_space`
+  (`VmSpace::lock`, owned by a parallel per-slot array and preserved across
+  `transfer_address_space()` in fork/exec/vfork; `ScopedSpaceLock` guards page
+  tables, regions, section views and cross-process user copies, with
+  `read_user_memory`/`write_user_memory` holding it across validation and
+  copy).
+  Pipes no longer make wakers scan the handle table: `Pipe` carries a
+  scheduler-locked readiness summary (`sched_size`, `sched_reader_refs`,
+  `sched_writer_refs`) and a blocked thread retains its pipe end in
+  `Thread::blocked_io`. `pump_pipe_waiters_locked()` holds the pipe lock and
+  `g_scheduler_lock`, then takes each sleeper's space lock to copy straight
+  into or out of its buffer, in the rank order above.
+  New syscalls running without the big kernel lock: SUN `SXN_SYS_WAIT_ADDRESS`,
+  `SXN_SYS_EVENT_SET`, `SXN_SYS_EVENT_RESET`, `SXN_SYS_WAIT_ONE`,
+  `SXN_SYS_WAIT_MANY`, `SXN_SYS_READ` and `SXN_SYS_WRITE` on pipes; POSIX
+  `SAVANXP_SYS_EVENT_SET`, `SAVANXP_SYS_EVENT_RESET`,
+  `SAVANXP_SYS_SEMAPHORE_RELEASE`, `SAVANXP_SYS_WAIT_ONE`,
+  `SAVANXP_SYS_WAIT_MANY`, `SAVANXP_SYS_READ` and `SAVANXP_SYS_WRITE` on pipes.
+  Non-pipe reads, writes and waits still fall back to the big kernel lock, as
+  does POSIX `SAVANXP_SYS_POLL`: poll runs device background service
+  (`device::service_background()`, `input::poll()`, `net::poll()`) and the
+  drivers still assume the big kernel lock until 5.7. Measured on `spin` under
+  KVM + virtio, unlocking POSIX poll starved the GPU's MSI-X background work to
+  the 1 kHz timer and dropped the compositor from ~5 500 to 1 000 fps.
+  `smp-stats:` reports the new lock contention under `handle-lock`,
+  `pipe-lock`, `obj-pool-lock` and `space-lock`, and counts these calls in
+  `unlocked=`.
+  Verification added alongside the slice: `lock-rank-test` covers the new ranks
+  and conflicts; `spinlock-concurrency-test` adds
+  `test_object_lock_hierarchy` (6 threads taking `handle_table -> object ->
+  scheduler -> address_space` and every shorter suffix); `smp-stress` phase 7
+  runs 3 000 pipe/event `wait_many` round trips while another thread races
+  handle duplicate/close and section view map/unmap, and `smp-stress`'s
+  description in `tools/smoke_catalog.py` names it.
+  Measured on 2026-12-27 (Ryzen 5 1600, KVM): `./build.sh build` OK;
+  `./build.sh test` 115 passed + 5 Win32 fixture tests skipped out of 120
+  (including `lock-rank-test` and `spinlock-concurrency-test` under TSan);
+  TCG smokes `smoke`, `native-test`, `smp-stress`, `power-smoke` and
+  `power-button-smoke` pass; `spin` (KVM + virtio, 2 cores, ten 2 s windows)
+  went from 5 217–5 778 fps (mean 5 501, two baseline runs at `8d253bdd`) to
+  5 216–6 007 fps (mean 5 680), with the rejected unlocked-poll variant at
+  1 000.2–1 000.4 fps. Full `tools/kvm_suite.sh`: 24 of 24 passed (12
+  scenarios × 2 and 4 cores, zero NO BOOTs); 4-core `native-test` logged
+  `unlocked=859845` in one 2 s window with `sched-lock acq=103598 contended=33%
+  wait=0% (max 64 us) held=1% (max 21 us)` and `space-lock acq=45252
+  contended=0% wait=0% (max 0 us) held=0% (max 130 us)`; 4-core `smp-stress`
+  passed in 625 ms with phase 7's 3 000 round trips in 100 ms.
 
 **5.6 — files.** The VFS, then SxFS per volume, then FatFs with
 `FF_FS_REENTRANT`. After 5.2 the paths are already audited for running twice.
@@ -1703,7 +1765,8 @@ being blind to every race introduced. Phases 0-3 need `--smp` variants:
   (the rank check), the Ryzen 5 1600 host lightly loaded: 18 of 18 passed, and
   every boot reached the kernel. On 2026-12-26 (slice 5.4b + first unlocked
   syscalls), 24 of 24 passed, plus the multi-threaded host TSan test
-  `spinlock-concurrency-test` in `./build.sh test`.
+  `spinlock-concurrency-test` in `./build.sh test`. On 2026-12-27 (slice 5.5),
+  24 of 24 passed (12 scenarios × 2 and 4 cores, zero NO BOOTs).
 - `panic-smoke` panics the kernel with every core running and fails unless the
   others acknowledge the stop. **Added in phase 4.**
 

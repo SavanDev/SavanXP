@@ -606,8 +606,10 @@ int64_t linux_ioctl(process::Process& proc, const process::SavedContext* context
     const size_t count = command == PTY_IOC_GET_SIZE || command == PTY_IOC_SET_SIZE ?
         sizeof(savanxp_pty_size) : command >= PTY_IOC_GET_MODE ? sizeof(savanxp_pty_mode) : sizeof(uint32_t);
     if (!sx::validate_user_range(context->rdx, count, output)) return -abi::kEFAULT;
+    process::HandleEntry entry = {};
+    if (!process::detail::lookup_handle_entry(proc, handle, entry)) return -abi::kEBADF;
     const int result = device::ioctl(file->device, file->device_state, command, context->rdx,
-                                     proc.handles[handle].granted_access);
+                                     entry.granted_access);
     return result == -SX_EINVAL ? -abi::kEFAULT : result;
 }
 

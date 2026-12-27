@@ -22,6 +22,9 @@
  *      integrity and EOF checks alongside event/wait_many storms.
  *   5. Scheduler & leaf locks: rapid thread create/join churn combined with
  *      concurrent heap allocations and klog reads.
+ *   6. Unlocked clock/TLS/wake syscalls racing a BKL holder.
+ *   7. Slice 5.5 round trips: pipe + event wait_many echo racing handle
+ *      duplicate/close and view map/unmap in the same process.
  */
 
 #include <stdint.h>
@@ -839,6 +842,194 @@ static void test_unlocked_syscalls_5_5a(void) {
     free_thread_stack(stacks[UNLOCKED_THREADS]);
 }
 
+/* --- Phase 7: BKL-free round trips racing handle and view churn ----------- */
+
+/*
+ * The desktop round trip of slice 5.5: an echo thread parks in wait_many on a
+ * mixed set (stop event, noise event, request pipe) and answers each request
+ * on a reply pipe the pinger reads with a blocking read. Alongside, a churn
+ * thread maps and unmaps views in the same address space (pipe wakers copy
+ * into the sleeper's buffer under its space lock) and opens, duplicates and
+ * closes handles in the same handle table, including duplicates of the pipe
+ * ends the other two threads are blocked on. A noise thread flips a manual
+ * event with event_set/event_reset.
+ */
+
+#define RT_ROUNDS 3000u
+
+static int32_t g_rt_request[2] = {-1, -1};
+static int32_t g_rt_reply[2] = {-1, -1};
+static int32_t g_rt_stop_event = -1;
+static int32_t g_rt_noise_event = -1;
+static volatile uint32_t g_rt_go = 0;
+static volatile uint32_t g_rt_stop = 0;
+static volatile uint32_t g_rt_noise_wakes = 0;
+
+static void rt_echo_thread(void* arg) {
+    int32_t set[3];
+    uint32_t answered = 0;
+
+    (void)arg;
+    set[0] = g_rt_stop_event;
+    set[1] = g_rt_noise_event;
+    set[2] = g_rt_request[0];
+    spin_wait_go(&g_rt_go);
+    for (;;) {
+        long idx = sxn_wait_many(set, 3u, 10000);
+        uint32_t value = 0;
+        long got;
+
+        if (idx == 0) {
+            break;
+        }
+        if (idx == 1) {
+            __atomic_fetch_add(&g_rt_noise_wakes, 1u, __ATOMIC_RELAXED);
+            (void)sxn_event_reset(g_rt_noise_event);
+            continue;
+        }
+        CHECK(idx == 2, "round trip echo wait_many result");
+        if (idx != 2) {
+            break;
+        }
+        got = sxn_read(g_rt_request[0], &value, sizeof(value));
+        CHECK(got == (long)sizeof(value), "round trip echo read");
+        if (got != (long)sizeof(value)) {
+            break;
+        }
+        value = ~value;
+        CHECK(sxn_write(g_rt_reply[1], &value, sizeof(value)) == (long)sizeof(value), "round trip echo write");
+        ++answered;
+    }
+    CHECK(answered == RT_ROUNDS, "round trip echo answered every request");
+    sxn_thread_exit(0);
+}
+
+static void rt_pinger_thread(void* arg) {
+    uint32_t round;
+
+    (void)arg;
+    spin_wait_go(&g_rt_go);
+    for (round = 0; round < RT_ROUNDS; ++round) {
+        uint32_t value = 0x5a000000u | round;
+        uint32_t reply = 0;
+        long got;
+
+        CHECK(sxn_write(g_rt_request[1], &value, sizeof(value)) == (long)sizeof(value), "round trip ping write");
+        got = sxn_read(g_rt_reply[0], &reply, sizeof(reply));
+        CHECK(got == (long)sizeof(reply), "round trip ping read");
+        if (got != (long)sizeof(reply)) {
+            break;
+        }
+        CHECK(reply == ~value, "round trip reply value");
+    }
+    __atomic_store_n(&g_rt_stop, 1u, __ATOMIC_RELEASE);
+    CHECK(sxn_event_set(g_rt_stop_event) == 0, "round trip stop event set");
+    sxn_thread_exit(0);
+}
+
+static void rt_noise_thread(void* arg) {
+    uint32_t round = 0;
+
+    (void)arg;
+    spin_wait_go(&g_rt_go);
+    while (__atomic_load_n(&g_rt_stop, __ATOMIC_ACQUIRE) == 0u) {
+        CHECK(sxn_event_set(g_rt_noise_event) == 0, "round trip noise set");
+        if ((round++ & 1u) != 0u) {
+            CHECK(sxn_event_reset(g_rt_noise_event) == 0, "round trip noise reset");
+        }
+        (void)sxn_wait_one(g_rt_stop_event, 1);
+    }
+    sxn_thread_exit(0);
+}
+
+static void rt_churn_thread(void* arg) {
+    (void)arg;
+    spin_wait_go(&g_rt_go);
+    while (__atomic_load_n(&g_rt_stop, __ATOMIC_ACQUIRE) == 0u) {
+        long sec = sxn_section_create(8192u, SXN_SECTION_READ | SXN_SECTION_WRITE);
+        long ev = sxn_event_create(0u);
+        long dup_req = sxn_duplicate(g_rt_request[0]);
+        long dup_reply = sxn_duplicate(g_rt_reply[0]);
+
+        if (sec >= 0) {
+            long base = sxn_map_view(sec, SXN_SECTION_READ | SXN_SECTION_WRITE);
+            if (base > 0) {
+                volatile uint32_t* word = (volatile uint32_t*)(uintptr_t)base;
+                *word = 0xa5a5a5a5u;
+                CHECK(*word == 0xa5a5a5a5u, "round trip churn view write");
+                CHECK(sxn_unmap_view((uint64_t)base) == 0, "round trip churn unmap");
+            }
+            (void)sxn_close(sec);
+        }
+        if (ev >= 0) {
+            (void)sxn_event_set(ev);
+            CHECK(sxn_wait_one(ev, 0) == 0, "round trip churn event wait");
+            (void)sxn_close(ev);
+        }
+        CHECK(dup_req >= 0 && dup_reply >= 0, "round trip churn duplicate pipe end");
+        if (dup_req >= 0) {
+            (void)sxn_close(dup_req);
+        }
+        if (dup_reply >= 0) {
+            (void)sxn_close(dup_reply);
+        }
+    }
+    sxn_thread_exit(0);
+}
+
+static void test_round_trips_5_5(void) {
+    void (*entries[4])(void*) = {rt_echo_thread, rt_pinger_thread, rt_noise_thread, rt_churn_thread};
+    uint64_t stacks[4] = {0, 0, 0, 0};
+    int32_t threads[4] = {-1, -1, -1, -1};
+    uint64_t start_ns;
+    char line[128];
+    uint32_t i;
+
+    log_line("smpstress: phase 7 (BKL-free round trips vs handle/view churn)");
+    __atomic_store_n(&g_rt_go, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt_stop, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rt_noise_wakes, 0u, __ATOMIC_RELAXED);
+    CHECK(sxn_pipe_create(g_rt_request) == 0, "round trip request pipe");
+    CHECK(sxn_pipe_create(g_rt_reply) == 0, "round trip reply pipe");
+    g_rt_stop_event = (int32_t)sxn_event_create(SXN_EVENT_MANUAL_RESET);
+    g_rt_noise_event = (int32_t)sxn_event_create(SXN_EVENT_MANUAL_RESET);
+    CHECK(g_rt_stop_event >= 0 && g_rt_noise_event >= 0, "round trip events");
+    if (g_rt_request[0] < 0 || g_rt_reply[0] < 0 || g_rt_stop_event < 0 || g_rt_noise_event < 0) {
+        return;
+    }
+    for (i = 0; i < 4u; ++i) {
+        void* sp = alloc_thread_stack(&stacks[i]);
+        CHECK(sp != 0, "round trip thread stack");
+        if (sp != 0) {
+            threads[i] = (int32_t)sxn_thread_create(entries[i], 0, sp, 0);
+            CHECK(threads[i] >= 0, "round trip thread create");
+        }
+    }
+    start_ns = sxn_clock_ns();
+    __atomic_store_n(&g_rt_go, 1u, __ATOMIC_RELEASE);
+    for (i = 0; i < 4u; ++i) {
+        if (threads[i] >= 0) {
+            CHECK(sxn_wait_one(threads[i], 60000) == 0, "round trip thread join");
+            (void)sxn_close(threads[i]);
+        }
+        free_thread_stack(stacks[i]);
+    }
+    snprintf(line, sizeof(line), "smpstress: phase 7 %u round trips in %llu ms, %u noise wakes",
+             (unsigned)RT_ROUNDS, (unsigned long long)((sxn_clock_ns() - start_ns) / 1000000ull),
+             (unsigned)__atomic_load_n(&g_rt_noise_wakes, __ATOMIC_RELAXED));
+    log_line(line);
+    for (i = 0; i < 2u; ++i) {
+        (void)sxn_close(g_rt_request[i]);
+        (void)sxn_close(g_rt_reply[i]);
+        g_rt_request[i] = -1;
+        g_rt_reply[i] = -1;
+    }
+    (void)sxn_close(g_rt_stop_event);
+    (void)sxn_close(g_rt_noise_event);
+    g_rt_stop_event = -1;
+    g_rt_noise_event = -1;
+}
+
 int main(int argc, char** argv) {
     struct savanxp_system_info info;
     const char* self_path = (argc > 0 && argv != 0 && argv[0] != 0) ? argv[0] : "/bin/smpstress.sxe";
@@ -863,6 +1054,7 @@ int main(int argc, char** argv) {
     test_pipes_and_events_5_5();
     test_thread_churn_and_klog();
     test_unlocked_syscalls_5_5a();
+    test_round_trips_5_5();
     elapsed_ms = (sxn_clock_ns() - start_ns) / 1000000ull;
 
     if (__atomic_load_n(&g_failures, __ATOMIC_SEQ_CST) == 0) {

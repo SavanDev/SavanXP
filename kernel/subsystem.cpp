@@ -191,6 +191,11 @@ void prepare_user_resume(process::Thread& thread, process::SavedContext& context
         g_user_resume[index](thread, context);
 }
 
+bool has_user_resume(Id id) {
+    const auto index = static_cast<size_t>(id);
+    return index < static_cast<size_t>(Id::count) && g_user_resume[index] != nullptr;
+}
+
 void register_child_events(Id id, ChildEvent fn) {
     const auto index = static_cast<size_t>(id);
     if (index < static_cast<size_t>(Id::count)) g_child_event[index] = fn;
@@ -232,12 +237,13 @@ void register_unlocked_dispatcher(Id id, UnlockedDispatcher fn) {
     g_unlocked[index] = fn;
 }
 
-bool dispatch_unlocked(Id id, process::Thread& caller, process::SavedContext& context) {
+bool dispatch_unlocked(Id id, process::Thread& caller, process::SavedContext* context,
+                       process::SavedContext*& out_context) {
     const auto index = static_cast<size_t>(id);
     if (index >= static_cast<size_t>(Id::count) || g_unlocked[index] == nullptr) {
         return false;
     }
-    return g_unlocked[index](caller, context);
+    return g_unlocked[index](caller, context, out_context);
 }
 
 void register_trap_dispatcher(Id id, Dispatcher fn) {

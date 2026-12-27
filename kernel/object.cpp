@@ -1,7 +1,12 @@
 #include "kernel/object.hpp"
 
+#include "arch/cpu.hpp"
+#include "kernel/console.hpp"
 #include "kernel/heap.hpp"
+#include "kernel/lock_rank.hpp"
 #include "kernel/physical_memory.hpp"
+#include "kernel/process_detail.hpp"
+#include "kernel/spinlock.hpp"
 #include "kernel/string.hpp"
 #include "kernel/vfs.hpp"
 #include "kernel/vmm.hpp"
@@ -18,6 +23,82 @@ PortObject g_port_objects[kMaxPortObjects] = {};
 ThreadObject g_thread_objects[kMaxThreadObjects] = {};
 constexpr uint64_t kMaxSectionBytes = 64ULL << 20;
 
+// Per-pool table locks and per-port locks (Rank::object, slice 5.5). Parallel
+// to the slot arrays so memset on slot allocation/destruction never touches
+// ticket state.
+constinit sync::SpinLock g_event_table_lock{lock_rank::Rank::object};
+constinit sync::SpinLock g_timer_table_lock{lock_rank::Rank::object};
+constinit sync::SpinLock g_section_table_lock{lock_rank::Rank::object};
+constinit sync::SpinLock g_semaphore_table_lock{lock_rank::Rank::object};
+constinit sync::SpinLock g_port_table_lock{lock_rank::Rank::object};
+constinit sync::SpinLock g_thread_object_table_lock{lock_rank::Rank::object};
+constinit sync::SpinLock g_port_locks[kMaxPortObjects] = {
+    sync::SpinLock{lock_rank::Rank::object}, sync::SpinLock{lock_rank::Rank::object},
+    sync::SpinLock{lock_rank::Rank::object}, sync::SpinLock{lock_rank::Rank::object},
+    sync::SpinLock{lock_rank::Rank::object}, sync::SpinLock{lock_rank::Rank::object},
+    sync::SpinLock{lock_rank::Rank::object}, sync::SpinLock{lock_rank::Rank::object},
+    sync::SpinLock{lock_rank::Rank::object}, sync::SpinLock{lock_rank::Rank::object},
+    sync::SpinLock{lock_rank::Rank::object}, sync::SpinLock{lock_rank::Rank::object},
+    sync::SpinLock{lock_rank::Rank::object}, sync::SpinLock{lock_rank::Rank::object},
+    sync::SpinLock{lock_rank::Rank::object}, sync::SpinLock{lock_rank::Rank::object},
+};
+static_assert(kMaxPortObjects == 16, "g_port_locks matches kMaxPortObjects");
+
+struct ObjectLockStats {
+    uint64_t acquisitions;
+    uint64_t contended;
+    uint64_t wait_cycles;
+    uint64_t wait_max;
+    uint64_t hold_cycles;
+    uint64_t hold_max;
+};
+
+ObjectLockStats g_obj_lock_stats = {};
+
+class ScopedObjectLock {
+public:
+    explicit ScopedObjectLock(sync::SpinLock& lock) : lock_(lock), start_(0) {
+        const uint64_t before = arch::read_timestamp_counter();
+        const bool waited = sync::acquire(lock_);
+        const uint64_t now = arch::read_timestamp_counter();
+        start_ = now;
+        __atomic_fetch_add(&g_obj_lock_stats.acquisitions, 1u, __ATOMIC_RELAXED);
+        if (waited) {
+            const uint64_t wait = now - before;
+            __atomic_fetch_add(&g_obj_lock_stats.contended, 1u, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&g_obj_lock_stats.wait_cycles, wait, __ATOMIC_RELAXED);
+            uint64_t cur = __atomic_load_n(&g_obj_lock_stats.wait_max, __ATOMIC_RELAXED);
+            while (wait > cur &&
+                   !__atomic_compare_exchange_n(&g_obj_lock_stats.wait_max, &cur, wait,
+                                                true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            }
+        }
+    }
+
+    ~ScopedObjectLock() {
+        const uint64_t hold = arch::read_timestamp_counter() - start_;
+        __atomic_fetch_add(&g_obj_lock_stats.hold_cycles, hold, __ATOMIC_RELAXED);
+        uint64_t cur = __atomic_load_n(&g_obj_lock_stats.hold_max, __ATOMIC_RELAXED);
+        while (hold > cur &&
+               !__atomic_compare_exchange_n(&g_obj_lock_stats.hold_max, &cur, hold,
+                                            true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+        }
+        sync::release(lock_);
+    }
+
+    ScopedObjectLock(const ScopedObjectLock&) = delete;
+    ScopedObjectLock& operator=(const ScopedObjectLock&) = delete;
+
+private:
+    sync::SpinLock& lock_;
+    uint64_t start_;
+};
+
+sync::SpinLock& port_lock_for(const PortObject& port) {
+    const size_t index = static_cast<size_t>(&port - &g_port_objects[0]);
+    return g_port_locks[index < kMaxPortObjects ? index : 0];
+}
+
 uint64_t align_up(uint64_t value, uint64_t alignment) {
     const uint64_t mask = alignment - 1;
     return (value + mask) & ~mask;
@@ -28,6 +109,7 @@ void destroy_event(Header* header) {
     if (event_object == nullptr) {
         return;
     }
+    ScopedObjectLock guard(g_event_table_lock);
     memset(event_object, 0, sizeof(*event_object));
 }
 
@@ -36,6 +118,7 @@ void destroy_thread_object(Header* header) {
     if (thread_object == nullptr) {
         return;
     }
+    ScopedObjectLock guard(g_thread_object_table_lock);
     memset(thread_object, 0, sizeof(*thread_object));
 }
 
@@ -44,6 +127,7 @@ void destroy_timer(Header* header) {
     if (timer_object == nullptr) {
         return;
     }
+    ScopedObjectLock guard(g_timer_table_lock);
     memset(timer_object, 0, sizeof(*timer_object));
 }
 
@@ -53,19 +137,30 @@ void destroy_section(Header* header) {
         return;
     }
 
-    if (section_object->physical_pages != nullptr) {
-        if (section_object->external_memory == 0) {
-            for (uint64_t page_index = 0; page_index < section_object->page_count; ++page_index) {
-                if (section_object->physical_pages[page_index] != 0) {
-                    (void)memory::free_pages(section_object->physical_pages[page_index], 1);
+    uint64_t* physical_pages = nullptr;
+    uint64_t page_count = 0;
+    uint8_t external_memory = 0;
+    vfs::Vnode* released = nullptr;
+    {
+        ScopedObjectLock guard(g_section_table_lock);
+        physical_pages = section_object->physical_pages;
+        page_count = section_object->page_count;
+        external_memory = section_object->external_memory;
+        released = section_object->file_backed != 0 ? section_object->source_node : nullptr;
+        memset(section_object, 0, sizeof(*section_object));
+    }
+
+    if (physical_pages != nullptr) {
+        if (external_memory == 0) {
+            for (uint64_t page_index = 0; page_index < page_count; ++page_index) {
+                if (physical_pages[page_index] != 0) {
+                    (void)memory::free_pages(physical_pages[page_index], 1);
                 }
             }
         }
-        heap::free(section_object->physical_pages);
+        heap::free(physical_pages);
     }
 
-    vfs::Vnode* released = section_object->file_backed != 0 ? section_object->source_node : nullptr;
-    memset(section_object, 0, sizeof(*section_object));
     // After the section is gone, as for a handle: the last holder of an
     // unlinked file frees it.
     if (released != nullptr) {
@@ -78,11 +173,13 @@ void destroy_port(Header* header) {
     PortConnection connection = {};
 
     // What was never accepted goes with the port: the client reading its pipe
-    // sees end of stream instead of waiting forever.
+    // sees end of stream instead of waiting forever. port_dequeue acquires and
+    // releases the per-port lock before we release the pipe ends.
     while (port_dequeue(port, connection)) {
         release(connection.server_read);
         release(connection.server_write);
     }
+    ScopedObjectLock guard(g_port_table_lock);
     memset(port, 0, sizeof(*port));
 }
 
@@ -105,6 +202,7 @@ void destroy_semaphore(Header* header) {
     if (semaphore_object == nullptr) {
         return;
     }
+    ScopedObjectLock guard(g_semaphore_table_lock);
     memset(semaphore_object, 0, sizeof(*semaphore_object));
 }
 
@@ -112,7 +210,7 @@ void destroy_semaphore(Header* header) {
 
 void retain(Header* object) {
     if (object != nullptr) {
-        object->refcount += 1;
+        __atomic_add_fetch(&object->refcount, 1u, __ATOMIC_RELAXED);
     }
 }
 
@@ -123,10 +221,17 @@ void release(Header*& object) {
         return;
     }
 
-    if (current->refcount != 0) {
-        current->refcount -= 1;
+    uint32_t old = __atomic_load_n(&current->refcount, __ATOMIC_RELAXED);
+    while (old != 0) {
+        if (__atomic_compare_exchange_n(&current->refcount, &old, old - 1u,
+                                        true, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            if (old == 1u && current->destroy != nullptr) {
+                current->destroy(current);
+            }
+            return;
+        }
     }
-    if (current->refcount == 0 && current->destroy != nullptr) {
+    if (current->destroy != nullptr) {
         current->destroy(current);
     }
 }
@@ -202,6 +307,7 @@ const SemaphoreObject* as_semaphore(const Header* object) {
 }
 
 EventObject* create_event(bool manual_reset, bool initial_state) {
+    ScopedObjectLock guard(g_event_table_lock);
     for (EventObject& event_object : g_event_objects) {
         if (event_object.in_use) {
             continue;
@@ -219,6 +325,7 @@ EventObject* create_event(bool manual_reset, bool initial_state) {
 }
 
 TimerObject* create_timer(bool manual_reset) {
+    ScopedObjectLock guard(g_timer_table_lock);
     for (TimerObject& timer_object : g_timer_objects) {
         if (timer_object.in_use) {
             continue;
@@ -234,54 +341,59 @@ TimerObject* create_timer(bool manual_reset) {
     return nullptr;
 }
 
-/* Reserva una ranura de seccion y sus paginas fisicas, con el grant pedido.
- * No borra las paginas: el que llama decide si las deja en cero (una seccion
- * anonima) o si las llena desde otro lado (una respaldada por archivo). */
+// Reserves a section slot and its physical pages with the requested grant.
 static SectionObject* allocate_section(uint64_t aligned_size, uint64_t page_count, uint32_t access_mask) {
-    for (SectionObject& section_object : g_section_objects) {
-        if (section_object.in_use) {
-            continue;
-        }
+    uint64_t* pages = static_cast<uint64_t*>(
+        heap::allocate(static_cast<size_t>(page_count * sizeof(uint64_t)), alignof(uint64_t)));
+    if (pages == nullptr) {
+        return nullptr;
+    }
+    memset(pages, 0, static_cast<size_t>(page_count * sizeof(uint64_t)));
 
-        memset(&section_object, 0, sizeof(section_object));
-        section_object.physical_pages = static_cast<uint64_t*>(
-            heap::allocate(static_cast<size_t>(page_count * sizeof(uint64_t)), alignof(uint64_t)));
-        if (section_object.physical_pages == nullptr) {
+    for (uint64_t page_index = 0; page_index < page_count; ++page_index) {
+        memory::PageAllocation page = {};
+        if (!memory::allocate_page(page)) {
+            for (uint64_t rollback = 0; rollback < page_index; ++rollback) {
+                if (pages[rollback] != 0) {
+                    (void)memory::free_pages(pages[rollback], 1);
+                }
+            }
+            heap::free(pages);
             return nullptr;
         }
-        memset(section_object.physical_pages, 0, static_cast<size_t>(page_count * sizeof(uint64_t)));
-
-        for (uint64_t page_index = 0; page_index < page_count; ++page_index) {
-            memory::PageAllocation page = {};
-            if (!memory::allocate_page(page)) {
-                for (uint64_t rollback = 0; rollback < page_index; ++rollback) {
-                    if (section_object.physical_pages[rollback] != 0) {
-                        (void)memory::free_pages(section_object.physical_pages[rollback], 1);
-                    }
-                }
-                heap::free(section_object.physical_pages);
-                memset(&section_object, 0, sizeof(section_object));
-                return nullptr;
-            }
-
-            memset(page.virtual_address, 0, memory::kPageSize);
-            section_object.physical_pages[page_index] = page.physical_address;
-        }
-
-        section_object.header.type = Type::section;
-        section_object.header.destroy = destroy_section;
-        section_object.in_use = true;
-        section_object.access_mask = access_mask;
-        section_object.size_bytes = aligned_size;
-        section_object.page_count = page_count;
-        section_object.allocation = {
-            .physical_address = 0,
-            .virtual_address = nullptr,
-            .page_count = page_count,
-        };
-        return &section_object;
+        memset(page.virtual_address, 0, memory::kPageSize);
+        pages[page_index] = page.physical_address;
     }
 
+    {
+        ScopedObjectLock guard(g_section_table_lock);
+        for (SectionObject& section_object : g_section_objects) {
+            if (section_object.in_use) {
+                continue;
+            }
+            memset(&section_object, 0, sizeof(section_object));
+            section_object.physical_pages = pages;
+            section_object.header.type = Type::section;
+            section_object.header.destroy = destroy_section;
+            section_object.in_use = true;
+            section_object.access_mask = access_mask;
+            section_object.size_bytes = aligned_size;
+            section_object.page_count = page_count;
+            section_object.allocation = {
+                .physical_address = 0,
+                .virtual_address = nullptr,
+                .page_count = page_count,
+            };
+            return &section_object;
+        }
+    }
+
+    for (uint64_t page_index = 0; page_index < page_count; ++page_index) {
+        if (pages[page_index] != 0) {
+            (void)memory::free_pages(pages[page_index], 1);
+        }
+    }
+    heap::free(pages);
     return nullptr;
 }
 
@@ -315,40 +427,44 @@ SectionObject* create_external_section(uint64_t physical_base, uint64_t page_cou
     if (safe_access == 0) {
         return nullptr;
     }
-    for (SectionObject& section_object : g_section_objects) {
-        if (section_object.in_use) {
-            continue;
-        }
-        memset(&section_object, 0, sizeof(section_object));
-        section_object.physical_pages = static_cast<uint64_t*>(
-            heap::allocate(static_cast<size_t>(page_count * sizeof(uint64_t)), alignof(uint64_t)));
-        if (section_object.physical_pages == nullptr) {
-            return nullptr;
-        }
-        for (uint64_t i = 0; i < page_count; ++i) {
-            section_object.physical_pages[i] = physical_base + (i * memory::kPageSize);
-        }
-        section_object.header.type = Type::section;
-        section_object.header.destroy = destroy_section;
-        section_object.in_use = true;
-        section_object.external_memory = own_pages ? 0 : 1;
-        section_object.uncached = uncached ? 1 : 0;
-        section_object.access_mask = safe_access;
-        section_object.size_bytes = page_count * memory::kPageSize;
-        section_object.page_count = page_count;
-        section_object.allocation = {
-            .physical_address = physical_base,
-            .virtual_address = nullptr,
-            .page_count = page_count,
-        };
-        return &section_object;
+    uint64_t* pages = static_cast<uint64_t*>(
+        heap::allocate(static_cast<size_t>(page_count * sizeof(uint64_t)), alignof(uint64_t)));
+    if (pages == nullptr) {
+        return nullptr;
     }
+    for (uint64_t i = 0; i < page_count; ++i) {
+        pages[i] = physical_base + (i * memory::kPageSize);
+    }
+    {
+        ScopedObjectLock guard(g_section_table_lock);
+        for (SectionObject& section_object : g_section_objects) {
+            if (section_object.in_use) {
+                continue;
+            }
+            memset(&section_object, 0, sizeof(section_object));
+            section_object.physical_pages = pages;
+            section_object.header.type = Type::section;
+            section_object.header.destroy = destroy_section;
+            section_object.in_use = true;
+            section_object.external_memory = own_pages ? 0 : 1;
+            section_object.uncached = uncached ? 1 : 0;
+            section_object.access_mask = safe_access;
+            section_object.size_bytes = page_count * memory::kPageSize;
+            section_object.page_count = page_count;
+            section_object.allocation = {
+                .physical_address = physical_base,
+                .virtual_address = nullptr,
+                .page_count = page_count,
+            };
+            return &section_object;
+        }
+    }
+    heap::free(pages);
     return nullptr;
 }
 
-/* Devuelve la seccion ya cargada para este inode, o nullptr. Solo hay una por * inode: la tabla tiene 256 lugares y el punto de este cache es no multiplicar
- * las paginas fisicas de una libreria entre procesos. */
 void section_live_counts(uint32_t& live, uint32_t& file_backed) {
+    ScopedObjectLock guard(g_section_table_lock);
     live = 0;
     file_backed = 0;
     for (const SectionObject& section_object : g_section_objects) {
@@ -362,7 +478,8 @@ void section_live_counts(uint32_t& live, uint32_t& file_backed) {
     }
 }
 
-static SectionObject* find_file_section(const vfs::Vnode* source, uint64_t offset, uint64_t length) {
+static SectionObject* find_file_section_locked(const vfs::Vnode* source, uint64_t offset, uint64_t length) {
+    sync::assert_held(g_section_table_lock, "object::find_file_section_locked");
     if (source == nullptr) {
         return nullptr;
     }
@@ -370,9 +487,6 @@ static SectionObject* find_file_section(const vfs::Vnode* source, uint64_t offse
         if (!section_object.in_use || section_object.file_backed == 0) {
             continue;
         }
-        /* The key includes the range. With the file alone, asking for a slice
-         * returned the whole file's section and the segment ended up mapped
-         * with the complete image instead of its own. */
         if (section_object.source_node != source ||
             section_object.source_offset != offset ||
             section_object.source_length != length ||
@@ -412,11 +526,8 @@ SectionObject* acquire_file_range_section(
     vfs::Vnode* source = nullptr;
     if (node.backend == vfs::Backend::volume) {
         source = &node;
-        if (SectionObject* existing = find_file_section(source, offset, size_bytes)) {
-            /* NO se retiene aca. create_section tampoco deja referencia puesta:
-             * la establish el llamador al instalar el handle (install_handle
-             * hace retain). Retener aqui y dejar que install_handle retenga
-             * otra vez deja una referencia de mas y la seccion no muere nunca. */
+        ScopedObjectLock guard(g_section_table_lock);
+        if (SectionObject* existing = find_file_section_locked(source, offset, size_bytes)) {
             return existing;
         }
     }
@@ -426,22 +537,13 @@ SectionObject* acquire_file_range_section(
         return nullptr;
     }
 
-    section_object->file_backed = 1;
-    // The section holds its file for as long as it lives (destroy_section
-    // releases it), so the node and its slot are not reused under it.
-    section_object->source_node = source;
+    // Read the file contents BEFORE publishing file_backed = 1 in the cache
+    // table so no concurrent lookup observes partially filled pages.
     if (source != nullptr) {
         vfs::retain(*source);
     }
-    section_object->source_offset = offset;
-    section_object->source_length = size_bytes;
-    section_object->source_generation = node.content_generation;
+    const uint32_t generation = node.content_generation;
 
-    /* The whole file is read into the pages just reserved. If the file turns
-     * out shorter than vnode.size promised, the section keeps zeros in its
-     * tail and is returned anyway: a binary truncated mid-read is no reason
-     * to bring down the process that asked, and the loader will fail when it
-     * validates the ELF. A real read error is not tolerated: it is reported. */
     uint64_t filled = 0;
     while (filled < size_bytes) {
         const uint64_t chunk = (size_bytes - filled) > memory::kPageSize
@@ -452,15 +554,24 @@ SectionObject* acquire_file_range_section(
         const size_t got = transfer.length;
         if (got == 0) {
             if (transfer.error != 0) {
-                /* A read error, not a short file: no section is handed out
-                 * with pages the device never filled. */
+                if (source != nullptr) {
+                    vfs::release(*source);
+                }
                 destroy_section(&section_object->header);
                 return nullptr;
             }
-            /* The file ended before its promised size: the rest stays zero. */
             break;
         }
         filled += got;
+    }
+
+    {
+        ScopedObjectLock guard(g_section_table_lock);
+        section_object->source_node = source;
+        section_object->source_offset = offset;
+        section_object->source_length = size_bytes;
+        section_object->source_generation = generation;
+        section_object->file_backed = 1;
     }
 
     return section_object;
@@ -502,6 +613,7 @@ PortObject* find_port(const char* name) {
     if (name == nullptr || name[0] == '\0') {
         return nullptr;
     }
+    ScopedObjectLock guard(g_port_table_lock);
     for (PortObject& port : g_port_objects) {
         if (port.in_use && names_equal(port.name, name)) {
             return &port;
@@ -543,6 +655,7 @@ bool port_name_is_reserved(const char* name) {
 }
 
 size_t user_port_count() {
+    ScopedObjectLock guard(g_port_table_lock);
     size_t count = 0;
     for (const PortObject& port : g_port_objects) {
         if (port.in_use && !cred::acts_as_system(port.creator)) {
@@ -555,7 +668,7 @@ size_t user_port_count() {
 PortObject* create_port(const char* name) {
     size_t length = 0;
 
-    if (name == nullptr || name[0] == '\0' || find_port(name) != nullptr) {
+    if (name == nullptr || name[0] == '\0') {
         return nullptr;
     }
     while (name[length] != '\0') {
@@ -563,6 +676,12 @@ PortObject* create_port(const char* name) {
             return nullptr;
         }
         ++length;
+    }
+    ScopedObjectLock guard(g_port_table_lock);
+    for (PortObject& existing : g_port_objects) {
+        if (existing.in_use && names_equal(existing.name, name)) {
+            return nullptr;
+        }
     }
     for (PortObject& port : g_port_objects) {
         if (port.in_use) {
@@ -584,25 +703,39 @@ PortObject* create_port(const char* name) {
 }
 
 bool port_enqueue(PortObject* port, const PortConnection& connection) {
-    if (port == nullptr || port->pending_count >= kPortPendingCapacity) {
+    if (port == nullptr) {
+        return false;
+    }
+    ScopedObjectLock port_guard(port_lock_for(*port));
+    if (port->pending_count >= kPortPendingCapacity) {
         return false;
     }
     const uint32_t tail = (port->pending_head + port->pending_count) % kPortPendingCapacity;
     port->pending[tail] = connection;
     port->pending_count += 1u;
-    port->header.signal_count = static_cast<int32_t>(port->pending_count);
+    {
+        process::detail::ScopedSchedulerLock sched_guard;
+        port->header.signal_count = static_cast<int32_t>(port->pending_count);
+    }
     return true;
 }
 
 bool port_dequeue(PortObject* port, PortConnection& connection) {
-    if (port == nullptr || port->pending_count == 0) {
+    if (port == nullptr) {
+        return false;
+    }
+    ScopedObjectLock port_guard(port_lock_for(*port));
+    if (port->pending_count == 0) {
         return false;
     }
     connection = port->pending[port->pending_head];
     port->pending[port->pending_head] = {};
     port->pending_head = (port->pending_head + 1u) % kPortPendingCapacity;
     port->pending_count -= 1u;
-    port->header.signal_count = static_cast<int32_t>(port->pending_count);
+    {
+        process::detail::ScopedSchedulerLock sched_guard;
+        port->header.signal_count = static_cast<int32_t>(port->pending_count);
+    }
     return true;
 }
 
@@ -611,6 +744,7 @@ SemaphoreObject* create_semaphore(int32_t initial_count, int32_t max_count) {
         return nullptr;
     }
 
+    ScopedObjectLock guard(g_semaphore_table_lock);
     for (SemaphoreObject& semaphore_object : g_semaphore_objects) {
         if (semaphore_object.in_use) {
             continue;
@@ -628,7 +762,8 @@ SemaphoreObject* create_semaphore(int32_t initial_count, int32_t max_count) {
     return nullptr;
 }
 
-bool release_semaphore(SemaphoreObject* semaphore_object, int32_t release_count, int32_t* previous_count) {
+bool release_semaphore_locked(SemaphoreObject* semaphore_object, int32_t release_count, int32_t* previous_count) {
+    lock_rank::assert_held(lock_rank::Rank::scheduler, "object::release_semaphore_locked");
     if (semaphore_object == nullptr || !semaphore_object->in_use || release_count <= 0) {
         return false;
     }
@@ -645,57 +780,95 @@ bool release_semaphore(SemaphoreObject* semaphore_object, int32_t release_count,
     return true;
 }
 
-void set_event(EventObject* event_object) {
+bool release_semaphore(SemaphoreObject* semaphore_object, int32_t release_count, int32_t* previous_count) {
+    process::detail::ScopedSchedulerLock sched_guard;
+    return release_semaphore_locked(semaphore_object, release_count, previous_count);
+}
+
+void set_event_locked(EventObject* event_object) {
+    lock_rank::assert_held(lock_rank::Rank::scheduler, "object::set_event_locked");
     if (event_object != nullptr && event_object->in_use) {
         event_object->header.signal_count = 1;
     }
 }
 
-void reset_event(EventObject* event_object) {
+void reset_event_locked(EventObject* event_object) {
+    lock_rank::assert_held(lock_rank::Rank::scheduler, "object::reset_event_locked");
     if (event_object != nullptr && event_object->in_use) {
         event_object->header.signal_count = 0;
     }
 }
 
+void set_event(EventObject* event_object) {
+    process::detail::ScopedSchedulerLock sched_guard;
+    set_event_locked(event_object);
+}
+
+void reset_event(EventObject* event_object) {
+    process::detail::ScopedSchedulerLock sched_guard;
+    reset_event_locked(event_object);
+}
+
 void set_timer(TimerObject* timer_object, uint64_t due_ms, uint64_t period_ms) {
-    if (timer_object == nullptr || !timer_object->in_use) {
+    if (timer_object == nullptr) {
+        return;
+    }
+    ScopedObjectLock guard(g_timer_table_lock);
+    if (!timer_object->in_use) {
         return;
     }
     timer_object->armed = true;
-    timer_object->header.signal_count = 0;
     timer_object->due_ms = due_ms;
     timer_object->period_ms = period_ms;
+    process::detail::ScopedSchedulerLock sched_guard;
+    timer_object->header.signal_count = 0;
 }
 
 void cancel_timer(TimerObject* timer_object) {
-    if (timer_object == nullptr || !timer_object->in_use) {
+    if (timer_object == nullptr) {
+        return;
+    }
+    ScopedObjectLock guard(g_timer_table_lock);
+    if (!timer_object->in_use) {
         return;
     }
     timer_object->armed = false;
-    timer_object->header.signal_count = 0;
     timer_object->due_ms = 0;
     timer_object->period_ms = 0;
+    process::detail::ScopedSchedulerLock sched_guard;
+    timer_object->header.signal_count = 0;
 }
 
 void poll_timers(uint64_t now_ms, void (*on_signal)(Header* object)) {
-    for (TimerObject& timer_object : g_timer_objects) {
-        if (!timer_object.in_use || !timer_object.armed || timer_object.due_ms > now_ms) {
-            continue;
+    Header* fired[kMaxTimerObjects] = {};
+    size_t fired_count = 0;
+    {
+        ScopedObjectLock guard(g_timer_table_lock);
+        for (TimerObject& timer_object : g_timer_objects) {
+            if (!timer_object.in_use || !timer_object.armed || timer_object.due_ms > now_ms) {
+                continue;
+            }
+            if (timer_object.period_ms != 0) {
+                do {
+                    timer_object.due_ms += timer_object.period_ms;
+                } while (timer_object.due_ms <= now_ms);
+            } else {
+                timer_object.armed = false;
+                timer_object.due_ms = 0;
+            }
+            {
+                process::detail::ScopedSchedulerLock sched_guard;
+                timer_object.header.signal_count = 1;
+            }
+            retain(&timer_object.header);
+            fired[fired_count++] = &timer_object.header;
         }
-
-        timer_object.header.signal_count = 1;
-        if (timer_object.period_ms != 0) {
-            do {
-                timer_object.due_ms += timer_object.period_ms;
-            } while (timer_object.due_ms <= now_ms);
-        } else {
-            timer_object.armed = false;
-            timer_object.due_ms = 0;
-        }
-
+    }
+    for (size_t i = 0; i < fired_count; ++i) {
         if (on_signal != nullptr) {
-            on_signal(&timer_object.header);
+            on_signal(fired[i]);
         }
+        release(fired[i]);
     }
 }
 
@@ -707,6 +880,7 @@ ThreadObject* as_thread(Header* object) {
 }
 
 ThreadObject* create_thread_object(uint32_t tid, uint32_t pid) {
+    ScopedObjectLock guard(g_thread_object_table_lock);
     for (ThreadObject& thread_object : g_thread_objects) {
         if (thread_object.in_use) {
             continue;
@@ -725,7 +899,11 @@ ThreadObject* create_thread_object(uint32_t tid, uint32_t pid) {
 }
 
 void end_thread_object(ThreadObject* thread_object, int32_t exit_code) {
-    if (thread_object == nullptr || thread_object->ended) {
+    if (thread_object == nullptr) {
+        return;
+    }
+    process::detail::ScopedSchedulerLock sched_guard;
+    if (thread_object->ended) {
         return;
     }
     thread_object->ended = true;
@@ -749,6 +927,29 @@ bool try_acquire_wait(Header* object) {
 
 SectionObject* acquire_file_section(vfs::Vnode& node, uint32_t access_mask) {
     return acquire_file_range_section(node, 0, 0, access_mask);
+}
+
+void report_object_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz) {
+    const uint64_t acq = __atomic_exchange_n(&g_obj_lock_stats.acquisitions, 0u, __ATOMIC_RELAXED);
+    const uint64_t cont = __atomic_exchange_n(&g_obj_lock_stats.contended, 0u, __ATOMIC_RELAXED);
+    const uint64_t wait_c = __atomic_exchange_n(&g_obj_lock_stats.wait_cycles, 0u, __ATOMIC_RELAXED);
+    const uint64_t wait_m = __atomic_exchange_n(&g_obj_lock_stats.wait_max, 0u, __ATOMIC_RELAXED);
+    const uint64_t hold_c = __atomic_exchange_n(&g_obj_lock_stats.hold_cycles, 0u, __ATOMIC_RELAXED);
+    const uint64_t hold_m = __atomic_exchange_n(&g_obj_lock_stats.hold_max, 0u, __ATOMIC_RELAXED);
+    if (window_cycles == 0 || tsc_khz == 0 || core_count <= 1 || acq == 0) {
+        return;
+    }
+    auto to_us = [tsc_khz](uint64_t cycles) { return (cycles * 1000ull) / tsc_khz; };
+    const uint64_t core_cycles = window_cycles * core_count;
+    console::printf(
+        "smp-stats: obj-pool-lock acq=%llu contended=%llu%% wait=%llu%% (max %llu us) "
+        "held=%llu%% (max %llu us)\n",
+        (unsigned long long)acq,
+        (unsigned long long)((cont * 100ull) / acq),
+        (unsigned long long)(core_cycles != 0 ? (wait_c * 100ull) / core_cycles : 0),
+        (unsigned long long)to_us(wait_m),
+        (unsigned long long)((hold_c * 100ull) / window_cycles),
+        (unsigned long long)to_us(hold_m));
 }
 
 } // namespace object

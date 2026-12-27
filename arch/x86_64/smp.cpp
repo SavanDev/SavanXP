@@ -5,6 +5,7 @@
 #include "kernel/console.hpp"
 #include "kernel/ioapic.hpp"
 #include "kernel/memory_type.hpp"
+#include "kernel/object.hpp"
 #include "kernel/panic.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/process.hpp"
@@ -926,6 +927,9 @@ void report_lock_stats() {
         g_hold_max_tag = kNoTag;
         __atomic_exchange_n(&g_unlocked_syscalls, 0u, __ATOMIC_RELAXED);
         process::report_scheduler_lock_stats(0, 0, 0);
+        process::report_object_and_handle_lock_stats(0, 0, 0);
+        object::report_object_lock_stats(0, 0, 0);
+        vm::report_space_lock_stats(0, 0, 0);
         return;
     }
 
@@ -1037,6 +1041,9 @@ void report_lock_stats() {
         (unsigned long long)to_us(g_report_cycles),
         (unsigned long long)unlocked);
     process::report_scheduler_lock_stats(window, g_scheduling_count, khz);
+    process::report_object_and_handle_lock_stats(window, g_scheduling_count, khz);
+    object::report_object_lock_stats(window, g_scheduling_count, khz);
+    vm::report_space_lock_stats(window, g_scheduling_count, khz);
 
     for (DoorStats& stats : g_door_stats) {
         stats = {};

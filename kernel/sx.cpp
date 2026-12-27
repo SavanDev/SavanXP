@@ -34,7 +34,8 @@ bool read_user_memory(const process::Process& proc, void* destination, uint64_t 
     if (destination == nullptr || count == 0) {
         return false;
     }
-    if (!vm::is_user_range_accessible(proc.address_space, user_address, count, require_write)) {
+    vm::ScopedSpaceLock space_guard(proc.address_space);
+    if (!vm::is_user_range_accessible_locked(proc.address_space, user_address, count, require_write)) {
         return false;
     }
 
@@ -58,7 +59,8 @@ bool write_user_memory(process::Process& proc, uint64_t user_address, const void
     if (source == nullptr || count == 0) {
         return false;
     }
-    if (!vm::is_user_range_accessible(proc.address_space, user_address, count, true)) {
+    vm::ScopedSpaceLock space_guard(proc.address_space);
+    if (!vm::is_user_range_accessible_locked(proc.address_space, user_address, count, true)) {
         return false;
     }
 
@@ -191,7 +193,9 @@ bool stream_ready(const object::Header* handle_object) {
     if (file == nullptr) {
         return false;
     }
-    const short revents = process::detail::poll_open_file(file, SAVANXP_POLLIN);
+    const short revents = file->kind == process::HandleKind::pipe
+        ? process::detail::pipe_poll_revents_locked(*file, SAVANXP_POLLIN)
+        : process::detail::poll_open_file(file, SAVANXP_POLLIN);
     return (revents & (SAVANXP_POLLIN | SAVANXP_POLLHUP)) != 0;
 }
 
@@ -201,7 +205,9 @@ bool io_ready(const object::Header* handle_object, uint32_t interests) {
     short events = 0;
     if (interests & SXN_IO_READ) events |= SAVANXP_POLLIN;
     if (interests & SXN_IO_WRITE) events |= SAVANXP_POLLOUT;
-    const short ready = process::detail::poll_open_file(file, events);
+    const short ready = file->kind == process::HandleKind::pipe
+        ? process::detail::pipe_poll_revents_locked(*file, events)
+        : process::detail::poll_open_file(file, events);
     if (ready & (events | SAVANXP_POLLHUP)) return true;
     return file->kind == process::HandleKind::socket && net::socket_has_error(file->socket);
 }

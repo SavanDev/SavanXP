@@ -97,6 +97,7 @@ using UserResume = void (*)(process::Thread&, process::SavedContext&);
 void register_user_events(Id id, ThreadTick tick, UserResume resume);
 void tick_thread(process::Thread& thread, uint64_t now_ms);
 void prepare_user_resume(process::Thread& thread, process::SavedContext& context);
+bool has_user_resume(Id id);
 // A child of `parent` ended (`exited`), stopped or continued.
 using ChildEvent = void (*)(process::Process& parent, process::Process& child, bool exited);
 void register_child_events(Id id, ChildEvent fn);
@@ -121,10 +122,13 @@ void register_storage_free(Id id, StorageFree fn);
 bool runs_without_storage(Id id, process::Process& proc, const process::SavedContext& context);
 
 // System calls converted to run without the big kernel lock (SMP_ROADMAP.md,
-// phase 5). Returns true if the call completed unlocked (with its result in
-// context.rax); false falls back to the big kernel lock.
-using UnlockedDispatcher = bool (*)(process::Thread& caller, process::SavedContext& context);
+// phase 5). Returns true if the call completed unlocked (setting out_context to
+// the context to resume, which may be another thread's if the call blocked);
+// false falls back to the big kernel lock.
+using UnlockedDispatcher = bool (*)(process::Thread& caller, process::SavedContext* context,
+                                    process::SavedContext*& out_context);
 void register_unlocked_dispatcher(Id id, UnlockedDispatcher fn);
-bool dispatch_unlocked(Id id, process::Thread& caller, process::SavedContext& context);
+bool dispatch_unlocked(Id id, process::Thread& caller, process::SavedContext* context,
+                       process::SavedContext*& out_context);
 
 } // namespace subsystem

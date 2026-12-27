@@ -13,6 +13,7 @@
 #include "kernel/object.hpp"
 #include "kernel/physical_memory.hpp"
 #include "kernel/process.hpp"
+#include "kernel/process_detail.hpp"
 #include "kernel/string.hpp"
 #include "kernel/vmm.hpp"
 
@@ -701,8 +702,9 @@ bool import_surface(savanxp_gpu_surface_import& request) {
         return false;
     }
 
-    process::HandleEntry& entry = current->handles[request.section_handle];
-    if (entry.object == nullptr || (entry.granted_access & object::access_read) == 0) {
+    process::HandleEntry entry = {};
+    if (!process::detail::lookup_handle_entry(*current, static_cast<uint64_t>(request.section_handle), entry) ||
+        (entry.granted_access & object::access_read) == 0) {
         return false;
     }
     object::SectionObject* section = object::as_section(entry.object);

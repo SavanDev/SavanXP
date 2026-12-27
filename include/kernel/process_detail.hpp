@@ -21,6 +21,21 @@ constexpr size_t kPipeCapacity = 8192;
 constexpr size_t kPipeChunkSize = 256;
 constexpr uint64_t kKernelStackPages = 8;
 
+// Acquires/releases g_scheduler_lock (Rank::scheduler) with contention stats.
+uint64_t lock_scheduler();
+void unlock_scheduler(uint64_t start_tsc);
+
+class ScopedSchedulerLock {
+public:
+    ScopedSchedulerLock() : start_(lock_scheduler()) {}
+    ~ScopedSchedulerLock() { unlock_scheduler(start_); }
+    ScopedSchedulerLock(const ScopedSchedulerLock&) = delete;
+    ScopedSchedulerLock& operator=(const ScopedSchedulerLock&) = delete;
+
+private:
+    uint64_t start_;
+};
+
 uint64_t now_ms();
 void proc_log(const char* format, ...);
 void reset_time_slice(Thread& thread);
@@ -48,11 +63,41 @@ int allocate_fd(Process& proc, object::Header* handle_object, uint32_t access, u
 int install_handle(Process& proc, int fd, object::Header* handle_object, uint32_t access, uint32_t flags);
 object::IoObject* fd_to_io_object(Process& proc, uint64_t fd, uint32_t desired_access);
 object::Header* lookup_handle(Process& proc, uint64_t fd, uint32_t desired_access);
+// Thread-safe handle table operations guarded by the process's handle_lock
+// (Rank::handle_table, slice 5.5).
+object::Header* lookup_handle_retained(Process& proc, uint64_t fd, uint32_t desired_access,
+                                       uint32_t* out_access = nullptr, uint32_t* out_flags = nullptr);
+bool lookup_handle_entry(Process& proc, uint64_t fd, HandleEntry& out_entry);
+sx_status close_handle_entry(Process& proc, uint64_t fd);
+uint32_t open_handle_count(const Process& proc);
 
 Pipe* allocate_pipe();
 bool create_pipe_pair(object::IoObject*& reader, object::IoObject*& writer);
 int try_pipe_read(Process& proc, object::IoObject& file, uint64_t user_address, size_t count);
 int pipe_write_chunk(Process& proc, Pipe& pipe, uint64_t user_address, size_t count, size_t progress);
+int pipe_read_op(Thread& self, uint64_t fd, object::IoObject* file, uint64_t user_address, size_t count);
+int pipe_write_op(Thread& self, uint64_t fd, object::IoObject* file, uint64_t user_address, size_t count,
+                  bool may_block);
+int pipe_enqueue_handle(Pipe& pipe, object::Header* target, uint32_t access);
+int pipe_dequeue_handle(Pipe& pipe, object::Header*& target, uint32_t& access);
+
+// Unlocked syscall entry points (slice 5.5): return true when handled without
+// the big kernel lock (setting out_context to the context to resume, which may
+// be another thread's if the call blocked), or false to fall back to the BKL.
+bool try_unlocked_pipe_read(Thread& self, uint64_t fd, uint64_t user_address, size_t count,
+                            SavedContext* context, SavedContext*& out_context);
+bool try_unlocked_pipe_write(Thread& self, uint64_t fd, uint64_t user_address, size_t count,
+                             bool may_block, SavedContext* context, SavedContext*& out_context);
+bool try_unlocked_event_set(Process& proc, uint64_t fd, int& result);
+bool try_unlocked_event_reset(Process& proc, uint64_t fd, int& result);
+bool try_unlocked_semaphore_release(Process& proc, uint64_t fd, uint32_t release_count, int& result);
+bool try_unlocked_wait_one(Thread& self, uint64_t fd, int64_t timeout_ms,
+                           SavedContext* context, SavedContext*& out_context);
+bool try_unlocked_wait_many(Thread& self, uint64_t user_handles, size_t count, bool wait_all,
+                            int64_t timeout_ms, SavedContext* context, SavedContext*& out_context);
+// Evaluates a pipe IoObject's readiness from its scheduler-locked summary
+// (caller holds g_scheduler_lock).
+short pipe_poll_revents_locked(const object::IoObject& file, short events);
 
 
 int begin_object_wait(Thread& self, object::Header* const* handles, size_t count, bool wait_all, int64_t timeout_ms, const uint32_t* interests = nullptr);

@@ -91,13 +91,25 @@ uint32_t g_init_pid = 0;
 // (an index into g_threads), guarded by g_scheduler_lock (slice 5.4b).
 size_t g_schedule_cursor = 0;
 
-// The scheduler's spinlock (SMP_ROADMAP.md, slice 5.4b): guards thread states,
-// wait queues, g_schedule_cursor, g_thread_bound and per-CPU scheduling fields.
-// Taken inside the big kernel lock where callers hold it, or standalone by
-// converted syscalls such as SXN_SYS_WAKE_ADDRESS.
+// The scheduler's spinlock (SMP_ROADMAP.md, slice 5.4b/5.5): guards thread
+// states, wait queues, waitable object signal counts, pipe readiness summaries,
+// g_schedule_cursor, g_thread_bound and per-CPU scheduling fields.
 constinit sync::SpinLock g_scheduler_lock{lock_rank::Rank::scheduler};
 
-struct SchedulerLockStats {
+// Parallel per-slot spinlocks (slice 5.5): kept separate from g_processes and
+// g_pipes so memset on slot allocation/reset never clobbers ticket state.
+template <lock_rank::Rank R>
+struct RankedSpinLock {
+    sync::SpinLock lock{R};
+};
+
+constinit RankedSpinLock<lock_rank::Rank::handle_table> g_process_handle_locks[process::kMaxProcesses] = {};
+constinit RankedSpinLock<lock_rank::Rank::address_space> g_process_space_locks[process::kMaxProcesses] = {};
+constinit RankedSpinLock<lock_rank::Rank::object> g_pipe_locks[process::detail::kMaxPipeCount] = {};
+constinit sync::SpinLock g_pipe_table_lock{lock_rank::Rank::object};
+constinit sync::SpinLock g_io_table_lock{lock_rank::Rank::object};
+
+struct LockStats {
     uint64_t acquisitions;
     uint64_t contended;
     uint64_t wait_cycles;
@@ -106,40 +118,121 @@ struct SchedulerLockStats {
     uint64_t hold_max;
 };
 
-SchedulerLockStats g_sched_stats = {};
+LockStats g_sched_stats = {};
+LockStats g_handle_lock_stats = {};
+LockStats g_pipe_lock_stats = {};
 
-class ScopedSchedulerLock {
+void record_atomic_lock_acquire(LockStats& stats, bool waited, uint64_t wait) {
+    __atomic_fetch_add(&stats.acquisitions, 1u, __ATOMIC_RELAXED);
+    if (waited) {
+        __atomic_fetch_add(&stats.contended, 1u, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&stats.wait_cycles, wait, __ATOMIC_RELAXED);
+        uint64_t cur = __atomic_load_n(&stats.wait_max, __ATOMIC_RELAXED);
+        while (wait > cur &&
+               !__atomic_compare_exchange_n(&stats.wait_max, &cur, wait,
+                                            true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+        }
+    }
+}
+
+void record_atomic_lock_release(LockStats& stats, uint64_t hold) {
+    __atomic_fetch_add(&stats.hold_cycles, hold, __ATOMIC_RELAXED);
+    uint64_t cur = __atomic_load_n(&stats.hold_max, __ATOMIC_RELAXED);
+    while (hold > cur &&
+           !__atomic_compare_exchange_n(&stats.hold_max, &cur, hold,
+                                        true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    }
+}
+
+size_t process_index(const process::Process& proc) {
+    const size_t idx = static_cast<size_t>(&proc - &g_processes[0]);
+    return idx < process::kMaxProcesses ? idx : 0;
+}
+
+sync::SpinLock& handle_lock_for(const process::Process& proc) {
+    return g_process_handle_locks[process_index(proc)].lock;
+}
+
+sync::SpinLock* space_lock_for(const process::Process& proc) {
+    return &g_process_space_locks[process_index(proc)].lock;
+}
+
+sync::SpinLock& pipe_lock_for(const process::Pipe& pipe) {
+    const size_t idx = static_cast<size_t>(&pipe - &g_pipes[0]);
+    return g_pipe_locks[idx < process::detail::kMaxPipeCount ? idx : 0].lock;
+}
+
+using ScopedSchedulerLock = process::detail::ScopedSchedulerLock;
+
+class ScopedHandleTableLock {
 public:
-    ScopedSchedulerLock() : start_(0) {
+    explicit ScopedHandleTableLock(const process::Process& proc)
+        : lock_(handle_lock_for(proc)), start_(0) {
         const uint64_t before = arch::read_timestamp_counter();
-        const bool waited = sync::acquire(g_scheduler_lock);
+        const bool waited = sync::acquire(lock_);
         const uint64_t now = arch::read_timestamp_counter();
         start_ = now;
-        ++g_sched_stats.acquisitions;
-        if (waited) {
-            const uint64_t wait = now - before;
-            ++g_sched_stats.contended;
-            g_sched_stats.wait_cycles += wait;
-            if (wait > g_sched_stats.wait_max) {
-                g_sched_stats.wait_max = wait;
-            }
-        }
+        record_atomic_lock_acquire(g_handle_lock_stats, waited, waited ? (now - before) : 0);
     }
 
-    ~ScopedSchedulerLock() {
-        const uint64_t hold = arch::read_timestamp_counter() - start_;
-        g_sched_stats.hold_cycles += hold;
-        if (hold > g_sched_stats.hold_max) {
-            g_sched_stats.hold_max = hold;
-        }
-        sync::release(g_scheduler_lock);
+    ~ScopedHandleTableLock() {
+        record_atomic_lock_release(g_handle_lock_stats, arch::read_timestamp_counter() - start_);
+        sync::release(lock_);
     }
 
-    ScopedSchedulerLock(const ScopedSchedulerLock&) = delete;
-    ScopedSchedulerLock& operator=(const ScopedSchedulerLock&) = delete;
+    ScopedHandleTableLock(const ScopedHandleTableLock&) = delete;
+    ScopedHandleTableLock& operator=(const ScopedHandleTableLock&) = delete;
 
 private:
+    sync::SpinLock& lock_;
     uint64_t start_;
+};
+
+class ScopedPipeLock {
+public:
+    explicit ScopedPipeLock(sync::SpinLock& lock) : lock_(lock), start_(0) {
+        const uint64_t before = arch::read_timestamp_counter();
+        const bool waited = sync::acquire(lock_);
+        const uint64_t now = arch::read_timestamp_counter();
+        start_ = now;
+        record_atomic_lock_acquire(g_pipe_lock_stats, waited, waited ? (now - before) : 0);
+    }
+    explicit ScopedPipeLock(const process::Pipe& pipe) : ScopedPipeLock(pipe_lock_for(pipe)) {}
+
+    ~ScopedPipeLock() {
+        record_atomic_lock_release(g_pipe_lock_stats, arch::read_timestamp_counter() - start_);
+        sync::release(lock_);
+    }
+
+    ScopedPipeLock(const ScopedPipeLock&) = delete;
+    ScopedPipeLock& operator=(const ScopedPipeLock&) = delete;
+
+private:
+    sync::SpinLock& lock_;
+    uint64_t start_;
+};
+
+struct DetachedObjects {
+    static constexpr size_t kCapacity = 64;
+    object::Header* items[kCapacity] = {};
+    size_t count = 0;
+
+    bool has_room(size_t needed) const {
+        return count + needed <= kCapacity;
+    }
+
+    void push(object::Header* obj) {
+        if (obj != nullptr && count < kCapacity) {
+            items[count++] = obj;
+        }
+    }
+
+    void release_all() {
+        for (size_t i = 0; i < count; ++i) {
+            object::release(items[i]);
+        }
+        count = 0;
+    }
 };
 // Ticks that found a thread running, on any core. It is the denominator of
 // CPU accounting (cpu_ticks_total): each one increments exactly one process's
@@ -298,15 +391,13 @@ bool read_user_pointer(const process::Process& proc, uint64_t user_address, uint
 
 
 
-// Releases the handles still in flight. Called once nobody can receive them:
-// no readers left, or the pipe is dead. A queued object is never an IoObject
-// nor a port (pipe_send_handle refuses both), and nothing else that travels
-// holds a pipe, so releasing one cannot re-enter here through another pipe's
-// destroy.
-void drain_pipe_handles(process::Pipe& pipe) {
+// Detaches handles still in flight into `out` while holding pipe's lock, so
+// callers release them after unlocking without nesting Rank::object locks.
+void detach_pipe_handles_locked(process::Pipe& pipe, DetachedObjects& out) {
+    sync::assert_held(pipe_lock_for(pipe), "process::detach_pipe_handles_locked");
     while (pipe.handle_count != 0) {
-        object::Header*& queued = pipe.handles[pipe.handle_head];
-        object::release(queued);
+        out.push(pipe.handles[pipe.handle_head]);
+        pipe.handles[pipe.handle_head] = nullptr;
         pipe.handle_access[pipe.handle_head] = object::access_none;
         pipe.handle_head = (pipe.handle_head + 1u) % process::kPipeHandleQueueCapacity;
         pipe.handle_count -= 1u;
@@ -314,34 +405,68 @@ void drain_pipe_handles(process::Pipe& pipe) {
     pipe.handle_head = 0;
 }
 
-void free_pipe_if_unused(process::Pipe* pipe) {
-    if (pipe == nullptr || !pipe->in_use) {
-        return;
-    }
-    if (pipe->reader_refs == 0) {
-        drain_pipe_handles(*pipe);
-    }
-    if (pipe->reader_refs == 0 && pipe->writer_refs == 0) {
-        memset(pipe, 0, sizeof(*pipe));
-    }
-}
-
-void wake_blocked_readers_for_pipe(process::Pipe& pipe);
-void wake_blocked_writers_for_pipe(process::Pipe& pipe);
 void recheck_parked_threads(uint64_t current_tick, bool honour_deadline);
 void release_all_handles(process::Process& proc);
+void maybe_bkl_subsystem_recheck(bool need_bkl_recheck);
 
-
-
-
-int allocate_fd_slot(process::Process& proc) {
-    for (size_t fd = 0; fd < process::kMaxFileHandles; ++fd) {
-        if (proc.handles[fd].object == nullptr) {
-            return static_cast<int>(fd);
+void clear_wait_state_locked(process::Thread& thread, DetachedObjects& detached) {
+    sync::assert_held(g_scheduler_lock, "process::clear_wait_state_locked");
+    if (thread.wait_reserved == 1) {
+        for (size_t index = 0; index < thread.wait_handle_count; ++index) {
+            detached.push(thread.waited_objects[index]);
         }
     }
-    return negative_error(SX_EBADF);
+    if (thread.blocked_io != nullptr) {
+        detached.push(&thread.blocked_io->header);
+        thread.blocked_io = nullptr;
+    }
+    thread.wait_reason = process::WaitReason::none;
+    thread.wait_handle_count = 0;
+    thread.wait_all = 0;
+    thread.wait_reserved = 0;
+    thread.waiting_for_pid = 0;
+    thread.waiting_for_group = 0;
+    thread.child_wait_events = 0;
+    thread.wait_status_address = 0;
+    thread.wait_address = 0;
+    thread.wait_ticket = 0;
+    memset(&thread.lock_request, 0, sizeof(thread.lock_request));
+    for (size_t index = 0; index < process::kMaxWaitHandles; ++index) {
+        thread.waited_objects[index] = nullptr;
+        thread.wait_io_interests[index] = 0;
+    }
+    thread.wake_deadline_ms = 0;
 }
+
+void clear_wait_state_locked(process::Thread& thread, object::Header* (&retained)[process::kMaxWaitHandles]) {
+    sync::assert_held(g_scheduler_lock, "process::clear_wait_state_locked");
+    if (thread.wait_reserved == 1) {
+        for (size_t index = 0; index < thread.wait_handle_count; ++index) {
+            retained[index] = thread.waited_objects[index];
+        }
+    }
+    thread.wait_reason = process::WaitReason::none;
+    thread.wait_handle_count = 0;
+    thread.wait_all = 0;
+    thread.wait_reserved = 0;
+    thread.waiting_for_pid = 0;
+    thread.waiting_for_group = 0;
+    thread.child_wait_events = 0;
+    thread.wait_status_address = 0;
+    thread.wait_address = 0;
+    thread.wait_ticket = 0;
+    memset(&thread.lock_request, 0, sizeof(thread.lock_request));
+    for (size_t index = 0; index < process::kMaxWaitHandles; ++index) {
+        thread.waited_objects[index] = nullptr;
+        thread.wait_io_interests[index] = 0;
+    }
+    thread.wake_deadline_ms = 0;
+}
+
+
+
+
+
 
 
 
@@ -403,25 +528,37 @@ bool inherit_handle(process::Process& child, int child_fd, const process::Proces
     if (parent_fd < 0 || parent_fd >= static_cast<int>(process::kMaxFileHandles)) {
         return false;
     }
-    object::Header* handle_object = parent.handles[parent_fd].object;
-    if (handle_object == nullptr) {
-        return false;
+    object::Header* handle_object = nullptr;
+    uint32_t granted_access = object::access_none;
+    uint32_t flags = object::handle_none;
+    {
+        ScopedHandleTableLock guard(parent);
+        handle_object = parent.handles[parent_fd].object;
+        if (handle_object == nullptr) {
+            return false;
+        }
+        object::retain(handle_object);
+        granted_access = parent.handles[parent_fd].granted_access;
+        flags = parent.handles[parent_fd].flags;
     }
-    return process::detail::install_handle(
-        child,
-        child_fd,
-        handle_object,
-        parent.handles[parent_fd].granted_access,
-        parent.handles[parent_fd].flags) >= 0;
+    const bool ok = process::detail::install_handle(child, child_fd, handle_object, granted_access, flags) >= 0;
+    object::release(handle_object);
+    return ok;
 }
 
 void release_all_handles(process::Process& proc) {
-    for (process::HandleEntry& entry : proc.handles) {
-        if (entry.object != nullptr) {
-            file_lock::handle_dropped(proc, entry.object);
-            object::release(entry.object);
-            entry.granted_access = object::access_none;
-            entry.flags = object::handle_none;
+    object::Header* dropped[process::kMaxFileHandles] = {};
+    {
+        ScopedHandleTableLock guard(proc);
+        for (size_t index = 0; index < process::kMaxFileHandles; ++index) {
+            dropped[index] = proc.handles[index].object;
+            clear_handle_entry(proc.handles[index]);
+        }
+    }
+    for (object::Header*& obj : dropped) {
+        if (obj != nullptr) {
+            file_lock::handle_dropped(proc, obj);
+            object::release(obj);
         }
     }
 }
@@ -754,43 +891,75 @@ void note_woken(process::Thread& thread) {
 // 99% del costo de poner un frame en pantalla (ver docs/desktop/GRAPHICS_PERF.md), con
 // el trabajo de GPU real en dos ordenes de magnitud menos.
 int complete_blocked_read(process::Thread& thread, int result) {
-    ScopedSchedulerLock sched_guard;
-    thread.blocked_io_fd = 0;
-    thread.blocked_read_buffer = 0;
-    thread.blocked_read_capacity = 0;
-    thread.context->rax = static_cast<uint64_t>(result);
-    thread.state = process::State::ready;
-    process::detail::reset_time_slice(thread);
-    note_woken(thread);
+    object::Header* detached_io = nullptr;
+    {
+        ScopedSchedulerLock sched_guard;
+        detached_io = thread.blocked_io != nullptr ? &thread.blocked_io->header : nullptr;
+        thread.blocked_io = nullptr;
+        thread.blocked_io_fd = 0;
+        thread.blocked_read_buffer = 0;
+        thread.blocked_read_capacity = 0;
+        thread.context->rax = static_cast<uint64_t>(result);
+        thread.state = process::State::ready;
+        process::detail::reset_time_slice(thread);
+        note_woken(thread);
+    }
+    object::release(detached_io);
     return result;
 }
 
-int complete_blocked_write(process::Thread& thread, int result) {
-    ScopedSchedulerLock sched_guard;
-    thread.blocked_io_fd = 0;
-    thread.blocked_write_buffer = 0;
-    thread.blocked_write_length = 0;
-    thread.blocked_write_progress = 0;
-    thread.context->rax = static_cast<uint64_t>(result);
-    thread.state = process::State::ready;
-    process::detail::reset_time_slice(thread);
-    note_woken(thread);
-    return result;
+bool object_is_unlocked_wait_target(const object::Header* obj) {
+    if (obj == nullptr) {
+        return true;
+    }
+    if (obj->waitable) {
+        return true;
+    }
+    const object::IoObject* file = object::as_io(obj);
+    return file != nullptr && file->kind == process::HandleKind::pipe;
 }
 
+bool all_wait_targets_unlocked(const process::Thread& thread) {
+    for (size_t index = 0; index < thread.wait_handle_count; ++index) {
+        if (!object_is_unlocked_wait_target(thread.waited_objects[index])) {
+            return false;
+        }
+    }
+    return true;
+}
 
-size_t pipe_copy_out(process::Process& proc, process::Pipe& pipe, uint64_t user_address, size_t count) {
+bool pipe_wait_entry_ready_locked(const object::IoObject& file, uint32_t interests) {
+    sync::assert_held(g_scheduler_lock, "process::pipe_wait_entry_ready_locked");
+    if (interests == 0) {
+        const short rev = process::detail::pipe_poll_revents_locked(file, SAVANXP_POLLIN);
+        return (rev & (SAVANXP_POLLIN | SAVANXP_POLLHUP)) != 0;
+    }
+    short events = 0;
+    if ((interests & SXN_IO_READ) != 0) {
+        events = static_cast<short>(events | SAVANXP_POLLIN);
+    }
+    if ((interests & SXN_IO_WRITE) != 0) {
+        events = static_cast<short>(events | SAVANXP_POLLOUT);
+    }
+    const short rev = process::detail::pipe_poll_revents_locked(file, events);
+    return (rev & (events | SAVANXP_POLLHUP)) != 0;
+}
+
+size_t pipe_copy_out_locked(process::Process& proc, process::Pipe& pipe, uint64_t user_address, size_t count) {
+    sync::assert_held(pipe_lock_for(pipe), "process::pipe_copy_out_locked");
     const size_t to_copy = count < pipe.size ? count : pipe.size;
     if (to_copy == 0) {
         return 0;
     }
 
-    const size_t first = (pipe.read_pos + to_copy <= process::detail::kPipeCapacity) ? to_copy : (process::detail::kPipeCapacity - pipe.read_pos);
-    if (!write_to_process_memory(proc, user_address, pipe.buffer + pipe.read_pos, first)) {
+    const size_t first = (pipe.read_pos + to_copy <= process::detail::kPipeCapacity)
+        ? to_copy
+        : (process::detail::kPipeCapacity - pipe.read_pos);
+    if (!process::write_to_process_memory(proc, user_address, pipe.buffer + pipe.read_pos, first)) {
         return 0;
     }
     if (to_copy > first) {
-        if (!write_to_process_memory(proc, user_address + first, pipe.buffer, to_copy - first)) {
+        if (!process::write_to_process_memory(proc, user_address + first, pipe.buffer, to_copy - first)) {
             return 0;
         }
     }
@@ -798,6 +967,276 @@ size_t pipe_copy_out(process::Process& proc, process::Pipe& pipe, uint64_t user_
     pipe.read_pos = (pipe.read_pos + to_copy) % process::detail::kPipeCapacity;
     pipe.size -= to_copy;
     return to_copy;
+}
+
+int pipe_copy_in_locked(process::Process& proc, process::Pipe& pipe, uint64_t user_address, size_t count, size_t progress) {
+    sync::assert_held(pipe_lock_for(pipe), "process::pipe_copy_in_locked");
+    if (pipe.reader_refs == 0) {
+        return negative_error(SX_EPIPE);
+    }
+    if (count == 0 || progress >= count) {
+        return 0;
+    }
+    if (pipe.size == process::detail::kPipeCapacity) {
+        return process::kBlockedResult;
+    }
+
+    const size_t remaining = count - progress;
+    const size_t writable = process::detail::kPipeCapacity - pipe.size;
+    const size_t total = writable < remaining ? writable : remaining;
+    uint8_t scratch[process::detail::kPipeChunkSize] = {};
+    size_t written = 0;
+
+    while (written < total) {
+        const size_t step = (total - written) < sizeof(scratch) ? (total - written) : sizeof(scratch);
+        if (!process::read_from_process_memory(proc, scratch, user_address + progress + written, step)) {
+            return negative_error(SX_EINVAL);
+        }
+
+        size_t copied = 0;
+        while (copied < step) {
+            const size_t contiguous = pipe.write_pos + (step - copied) <= process::detail::kPipeCapacity
+                ? (step - copied)
+                : (process::detail::kPipeCapacity - pipe.write_pos);
+            memcpy(pipe.buffer + pipe.write_pos, scratch + copied, contiguous);
+            pipe.write_pos = (pipe.write_pos + contiguous) % process::detail::kPipeCapacity;
+            pipe.size += contiguous;
+            copied += contiguous;
+        }
+
+        written += step;
+    }
+    return static_cast<int>(written);
+}
+
+// Non-recursive pipe waker (slice 5.5): holds pipe.lock (Rank::object) and
+// g_scheduler_lock (Rank::scheduler), taking each woken sleeper's VmSpace::lock
+// (Rank::address_space) to transfer bytes directly into/out of its user buffer.
+void pump_pipe_waiters_locked(process::Pipe& pipe, DetachedObjects& detached, bool& need_bkl_recheck) {
+    sync::assert_held(pipe_lock_for(pipe), "process::pump_pipe_waiters_locked");
+    sync::assert_held(g_scheduler_lock, "process::pump_pipe_waiters_locked");
+
+    bool progressed = true;
+    while (progressed) {
+        progressed = false;
+
+        if (pipe.size != 0 || pipe.writer_refs == 0) {
+            for (process::Thread& thread : used_thread_slots()) {
+                if (thread.state != process::State::blocked_read || !detached.has_room(1)) {
+                    continue;
+                }
+                if (thread.blocked_io == nullptr || thread.blocked_io->pipe != &pipe) {
+                    continue;
+                }
+                if (pipe.size == 0 && pipe.writer_refs != 0) {
+                    break;
+                }
+                int result = 0;
+                if (pipe.size != 0) {
+                    const size_t cap = static_cast<size_t>(thread.blocked_read_capacity);
+                    const size_t copied = pipe_copy_out_locked(*thread.process, pipe, thread.blocked_read_buffer, cap);
+                    result = (copied == 0 && cap != 0) ? negative_error(SX_EINVAL) : static_cast<int>(copied);
+                }
+                detached.push(&thread.blocked_io->header);
+                thread.blocked_io = nullptr;
+                thread.blocked_io_fd = 0;
+                thread.blocked_read_buffer = 0;
+                thread.blocked_read_capacity = 0;
+                thread.context->rax = static_cast<uint64_t>(result);
+                thread.state = process::State::ready;
+                process::detail::reset_time_slice(thread);
+                note_woken(thread);
+                if (result > 0) {
+                    progressed = true;
+                }
+            }
+        }
+
+        if (pipe.reader_refs == 0 || pipe.size < process::detail::kPipeCapacity) {
+            for (process::Thread& thread : used_thread_slots()) {
+                if (thread.state != process::State::blocked_write || !detached.has_room(1)) {
+                    continue;
+                }
+                if (thread.blocked_io == nullptr || thread.blocked_io->pipe != &pipe) {
+                    continue;
+                }
+                if (pipe.reader_refs != 0 && pipe.size == process::detail::kPipeCapacity) {
+                    break;
+                }
+                if (pipe.reader_refs == 0) {
+                    detached.push(&thread.blocked_io->header);
+                    thread.blocked_io = nullptr;
+                    thread.blocked_io_fd = 0;
+                    thread.blocked_write_buffer = 0;
+                    thread.blocked_write_length = 0;
+                    thread.blocked_write_progress = 0;
+                    thread.context->rax = static_cast<uint64_t>(negative_error(SX_EPIPE));
+                    thread.state = process::State::ready;
+                    process::detail::reset_time_slice(thread);
+                    note_woken(thread);
+                    continue;
+                }
+                const int step = pipe_copy_in_locked(
+                    *thread.process,
+                    pipe,
+                    thread.blocked_write_buffer,
+                    static_cast<size_t>(thread.blocked_write_length),
+                    static_cast<size_t>(thread.blocked_write_progress));
+                if (step == process::kBlockedResult) {
+                    continue;
+                }
+                if (step < 0) {
+                    detached.push(&thread.blocked_io->header);
+                    thread.blocked_io = nullptr;
+                    thread.blocked_io_fd = 0;
+                    thread.blocked_write_buffer = 0;
+                    thread.blocked_write_length = 0;
+                    thread.blocked_write_progress = 0;
+                    thread.context->rax = static_cast<uint64_t>(step);
+                    thread.state = process::State::ready;
+                    process::detail::reset_time_slice(thread);
+                    note_woken(thread);
+                    continue;
+                }
+                thread.blocked_write_progress += static_cast<uint64_t>(step);
+                if (step > 0) {
+                    progressed = true;
+                }
+                if (thread.blocked_write_progress >= thread.blocked_write_length) {
+                    const int total = static_cast<int>(thread.blocked_write_length);
+                    detached.push(&thread.blocked_io->header);
+                    thread.blocked_io = nullptr;
+                    thread.blocked_io_fd = 0;
+                    thread.blocked_write_buffer = 0;
+                    thread.blocked_write_length = 0;
+                    thread.blocked_write_progress = 0;
+                    thread.context->rax = static_cast<uint64_t>(total);
+                    thread.state = process::State::ready;
+                    process::detail::reset_time_slice(thread);
+                    note_woken(thread);
+                }
+            }
+        }
+    }
+
+    // Mirror readiness summary under g_scheduler_lock before checking waiters.
+    pipe.sched_size = pipe.size;
+    pipe.sched_reader_refs = pipe.reader_refs;
+    pipe.sched_writer_refs = pipe.writer_refs;
+
+    for (process::Thread& thread : used_thread_slots()) {
+        if (thread.state != process::State::blocked_wait) {
+            continue;
+        }
+        if (thread.wait_reason == process::WaitReason::none) {
+            need_bkl_recheck = true;
+            continue;
+        }
+        if (!detached.has_room(process::kMaxWaitHandles)) {
+            continue;
+        }
+        if (thread.wait_reason == process::WaitReason::object) {
+            int matched_index = -1;
+            for (size_t i = 0; i < thread.wait_handle_count; ++i) {
+                const object::IoObject* io = object::as_io(thread.waited_objects[i]);
+                if (io != nullptr && io->kind == process::HandleKind::pipe && io->pipe == &pipe) {
+                    if (pipe_wait_entry_ready_locked(*io, thread.wait_io_interests[i])) {
+                        matched_index = static_cast<int>(i);
+                        break;
+                    }
+                }
+            }
+            if (matched_index < 0) {
+                continue;
+            }
+            int result = matched_index;
+            if (thread.wait_all != 0) {
+                if (!all_wait_targets_unlocked(thread)) {
+                    need_bkl_recheck = true;
+                    continue;
+                }
+                if (!sx::can_complete_object_wait(thread)) {
+                    continue;
+                }
+                result = sx::consume_object_wait(thread);
+                if (result < 0) {
+                    continue;
+                }
+            }
+            clear_wait_state_locked(thread, detached);
+            thread.context->rax = static_cast<uint64_t>(result);
+            thread.state = process::State::ready;
+            process::detail::reset_time_slice(thread);
+            note_woken(thread);
+        }
+    }
+}
+
+void wake_waiters_for_object_locked(object::Header* handle_object, DetachedObjects& detached, bool& need_bkl_recheck) {
+    sync::assert_held(g_scheduler_lock, "process::wake_waiters_for_object_locked");
+    if (!sx::is_waitable(handle_object)) {
+        return;
+    }
+
+    for (process::Thread& thread : used_thread_slots()) {
+        if (thread.state != process::State::blocked_wait) {
+            continue;
+        }
+        if (thread.wait_reason == process::WaitReason::none) {
+            need_bkl_recheck = true;
+            continue;
+        }
+        if (!detached.has_room(process::kMaxWaitHandles)) {
+            continue;
+        }
+        if (thread.wait_reason == process::WaitReason::object) {
+            int matched_index = -1;
+            for (size_t i = 0; i < thread.wait_handle_count; ++i) {
+                if (thread.waited_objects[i] == handle_object) {
+                    matched_index = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (matched_index < 0) {
+                continue;
+            }
+            int result = -1;
+            if (thread.wait_all == 0) {
+                if (object::try_acquire_wait(handle_object)) {
+                    result = matched_index;
+                }
+            } else {
+                if (!all_wait_targets_unlocked(thread)) {
+                    need_bkl_recheck = true;
+                    continue;
+                }
+                if (sx::can_complete_object_wait(thread)) {
+                    result = sx::consume_object_wait(thread);
+                }
+            }
+            if (result < 0) {
+                continue;
+            }
+            clear_wait_state_locked(thread, detached);
+            thread.context->rax = static_cast<uint64_t>(result);
+            thread.state = process::State::ready;
+            process::detail::reset_time_slice(thread);
+            note_woken(thread);
+        }
+    }
+}
+
+void maybe_bkl_subsystem_recheck(bool need_bkl_recheck) {
+    if (!need_bkl_recheck) {
+        return;
+    }
+    if (smp::kernel_locked_here()) {
+        recheck_parked_threads(0, false);
+        return;
+    }
+    smp::lock_kernel(smp::Door::wake);
+    recheck_parked_threads(0, false);
+    smp::unlock_kernel();
 }
 
 
@@ -850,116 +1289,26 @@ void wake_sleepers(uint64_t current_tick) {
 
 void wake_wait_timeouts(uint64_t current_tick) {
     for (process::Thread& thread : used_thread_slots()) {
-        object::Header* retained[process::kMaxWaitHandles] = {};
+        DetachedObjects detached;
         {
             ScopedSchedulerLock sched_guard;
             if (thread.state != process::State::blocked_wait ||
-                (thread.wait_reason != process::WaitReason::object &&
-                 thread.wait_reason != process::WaitReason::address) ||
                 thread.wake_deadline_ms == 0 ||
                 thread.wake_deadline_ms > current_tick) {
                 continue;
             }
-            if (thread.wait_reserved == 1) {
-                for (size_t index = 0; index < thread.wait_handle_count; ++index) {
-                    retained[index] = thread.waited_objects[index];
-                }
+            if (thread.wait_reason == process::WaitReason::object ||
+                thread.wait_reason == process::WaitReason::address) {
+                clear_wait_state_locked(thread, detached);
+                thread.context->rax = static_cast<uint64_t>(negative_error(SX_ETIMEDOUT));
+                thread.state = process::State::ready;
+                process::detail::reset_time_slice(thread);
+                note_woken(thread);
             }
-            thread.wait_reason = process::WaitReason::none;
-            thread.wait_handle_count = 0;
-            thread.wait_all = 0;
-            thread.wait_reserved = 0;
-            thread.waiting_for_pid = 0;
-            thread.waiting_for_group = 0;
-            thread.child_wait_events = 0;
-            thread.wait_status_address = 0;
-            thread.wait_address = 0;
-            thread.wait_ticket = 0;
-            memset(&thread.lock_request, 0, sizeof(thread.lock_request));
-            for (size_t index = 0; index < process::kMaxWaitHandles; ++index) {
-                thread.waited_objects[index] = nullptr;
-                thread.wait_io_interests[index] = 0;
-            }
-            thread.wake_deadline_ms = 0;
-            thread.context->rax = static_cast<uint64_t>(negative_error(SX_ETIMEDOUT));
-            thread.state = process::State::ready;
-            process::detail::reset_time_slice(thread);
-            note_woken(thread);
         }
-        for (auto& object : retained) {
-            object::release(object);
-        }
+        detached.release_all();
     }
 }
-
-
-void wake_blocked_readers_for_pipe(process::Pipe& pipe) {
-    for (process::Thread& thread : used_thread_slots()) {
-        if (thread.state != process::State::blocked_read) {
-            continue;
-        }
-        if (thread.blocked_io_fd >= process::kMaxFileHandles) {
-            continue;
-        }
-
-        process::Process& proc = *thread.process;
-        object::IoObject* file = object::as_io(proc.handles[thread.blocked_io_fd].object);
-        if (file == nullptr || file->kind != process::HandleKind::pipe || file->pipe != &pipe) {
-            continue;
-        }
-
-        const int result = process::detail::try_pipe_read(proc, *file, thread.blocked_read_buffer, static_cast<size_t>(thread.blocked_read_capacity));
-        if (result == process::kBlockedResult) {
-            continue;
-        }
-        complete_blocked_read(thread, result);
-    }
-
-    // Y los que esperaban ese pipe por poll en vez de por read.
-    recheck_parked_threads(0, false);
-}
-
-void wake_blocked_writers_for_pipe(process::Pipe& pipe) {
-    for (process::Thread& thread : used_thread_slots()) {
-        if (thread.state != process::State::blocked_write) {
-            continue;
-        }
-        if (thread.blocked_io_fd >= process::kMaxFileHandles) {
-            continue;
-        }
-
-        process::Process& proc = *thread.process;
-        object::IoObject* file = object::as_io(proc.handles[thread.blocked_io_fd].object);
-        if (file == nullptr || file->kind != process::HandleKind::pipe || file->pipe != &pipe) {
-            continue;
-        }
-
-        const int step = process::detail::pipe_write_chunk(
-            proc,
-            pipe,
-            thread.blocked_write_buffer,
-            static_cast<size_t>(thread.blocked_write_length),
-            static_cast<size_t>(thread.blocked_write_progress));
-
-        if (step == process::kBlockedResult) {
-            continue;
-        }
-        if (step < 0) {
-            complete_blocked_write(thread, step);
-            continue;
-        }
-
-        thread.blocked_write_progress += static_cast<uint64_t>(step);
-        if (thread.blocked_write_progress >= thread.blocked_write_length) {
-            complete_blocked_write(thread, static_cast<int>(thread.blocked_write_length));
-        }
-    }
-
-    // Hacer lugar en el pipe es lo que un poll por POLLOUT esta esperando.
-    recheck_parked_threads(0, false);
-}
-
-
 
 bool open_file_can_read(const object::IoObject& file) {
     switch (file.kind) {
@@ -1041,8 +1390,7 @@ void recheck_parked_threads(uint64_t current_tick, bool honour_deadline) {
             continue;
         }
         // Only a wake or its deadline ends an address wait, only a grant a
-        // file-lock wait, and only the end of the read a storage park; none
-        // is a subsystem's park.
+        // file-lock wait, and only the end of the read a storage park.
         if (thread.wait_reason == process::WaitReason::address ||
             thread.wait_reason == process::WaitReason::file_lock ||
             thread.wait_reason == process::WaitReason::storage) {
@@ -1071,10 +1419,27 @@ void recheck_parked_threads(uint64_t current_tick, bool honour_deadline) {
         // An object wait that names a stream has no signal to wake it: the
         // stream becoming readable is noticed here, where pipe writes, object
         // signals and the tick already come to look.
-        if (thread.wait_reason == process::WaitReason::object && sx::can_complete_object_wait(thread)) {
-            const int result = sx::consume_object_wait(thread);
-            if (result >= 0) {
-                process::detail::complete_blocked_wait(thread, result);
+        if (thread.wait_reason == process::WaitReason::object) {
+            DetachedObjects detached;
+            bool completed = false;
+            {
+                ScopedSchedulerLock sched_guard;
+                if (thread.state == process::State::blocked_wait &&
+                    thread.wait_reason == process::WaitReason::object &&
+                    sx::can_complete_object_wait(thread)) {
+                    const int result = sx::consume_object_wait(thread);
+                    if (result >= 0) {
+                        clear_wait_state_locked(thread, detached);
+                        thread.context->rax = static_cast<uint64_t>(result);
+                        thread.state = process::State::ready;
+                        process::detail::reset_time_slice(thread);
+                        note_woken(thread);
+                        completed = true;
+                    }
+                }
+            }
+            detached.release_all();
+            if (completed) {
                 continue;
             }
         }
@@ -1225,6 +1590,31 @@ void reset_time_slice(process::Thread& thread) {
     thread.time_slice = thread.process->idle ? 1 : kDefaultTimeSlice;
 }
 
+uint64_t lock_scheduler() {
+    const uint64_t before = arch::read_timestamp_counter();
+    const bool waited = sync::acquire(g_scheduler_lock);
+    const uint64_t now = arch::read_timestamp_counter();
+    ++g_sched_stats.acquisitions;
+    if (waited) {
+        const uint64_t wait = now - before;
+        ++g_sched_stats.contended;
+        g_sched_stats.wait_cycles += wait;
+        if (wait > g_sched_stats.wait_max) {
+            g_sched_stats.wait_max = wait;
+        }
+    }
+    return now;
+}
+
+void unlock_scheduler(uint64_t start_tsc) {
+    const uint64_t hold = arch::read_timestamp_counter() - start_tsc;
+    g_sched_stats.hold_cycles += hold;
+    if (hold > g_sched_stats.hold_max) {
+        g_sched_stats.hold_max = hold;
+    }
+    sync::release(g_scheduler_lock);
+}
+
 uint32_t object_access_for_open_flags(uint32_t open_flags) {
     uint32_t access = object::access_query | object::access_synchronize;
     if ((open_flags & process::open_read) != 0) {
@@ -1240,6 +1630,7 @@ process::Process* allocate_process_slot(bool idle) {
     for (process::Process& slot : g_processes) {
         if (slot.life == process::Lifecycle::unused) {
             memset(&slot, 0, sizeof(slot));
+            slot.address_space.lock = space_lock_for(slot);
             slot.pid = g_next_pid++;
             slot.life = process::Lifecycle::alive;
             slot.idle = idle;
@@ -1256,6 +1647,7 @@ void reset_process_slot(process::Process& proc) {
     process::free_subsystem_state(proc);
     file_lock::process_ended(proc);
     memset(&proc, 0, sizeof(proc));
+    proc.address_space.lock = space_lock_for(proc);
     proc.idle = idle;
     proc.life = process::Lifecycle::unused;
 }
@@ -1368,6 +1760,7 @@ void release_process_resources(process::Process& proc) {
 }
 
 object::IoObject* allocate_io_object() {
+    ScopedPipeLock guard(g_io_table_lock);
     for (object::IoObject& file : g_io_objects) {
         if (!file.in_use) {
             memset(&file, 0, sizeof(file));
@@ -1380,6 +1773,7 @@ object::IoObject* allocate_io_object() {
 }
 
 process::Pipe* allocate_pipe() {
+    ScopedPipeLock guard(g_pipe_table_lock);
     for (size_t index = 0; index < process::detail::kMaxPipeCount; ++index) {
         process::Pipe& pipe = g_pipes[index];
         if (!pipe.in_use) {
@@ -1392,11 +1786,6 @@ process::Pipe* allocate_pipe() {
     return nullptr;
 }
 
-/* A pipe and its two ends, each end holding one reference that the caller
- * owns: install them in a handle table (which takes its own) and release, or
- * just release. Shared by every caller that needs a fresh channel without
- * going through a subsystem's notion of descriptors -- a port connection, for
- * one. */
 bool create_pipe_pair(object::IoObject*& reader, object::IoObject*& writer) {
     process::Pipe* pipe = allocate_pipe();
 
@@ -1410,6 +1799,7 @@ bool create_pipe_pair(object::IoObject*& reader, object::IoObject*& writer) {
     if (reader == nullptr || writer == nullptr) {
         discard_io_object(reader);
         discard_io_object(writer);
+        ScopedPipeLock guard(g_pipe_table_lock);
         memset(pipe, 0, sizeof(*pipe));
         return false;
     }
@@ -1423,6 +1813,9 @@ bool create_pipe_pair(object::IoObject*& reader, object::IoObject*& writer) {
     writer->header.destroy = destroy_io_object;
     pipe->reader_refs = 1;
     pipe->writer_refs = 1;
+    pipe->sched_size = 0;
+    pipe->sched_reader_refs = 1;
+    pipe->sched_writer_refs = 1;
     object::retain(&reader->header);
     object::retain(&writer->header);
     return true;
@@ -1433,7 +1826,6 @@ void discard_io_object(object::IoObject*& file_ptr) {
         return;
     }
     process_assert(file_ptr->header.refcount == 0, "process: discard referenced io object");
-    // A file object never installed still holds its node (sx::open_file).
     vfs::Vnode* released = file_ptr->kind == process::HandleKind::vnode ? file_ptr->node : nullptr;
     if (file_ptr->kind == process::HandleKind::device && file_ptr->device != nullptr &&
         file_ptr->device->open_state != nullptr) {
@@ -1442,7 +1834,10 @@ void discard_io_object(object::IoObject*& file_ptr) {
     }
     const uint32_t held_pci_id = file_ptr->held_pci_id;
     vfs::close_cursor(file_ptr->cursor);
-    memset(file_ptr, 0, sizeof(*file_ptr));
+    {
+        ScopedPipeLock guard(g_io_table_lock);
+        memset(file_ptr, 0, sizeof(*file_ptr));
+    }
     if (held_pci_id != 0) {
         (void)inventory::pci_unreference_by_id(held_pci_id, lifecycle::Holder::handle);
     }
@@ -1457,23 +1852,202 @@ int install_handle(process::Process& proc, int fd, object::Header* handle_object
         return negative_error(SX_EBADF);
     }
 
-    if (proc.handles[fd].object != nullptr) {
-        file_lock::handle_dropped(proc, proc.handles[fd].object);
-        object::release(proc.handles[fd].object);
+    object::Header* previous = nullptr;
+    {
+        ScopedHandleTableLock guard(proc);
+        previous = proc.handles[fd].object;
+        object::retain(handle_object);
+        proc.handles[fd].object = handle_object;
+        proc.handles[fd].granted_access = access;
+        proc.handles[fd].flags = flags;
     }
-    object::retain(handle_object);
-    proc.handles[fd].object = handle_object;
-    proc.handles[fd].granted_access = access;
-    proc.handles[fd].flags = flags;
+    if (previous != nullptr) {
+        file_lock::handle_dropped(proc, previous);
+        object::release(previous);
+    }
     return fd;
 }
 
 int allocate_fd(process::Process& proc, object::Header* handle_object, uint32_t access, uint32_t flags) {
-    const int fd = allocate_fd_slot(proc);
-    if (fd < 0) {
-        return fd;
+    if (handle_object == nullptr) {
+        return negative_error(SX_EBADF);
     }
-    return install_handle(proc, fd, handle_object, access, flags);
+    ScopedHandleTableLock guard(proc);
+    for (size_t fd = 0; fd < process::kMaxFileHandles; ++fd) {
+        if (proc.handles[fd].object == nullptr) {
+            object::retain(handle_object);
+            proc.handles[fd].object = handle_object;
+            proc.handles[fd].granted_access = access;
+            proc.handles[fd].flags = flags;
+            return static_cast<int>(fd);
+        }
+    }
+    return negative_error(SX_EBADF);
+}
+
+short pipe_poll_revents_locked(const object::IoObject& file, short events) {
+    sync::assert_held(g_scheduler_lock, "process::pipe_poll_revents_locked");
+    if (file.pipe == nullptr) {
+        return 0;
+    }
+    short revents = 0;
+    if ((events & SAVANXP_POLLIN) != 0 &&
+        (file.pipe->sched_size != 0 || file.pipe->sched_writer_refs == 0)) {
+        revents = static_cast<short>(revents | SAVANXP_POLLIN);
+    }
+    if ((events & SAVANXP_POLLOUT) != 0 &&
+        file.pipe->sched_reader_refs != 0 &&
+        file.pipe->sched_size < process::detail::kPipeCapacity) {
+        revents = static_cast<short>(revents | SAVANXP_POLLOUT);
+    }
+    if (file.pipe->sched_reader_refs == 0 || file.pipe->sched_writer_refs == 0) {
+        revents = static_cast<short>(revents | SAVANXP_POLLHUP);
+    }
+    return revents;
+}
+
+int pipe_read_op(process::Thread& self, uint64_t fd, object::IoObject* file, uint64_t user_address, size_t count) {
+    process::Process& proc = *self.process;
+    process::Pipe* pipe = file != nullptr ? file->pipe : nullptr;
+    if (pipe == nullptr || !pipe->in_use) {
+        return negative_error(SX_EBADF);
+    }
+    if (count == 0) {
+        return 0;
+    }
+    if (!vm::is_user_range_accessible(proc.address_space, user_address, count, true)) {
+        return negative_error(SX_EINVAL);
+    }
+
+    DetachedObjects detached;
+    bool need_bkl_recheck = false;
+    int result = 0;
+    {
+        ScopedPipeLock pipe_guard(*pipe);
+        if (!pipe->in_use) {
+            return negative_error(SX_EBADF);
+        }
+        const bool nonblocking = (__atomic_load_n(&file->open_flags, __ATOMIC_ACQUIRE) & process::open_nonblock) != 0;
+        if (pipe->size == 0) {
+            if (pipe->writer_refs == 0) {
+                return 0;
+            }
+            if (nonblocking) {
+                return negative_error(SX_EAGAIN);
+            }
+            ScopedSchedulerLock sched_guard;
+            object::retain(&file->header);
+            self.blocked_io_fd = fd;
+            self.blocked_io = file;
+            self.blocked_read_buffer = user_address;
+            self.blocked_read_capacity = count;
+            self.state = process::State::blocked_read;
+            return process::kBlockedResult;
+        }
+
+        const size_t copied = pipe_copy_out_locked(proc, *pipe, user_address, count);
+        if (copied == 0) {
+            return negative_error(SX_EINVAL);
+        }
+        result = static_cast<int>(copied);
+        {
+            ScopedSchedulerLock sched_guard;
+            pump_pipe_waiters_locked(*pipe, detached, need_bkl_recheck);
+        }
+    }
+    detached.release_all();
+    maybe_bkl_subsystem_recheck(need_bkl_recheck);
+    return result;
+}
+
+int pipe_write_op(process::Thread& self, uint64_t fd, object::IoObject* file, uint64_t user_address, size_t count,
+                  bool may_block) {
+    process::Process& proc = *self.process;
+    process::Pipe* pipe = file != nullptr ? file->pipe : nullptr;
+    if (pipe == nullptr || !pipe->in_use) {
+        return negative_error(SX_EBADF);
+    }
+    if (count == 0) {
+        return 0;
+    }
+    if (!vm::is_user_range_accessible(proc.address_space, user_address, count, false)) {
+        return negative_error(SX_EINVAL);
+    }
+
+    DetachedObjects detached;
+    bool need_bkl_recheck = false;
+    int result = 0;
+    {
+        ScopedPipeLock pipe_guard(*pipe);
+        if (!pipe->in_use) {
+            return negative_error(SX_EBADF);
+        }
+        const bool nonblocking =
+            !may_block || (__atomic_load_n(&file->open_flags, __ATOMIC_ACQUIRE) & process::open_nonblock) != 0;
+        if (pipe->reader_refs == 0) {
+            return negative_error(SX_EPIPE);
+        }
+        // Records up to the pipe's capacity are written whole or not at all on
+        // non-blocking handles so fixed-size record readers never see splits.
+        if (nonblocking && count <= process::detail::kPipeCapacity &&
+            (process::detail::kPipeCapacity - pipe->size) < count) {
+            return negative_error(SX_EAGAIN);
+        }
+
+        size_t progress = 0;
+        if (pipe->size < process::detail::kPipeCapacity) {
+            const int step = pipe_copy_in_locked(proc, *pipe, user_address, count, 0);
+            if (step < 0 && step != process::kBlockedResult) {
+                return step;
+            }
+            if (step > 0) {
+                progress = static_cast<size_t>(step);
+            }
+        } else if (nonblocking) {
+            return negative_error(SX_EAGAIN);
+        }
+
+        {
+            ScopedSchedulerLock sched_guard;
+            if (progress > 0) {
+                pump_pipe_waiters_locked(*pipe, detached, need_bkl_recheck);
+            }
+            // If readers drained room while we still have bytes to write, keep
+            // copying in place before deciding whether to park.
+            while (progress < count && !nonblocking && pipe->reader_refs != 0 &&
+                   pipe->size < process::detail::kPipeCapacity) {
+                const int more = pipe_copy_in_locked(proc, *pipe, user_address, count, progress);
+                if (more < 0 && more != process::kBlockedResult) {
+                    result = more;
+                    goto done_locked;
+                }
+                if (more <= 0) {
+                    break;
+                }
+                progress += static_cast<size_t>(more);
+                pump_pipe_waiters_locked(*pipe, detached, need_bkl_recheck);
+            }
+
+            if (progress == count || nonblocking) {
+                result = static_cast<int>(progress);
+            } else if (pipe->reader_refs == 0) {
+                result = progress > 0 ? static_cast<int>(progress) : negative_error(SX_EPIPE);
+            } else {
+                object::retain(&file->header);
+                self.blocked_io_fd = fd;
+                self.blocked_io = file;
+                self.blocked_write_buffer = user_address;
+                self.blocked_write_length = count;
+                self.blocked_write_progress = progress;
+                self.state = process::State::blocked_write;
+                result = process::kBlockedResult;
+            }
+        done_locked:;
+        }
+    }
+    detached.release_all();
+    maybe_bkl_subsystem_recheck(need_bkl_recheck);
+    return result;
 }
 
 int try_pipe_read(process::Process& proc, object::IoObject& file, uint64_t user_address, size_t count) {
@@ -1484,97 +2058,96 @@ int try_pipe_read(process::Process& proc, object::IoObject& file, uint64_t user_
     if (count == 0) {
         return 0;
     }
-    if (pipe->size == 0) {
-        return pipe->writer_refs == 0 ? 0 : process::kBlockedResult;
+    DetachedObjects detached;
+    bool need_bkl_recheck = false;
+    int result = 0;
+    {
+        ScopedPipeLock pipe_guard(*pipe);
+        if (!pipe->in_use) {
+            return negative_error(SX_EBADF);
+        }
+        if (pipe->size == 0) {
+            return pipe->writer_refs == 0 ? 0 : process::kBlockedResult;
+        }
+        const size_t copied = pipe_copy_out_locked(proc, *pipe, user_address, count);
+        if (copied == 0) {
+            return negative_error(SX_EINVAL);
+        }
+        result = static_cast<int>(copied);
+        ScopedSchedulerLock sched_guard;
+        pump_pipe_waiters_locked(*pipe, detached, need_bkl_recheck);
     }
-
-    const size_t copied = pipe_copy_out(proc, *pipe, user_address, count);
-    if (copied == 0 && count != 0) {
-        return negative_error(SX_EINVAL);
-    }
-    wake_blocked_writers_for_pipe(*pipe);
-    return static_cast<int>(copied);
+    detached.release_all();
+    maybe_bkl_subsystem_recheck(need_bkl_recheck);
+    return result;
 }
 
 int pipe_write_chunk(process::Process& proc, process::Pipe& pipe, uint64_t user_address, size_t count, size_t progress) {
-    if (pipe.reader_refs == 0) {
+    DetachedObjects detached;
+    bool need_bkl_recheck = false;
+    int written = 0;
+    {
+        ScopedPipeLock pipe_guard(pipe);
+        written = pipe_copy_in_locked(proc, pipe, user_address, count, progress);
+        if (written > 0) {
+            ScopedSchedulerLock sched_guard;
+            pump_pipe_waiters_locked(pipe, detached, need_bkl_recheck);
+        }
+    }
+    detached.release_all();
+    maybe_bkl_subsystem_recheck(need_bkl_recheck);
+    return written;
+}
+
+int pipe_enqueue_handle(process::Pipe& pipe, object::Header* target, uint32_t access) {
+    ScopedPipeLock pipe_guard(pipe);
+    if (!pipe.in_use || pipe.reader_refs == 0) {
         return negative_error(SX_EPIPE);
     }
-    if (count == 0) {
-        return 0;
+    if (pipe.handle_count >= process::kPipeHandleQueueCapacity) {
+        return negative_error(SX_EAGAIN);
     }
-    if (pipe.size == process::detail::kPipeCapacity) {
-        return process::kBlockedResult;
+    const uint32_t tail = (pipe.handle_head + pipe.handle_count) % process::kPipeHandleQueueCapacity;
+    object::retain(target);
+    pipe.handles[tail] = target;
+    pipe.handle_access[tail] = access;
+    pipe.handle_count += 1u;
+    return 0;
+}
+
+int pipe_dequeue_handle(process::Pipe& pipe, object::Header*& target, uint32_t& access) {
+    ScopedPipeLock pipe_guard(pipe);
+    if (!pipe.in_use || pipe.handle_count == 0) {
+        return negative_error(SX_EAGAIN);
     }
-
-    const size_t remaining = count - progress;
-    const size_t writable = process::detail::kPipeCapacity - pipe.size;
-    const size_t total = writable < remaining ? writable : remaining;
-    uint8_t scratch[process::detail::kPipeChunkSize] = {};
-    size_t written = 0;
-
-    while (written < total) {
-        const size_t step = (total - written) < sizeof(scratch) ? (total - written) : sizeof(scratch);
-        if (!read_from_process_memory(proc, scratch, user_address + progress + written, step)) {
-            return negative_error(SX_EINVAL);
-        }
-
-        size_t copied = 0;
-        while (copied < step) {
-            const size_t contiguous = pipe.write_pos + (step - copied) <= process::detail::kPipeCapacity
-                ? (step - copied)
-                : (process::detail::kPipeCapacity - pipe.write_pos);
-            memcpy(pipe.buffer + pipe.write_pos, scratch + copied, contiguous);
-            pipe.write_pos = (pipe.write_pos + contiguous) % process::detail::kPipeCapacity;
-            pipe.size += contiguous;
-            copied += contiguous;
-        }
-
-        written += step;
-    }
-
-    wake_blocked_readers_for_pipe(pipe);
-    return static_cast<int>(written);
+    target = pipe.handles[pipe.handle_head];
+    access = pipe.handle_access[pipe.handle_head];
+    pipe.handles[pipe.handle_head] = nullptr;
+    pipe.handle_access[pipe.handle_head] = object::access_none;
+    pipe.handle_head = (pipe.handle_head + 1u) % process::kPipeHandleQueueCapacity;
+    pipe.handle_count -= 1u;
+    return 0;
 }
 
 void wake_waiters_for_object(object::Header* handle_object) {
     if (!sx::is_waitable(handle_object)) {
         return;
     }
-
-    for (process::Thread& thread : used_thread_slots()) {
-        if (thread.state != process::State::blocked_wait ||
-            thread.wait_reason != process::WaitReason::object) {
-            continue;
-        }
-        bool references_object = false;
-        for (size_t index = 0; index < thread.wait_handle_count; ++index) {
-            if (thread.waited_objects[index] == handle_object) {
-                references_object = true;
-                break;
-            }
-        }
-        if (!references_object || !sx::can_complete_object_wait(thread)) {
-            continue;
-        }
-
-        const int result = sx::consume_object_wait(thread);
-        if (result < 0) {
-            continue;
-        }
-        process::detail::complete_blocked_wait(thread, result);
+    DetachedObjects detached;
+    bool need_bkl_recheck = false;
+    {
+        ScopedSchedulerLock sched_guard;
+        wake_waiters_for_object_locked(handle_object, detached, need_bkl_recheck);
     }
-
-    // Un objeto senalizado tambien puede ser lo que espera un poll. El evento de
-    // submit de un cliente grafico entra por aca, que es el camino por el que el
-    // compositor se entera de que hay un frame.
-    recheck_parked_threads(0, false);
+    detached.release_all();
+    maybe_bkl_subsystem_recheck(need_bkl_recheck);
 }
 
 object::Header* lookup_handle(process::Process& proc, uint64_t fd, uint32_t desired_access) {
     if (fd >= process::kMaxFileHandles) {
         return nullptr;
     }
+    ScopedHandleTableLock guard(proc);
     process::HandleEntry& entry = proc.handles[fd];
     if (entry.object == nullptr) {
         return nullptr;
@@ -1585,31 +2158,110 @@ object::Header* lookup_handle(process::Process& proc, uint64_t fd, uint32_t desi
     return entry.object;
 }
 
+object::Header* lookup_handle_retained(process::Process& proc, uint64_t fd, uint32_t desired_access,
+                                       uint32_t* out_access, uint32_t* out_flags) {
+    if (fd >= process::kMaxFileHandles) {
+        return nullptr;
+    }
+    ScopedHandleTableLock guard(proc);
+    process::HandleEntry& entry = proc.handles[fd];
+    if (entry.object == nullptr) {
+        return nullptr;
+    }
+    if ((entry.granted_access & desired_access) != desired_access) {
+        return nullptr;
+    }
+    object::retain(entry.object);
+    if (out_access != nullptr) {
+        *out_access = entry.granted_access;
+    }
+    if (out_flags != nullptr) {
+        *out_flags = entry.flags;
+    }
+    return entry.object;
+}
+
+bool lookup_handle_entry(process::Process& proc, uint64_t fd, process::HandleEntry& out_entry) {
+    if (fd >= process::kMaxFileHandles) {
+        return false;
+    }
+    ScopedHandleTableLock guard(proc);
+    if (proc.handles[fd].object == nullptr) {
+        return false;
+    }
+    out_entry = proc.handles[fd];
+    return true;
+}
+
+sx_status close_handle_entry(process::Process& proc, uint64_t fd) {
+    if (fd >= process::kMaxFileHandles) {
+        return SX_EBADF;
+    }
+    object::Header* dropped = nullptr;
+    {
+        ScopedHandleTableLock guard(proc);
+        dropped = proc.handles[fd].object;
+        if (dropped == nullptr) {
+            return SX_EBADF;
+        }
+        clear_handle_entry(proc.handles[fd]);
+    }
+    file_lock::handle_dropped(proc, dropped);
+    object::release(dropped);
+    return sx::kStatusOk;
+}
+
+uint32_t open_handle_count(const process::Process& proc) {
+    ScopedHandleTableLock guard(proc);
+    uint32_t count = 0;
+    for (const process::HandleEntry& entry : proc.handles) {
+        if (entry.object != nullptr) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 object::IoObject* fd_to_io_object(process::Process& proc, uint64_t fd, uint32_t desired_access) {
     return object::as_io(process::detail::lookup_handle(proc, fd, desired_access));
 }
 
-
 bool inherit_all_handles(process::Process& child, const process::Process& parent) {
-    for (size_t fd = 0; fd < process::kMaxFileHandles; ++fd) {
-        clear_handle_entry(child.handles[fd]);
+    process::HandleEntry snapshot[process::kMaxFileHandles] = {};
+    {
+        ScopedHandleTableLock guard(parent);
+        for (size_t fd = 0; fd < process::kMaxFileHandles; ++fd) {
+            snapshot[fd] = parent.handles[fd];
+            if (snapshot[fd].object != nullptr) {
+                object::retain(snapshot[fd].object);
+            }
+        }
     }
+    {
+        ScopedHandleTableLock child_guard(child);
+        for (size_t fd = 0; fd < process::kMaxFileHandles; ++fd) {
+            clear_handle_entry(child.handles[fd]);
+        }
+    }
+    bool ok = true;
     for (size_t fd = 0; fd < process::kMaxFileHandles; ++fd) {
-        object::Header* handle_object = parent.handles[fd].object;
-        if (handle_object == nullptr) {
+        if (snapshot[fd].object == nullptr) {
             continue;
         }
-        if (process::detail::install_handle(
-                child,
-                static_cast<int>(fd),
-                handle_object,
-                parent.handles[fd].granted_access,
-                parent.handles[fd].flags) < 0) {
-            release_all_handles(child);
-            return false;
+        if (ok && process::detail::install_handle(
+                      child,
+                      static_cast<int>(fd),
+                      snapshot[fd].object,
+                      snapshot[fd].granted_access,
+                      snapshot[fd].flags) < 0) {
+            ok = false;
         }
+        object::release(snapshot[fd].object);
     }
-    return true;
+    if (!ok) {
+        release_all_handles(child);
+    }
+    return ok;
 }
 
 // The child of a vfork is done with the space it borrowed: `space` (the one
@@ -1629,10 +2281,7 @@ bool give_back_lent_space(process::Process& child, vm::VmSpace& space) {
             thread.waiting_for_pid != child.pid || thread.process->pid != lender_pid) {
             continue;
         }
-        thread.process->address_space = space;
-        // Cleared in place: `space = {}` builds an 8 KiB temporary on the
-        // kernel stack, and this runs deep inside exec.
-        memset(&space, 0, sizeof(space));
+        vm::transfer_address_space(thread.process->address_space, space);
         process::detail::proc_log("proc: vfork space back to pid=%u from pid=%u\n", lender_pid, child.pid);
         complete_blocked_wait(thread, static_cast<int>(child.pid));
         return true;
@@ -1721,19 +2370,42 @@ void terminate_process(process::Process& proc, int exit_code) {
 }
 
 int begin_object_wait(process::Thread& self, object::Header* const* handles, size_t count, bool wait_all, int64_t timeout_ms, const uint32_t* interests) {
-    const int consumed = sx::try_consume_objects(self, handles, count, wait_all, interests);
-    if (consumed != sx::negative_error(SX_EAGAIN)) {
-        if (interests) clear_wait_state(self);
-        return consumed;
+    if (count == 0 || count > process::kMaxWaitHandles) {
+        return negative_error(SX_EINVAL);
     }
-    if (timeout_ms == 0) {
-        clear_wait_state(self);
-        return negative_error(SX_ETIMEDOUT);
-    }
+    const uint64_t deadline = timeout_ms > 0 ? (process::detail::now_ms() + static_cast<uint64_t>(timeout_ms)) : 0;
 
-    self.wake_deadline_ms = timeout_ms > 0 ? (process::detail::now_ms() + static_cast<uint64_t>(timeout_ms)) : 0;
-    self.state = process::State::blocked_wait;
-    return process::kBlockedResult;
+    DetachedObjects detached;
+    int result = process::kBlockedResult;
+    {
+        ScopedSchedulerLock sched_guard;
+        clear_wait_state_locked(self, detached);
+        self.wait_reason = process::WaitReason::object;
+        self.wait_handle_count = static_cast<uint8_t>(count);
+        self.wait_all = wait_all ? 1u : 0u;
+        self.wait_reserved = 0;
+        for (size_t index = 0; index < count; ++index) {
+            self.waited_objects[index] = handles[index];
+            self.wait_io_interests[index] = interests != nullptr ? interests[index] : 0;
+        }
+        if (sx::can_complete_object_wait(self)) {
+            result = sx::consume_object_wait(self);
+            clear_wait_state_locked(self, detached);
+        } else if (timeout_ms == 0) {
+            clear_wait_state_locked(self, detached);
+            result = negative_error(SX_ETIMEDOUT);
+        } else {
+            for (size_t index = 0; index < count; ++index) {
+                object::retain(handles[index]);
+            }
+            self.wait_reserved = 1;
+            self.wake_deadline_ms = deadline;
+            self.state = process::State::blocked_wait;
+            result = process::kBlockedResult;
+        }
+    }
+    detached.release_all();
+    return result;
 }
 
 int complete_blocked_wait(process::Thread& thread, int result) {
@@ -1792,17 +2464,41 @@ void destroy_io_object(object::Header* header) {
 
     vfs::Vnode* released = file->kind == process::HandleKind::vnode ? file->node : nullptr;
     if (file->kind == process::HandleKind::pipe && file->pipe != nullptr) {
-        if ((file->open_flags & process::open_read) != 0) {
-            process_assert(file->pipe->reader_refs != 0, "process: pipe reader underflow");
-            file->pipe->reader_refs -= 1;
-            wake_blocked_writers_for_pipe(*file->pipe);
+        process::Pipe* pipe = file->pipe;
+        const uint32_t flags = __atomic_load_n(&file->open_flags, __ATOMIC_ACQUIRE);
+        DetachedObjects detached;
+        bool need_bkl_recheck = false;
+        bool free_pipe = false;
+        {
+            ScopedPipeLock pipe_guard(*pipe);
+            if ((flags & process::open_read) != 0) {
+                process_assert(pipe->reader_refs != 0, "process: pipe reader underflow");
+                pipe->reader_refs -= 1;
+            }
+            if ((flags & process::open_write) != 0) {
+                process_assert(pipe->writer_refs != 0, "process: pipe writer underflow");
+                pipe->writer_refs -= 1;
+            }
+            if (pipe->reader_refs == 0) {
+                detach_pipe_handles_locked(*pipe, detached);
+            }
+            {
+                ScopedSchedulerLock sched_guard;
+                pump_pipe_waiters_locked(*pipe, detached, need_bkl_recheck);
+            }
+            free_pipe = (pipe->reader_refs == 0 && pipe->writer_refs == 0);
         }
-        if ((file->open_flags & process::open_write) != 0) {
-            process_assert(file->pipe->writer_refs != 0, "process: pipe writer underflow");
-            file->pipe->writer_refs -= 1;
-            wake_blocked_readers_for_pipe(*file->pipe);
+        detached.release_all();
+        if (free_pipe) {
+            ScopedPipeLock table_guard(g_pipe_table_lock);
+            memset(pipe, 0, sizeof(*pipe));
         }
-        free_pipe_if_unused(file->pipe);
+        {
+            ScopedPipeLock io_guard(g_io_table_lock);
+            memset(file, 0, sizeof(*file));
+        }
+        maybe_bkl_subsystem_recheck(need_bkl_recheck);
+        return;
     } else if (file->kind == process::HandleKind::device && file->device != nullptr) {
         const uint32_t access = ((file->open_flags & process::open_read) ? object::access_read : 0u) |
             ((file->open_flags & process::open_write) ? object::access_write : 0u);
@@ -1818,7 +2514,10 @@ void destroy_io_object(object::Header* header) {
 
     const uint32_t held_pci_id = file->held_pci_id;
     vfs::close_cursor(file->cursor);
-    memset(file, 0, sizeof(*file));
+    {
+        ScopedPipeLock io_guard(g_io_table_lock);
+        memset(file, 0, sizeof(*file));
+    }
     if (held_pci_id != 0) {
         (void)inventory::pci_unreference_by_id(held_pci_id, lifecycle::Holder::handle);
     }
@@ -2004,39 +2703,15 @@ int connect_port(Process& proc, const char* name, int32_t handles[2], cred::Cred
     return 0;
 }
 
-void clear_wait_state_locked(process::Thread& thread, object::Header* (&retained)[process::kMaxWaitHandles]) {
-    sync::assert_held(g_scheduler_lock, "process::clear_wait_state_locked");
-    if (thread.wait_reserved == 1) {
-        for (size_t index = 0; index < thread.wait_handle_count; ++index)
-            retained[index] = thread.waited_objects[index];
-    }
-    thread.wait_reason = process::WaitReason::none;
-    thread.wait_handle_count = 0;
-    thread.wait_all = 0;
-    thread.wait_reserved = 0;
-    thread.waiting_for_pid = 0;
-    thread.waiting_for_group = 0;
-    thread.child_wait_events = 0;
-    thread.wait_status_address = 0;
-    thread.wait_address = 0;
-    thread.wait_ticket = 0;
-    memset(&thread.lock_request, 0, sizeof(thread.lock_request));
-    for (size_t index = 0; index < process::kMaxWaitHandles; ++index) {
-        thread.waited_objects[index] = nullptr;
-        thread.wait_io_interests[index] = 0;
-    }
-    thread.wake_deadline_ms = 0;
-}
-
 void clear_wait_state(process::Thread& thread) {
     // Detach under g_scheduler_lock first: releasing a pipe after unlocking
     // can wake and recheck other waiters without re-entering g_scheduler_lock.
-    object::Header* retained[process::kMaxWaitHandles] = {};
+    DetachedObjects detached;
     {
         ScopedSchedulerLock sched_guard;
-        clear_wait_state_locked(thread, retained);
+        clear_wait_state_locked(thread, detached);
     }
-    for (auto& object : retained) object::release(object);
+    detached.release_all();
 }
 
 void switch_to_thread_locked(process::Thread* target) {
@@ -2207,9 +2882,7 @@ process::Process* make_child(process::Thread& parent_thread, const process::Save
     child_thread->context = child_context;
     if (lend) {
         // A move, whatever the size of the space: nothing is walked or copied.
-        child->address_space = parent.address_space;
-        // In place, as in give_back_lent_space: no 8 KiB temporary.
-        memset(&parent.address_space, 0, sizeof(parent.address_space));
+        vm::transfer_address_space(child->address_space, parent.address_space);
         child->vfork_lender = parent.pid;
     }
     if (child_main) *child_main = child_thread;
@@ -2332,8 +3005,8 @@ bool prepare_exec_image(
         return false;
     }
 
-    old_space = proc.address_space;
-    proc.address_space = new_space;
+    vm::transfer_address_space(old_space, proc.address_space);
+    vm::transfer_address_space(proc.address_space, new_space);
     // A space lent by vfork goes back to its lender instead of being destroyed.
     if (!process::detail::give_back_lent_space(proc, old_space)) {
         vm::destroy_address_space(old_space);
@@ -2694,7 +3367,8 @@ process::SavedContext* choose_next_context(process::SavedContext* current_contex
     // is still current or leaving this core. Release it BEFORE taking
     // g_scheduler_lock because freeing its kernel stack waits for kernel TLBs,
     // which requires no lock other than the big kernel lock to be held.
-    if (this_cpu().retired != nullptr && this_cpu().retired != this_cpu().current &&
+    if (smp::kernel_locked_here() &&
+        this_cpu().retired != nullptr && this_cpu().retired != this_cpu().current &&
         this_cpu().retired != this_cpu().leaving &&
         !__atomic_load_n(&this_cpu().retired->on_cpu, __ATOMIC_ACQUIRE)) {
         process::Thread* const retired = this_cpu().retired;
@@ -2746,26 +3420,15 @@ int create_event_handle(process::Process& proc, uint32_t flags) {
 }
 
 int set_event_handle(process::Process& proc, uint64_t fd) {
-    object::Header* handle_object = process::detail::lookup_handle(proc, fd, object::access_modify);
-    object::EventObject* event_object = object::as_event(handle_object);
-    if (event_object == nullptr) {
-        return negative_error(SX_EBADF);
-    }
-
-    sx::set_event(event_object);
-    process::detail::wake_waiters_for_object(handle_object);
-    return 0;
+    int result = 0;
+    (void)process::detail::try_unlocked_event_set(proc, fd, result);
+    return result;
 }
 
 int reset_event_handle(process::Process& proc, uint64_t fd) {
-    object::Header* handle_object = process::detail::lookup_handle(proc, fd, object::access_modify);
-    object::EventObject* event_object = object::as_event(handle_object);
-    if (event_object == nullptr) {
-        return negative_error(SX_EBADF);
-    }
-
-    sx::reset_event(event_object);
-    return 0;
+    int result = 0;
+    (void)process::detail::try_unlocked_event_reset(proc, fd, result);
+    return result;
 }
 
 int create_section_handle(process::Process& proc, uint64_t size, uint32_t flags) {
@@ -2833,16 +3496,19 @@ int open_section_handle(process::Process& proc, uint64_t fd, uint32_t flags) {
 }
 
 int64_t map_view_base_handle(process::Process& proc, uint64_t fd, uint64_t base, uint32_t flags) {
-    object::Header* handle_object = process::detail::lookup_handle(proc, fd, object::access_query);
+    uint32_t granted_access = object::access_none;
+    object::Header* handle_object = process::detail::lookup_handle_retained(proc, fd, object::access_query, &granted_access);
     object::SectionObject* section_object = object::as_section(handle_object);
     if (section_object == nullptr) {
+        object::release(handle_object);
         return negative_error(SX_EBADF);
     }
 
     const uint32_t requested_access = object_access_for_section_flags(flags, section_object->access_mask);
     const bool share_on_fork = (flags & SAVANXP_VIEW_PRIVATE) == 0;
-    const process::HandleEntry& entry = proc.handles[fd];
-    return sx::map_view(proc, *section_object, requested_access, entry.granted_access, base, share_on_fork);
+    const int64_t result = sx::map_view(proc, *section_object, requested_access, granted_access, base, share_on_fork);
+    object::release(handle_object);
+    return result;
 }
 
 int64_t map_view_handle(process::Process& proc, uint64_t fd, uint32_t flags) {
@@ -2901,16 +3567,19 @@ int sleep_via_timer(process::Thread& self, uint64_t milliseconds) {
 }
 
 int wait_on_handle(process::Thread& self, uint64_t fd, int64_t timeout_ms) {
-    object::Header* handle_object = process::detail::lookup_handle(*self.process, fd, object::access_synchronize);
+    object::Header* handle_object = process::detail::lookup_handle_retained(*self.process, fd, object::access_synchronize);
     if (handle_object == nullptr) {
         return negative_error(SX_EBADF);
     }
     if (!sx::is_wait_target(handle_object)) {
+        object::release(handle_object);
         return negative_error(SX_EINVAL);
     }
 
     object::Header* handles[1] = {handle_object};
-    return process::detail::begin_object_wait(self, handles, 1, false, timeout_ms);
+    const int result = process::detail::begin_object_wait(self, handles, 1, false, timeout_ms);
+    object::release(handle_object);
+    return result;
 }
 
 
@@ -2987,6 +3656,9 @@ bool wait_for_disk_unlocked(void (*work)(void*), void* context);
 
 void initialize() {
     memset(g_processes, 0, sizeof(g_processes));
+    for (process::Process& proc : g_processes) {
+        proc.address_space.lock = space_lock_for(proc);
+    }
     memset(g_threads, 0, sizeof(g_threads));
     g_thread_bound = 0;
     memset(g_pipes, 0, sizeof(g_pipes));
@@ -3088,11 +3760,7 @@ bool snapshot_process(size_t index, savanxp_process_info& info) {
         info.memory_bytes = proc.life == Lifecycle::zombie
             ? 0
             : vm::resident_user_bytes(proc.address_space);
-        for (const HandleEntry& handle : proc.handles) {
-            if (handle.object != nullptr) {
-                info.handle_count += 1;
-            }
-        }
+        info.handle_count = process::detail::open_handle_count(proc);
         info.flags = (proc.idle ? SAVANXP_PROC_FLAG_IDLE : 0u) |
             (cred::acts_as_system(proc.credentials) ? SAVANXP_PROC_FLAG_SYSTEM : 0u);
         info.kernel_ticks = proc.kernel_ticks;
@@ -3279,7 +3947,7 @@ void finish_context_switch() {
 }
 
 void report_scheduler_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz) {
-    SchedulerLockStats snap = {};
+    LockStats snap = {};
     {
         ScopedSchedulerLock sched_guard;
         snap = g_sched_stats;
@@ -3299,6 +3967,34 @@ void report_scheduler_lock_stats(uint64_t window_cycles, uint32_t core_count, ui
         (unsigned long long)to_us(snap.wait_max),
         (unsigned long long)((snap.hold_cycles * 100ull) / window_cycles),
         (unsigned long long)to_us(snap.hold_max));
+}
+
+void report_object_and_handle_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz) {
+    auto report_atomic = [window_cycles, core_count, tsc_khz](const char* label, LockStats& stats) {
+        const uint64_t acq = __atomic_exchange_n(&stats.acquisitions, 0u, __ATOMIC_RELAXED);
+        const uint64_t cont = __atomic_exchange_n(&stats.contended, 0u, __ATOMIC_RELAXED);
+        const uint64_t wait_c = __atomic_exchange_n(&stats.wait_cycles, 0u, __ATOMIC_RELAXED);
+        const uint64_t wait_m = __atomic_exchange_n(&stats.wait_max, 0u, __ATOMIC_RELAXED);
+        const uint64_t hold_c = __atomic_exchange_n(&stats.hold_cycles, 0u, __ATOMIC_RELAXED);
+        const uint64_t hold_m = __atomic_exchange_n(&stats.hold_max, 0u, __ATOMIC_RELAXED);
+        if (window_cycles == 0 || tsc_khz == 0 || core_count <= 1 || acq == 0) {
+            return;
+        }
+        auto to_us = [tsc_khz](uint64_t cycles) { return (cycles * 1000ull) / tsc_khz; };
+        const uint64_t core_cycles = window_cycles * core_count;
+        console::printf(
+            "smp-stats: %s acq=%llu contended=%llu%% wait=%llu%% (max %llu us) "
+            "held=%llu%% (max %llu us)\n",
+            label,
+            (unsigned long long)acq,
+            (unsigned long long)((cont * 100ull) / acq),
+            (unsigned long long)(core_cycles != 0 ? (wait_c * 100ull) / core_cycles : 0),
+            (unsigned long long)to_us(wait_m),
+            (unsigned long long)((hold_c * 100ull) / window_cycles),
+            (unsigned long long)to_us(hold_m));
+    };
+    report_atomic("handle-lock", g_handle_lock_stats);
+    report_atomic("pipe-lock", g_pipe_lock_stats);
 }
 
 // Every return to user mode goes through it, a switch to another thread
@@ -3408,28 +4104,39 @@ int wait_on_address(Thread& self, uint64_t address, uint64_t expected, uint64_t 
     if ((size != 1 && size != 2 && size != 4 && size != 8) || (address & (size - 1)) != 0) {
         return negative_error(SX_EINVAL);
     }
-    if (&self != this_cpu().current ||
-        !vm::is_user_range_accessible(self.process->address_space, address, static_cast<size_t>(size), false)) {
+    if (&self != this_cpu().current) {
         return negative_error(SX_EINVAL);
     }
     const uint64_t mask = size == 8 ? ~0ULL : ((1ULL << (size * 8)) - 1);
     const uint64_t deadline = timeout_ms > 0 ? (process::detail::now_ms() + static_cast<uint64_t>(timeout_ms)) : 0;
 
-    // Serialize the word check + park against unlocked wake_address() on
-    // g_scheduler_lock so no wake can land between reading the word and
-    // becoming visible in State::blocked_wait.
-    object::Header* retained[process::kMaxWaitHandles] = {};
+    // Serialize the address-space check, word load and park against unlocked
+    // wake_address() on g_scheduler_lock (Rank::scheduler < Rank::address_space)
+    // so no wake can land between reading the word and becoming visible in
+    // State::blocked_wait, and no concurrent unmap can race the word load.
+    DetachedObjects detached;
     int immediate = 0;
     bool parked = false;
     {
         ScopedSchedulerLock sched_guard;
-        const uint64_t value = load_wait_word_unchecked(address, size);
-        if (value != (expected & mask)) {
+        uint64_t value = 0;
+        bool accessible = false;
+        {
+            vm::ScopedSpaceLock space_guard(self.process->address_space);
+            accessible = vm::is_user_range_accessible_locked(
+                self.process->address_space, address, static_cast<size_t>(size), false);
+            if (accessible) {
+                value = load_wait_word_unchecked(address, size);
+            }
+        }
+        if (!accessible) {
+            immediate = negative_error(SX_EINVAL);
+        } else if (value != (expected & mask)) {
             immediate = negative_error(SX_EAGAIN);
         } else if (timeout_ms == 0) {
             immediate = negative_error(SX_ETIMEDOUT);
         } else {
-            clear_wait_state_locked(self, retained);
+            clear_wait_state_locked(self, detached);
             self.wait_reason = WaitReason::address;
             self.wait_address = address;
             self.wait_ticket = ++g_address_wait_tickets;
@@ -3438,9 +4145,7 @@ int wait_on_address(Thread& self, uint64_t address, uint64_t expected, uint64_t 
             parked = true;
         }
     }
-    for (auto& object : retained) {
-        object::release(object);
-    }
+    detached.release_all();
     return parked ? kBlockedResult : immediate;
 }
 
@@ -3834,32 +4539,375 @@ static SavedContext* prepare_user_return(SavedContext* context) {
     return context;
 }
 
+namespace detail {
+
+bool try_unlocked_pipe_read(Thread& self, uint64_t fd, uint64_t user_address, size_t count,
+                            SavedContext* context, SavedContext*& out_context) {
+    Process& proc = *self.process;
+    object::IoObject* file = nullptr;
+    {
+        ScopedHandleTableLock guard(proc);
+        if (fd >= kMaxFileHandles || proc.handles[fd].object == nullptr ||
+            (proc.handles[fd].granted_access & object::access_read) == 0) {
+            context->rax = static_cast<uint64_t>(negative_error(SX_EBADF));
+            out_context = context;
+            return true;
+        }
+        file = object::as_io(proc.handles[fd].object);
+        if (file == nullptr) {
+            context->rax = static_cast<uint64_t>(negative_error(SX_EBADF));
+            out_context = context;
+            return true;
+        }
+        if (file->kind != HandleKind::pipe) {
+            return false;
+        }
+        if ((__atomic_load_n(&file->open_flags, __ATOMIC_ACQUIRE) & open_read) == 0) {
+            context->rax = static_cast<uint64_t>(negative_error(SX_EBADF));
+            out_context = context;
+            return true;
+        }
+        object::retain(&file->header);
+    }
+
+    const int result = pipe_read_op(self, fd, file, user_address, count);
+    object::Header* held = &file->header;
+    object::release(held);
+    if (result == kBlockedResult) {
+        out_context = choose_next_context(context);
+        return true;
+    }
+    context->rax = static_cast<uint64_t>(result);
+    out_context = context;
+    return true;
+}
+
+bool try_unlocked_pipe_write(Thread& self, uint64_t fd, uint64_t user_address, size_t count,
+                             bool may_block, SavedContext* context, SavedContext*& out_context) {
+    Process& proc = *self.process;
+    object::IoObject* file = nullptr;
+    {
+        ScopedHandleTableLock guard(proc);
+        if (fd >= kMaxFileHandles || proc.handles[fd].object == nullptr ||
+            (proc.handles[fd].granted_access & object::access_write) == 0) {
+            context->rax = static_cast<uint64_t>(negative_error(SX_EBADF));
+            out_context = context;
+            return true;
+        }
+        file = object::as_io(proc.handles[fd].object);
+        if (file == nullptr) {
+            context->rax = static_cast<uint64_t>(negative_error(SX_EBADF));
+            out_context = context;
+            return true;
+        }
+        if (file->kind != HandleKind::pipe) {
+            return false;
+        }
+        if ((__atomic_load_n(&file->open_flags, __ATOMIC_ACQUIRE) & open_write) == 0) {
+            context->rax = static_cast<uint64_t>(negative_error(SX_EBADF));
+            out_context = context;
+            return true;
+        }
+        object::retain(&file->header);
+    }
+
+    const int result = pipe_write_op(self, fd, file, user_address, count, may_block);
+    object::Header* held = &file->header;
+    object::release(held);
+    if (result == kBlockedResult) {
+        out_context = choose_next_context(context);
+        return true;
+    }
+    context->rax = static_cast<uint64_t>(result);
+    out_context = context;
+    return true;
+}
+
+bool try_unlocked_event_set(Process& proc, uint64_t fd, int& result) {
+    object::Header* handle_object = nullptr;
+    {
+        ScopedHandleTableLock guard(proc);
+        if (fd >= kMaxFileHandles || proc.handles[fd].object == nullptr ||
+            (proc.handles[fd].granted_access & object::access_modify) == 0 ||
+            proc.handles[fd].object->type != object::Type::event) {
+            result = negative_error(SX_EBADF);
+            return true;
+        }
+        handle_object = proc.handles[fd].object;
+        object::retain(handle_object);
+    }
+
+    DetachedObjects detached;
+    bool need_bkl_recheck = false;
+    {
+        ScopedSchedulerLock sched_guard;
+        object::set_event_locked(object::as_event(handle_object));
+        wake_waiters_for_object_locked(handle_object, detached, need_bkl_recheck);
+    }
+    detached.release_all();
+    object::release(handle_object);
+    maybe_bkl_subsystem_recheck(need_bkl_recheck);
+    result = 0;
+    return true;
+}
+
+bool try_unlocked_event_reset(Process& proc, uint64_t fd, int& result) {
+    object::Header* handle_object = nullptr;
+    {
+        ScopedHandleTableLock guard(proc);
+        if (fd >= kMaxFileHandles || proc.handles[fd].object == nullptr ||
+            (proc.handles[fd].granted_access & object::access_modify) == 0 ||
+            proc.handles[fd].object->type != object::Type::event) {
+            result = negative_error(SX_EBADF);
+            return true;
+        }
+        handle_object = proc.handles[fd].object;
+        object::retain(handle_object);
+    }
+
+    {
+        ScopedSchedulerLock sched_guard;
+        object::reset_event_locked(object::as_event(handle_object));
+    }
+    object::release(handle_object);
+    result = 0;
+    return true;
+}
+
+bool try_unlocked_semaphore_release(Process& proc, uint64_t fd, uint32_t release_count, int& result) {
+    if (release_count == 0 || release_count > 0x7fffffffu) {
+        result = negative_error(SX_EINVAL);
+        return true;
+    }
+    object::Header* handle_object = nullptr;
+    {
+        ScopedHandleTableLock guard(proc);
+        if (fd >= kMaxFileHandles || proc.handles[fd].object == nullptr ||
+            (proc.handles[fd].granted_access & object::access_modify) == 0 ||
+            proc.handles[fd].object->type != object::Type::semaphore) {
+            result = negative_error(SX_EBADF);
+            return true;
+        }
+        handle_object = proc.handles[fd].object;
+        object::retain(handle_object);
+    }
+
+    DetachedObjects detached;
+    bool need_bkl_recheck = false;
+    int32_t previous = 0;
+    bool ok = false;
+    {
+        ScopedSchedulerLock sched_guard;
+        ok = object::release_semaphore_locked(
+            object::as_semaphore(handle_object), static_cast<int32_t>(release_count), &previous);
+        if (ok) {
+            wake_waiters_for_object_locked(handle_object, detached, need_bkl_recheck);
+        }
+    }
+    detached.release_all();
+    object::release(handle_object);
+    if (!ok) {
+        result = negative_error(SX_EINVAL);
+        return true;
+    }
+    maybe_bkl_subsystem_recheck(need_bkl_recheck);
+    result = previous;
+    return true;
+}
+
+bool try_unlocked_wait_one(Thread& self, uint64_t fd, int64_t timeout_ms,
+                           SavedContext* context, SavedContext*& out_context) {
+    Process& proc = *self.process;
+    object::Header* handle_object = nullptr;
+    {
+        ScopedHandleTableLock guard(proc);
+        if (fd >= kMaxFileHandles || proc.handles[fd].object == nullptr ||
+            (proc.handles[fd].granted_access & object::access_synchronize) == 0) {
+            context->rax = static_cast<uint64_t>(negative_error(SX_EBADF));
+            out_context = context;
+            return true;
+        }
+        object::Header* obj = proc.handles[fd].object;
+        if (obj->type == object::Type::io) {
+            const object::IoObject* file = object::as_io(obj);
+            if (file == nullptr || file->kind != HandleKind::pipe) {
+                return false;
+            }
+            if ((__atomic_load_n(&file->open_flags, __ATOMIC_ACQUIRE) & open_read) == 0) {
+                context->rax = static_cast<uint64_t>(negative_error(SX_EINVAL));
+                out_context = context;
+                return true;
+            }
+        } else if (!obj->waitable) {
+            context->rax = static_cast<uint64_t>(negative_error(SX_EINVAL));
+            out_context = context;
+            return true;
+        }
+        handle_object = obj;
+        object::retain(handle_object);
+    }
+
+    object::Header* handles[1] = {handle_object};
+    const int result = begin_object_wait(self, handles, 1, false, timeout_ms);
+    object::release(handle_object);
+    if (result == kBlockedResult) {
+        out_context = choose_next_context(context);
+        return true;
+    }
+    context->rax = static_cast<uint64_t>(result);
+    out_context = context;
+    return true;
+}
+
+bool try_unlocked_wait_many(Thread& self, uint64_t user_handles, size_t count, bool wait_all,
+                            int64_t timeout_ms, SavedContext* context, SavedContext*& out_context) {
+    Process& proc = *self.process;
+    if (count == 0 || count > kMaxWaitHandles) {
+        context->rax = static_cast<uint64_t>(negative_error(SX_EINVAL));
+        out_context = context;
+        return true;
+    }
+    int32_t raw[kMaxWaitHandles] = {};
+    if (!read_from_process_memory(proc, raw, user_handles, count * sizeof(raw[0]))) {
+        context->rax = static_cast<uint64_t>(negative_error(SX_EINVAL));
+        out_context = context;
+        return true;
+    }
+
+    object::Header* handles[kMaxWaitHandles] = {};
+    {
+        ScopedHandleTableLock guard(proc);
+        for (size_t i = 0; i < count; ++i) {
+            if (raw[i] < 0 || static_cast<uint64_t>(raw[i]) >= kMaxFileHandles) {
+                context->rax = static_cast<uint64_t>(negative_error(SX_EBADF));
+                out_context = context;
+                return true;
+            }
+            const HandleEntry& entry = proc.handles[static_cast<uint64_t>(raw[i])];
+            if (entry.object == nullptr || (entry.granted_access & object::access_synchronize) == 0) {
+                context->rax = static_cast<uint64_t>(negative_error(SX_EBADF));
+                out_context = context;
+                return true;
+            }
+            if (entry.object->type == object::Type::io) {
+                const object::IoObject* file = object::as_io(entry.object);
+                if (file == nullptr || file->kind != HandleKind::pipe) {
+                    return false;
+                }
+                if ((__atomic_load_n(&file->open_flags, __ATOMIC_ACQUIRE) & open_read) == 0) {
+                    context->rax = static_cast<uint64_t>(negative_error(SX_EINVAL));
+                    out_context = context;
+                    return true;
+                }
+            } else if (!entry.object->waitable) {
+                context->rax = static_cast<uint64_t>(negative_error(SX_EINVAL));
+                out_context = context;
+                return true;
+            }
+            handles[i] = entry.object;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            object::retain(handles[i]);
+        }
+    }
+
+    const int result = begin_object_wait(self, handles, count, wait_all, timeout_ms);
+    for (size_t i = 0; i < count; ++i) {
+        object::release(handles[i]);
+    }
+    if (result == kBlockedResult) {
+        out_context = choose_next_context(context);
+        return true;
+    }
+    context->rax = static_cast<uint64_t>(result);
+    out_context = context;
+    return true;
+}
+
+} // namespace detail
+
 namespace {
 
+SavedContext* yield_current_unlocked(SavedContext* context) {
+    ScopedSchedulerLock sched_guard;
+    Thread* const cur = this_cpu().current;
+    if (cur != nullptr && cur->state == State::running) {
+        cur->context = context;
+        cur->state = State::ready;
+        __atomic_store_n(&this_cpu().kicked, false, __ATOMIC_RELEASE);
+        Thread* next = pick_next_runnable();
+        if (next == nullptr) {
+            panic("scheduler: no runnable thread");
+        }
+        process::detail::reset_time_slice(*next);
+        switch_to_thread_locked(next);
+        return next->context;
+    }
+    return context;
+}
+
 // System calls that run without taking the big kernel lock (SMP_ROADMAP.md,
-// phase 5): each touches only core-local state, immutable thread/process ids,
-// Rank::timer (monotonic clock) or Rank::scheduler (wake_address).
-bool try_unlocked_syscall(Thread& caller, subsystem::Id id, SavedContext& context) {
-    const uint64_t number = context.rax;
+// phase 5): slices 5.4b (clock, thread id/base, wake_address) and 5.5
+// (wait_address, events, wait_one, wait_many, pipe read/write, and POSIX
+// equivalents; POSIX poll stays under the big kernel lock because it services
+// device background work).
+bool try_unlocked_syscall(Thread& caller, subsystem::Id id, SavedContext* context, SavedContext*& out_context) {
+    out_context = context;
+    const uint64_t number = context->rax;
     switch (number) {
         case SXN_SYS_CLOCK:
-            context.rax = timer::monotonic_ns();
+            context->rax = timer::monotonic_ns();
             return true;
         case SXN_SYS_THREAD_ID:
-            context.rax = caller.tid;
+            context->rax = caller.tid;
             return true;
         case SXN_SYS_SET_THREAD_BASE:
-            context.rax = static_cast<uint64_t>(
-                set_thread_base(caller, static_cast<uint32_t>(context.rdi), context.rsi));
+            context->rax = static_cast<uint64_t>(
+                set_thread_base(caller, static_cast<uint32_t>(context->rdi), context->rsi));
             return true;
         case SXN_SYS_WAKE_ADDRESS:
-            context.rax = static_cast<uint64_t>(
-                wake_address(*caller.process, context.rdi, static_cast<uint32_t>(context.rsi)));
+            context->rax = static_cast<uint64_t>(
+                wake_address(*caller.process, context->rdi, static_cast<uint32_t>(context->rsi)));
             return true;
+        case SXN_SYS_WAIT_ADDRESS: {
+            const int result = wait_on_address(caller, context->rdi, context->rsi, context->rdx,
+                static_cast<int64_t>(context->r10));
+            if (result == kBlockedResult) {
+                out_context = choose_next_context(context);
+                return true;
+            }
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_EVENT_SET: {
+            int result = 0;
+            (void)detail::try_unlocked_event_set(*caller.process, context->rdi, result);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_EVENT_RESET: {
+            int result = 0;
+            (void)detail::try_unlocked_event_reset(*caller.process, context->rdi, result);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_WAIT_ONE:
+            return detail::try_unlocked_wait_one(
+                caller, context->rdi, static_cast<int64_t>(context->rsi), context, out_context);
+        case SXN_SYS_WAIT_MANY:
+            return detail::try_unlocked_wait_many(
+                caller, context->rdi, static_cast<size_t>(context->rsi), false,
+                static_cast<int64_t>(context->rdx), context, out_context);
+        case SXN_SYS_READ:
+            return detail::try_unlocked_pipe_read(
+                caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx), context, out_context);
+        case SXN_SYS_WRITE:
+            return detail::try_unlocked_pipe_write(
+                caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx), true, context, out_context);
         default:
             break;
     }
-    return subsystem::dispatch_unlocked(id, caller, context);
+    return subsystem::dispatch_unlocked(id, caller, context, out_context);
 }
 
 } // namespace
@@ -3878,20 +4926,37 @@ SavedContext* handle_syscall(SavedContext* context) {
     Thread* const caller = this_cpu().current;
     const subsystem::Id id = caller != nullptr ? caller->process->subsystem_id : subsystem::Id::posix;
     const uint64_t syscall_number = context->rax;
-    if (caller != nullptr && !caller->process->idle &&
-        try_unlocked_syscall(*caller, id, *context)) {
-        smp::note_unlocked_syscall();
-        const bool need_slow_exit =
-            __atomic_load_n(&caller->process->exit_requested, __ATOMIC_ACQUIRE) ||
-            __atomic_load_n(&caller->end_requested, __ATOMIC_ACQUIRE) ||
-            __atomic_load_n(&caller->process->stop_signal, __ATOMIC_ACQUIRE) ||
-            this_cpu().resched_pending;
-        if (!need_slow_exit) {
-            return context;
+    SavedContext* out_context = context;
+    if (caller != nullptr && !caller->process->idle) {
+        // Publish context before any unlocked path can park `caller` so a
+        // concurrent waker on another core always writes the live frame's rax.
+        caller->context = context;
+        if (try_unlocked_syscall(*caller, id, context, out_context)) {
+            smp::note_unlocked_syscall();
+            const bool caller_stopping =
+                __atomic_load_n(&caller->process->exit_requested, __ATOMIC_ACQUIRE) ||
+                __atomic_load_n(&caller->end_requested, __ATOMIC_ACQUIRE) ||
+                __atomic_load_n(&caller->process->stop_signal, __ATOMIC_ACQUIRE);
+            if (!caller_stopping && this_cpu().resched_pending) {
+                this_cpu().resched_pending = false;
+                if (this_cpu().current == caller && caller->state == State::running) {
+                    out_context = yield_current_unlocked(out_context);
+                }
+            }
+            Thread* const next = this_cpu().current;
+            const bool next_needs_bkl =
+                next == nullptr ||
+                __atomic_load_n(&next->process->exit_requested, __ATOMIC_ACQUIRE) ||
+                __atomic_load_n(&next->end_requested, __ATOMIC_ACQUIRE) ||
+                __atomic_load_n(&next->process->stop_signal, __ATOMIC_ACQUIRE) ||
+                subsystem::has_user_resume(next->process->subsystem_id);
+            if (!caller_stopping && !next_needs_bkl) {
+                return out_context;
+            }
+            smp::lock_kernel(smp::Door::syscall);
+            smp::tag_lock_hold(static_cast<uint32_t>(id), static_cast<uint32_t>(syscall_number));
+            return prepare_user_return(finish_user_call(caller, out_context));
         }
-        smp::lock_kernel(smp::Door::syscall);
-        smp::tag_lock_hold(static_cast<uint32_t>(id), static_cast<uint32_t>(syscall_number));
-        return prepare_user_return(finish_user_call(caller, context));
     }
 
     smp::lock_kernel(smp::Door::syscall);
@@ -3992,10 +5057,20 @@ SavedContext* finish_user_call(Thread* caller, SavedContext* result) {
             exit_current_thread(0);
         }
         clear_wait_state(*caller);
-        caller->state = State::zombie;
+        {
+            ScopedSchedulerLock sched_guard;
+            caller->state = State::zombie;
+        }
         object::end_thread_object(caller->object, 0);
         process::detail::wake_waiters_for_object(&caller->object->header);
-        process::detail::release_thread(*caller);
+        if (caller == this_cpu().leaving) {
+            if (this_cpu().retired != nullptr && this_cpu().retired != caller) {
+                process::detail::release_thread(*this_cpu().retired);
+            }
+            this_cpu().retired = caller;
+        } else {
+            process::detail::release_thread(*caller);
+        }
     }
 
     // Preemptive event wakeup: if this syscall made another process runnable

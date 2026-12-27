@@ -210,13 +210,14 @@ SCENARIOS: dict[str, Scenario] = {
     ),
     # Multi-core SUN concurrency stress (SMP phase 5): hammers 5.2 unlocked
     # storage reads/writeback/close/spawn-in races, 5.4a TLB/section view
-    # churn, wait_address lost-wake checks, concurrent pipes/events and thread
-    # lifecycle/klog churn across all online cores.
+    # churn, wait_address lost-wake checks, concurrent pipes/events, thread
+    # lifecycle/klog churn and 5.5 BKL-free pipe/event round trips racing
+    # handle and view churn across all online cores.
     "smp-stress": _qemu_scenario(
         "smpstress",
         "SMP STRESS PASS",
         "SMP STRESS FAIL",
-        "Multi-core SUN concurrency stress: 5.2 storage races, TLB/sections, wait_address, pipes/events, thread churn",
+        "Multi-core SUN concurrency stress: 5.2 storage races, TLB/sections, wait_address, pipes/events, thread churn, 5.5 round trips",
         300.0,
         prepare=(
             "./tools/build-user.sh --source sdk/smpstress --name smpstress --native",

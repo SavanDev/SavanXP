@@ -1,4 +1,5 @@
 #include "kernel/process.hpp"
+#include "kernel/process_detail.hpp"
 #include "kernel/block.hpp"
 #include "kernel/usb.hpp"
 #include "kernel/console.hpp"
@@ -91,17 +92,51 @@ namespace process {
 // The registration is deliberately NOT in a static initializer: it has to
 // happen before the first process is created, and static-init order across
 // translation units is not something to rely on for a kernel image.
-static bool posix_dispatch_unlocked(process::Thread& caller, process::SavedContext& context) {
-    switch (context.rax) {
+static bool posix_dispatch_unlocked(process::Thread& caller, process::SavedContext* context,
+                                    process::SavedContext*& out_context) {
+    out_context = context;
+    switch (context->rax) {
         case SAVANXP_SYS_GETPID:
-            context.rax = caller.process->pid;
+            context->rax = caller.process->pid;
             return true;
         case SAVANXP_SYS_UPTIME_MS:
-            context.rax = current_uptime_ms();
+            context->rax = current_uptime_ms();
             return true;
         case SAVANXP_SYS_MONOTONIC_NS:
-            context.rax = timer::monotonic_ns();
+            context->rax = timer::monotonic_ns();
             return true;
+        case SAVANXP_SYS_EVENT_SET: {
+            int result = 0;
+            (void)detail::try_unlocked_event_set(*caller.process, context->rdi, result);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_EVENT_RESET: {
+            int result = 0;
+            (void)detail::try_unlocked_event_reset(*caller.process, context->rdi, result);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_SEMAPHORE_RELEASE: {
+            int result = 0;
+            (void)detail::try_unlocked_semaphore_release(
+                *caller.process, context->rdi, static_cast<uint32_t>(context->rsi), result);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_WAIT_ONE:
+            return detail::try_unlocked_wait_one(
+                caller, context->rdi, static_cast<int64_t>(context->rsi), context, out_context);
+        case SAVANXP_SYS_WAIT_MANY:
+            return detail::try_unlocked_wait_many(
+                caller, context->rdi, static_cast<size_t>(context->rsi), context->rdx != 0,
+                static_cast<int64_t>(context->r10), context, out_context);
+        case SAVANXP_SYS_READ:
+            return detail::try_unlocked_pipe_read(
+                caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx), context, out_context);
+        case SAVANXP_SYS_WRITE:
+            return detail::try_unlocked_pipe_write(
+                caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx), true, context, out_context);
         default:
             return false;
     }

@@ -111,6 +111,12 @@ struct Pipe {
     uint32_t handle_access[kPipeHandleQueueCapacity];
     uint32_t handle_head;
     uint32_t handle_count;
+    // Readiness summary mirrored under g_scheduler_lock whenever size or
+    // reader/writer refs change, so WAIT_ONE/WAIT_MANY/WAIT_IO/poll check pipe
+    // readiness atomically under g_scheduler_lock without taking pipe.lock.
+    size_t sched_size;
+    uint32_t sched_reader_refs;
+    uint32_t sched_writer_refs;
 };
 
 
@@ -237,6 +243,9 @@ struct Thread {
     object::Header* waited_objects[kMaxWaitHandles];
     uint32_t wait_io_interests[kMaxWaitHandles];
     uint64_t blocked_io_fd;
+    // Retained pipe IoObject while in blocked_read/blocked_write (slice 5.5),
+    // so pipe wakers never read proc.handles[] or contend on handle_lock.
+    object::IoObject* blocked_io;
     uint64_t blocked_read_buffer;
     uint64_t blocked_read_capacity;
     uint64_t blocked_write_buffer;
@@ -288,8 +297,10 @@ bool ready();
 // Called by savanxp_kernel_leave() once %rsp has left the outgoing thread's
 // kernel stack, releasing `on_cpu` on that thread so another core may run it.
 void finish_context_switch();
-// Reports scheduler lock contention for the current smp-stats window.
+// Reports scheduler, handle-table and pipe/io-object lock contention for the
+// current smp-stats window.
 void report_scheduler_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz);
+void report_object_and_handle_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz);
 Process* current();
 Thread* current_thread();
 uint32_t current_pid();

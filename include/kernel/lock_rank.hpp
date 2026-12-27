@@ -28,25 +28,36 @@ namespace lock_rank {
 enum class Rank : uint8_t {
     // The big kernel lock (smp::lock_kernel).
     kernel = 0,
-    // The scheduler's lock (process::, slice 5.4b): thread states, wait queues,
-    // schedule cursor and per-CPU current/leaving/kicked state.
-    scheduler = 1,
+    // Per-process handle table (Process::handles[], slice 5.5).
+    handle_table = 1,
+    // Per-object locks (pipes, ports, sections, object pools, slice 5.5).
+    // A pipe waker holds this across g_scheduler_lock and the target's
+    // address_space lock.
+    object = 2,
+    // The scheduler's lock (process::, slice 5.4b/5.5): thread states, wait
+    // queues, waitable object signals, pipe readiness summaries, schedule
+    // cursor and per-CPU current/leaving/kicked state.
+    scheduler = 3,
+    // Per-process user address space lock (vm::VmSpace::lock, slice 5.5):
+    // page tables, section views, anonymous regions, and cross-process
+    // user memory copies.
+    address_space = 4,
     // uACPI's spinlocks (uacpi_kernel_create_spinlock), taken inside kernel.
     // uACPI logs through the console with them held.
-    acpi = 2,
+    acpi = 5,
     // The console and its serial queue (console::), slice 5.3. It feeds the
     // system log and draws through the display driver with it held.
-    console = 3,
+    console = 6,
     // The system log (klog::), slice 5.3.
-    klog = 4,
+    klog = 7,
     // The kernel heap (heap::, operator new), slice 5.3. It takes pages from
     // the allocator below with it held.
-    heap = 5,
+    heap = 8,
     // The physical page allocator (memory::), a leaf (slice 5.3).
-    physical_memory = 6,
+    physical_memory = 9,
     // The monotonic PM timer state (timer::monotonic_ns), the innermost leaf:
     // reached from klog, scheduler and unlocked clock syscalls.
-    timer = 7,
+    timer = 10,
     count,
 };
 
@@ -71,8 +82,14 @@ constexpr const char* name(Rank rank) {
     switch (rank) {
         case Rank::kernel:
             return "kernel";
+        case Rank::handle_table:
+            return "handle_table";
+        case Rank::object:
+            return "object";
         case Rank::scheduler:
             return "scheduler";
+        case Rank::address_space:
+            return "address_space";
         case Rank::acpi:
             return "acpi";
         case Rank::console:

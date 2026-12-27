@@ -57,11 +57,15 @@ int native_close(Process& proc, uint64_t handle) {
 }
 
 int native_duplicate(Process& proc, uint64_t handle) {
-    object::Header* target = detail::lookup_handle(proc, handle, object::access_query);
+    uint32_t access = object::access_none;
+    uint32_t flags = object::handle_none;
+    object::Header* target = detail::lookup_handle_retained(proc, handle, object::access_query, &access, &flags);
     if (target == nullptr) {
         return sx::negative_error(SX_EBADF);
     }
-    return detail::allocate_fd(proc, target, proc.handles[handle].granted_access, proc.handles[handle].flags);
+    const int fd = detail::allocate_fd(proc, target, access, flags);
+    object::release(target);
+    return fd;
 }
 
 int native_read(Thread& self, uint64_t handle, uint64_t user_buffer, size_t count) {
@@ -91,18 +95,7 @@ int native_read(Thread& self, uint64_t handle, uint64_t user_buffer, size_t coun
     if (file->kind != HandleKind::pipe) {
         return sx::negative_error(SX_EBADF);
     }
-    const int result = detail::try_pipe_read(proc, *file, user_buffer, count);
-    if (result != kBlockedResult) {
-        return result;
-    }
-    if ((file->open_flags & open_nonblock) != 0) {
-        return sx::negative_error(SX_EAGAIN);
-    }
-    self.blocked_io_fd = handle;
-    self.blocked_read_buffer = user_buffer;
-    self.blocked_read_capacity = count;
-    self.state = State::blocked_read;
-    return kBlockedResult;
+    return detail::pipe_read_op(self, handle, file, user_buffer, count);
 }
 
 // SXN_SYS_READ_FILE_AT / WRITE_FILE_AT: a read or write at `position` that
@@ -170,30 +163,7 @@ int native_write(Thread& self, uint64_t handle, uint64_t user_buffer, size_t cou
     if (file->kind != HandleKind::pipe || file->pipe == nullptr) {
         return sx::negative_error(SX_EBADF);
     }
-
-    const bool nonblocking = !may_block || (file->open_flags & open_nonblock) != 0;
-    // Records up to the pipe's capacity are written whole or not at all, so a
-    // reader of fixed-size records never sees half of one.
-    if (nonblocking && count <= detail::kPipeCapacity && file->pipe->reader_refs != 0 &&
-        (detail::kPipeCapacity - file->pipe->size) < count) {
-        return sx::negative_error(SX_EAGAIN);
-    }
-    const int step = detail::pipe_write_chunk(proc, *file->pipe, user_buffer, count, 0);
-    if (step == kBlockedResult && nonblocking) {
-        return sx::negative_error(SX_EAGAIN);
-    }
-    if (step < 0 && step != kBlockedResult) {
-        return step;
-    }
-    if (step != kBlockedResult && (static_cast<size_t>(step) == count || nonblocking)) {
-        return step;
-    }
-    self.blocked_io_fd = handle;
-    self.blocked_write_buffer = user_buffer;
-    self.blocked_write_length = count;
-    self.blocked_write_progress = step == kBlockedResult ? 0 : static_cast<uint64_t>(step);
-    self.state = State::blocked_write;
-    return kBlockedResult;
+    return detail::pipe_write_op(self, handle, file, user_buffer, count, may_block);
 }
 
 /* Native sockets use the network core directly, with no POSIX state. */
@@ -995,11 +965,16 @@ int native_open_device(Process& proc, uint64_t user_name, uint32_t access) {
 }
 
 int native_device_control(Process& proc, uint64_t handle, uint64_t code, uint64_t argument) {
-    object::IoObject* file = detail::fd_to_io_object(proc, handle, object::access_query);
+    uint32_t granted_access = object::access_none;
+    object::Header* header = detail::lookup_handle_retained(proc, handle, object::access_query, &granted_access);
+    object::IoObject* file = object::as_io(header);
     if (file == nullptr || file->kind != HandleKind::device || file->device == nullptr) {
+        object::release(header);
         return sx::negative_error(SX_EBADF);
     }
-    return device::ioctl(file->device, file->device_state, code, argument, proc.handles[handle].granted_access);
+    const int result = device::ioctl(file->device, file->device_state, code, argument, granted_access);
+    object::release(header);
+    return result;
 }
 
 /* --- Ports -------------------------------------------------------------- */
@@ -1100,9 +1075,9 @@ int native_set_nonblocking(Process& proc, uint64_t handle, uint64_t on) {
         return sx::negative_error(SX_EBADF);
     }
     if (on != 0) {
-        file->open_flags |= open_nonblock;
+        __atomic_fetch_or(&file->open_flags, static_cast<uint32_t>(open_nonblock), __ATOMIC_RELEASE);
     } else {
-        file->open_flags &= ~static_cast<uint32_t>(open_nonblock);
+        __atomic_fetch_and(&file->open_flags, ~static_cast<uint32_t>(open_nonblock), __ATOMIC_RELEASE);
     }
     return 0;
 }
@@ -1138,11 +1113,7 @@ int native_process_query(uint64_t pid_value, uint64_t user_out) {
             out.exit_code = pending_code;
         }
     }
-    for (size_t index = 0; index < kMaxFileHandles; ++index) {
-        if (target->handles[index].object != nullptr) {
-            out.handle_count += 1u;
-        }
-    }
+    out.handle_count = detail::open_handle_count(*target);
     static_assert(sizeof(out.name) <= sizeof(target->name), "process name capacity");
     memcpy(out.name, target->name, sizeof(out.name));
     out.name[sizeof(out.name) - 1u] = '\0';
@@ -1730,8 +1701,11 @@ int native_device_manage(const Process& caller, uint64_t instance_id, uint64_t o
 
 // Whether `handle` names an open entry of the caller's table.
 bool handle_is_open(const Process& proc, int32_t handle) {
-    return handle >= 0 && handle < static_cast<int32_t>(process::kMaxFileHandles) &&
-        proc.handles[handle].object != nullptr;
+    if (handle < 0) {
+        return false;
+    }
+    HandleEntry entry = {};
+    return detail::lookup_handle_entry(const_cast<Process&>(proc), static_cast<uint64_t>(handle), entry);
 }
 
 // CreatePipe: both ends of a fresh pipe into the caller's table, the same
@@ -1816,52 +1790,51 @@ int native_port_accept(Process& proc, uint64_t port_handle, uint64_t user_connec
  * the pipes of its pending connections, so a port queued on one of them would
  * keep both alive forever, name included. Same queue as the POSIX side's. */
 int native_pipe_send_handle(Process& proc, uint64_t pipe_handle, uint64_t handle) {
-    object::IoObject* file = detail::fd_to_io_object(proc, pipe_handle, object::access_write);
+    object::Header* pipe_header = detail::lookup_handle_retained(proc, pipe_handle, object::access_write);
+    object::IoObject* file = object::as_io(pipe_header);
     if (file == nullptr || file->kind != HandleKind::pipe || file->pipe == nullptr ||
         (file->open_flags & open_write) == 0) {
+        object::release(pipe_header);
         return sx::negative_error(SX_EBADF);
     }
-    object::Header* target = detail::lookup_handle(proc, handle, object::access_none);
+    uint32_t target_access = object::access_none;
+    object::Header* target = detail::lookup_handle_retained(proc, handle, object::access_none, &target_access);
     if (target == nullptr) {
+        object::release(pipe_header);
         return sx::negative_error(SX_EBADF);
     }
     if (target->type == object::Type::io || target->type == object::Type::port) {
+        object::release(target);
+        object::release(pipe_header);
         return sx::negative_error(SX_EINVAL);
     }
-    Pipe& pipe = *file->pipe;
-    if (pipe.reader_refs == 0) {
-        return sx::negative_error(SX_EPIPE);
-    }
-    if (pipe.handle_count >= kPipeHandleQueueCapacity) {
-        return sx::negative_error(SX_EAGAIN);
-    }
-    const uint32_t tail = (pipe.handle_head + pipe.handle_count) % kPipeHandleQueueCapacity;
-    object::retain(target);
-    pipe.handles[tail] = target;
-    pipe.handle_access[tail] = proc.handles[handle].granted_access;
-    pipe.handle_count += 1u;
-    return 0;
+    const int result = detail::pipe_enqueue_handle(*file->pipe, target, target_access);
+    object::release(target);
+    object::release(pipe_header);
+    return result;
 }
 
 int native_pipe_receive_handle(Process& proc, uint64_t pipe_handle) {
-    object::IoObject* file = detail::fd_to_io_object(proc, pipe_handle, object::access_read);
+    object::Header* pipe_header = detail::lookup_handle_retained(proc, pipe_handle, object::access_read);
+    object::IoObject* file = object::as_io(pipe_header);
     if (file == nullptr || file->kind != HandleKind::pipe || file->pipe == nullptr ||
         (file->open_flags & open_read) == 0) {
+        object::release(pipe_header);
         return sx::negative_error(SX_EBADF);
     }
-    Pipe& pipe = *file->pipe;
-    if (pipe.handle_count == 0) {
-        return sx::negative_error(SX_EAGAIN);
+    object::Header* queued = nullptr;
+    uint32_t queued_access = object::access_none;
+    const int dequeued = detail::pipe_dequeue_handle(*file->pipe, queued, queued_access);
+    if (dequeued < 0) {
+        object::release(pipe_header);
+        return dequeued;
     }
-    const int handle = detail::allocate_fd(
-        proc, pipe.handles[pipe.handle_head], pipe.handle_access[pipe.handle_head], object::handle_none);
+    const int handle = detail::allocate_fd(proc, queued, queued_access, object::handle_none);
     if (handle < 0) {
-        return handle; // stays queued: the receiver can close something and retry
+        (void)detail::pipe_enqueue_handle(*file->pipe, queued, queued_access);
     }
-    object::release(pipe.handles[pipe.handle_head]);
-    pipe.handle_access[pipe.handle_head] = object::access_none;
-    pipe.handle_head = (pipe.handle_head + 1u) % kPipeHandleQueueCapacity;
-    pipe.handle_count -= 1u;
+    object::release(queued);
+    object::release(pipe_header);
     return handle;
 }
 
@@ -1872,7 +1845,8 @@ int native_write_handle(Thread& self, uint64_t handle, uint64_t user_buffer, siz
 }
 
 bool handle_is_open(const Process& proc, uint64_t handle) {
-    return handle < kMaxFileHandles && proc.handles[handle].object != nullptr;
+    HandleEntry entry = {};
+    return detail::lookup_handle_entry(const_cast<Process&>(proc), handle, entry);
 }
 
 int native_read_handle(Thread& self, uint64_t handle, uint64_t user_buffer, size_t count) {

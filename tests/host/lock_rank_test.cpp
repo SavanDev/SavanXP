@@ -67,10 +67,20 @@ void every_rank_has_a_name() {
         CHECK(std::strcmp(lock_rank::name(static_cast<Rank>(index)), "unknown") != 0);
     }
     CHECK(std::strcmp(lock_rank::name(Rank::kernel), "kernel") == 0);
+    CHECK(std::strcmp(lock_rank::name(Rank::handle_table), "handle_table") == 0);
+    CHECK(std::strcmp(lock_rank::name(Rank::object), "object") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::scheduler), "scheduler") == 0);
+    CHECK(std::strcmp(lock_rank::name(Rank::address_space), "address_space") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::acpi), "acpi") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::timer), "timer") == 0);
-    CHECK(conflict(bit(Rank::kernel), Rank::scheduler) == Rank::count);
+    CHECK(conflict(bit(Rank::kernel), Rank::handle_table) == Rank::count);
+    CHECK(conflict(bit(Rank::handle_table), Rank::object) == Rank::count);
+    CHECK(conflict(bit(Rank::object), Rank::scheduler) == Rank::count);
+    CHECK(conflict(bit(Rank::scheduler), Rank::address_space) == Rank::count);
+    CHECK(conflict(bit(Rank::address_space), Rank::physical_memory) == Rank::count);
+    CHECK(conflict(bit(Rank::address_space), Rank::scheduler) == Rank::address_space);
+    CHECK(conflict(bit(Rank::scheduler), Rank::object) == Rank::scheduler);
+    CHECK(conflict(bit(Rank::object), Rank::handle_table) == Rank::object);
     CHECK(conflict(bit(Rank::scheduler), Rank::kernel) == Rank::scheduler);
     CHECK(conflict(bit(Rank::klog), Rank::timer) == Rank::count);
     CHECK(conflict(bit(Rank::timer), Rank::klog) == Rank::timer);

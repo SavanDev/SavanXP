@@ -326,12 +326,97 @@ void test_klog_concurrent() {
     check(total_read.load(std::memory_order_relaxed) > 0, "klog readers observed records");
 }
 
+// Slice 5.5 hierarchy: a waker takes handle_table -> object -> scheduler ->
+// address_space in strict rank order, while other threads take shorter
+// suffixes of the chain (object -> scheduler, scheduler -> address_space,
+// address_space alone), as pipe wakers, event setters and user copies do.
+// Each lock guards one counter; the totals prove mutual exclusion, and the
+// rank hooks fail the test on any out-of-order acquisition.
+void test_object_lock_hierarchy() {
+    sync::SpinLock handles{lock_rank::Rank::handle_table};
+    sync::SpinLock object{lock_rank::Rank::object};
+    sync::SpinLock scheduler{lock_rank::Rank::scheduler};
+    sync::SpinLock space{lock_rank::Rank::address_space};
+    uint64_t handle_count = 0;
+    uint64_t object_count = 0;
+    uint64_t scheduler_count = 0;
+    uint64_t space_count = 0;
+    std::atomic<uint32_t> refcount{1};
+    constexpr uint32_t kIterations = 6000;
+    std::atomic<uint32_t> ready{0};
+
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (uint32_t cpu = 0; cpu < kThreads; ++cpu) {
+        workers.emplace_back([&, cpu]() {
+            tl_cpu_index = cpu;
+            tl_held_ranks = 0;
+            ready.fetch_add(1, std::memory_order_release);
+            while (ready.load(std::memory_order_acquire) < kThreads) {
+                std::this_thread::yield();
+            }
+            for (uint32_t i = 0; i < kIterations; ++i) {
+                switch ((cpu + i) % 4u) {
+                    case 0: {
+                        sync::ScopedInterruptsOffLock h(handles);
+                        ++handle_count;
+                        refcount.fetch_add(1, std::memory_order_relaxed);
+                        sync::ScopedInterruptsOffLock o(object);
+                        ++object_count;
+                        sync::ScopedInterruptsOffLock s(scheduler);
+                        ++scheduler_count;
+                        sync::ScopedInterruptsOffLock a(space);
+                        ++space_count;
+                        break;
+                    }
+                    case 1: {
+                        sync::ScopedInterruptsOffLock o(object);
+                        ++object_count;
+                        sync::ScopedInterruptsOffLock s(scheduler);
+                        ++scheduler_count;
+                        break;
+                    }
+                    case 2: {
+                        sync::ScopedInterruptsOffLock s(scheduler);
+                        ++scheduler_count;
+                        sync::ScopedInterruptsOffLock a(space);
+                        ++space_count;
+                        break;
+                    }
+                    default: {
+                        sync::ScopedInterruptsOffLock a(space);
+                        ++space_count;
+                        // The last reference is dropped outside every lock,
+                        // as object::release runs after the wakers unlock.
+                        break;
+                    }
+                }
+                if ((cpu + i) % 4u == 0u) {
+                    const uint32_t before = refcount.fetch_sub(1, std::memory_order_acq_rel);
+                    check(before > 1u, "refcount never drops the creator reference");
+                }
+            }
+            check(tl_held_ranks == 0, "hierarchy ranks cleared");
+        });
+    }
+    for (auto& worker : workers) {
+        worker.join();
+    }
+    const uint64_t per_kind = static_cast<uint64_t>(kThreads) * kIterations / 4u;
+    check(handle_count == per_kind, "handle_table lock mutual exclusion");
+    check(object_count == per_kind * 2u, "object lock mutual exclusion");
+    check(scheduler_count == per_kind * 3u, "scheduler lock mutual exclusion");
+    check(space_count == per_kind * 3u, "address_space lock mutual exclusion");
+    check(refcount.load(std::memory_order_relaxed) == 1u, "refcount balanced");
+}
+
 } // namespace
 
 int main() {
     test_ticket_spinlock_and_nested_ranks();
     test_physical_memory_concurrent();
     test_klog_concurrent();
+    test_object_lock_hierarchy();
     if (g_failures.load(std::memory_order_relaxed) != 0) {
         return 1;
     }

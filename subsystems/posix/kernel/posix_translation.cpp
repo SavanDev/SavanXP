@@ -401,24 +401,32 @@ int kill_process(process::Process& sender, int pid, int signal_number) {
 }
 
 int duplicate_fd(process::Process& proc, uint64_t oldfd) {
-    object::Header* handle_object = detail::lookup_handle(proc, oldfd, object::access_query);
+    uint32_t access = object::access_none;
+    uint32_t flags = object::handle_none;
+    object::Header* handle_object = detail::lookup_handle_retained(proc, oldfd, object::access_query, &access, &flags);
     if (handle_object == nullptr) {
         return sx::negative_error(SAVANXP_EBADF);
     }
-    process::HandleEntry& source = proc.handles[oldfd];
-    return detail::allocate_fd(proc, handle_object, source.granted_access, source.flags);
+    const int fd = detail::allocate_fd(proc, handle_object, access, flags);
+    object::release(handle_object);
+    return fd;
 }
 
 int duplicate_fd_to(process::Process& proc, uint64_t oldfd, uint64_t newfd) {
-    object::Header* handle_object = detail::lookup_handle(proc, oldfd, object::access_query);
+    uint32_t access = object::access_none;
+    uint32_t flags = object::handle_none;
+    object::Header* handle_object = detail::lookup_handle_retained(proc, oldfd, object::access_query, &access, &flags);
     if (handle_object == nullptr || newfd >= process::kMaxFileHandles) {
+        object::release(handle_object);
         return sx::negative_error(SAVANXP_EBADF);
     }
     if (oldfd == newfd) {
+        object::release(handle_object);
         return static_cast<int>(newfd);
     }
-    process::HandleEntry& source = proc.handles[oldfd];
-    return detail::install_handle(proc, static_cast<int>(newfd), handle_object, source.granted_access, source.flags);
+    const int fd = detail::install_handle(proc, static_cast<int>(newfd), handle_object, access, flags);
+    object::release(handle_object);
+    return fd;
 }
 
 int close_fd(process::Process& proc, uint64_t fd) {
@@ -940,7 +948,11 @@ int ioctl_handle(process::Process& proc, uint64_t fd, uint64_t request, uint64_t
     if (file == nullptr || file->kind != process::HandleKind::device || file->device == nullptr) {
         return sx::negative_error(SAVANXP_EBADF);
     }
-    return device::ioctl(file->device, file->device_state, request, argument, proc.handles[fd].granted_access);
+    process::HandleEntry entry = {};
+    if (!detail::lookup_handle_entry(proc, fd, entry)) {
+        return sx::negative_error(SAVANXP_EBADF);
+    }
+    return device::ioctl(file->device, file->device_state, request, argument, entry.granted_access);
 }
 
 int read_handle(process::Thread& self, uint64_t fd, uint64_t user_buffer, size_t count) {
@@ -979,19 +991,8 @@ int read_handle(process::Thread& self, uint64_t fd, uint64_t user_buffer, size_t
         case process::HandleKind::vnode:
             return sx::io_result_value(sx::read_file(proc, *file, user_buffer,
                 count < sx::kMaxIoCount ? count : sx::kMaxIoCount));
-        case process::HandleKind::pipe: {
-            int result = detail::try_pipe_read(proc, *file, user_buffer, count);
-            if (result == process::kBlockedResult && (file->open_flags & process::open_nonblock) != 0) {
-                return sx::negative_error(SAVANXP_EAGAIN);
-            }
-            if (result == process::kBlockedResult) {
-                self.blocked_io_fd = fd;
-                self.blocked_read_buffer = user_buffer;
-                self.blocked_read_capacity = count;
-                self.state = process::State::blocked_read;
-            }
-            return result;
-        }
+        case process::HandleKind::pipe:
+            return detail::pipe_read_op(self, fd, file, user_buffer, count);
         case process::HandleKind::device:
             if (pty::is_device(file->device)) return pty::transfer(self, fd, *file, user_buffer, count, false);
             return device::read(file->device, user_buffer, count);
@@ -1059,50 +1060,8 @@ int write_handle(process::Thread& self, uint64_t fd, uint64_t user_buffer, size_
         case process::HandleKind::vnode:
             return sx::io_result_value(sx::write_file(proc, *file, user_buffer,
                 count < sx::kMaxIoCount ? count : sx::kMaxIoCount));
-        case process::HandleKind::pipe: {
-            const bool nonblocking = (file->open_flags & process::open_nonblock) != 0;
-            /* No-bloqueante y el registro no entra entero: EAGAIN sin escribir
-             * nada. Escribir la parte que cabe desincronizaria al lector, que
-             * lee registros de tamano fijo, asi que para lo que entra en el pipe
-             * la escritura es atomica (semantica POSIX hasta PIPE_BUF). */
-            if (nonblocking && file->pipe != nullptr && count <= detail::kPipeCapacity &&
-                file->pipe->reader_refs != 0 &&
-                (detail::kPipeCapacity - file->pipe->size) < count) {
-                return sx::negative_error(SAVANXP_EAGAIN);
-            }
-            const int step = detail::pipe_write_chunk(proc, *file->pipe, user_buffer, count, 0);
-            if (step == process::kBlockedResult && nonblocking) {
-                return sx::negative_error(SAVANXP_EAGAIN);
-            }
-            if (step == process::kBlockedResult) {
-                self.blocked_io_fd = fd;
-                self.blocked_write_buffer = user_buffer;
-                self.blocked_write_length = count;
-                self.blocked_write_progress = 0;
-                self.state = process::State::blocked_write;
-                return process::kBlockedResult;
-            }
-            if (step < 0) {
-                return step;
-            }
-
-            if (static_cast<size_t>(step) == count) {
-                return step;
-            }
-            /* Un fd no-bloqueante nunca debe quedar en blocked_write: se informa
-             * lo escrito y el llamador decide. (Con el chequeo atomico de arriba
-             * esto solo alcanza a writes mas grandes que el pipe entero.) */
-            if (nonblocking) {
-                return step;
-            }
-
-            self.blocked_io_fd = fd;
-            self.blocked_write_buffer = user_buffer;
-            self.blocked_write_length = count;
-            self.blocked_write_progress = static_cast<uint64_t>(step);
-            self.state = process::State::blocked_write;
-            return process::kBlockedResult;
-        }
+        case process::HandleKind::pipe:
+            return detail::pipe_write_op(self, fd, file, user_buffer, count, true);
         case process::HandleKind::device:
             if (pty::is_device(file->device)) return pty::transfer(self, fd, *file, user_buffer, count, true);
             return device::write(file->device, user_buffer, count);
@@ -1143,6 +1102,9 @@ int create_pipe(process::Process& proc, uint64_t user_fd_array) {
     writer->header.destroy = detail::destroy_io_object;
     pipe->reader_refs = 1;
     pipe->writer_refs = 1;
+    pipe->sched_size = 0;
+    pipe->sched_reader_refs = 1;
+    pipe->sched_writer_refs = 1;
 
     const int read_fd = detail::allocate_fd(proc, &reader->header, detail::object_access_for_open_flags(reader->open_flags), object::handle_none);
     if (read_fd < 0) {
@@ -1181,62 +1143,53 @@ int create_pipe(process::Process& proc, uint64_t user_fd_array) {
  * tenia el emisor, nunca mas.
  */
 int pipe_send_handle(process::Process& proc, uint64_t pipe_fd, uint64_t handle_fd) {
-    object::IoObject* file = detail::fd_to_io_object(proc, pipe_fd, object::access_write);
+    object::Header* pipe_header = detail::lookup_handle_retained(proc, pipe_fd, object::access_write);
+    object::IoObject* file = object::as_io(pipe_header);
     if (file == nullptr || file->kind != process::HandleKind::pipe || file->pipe == nullptr ||
         (file->open_flags & process::open_write) == 0) {
+        object::release(pipe_header);
         return sx::negative_error(SAVANXP_EBADF);
     }
-    object::Header* handle_object = detail::lookup_handle(proc, handle_fd, object::access_none);
+    uint32_t access = object::access_none;
+    object::Header* handle_object = detail::lookup_handle_retained(proc, handle_fd, object::access_none, &access);
     if (handle_object == nullptr) {
+        object::release(pipe_header);
         return sx::negative_error(SAVANXP_EBADF);
     }
-    // Streams and ports do not travel (see native_pipe_send_handle).
     if (handle_object->type == object::Type::io || handle_object->type == object::Type::port) {
+        object::release(handle_object);
+        object::release(pipe_header);
         return sx::negative_error(SAVANXP_EINVAL);
     }
-
-    process::Pipe& pipe = *file->pipe;
-    if (pipe.reader_refs == 0) {
-        return sx::negative_error(SAVANXP_EPIPE);
-    }
-    if (pipe.handle_count >= process::kPipeHandleQueueCapacity) {
-        return sx::negative_error(SAVANXP_EAGAIN);
-    }
-
-    const uint32_t tail = (pipe.handle_head + pipe.handle_count) % process::kPipeHandleQueueCapacity;
-    object::retain(handle_object);
-    pipe.handles[tail] = handle_object;
-    pipe.handle_access[tail] = proc.handles[handle_fd].granted_access;
-    pipe.handle_count += 1u;
-    return 0;
+    const int result = detail::pipe_enqueue_handle(*file->pipe, handle_object, access);
+    object::release(handle_object);
+    object::release(pipe_header);
+    return result;
 }
 
-// Nunca bloquea: el protocolo que usa el pipe anuncia el handle con sus propios
-// registros, asi que una cola vacia es un error del que llama, no una espera.
 int pipe_receive_handle(process::Process& proc, uint64_t pipe_fd) {
-    object::IoObject* file = detail::fd_to_io_object(proc, pipe_fd, object::access_read);
+    object::Header* pipe_header = detail::lookup_handle_retained(proc, pipe_fd, object::access_read);
+    object::IoObject* file = object::as_io(pipe_header);
     if (file == nullptr || file->kind != process::HandleKind::pipe || file->pipe == nullptr ||
         (file->open_flags & process::open_read) == 0) {
+        object::release(pipe_header);
         return sx::negative_error(SAVANXP_EBADF);
     }
 
-    process::Pipe& pipe = *file->pipe;
-    if (pipe.handle_count == 0) {
-        return sx::negative_error(SAVANXP_EAGAIN);
+    object::Header* handle_object = nullptr;
+    uint32_t access = object::access_none;
+    const int dequeued = detail::pipe_dequeue_handle(*file->pipe, handle_object, access);
+    if (dequeued < 0) {
+        object::release(pipe_header);
+        return dequeued;
     }
 
-    object::Header* handle_object = pipe.handles[pipe.handle_head];
-    const int fd = detail::allocate_fd(proc, handle_object, pipe.handle_access[pipe.handle_head], object::handle_none);
+    const int fd = detail::allocate_fd(proc, handle_object, access, object::handle_none);
     if (fd < 0) {
-        // Sin lugar en la tabla el handle se queda en la cola: el receptor puede
-        // cerrar algo y reintentar.
-        return fd;
+        (void)detail::pipe_enqueue_handle(*file->pipe, handle_object, access);
     }
-    // allocate_fd tomo su propia referencia; la de la cola se suelta.
-    object::release(pipe.handles[pipe.handle_head]);
-    pipe.handle_access[pipe.handle_head] = object::access_none;
-    pipe.handle_head = (pipe.handle_head + 1u) % process::kPipeHandleQueueCapacity;
-    pipe.handle_count -= 1u;
+    object::release(handle_object);
+    object::release(pipe_header);
     return fd;
 }
 
@@ -1303,21 +1256,9 @@ int create_semaphore_handle(process::Process& proc, int32_t initial_count, int32
 }
 
 int release_semaphore_handle(process::Process& proc, uint64_t fd, uint32_t release_count) {
-    object::Header* handle_object = detail::lookup_handle(proc, fd, object::access_modify);
-    object::SemaphoreObject* semaphore_object = object::as_semaphore(handle_object);
-    if (semaphore_object == nullptr) {
-        return sx::negative_error(SAVANXP_EBADF);
-    }
-    if (release_count == 0 || release_count > 0x7fffffffu) {
-        return sx::negative_error(SAVANXP_EINVAL);
-    }
-
-    int32_t previous_count = 0;
-    if (!sx::release_semaphore(semaphore_object, static_cast<int32_t>(release_count), &previous_count)) {
-        return sx::negative_error(SAVANXP_EINVAL);
-    }
-    detail::wake_waiters_for_object(handle_object);
-    return previous_count;
+    int result = 0;
+    (void)detail::try_unlocked_semaphore_release(proc, fd, release_count, result);
+    return result;
 }
 
 int wait_on_many_handles(process::Thread& self, uint64_t user_handles, size_t count, bool wait_all, int64_t timeout_ms) {

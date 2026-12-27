@@ -14,6 +14,7 @@
 #include "kernel/input.hpp"
 #include "kernel/object.hpp"
 #include "kernel/process.hpp"
+#include "kernel/process_detail.hpp"
 #include "kernel/string.hpp"
 #include "kernel/timer.hpp"
 #include "kernel/ui.hpp"
@@ -4248,8 +4249,9 @@ bool import_surface(savanxp_gpu_surface_import& request) {
         return false;
     }
 
-    process::HandleEntry& entry = current->handles[request.section_handle];
-    if (entry.object == nullptr || (entry.granted_access & object::access_read) == 0) {
+    process::HandleEntry entry = {};
+    if (!process::detail::lookup_handle_entry(*current, static_cast<uint64_t>(request.section_handle), entry) ||
+        (entry.granted_access & object::access_read) == 0) {
         return false;
     }
     object::SectionObject* section_object = object::as_section(entry.object);
@@ -4542,8 +4544,9 @@ int gpu3d_create_resource(uint32_t pid, savanxp_gpu_3d_resource& request) {
             static_cast<uint64_t>(request.section_handle) >= process::kMaxFileHandles) {
             return negative_status(SX_EINVAL);
         }
-        process::HandleEntry& entry = current->handles[request.section_handle];
-        if (entry.object == nullptr || (entry.granted_access & object::access_read) == 0) {
+        process::HandleEntry entry = {};
+        if (!process::detail::lookup_handle_entry(*current, static_cast<uint64_t>(request.section_handle), entry) ||
+            (entry.granted_access & object::access_read) == 0) {
             return negative_status(SX_EINVAL);
         }
         section = object::as_section(entry.object);

@@ -92,6 +92,11 @@ changes not released yet; each released version has its own file in
   `monotonic_ns` now run without taking the big kernel lock (`smp-stats:` reports `unlocked=` and `sched-lock`). Adds
   multi-threaded TSan host test `spinlock-concurrency-test` and SUN race stress scenario `smp-stress`. See
   [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md#the-slices).
+- **Per-process handle tables, per-object/pipe/address-space locks and BKL-free object syscalls (SMP slice 5.5):**
+  SUN `WAIT_ADDRESS`/`EVENT_SET`/`EVENT_RESET`/`WAIT_ONE`/`WAIT_MANY` and pipe `READ`/`WRITE`, plus POSIX
+  `EVENT_SET`/`EVENT_RESET`/`SEMAPHORE_RELEASE`/`WAIT_ONE`/`WAIT_MANY` and pipe `READ`/`WRITE`, run without the big
+  kernel lock (`smp-stats:` adds `handle-lock`, `pipe-lock`, `obj-pool-lock`, `space-lock`). Adds a lock-hierarchy TSan
+  test and `smp-stress` phase 7. See [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md#the-slices).
 - **Unmapping kernel pages waits for every other core still inside the kernel with an older TLB** (cores in ring 3,
   asleep, spinning for a lock or waiting for a device do not count), and each entry syncs its TLB at the door. Boot
   self-test line `smp: TLB wait ok`, scenario `smp-tlb-wait`. See [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md), slice 5.4.

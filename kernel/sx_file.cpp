@@ -304,14 +304,7 @@ sx_status seek_file(object::IoObject& file, int64_t offset, SeekOrigin origin, u
 }
 
 sx_status close_handle(process::Process& proc, uint64_t handle) {
-    if (handle >= process::kMaxFileHandles || proc.handles[handle].object == nullptr) {
-        return SX_EBADF;
-    }
-    file_lock::handle_dropped(proc, proc.handles[handle].object);
-    object::release(proc.handles[handle].object);
-    proc.handles[handle].granted_access = object::access_none;
-    proc.handles[handle].flags = object::handle_none;
-    return kStatusOk;
+    return process::detail::close_handle_entry(proc, handle);
 }
 
 } // namespace sx

@@ -5,6 +5,10 @@
 
 #include "boot/boot_info.hpp"
 
+namespace sync {
+struct SpinLock;
+}
+
 namespace object {
 struct SectionObject;
 }
@@ -117,7 +121,31 @@ struct VmSpace {
     // The page-aligned end of the highest segment of the image loaded into
     // the space: where a program break begins. 0 before a load.
     uint64_t image_end;
+    // Per-process address-space lock (Rank::address_space, slice 5.5). Owned by
+    // the process slot's parallel lock array so memset/transfer never clobbers
+    // ticket state. nullptr for private/unshared temporary spaces.
+    sync::SpinLock* lock;
 };
+
+// Guards a VmSpace with its Rank::address_space spinlock (no-op when lock is
+// nullptr, e.g. private temporary spaces during exec/fork). Tracks contention
+// stats reported in smp-stats:.
+class ScopedSpaceLock {
+public:
+    explicit ScopedSpaceLock(const VmSpace& space);
+    ~ScopedSpaceLock();
+    ScopedSpaceLock(const ScopedSpaceLock&) = delete;
+    ScopedSpaceLock& operator=(const ScopedSpaceLock&) = delete;
+
+private:
+    sync::SpinLock* lock_;
+    uint64_t start_;
+};
+
+// Moves the address-space fields from `src` into `dst` without disturbing
+// either space's `lock` pointer, and clears `src` (preserving `src.lock`).
+void transfer_address_space(VmSpace& dst, VmSpace& src);
+void report_space_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz);
 
 void initialize(const boot::BootInfo& boot_info);
 bool ready();
@@ -188,6 +216,10 @@ uint64_t* physical_to_virtual(uint64_t physical_address);
 bool add_user_page_flags(VmSpace& space, uint64_t address, uint64_t flags);
 bool ensure_user_stack_page(VmSpace& space, uint64_t address);
 bool is_user_range_accessible(const VmSpace& space, uint64_t virtual_address, size_t size, bool require_write);
+// Same as is_user_range_accessible, with `space`'s Rank::address_space lock
+// already held by the caller (used by sx::read_user_memory / write_user_memory
+// and wait_on_address to keep the mapping pinned across the access).
+bool is_user_range_accessible_locked(const VmSpace& space, uint64_t virtual_address, size_t size, bool require_write);
 
 /* --- Anonymous regions (S2a, docs/kernel/MEMORY_REGIONS.md) ------------------
  *

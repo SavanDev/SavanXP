@@ -280,19 +280,20 @@ bool port_enqueue(PortObject* port, const PortConnection& connection);
 bool port_dequeue(PortObject* port, PortConnection& connection);
 void set_event(EventObject* event_object);
 void reset_event(EventObject* event_object);
+void set_event_locked(EventObject* event_object);
+void reset_event_locked(EventObject* event_object);
 void set_timer(TimerObject* timer_object, uint64_t due_tick, uint64_t period_ticks);
 void cancel_timer(TimerObject* timer_object);
 void poll_timers(uint64_t now_ms, void (*on_signal)(Header* object));
-// Suma release_count (>0) al contador del semáforo, sin superar max_count.
-// Devuelve false (sin modificar nada) si el resultado excedería max_count.
+// Adds release_count (>0) to the semaphore count without exceeding max_count.
+// Returns false without modifying state if the result would exceed max_count.
 bool release_semaphore(SemaphoreObject* semaphore_object, int32_t release_count, int32_t* previous_count);
+bool release_semaphore_locked(SemaphoreObject* semaphore_object, int32_t release_count, int32_t* previous_count);
 bool can_satisfy_wait(const Header* object);
-// Secciones vivas en la tabla, y cuantas respaldan un archivo. Es lo que hace
-// observable el cache por inode: dos procesos con la misma libreria tienen que
-// sumar 1 entre los dos, no 2.
+// Live sections in the table and how many are file-backed.
 void section_live_counts(uint32_t& live, uint32_t& file_backed);
-// True while a live file-backed section was made from this vnode: a program
-// or library mapped from it. Unmount refuses such a volume.
 bool try_acquire_wait(Header* object);
+// Reports object-pool and port lock stats for the current smp-stats window.
+void report_object_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz);
 
 } // namespace object
