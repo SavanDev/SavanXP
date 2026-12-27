@@ -91,9 +91,26 @@ namespace process {
 // The registration is deliberately NOT in a static initializer: it has to
 // happen before the first process is created, and static-init order across
 // translation units is not something to rely on for a kernel image.
+static bool posix_dispatch_unlocked(process::Thread& caller, process::SavedContext& context) {
+    switch (context.rax) {
+        case SAVANXP_SYS_GETPID:
+            context.rax = caller.process->pid;
+            return true;
+        case SAVANXP_SYS_UPTIME_MS:
+            context.rax = current_uptime_ms();
+            return true;
+        case SAVANXP_SYS_MONOTONIC_NS:
+            context.rax = timer::monotonic_ns();
+            return true;
+        default:
+            return false;
+    }
+}
+
 void initialize_posix_subsystem() {
     register_posix_process_state();
     subsystem::register_storage_free(subsystem::Id::posix, &posix_call_avoids_storage);
+    subsystem::register_unlocked_dispatcher(subsystem::Id::posix, &posix_dispatch_unlocked);
 }
 
 namespace {

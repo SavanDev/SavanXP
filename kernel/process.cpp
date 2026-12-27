@@ -31,6 +31,7 @@
 #include "kernel/physical_memory.hpp"
 #include "kernel/rtc.hpp"
 #include "kernel/smp.hpp"
+#include "kernel/spinlock.hpp"
 #include "kernel/string.hpp"
 #include "kernel/sx.hpp"
 #include "kernel/timer.hpp"
@@ -87,8 +88,59 @@ object::IoObject g_io_objects[object::kMaxIoObjects] = {};
 uint32_t g_next_pid = 1;
 uint32_t g_init_pid = 0;
 // Shared between cores on purpose: it is the cursor of the single ready queue
-// (an index into g_threads), which lives under the big kernel lock.
+// (an index into g_threads), guarded by g_scheduler_lock (slice 5.4b).
 size_t g_schedule_cursor = 0;
+
+// The scheduler's spinlock (SMP_ROADMAP.md, slice 5.4b): guards thread states,
+// wait queues, g_schedule_cursor, g_thread_bound and per-CPU scheduling fields.
+// Taken inside the big kernel lock where callers hold it, or standalone by
+// converted syscalls such as SXN_SYS_WAKE_ADDRESS.
+constinit sync::SpinLock g_scheduler_lock{lock_rank::Rank::scheduler};
+
+struct SchedulerLockStats {
+    uint64_t acquisitions;
+    uint64_t contended;
+    uint64_t wait_cycles;
+    uint64_t wait_max;
+    uint64_t hold_cycles;
+    uint64_t hold_max;
+};
+
+SchedulerLockStats g_sched_stats = {};
+
+class ScopedSchedulerLock {
+public:
+    ScopedSchedulerLock() : start_(0) {
+        const uint64_t before = arch::read_timestamp_counter();
+        const bool waited = sync::acquire(g_scheduler_lock);
+        const uint64_t now = arch::read_timestamp_counter();
+        start_ = now;
+        ++g_sched_stats.acquisitions;
+        if (waited) {
+            const uint64_t wait = now - before;
+            ++g_sched_stats.contended;
+            g_sched_stats.wait_cycles += wait;
+            if (wait > g_sched_stats.wait_max) {
+                g_sched_stats.wait_max = wait;
+            }
+        }
+    }
+
+    ~ScopedSchedulerLock() {
+        const uint64_t hold = arch::read_timestamp_counter() - start_;
+        g_sched_stats.hold_cycles += hold;
+        if (hold > g_sched_stats.hold_max) {
+            g_sched_stats.hold_max = hold;
+        }
+        sync::release(g_scheduler_lock);
+    }
+
+    ScopedSchedulerLock(const ScopedSchedulerLock&) = delete;
+    ScopedSchedulerLock& operator=(const ScopedSchedulerLock&) = delete;
+
+private:
+    uint64_t start_;
+};
 // Ticks that found a thread running, on any core. It is the denominator of
 // CPU accounting (cpu_ticks_total): each one increments exactly one process's
 // cpu_ticks, so both sides add up the same with N cores. It is not
@@ -640,7 +692,16 @@ bool stopped_in_kernel(const process::Thread& thread) {
 }
 
 bool runnable_here(const process::Thread& thread) {
+    sync::assert_held(g_scheduler_lock, "process::runnable_here");
     if (thread.state != process::State::ready || thread.process->idle) {
+        return false;
+    }
+    // Skip any thread whose kernel stack is still active on another core (or
+    // leaving this core) until savanxp_kernel_leave() clears on_cpu after
+    // switching %rsp away. The thread currently running on this core may be
+    // re-selected directly (no stack switch occurs).
+    if (__atomic_load_n(&thread.on_cpu, __ATOMIC_ACQUIRE) &&
+        (&thread != this_cpu().current || &thread == this_cpu().leaving)) {
         return false;
     }
     // A thread is ready from allocate_thread on, but has nothing to run until
@@ -653,10 +714,13 @@ bool runnable_here(const process::Thread& thread) {
     if (in_kernel && thread.cpu != this_cpu().index) {
         return false;
     }
-    return in_kernel || (!thread.process->exit_requested && !thread.end_requested && !thread.process->stop_signal);
+    return in_kernel || (!__atomic_load_n(&thread.process->exit_requested, __ATOMIC_ACQUIRE) &&
+                         !__atomic_load_n(&thread.end_requested, __ATOMIC_ACQUIRE) &&
+                         !__atomic_load_n(&thread.process->stop_signal, __ATOMIC_ACQUIRE));
 }
 
 process::Thread* pick_next_runnable() {
+    sync::assert_held(g_scheduler_lock, "process::pick_next_runnable");
     for (size_t offset = 1; offset <= g_thread_bound; ++offset) {
         const size_t index = (g_schedule_cursor + offset) % g_thread_bound;
         process::Thread& thread = g_threads[index];
@@ -690,6 +754,7 @@ void note_woken(process::Thread& thread) {
 // 99% del costo de poner un frame en pantalla (ver docs/desktop/GRAPHICS_PERF.md), con
 // el trabajo de GPU real en dos ordenes de magnitud menos.
 int complete_blocked_read(process::Thread& thread, int result) {
+    ScopedSchedulerLock sched_guard;
     thread.blocked_io_fd = 0;
     thread.blocked_read_buffer = 0;
     thread.blocked_read_capacity = 0;
@@ -701,6 +766,7 @@ int complete_blocked_read(process::Thread& thread, int result) {
 }
 
 int complete_blocked_write(process::Thread& thread, int result) {
+    ScopedSchedulerLock sched_guard;
     thread.blocked_io_fd = 0;
     thread.blocked_write_buffer = 0;
     thread.blocked_write_length = 0;
@@ -769,6 +835,7 @@ void wake_sleepers(uint64_t current_tick) {
             thread.process != nullptr && thread.process->life == process::Lifecycle::alive) {
             subsystem::tick_thread(thread, current_tick);
         }
+        ScopedSchedulerLock sched_guard;
         if (thread.state != process::State::sleeping || thread.wake_deadline_ms > current_tick) {
             continue;
         }
@@ -783,15 +850,45 @@ void wake_sleepers(uint64_t current_tick) {
 
 void wake_wait_timeouts(uint64_t current_tick) {
     for (process::Thread& thread : used_thread_slots()) {
-        if (thread.state != process::State::blocked_wait ||
-            (thread.wait_reason != process::WaitReason::object &&
-             thread.wait_reason != process::WaitReason::address) ||
-            thread.wake_deadline_ms == 0 ||
-            thread.wake_deadline_ms > current_tick) {
-            continue;
+        object::Header* retained[process::kMaxWaitHandles] = {};
+        {
+            ScopedSchedulerLock sched_guard;
+            if (thread.state != process::State::blocked_wait ||
+                (thread.wait_reason != process::WaitReason::object &&
+                 thread.wait_reason != process::WaitReason::address) ||
+                thread.wake_deadline_ms == 0 ||
+                thread.wake_deadline_ms > current_tick) {
+                continue;
+            }
+            if (thread.wait_reserved == 1) {
+                for (size_t index = 0; index < thread.wait_handle_count; ++index) {
+                    retained[index] = thread.waited_objects[index];
+                }
+            }
+            thread.wait_reason = process::WaitReason::none;
+            thread.wait_handle_count = 0;
+            thread.wait_all = 0;
+            thread.wait_reserved = 0;
+            thread.waiting_for_pid = 0;
+            thread.waiting_for_group = 0;
+            thread.child_wait_events = 0;
+            thread.wait_status_address = 0;
+            thread.wait_address = 0;
+            thread.wait_ticket = 0;
+            memset(&thread.lock_request, 0, sizeof(thread.lock_request));
+            for (size_t index = 0; index < process::kMaxWaitHandles; ++index) {
+                thread.waited_objects[index] = nullptr;
+                thread.wait_io_interests[index] = 0;
+            }
+            thread.wake_deadline_ms = 0;
+            thread.context->rax = static_cast<uint64_t>(negative_error(SX_ETIMEDOUT));
+            thread.state = process::State::ready;
+            process::detail::reset_time_slice(thread);
+            note_woken(thread);
         }
-
-        process::detail::complete_blocked_wait(thread, negative_error(SX_ETIMEDOUT));
+        for (auto& object : retained) {
+            object::release(object);
+        }
     }
 }
 
@@ -1190,20 +1287,23 @@ process::Thread* allocate_thread(process::Process& proc) {
         if (tid == g_next_pid) {
             g_next_pid += 1;
         }
-        memset(&slot, 0, sizeof(slot));
-        slot.tid = tid;
-        slot.object = thread_object;
-        object::retain(&thread_object->header);
-        slot.state = process::State::ready;
-        slot.process = &proc;
-        slot.kernel_stack_base = reinterpret_cast<uint64_t>(kernel_stack.virtual_address);
-        slot.kernel_stack_size = kKernelStackPages * memory::kPageSize;
-        reset_time_slice(slot);
-        arch::fpu_init_area(slot.fpu_state);
-        proc.thread_count += 1;
-        const size_t index = thread_index(&slot);
-        if (index >= g_thread_bound) {
-            g_thread_bound = index + 1;
+        {
+            ScopedSchedulerLock sched_guard;
+            memset(&slot, 0, sizeof(slot));
+            slot.tid = tid;
+            slot.object = thread_object;
+            object::retain(&thread_object->header);
+            slot.state = process::State::ready;
+            slot.process = &proc;
+            slot.kernel_stack_base = reinterpret_cast<uint64_t>(kernel_stack.virtual_address);
+            slot.kernel_stack_size = kKernelStackPages * memory::kPageSize;
+            reset_time_slice(slot);
+            arch::fpu_init_area(slot.fpu_state);
+            proc.thread_count += 1;
+            const size_t index = thread_index(&slot);
+            if (index >= g_thread_bound) {
+                g_thread_bound = index + 1;
+            }
         }
         return &slot;
     }
@@ -1239,12 +1339,18 @@ void release_thread(process::Thread& thread) {
         if (cpu.retired == &thread) {
             cpu.retired = nullptr;
         }
+        if (cpu.leaving == &thread) {
+            cpu.leaving = nullptr;
+        }
     }
     if (thread.process != nullptr && thread.process->thread_count != 0) {
         thread.process->thread_count -= 1;
     }
-    memset(&thread, 0, sizeof(thread));
-    thread.state = process::State::unused;
+    {
+        ScopedSchedulerLock sched_guard;
+        memset(&thread, 0, sizeof(thread));
+        thread.state = process::State::unused;
+    }
 }
 
 void release_address_space(process::Process& proc) {
@@ -1539,9 +1645,9 @@ void terminate_process(process::Process& proc, int exit_code) {
         return;
     }
     // The first request decides the code, whichever thread finishes the job.
-    if (!proc.exit_requested) {
-        proc.exit_requested = true;
+    if (!__atomic_load_n(&proc.exit_requested, __ATOMIC_ACQUIRE)) {
         proc.exit_code = exit_code;
+        __atomic_store_n(&proc.exit_requested, true, __ATOMIC_RELEASE);
     }
     exit_code = proc.exit_code;
 
@@ -1557,8 +1663,9 @@ void terminate_process(process::Process& proc, int exit_code) {
     // call holds a reference to its handle's object -- before it stops.
     bool deferred = false;
     for (process::Thread& thread : used_thread_slots()) {
-        if (thread.process != &proc || &thread == this_cpu().current ||
-            (thread.state != process::State::running && !stopped_in_kernel(thread))) {
+        if (thread.process != &proc || &thread == this_cpu().current || &thread == this_cpu().leaving ||
+            (thread.state != process::State::running && !stopped_in_kernel(thread) &&
+             !__atomic_load_n(&thread.on_cpu, __ATOMIC_ACQUIRE))) {
             continue;
         }
         smp::kick(thread.cpu);
@@ -1593,7 +1700,10 @@ void terminate_process(process::Process& proc, int exit_code) {
             continue;
         }
         clear_wait_state(thread);
-        thread.state = process::State::zombie;
+        {
+            ScopedSchedulerLock sched_guard;
+            thread.state = process::State::zombie;
+        }
         object::end_thread_object(thread.object, exit_code);
     }
     proc.life = process::Lifecycle::zombie;
@@ -1628,10 +1738,13 @@ int begin_object_wait(process::Thread& self, object::Header* const* handles, siz
 
 int complete_blocked_wait(process::Thread& thread, int result) {
     clear_wait_state(thread);
-    thread.context->rax = static_cast<uint64_t>(result);
-    thread.state = process::State::ready;
-    process::detail::reset_time_slice(thread);
-    note_woken(thread);
+    {
+        ScopedSchedulerLock sched_guard;
+        thread.context->rax = static_cast<uint64_t>(result);
+        thread.state = process::State::ready;
+        process::detail::reset_time_slice(thread);
+        note_woken(thread);
+    }
     return result;
 }
 
@@ -1891,9 +2004,8 @@ int connect_port(Process& proc, const char* name, int32_t handles[2], cred::Cred
     return 0;
 }
 
-void clear_wait_state(process::Thread& thread) {
-    // Detach first: releasing a pipe can wake and recheck other waiters.
-    object::Header* retained[process::kMaxWaitHandles] = {};
+void clear_wait_state_locked(process::Thread& thread, object::Header* (&retained)[process::kMaxWaitHandles]) {
+    sync::assert_held(g_scheduler_lock, "process::clear_wait_state_locked");
     if (thread.wait_reserved == 1) {
         for (size_t index = 0; index < thread.wait_handle_count; ++index)
             retained[index] = thread.waited_objects[index];
@@ -1914,25 +2026,47 @@ void clear_wait_state(process::Thread& thread) {
         thread.wait_io_interests[index] = 0;
     }
     thread.wake_deadline_ms = 0;
+}
+
+void clear_wait_state(process::Thread& thread) {
+    // Detach under g_scheduler_lock first: releasing a pipe after unlocking
+    // can wake and recheck other waiters without re-entering g_scheduler_lock.
+    object::Header* retained[process::kMaxWaitHandles] = {};
+    {
+        ScopedSchedulerLock sched_guard;
+        clear_wait_state_locked(thread, retained);
+    }
     for (auto& object : retained) object::release(object);
 }
 
-void switch_to_thread(process::Thread* target) {
+void switch_to_thread_locked(process::Thread* target) {
+    sync::assert_held(g_scheduler_lock, "process::switch_to_thread");
     if (target == nullptr) {
         return;
     }
 
+    process::Thread* const prev = this_cpu().current;
     // A real thread switch: save the outgoing thread's FPU/SSE state and
     // restore the incoming one's. If target already is this_cpu().current, it
     // keeps running and its FPU is still live in the registers -- an FXRSTOR
     // here would overwrite it with a stale copy, so it is skipped. The kernel
     // is -mno-sse and does not touch the FPU in between.
     // The user FS/GS bases go the same way, for the same reason.
-    if (this_cpu().current != target) {
-        if (this_cpu().current != nullptr) {
-            arch::fpu_save(this_cpu().current->fpu_state);
-            arch::save_user_segment_bases(this_cpu().current->fs_base, this_cpu().current->gs_base);
-            arch::save_user_selectors(this_cpu().current->selectors);
+    if (prev != target) {
+        if (prev != nullptr && prev->state != process::State::unused) {
+            arch::fpu_save(prev->fpu_state);
+            arch::save_user_segment_bases(prev->fs_base, prev->gs_base);
+            arch::save_user_selectors(prev->selectors);
+            // Keep prev->on_cpu set while this core is still executing on its
+            // kernel stack; savanxp_kernel_leave() clears it once %rsp leaves.
+            // If we already recorded an earlier `leaving` thread in this kernel
+            // entry (e.g. prepare_user_return switching again), `prev`'s stack
+            // was never entered so its on_cpu can be cleared immediately.
+            if (this_cpu().leaving == nullptr) {
+                this_cpu().leaving = prev;
+            } else if (this_cpu().leaving != prev) {
+                __atomic_store_n(&prev->on_cpu, false, __ATOMIC_RELEASE);
+            }
         }
         arch::fpu_restore(target->fpu_state);
         // Selectors first: loading one resets its segment's base.
@@ -1940,7 +2074,8 @@ void switch_to_thread(process::Thread* target) {
         arch::load_user_segment_bases(target->fs_base, target->gs_base);
     }
 
-    this_cpu().current = target;
+    __atomic_store_n(&target->on_cpu, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&this_cpu().current, target, __ATOMIC_RELEASE);
     target->state = process::State::running;
     target->cpu = this_cpu().index;
     arch::set_kernel_stack(target->kernel_stack_base + target->kernel_stack_size);
@@ -1950,6 +2085,11 @@ void switch_to_thread(process::Thread* target) {
     // covers an exec swapping the space under the same thread; and it records
     // the space for the TLB shootdown.
     vm::load_address_space(target->process->address_space);
+}
+
+void switch_to_thread(process::Thread* target) {
+    ScopedSchedulerLock sched_guard;
+    switch_to_thread_locked(target);
 }
 
 // Resolucion NEUTRAL de una ruta: absoluta, o relativa a la raiz. No hay cwd
@@ -2540,6 +2680,7 @@ int set_spawn_directory(process::Process& proc, const char* directory) {
 }
 
 bool has_runnable_non_idle() {
+    ScopedSchedulerLock sched_guard;
     for (const process::Thread& thread : used_thread_slots()) {
         if (runnable_here(thread)) {
             return true;
@@ -2549,18 +2690,26 @@ bool has_runnable_non_idle() {
 }
 
 process::SavedContext* choose_next_context(process::SavedContext* current_context) {
+    // A thread that ended here earlier is off its kernel stack now, unless it
+    // is still current or leaving this core. Release it BEFORE taking
+    // g_scheduler_lock because freeing its kernel stack waits for kernel TLBs,
+    // which requires no lock other than the big kernel lock to be held.
+    if (this_cpu().retired != nullptr && this_cpu().retired != this_cpu().current &&
+        this_cpu().retired != this_cpu().leaving &&
+        !__atomic_load_n(&this_cpu().retired->on_cpu, __ATOMIC_ACQUIRE)) {
+        process::Thread* const retired = this_cpu().retired;
+        this_cpu().retired = nullptr;
+        process::detail::release_thread(*retired);
+    }
+
+    ScopedSchedulerLock sched_guard;
     if (this_cpu().current != nullptr && current_context != nullptr) {
         this_cpu().current->context = current_context;
     }
-    // A thread that ended here earlier is off its kernel stack now, unless it
-    // is the one still running this very code (exit_current_thread).
-    if (this_cpu().retired != nullptr && this_cpu().retired != this_cpu().current) {
-        process::detail::release_thread(*this_cpu().retired);
-    }
 
-    // Pasar por aca atiende cualquier IPI de replanificar que ande en vuelo:
-    // el que llegue despues encuentra la decision ya tomada y no hace nada.
-    this_cpu().kicked = false;
+    // Running the scheduler satisfies any reschedule IPI in flight: a later
+    // arrival finds the decision already taken.
+    __atomic_store_n(&this_cpu().kicked, false, __ATOMIC_RELEASE);
 
     process::Thread* next = pick_next_runnable();
     if (next == nullptr) {
@@ -2568,7 +2717,7 @@ process::SavedContext* choose_next_context(process::SavedContext* current_contex
     }
 
     process::detail::reset_time_slice(*next);
-    switch_to_thread(next);
+    switch_to_thread_locked(next);
     return next->context;
 }
 
@@ -3113,9 +3262,43 @@ Process* create_user_process(const char* path, int argc, const char* const* argv
     smp::start_scheduling();
 
     Thread* const init_thread = primary_thread(*init);
-    g_schedule_cursor = thread_index(init_thread);
-    switch_to_thread(init_thread);
+    {
+        ScopedSchedulerLock sched_guard;
+        g_schedule_cursor = thread_index(init_thread);
+        switch_to_thread_locked(init_thread);
+    }
     arch::resume_context(init_thread->context, init->address_space.pml4_physical);
+}
+
+void finish_context_switch() {
+    Thread* const leaving = this_cpu().leaving;
+    if (leaving != nullptr) {
+        this_cpu().leaving = nullptr;
+        __atomic_store_n(&leaving->on_cpu, false, __ATOMIC_RELEASE);
+    }
+}
+
+void report_scheduler_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz) {
+    SchedulerLockStats snap = {};
+    {
+        ScopedSchedulerLock sched_guard;
+        snap = g_sched_stats;
+        g_sched_stats = {};
+    }
+    if (window_cycles == 0 || tsc_khz == 0 || core_count <= 1 || snap.acquisitions == 0) {
+        return;
+    }
+    auto to_us = [tsc_khz](uint64_t cycles) { return (cycles * 1000ull) / tsc_khz; };
+    const uint64_t core_cycles = window_cycles * core_count;
+    console::printf(
+        "smp-stats: sched-lock acq=%llu contended=%llu%% wait=%llu%% (max %llu us) "
+        "held=%llu%% (max %llu us)\n",
+        (unsigned long long)snap.acquisitions,
+        (unsigned long long)((snap.contended * 100ull) / snap.acquisitions),
+        (unsigned long long)(core_cycles != 0 ? (snap.wait_cycles * 100ull) / core_cycles : 0),
+        (unsigned long long)to_us(snap.wait_max),
+        (unsigned long long)((snap.hold_cycles * 100ull) / window_cycles),
+        (unsigned long long)to_us(snap.hold_max));
 }
 
 // Every return to user mode goes through it, a switch to another thread
@@ -3134,8 +3317,9 @@ void visit_processes(void (*visitor)(Process&, void*), void* data) {
 }
 
 void set_process_stopped(Process& proc, uint8_t signal) {
-    if (proc.life != Lifecycle::alive || proc.exit_requested || bool(proc.stop_signal) == bool(signal)) return;
-    proc.stop_signal = signal;
+    if (proc.life != Lifecycle::alive || __atomic_load_n(&proc.exit_requested, __ATOMIC_ACQUIRE) ||
+        bool(__atomic_load_n(&proc.stop_signal, __ATOMIC_ACQUIRE)) == bool(signal)) return;
+    __atomic_store_n(&proc.stop_signal, signal, __ATOMIC_RELEASE);
     proc.child_event = signal ? (static_cast<uint16_t>(signal) << 8) | 0x7f : 0xffff;
     if (auto* parent = find_waiting_parent_for(proc, signal ? 2 : 8)) {
         write_int_to_process_memory(*parent->process, parent->wait_status_address, proc.child_event);
@@ -3205,19 +3389,16 @@ namespace {
 
 uint64_t g_address_wait_tickets = 0;
 
-bool read_wait_word(const Process& proc, uint64_t address, uint64_t size, uint64_t& value) {
-    if (!vm::is_user_range_accessible(proc.address_space, address, static_cast<size_t>(size), false)) {
-        return false;
-    }
-    // The caller's address space is the loaded one, and the kernel lock keeps
-    // the page mapped while it is read. One load of the word's own size, the
-    // same access the user side makes, inside a user-access window (SMAP).
+uint64_t load_wait_word_unchecked(uint64_t address, uint64_t size) {
+    // Caller already verified vm::is_user_range_accessible under the kernel
+    // lock, so the page stays mapped. One aligned atomic load inside a SMAP
+    // user-access window.
     const arch::UserAccess user_access;
     switch (size) {
-        case 1: value = __atomic_load_n(reinterpret_cast<const volatile uint8_t*>(address), __ATOMIC_SEQ_CST); return true;
-        case 2: value = __atomic_load_n(reinterpret_cast<const volatile uint16_t*>(address), __ATOMIC_SEQ_CST); return true;
-        case 4: value = __atomic_load_n(reinterpret_cast<const volatile uint32_t*>(address), __ATOMIC_SEQ_CST); return true;
-        default: value = __atomic_load_n(reinterpret_cast<const volatile uint64_t*>(address), __ATOMIC_SEQ_CST); return true;
+        case 1: return __atomic_load_n(reinterpret_cast<const volatile uint8_t*>(address), __ATOMIC_SEQ_CST);
+        case 2: return __atomic_load_n(reinterpret_cast<const volatile uint16_t*>(address), __ATOMIC_SEQ_CST);
+        case 4: return __atomic_load_n(reinterpret_cast<const volatile uint32_t*>(address), __ATOMIC_SEQ_CST);
+        default: return __atomic_load_n(reinterpret_cast<const volatile uint64_t*>(address), __ATOMIC_SEQ_CST);
     }
 }
 
@@ -3227,35 +3408,63 @@ int wait_on_address(Thread& self, uint64_t address, uint64_t expected, uint64_t 
     if ((size != 1 && size != 2 && size != 4 && size != 8) || (address & (size - 1)) != 0) {
         return negative_error(SX_EINVAL);
     }
-    uint64_t value = 0;
-    if (&self != this_cpu().current || !read_wait_word(*self.process, address, size, value)) {
+    if (&self != this_cpu().current ||
+        !vm::is_user_range_accessible(self.process->address_space, address, static_cast<size_t>(size), false)) {
         return negative_error(SX_EINVAL);
     }
     const uint64_t mask = size == 8 ? ~0ULL : ((1ULL << (size * 8)) - 1);
-    if (value != (expected & mask)) {
-        return negative_error(SX_EAGAIN);
-    }
-    if (timeout_ms == 0) {
-        return negative_error(SX_ETIMEDOUT);
-    }
+    const uint64_t deadline = timeout_ms > 0 ? (process::detail::now_ms() + static_cast<uint64_t>(timeout_ms)) : 0;
 
-    clear_wait_state(self);
-    self.wait_reason = WaitReason::address;
-    self.wait_address = address;
-    self.wait_ticket = ++g_address_wait_tickets;
-    self.wake_deadline_ms = timeout_ms > 0 ? (process::detail::now_ms() + static_cast<uint64_t>(timeout_ms)) : 0;
-    self.state = State::blocked_wait;
-    return kBlockedResult;
+    // Serialize the word check + park against unlocked wake_address() on
+    // g_scheduler_lock so no wake can land between reading the word and
+    // becoming visible in State::blocked_wait.
+    object::Header* retained[process::kMaxWaitHandles] = {};
+    int immediate = 0;
+    bool parked = false;
+    {
+        ScopedSchedulerLock sched_guard;
+        const uint64_t value = load_wait_word_unchecked(address, size);
+        if (value != (expected & mask)) {
+            immediate = negative_error(SX_EAGAIN);
+        } else if (timeout_ms == 0) {
+            immediate = negative_error(SX_ETIMEDOUT);
+        } else {
+            clear_wait_state_locked(self, retained);
+            self.wait_reason = WaitReason::address;
+            self.wait_address = address;
+            self.wait_ticket = ++g_address_wait_tickets;
+            self.wake_deadline_ms = deadline;
+            self.state = State::blocked_wait;
+            parked = true;
+        }
+    }
+    for (auto& object : retained) {
+        object::release(object);
+    }
+    return parked ? kBlockedResult : immediate;
 }
 
 int wake_address(Process& proc, uint64_t address, uint32_t count) {
     uint32_t woken = 0;
+    auto complete_address_waiter_locked = [](Thread& thread) {
+        sync::assert_held(g_scheduler_lock, "process::wake_address");
+        object::Header* unused_retained[process::kMaxWaitHandles] = {};
+        clear_wait_state_locked(thread, unused_retained);
+        thread.context->rax = 0;
+        thread.state = State::ready;
+        process::detail::reset_time_slice(thread);
+        if (!smp::kick_free_core()) {
+            note_woken(thread);
+        }
+    };
+
+    ScopedSchedulerLock sched_guard;
     // Releasing them all needs no order: one pass.
     if (count == SXN_WAKE_ALL) {
         for (Thread& thread : used_thread_slots()) {
             if (thread.state == State::blocked_wait && thread.wait_reason == WaitReason::address &&
                 thread.process == &proc && thread.wait_address == address) {
-                process::detail::complete_blocked_wait(thread, 0);
+                complete_address_waiter_locked(thread);
                 ++woken;
             }
         }
@@ -3275,7 +3484,7 @@ int wake_address(Process& proc, uint64_t address, uint32_t count) {
         if (oldest == nullptr) {
             break;
         }
-        process::detail::complete_blocked_wait(*oldest, 0);
+        complete_address_waiter_locked(*oldest);
         ++woken;
     }
     return static_cast<int>(woken);
@@ -3284,7 +3493,7 @@ int wake_address(Process& proc, uint64_t address, uint32_t count) {
 bool end_other_threads(Thread& self) {
     // Two threads calling exec at once: the one asked to end first loses,
     // and ends on its way out of the call instead of taking the process.
-    if (self.end_requested) {
+    if (__atomic_load_n(&self.end_requested, __ATOMIC_ACQUIRE)) {
         return false;
     }
     bool waiting = false;
@@ -3293,9 +3502,11 @@ bool end_other_threads(Thread& self) {
             thread.state == State::unused || thread.state == State::zombie) {
             continue;
         }
-        // Running elsewhere, or asleep in a syscall: only it can stop itself.
-        if (thread.state == State::running || stopped_in_kernel(thread)) {
-            thread.end_requested = true;
+        // Running elsewhere, leaving its stack, or asleep in a syscall: only it
+        // can stop itself.
+        if (thread.state == State::running || stopped_in_kernel(thread) ||
+            __atomic_load_n(&thread.on_cpu, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&thread.end_requested, true, __ATOMIC_RELEASE);
             smp::kick(thread.cpu);
             waiting = true;
             continue;
@@ -3303,7 +3514,10 @@ bool end_other_threads(Thread& self) {
         // Stopped in user mode, or parked by a syscall that blocked the
         // kBlockedResult way: nothing of it is on any core, so it ends here.
         clear_wait_state(thread);
-        thread.state = State::zombie;
+        {
+            ScopedSchedulerLock sched_guard;
+            thread.state = State::zombie;
+        }
         object::end_thread_object(thread.object, 0);
         process::detail::wake_waiters_for_object(&thread.object->header);
         process::detail::release_thread(thread);
@@ -3520,12 +3734,15 @@ namespace {
 // than its device can wait.
 void wake_storage_waiters() {
     for (Thread& thread : used_thread_slots()) {
-        if (thread.state != State::blocked_wait || thread.wait_reason != WaitReason::storage) {
-            continue;
+        {
+            ScopedSchedulerLock sched_guard;
+            if (thread.state != State::blocked_wait || thread.wait_reason != WaitReason::storage) {
+                continue;
+            }
+            thread.wait_reason = WaitReason::none;
+            thread.state = State::ready;
+            process::detail::reset_time_slice(thread);
         }
-        thread.wait_reason = WaitReason::none;
-        thread.state = State::ready;
-        process::detail::reset_time_slice(thread);
         if (!smp::kick_free_core()) {
             note_woken(thread);
         }
@@ -3617,6 +3834,36 @@ static SavedContext* prepare_user_return(SavedContext* context) {
     return context;
 }
 
+namespace {
+
+// System calls that run without taking the big kernel lock (SMP_ROADMAP.md,
+// phase 5): each touches only core-local state, immutable thread/process ids,
+// Rank::timer (monotonic clock) or Rank::scheduler (wake_address).
+bool try_unlocked_syscall(Thread& caller, subsystem::Id id, SavedContext& context) {
+    const uint64_t number = context.rax;
+    switch (number) {
+        case SXN_SYS_CLOCK:
+            context.rax = timer::monotonic_ns();
+            return true;
+        case SXN_SYS_THREAD_ID:
+            context.rax = caller.tid;
+            return true;
+        case SXN_SYS_SET_THREAD_BASE:
+            context.rax = static_cast<uint64_t>(
+                set_thread_base(caller, static_cast<uint32_t>(context.rdi), context.rsi));
+            return true;
+        case SXN_SYS_WAKE_ADDRESS:
+            context.rax = static_cast<uint64_t>(
+                wake_address(*caller.process, context.rdi, static_cast<uint32_t>(context.rsi)));
+            return true;
+        default:
+            break;
+    }
+    return subsystem::dispatch_unlocked(id, caller, context);
+}
+
+} // namespace
+
 SavedContext* handle_syscall(SavedContext* context) {
     // The system call ABI is defined for 64-bit callers only. From 32-bit code
     // the upper halves of the registers are undefined, so none of them is
@@ -3625,9 +3872,30 @@ SavedContext* handle_syscall(SavedContext* context) {
         context->rax = static_cast<uint64_t>(negative_error(SX_ENOSYS));
         return context;
     }
+
+    // Core-local current thread is written only by this core (IF=0 here), so
+    // converted syscalls can dispatch without ever acquiring the big kernel lock.
     Thread* const caller = this_cpu().current;
     const subsystem::Id id = caller != nullptr ? caller->process->subsystem_id : subsystem::Id::posix;
-    smp::tag_lock_hold(static_cast<uint32_t>(id), static_cast<uint32_t>(context->rax));
+    const uint64_t syscall_number = context->rax;
+    if (caller != nullptr && !caller->process->idle &&
+        try_unlocked_syscall(*caller, id, *context)) {
+        smp::note_unlocked_syscall();
+        const bool need_slow_exit =
+            __atomic_load_n(&caller->process->exit_requested, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&caller->end_requested, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&caller->process->stop_signal, __ATOMIC_ACQUIRE) ||
+            this_cpu().resched_pending;
+        if (!need_slow_exit) {
+            return context;
+        }
+        smp::lock_kernel(smp::Door::syscall);
+        smp::tag_lock_hold(static_cast<uint32_t>(id), static_cast<uint32_t>(syscall_number));
+        return prepare_user_return(finish_user_call(caller, context));
+    }
+
+    smp::lock_kernel(smp::Door::syscall);
+    smp::tag_lock_hold(static_cast<uint32_t>(id), static_cast<uint32_t>(syscall_number));
     if (block::waiting_unlocked()) {
         if (caller != nullptr && !subsystem::runs_without_storage(id, *caller->process, *context)) {
             return park_for_storage(*caller, context);
@@ -3833,7 +4101,7 @@ SavedContext* handle_timer_tick(SavedContext* context) {
 }
 
 SavedContext* handle_reschedule_ipi(SavedContext* context) {
-    this_cpu().kicked = false;
+    __atomic_store_n(&this_cpu().kicked, false, __ATOMIC_RELEASE);
     if (this_cpu().current == nullptr) {
         return context;
     }

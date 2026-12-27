@@ -37,6 +37,11 @@ struct Cpu {
     // free its own kernel stack, which is the one in use until the scheduler
     // switches away; the next pass through the scheduler here frees it.
     process::Thread* retired;
+    // The outgoing thread whose kernel stack this core is still executing on
+    // after choose_next_context() switched `current` to the next thread.
+    // savanxp_kernel_leave() clears `leaving->on_cpu` once %rsp has switched
+    // onto the incoming thread's stack.
+    process::Thread* leaving;
     // Una syscall de este core desperto a otro proceso: la vuelta de esa
     // syscall tiene que entregarle la CPU ya, en vez de esperar al proximo tick.
     bool resched_pending;
@@ -223,6 +228,8 @@ bool inside_kernel(uint32_t index);
 // it next to `timer-stats:`, with the lock held. Silent on one core. What it
 // measures, and how to read it: docs/roadmaps/open/SMP_ROADMAP.md, phase 4.
 void report_lock_stats();
+// Counts a system call that ran without taking the big kernel lock.
+void note_unlocked_syscall();
 
 // Names what the current holder is doing, for the longest hold in the report:
 // handle_syscall() and handle_invalid_opcode() tag each system call with its

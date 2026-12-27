@@ -81,11 +81,17 @@ changes not released yet; each released version has its own file in
   `tools/linux_applets.py` on SxFS v3, which `tools/sxfs_sync.py` now installs without replacing a real file.
 - **Linux programs can create a file exclusively with `O_CREAT | O_EXCL`:** `-EEXIST` when the name exists, a directory
   or a dangling link included, where SSLX refused the flag with `-EINVAL`.
-- **The kernel checks the order its locks are taken in:** every spinlock has a rank, and a core that takes one while
-  holding one of the same or a higher rank panics with `lock order: X taken while holding Y`. Scenario
-  `panic-lock-order` (`POWER_IOC_PANIC_LOCK_ORDER`, SDK 2.1; `panictest --lock-order`). See `include/kernel/lock_rank.hpp`.
-- **`tools/kvm_suite.sh` runs CI's QEMU scenarios, the desktop, both file systems, the panics and `smp-tlb-wait` under
-  KVM** on two and four cores, with one `PASS`, `FAIL` or `NO BOOT` line each. See [`docs/build/DEVELOPING.md`](docs/build/DEVELOPING.md).
+- **The kernel checks the order and ownership of its spinlocks:** every spinlock has a rank, taking one out of order
+  panics with `lock order: X taken while holding Y`, and missing required locks panic with `lock ownership: X not held`.
+  Scenario `panic-lock-order` (`POWER_IOC_PANIC_LOCK_ORDER`, SDK 2.1; `panictest --lock-order`). See `include/kernel/lock_rank.hpp`.
+- **`tools/kvm_suite.sh` runs CI's QEMU scenarios, the desktop, both file systems, the panics, `smp-tlb-wait`,
+  `pthread-test` and `smp-stress` under KVM** on two and four cores, with one `PASS`, `FAIL` or `NO BOOT` line each.
+  See [`docs/build/DEVELOPING.md`](docs/build/DEVELOPING.md).
+- **Scheduler lock, timer leaf lock, first BKL-free syscalls and multi-core concurrency tests (SMP slice 5.4b):**
+  `SXN_SYS_CLOCK`, `SXN_SYS_THREAD_ID`, `SXN_SYS_SET_THREAD_BASE`, `SXN_SYS_WAKE_ADDRESS` and POSIX `getpid`/`uptime_ms`/
+  `monotonic_ns` now run without taking the big kernel lock (`smp-stats:` reports `unlocked=` and `sched-lock`). Adds
+  multi-threaded TSan host test `spinlock-concurrency-test` and SUN race stress scenario `smp-stress`. See
+  [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md#the-slices).
 - **Unmapping kernel pages waits for every other core still inside the kernel with an older TLB** (cores in ring 3,
   asleep, spinning for a lock or waiting for a device do not count), and each entry syncs its TLB at the door. Boot
   self-test line `smp: TLB wait ok`, scenario `smp-tlb-wait`. See [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md), slice 5.4.

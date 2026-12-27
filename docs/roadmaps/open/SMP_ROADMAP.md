@@ -1551,8 +1551,8 @@ counts of the original plan in [phase 4](#phase-4--the-debt-around-the-bkl-and-a
 runs without the kernel lock yet. The first code that does is 5.4's, and the
 rank check is what will catch a 5.4 path that takes them out of order.
 
-**5.4 — the scheduler's lock, and the TLB without the kernel lock. In
-progress; started by decision, like 5.3.** The gate
+**5.4 — the scheduler's lock, and the TLB without the kernel lock. Done
+(2026-12-26); started by decision, like 5.3.** The gate
 to every syscall that can block or wake. The thread table, the ready queue and
 the wait state get one lock; "released after the stack switch" becomes that
 lock's rule. The two TLB syncs move from `lock_kernel()` to the kernel's
@@ -1590,23 +1590,45 @@ IPI phase 3 set aside comes back, against cores that wait with interrupts on.
   scenario `smp-tlb-wait`, now in `tools/kvm_suite.sh`).
   `tools/kvm_suite.sh`: 20 of 20, every boot reached the kernel; under TCG
   `smoke`, `native-test`, `power-smoke` and `power-button-smoke` pass.
-- *The scheduler's lock.* **Paused (2026-12-17).** By itself it buys
-  nothing (it is taken inside the kernel lock, like 5.3's), so it is not
-  done alone: it lands together with 5.5's first syscalls that run without
-  the kernel lock, or when one of the verdict's triggers appears
-  ([verdict](#verdict-not-yet-for-the-split-now-for-storage)), whichever comes
-  first. What it covers, read from the code: each
-  `Thread`'s `state`, `cpu`, `context` and `time_slice`, the wait fields
-  that `clear_wait_state()` resets, `g_schedule_cursor` and
-  `g_thread_bound`, and each `smp::Cpu`'s `current`, `retired`,
-  `resched_pending` and `kicked`. About fifty writes of a thread's state in
-  `process.cpp`, `native_dispatch.cpp`, `pty.cpp` and the three subsystems'
-  dispatchers, and every waker's walk of the thread table. Its rank goes
-  right after the kernel lock: the scheduler prints and allocates (console,
-  heap), and 5.5's objects will take it inside their own lock, so they rank
-  above it then. `choose_next_context()` takes it and the stubs release it
-  after the stack switch, beside the kernel lock. Like 5.3's locks it is
-  taken inside the kernel lock and buys nothing by itself.
+- *The scheduler's lock and first unlocked syscalls.* **Done (2026-12-26).**
+  The syscall door (`x86_64_syscall_entry` / `savanxp_syscall_enter`) no longer
+  takes the big kernel lock unconditionally; it marks the core inside and syncs
+  its TLB (`smp::enter_kernel()`), and `handle_syscall()` takes the big kernel
+  lock only for calls not yet converted. Two new lock ranks land in
+  [`lock_rank.hpp`](../../../include/kernel/lock_rank.hpp): `Rank::scheduler`
+  right after `Rank::kernel` (for `g_scheduler_lock` in `kernel/process.cpp`,
+  reporting via `smp-stats: sched-lock ...`) and `Rank::timer` as the innermost
+  leaf (for `pm_timer_ns()` in `kernel/uacpi_glue.cpp`, making
+  `timer::monotonic_ns()` safe from `klog`, the scheduler and unlocked clock
+  calls). `sync::assert_held()` / `lock_rank::assert_held()` check lock
+  ownership at runtime on leaf and scheduler helpers and format violations on
+  the stack straight into `panic()` so they cannot deadlock on `g_console_lock`.
+  Rather than holding `g_scheduler_lock` across `finish_user_call()`,
+  `prepare_user_return()` and `release_thread()` (whose kernel-stack unmap
+  waits for kernel TLBs and forbids holding any lock other than the kernel
+  lock), each thread carries `Thread::on_cpu` and each core carries
+  `smp::Cpu::leaving`: `switch_to_thread_locked()` keeps `on_cpu` set on the
+  outgoing stack owner until `savanxp_kernel_leave()` clears it in
+  `process::finish_context_switch()` after `%rsp` has left the old stack, while
+  `runnable_here()` skips any thread active on another core or leaving this one.
+  First syscalls running without the big kernel lock (counted by `unlocked=` in
+  `smp-stats:`): `SXN_SYS_CLOCK`, `SXN_SYS_THREAD_ID`, `SXN_SYS_SET_THREAD_BASE`,
+  `SXN_SYS_WAKE_ADDRESS` (serialized against `wait_on_address()` and
+  `wake_wait_timeouts()` on `g_scheduler_lock` alone), and POSIX
+  `SAVANXP_SYS_GETPID`, `SAVANXP_SYS_UPTIME_MS` and `SAVANXP_SYS_MONOTONIC_NS`
+  through `subsystem::register_unlocked_dispatcher`.
+  Concurrency verification added alongside the slice: multi-threaded host TSan
+  test `spinlock-concurrency-test` (6 threads hammering `sync::SpinLock`,
+  `physical_memory` and `klog`), SUN multi-core race stress test `smp-stress`
+  (`sdk/smpstress/main.c`: 5.2 storage/close/spawn-in races, 5.4a TLB/sections,
+  `wait_address` lost-wake, concurrent pipes/events, thread/klog churn, and
+  unlocked syscalls vs BKL contenders), and both `pthread-test` and `smp-stress`
+  added to `tools/kvm_suite.sh`.
+  Measured on 2026-12-26 (Ryzen 5 1600, KVM): `tools/kvm_suite.sh` 24 of 24
+  passed (12 scenarios × 2 and 4 cores, zero NO BOOTs); 4-core `native-test`
+  logged `unlocked=832396` in one 2 s window with `sched-lock acq=90273
+  contended=11% wait=0% (max 19 us) held=1% (max 23 us)`; 4-core `smoke` logged
+  `unlocked=166608`–`262381`; 4-core `smp-stress` passed in 498 ms.
 
 **5.5 — objects.** Handle tables per process; pipes, ports, events and
 sections per object. The wakers are the hard part: a waker that completes a
@@ -1672,14 +1694,16 @@ being blind to every race introduced. Phases 0-3 need `--smp` variants:
   serializes far more than real hardware does, so a clean TCG run is weak
   evidence. A KVM run (`--accel kvm`) is where memory-ordering bugs surface.
 - **The KVM run is routine since 2026-12-12:** `tools/kvm_suite.sh` runs CI's
-  four scenarios, `taskbar-smoke`, `sxfs-smoke`, `sxfs3-smoke`, `panic-smoke`
-  and `panic-lock-order` under KVM on two and on four cores, one line each
-  (`PASS`, `FAIL`, or `NO BOOT`, tried once more). Every slice of the split
-  runs it before it lands, and its result goes into the slice's entry here.
-  It is a local script, not a CI job: CI's job runs in a container that is
-  not given `/dev/kvm`. First run, on aa80e344 (the rank check), the Ryzen 5
-  1600 host lightly loaded: 18 of 18 passed, and every boot reached the
-  kernel.
+  four scenarios, `taskbar-smoke`, `sxfs-smoke`, `sxfs3-smoke`, `panic-smoke`,
+  `panic-lock-order`, `smp-tlb-wait`, `pthread-test` and `smp-stress` under KVM
+  on two and on four cores, one line each (`PASS`, `FAIL`, or `NO BOOT`, tried
+  once more). Every slice of the split runs it before it lands, and its result
+  goes into the slice's entry here. It is a local script, not a CI job: CI's
+  job runs in a container that is not given `/dev/kvm`. First run, on aa80e344
+  (the rank check), the Ryzen 5 1600 host lightly loaded: 18 of 18 passed, and
+  every boot reached the kernel. On 2026-12-26 (slice 5.4b + first unlocked
+  syscalls), 24 of 24 passed, plus the multi-threaded host TSan test
+  `spinlock-concurrency-test` in `./build.sh test`.
 - `panic-smoke` panics the kernel with every core running and fails unless the
   others acknowledge the stop. **Added in phase 4.**
 

@@ -1,0 +1,882 @@
+/*
+ * smpstress: multi-core SUN concurrency and race stress test.
+ *
+ * Built as an external SUN program (EI_OSABI=0x53):
+ *   ./tools/build-user.sh --source sdk/smpstress --name smpstress --native
+ *
+ * Runs headless from init:
+ *   ./build.sh smoke smp-stress
+ *   ./build.sh smoke --accel kvm --smp 4 --scenario smp-stress
+ *
+ * Exercises concurrent multi-core kernel paths as the big kernel lock is
+ * dismantled (docs/roadmaps/open/SMP_ROADMAP.md, phase 5):
+ *   1. Slice 5.2 storage: concurrent 64 KiB unlocked disk reads, writeback
+ *      writes/flushes, sibling handle close-while-reading, and spawn-with-cwd
+ *      lookups while reads own storage.
+ *   2. Slice 5.4a TLB & views: concurrent section creation, mapping,
+ *      protection changes, unmapping and deferred view reclamation across
+ *      threads sharing an address space.
+ *   3. Slice 5.4b/5.5 wait/wake: tight wait_address/wake_address ping-pong
+ *      to catch lost wakes across cores.
+ *   4. Slice 5.5 IPC objects: concurrent multi-pair pipe streaming with
+ *      integrity and EOF checks alongside event/wait_many storms.
+ *   5. Scheduler & leaf locks: rapid thread create/join churn combined with
+ *      concurrent heap allocations and klog reads.
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "abi/savanxp_native_abi.h"
+#include "sxn/sxn.h"
+
+#define SMP_STACK_BYTES (64u * 1024u)
+#define SMP_CHILD_NOOP_EXIT 77
+
+static volatile int32_t g_failures = 0;
+
+static void log_line(const char* text) {
+    (void)sxn_log(text);
+}
+
+static void check_at(int ok, int line, const char* what) {
+    char message[160];
+
+    if (ok) {
+        return;
+    }
+    __atomic_fetch_add(&g_failures, 1, __ATOMIC_SEQ_CST);
+    snprintf(message, sizeof(message), "smpstress: FAIL line %d: %s", line, what);
+    log_line(message);
+}
+
+#define CHECK(cond, what) check_at((cond) != 0, __LINE__, (what))
+
+static void* alloc_thread_stack(uint64_t* base_out) {
+    long section = sxn_section_create(SMP_STACK_BYTES, SXN_SECTION_READ | SXN_SECTION_WRITE);
+    long base;
+
+    if (section < 0) {
+        return 0;
+    }
+    base = sxn_map_view(section, SXN_SECTION_READ | SXN_SECTION_WRITE);
+    (void)sxn_close(section);
+    if (base <= 0) {
+        return 0;
+    }
+    *base_out = (uint64_t)base;
+    return (void*)(base + (long)SMP_STACK_BYTES);
+}
+
+static void free_thread_stack(uint64_t base) {
+    if (base != 0) {
+        (void)sxn_unmap_view(base);
+    }
+}
+
+static void spin_wait_go(volatile uint32_t* go) {
+    while (__atomic_load_n(go, __ATOMIC_ACQUIRE) == 0u) {
+        __asm__ volatile("pause" ::: "memory");
+    }
+}
+
+/* --- Phase 1: 5.2 storage unlocked-read, writeback, close-race, spawn-in -- */
+
+#define STORAGE_SRC_PATH "/tmp/smpstress_src.bin"
+#define STORAGE_SRC_SIZE (256u * 1024u)
+#define STORAGE_CHUNK_SIZE (64u * 1024u)
+#define STORAGE_READ_ROUNDS 24u
+#define STORAGE_WRITE_ROUNDS 12u
+#define STORAGE_CLOSE_ROUNDS 80u
+#define STORAGE_SPAWN_ROUNDS 10u
+
+static uint8_t g_storage_expected[STORAGE_CHUNK_SIZE];
+static uint8_t g_storage_read_buf[STORAGE_CHUNK_SIZE];
+static uint8_t g_storage_write_buf[32u * 1024u];
+static uint8_t g_storage_verify_buf[32u * 1024u];
+static uint8_t g_close_race_buf[4096];
+
+static volatile uint32_t g_storage_go = 0;
+static volatile uint32_t g_storage_stop = 0;
+static volatile int32_t g_raced_handle = -1;
+static volatile uint32_t g_close_racer_reads = 0;
+
+static uint8_t storage_pattern_byte(uint32_t offset) {
+    return (uint8_t)(((offset * 31u) ^ (offset >> 7) ^ 0x5au) & 0xffu);
+}
+
+static int verify_storage_range(const uint8_t* data, uint32_t offset, uint32_t length) {
+    uint32_t i;
+
+    for (i = 0; i < length; ++i) {
+        if (data[i] != storage_pattern_byte(offset + i)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void storage_reader_thread(void* arg) {
+    long handle;
+    uint32_t round;
+
+    (void)arg;
+    spin_wait_go(&g_storage_go);
+    handle = sxn_open_file(STORAGE_SRC_PATH, SXN_FILE_READ);
+    CHECK(handle >= 0, "storage reader open");
+    if (handle >= 0) {
+        for (round = 0; round < STORAGE_READ_ROUNDS; ++round) {
+            uint32_t off;
+            for (off = 0; off < STORAGE_SRC_SIZE; off += STORAGE_CHUNK_SIZE) {
+                long got = sxn_read_at(handle, g_storage_read_buf, STORAGE_CHUNK_SIZE, off);
+                CHECK(got == (long)STORAGE_CHUNK_SIZE, "storage bulk read_at length");
+                if (got == (long)STORAGE_CHUNK_SIZE) {
+                    CHECK(verify_storage_range(g_storage_read_buf, off, STORAGE_CHUNK_SIZE),
+                          "storage bulk read_at content");
+                }
+            }
+        }
+        (void)sxn_close(handle);
+    }
+    sxn_thread_exit(0);
+}
+
+static void storage_writer_thread(void* arg) {
+    uint32_t round;
+    char path[64];
+
+    (void)arg;
+    spin_wait_go(&g_storage_go);
+    for (round = 0; round < STORAGE_WRITE_ROUNDS; ++round) {
+        uint32_t slot = round & 3u;
+        uint8_t tag = (uint8_t)(0x30u + round);
+        long fd;
+        long got;
+        uint32_t i;
+
+        snprintf(path, sizeof(path), "/tmp/smpstress_w%u.bin", (unsigned)slot);
+        memset(g_storage_write_buf, tag, sizeof(g_storage_write_buf));
+        fd = sxn_create_file(path, SXN_CREATE_ALWAYS);
+        CHECK(fd >= 0, "storage writer create");
+        if (fd < 0) {
+            continue;
+        }
+        CHECK(sxn_write(fd, g_storage_write_buf, sizeof(g_storage_write_buf)) == (long)sizeof(g_storage_write_buf),
+              "storage writer write");
+        CHECK(sxn_flush_file(fd) == 0, "storage writer flush");
+        (void)sxn_close(fd);
+
+        fd = sxn_open_file(path, SXN_FILE_READ);
+        CHECK(fd >= 0, "storage writer reopen");
+        if (fd >= 0) {
+            got = sxn_read_at(fd, g_storage_verify_buf, sizeof(g_storage_verify_buf), 0);
+            CHECK(got == (long)sizeof(g_storage_verify_buf), "storage writer verify read");
+            if (got == (long)sizeof(g_storage_verify_buf)) {
+                int ok = 1;
+                for (i = 0; i < sizeof(g_storage_verify_buf); i += 64u) {
+                    if (g_storage_verify_buf[i] != tag) {
+                        ok = 0;
+                        break;
+                    }
+                }
+                CHECK(ok, "storage writer verify bytes");
+            }
+            (void)sxn_close(fd);
+        }
+    }
+    sxn_thread_exit(0);
+}
+
+static void storage_closer_thread(void* arg) {
+    uint32_t round;
+
+    (void)arg;
+    spin_wait_go(&g_storage_go);
+    for (round = 0; round < STORAGE_CLOSE_ROUNDS; ++round) {
+        long fd = sxn_open_file(STORAGE_SRC_PATH, SXN_FILE_READ);
+        long dup;
+        int32_t old;
+        uint32_t spin;
+
+        CHECK(fd >= 0, "close racer open");
+        if (fd < 0) {
+            continue;
+        }
+        dup = sxn_duplicate(fd);
+        CHECK(dup >= 0, "close racer duplicate");
+        (void)sxn_close(fd);
+        if (dup < 0) {
+            continue;
+        }
+        __atomic_store_n(&g_raced_handle, (int32_t)dup, __ATOMIC_RELEASE);
+        for (spin = 0; spin < 200u; ++spin) {
+            __asm__ volatile("pause" ::: "memory");
+        }
+        old = __atomic_exchange_n(&g_raced_handle, -1, __ATOMIC_ACQ_REL);
+        if (old >= 0) {
+            (void)sxn_close(old);
+        }
+    }
+    __atomic_store_n(&g_storage_stop, 1u, __ATOMIC_RELEASE);
+    sxn_thread_exit(0);
+}
+
+static void storage_close_reader_thread(void* arg) {
+    (void)arg;
+    spin_wait_go(&g_storage_go);
+    while (__atomic_load_n(&g_storage_stop, __ATOMIC_ACQUIRE) == 0u) {
+        int32_t fd = __atomic_load_n(&g_raced_handle, __ATOMIC_ACQUIRE);
+        long got;
+
+        if (fd < 0) {
+            __asm__ volatile("pause" ::: "memory");
+            continue;
+        }
+        got = sxn_read_at(fd, g_close_race_buf, sizeof(g_close_race_buf), 0);
+        if (got > 0) {
+            CHECK(got == (long)sizeof(g_close_race_buf), "close racer read full chunk");
+            CHECK(verify_storage_range(g_close_race_buf, 0, (uint32_t)got), "close racer read integrity");
+            __atomic_fetch_add(&g_close_racer_reads, 1u, __ATOMIC_RELAXED);
+        } else {
+            /* Concurrent close may invalidate the handle or recycle it while
+             * the sibling closes it; EBADF (or ESPIPE if reused briefly by a
+             * pipe in another phase) is expected, never a crash or corruption. */
+            CHECK(got == -SAVANXP_EBADF, "close racer expected EBADF on closed handle");
+        }
+    }
+    sxn_thread_exit(0);
+}
+
+static void test_storage_5_2(const char* self_path) {
+    long fd;
+    uint32_t off;
+    uint32_t i;
+    uint64_t stacks[4] = {0, 0, 0, 0};
+    int32_t threads[4] = {-1, -1, -1, -1};
+    void (*entries[4])(void*) = {
+        storage_reader_thread,
+        storage_writer_thread,
+        storage_closer_thread,
+        storage_close_reader_thread,
+    };
+
+    log_line("smpstress: phase 1 (storage 5.2 concurrency)");
+
+    /* Create the 256 KiB read fixture. */
+    fd = sxn_create_file(STORAGE_SRC_PATH, SXN_CREATE_ALWAYS);
+    CHECK(fd >= 0, "create storage source");
+    if (fd < 0) {
+        return;
+    }
+    for (off = 0; off < STORAGE_SRC_SIZE; off += STORAGE_CHUNK_SIZE) {
+        for (i = 0; i < STORAGE_CHUNK_SIZE; ++i) {
+            g_storage_expected[i] = storage_pattern_byte(off + i);
+        }
+        CHECK(sxn_write(fd, g_storage_expected, STORAGE_CHUNK_SIZE) == (long)STORAGE_CHUNK_SIZE,
+              "write storage source chunk");
+    }
+    CHECK(sxn_flush_file(fd) == 0, "flush storage source");
+    (void)sxn_close(fd);
+
+    __atomic_store_n(&g_storage_go, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_storage_stop, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_raced_handle, -1, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_close_racer_reads, 0u, __ATOMIC_RELAXED);
+
+    for (i = 0; i < 4u; ++i) {
+        void* sp = alloc_thread_stack(&stacks[i]);
+        CHECK(sp != 0, "storage thread stack");
+        if (sp != 0) {
+            threads[i] = (int32_t)sxn_thread_create(entries[i], 0, sp, 0);
+            CHECK(threads[i] >= 0, "storage thread create");
+        }
+    }
+    __atomic_store_n(&g_storage_go, 1u, __ATOMIC_RELEASE);
+
+    /* Main thread concurrently exercises sxn_spawn_ex_in while unlocked reads run. */
+    for (i = 0; i < STORAGE_SPAWN_ROUNDS; ++i) {
+        char* child_argv[3];
+        struct sxn_spawn_request req;
+        long pid;
+        int status = -1;
+
+        child_argv[0] = (char*)self_path;
+        child_argv[1] = (char*)"child-noop";
+        child_argv[2] = 0;
+        sxn_spawn_request_init(&req, self_path, child_argv, 2);
+        pid = sxn_spawn_ex_in(&req, "/tmp");
+        CHECK(pid > 0, "storage spawn_ex_in");
+        if (pid > 0) {
+            CHECK(sxn_waitpid(pid, &status) == pid, "storage spawn waitpid");
+            CHECK(status == SMP_CHILD_NOOP_EXIT, "storage spawn child status");
+        }
+    }
+
+    for (i = 0; i < 4u; ++i) {
+        if (threads[i] >= 0) {
+            CHECK(sxn_wait_one(threads[i], 60000) == 0, "storage thread join");
+            (void)sxn_close(threads[i]);
+        }
+        free_thread_stack(stacks[i]);
+    }
+
+    (void)sxn_delete_path(STORAGE_SRC_PATH);
+    for (i = 0; i < 4u; ++i) {
+        char path[64];
+        snprintf(path, sizeof(path), "/tmp/smpstress_w%u.bin", (unsigned)i);
+        (void)sxn_delete_path(path);
+    }
+}
+
+/* --- Phase 2: 5.4a TLB & section view concurrency ------------------------- */
+
+#define TLB_THREADS 4u
+#define TLB_ROUNDS 60u
+#define TLB_VIEW_BYTES 8192u
+
+static volatile uint32_t g_tlb_go = 0;
+
+static void tlb_worker_thread(void* arg) {
+    uint32_t id = (uint32_t)(uintptr_t)arg;
+    uint32_t round;
+
+    spin_wait_go(&g_tlb_go);
+    for (round = 0; round < TLB_ROUNDS; ++round) {
+        long sec = sxn_section_create(TLB_VIEW_BYTES, SXN_SECTION_READ | SXN_SECTION_WRITE);
+        long base;
+        volatile uint64_t* words;
+        uint64_t seed = ((uint64_t)(id + 1u) << 40) | ((uint64_t)round << 16) | 0x9e37u;
+        uint32_t w;
+
+        CHECK(sec >= 0, "tlb section create");
+        if (sec < 0) {
+            continue;
+        }
+        base = sxn_map_view(sec, SXN_SECTION_READ | SXN_SECTION_WRITE);
+        CHECK(base > 0, "tlb map view");
+        if (base <= 0) {
+            (void)sxn_close(sec);
+            continue;
+        }
+        words = (volatile uint64_t*)(uintptr_t)base;
+        for (w = 0; w < TLB_VIEW_BYTES / sizeof(uint64_t); ++w) {
+            words[w] = seed ^ (uint64_t)w;
+        }
+        CHECK(sxn_protect_view((uint64_t)base, SXN_SECTION_READ) == 0, "tlb protect read-only");
+        for (w = 0; w < TLB_VIEW_BYTES / sizeof(uint64_t); w += 16u) {
+            if (words[w] != (seed ^ (uint64_t)w)) {
+                CHECK(0, "tlb read-only verify mismatch");
+                break;
+            }
+        }
+        CHECK(sxn_protect_view((uint64_t)base, SXN_SECTION_READ | SXN_SECTION_WRITE) == 0,
+              "tlb protect read-write");
+        for (w = 0; w < TLB_VIEW_BYTES / sizeof(uint64_t); w += 16u) {
+            words[w] = ~(seed ^ (uint64_t)w);
+        }
+        for (w = 0; w < TLB_VIEW_BYTES / sizeof(uint64_t); w += 16u) {
+            if (words[w] != ~(seed ^ (uint64_t)w)) {
+                CHECK(0, "tlb inverted verify mismatch");
+                break;
+            }
+        }
+        CHECK(sxn_unmap_view((uint64_t)base) == 0, "tlb unmap view");
+        CHECK(sxn_close(sec) == 0, "tlb close section");
+    }
+    sxn_thread_exit(0);
+}
+
+static void test_tlb_sections_5_4(void) {
+    uint64_t stacks[TLB_THREADS] = {0};
+    int32_t threads[TLB_THREADS] = {-1, -1, -1, -1};
+    uint32_t i;
+
+    log_line("smpstress: phase 2 (TLB & section views)");
+    __atomic_store_n(&g_tlb_go, 0u, __ATOMIC_RELAXED);
+    for (i = 0; i < TLB_THREADS; ++i) {
+        void* sp = alloc_thread_stack(&stacks[i]);
+        CHECK(sp != 0, "tlb thread stack");
+        if (sp != 0) {
+            threads[i] = (int32_t)sxn_thread_create(tlb_worker_thread, (void*)(uintptr_t)i, sp, 0);
+            CHECK(threads[i] >= 0, "tlb thread create");
+        }
+    }
+    __atomic_store_n(&g_tlb_go, 1u, __ATOMIC_RELEASE);
+    for (i = 0; i < TLB_THREADS; ++i) {
+        if (threads[i] >= 0) {
+            CHECK(sxn_wait_one(threads[i], 60000) == 0, "tlb thread join");
+            (void)sxn_close(threads[i]);
+        }
+        free_thread_stack(stacks[i]);
+    }
+}
+
+/* --- Phase 3: wait_address / wake_address lost-wake stress ---------------- */
+
+#define WA_PAIRS 2u
+#define WA_ROUNDS 1000u
+
+struct WaitAddressPair {
+    volatile uint32_t turn;
+    volatile uint32_t go;
+};
+
+static struct WaitAddressPair g_wa_pairs[WA_PAIRS];
+
+static void wa_producer_thread(void* arg) {
+    struct WaitAddressPair* pair = (struct WaitAddressPair*)arg;
+    uint32_t round;
+
+    spin_wait_go(&pair->go);
+    for (round = 0; round < WA_ROUNDS; ++round) {
+        uint32_t odd = round * 2u + 1u;
+        uint32_t next_even = odd + 1u;
+
+        __atomic_store_n(&pair->turn, odd, __ATOMIC_SEQ_CST);
+        (void)sxn_wake_address(&pair->turn, 1u);
+        while (__atomic_load_n(&pair->turn, __ATOMIC_SEQ_CST) == odd) {
+            long r = sxn_wait_address(&pair->turn, odd, sizeof(uint32_t), 10000);
+            if (r == -SAVANXP_ETIMEDOUT) {
+                CHECK(0, "wait_address producer lost wake");
+                sxn_thread_exit(1);
+            }
+            CHECK(r == 0 || r == -SAVANXP_EAGAIN, "wait_address producer result");
+        }
+        CHECK(__atomic_load_n(&pair->turn, __ATOMIC_SEQ_CST) == next_even, "wait_address producer turn value");
+    }
+    sxn_thread_exit(0);
+}
+
+static void wa_consumer_thread(void* arg) {
+    struct WaitAddressPair* pair = (struct WaitAddressPair*)arg;
+    uint32_t round;
+
+    spin_wait_go(&pair->go);
+    for (round = 0; round < WA_ROUNDS; ++round) {
+        uint32_t even = round * 2u;
+        uint32_t odd = even + 1u;
+        uint32_t next_even = even + 2u;
+
+        while (__atomic_load_n(&pair->turn, __ATOMIC_SEQ_CST) == even) {
+            long r = sxn_wait_address(&pair->turn, even, sizeof(uint32_t), 10000);
+            if (r == -SAVANXP_ETIMEDOUT) {
+                CHECK(0, "wait_address consumer lost wake");
+                sxn_thread_exit(1);
+            }
+            CHECK(r == 0 || r == -SAVANXP_EAGAIN, "wait_address consumer result");
+        }
+        CHECK(__atomic_load_n(&pair->turn, __ATOMIC_SEQ_CST) == odd, "wait_address consumer turn value");
+        __atomic_store_n(&pair->turn, next_even, __ATOMIC_SEQ_CST);
+        (void)sxn_wake_address(&pair->turn, 1u);
+    }
+    sxn_thread_exit(0);
+}
+
+static void test_wait_address_lost_wake(void) {
+    uint64_t stacks[WA_PAIRS * 2u] = {0};
+    int32_t threads[WA_PAIRS * 2u] = {-1, -1, -1, -1};
+    uint32_t p;
+    uint32_t i;
+
+    log_line("smpstress: phase 3 (wait_address lost-wake)");
+    for (p = 0; p < WA_PAIRS; ++p) {
+        void* sp0 = alloc_thread_stack(&stacks[p * 2u]);
+        void* sp1 = alloc_thread_stack(&stacks[p * 2u + 1u]);
+        g_wa_pairs[p].turn = 0;
+        g_wa_pairs[p].go = 0;
+        CHECK(sp0 != 0 && sp1 != 0, "wa thread stacks");
+        if (sp0 != 0 && sp1 != 0) {
+            threads[p * 2u] = (int32_t)sxn_thread_create(wa_producer_thread, &g_wa_pairs[p], sp0, 0);
+            threads[p * 2u + 1u] = (int32_t)sxn_thread_create(wa_consumer_thread, &g_wa_pairs[p], sp1, 0);
+            CHECK(threads[p * 2u] >= 0 && threads[p * 2u + 1u] >= 0, "wa thread create");
+        }
+    }
+    for (p = 0; p < WA_PAIRS; ++p) {
+        __atomic_store_n(&g_wa_pairs[p].go, 1u, __ATOMIC_RELEASE);
+    }
+    for (i = 0; i < WA_PAIRS * 2u; ++i) {
+        if (threads[i] >= 0) {
+            CHECK(sxn_wait_one(threads[i], 60000) == 0, "wa thread join");
+            (void)sxn_close(threads[i]);
+        }
+        free_thread_stack(stacks[i]);
+    }
+}
+
+/* --- Phase 4: pipes + events + wait_many concurrency ---------------------- */
+
+#define PIPE_PAIRS 2u
+#define PIPE_PACKETS 200u
+#define PIPE_PACKET_WORDS 32u /* 128 bytes */
+#define EVENT_ROUNDS 250u
+
+struct PipeStressPair {
+    int32_t read_fd;
+    int32_t write_fd;
+    uint32_t id;
+    volatile uint32_t go;
+};
+
+static struct PipeStressPair g_pipe_pairs[PIPE_PAIRS];
+static int32_t g_stress_events[4] = {-1, -1, -1, -1};
+static volatile uint32_t g_event_go = 0;
+
+static void pipe_writer_thread(void* arg) {
+    struct PipeStressPair* pair = (struct PipeStressPair*)arg;
+    uint32_t packet[PIPE_PACKET_WORDS];
+    uint32_t seq;
+
+    spin_wait_go(&pair->go);
+    for (seq = 0; seq < PIPE_PACKETS; ++seq) {
+        uint32_t x = 0;
+        uint32_t w;
+        const uint8_t* ptr = (const uint8_t*)packet;
+        size_t sent = 0;
+
+        packet[0] = (pair->id << 24) | seq;
+        for (w = 1; w + 1u < PIPE_PACKET_WORDS; ++w) {
+            packet[w] = (seq * 2654435761u) ^ (w * 0x9e3779b9u) ^ pair->id;
+            x ^= packet[w];
+        }
+        packet[PIPE_PACKET_WORDS - 1u] = x ^ packet[0];
+
+        while (sent < sizeof(packet)) {
+            long r = sxn_write(pair->write_fd, ptr + sent, sizeof(packet) - sent);
+            CHECK(r > 0, "pipe writer write");
+            if (r <= 0) {
+                break;
+            }
+            sent += (size_t)r;
+        }
+    }
+    CHECK(sxn_close(pair->write_fd) == 0, "pipe writer close");
+    sxn_thread_exit(0);
+}
+
+static void pipe_reader_thread(void* arg) {
+    struct PipeStressPair* pair = (struct PipeStressPair*)arg;
+    uint32_t packet[PIPE_PACKET_WORDS];
+    uint32_t seq;
+
+    spin_wait_go(&pair->go);
+    for (seq = 0; seq < PIPE_PACKETS; ++seq) {
+        uint8_t* ptr = (uint8_t*)packet;
+        size_t got = 0;
+        uint32_t x = 0;
+        uint32_t w;
+
+        while (got < sizeof(packet)) {
+            long r = sxn_read(pair->read_fd, ptr + got, sizeof(packet) - got);
+            CHECK(r > 0, "pipe reader read");
+            if (r <= 0) {
+                sxn_thread_exit(1);
+            }
+            got += (size_t)r;
+        }
+        CHECK(packet[0] == ((pair->id << 24) | seq), "pipe reader packet sequence");
+        for (w = 1; w + 1u < PIPE_PACKET_WORDS; ++w) {
+            x ^= packet[w];
+        }
+        CHECK(packet[PIPE_PACKET_WORDS - 1u] == (x ^ packet[0]), "pipe reader packet checksum");
+    }
+    {
+        uint8_t extra = 0;
+        CHECK(sxn_read(pair->read_fd, &extra, 1) == 0, "pipe reader EOF after writer close");
+    }
+    CHECK(sxn_close(pair->read_fd) == 0, "pipe reader close");
+    sxn_thread_exit(0);
+}
+
+static void event_signaler_thread(void* arg) {
+    uint32_t round;
+
+    (void)arg;
+    spin_wait_go(&g_event_go);
+    for (round = 0; round < EVENT_ROUNDS; ++round) {
+        uint32_t idx = round & 3u;
+        CHECK(sxn_event_set(g_stress_events[idx]) == 0, "event signaler set");
+        /* Hand off briefly so the waiter consumes auto-reset signals. */
+        if ((round & 7u) == 0u) {
+            (void)sxn_wait_one(g_stress_events[idx], 0);
+        }
+    }
+    sxn_thread_exit(0);
+}
+
+static void event_waiter_thread(void* arg) {
+    uint32_t seen = 0;
+    uint32_t round;
+
+    (void)arg;
+    spin_wait_go(&g_event_go);
+    for (round = 0; round < EVENT_ROUNDS / 2u; ++round) {
+        long idx = sxn_wait_many(g_stress_events, 4u, 5000);
+        if (idx >= 0 && idx < 4) {
+            ++seen;
+        } else if (idx == -SAVANXP_ETIMEDOUT) {
+            break;
+        } else {
+            CHECK(0, "event waiter wait_many error");
+            break;
+        }
+    }
+    CHECK(seen > 0u, "event waiter observed signaled events");
+    sxn_thread_exit(0);
+}
+
+static void test_pipes_and_events_5_5(void) {
+    uint64_t stacks[6] = {0};
+    int32_t threads[6] = {-1, -1, -1, -1, -1, -1};
+    uint32_t p;
+    uint32_t i;
+
+    log_line("smpstress: phase 4 (pipes & events)");
+    for (p = 0; p < PIPE_PAIRS; ++p) {
+        int32_t fds[2] = {-1, -1};
+        void* sp0 = alloc_thread_stack(&stacks[p * 2u]);
+        void* sp1 = alloc_thread_stack(&stacks[p * 2u + 1u]);
+
+        CHECK(sxn_pipe_create(fds) == 0, "pipe create");
+        g_pipe_pairs[p].read_fd = fds[0];
+        g_pipe_pairs[p].write_fd = fds[1];
+        g_pipe_pairs[p].id = p + 1u;
+        g_pipe_pairs[p].go = 0;
+        CHECK(sp0 != 0 && sp1 != 0, "pipe thread stacks");
+        if (fds[0] >= 0 && fds[1] >= 0 && sp0 != 0 && sp1 != 0) {
+            threads[p * 2u] = (int32_t)sxn_thread_create(pipe_writer_thread, &g_pipe_pairs[p], sp0, 0);
+            threads[p * 2u + 1u] = (int32_t)sxn_thread_create(pipe_reader_thread, &g_pipe_pairs[p], sp1, 0);
+            CHECK(threads[p * 2u] >= 0 && threads[p * 2u + 1u] >= 0, "pipe thread create");
+        }
+    }
+
+    __atomic_store_n(&g_event_go, 0u, __ATOMIC_RELAXED);
+    for (i = 0; i < 4u; ++i) {
+        g_stress_events[i] = (int32_t)sxn_event_create(0u);
+        CHECK(g_stress_events[i] >= 0, "event create");
+    }
+    {
+        void* sp4 = alloc_thread_stack(&stacks[4]);
+        void* sp5 = alloc_thread_stack(&stacks[5]);
+        CHECK(sp4 != 0 && sp5 != 0, "event thread stacks");
+        if (sp4 != 0 && sp5 != 0) {
+            threads[4] = (int32_t)sxn_thread_create(event_signaler_thread, 0, sp4, 0);
+            threads[5] = (int32_t)sxn_thread_create(event_waiter_thread, 0, sp5, 0);
+            CHECK(threads[4] >= 0 && threads[5] >= 0, "event thread create");
+        }
+    }
+
+    for (p = 0; p < PIPE_PAIRS; ++p) {
+        __atomic_store_n(&g_pipe_pairs[p].go, 1u, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&g_event_go, 1u, __ATOMIC_RELEASE);
+
+    for (i = 0; i < 6u; ++i) {
+        if (threads[i] >= 0) {
+            CHECK(sxn_wait_one(threads[i], 60000) == 0, "pipe/event thread join");
+            (void)sxn_close(threads[i]);
+        }
+        free_thread_stack(stacks[i]);
+    }
+    for (i = 0; i < 4u; ++i) {
+        if (g_stress_events[i] >= 0) {
+            (void)sxn_close(g_stress_events[i]);
+            g_stress_events[i] = -1;
+        }
+    }
+}
+
+/* --- Phase 5: thread lifecycle churn + heap + klog ------------------------ */
+
+#define CHURN_WAVES 12u
+#define CHURN_THREADS 4u
+
+static void churn_worker_thread(void* arg) {
+    uint32_t code = (uint32_t)(uintptr_t)arg;
+    uint32_t tid = sxn_thread_current_id();
+    struct sxn_log_record rec;
+    uint32_t i;
+
+    CHECK(tid != 0u, "churn thread id nonzero");
+    for (i = 0; i < 16u; ++i) {
+        size_t sz = 64u + ((code + i) & 15u) * 128u;
+        uint8_t* p = (uint8_t*)malloc(sz);
+        CHECK(p != 0, "churn malloc");
+        if (p != 0) {
+            memset(p, (int)(code & 0xffu), sz);
+            CHECK(p[0] == (uint8_t)(code & 0xffu) && p[sz - 1u] == (uint8_t)(code & 0xffu),
+                  "churn malloc bytes");
+            free(p);
+        }
+    }
+    CHECK(sxn_log_read(1u, &rec, 1u) >= 0, "churn klog read");
+    sxn_thread_exit((int)code);
+}
+
+static void test_thread_churn_and_klog(void) {
+    uint32_t wave;
+
+    log_line("smpstress: phase 5 (thread churn & klog)");
+    for (wave = 0; wave < CHURN_WAVES; ++wave) {
+        uint64_t stacks[CHURN_THREADS] = {0};
+        int32_t threads[CHURN_THREADS] = {-1, -1, -1, -1};
+        uint32_t i;
+
+        for (i = 0; i < CHURN_THREADS; ++i) {
+            uint32_t code = 50u + wave * CHURN_THREADS + i;
+            void* sp = alloc_thread_stack(&stacks[i]);
+            CHECK(sp != 0, "churn thread stack");
+            if (sp != 0) {
+                threads[i] = (int32_t)sxn_thread_create(churn_worker_thread, (void*)(uintptr_t)code, sp, 0);
+                CHECK(threads[i] >= 0, "churn thread create");
+            }
+        }
+        for (i = 0; i < CHURN_THREADS; ++i) {
+            int32_t got_code = -1;
+            uint32_t expected = 50u + wave * CHURN_THREADS + i;
+            if (threads[i] >= 0) {
+                CHECK(sxn_wait_one(threads[i], 30000) == 0, "churn thread join");
+                CHECK(sxn_thread_exit_code(threads[i], &got_code) == 0 && got_code == (int32_t)expected,
+                      "churn thread exit code");
+                (void)sxn_close(threads[i]);
+            }
+            free_thread_stack(stacks[i]);
+        }
+    }
+}
+
+/* --- Phase 6: unlocked syscalls racing against BKL holders ---------------- */
+
+#define UNLOCKED_THREADS 4u
+#define UNLOCKED_ROUNDS 4000u
+
+static volatile uint32_t g_unlocked_go = 0;
+static volatile uint32_t g_unlocked_stop = 0;
+static volatile uint32_t g_unlocked_futex_word = 0;
+static uint64_t g_unlocked_fs_blocks[UNLOCKED_THREADS];
+
+static void unlocked_clock_tls_worker(void* arg) {
+    uint32_t id = (uint32_t)(uintptr_t)arg;
+    uint32_t tid = sxn_thread_current_id();
+    uint64_t prev_ns = sxn_clock_ns();
+    uint32_t r;
+
+    g_unlocked_fs_blocks[id] = 0xfeed000000000000ull | (uint64_t)tid;
+    CHECK(sxn_set_thread_base(SXN_THREAD_BASE_FS, &g_unlocked_fs_blocks[id]) == 0,
+          "unlocked set_thread_base");
+
+    spin_wait_go(&g_unlocked_go);
+    for (r = 0; r < UNLOCKED_ROUNDS; ++r) {
+        uint64_t now_ns = sxn_clock_ns();
+        uint64_t fs_val = 0;
+        CHECK(now_ns >= prev_ns, "unlocked clock monotonic");
+        prev_ns = now_ns;
+        CHECK(sxn_thread_current_id() == tid, "unlocked thread_id stable");
+        __asm__ volatile("movq %%fs:0, %0" : "=r"(fs_val));
+        CHECK(fs_val == (0xfeed000000000000ull | (uint64_t)tid), "unlocked fs_base preserved");
+        if ((r & 15u) == 0u) {
+            (void)sxn_wake_address(&g_unlocked_futex_word, 1u);
+        }
+    }
+    sxn_thread_exit(0);
+}
+
+static void unlocked_bkl_contender_thread(void* arg) {
+    (void)arg;
+    spin_wait_go(&g_unlocked_go);
+    while (__atomic_load_n(&g_unlocked_stop, __ATOMIC_ACQUIRE) == 0u) {
+        long sec = sxn_section_create(4096u, SXN_SECTION_READ | SXN_SECTION_WRITE);
+        if (sec >= 0) {
+            long base = sxn_map_view(sec, SXN_SECTION_READ | SXN_SECTION_WRITE);
+            if (base > 0) {
+                *(volatile uint32_t*)(uintptr_t)base = 0x12345678u;
+                (void)sxn_unmap_view((uint64_t)base);
+            }
+            (void)sxn_close(sec);
+        }
+    }
+    sxn_thread_exit(0);
+}
+
+static void test_unlocked_syscalls_5_5a(void) {
+    uint64_t stacks[UNLOCKED_THREADS + 1u] = {0};
+    int32_t threads[UNLOCKED_THREADS + 1u] = {-1, -1, -1, -1, -1};
+    uint32_t i;
+
+    log_line("smpstress: phase 6 (unlocked syscalls vs BKL)");
+    __atomic_store_n(&g_unlocked_go, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_unlocked_stop, 0u, __ATOMIC_RELAXED);
+    for (i = 0; i < UNLOCKED_THREADS; ++i) {
+        void* sp = alloc_thread_stack(&stacks[i]);
+        CHECK(sp != 0, "unlocked thread stack");
+        if (sp != 0) {
+            threads[i] = (int32_t)sxn_thread_create(unlocked_clock_tls_worker, (void*)(uintptr_t)i, sp, 0);
+            CHECK(threads[i] >= 0, "unlocked thread create");
+        }
+    }
+    {
+        void* sp = alloc_thread_stack(&stacks[UNLOCKED_THREADS]);
+        CHECK(sp != 0, "unlocked contender stack");
+        if (sp != 0) {
+            threads[UNLOCKED_THREADS] = (int32_t)sxn_thread_create(unlocked_bkl_contender_thread, 0, sp, 0);
+            CHECK(threads[UNLOCKED_THREADS] >= 0, "unlocked contender create");
+        }
+    }
+    __atomic_store_n(&g_unlocked_go, 1u, __ATOMIC_RELEASE);
+    for (i = 0; i < UNLOCKED_THREADS; ++i) {
+        if (threads[i] >= 0) {
+            CHECK(sxn_wait_one(threads[i], 60000) == 0, "unlocked thread join");
+            (void)sxn_close(threads[i]);
+        }
+        free_thread_stack(stacks[i]);
+    }
+    __atomic_store_n(&g_unlocked_stop, 1u, __ATOMIC_RELEASE);
+    if (threads[UNLOCKED_THREADS] >= 0) {
+        CHECK(sxn_wait_one(threads[UNLOCKED_THREADS], 60000) == 0, "unlocked contender join");
+        (void)sxn_close(threads[UNLOCKED_THREADS]);
+    }
+    free_thread_stack(stacks[UNLOCKED_THREADS]);
+}
+
+int main(int argc, char** argv) {
+    struct savanxp_system_info info;
+    const char* self_path = (argc > 0 && argv != 0 && argv[0] != 0) ? argv[0] : "/bin/smpstress.sxe";
+    uint64_t start_ns;
+    uint64_t elapsed_ms;
+    char summary[160];
+
+    if (argc >= 2 && strcmp(argv[1], "child-noop") == 0) {
+        sxn_exit(SMP_CHILD_NOOP_EXIT);
+    }
+
+    memset(&info, 0, sizeof(info));
+    (void)sxn_system_info(&info);
+    snprintf(summary, sizeof(summary), "smpstress: starting on %u core(s)",
+             (unsigned)(info.cpu_online != 0u ? info.cpu_online : 1u));
+    log_line(summary);
+
+    start_ns = sxn_clock_ns();
+    test_storage_5_2(self_path);
+    test_tlb_sections_5_4();
+    test_wait_address_lost_wake();
+    test_pipes_and_events_5_5();
+    test_thread_churn_and_klog();
+    test_unlocked_syscalls_5_5a();
+    elapsed_ms = (sxn_clock_ns() - start_ns) / 1000000ull;
+
+    if (__atomic_load_n(&g_failures, __ATOMIC_SEQ_CST) == 0) {
+        snprintf(summary, sizeof(summary), "SMP STRESS PASS (%llu ms, %u cores)",
+                 (unsigned long long)elapsed_ms,
+                 (unsigned)(info.cpu_online != 0u ? info.cpu_online : 1u));
+        log_line(summary);
+        sxn_exit(0);
+    }
+
+    snprintf(summary, sizeof(summary), "SMP STRESS FAIL (%d failures, %llu ms)",
+             (int)__atomic_load_n(&g_failures, __ATOMIC_SEQ_CST),
+             (unsigned long long)elapsed_ms);
+    log_line(summary);
+    sxn_exit(1);
+    return 1;
+}

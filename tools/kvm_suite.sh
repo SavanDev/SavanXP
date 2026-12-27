@@ -36,9 +36,11 @@ fi
 scenarios=("$@")
 if [[ ${#scenarios[@]} -eq 0 ]]; then
     # CI's four, then the desktop, both file systems, the two panics, which
-    # stop every other core, and the kernel TLB's wait across cores.
+    # stop every other core, the kernel TLB's wait across cores, and the
+    # multi-core concurrency stress suites.
     scenarios=(smoke native-test windowd-smoke sxgui-smoke taskbar-smoke
-               sxfs-smoke sxfs3-smoke panic-smoke panic-lock-order smp-tlb-wait)
+               sxfs-smoke sxfs3-smoke panic-smoke panic-lock-order smp-tlb-wait
+               pthread-test smp-stress)
 fi
 
 logs="$root/build/smoke-logs"

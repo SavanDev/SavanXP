@@ -73,8 +73,64 @@
     iretq
 .endm
 
+/*
+ * Syscall entry without the big kernel lock at the door (SMP_ROADMAP.md,
+ * phase 5): savanxp_syscall_enter marks this core inside the kernel and syncs
+ * its TLB, leaving handle_syscall() to decide whether the call needs the big
+ * kernel lock or runs with fine-grained locks only. savanxp_kernel_leave
+ * clears the outgoing thread's on_cpu flag after `movq %rax, %rsp`, releases
+ * the big kernel lock if it was taken, and marks this core outside.
+ */
+.macro SYSCALL_ENTRY name, handler
+\name:
+    cld
+    cmpb $0, _ZN4arch14g_smap_enabledE(%rip)
+    je 1f
+    clac
+1:
+    pushq %rax
+    pushq %rbx
+    pushq %rcx
+    pushq %rdx
+    pushq %rbp
+    pushq %rdi
+    pushq %rsi
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    subq $8, %rsp
+    call savanxp_syscall_enter
+    leaq 8(%rsp), %rdi
+    call \handler
+    movq %rax, %rsp
+    subq $8, %rsp
+    call savanxp_kernel_leave
+    addq $8, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rsi
+    popq %rdi
+    popq %rbp
+    popq %rdx
+    popq %rcx
+    popq %rbx
+    popq %rax
+    iretq
+.endm
+
 /* The third argument is the smp::Door the lock is counted against. */
-CONTEXT_ENTRY x86_64_syscall_entry, savanxp_handle_syscall, 0
+SYSCALL_ENTRY x86_64_syscall_entry, savanxp_handle_syscall
 CONTEXT_ENTRY x86_64_timer_entry, savanxp_handle_timer_interrupt, 1
 CONTEXT_ENTRY x86_64_reschedule_entry, savanxp_handle_reschedule_ipi, 2
 

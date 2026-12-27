@@ -49,6 +49,18 @@ inline bool held_by_this_cpu(const SpinLock& lock) {
     return __atomic_load_n(&lock.owner, __ATOMIC_ACQUIRE) == arch::cpu_index();
 }
 
+// Panics if `lock` is not held by this core (both its own owner word and the
+// core-local rank mask). Used inside lock-protected helpers so a caller that
+// drops the BKL without taking the subsystem lock fails loudly even with zero
+// contention.
+inline void assert_held(const SpinLock& lock, const char* where = nullptr) {
+    if (!held_by_this_cpu(lock)) {
+        lock_rank::report_unheld(lock.rank, where);
+        return;
+    }
+    lock_rank::assert_held(lock.rank, where);
+}
+
 // True when the lock was taken by someone else and this core had to wait:
 // what the kernel lock's contention counters count (smp::Door).
 inline bool acquire(SpinLock& lock) {

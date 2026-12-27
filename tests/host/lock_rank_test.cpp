@@ -16,6 +16,7 @@ namespace {
 
 using lock_rank::bit;
 using lock_rank::conflict;
+using lock_rank::is_held;
 using lock_rank::Rank;
 
 int g_failures = 0;
@@ -66,7 +67,22 @@ void every_rank_has_a_name() {
         CHECK(std::strcmp(lock_rank::name(static_cast<Rank>(index)), "unknown") != 0);
     }
     CHECK(std::strcmp(lock_rank::name(Rank::kernel), "kernel") == 0);
+    CHECK(std::strcmp(lock_rank::name(Rank::scheduler), "scheduler") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::acpi), "acpi") == 0);
+    CHECK(std::strcmp(lock_rank::name(Rank::timer), "timer") == 0);
+    CHECK(conflict(bit(Rank::kernel), Rank::scheduler) == Rank::count);
+    CHECK(conflict(bit(Rank::scheduler), Rank::kernel) == Rank::scheduler);
+    CHECK(conflict(bit(Rank::klog), Rank::timer) == Rank::count);
+    CHECK(conflict(bit(Rank::timer), Rank::klog) == Rank::timer);
+}
+
+void held_check_matches_rank_bits() {
+    const uint32_t held = bit(Rank::kernel) | bit(Rank::heap);
+    CHECK(is_held(held, Rank::kernel));
+    CHECK(is_held(held, Rank::heap));
+    CHECK(!is_held(held, Rank::acpi));
+    CHECK(!is_held(held, Rank::physical_memory));
+    CHECK(!is_held(0, Rank::kernel));
 }
 
 } // namespace
@@ -78,6 +94,7 @@ int main() {
     the_same_rank_twice_is_refused();
     the_highest_blocking_rank_is_named();
     every_rank_has_a_name();
+    held_check_matches_rank_bits();
     if (g_failures != 0) {
         std::printf("lock-rank-test: %d failures\n", g_failures);
         return 1;

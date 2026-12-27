@@ -1,0 +1,340 @@
+/*
+ * spinlock_concurrency_test.cpp -- multi-threaded host stress test for
+ * sync::SpinLock, lock_rank, kernel/physical_memory.cpp and kernel/klog.cpp.
+ *
+ * Compiled with -fsanitize=thread (TSan) when the host toolchain supports it,
+ * exercising real multi-core contention and memory ordering on the kernel's
+ * leaf locks and ticket spinlock implementation.
+ */
+
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+#include <vector>
+
+#include "boot/boot_info.hpp"
+#include "kernel/klog.hpp"
+#include "kernel/lock_rank.hpp"
+#include "kernel/physical_memory.hpp"
+#include "kernel/smp.hpp"
+#include "kernel/spinlock.hpp"
+#include "kernel/timer.hpp"
+
+namespace {
+
+thread_local uint32_t tl_cpu_index = 0;
+thread_local uint32_t tl_held_ranks = 0;
+std::atomic<uint64_t> g_monotonic_ns{1000};
+std::atomic<int> g_failures{0};
+
+void fail(const char* why) {
+    g_failures.fetch_add(1, std::memory_order_relaxed);
+    std::fprintf(stderr, "spinlock-concurrency-test: FAIL %s (cpu %u)\n", why, tl_cpu_index);
+    std::exit(1);
+}
+
+void check(bool condition, const char* why) {
+    if (!condition) {
+        fail(why);
+    }
+}
+
+} // namespace
+
+namespace arch {
+
+bool g_lock_spin_pause = true;
+
+uint32_t cpu_index() {
+    return tl_cpu_index;
+}
+
+uint64_t save_and_disable_interrupts() {
+    return 0;
+}
+
+void restore_interrupts(uint64_t) {}
+
+} // namespace arch
+
+namespace smp {
+
+bool stopping() {
+    return false;
+}
+
+} // namespace smp
+
+namespace timer {
+
+uint64_t monotonic_ns() {
+    return g_monotonic_ns.fetch_add(100, std::memory_order_relaxed);
+}
+
+} // namespace timer
+
+namespace lock_rank {
+
+void check_acquire(Rank rank) {
+    if (conflict(tl_held_ranks, rank) != Rank::count) {
+        fail("lock order violated");
+    }
+}
+
+void note_held(Rank rank) {
+    tl_held_ranks |= bit(rank);
+}
+
+void note_released(Rank rank) {
+    tl_held_ranks &= ~bit(rank);
+}
+
+uint32_t held_here() {
+    return tl_held_ranks;
+}
+
+bool is_held_here(Rank rank) {
+    return is_held(tl_held_ranks, rank);
+}
+
+void report_unheld(Rank, const char* where) {
+    fail(where != nullptr ? where : "lock ownership violated");
+}
+
+void assert_held(Rank rank, const char* where) {
+    if (!is_held_here(rank)) {
+        report_unheld(rank, where);
+    }
+}
+
+} // namespace lock_rank
+
+namespace {
+
+constexpr uint32_t kThreads = 6;
+
+void test_ticket_spinlock_and_nested_ranks() {
+    sync::SpinLock outer{lock_rank::Rank::heap};
+    sync::SpinLock inner{lock_rank::Rank::physical_memory};
+    uint64_t shared_a = 0;
+    uint64_t shared_b = 0;
+    constexpr uint32_t kIterations = 8000;
+    std::atomic<uint32_t> ready{0};
+
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (uint32_t cpu = 0; cpu < kThreads; ++cpu) {
+        workers.emplace_back([&, cpu]() {
+            tl_cpu_index = cpu;
+            tl_held_ranks = 0;
+            ready.fetch_add(1, std::memory_order_release);
+            while (ready.load(std::memory_order_acquire) < kThreads) {
+                std::this_thread::yield();
+            }
+            for (uint32_t i = 0; i < kIterations; ++i) {
+                sync::ScopedInterruptsOffLock outer_guard(outer);
+                sync::assert_held(outer, "test_outer");
+                ++shared_a;
+                {
+                    sync::ScopedInterruptsOffLock inner_guard(inner);
+                    sync::assert_held(outer, "test_outer_nested");
+                    sync::assert_held(inner, "test_inner");
+                    shared_b += 2;
+                }
+            }
+            check(tl_held_ranks == 0, "ranks cleared after nested release");
+        });
+    }
+    for (auto& worker : workers) {
+        worker.join();
+    }
+    check(shared_a == static_cast<uint64_t>(kThreads) * kIterations, "outer lock mutual exclusion");
+    check(shared_b == static_cast<uint64_t>(kThreads) * kIterations * 2u, "inner lock mutual exclusion");
+}
+
+void test_physical_memory_concurrent() {
+    constexpr uint64_t kPages = 4096;
+    constexpr uint64_t kBase = 0x10000000;
+    void* ram = std::aligned_alloc(memory::kPageSize, kPages * memory::kPageSize);
+    check(ram != nullptr, "pmm host buffer");
+
+    boot::MemoryRegion map[1] = {{kBase, kPages * memory::kPageSize, boot::MemoryRegionType::usable}};
+    boot::BootInfo info = {};
+    info.hhdm_offset = reinterpret_cast<uint64_t>(ram) - kBase;
+    info.memory_map = map;
+    info.memory_map_entries = 1;
+    tl_cpu_index = 0;
+    tl_held_ranks = 0;
+    memory::initialize(info);
+    check(memory::ready() && memory::free_page_count() == kPages, "pmm initialized");
+
+    // Atomic ownership bitmap: 0 = free, 1 = owned by one thread.
+    // A double allocation fails immediately even without TSan.
+    std::vector<std::atomic<uint8_t>> page_in_use(kPages);
+    for (auto& slot : page_in_use) {
+        slot.store(0, std::memory_order_relaxed);
+    }
+
+    constexpr uint32_t kRounds = 1500;
+    constexpr size_t kBatch = 8;
+    std::atomic<uint32_t> ready{0};
+
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (uint32_t cpu = 0; cpu < kThreads; ++cpu) {
+        workers.emplace_back([&, cpu]() {
+            tl_cpu_index = cpu;
+            tl_held_ranks = 0;
+            ready.fetch_add(1, std::memory_order_release);
+            while (ready.load(std::memory_order_acquire) < kThreads) {
+                std::this_thread::yield();
+            }
+
+            std::vector<memory::PageAllocation> held;
+            held.reserve(kBatch);
+            for (uint32_t round = 0; round < kRounds; ++round) {
+                const uint64_t want = ((round + cpu) % 7 == 0) ? 4 : 1;
+                for (size_t b = 0; b < kBatch; ++b) {
+                    memory::PageAllocation alloc = {};
+                    const bool ok = want == 1
+                        ? memory::allocate_page(alloc)
+                        : memory::allocate_contiguous_pages(want, alloc);
+                    if (!ok) {
+                        continue;
+                    }
+                    check(alloc.physical_address >= kBase, "page below base");
+                    const uint64_t first = (alloc.physical_address - kBase) / memory::kPageSize;
+                    check(first + alloc.page_count <= kPages, "page above end");
+                    for (uint64_t p = 0; p < alloc.page_count; ++p) {
+                        const uint8_t prev = page_in_use[first + p].exchange(1, std::memory_order_acq_rel);
+                        check(prev == 0, "physical page handed out twice");
+                        // Touch the page payload while owned to verify no concurrent overwrite under TSan.
+                        uint64_t* words = reinterpret_cast<uint64_t*>(
+                            static_cast<uint8_t*>(alloc.virtual_address) + p * memory::kPageSize);
+                        words[0] = (static_cast<uint64_t>(cpu) << 32) | round;
+                    }
+                    held.push_back(alloc);
+                }
+
+                if ((round % 16) == 0) {
+                    const uint64_t free_now = memory::free_page_count();
+                    check(free_now <= kPages, "free_page_count within bounds");
+                }
+
+                // Free in alternating order to create fragmentation and exercise merging + spill.
+                for (size_t idx = 0; idx < held.size(); idx += 2) {
+                    const auto& alloc = held[idx];
+                    const uint64_t first = (alloc.physical_address - kBase) / memory::kPageSize;
+                    for (uint64_t p = 0; p < alloc.page_count; ++p) {
+                        const uint8_t prev = page_in_use[first + p].exchange(0, std::memory_order_acq_rel);
+                        check(prev == 1, "page released without ownership");
+                    }
+                    check(memory::free_allocation(alloc), "free_allocation even");
+                }
+                for (size_t idx = 1; idx < held.size(); idx += 2) {
+                    const auto& alloc = held[idx];
+                    const uint64_t first = (alloc.physical_address - kBase) / memory::kPageSize;
+                    for (uint64_t p = 0; p < alloc.page_count; ++p) {
+                        const uint8_t prev = page_in_use[first + p].exchange(0, std::memory_order_acq_rel);
+                        check(prev == 1, "page released without ownership");
+                    }
+                    check(memory::free_allocation(alloc), "free_allocation odd");
+                }
+                held.clear();
+            }
+            check(tl_held_ranks == 0, "pmm ranks cleared");
+        });
+    }
+    for (auto& worker : workers) {
+        worker.join();
+    }
+
+    tl_cpu_index = 0;
+    check(memory::free_page_count() == kPages, "all pages returned after concurrent stress");
+    std::free(ram);
+}
+
+void test_klog_concurrent() {
+    constexpr uint32_t kWriterThreads = 4;
+    constexpr uint32_t kReaderThreads = 2;
+    constexpr uint32_t kLinesPerWriter = 600;
+    std::atomic<uint32_t> ready{0};
+    std::atomic<uint32_t> writers_done{0};
+    std::atomic<uint64_t> total_read{0};
+
+    std::vector<std::thread> workers;
+    workers.reserve(kWriterThreads + kReaderThreads);
+
+    for (uint32_t w = 0; w < kWriterThreads; ++w) {
+        workers.emplace_back([&, w]() {
+            tl_cpu_index = w;
+            tl_held_ranks = 0;
+            ready.fetch_add(1, std::memory_order_release);
+            while (ready.load(std::memory_order_acquire) < kWriterThreads + kReaderThreads) {
+                std::this_thread::yield();
+            }
+            char line[64];
+            for (uint32_t i = 0; i < kLinesPerWriter; ++i) {
+                const int len = std::snprintf(line, sizeof(line), "cpu%u line %u\n", w, i);
+                check(len > 0, "snprintf");
+                klog::write(line, static_cast<size_t>(len));
+            }
+            writers_done.fetch_add(1, std::memory_order_release);
+            check(tl_held_ranks == 0, "klog writer ranks cleared");
+        });
+    }
+
+    for (uint32_t r = 0; r < kReaderThreads; ++r) {
+        workers.emplace_back([&, r]() {
+            tl_cpu_index = kWriterThreads + r;
+            tl_held_ranks = 0;
+            cred::Credentials sys = {};
+            ready.fetch_add(1, std::memory_order_release);
+            while (ready.load(std::memory_order_acquire) < kWriterThreads + kReaderThreads) {
+                std::this_thread::yield();
+            }
+            uint64_t seq = 1;
+            uint64_t seen = 0;
+            while (writers_done.load(std::memory_order_acquire) < kWriterThreads) {
+                sxn_log_record rec = {};
+                if (klog::next(sys, seq, rec)) {
+                    check(rec.sequence >= seq, "klog sequence monotonic");
+                    seq = rec.sequence + 1;
+                    ++seen;
+                } else {
+                    std::this_thread::yield();
+                }
+            }
+            // Drain remaining lines.
+            sxn_log_record rec = {};
+            while (klog::next(sys, seq, rec)) {
+                check(rec.sequence >= seq, "klog drain sequence monotonic");
+                seq = rec.sequence + 1;
+                ++seen;
+            }
+            total_read.fetch_add(seen, std::memory_order_relaxed);
+            check(tl_held_ranks == 0, "klog reader ranks cleared");
+        });
+    }
+
+    for (auto& worker : workers) {
+        worker.join();
+    }
+    check(total_read.load(std::memory_order_relaxed) > 0, "klog readers observed records");
+}
+
+} // namespace
+
+int main() {
+    test_ticket_spinlock_and_nested_ranks();
+    test_physical_memory_concurrent();
+    test_klog_concurrent();
+    if (g_failures.load(std::memory_order_relaxed) != 0) {
+        return 1;
+    }
+    std::puts("spinlock-concurrency-test: PASS");
+    return 0;
+}

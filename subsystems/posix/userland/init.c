@@ -314,6 +314,7 @@ static int run_automation_spec(const char* spec) {
     const char* sxbide_design_argv[] = {"/system/sxbide.sxe", "--selftest", "/system/sxbasic/selftests/ide-design.txt",
                                         0};
     const char* nativetest_argv[] = {"/bin/nativetest.sxe", 0};
+    const char* smpstress_argv[] = {"/bin/smpstress.sxe", 0};
     const char* nativenetwork_argv[] = {"/bin/nativetest.sxe", "network", 0, 0};
     const char* nativesxfs3_argv[] = {"/bin/nativetest.sxe", "sxfs3", 0};
     const char* nativesxfs3cut_argv[] = {"/bin/nativetest.sxe", "sxfs3-cut", 0};
@@ -579,6 +580,10 @@ static int run_automation_spec(const char* spec) {
         } else if (strcmp(spec, "pthreadtest") == 0 || strcmp(spec, "pthread-test") == 0) {
             path = "/bin/pthreadtest";
             argv = pthreadtest_argv;
+            argc = 1;
+        } else if (strcmp(spec, "smpstress") == 0) {
+            path = "/bin/smpstress.sxe";
+            argv = smpstress_argv;
             argc = 1;
         } else if (text_starts_with(spec, "nativenetwork ")) {
             path = "/bin/nativetest.sxe";

@@ -51,6 +51,7 @@ void reset_state() {
 }
 
 void remove_region(size_t index) {
+    sync::assert_held(g_lock, "physical_memory::remove_region");
     if (index >= g_region_count) {
         return;
     }
@@ -99,6 +100,7 @@ void merge_neighbors(size_t index) {
 }
 
 bool add_free_region(uint64_t base, uint64_t end) {
+    sync::assert_held(g_lock, "physical_memory::add_free_region");
     if (base >= end) {
         return false;
     }
@@ -128,6 +130,7 @@ bool add_free_region(uint64_t base, uint64_t end) {
 }
 
 void spill_page(uint64_t physical) {
+    sync::assert_held(g_lock, "physical_memory::spill_page");
     *reinterpret_cast<uint64_t*>(physical + g_hhdm_offset) = g_spill_head;
     g_spill_head = physical;
     ++g_spill_count;

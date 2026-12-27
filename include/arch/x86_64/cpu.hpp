@@ -83,6 +83,9 @@ constexpr uint16_t kTssDescriptorSize = 16;
 // entry, which is not preemptible, so the compiler may merge repeated reads
 // within one function. Before the first `ltr` TR is 0 and this returns 0,
 // which at that point of boot is the BSP.
+#ifdef SAVANXP_HOST_CPU_INDEX
+uint32_t cpu_index();
+#else
 inline uint32_t cpu_index() {
     uint16_t selector = 0;
     asm("str %0" : "=r"(selector));
@@ -90,6 +93,7 @@ inline uint32_t cpu_index() {
         static_cast<uint32_t>(selector - kTssSelectorBase) / kTssDescriptorSize;
     return index < kMaxCpus ? index : 0;
 }
+#endif
 
 // The same without merging: it really reads TR every time. It is for AP
 // start-up, the only place where TR changes, and where a read hoisted above

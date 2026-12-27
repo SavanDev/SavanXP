@@ -85,6 +85,9 @@ bool same_name(const char* stored, const char* name) {
 }
 
 void commit(Pending& pending, uint32_t extra_flags) {
+    if (!smp::stopping()) {
+        sync::assert_held(g_lock, "klog::commit");
+    }
     // An empty line carries nothing; the kernel prints a few as spacing.
     if (pending.length == 0 && (pending.flags & SXN_LOG_CONTINUED) == 0) {
         pending.flags = 0;
@@ -118,6 +121,9 @@ Pending& kernel_slot() {
 }
 
 Pending& current_slot() {
+    if (!smp::stopping()) {
+        sync::assert_held(g_lock, "klog::current_slot");
+    }
     if (g_source_pid == 0) {
         return kernel_slot();
     }

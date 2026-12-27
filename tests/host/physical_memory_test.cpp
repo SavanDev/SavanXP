@@ -22,6 +22,11 @@ namespace lock_rank {
 void check_acquire(Rank) {}
 void note_held(Rank) {}
 void note_released(Rank) {}
+void report_unheld(Rank, const char*) {
+    std::fprintf(stderr, "physical-memory-test: FAIL lock not held\n");
+    std::exit(1);
+}
+void assert_held(Rank, const char*) {}
 } // namespace lock_rank
 
 static void check(bool ok, const char* why) {

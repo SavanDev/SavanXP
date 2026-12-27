@@ -28,19 +28,25 @@ namespace lock_rank {
 enum class Rank : uint8_t {
     // The big kernel lock (smp::lock_kernel).
     kernel = 0,
-    // uACPI's spinlocks (uacpi_kernel_create_spinlock), taken inside it.
+    // The scheduler's lock (process::, slice 5.4b): thread states, wait queues,
+    // schedule cursor and per-CPU current/leaving/kicked state.
+    scheduler = 1,
+    // uACPI's spinlocks (uacpi_kernel_create_spinlock), taken inside kernel.
     // uACPI logs through the console with them held.
-    acpi = 1,
+    acpi = 2,
     // The console and its serial queue (console::), slice 5.3. It feeds the
     // system log and draws through the display driver with it held.
-    console = 2,
+    console = 3,
     // The system log (klog::), slice 5.3.
-    klog = 3,
+    klog = 4,
     // The kernel heap (heap::, operator new), slice 5.3. It takes pages from
     // the allocator below with it held.
-    heap = 4,
+    heap = 5,
     // The physical page allocator (memory::), a leaf (slice 5.3).
-    physical_memory = 5,
+    physical_memory = 6,
+    // The monotonic PM timer state (timer::monotonic_ns), the innermost leaf:
+    // reached from klog, scheduler and unlocked clock syscalls.
+    timer = 7,
     count,
 };
 
@@ -65,6 +71,8 @@ constexpr const char* name(Rank rank) {
     switch (rank) {
         case Rank::kernel:
             return "kernel";
+        case Rank::scheduler:
+            return "scheduler";
         case Rank::acpi:
             return "acpi";
         case Rank::console:
@@ -75,10 +83,17 @@ constexpr const char* name(Rank rank) {
             return "heap";
         case Rank::physical_memory:
             return "physical_memory";
+        case Rank::timer:
+            return "timer";
         case Rank::count:
             break;
     }
     return "unknown";
+}
+
+// Whether `held` already contains `rank`.
+constexpr bool is_held(uint32_t held, Rank rank) {
+    return (held & bit(rank)) != 0u;
 }
 
 // Called by sync::acquire before it spins: panics when this core holds a
@@ -89,5 +104,11 @@ void note_held(Rank rank);
 void note_released(Rank rank);
 // The ranks this core holds, one bit each.
 uint32_t held_here();
+// True when this core currently holds a lock of `rank`.
+bool is_held_here(Rank rank);
+// Panics naming `rank` and `where` when a lock-ownership assertion fails.
+void report_unheld(Rank rank, const char* where = nullptr);
+// Panics if this core does not currently hold a lock of `rank`.
+void assert_held(Rank rank, const char* where = nullptr);
 
 } // namespace lock_rank

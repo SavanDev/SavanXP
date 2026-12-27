@@ -110,6 +110,7 @@ void stamp_block(BlockHeader* block, Arena* arena, uint64_t size, bool free) {
 }
 
 void merge_with_next(BlockHeader* block) {
+    sync::assert_held(g_lock, "heap::merge_with_next");
     if (block == nullptr || block->free == 0u) {
         return;
     }
@@ -171,6 +172,7 @@ bool compute_layout(const BlockHeader* block, uint64_t size, uint64_t alignment,
 }
 
 BlockHeader* commit_allocation(BlockHeader* block, const AllocationLayout& layout, uint64_t size) {
+    sync::assert_held(g_lock, "heap::commit_allocation");
     Arena* arena = block->arena;
     BlockHeader* old_previous = block->previous;
     BlockHeader* old_next = block->next;
@@ -220,6 +222,7 @@ BlockHeader* commit_allocation(BlockHeader* block, const AllocationLayout& layou
 }
 
 bool acquire_arena(uint64_t minimum_payload_bytes, uint64_t alignment) {
+    sync::assert_held(g_lock, "heap::acquire_arena");
     const uint64_t minimum_bytes = align_up(sizeof(Arena), kMinimumAlignment)
         + sizeof(BlockHeader)
         + minimum_payload_bytes
@@ -264,6 +267,7 @@ bool arena_is_fully_free(const Arena* arena) {
 }
 
 void release_arena(Arena* arena) {
+    sync::assert_held(g_lock, "heap::release_arena");
     if (arena == nullptr || g_arena_count <= 1 || !arena_is_fully_free(arena)) {
         return;
     }

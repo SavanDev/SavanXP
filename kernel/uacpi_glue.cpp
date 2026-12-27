@@ -627,18 +627,23 @@ namespace timer {
 //
 // El acumulador no es reentrante. Alcanza mientras los syscalls corran con
 // IF=0 (nadie puede entrar dos veces) y haya un solo core planificando; cuando
-// el scheduler use los APs esto pide un lock, igual que el resto del kernel.
+// Monotonic wall clock over the 32-bit ACPI PM timer. Protected by its own
+// leaf spinlock (Rank::timer) so klog, the scheduler and unlocked clock
+// syscalls can read monotonic time concurrently from any core.
 uint16_t g_pm_port = 0;
 uint32_t g_pm_last = 0;
-uint64_t g_pm_ticks = 0;     // acumulado desde que se adopto, ya sin vueltas
-uint64_t g_pm_epoch_ns = 0;  // lo que marcaba el TSC al adoptarlo, para no saltar
+uint64_t g_pm_ticks = 0;     // accumulated ticks since adoption, wrap-free
+uint64_t g_pm_epoch_ns = 0;  // TSC timestamp at adoption, to avoid jumping
+constinit sync::SpinLock g_pm_timer_lock{lock_rank::Rank::timer};
 
-uint64_t pm_timer_ns() {
-    const uint32_t raw = in32(g_pm_port);
+uint64_t pm_timer_ns(uint16_t port) {
+    sync::ScopedInterruptsOffLock guard(g_pm_timer_lock);
+    sync::assert_held(g_pm_timer_lock, "timer::pm_timer_ns");
+    const uint32_t raw = in32(port);
     g_pm_ticks += static_cast<uint32_t>(raw - g_pm_last);
     g_pm_last = raw;
-    // Partido en segundos y resto: ticks * 1e9 desborda un uint64 a la hora y
-    // media de encendido.
+    // Split into whole seconds and remainder: ticks * 1e9 overflows uint64
+    // after about an hour and a half of uptime.
     const uint64_t seconds = g_pm_ticks / acpi::kPmTimerHz;
     const uint64_t remainder = g_pm_ticks % acpi::kPmTimerHz;
     return g_pm_epoch_ns + seconds * 1000000000ull +
@@ -666,17 +671,21 @@ void adopt_pm_timer() {
         return;
     }
 
-    g_pm_epoch_ns = uacpi_kernel_get_nanoseconds_since_boot();
-    g_pm_last = acpi::pm_timer_read();
-    g_pm_ticks = 0;
-    g_pm_port = acpi::pm_timer_port();
+    {
+        sync::ScopedInterruptsOffLock guard(g_pm_timer_lock);
+        g_pm_epoch_ns = uacpi_kernel_get_nanoseconds_since_boot();
+        g_pm_last = acpi::pm_timer_read();
+        g_pm_ticks = 0;
+        __atomic_store_n(&g_pm_port, acpi::pm_timer_port(), __ATOMIC_RELEASE);
+    }
     console::printf("timer: wall clock from the ACPI PM timer (0x%x, 32 bits)\n",
-                    static_cast<unsigned>(g_pm_port));
+                    static_cast<unsigned>(__atomic_load_n(&g_pm_port, __ATOMIC_ACQUIRE)));
 }
 
 uint64_t monotonic_ns() {
-    if (g_pm_port != 0) {
-        return pm_timer_ns();
+    const uint16_t port = __atomic_load_n(&g_pm_port, __ATOMIC_ACQUIRE);
+    if (port != 0) {
+        return pm_timer_ns(port);
     }
     return uacpi_kernel_get_nanoseconds_since_boot();
 }

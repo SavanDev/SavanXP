@@ -272,6 +272,10 @@ struct Thread {
     // core (end_other_threads). It ends at its next entry to the kernel, as
     // exit_requested ends a whole process.
     bool end_requested;
+    // True while some core is executing on this thread's kernel stack (from
+    // switch_to_thread until savanxp_kernel_leave switches %rsp away). Prevents
+    // another core from picking or freeing a thread whose stack is still live.
+    bool on_cpu;
     // FPU/SSE state (FXSAVE format, 512 bytes aligned to 16). The scheduler
     // saves and restores it on a real switch; it is seeded with a clean state
     // when the thread is allocated. alignas(16) aligns the whole struct.
@@ -281,6 +285,11 @@ struct Thread {
 
 void initialize();
 bool ready();
+// Called by savanxp_kernel_leave() once %rsp has left the outgoing thread's
+// kernel stack, releasing `on_cpu` on that thread so another core may run it.
+void finish_context_switch();
+// Reports scheduler lock contention for the current smp-stats window.
+void report_scheduler_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz);
 Process* current();
 Thread* current_thread();
 uint32_t current_pid();

@@ -118,6 +118,8 @@ constexpr uint32_t kTopHolders = 4;
 TagStats g_tag_stats[kTagSubsystems][kTagSlots] = {};
 // How long the previous report took to print, lock held: the next one says it.
 uint64_t g_report_cycles = 0;
+// Syscalls completed without taking the big kernel lock in the current window.
+uint64_t g_unlocked_syscalls = 0;
 
 // Que cores planifican, por indice denso. El BSP siempre.
 bool g_can_schedule[smp::kMaxCpus] = {true};
@@ -322,13 +324,20 @@ extern "C" void savanxp_ap_entry(void*) {
     process::run_secondary_core();
 }
 
+extern "C" void savanxp_syscall_enter() {
+    smp::enter_kernel();
+}
+
 extern "C" void savanxp_kernel_enter(uint32_t door) {
     smp::enter_kernel();
     smp::lock_kernel(door < kDoorCount ? static_cast<smp::Door>(door) : smp::Door::other);
 }
 
 extern "C" void savanxp_kernel_leave() {
-    smp::unlock_kernel();
+    process::finish_context_switch();
+    if (smp::kernel_locked_here()) {
+        smp::unlock_kernel();
+    }
     smp::leave_kernel();
 }
 
@@ -771,11 +780,11 @@ void kick(uint32_t index) {
         return;
     }
     Cpu& cpu = g_cpu_state[index];
-    if (cpu.kicked) {
+    if (__atomic_exchange_n(&cpu.kicked, true, __ATOMIC_ACQ_REL)) {
         return;
     }
-    if (arch::send_ipi(cpu.lapic_id, arch::kIpiRescheduleVector)) {
-        cpu.kicked = true;
+    if (!arch::send_ipi(cpu.lapic_id, arch::kIpiRescheduleVector)) {
+        __atomic_store_n(&cpu.kicked, false, __ATOMIC_RELEASE);
     }
 }
 
@@ -895,6 +904,10 @@ void reclassify_lock_hold(Door door) {
     g_hold_door = index;
 }
 
+void note_unlocked_syscall() {
+    __atomic_fetch_add(&g_unlocked_syscalls, 1u, __ATOMIC_RELAXED);
+}
+
 void report_lock_stats() {
     const uint64_t now = arch::read_timestamp_counter();
     const uint64_t window = now - g_stats_window_start;
@@ -911,6 +924,8 @@ void report_lock_stats() {
             }
         }
         g_hold_max_tag = kNoTag;
+        __atomic_exchange_n(&g_unlocked_syscalls, 0u, __ATOMIC_RELAXED);
+        process::report_scheduler_lock_stats(0, 0, 0);
         return;
     }
 
@@ -1017,7 +1032,11 @@ void report_lock_stats() {
             (unsigned long long)best->holds);
         *best = {};
     }
-    console::printf(" report=%llu us\n", (unsigned long long)to_us(g_report_cycles));
+    const uint64_t unlocked = __atomic_exchange_n(&g_unlocked_syscalls, 0u, __ATOMIC_RELAXED);
+    console::printf(" report=%llu us unlocked=%llu\n",
+        (unsigned long long)to_us(g_report_cycles),
+        (unsigned long long)unlocked);
+    process::report_scheduler_lock_stats(window, g_scheduling_count, khz);
 
     for (DoorStats& stats : g_door_stats) {
         stats = {};
@@ -1099,7 +1118,8 @@ bool kick_free_core() {
             continue;
         }
         const Cpu& cpu = g_cpu_state[index];
-        if (cpu.current == nullptr || cpu.current != cpu.idle ||
+        process::Thread* const cur = __atomic_load_n(&cpu.current, __ATOMIC_ACQUIRE);
+        if (cur == nullptr || cur != cpu.idle ||
             __atomic_load_n(&cpu.waiting_on_device, __ATOMIC_ACQUIRE)) {
             continue;
         }

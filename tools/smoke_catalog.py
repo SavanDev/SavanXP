@@ -208,6 +208,20 @@ SCENARIOS: dict[str, Scenario] = {
         "A kernel unmap waits for the cores inside the kernel, and only for them",
         120.0,
     ),
+    # Multi-core SUN concurrency stress (SMP phase 5): hammers 5.2 unlocked
+    # storage reads/writeback/close/spawn-in races, 5.4a TLB/section view
+    # churn, wait_address lost-wake checks, concurrent pipes/events and thread
+    # lifecycle/klog churn across all online cores.
+    "smp-stress": _qemu_scenario(
+        "smpstress",
+        "SMP STRESS PASS",
+        "SMP STRESS FAIL",
+        "Multi-core SUN concurrency stress: 5.2 storage races, TLB/sections, wait_address, pipes/events, thread churn",
+        300.0,
+        prepare=(
+            "./tools/build-user.sh --source sdk/smpstress --name smpstress --native",
+        ),
+    ),
     # IOMMU discovery (M1, docs/kernel/IOMMU.md): the kernel reads the
     # firmware's IVRS or DMAR at boot and names what it found. The token is
     # the boot log line, so the guest command is only something to run.

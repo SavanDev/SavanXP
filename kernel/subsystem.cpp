@@ -11,6 +11,7 @@ size_t g_state_size[static_cast<size_t>(Id::count)] = {};
 size_t g_thread_state_size[static_cast<size_t>(Id::count)] = {};
 WaitRecheck g_wait_recheck[static_cast<size_t>(Id::count)] = {};
 StorageFree g_storage_free[static_cast<size_t>(Id::count)] = {};
+UnlockedDispatcher g_unlocked[static_cast<size_t>(Id::count)] = {};
 ThreadTick g_thread_tick[static_cast<size_t>(Id::count)] = {};
 UserResume g_user_resume[static_cast<size_t>(Id::count)] = {};
 StateHook g_state_copied[static_cast<size_t>(Id::count)] = {};
@@ -38,6 +39,9 @@ void reset() {
         hook = nullptr;
     }
     for (auto& hook : g_storage_free) {
+        hook = nullptr;
+    }
+    for (auto& hook : g_unlocked) {
         hook = nullptr;
     }
     for (size_t index = 0; index < static_cast<size_t>(Id::count); ++index) {
@@ -218,6 +222,22 @@ bool runs_without_storage(Id id, process::Process& proc, const process::SavedCon
         return false;
     }
     return g_storage_free[index](proc, context);
+}
+
+void register_unlocked_dispatcher(Id id, UnlockedDispatcher fn) {
+    const auto index = static_cast<size_t>(id);
+    if (index >= static_cast<size_t>(Id::count)) {
+        return;
+    }
+    g_unlocked[index] = fn;
+}
+
+bool dispatch_unlocked(Id id, process::Thread& caller, process::SavedContext& context) {
+    const auto index = static_cast<size_t>(id);
+    if (index >= static_cast<size_t>(Id::count) || g_unlocked[index] == nullptr) {
+        return false;
+    }
+    return g_unlocked[index](caller, context);
 }
 
 void register_trap_dispatcher(Id id, Dispatcher fn) {
