@@ -14,10 +14,11 @@
  * that TSS's selector (arch::cpu_index()). The running process, the idle one
  * and the reschedule request live there instead of in globals.
  *
- * Phase 2: every core runs processes, one at a time inside the kernel. What
- * makes it possible is the big kernel lock (see below): it is taken on every
- * entry and released on every exit, and it is what turns the non-preemptible
- * single-core kernel into a correct multi-core one.
+ * Phase 2: every core runs processes, one at a time inside the kernel. The
+ * big kernel lock (see below) is what turned the non-preemptible single-core
+ * kernel into a correct multi-core one. It is still the default lock for
+ * unconverted paths; phase 5 (docs/roadmaps/open/SMP_ROADMAP.md) has moved a
+ * first set of system calls and device waits onto finer locks.
  */
 namespace smp {
 
@@ -168,10 +169,14 @@ bool stopping();
 
 /* --- the big kernel lock ----------------------------------------------------
  *
- * One lock for all kernel state. It is taken at the entries (syscall, timer,
- * external IRQ, ring 3 exception, reschedule IPI) and released at the exit,
- * after the stack switch: releasing it earlier would let another core resume
- * the outgoing process on the stack this core is still using.
+ * The default lock for kernel state. The timer, external IRQ, ring 3
+ * exception and reschedule IPI entries take it at the door. The syscall entry
+ * only calls enter_kernel(): handle_syscall() takes the lock for every call
+ * that phase 5 has not converted to the finer locks described in
+ * docs/roadmaps/open/SMP_ROADMAP.md. It is released at the exit, after the
+ * stack switch: releasing it earlier would let another core resume the
+ * outgoing process on the stack this core is still using. It is also released
+ * around waits (wait_for_interrupt, run_without_kernel_lock).
  *
  * The ping vector (and any IPI that touches no kernel state) does NOT take it:
  * the BSP sends it during boot, while already running kernel code, and waits
@@ -223,12 +228,15 @@ void leave_kernel();
 // Core `index` is inside the kernel (Cpu::in_kernel), read with acquire.
 bool inside_kernel(uint32_t index);
 
-// Prints the kernel lock's contention since the previous call, three lines
-// that start with `smp-stats:`, and starts a new window. The BSP's tick calls
-// it next to `timer-stats:`, with the lock held. Silent on one core. What it
-// measures, and how to read it: docs/roadmaps/open/SMP_ROADMAP.md, phase 4.
+// Prints the kernel lock's contention since the previous call, in the lines
+// that start with `smp-stats:`, and starts a new window. The finer locks
+// print their own lines after those. The BSP's tick calls it next to
+// `timer-stats:`, with the lock held. Silent on one core. What it measures,
+// and how to read it: docs/roadmaps/open/SMP_ROADMAP.md, phase 4.
 void report_lock_stats();
-// Counts a system call that ran without taking the big kernel lock.
+// Counts a system call dispatched through the unlocked fast path. The call
+// may still take the kernel lock briefly for a subsystem recheck or to finish
+// a stopping or user-resume path; this is not a strict "never acquired" count.
 void note_unlocked_syscall();
 
 // Names what the current holder is doing, for the longest hold in the report:
@@ -254,8 +262,9 @@ void wait_for_interrupt();
 
 // Runs `work` with the kernel lock released and interrupts still off, then
 // takes the lock again: for a wait on a device that nothing else on this core
-// needs to end (block::run_writeback_step). With interrupts off nothing else
-// runs on this core meanwhile, so neither an interrupt handler nor another
+// needs to end (block reads and writeback steps, serial batches). With
+// interrupts off nothing else runs on this core meanwhile, so neither an
+// interrupt handler nor another
 // thread here can wait for the lock while a core holding it waits for `work`.
 // What `work` prints is held back until the lock is taken again
 // (console::begin_deferred_output). `work` must touch only state no other

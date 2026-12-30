@@ -11,6 +11,10 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
 
 - [`AUDIT_REPORT.md`](audits/AUDIT_REPORT.md) — the independent integrity audit,
   its findings, and the fixes and regression checks for file and image preservation.
+- [`BKL_AUDIT.md`](audits/BKL_AUDIT.md) — the 2026-12-29 audit of the big
+  kernel lock in code and documentation, including its read-only second pass:
+  what runs without it, what still holds it, the KVM measurements, the
+  `native-test` diagnosis, and the stale claims corrected.
 
 ## Build — `build/`
 
@@ -425,8 +429,10 @@ all its phases have landed; the links to it move with it.
   become tables that grow and which stay fixed contracts, and the order to do them.
 - [`SMP_ROADMAP.md`](roadmaps/open/SMP_ROADMAP.md) — more than one core: startup, the big
   kernel lock, TLB shootdown and the lock's counters, all done; and phase 5,
-  taking the lock apart, planned with the measurement that says when,
-  including the audio dropouts storage under the lock causes.
+  taking the lock apart, in progress (5.0–5.5 done, 5.1 with open items;
+  5.6–5.8 pending), including the measurement of what runs under the lock,
+  the audio dropouts storage under the lock causes, and the 2026-12-29 BKL
+  audit.
 - [`FRAMEBUFFER_ROADMAP.md`](roadmaps/open/FRAMEBUFFER_ROADMAP.md) — firmware framebuffer
   validation, cache attributes, presentation semantics, emergency output, pixel
   formats, measured performance and the gates for a native display driver.

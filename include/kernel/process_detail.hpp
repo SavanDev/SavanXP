@@ -81,9 +81,11 @@ int pipe_write_op(Thread& self, uint64_t fd, object::IoObject* file, uint64_t us
 int pipe_enqueue_handle(Pipe& pipe, object::Header* target, uint32_t access);
 int pipe_dequeue_handle(Pipe& pipe, object::Header*& target, uint32_t& access);
 
-// Unlocked syscall entry points (slice 5.5): return true when handled without
-// the big kernel lock (setting out_context to the context to resume, which may
-// be another thread's if the call blocked), or false to fall back to the BKL.
+// Unlocked syscall entry points (slice 5.5): return true when the unlocked
+// dispatcher handled the call (setting out_context to the context to resume,
+// which may be another thread's if the call blocked), or false to fall back to
+// the BKL. A handled call may still take the BKL briefly for a subsystem
+// recheck or to finish a stopping or user-resume path.
 bool try_unlocked_pipe_read(Thread& self, uint64_t fd, uint64_t user_address, size_t count,
                             SavedContext* context, SavedContext*& out_context);
 bool try_unlocked_pipe_write(Thread& self, uint64_t fd, uint64_t user_address, size_t count,

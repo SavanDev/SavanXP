@@ -1,18 +1,21 @@
 # SMP — running SavanXP on more than one core
 
 > **Status: phases 0 to 4 done, on master. [Phase 5](#phase-5--taking-the-lock-apart--in-progress),
-> taking the big kernel lock apart, is in progress: 5.0 and most of 5.1 are
-> done, and slice 5.2 is closed (2026-12-12): writeback and reads run outside
-> the lock, and its loose ends are in [POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52).
-> 5.3's leaf locks are in (2026-12-12), 5.4's TLB wait and scheduler lock are
-> in (2026-12-26), and 5.5's per-process handle tables, per-object/pipe/address-space
+> taking the big kernel lock apart, is in progress: 5.0–5.5 are done, with
+> 5.1's open items below; 5.2 was closed on 2026-12-12: writeback and
+> reads run outside the lock, and its loose ends are in
+> [POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52). 5.3's leaf
+> locks are in (2026-12-12), 5.4's TLB wait and scheduler lock are in
+> (2026-12-26), and 5.5's per-process handle tables, per-object/pipe/address-space
 > locks and first unlocked object syscalls are in (2026-12-27).**
 > The measurement it was waiting for is taken: on a desktop in use the lock is
-> free nine tenths of the time, so splitting it by subsystem waits. Storage was
-> the exception — a 4 MB copy held the lock for most of a minute; since 5.2 no
-> hold in it reaches 2 ms. This document was the measurement: what the
+> free nine tenths of the time, so the subsystem split is not driven by desktop
+> contention. Storage was the exception — a 4 MB copy held the lock for most of
+> a minute; since 5.2 no hold in it reaches 2 ms. Slices 5.3–5.5 went ahead by
+> maintainer decision; 5.6–5.8 remain. This document was the measurement: what the
 > kernel already had, what it was missing, and in what order to attack it so that every phase
-> boots and can be verified on its own.
+> boots and can be verified on its own. The 2026-12-29 code and documentation
+> audit is in [BKL_AUDIT.md](../../audits/BKL_AUDIT.md).
 >
 > Phase 0 landed as `smp::` ([smp.hpp](../../../include/kernel/smp.hpp),
 > [smp.cpp](../../../arch/x86_64/smp.cpp)): the APs start, identify themselves by
@@ -450,8 +453,9 @@ What it actually took:
   (`other`): acquisitions, how many found the lock taken, cycles waited and
   cycles held. `sync::acquire` now says whether it waited. The BSP's tick prints
   it next to `timer-stats:`, every 2000 ticks, [read like this](#reading-smp-stats).
-  The counters live under the lock they measure, so they cost two `rdtsc` per
-  acquisition and no atomics.
+  The counters live under the lock they measure, so they cost three `rdtsc`
+  per acquisition (before and after acquiring, and on release) and no atomics
+  on that path.
 - **The first thing it measured was not the kernel: it was `pause` under TCG.**
   With four cores under TCG the smoke timed out, the guest saw 75-83% of its
   ticks lost, and `smptest`'s pipe ping-pong took 37 s (the 1.1 s measured in
@@ -541,15 +545,19 @@ smp-stats: top held ms/max us/calls: native#4117=702/4156/48324 posix#39=391/577
   instruction (`smp::reclassify_lock_hold`). The `top held` table has a row
   per subsystem, sized from `subsystem::Id`, so a new subsystem cannot be
   left out of it.
-- `report=` is what the previous report cost: the tick that printed it,
-  `timer-stats:` included, with the lock held. It is kept out of the window it
-  opens — before, it was the "longest hold" of every quiet window, 25-40 ms
-  under KVM — but the other cores' wait behind it is real and stays in `wait`.
-- `unlocked=` counts the calls that finished without taking the big kernel lock
-  (slices 5.4b and 5.5). The finer locks print their own lines in the same
-  `acq`/`contended`/`wait`/`held` shape: `sched-lock` for the scheduler lock,
-  `handle-lock` for per-process handle tables, `pipe-lock` for pipes,
-  `obj-pool-lock` for the event/timer/section/semaphore/port/thread-object
+- `report=` is what the previous report path cost: from the tick's lock
+  acquisition through printing, `timer-stats:` included, with the lock held.
+  Resetting the hold at the end keeps that hold time out of the hold totals of
+  the window it opens — before, it was the "longest hold" of every quiet window,
+  25-40 ms under KVM — but the elapsed printing time stays in that window's
+  denominator, and the other cores' wait behind it is real and stays in `wait`.
+- `unlocked=` counts the calls dispatched through the unlocked fast path
+  (slices 5.4b and 5.5). A call may still take the big kernel lock briefly for
+  a subsystem recheck or to finish a stopping or user-resume path, so this is
+  not a strict "never acquired" count. The finer locks print their own lines
+  in the same `acq`/`contended`/`wait`/`held` shape: `sched-lock` for the
+  scheduler lock, `handle-lock` for per-process handle tables, `pipe-lock` for
+  pipes, `obj-pool-lock` for the event/timer/section/semaphore/port/thread-object
   tables and ports, and `space-lock` for per-address-space page-table work.
 
 ### What the counters showed
@@ -827,13 +835,13 @@ stall:
 
 ### What the lock carries besides exclusion
 
-The audit a split starts from. Each of these is true today only because one
-lock is taken at every door, and each needs its own answer before the code it
-covers leaves the lock.
+The audit a split starts from. Each row was true because one lock was taken at
+every door; converted calls now have their own answers, and each new conversion
+must keep the row's guarantee with its own locks.
 
 | What | Where it is written down |
 | --- | --- |
-| Exclusion over every mutable global in `kernel/` and `arch/`, none of which has an owner lock | the inventory above |
+| Exclusion over every mutable global in `kernel/` and `arch/` not covered by a finer lock below | the inventory above |
 | **Kernel TLB coherence.** A core flushes when it takes the lock; nobody waits for anybody. Since slice 5.4 it flushes at the door, and an unmap waits for the cores inside | `vm::sync_kernel_tlb()`, `vm::wait_for_kernel_tlb()`, [phase 3](#phase-3--tlb-shootdown--done) |
 | **User TLB coherence** for threads on several cores, and the late release of unmapped pages | `vm::sync_user_tlb()`, `vm::reclaim_deferred_views()` |
 | **A kernel stack has one user.** The lock is released only after the stack switch | `context.S`, `arch::resume_context` |
@@ -849,12 +857,13 @@ covers leaves the lock.
 
 ### The rules every slice keeps
 
-- **The lock moves from the door to the dispatch, one syscall at a time.**
-  The doors keep taking it. A syscall whose subsystem has its own locks is
-  marked as running without it, and `handle_syscall` skips the acquisition
-  for that one; an interrupt handler the same way, per handler. The lock
-  stays, for good, as the lock of everything nobody converted. There is never
-  a tree where a subsystem is half under one scheme and half under the other.
+- **The lock is taken at the point that needs it, one syscall at a time.**
+  The syscall door (`SYSCALL_ENTRY`) no longer takes it: `handle_syscall`
+  dispatches a converted call on its own locks and takes the kernel lock only
+  for calls not yet converted. Timer, device IRQ, ring-3 exception and
+  reschedule entries still take it at the door. The lock stays, for good, as
+  the lock of everything nobody converted. There is never a tree where a
+  subsystem is half under one scheme and half under the other.
 - **Spinlocks only, taken with `IF=0`, never held across a return to ring 3.**
   This kernel does not sleep on a kernel stack
   ([advantage 2](#two-structural-advantages-worth-naming-first)), so a lock is
@@ -862,7 +871,7 @@ covers leaves the lock.
   inversion, no lock held by a preempted thread. A wait for a device is not a
   lock hold (5.2).
 - **One written order.** Every lock has a rank in one header, the kernel lock
-  first; a debug build checks on each acquisition that this core holds nothing
+  first; every build checks on each acquisition that this core holds nothing
   of a higher rank. Converted code called from unconverted code takes its own
   lock inside the kernel lock, never the reverse. **Built on 2026-12-12**
   ([`lock_rank.hpp`](../../../include/kernel/lock_rank.hpp)): a
@@ -872,10 +881,11 @@ covers leaves the lock.
   already held is refused too, since two locks of one rank have no order. A
   violation panics before the lock spins, with `lock order: X taken while
   holding Y`; `panic-lock-order` makes one on purpose and `lock-rank-test`
-  holds the rule on the host. Ranked today: the kernel lock and uACPI's
-  spinlocks. SxFS's mutation guard, virtio-gpu's lock words and uACPI's
-  mutexes are not `sync::SpinLock`s yet; the header names the slice that
-  ranks each.
+  holds the rule on the host. Ranked today: `kernel`, `handle_table`,
+  `object`, `scheduler`, `address_space`, `acpi`, `console`, `klog`, `heap`,
+  `physical_memory` and `timer`. SxFS's mutation guard, virtio-gpu's lock words
+  and uACPI's mutexes are not `sync::SpinLock`s yet; the header names the slice
+  that ranks each.
 - **New locks spin with `arch::lock_spin_hint()`** ([known traps](#known-traps)),
   and each one reports like the kernel lock does, or it cannot be shown to be
   the next bottleneck.
@@ -1721,9 +1731,9 @@ The copy could run in three steps: with the lock, create the child's space,
 take the section references and mark the parent as forking; without it, copy
 the pages, since the child is not visible to anyone yet and the parent's
 thread is inside the call; with the lock again, publish the child. What it
-needs first: (1) nothing may change the parent's page tables during the copy,
-which today only the kernel lock guarantees, so either a lock per address
-space or the copy limited to a process with one thread; (2) a way to run long
+needs first: (1) nothing may change the parent's page tables during the copy:
+`VmSpace::lock` (slice 5.5) already serializes those changes and
+`vm::clone_address_space` holds it around the snapshot; (2) a way to run long
 work without the lock and with interrupts on, which
 `smp::run_without_kernel_lock` (interrupts off, for device waits) is not,
 with the thread marked so a kill waits for the copy to end. It does not make
@@ -1877,4 +1887,5 @@ under a smoke that launches a dozen programs back to back
 ([numbers](#what-the-counters-showed)). The reading on a desktop in use is
 [phase 5's](#the-measurement-that-was-owed): the lock is not what limits it,
 storage's device waits are what freeze it, and the split by subsystem waits
-for a measurement that asks for it.
+for a measurement that asks for it. Slices 5.3–5.5 then went ahead by
+maintainer decision; 5.6–5.8 remain.

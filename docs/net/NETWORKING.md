@@ -134,10 +134,11 @@ UDP acceptance does not promise delivery. TX frame counters count submissions.
 RTL8139 uses its four DMA slots, RTL8168 its descriptor ring and virtio-net one
 outstanding DMA buffer, always retaining ownership until hardware returns it.
 
-Syscalls, the timer and external IRQs already hold the big kernel lock (see
-[SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md)). Network callbacks never sleep
-or drop it. This serializes socket slots, ARP, fault injection, RX and TX across
-cores and prevents IRQ reentry. Blocking wrappers release that lock only while
+The network syscalls, the timer and external IRQs hold the big kernel lock
+(see [SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md); some non-network
+system calls now run without it). Network callbacks never sleep or drop it.
+This serializes socket slots, ARP, fault injection, RX and TX across cores and
+prevents IRQ reentry. Blocking wrappers release that lock only while
 waiting for an interrupt, retain their I/O objects across the wait and recheck
 transport state afterwards. A per-pump recursion guard only prevents duplicate
 work; it is not the lock. Splitting the global lock in the future must preserve

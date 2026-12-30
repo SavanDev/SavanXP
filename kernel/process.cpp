@@ -4073,22 +4073,24 @@ bool exit_pending(const Process& proc, int& exit_code) {
  * WaitOnAddress). The fast path never enters the kernel; a thread comes here
  * only to sleep until another one changes the word and says so.
  *
- * No wake is lost because both calls run under the kernel lock: a waker
- * stores the new value and then takes the lock, so either it finds this
- * thread already parked, or this thread reads the word after the store and
- * does not park. Parked threads are a scan of the thread table keyed by
- * (process, address): one address space per process, so that is the
- * (address space, virtual address) of the roadmap. Threads of two processes
- * sharing a section never meet here.
+ * No wake is lost because wait_on_address() and wake_address() serialize on
+ * g_scheduler_lock: a waker stores the new value and then takes the lock, so
+ * either it finds this thread already parked, or this thread reads the word
+ * after the store and does not park. The caller's address space stays locked
+ * across validation and the word load. Parked threads are a scan of the
+ * thread table keyed by (process, address): one address space per process, so
+ * that is the (address space, virtual address) of the roadmap. Threads of two
+ * processes sharing a section never meet here.
  */
 namespace {
 
 uint64_t g_address_wait_tickets = 0;
 
 uint64_t load_wait_word_unchecked(uint64_t address, uint64_t size) {
-    // Caller already verified vm::is_user_range_accessible under the kernel
-    // lock, so the page stays mapped. One aligned atomic load inside a SMAP
-    // user-access window.
+    // Caller holds g_scheduler_lock and the caller's VmSpace lock: it has
+    // already validated the range under that space lock and keeps the space
+    // locked across this load, so the page stays mapped. One aligned atomic
+    // load inside a SMAP user-access window.
     const arch::UserAccess user_access;
     switch (size) {
         case 1: return __atomic_load_n(reinterpret_cast<const volatile uint8_t*>(address), __ATOMIC_SEQ_CST);
@@ -4922,7 +4924,9 @@ SavedContext* handle_syscall(SavedContext* context) {
     }
 
     // Core-local current thread is written only by this core (IF=0 here), so
-    // converted syscalls can dispatch without ever acquiring the big kernel lock.
+    // converted syscalls can dispatch without taking the big kernel lock at
+    // the door; some may still take it briefly for a subsystem recheck or to
+    // finish a stopping or user-resume path.
     Thread* const caller = this_cpu().current;
     const subsystem::Id id = caller != nullptr ? caller->process->subsystem_id : subsystem::Id::posix;
     const uint64_t syscall_number = context->rax;

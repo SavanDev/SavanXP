@@ -117,9 +117,13 @@ static_assert(static_cast<uint32_t>(subsystem::Id::posix) == 0 &&
 constexpr uint32_t kTagSlots = 512;
 constexpr uint32_t kTopHolders = 4;
 TagStats g_tag_stats[kTagSubsystems][kTagSlots] = {};
-// How long the previous report took to print, lock held: the next one says it.
+// How long the previous report path took, from the tick's lock acquisition to
+// the end of printing: the next report calls it `report=`.
 uint64_t g_report_cycles = 0;
-// Syscalls completed without taking the big kernel lock in the current window.
+// Syscalls dispatched through the unlocked fast path in the current window.
+// Some still take the kernel lock briefly for a subsystem recheck or to finish
+// a stopping or user-resume path, so this is not a strict "never acquired"
+// count.
 uint64_t g_unlocked_syscalls = 0;
 
 // Que cores planifican, por indice denso. El BSP siempre.
@@ -818,6 +822,8 @@ void lock_kernel(Door door) {
     g_hold_door = index;
     g_hold_start = now;
     g_hold_wait = waited ? now - before : 0;
+    // A new hold starts untagged; a wait_for_interrupt() retake therefore
+    // loses the syscall tag of the call that slept.
     g_hold_tag = kNoTag;
 
     // Before touching anything: pages another core unmapped while this one
@@ -1054,11 +1060,12 @@ void report_lock_stats() {
         }
     }
     // Printing is slow (the serial port, a character at a time) and happens
-    // with the lock held. Restarting the hold here keeps this tick and its
-    // reports, `timer-stats:` included, out of the window it opens, where
+    // with the lock held. Restarting the hold here keeps this tick's and its
+    // reports' hold time out of the hold totals of the window it opens, where
     // they would be the longest hold of every quiet one; `report=` carries
-    // them instead. The other cores' wait behind it is real and stays in
-    // `wait`.
+    // them instead. The elapsed printing time remains in that window's
+    // denominator because g_stats_window_start was set at report entry, and
+    // the other cores' wait behind it stays in `wait`.
     const uint64_t end = arch::read_timestamp_counter();
     g_report_cycles = end - g_hold_start;
     g_hold_start = end;
@@ -1136,6 +1143,9 @@ bool kick_free_core() {
     return false;
 }
 
+// The retake is recorded against Door::wake. lock_kernel() clears the current
+// tag, so a system call that sleeps here loses its syscall attribution for the
+// part after the wake; that is why `top held` does not see that part.
 void wait_for_interrupt() {
     arch::disable_interrupts();
     const bool held = kernel_locked_here();

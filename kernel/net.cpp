@@ -1693,7 +1693,8 @@ void tcp_release_stash() {
 }
 
 // The BSP heartbeat services this scan even when every consumer is running
-// elsewhere or asleep without a socket wait. All kernel entries hold the BKL;
+// elsewhere or asleep without a socket wait. Every path that reaches the
+// network stack still holds the BKL (converted system calls do not reach it);
 // callbacks never sleep. A guard prevents nested service from duplicating work.
 bool g_in_pump = false;
 

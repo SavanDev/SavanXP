@@ -122,9 +122,11 @@ void register_storage_free(Id id, StorageFree fn);
 bool runs_without_storage(Id id, process::Process& proc, const process::SavedContext& context);
 
 // System calls converted to run without the big kernel lock (SMP_ROADMAP.md,
-// phase 5). Returns true if the call completed unlocked (setting out_context to
-// the context to resume, which may be another thread's if the call blocked);
-// false falls back to the big kernel lock.
+// phase 5). Returns true if the unlocked dispatcher handled the call (setting
+// out_context to the context to resume, which may be another thread's if the
+// call blocked); false falls back to the big kernel lock. A handled call may
+// still take the big kernel lock briefly for a subsystem recheck or to finish
+// a stopping or user-resume path.
 using UnlockedDispatcher = bool (*)(process::Thread& caller, process::SavedContext* context,
                                     process::SavedContext*& out_context);
 void register_unlocked_dispatcher(Id id, UnlockedDispatcher fn);

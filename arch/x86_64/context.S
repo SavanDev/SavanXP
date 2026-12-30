@@ -10,11 +10,11 @@
  * calls the handler with a pointer to it and resumes whatever context the
  * handler returns, which may be another process's on another kernel stack.
  *
- * savanxp_kernel_enter marks this core inside the kernel, syncs its TLB and
- * takes the kernel lock before the handler (smp::enter_kernel). Its
- * counterpart, savanxp_kernel_leave, releases the lock and marks the core
- * outside AFTER `movq %rax, %rsp`, already on the stack of the process being
- * resumed. Releasing it earlier, still on the outgoing process's stack, would
+ * savanxp_kernel_enter marks this core inside the kernel and syncs its TLB
+ * (smp::enter_kernel), then takes the kernel lock (smp::lock_kernel) before
+ * the handler. Its counterpart, savanxp_kernel_leave, releases the lock and
+ * marks the core outside AFTER `movq %rax, %rsp`, already on the stack of
+ * the process being resumed. Releasing it earlier, still on the outgoing process's stack, would
  * let another core resume that process: its system calls would land at the
  * top of that same stack, over the frames this core is still using.
  *

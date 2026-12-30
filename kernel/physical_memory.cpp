@@ -25,10 +25,11 @@ uint64_t g_total_pages = 0;
 bool g_ready = false;
 
 // Every region and count above, from initialize() on. A leaf: nothing is
-// called with it held (SMP_ROADMAP.md, slice 5.3). Still taken inside the
-// kernel lock, where it never waits; it is what lets a later slice allocate
-// without that lock. g_hhdm_offset, g_total_pages and g_ready do not change
-// after initialize(), which runs before any other core starts.
+// called with it held (SMP_ROADMAP.md, slice 5.3). Taken under the kernel
+// lock or, since slice 5.5, from an unlocked system call's user-memory fault
+// path under VmSpace::lock; it is what lets later slices allocate without the
+// kernel lock. g_hhdm_offset, g_total_pages and g_ready do not change after
+// initialize(), which runs before any other core starts.
 constinit sync::SpinLock g_lock{lock_rank::Rank::physical_memory};
 
 uint64_t align_up(uint64_t value, uint64_t alignment) {

@@ -5,8 +5,11 @@
 //
 // Assumptions that hold TODAY (if they change, revisit the marked blocks):
 //   * Every uACPI call runs under the big kernel lock, or during the part of
-//     boot where the APs are parked. The spinlocks and mutexes below are real,
-//     but never contended while that holds (SMP_ROADMAP.md, phase 4).
+//     boot where the APs are parked. The one unlocked caller is
+//     timer::monotonic_ns()'s pure TSC fallback to
+//     uacpi_kernel_get_nanoseconds_since_boot() when no PM timer port exists.
+//     The spinlocks and mutexes below are real, but never contended while
+//     that holds (SMP_ROADMAP.md, phase 4).
 //   * The kernel is not preemptible: GPE/Notify work can run synchronously
 //     (for now) without serious reentrancy problems.
 
@@ -447,7 +450,8 @@ void uacpi_kernel_restore_interrupts(uacpi_interrupt_state state) {
 
 // ======================= Spinlocks =======================
 // Ticket spinlocks (sync::SpinLock) that clear IF first, as the API asks.
-// Today every uACPI call already runs under the big kernel lock or during the
+// Apart from timer::monotonic_ns()'s pure TSC fallback when no PM timer port
+// exists, every uACPI call runs under the big kernel lock or during the
 // single-core part of boot, so these never wait; they are what keeps uACPI
 // correct the day it runs outside that lock (SMP_ROADMAP.md, phase 4). Their
 // rank, acpi, comes right after the kernel lock's (kernel/lock_rank.hpp).

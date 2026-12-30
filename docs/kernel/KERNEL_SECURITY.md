@@ -2,7 +2,9 @@
 
 Status: audited on 2026-11-04 (third pass, against `bd08141`) and reconciled
 with the tree on 2026-11-11 (fourth pass, against `cd58936`). The first audit
-and its second-pass review date from 2026-09-23.
+and its second-pass review date from 2026-09-23. The big-kernel-lock statements
+were reconciled with phase 5 of the SMP work on 2026-12-29; see
+[`BKL_AUDIT.md`](../audits/BKL_AUDIT.md).
 
 This document defines SavanXP's current kernel security boundary, records the
 findings from the kernel audits, and distinguishes mitigations already in the
@@ -59,8 +61,10 @@ The audit confirmed the following defenses were already present:
 - ring-3 code may run in 32-bit compatibility mode, flat and ring 3 like the
   64-bit segments, so it reaches nothing a 64-bit program could not; a fault
   there ends the process as any user exception does;
-- a kernel lock serializes system calls, interrupts, scheduling and process
-  teardown;
+- the kernel lock serializes unconverted system calls, interrupts and process
+  teardown; converted system calls use the fine-grained locks described in
+  [SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md), including the scheduler
+  lock for thread state;
 - file-descriptor access bits are checked by normal read and write operations;
 - kernel object references are retained across pipes, fork and section views;
 - SxFS has primary and secondary superblocks, checksums, journaling and
@@ -174,7 +178,9 @@ is set. The rules that keep that true:
   data access.
 
 The windows do not depend on exception-table recovery: every access is
-validated against the page tables first, under the kernel lock.
+validated against the page tables first, under the lock that protects the
+address space (`VmSpace::lock`); converted system calls take that lock
+without holding the kernel lock.
 
 ### ELF validation
 
@@ -346,17 +352,20 @@ fixes them and marks them in the table above.
 
 ### Verified
 
-- Every system call holds the kernel lock from entry to return
-  (`CONTEXT_ENTRY` in `context.S`), so a sibling thread cannot unmap a page
-  between `is_user_range_accessible` and the copy. A call that blocks
-  revalidates when it completes: `write_to_process_memory` checks the range
-  again before writing into the parked buffer.
+- Every system call enters with interrupts off. Unconverted calls hold the
+  kernel lock from entry to return; converted calls
+  ([SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md), phase 5) use the
+  fine-grained locks instead. `read_user_memory` and `write_user_memory` hold
+  `VmSpace::lock` across validation and the copy (`kernel/sx.cpp`), so a
+  sibling thread cannot unmap a page between validation and the copy. A call
+  that blocks revalidates when it completes: `write_to_process_memory` checks
+  the range again before writing into the parked buffer.
 - System calls enter through `int $0x80` and leave through `iretq`. There is no
   `SYSRET`, so a non-canonical return address cannot fault in ring 0.
   `create_thread` requires a mapped user entry point and a writable stack slot;
   `SET_THREAD_BASE` rejects non-canonical FS/GS bases before `wrmsr`.
 - `WAIT_ADDRESS` requires a natural size and alignment and reads the word only
-  in the caller's address space, under the lock.
+  in the caller's address space, under `g_scheduler_lock` and `VmSpace::lock`.
 - `SPAWN_EX` with `SXN_SPAWN_FLAG_IDENTITY` is refused unless the caller acts
   as the system. Spawn and exec check `may_execute` with the spawner's
   credentials, and a new process gets its token before its first thread exists.

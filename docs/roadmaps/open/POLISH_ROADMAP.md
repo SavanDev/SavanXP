@@ -53,8 +53,9 @@ Slice 5.2 of [SMP_ROADMAP.md](SMP_ROADMAP.md) moved device waits out of the
 big kernel lock. It was closed on 2026-12-12 by decision
 ([closing it](SMP_ROADMAP.md#closing-52)), and what it left open is listed
 there under "Left open when 5.2 closed"; these are the items that finish
-it. Splitting the lock (5.3–5.7) stays behind the roadmap's measured triggers
-and is not polish.
+it. Splitting the lock is not polish: 5.3–5.5 were done by decision even
+though the measured triggers were not met, and 5.6–5.8 remain in
+[SMP_ROADMAP.md](SMP_ROADMAP.md).
 
 | # | Item | Closed when |
 | --- | --- | --- |
