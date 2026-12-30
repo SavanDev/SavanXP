@@ -882,10 +882,10 @@ must keep the row's guarantee with its own locks.
   violation panics before the lock spins, with `lock order: X taken while
   holding Y`; `panic-lock-order` makes one on purpose and `lock-rank-test`
   holds the rule on the host. Ranked today: `kernel`, `handle_table`,
-  `object`, `scheduler`, `address_space`, `acpi`, `console`, `klog`, `heap`,
-  `physical_memory` and `timer`. SxFS's mutation guard, virtio-gpu's lock words
-  and uACPI's mutexes are not `sync::SpinLock`s yet; the header names the slice
-  that ranks each.
+  `object`, `scheduler`, `address_space`, `tlb`, `acpi`, `console`, `klog`,
+  `heap`, `physical_memory` and `timer`. SxFS's mutation guard, virtio-gpu's
+  lock words and uACPI's mutexes are not `sync::SpinLock`s yet; the header
+  names the slice that ranks each.
 - **New locks spin with `arch::lock_spin_hint()`** ([known traps](#known-traps)),
   and each one reports like the kernel lock does, or it cannot be shown to be
   the next bottleneck.
@@ -1709,6 +1709,36 @@ round trip is made of — pipe read and write, `WAIT_ONE`, `EVENT_SET` — and
   wait=0% (max 64 us) held=1% (max 21 us)` and `space-lock acq=45252
   contended=0% wait=0% (max 0 us) held=0% (max 130 us)`; 4-core `smp-stress`
   passed in 625 ms with phase 7's 3 000 round trips in 100 ms.
+- *Section/view syscalls, thread-safe user TLB shootdown and non-file close
+  (slice 5.5b).* **Done (2026-12-30).** Directly closes the section/view BKL
+  holds identified by the 2026-12-29 audit (`BKL_AUDIT.md`, priority 2:
+  `SECTION_CREATE` 11.1 ms, `UNMAP_VIEW` 6.2 ms, `MAP_VIEW` 3.0 ms in `smoke`).
+  Moves `g_stale_cpus` into `VmSpace::stale_cpus` (guarded by `VmSpace::lock`),
+  adds `Rank::tlb` (`g_shootdown_lock`, reported as `smp-stats: tlb-lock`) to
+  serialize `g_shootdown_sequence`, monotonic `g_flush_requested[]` updates,
+  `g_deferred_views` and `g_deferred_pages`, makes `g_view_failure` atomic,
+  and changes `vm::reclaim_deferred_views()` to unlink ready records under
+  `g_shootdown_lock` and free/release them outside the lock (skipping
+  `file_backed` sections when called without the BKL until slice 5.6 locks
+  the VFS). Adds `object::try_retain()` in `object::poll_timers()` so timer
+  polling cannot resurrect a timer object concurrently being destroyed.
+  Unlocks SUN and POSIX `SECTION_CREATE`, `MAP_VIEW`, `MAP_VIEW_AT`,
+  `UNMAP_VIEW`, `PROTECT_VIEW` and `CLOSE` for anonymous sections, events,
+  semaphores and timers (file-backed sections and I/O handles fall back to the
+  BKL; `try_unlocked_unmap_view` routes through `sx::try_unmap_view_unlocked`
+  to preserve the `process -> sx -> vm` boundary).
+  Verification: `lock-rank-test` and `spinlock-concurrency-test` (TSan) cover
+  `Rank::tlb`; `smp-stress` adds phase 8 (4 threads × 120 concurrent
+  create/map/write/protect-RO/protect-RW/close/unmap + shared-section
+  shootdown cycles). Measured on 2026-12-30 (Ryzen 5 1600, KVM):
+  `./build.sh build` OK; all 116 non-skipped host tests pass (5 Win32 fixture
+  tests skipped); full `tools/kvm_suite.sh`: 24 of 24 passed (12 scenarios ×
+  2 and 4 cores, zero NO BOOTs). In 4-core KVM `smoke`, `SECTION_CREATE`,
+  `MAP_VIEW` and `UNMAP_VIEW` left the BKL entirely; window-1 peak BKL hold
+  dropped from 11 122 µs to 2 660 µs (`held` 33% → 22%, `wait` 5% → 2%), with
+  `tlb-lock acq=2453 contended=0% wait=0% (max 0 us) held=0% (max 6 us)`. In
+  4-core KVM `smp-stress`, phase 8 completed 480 cycles in 13–15 ms with
+  `tlb-lock acq=21056 contended=0% wait=0% (max 3 us) held=0% (max 7 us)`.
 
 **5.6 — files.** The VFS, then SxFS per volume, then FatFs with
 `FF_FS_REENTRANT`. After 5.2 the paths are already audited for running twice.

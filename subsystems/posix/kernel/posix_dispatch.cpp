@@ -131,6 +131,54 @@ static bool posix_dispatch_unlocked(process::Thread& caller, process::SavedConte
             return detail::try_unlocked_wait_many(
                 caller, context->rdi, static_cast<size_t>(context->rsi), context->rdx != 0,
                 static_cast<int64_t>(context->r10), context, out_context);
+        case SAVANXP_SYS_SECTION_CREATE: {
+            int result = 0;
+            (void)detail::try_unlocked_section_create(
+                *caller.process, context->rdi, static_cast<uint32_t>(context->rsi), result);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_MAP_VIEW: {
+            int64_t result = 0;
+            if (!detail::try_unlocked_map_view(
+                    *caller.process, context->rdi, 0, static_cast<uint32_t>(context->rsi), result)) {
+                return false;
+            }
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_MAP_VIEW_AT: {
+            int64_t result = 0;
+            if (!detail::try_unlocked_map_view(
+                    *caller.process, context->rdi, context->rsi, static_cast<uint32_t>(context->rdx), result)) {
+                return false;
+            }
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_UNMAP_VIEW: {
+            int result = 0;
+            if (!detail::try_unlocked_unmap_view(*caller.process, context->rdi, result)) {
+                return false;
+            }
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_PROTECT_VIEW: {
+            int result = 0;
+            (void)detail::try_unlocked_protect_view(
+                *caller.process, context->rdi, static_cast<uint32_t>(context->rsi), result);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_CLOSE: {
+            int result = 0;
+            if (!detail::try_unlocked_close(*caller.process, context->rdi, result)) {
+                return false;
+            }
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
         case SAVANXP_SYS_READ:
             return detail::try_unlocked_pipe_read(
                 caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx), context, out_context);

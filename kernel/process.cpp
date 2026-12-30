@@ -4826,6 +4826,82 @@ bool try_unlocked_wait_many(Thread& self, uint64_t user_handles, size_t count, b
     return true;
 }
 
+bool try_unlocked_section_create(Process& proc, uint64_t size, uint32_t flags, int& result) {
+    result = create_section_handle(proc, size, flags);
+    return true;
+}
+
+bool try_unlocked_map_view(Process& proc, uint64_t fd, uint64_t base, uint32_t flags, int64_t& result) {
+    uint32_t granted_access = object::access_none;
+    object::SectionObject* section_object = nullptr;
+    {
+        ScopedHandleTableLock guard(proc);
+        if (fd >= kMaxFileHandles) {
+            result = negative_error(SX_EBADF);
+            return true;
+        }
+        const HandleEntry& entry = proc.handles[fd];
+        if (entry.object == nullptr || (entry.granted_access & object::access_query) == 0) {
+            result = negative_error(SX_EBADF);
+            return true;
+        }
+        section_object = object::as_section(entry.object);
+        if (section_object == nullptr) {
+            result = negative_error(SX_EBADF);
+            return true;
+        }
+        // File-backed sections call vfs::release() if their last reference is
+        // dropped; stay on the BKL until slice 5.6 locks the VFS.
+        if (section_object->file_backed != 0) {
+            return false;
+        }
+        granted_access = entry.granted_access;
+        object::retain(&section_object->header);
+    }
+
+    const uint32_t requested_access = object_access_for_section_flags(flags, section_object->access_mask);
+    const bool share_on_fork = (flags & SAVANXP_VIEW_PRIVATE) == 0;
+    result = sx::map_view(proc, *section_object, requested_access, granted_access, base, share_on_fork);
+    object::Header* header = &section_object->header;
+    object::release(header);
+    return true;
+}
+
+bool try_unlocked_unmap_view(Process& proc, uint64_t base_address, int& result) {
+    return sx::try_unmap_view_unlocked(proc, base_address, result);
+}
+
+bool try_unlocked_protect_view(Process& proc, uint64_t base_address, uint32_t flags, int& result) {
+    result = protect_view_address(proc, base_address, flags);
+    return true;
+}
+
+bool try_unlocked_close(Process& proc, uint64_t fd, int& result) {
+    object::Header* dropped = nullptr;
+    {
+        ScopedHandleTableLock guard(proc);
+        if (fd >= kMaxFileHandles || proc.handles[fd].object == nullptr) {
+            result = negative_error(SX_EBADF);
+            return true;
+        }
+        object::Header* candidate = proc.handles[fd].object;
+        const bool safe_without_bkl =
+            candidate->type == object::Type::event ||
+            candidate->type == object::Type::semaphore ||
+            candidate->type == object::Type::timer ||
+            (candidate->type == object::Type::section &&
+             object::as_section(candidate)->file_backed == 0);
+        if (!safe_without_bkl) {
+            return false;
+        }
+        dropped = candidate;
+        clear_handle_entry(proc.handles[fd]);
+    }
+    object::release(dropped);
+    result = 0;
+    return true;
+}
+
 } // namespace detail
 
 namespace {
@@ -4849,10 +4925,11 @@ SavedContext* yield_current_unlocked(SavedContext* context) {
 }
 
 // System calls that run without taking the big kernel lock (SMP_ROADMAP.md,
-// phase 5): slices 5.4b (clock, thread id/base, wake_address) and 5.5
+// phase 5): slices 5.4b (clock, thread id/base, wake_address), 5.5
 // (wait_address, events, wait_one, wait_many, pipe read/write, and POSIX
-// equivalents; POSIX poll stays under the big kernel lock because it services
-// device background work).
+// equivalents), and 5.5b (anonymous section/view operations and non-file close;
+// file-backed sections fall back to the BKL until slice 5.6 locks the VFS, and
+// POSIX poll stays under the BKL because it services device background work).
 bool try_unlocked_syscall(Thread& caller, subsystem::Id id, SavedContext* context, SavedContext*& out_context) {
     out_context = context;
     const uint64_t number = context->rax;
@@ -4900,6 +4977,54 @@ bool try_unlocked_syscall(Thread& caller, subsystem::Id id, SavedContext* contex
             return detail::try_unlocked_wait_many(
                 caller, context->rdi, static_cast<size_t>(context->rsi), false,
                 static_cast<int64_t>(context->rdx), context, out_context);
+        case SXN_SYS_SECTION_CREATE: {
+            int result = 0;
+            (void)detail::try_unlocked_section_create(
+                *caller.process, context->rdi, static_cast<uint32_t>(context->rsi), result);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_MAP_VIEW: {
+            int64_t result = 0;
+            if (!detail::try_unlocked_map_view(
+                    *caller.process, context->rdi, 0, static_cast<uint32_t>(context->rsi), result)) {
+                return false;
+            }
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_MAP_VIEW_AT: {
+            int64_t result = 0;
+            if (!detail::try_unlocked_map_view(
+                    *caller.process, context->rdi, context->rsi, static_cast<uint32_t>(context->rdx), result)) {
+                return false;
+            }
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_UNMAP_VIEW: {
+            int result = 0;
+            if (!detail::try_unlocked_unmap_view(*caller.process, context->rdi, result)) {
+                return false;
+            }
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_PROTECT_VIEW: {
+            int result = 0;
+            (void)detail::try_unlocked_protect_view(
+                *caller.process, context->rdi, static_cast<uint32_t>(context->rsi), result);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_CLOSE: {
+            int result = 0;
+            if (!detail::try_unlocked_close(*caller.process, context->rdi, result)) {
+                return false;
+            }
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
         case SXN_SYS_READ:
             return detail::try_unlocked_pipe_read(
                 caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx), context, out_context);

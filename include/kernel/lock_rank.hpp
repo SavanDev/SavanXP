@@ -42,22 +42,26 @@ enum class Rank : uint8_t {
     // page tables, section views, anonymous regions, and cross-process
     // user memory copies.
     address_space = 4,
+    // User-half TLB shootdown sequence, flush requests and deferred view/page
+    // lists (vm::, slice 5.5b). Taken inside address_space by finish_shootdown
+    // and release_mapped_pages, and standalone by reclaim_deferred_views.
+    tlb = 5,
     // uACPI's spinlocks (uacpi_kernel_create_spinlock), taken inside kernel.
     // uACPI logs through the console with them held.
-    acpi = 5,
+    acpi = 6,
     // The console and its serial queue (console::), slice 5.3. It feeds the
     // system log and draws through the display driver with it held.
-    console = 6,
+    console = 7,
     // The system log (klog::), slice 5.3.
-    klog = 7,
+    klog = 8,
     // The kernel heap (heap::, operator new), slice 5.3. It takes pages from
     // the allocator below with it held.
-    heap = 8,
+    heap = 9,
     // The physical page allocator (memory::), a leaf (slice 5.3).
-    physical_memory = 9,
+    physical_memory = 10,
     // The monotonic PM timer state (timer::monotonic_ns), the innermost leaf:
     // reached from klog, scheduler and unlocked clock syscalls.
-    timer = 10,
+    timer = 11,
     count,
 };
 
@@ -90,6 +94,8 @@ constexpr const char* name(Rank rank) {
             return "scheduler";
         case Rank::address_space:
             return "address_space";
+        case Rank::tlb:
+            return "tlb";
         case Rank::acpi:
             return "acpi";
         case Rank::console:

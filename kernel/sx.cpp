@@ -355,6 +355,24 @@ int unmap_view(process::Process& proc, uint64_t base_address) {
     return 0;
 }
 
+bool try_unmap_view_unlocked(process::Process& proc, uint64_t base_address, int& result) {
+    if (base_address == 0) {
+        result = negative_error(SX_EINVAL);
+        return true;
+    }
+    switch (vm::unmap_section_view_ex(proc.address_space, base_address, /*allow_file_backed=*/false)) {
+        case vm::UnmapViewStatus::ok:
+            result = 0;
+            return true;
+        case vm::UnmapViewStatus::not_found:
+            result = negative_error(SX_EINVAL);
+            return true;
+        case vm::UnmapViewStatus::needs_bkl:
+            return false;
+    }
+    return false;
+}
+
 int protect_view(process::Process& proc, uint64_t base_address, uint32_t requested_access) {
     if (base_address == 0) {
         return negative_error(SX_EINVAL);

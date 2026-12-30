@@ -97,6 +97,11 @@ bool try_unlocked_wait_one(Thread& self, uint64_t fd, int64_t timeout_ms,
                            SavedContext* context, SavedContext*& out_context);
 bool try_unlocked_wait_many(Thread& self, uint64_t user_handles, size_t count, bool wait_all,
                             int64_t timeout_ms, SavedContext* context, SavedContext*& out_context);
+bool try_unlocked_section_create(Process& proc, uint64_t size, uint32_t flags, int& result);
+bool try_unlocked_map_view(Process& proc, uint64_t fd, uint64_t base, uint32_t flags, int64_t& result);
+bool try_unlocked_unmap_view(Process& proc, uint64_t base_address, int& result);
+bool try_unlocked_protect_view(Process& proc, uint64_t base_address, uint32_t flags, int& result);
+bool try_unlocked_close(Process& proc, uint64_t fd, int& result);
 // Evaluates a pipe IoObject's readiness from its scheduler-locked summary
 // (caller holds g_scheduler_lock).
 short pipe_poll_revents_locked(const object::IoObject& file, short events);

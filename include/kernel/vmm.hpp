@@ -125,6 +125,9 @@ struct VmSpace {
     // the process slot's parallel lock array so memset/transfer never clobbers
     // ticket state. nullptr for private/unshared temporary spaces.
     sync::SpinLock* lock;
+    // Mask of other cores holding this address space whose TLBs must be
+    // flushed at the end of the current unmap/protect batch. Guarded by `lock`.
+    uint32_t stale_cpus;
 };
 
 // Guards a VmSpace with its Rank::address_space spinlock (no-op when lock is
@@ -146,6 +149,7 @@ private:
 // either space's `lock` pointer, and clears `src` (preserving `src.lock`).
 void transfer_address_space(VmSpace& dst, VmSpace& src);
 void report_space_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz);
+void report_tlb_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz);
 
 void initialize(const boot::BootInfo& boot_info);
 bool ready();
@@ -170,7 +174,17 @@ uint64_t resident_user_bytes(const VmSpace& space);
  * holds access_mask. */
 bool map_section_view(VmSpace& space, object::SectionObject& section, uint32_t access_mask, uint32_t max_access,
                       uint64_t& base_address, bool share_on_fork);
+enum class UnmapViewStatus : uint8_t {
+    ok,
+    not_found,
+    needs_bkl,
+};
+
 bool unmap_section_view(VmSpace& space, uint64_t base_address);
+// When `allow_file_backed` is false (the unlocked syscall fast path before
+// VFS locking), a view backed by a file section returns UnmapViewStatus::needs_bkl
+// without modifying the address space so the caller falls back to the BKL.
+UnmapViewStatus unmap_section_view_ex(VmSpace& space, uint64_t base_address, bool allow_file_backed);
 
 /* Gives the whole view that starts at base_address a new access, within its
  * max_access and never writable and executable at once. */

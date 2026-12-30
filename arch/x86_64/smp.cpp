@@ -936,6 +936,7 @@ void report_lock_stats() {
         process::report_object_and_handle_lock_stats(0, 0, 0);
         object::report_object_lock_stats(0, 0, 0);
         vm::report_space_lock_stats(0, 0, 0);
+        vm::report_tlb_lock_stats(0, 0, 0);
         return;
     }
 
@@ -1050,6 +1051,7 @@ void report_lock_stats() {
     process::report_object_and_handle_lock_stats(window, g_scheduling_count, khz);
     object::report_object_lock_stats(window, g_scheduling_count, khz);
     vm::report_space_lock_stats(window, g_scheduling_count, khz);
+    vm::report_tlb_lock_stats(window, g_scheduling_count, khz);
 
     for (DoorStats& stats : g_door_stats) {
         stats = {};

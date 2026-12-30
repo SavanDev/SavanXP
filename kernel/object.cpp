@@ -214,6 +214,20 @@ void retain(Header* object) {
     }
 }
 
+bool try_retain(Header* object) {
+    if (object == nullptr) {
+        return false;
+    }
+    uint32_t old = __atomic_load_n(&object->refcount, __ATOMIC_RELAXED);
+    while (old != 0) {
+        if (__atomic_compare_exchange_n(&object->refcount, &old, old + 1u,
+                                        true, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void release(Header*& object) {
     Header* current = object;
     object = nullptr;
@@ -848,6 +862,9 @@ void poll_timers(uint64_t now_ms, void (*on_signal)(Header* object)) {
             if (!timer_object.in_use || !timer_object.armed || timer_object.due_ms > now_ms) {
                 continue;
             }
+            if (!try_retain(&timer_object.header)) {
+                continue;
+            }
             if (timer_object.period_ms != 0) {
                 do {
                     timer_object.due_ms += timer_object.period_ms;
@@ -860,7 +877,6 @@ void poll_timers(uint64_t now_ms, void (*on_signal)(Header* object)) {
                 process::detail::ScopedSchedulerLock sched_guard;
                 timer_object.header.signal_count = 1;
             }
-            retain(&timer_object.header);
             fired[fired_count++] = &timer_object.header;
         }
     }

@@ -44,25 +44,26 @@ uint64_t g_kernel_tlb_generation = 0;
 // core, read by a core that unmaps (wait_for_kernel_tlb): atomics too.
 uint64_t g_kernel_tlb_synced[arch::kMaxCpus] = {};
 
-// User-half shootdown (see vmm.hpp). All of it changes with the kernel lock
-// held. g_flush_requested and g_flush_done are also read and written by a core
-// as it enters the kernel, before it takes the lock (vm::sync_user_tlb), so
-// those two go through atomics; the rest is read under the lock.
+// User-half shootdown (see vmm.hpp). Per-space stale CPU masks live in
+// VmSpace::stale_cpus under VmSpace::lock. The global shootdown sequence,
+// flush-request updates and deferred view/page lists are guarded by
+// g_shootdown_lock (Rank::tlb). g_flush_requested and g_flush_done are also
+// read and written by a core as it enters the kernel (vm::sync_user_tlb), so
+// those two go through atomics.
 static_assert(arch::kMaxCpus <= 32, "deferred_cpus is a 32-bit mask");
 // The user address space each core has in CR3 (its PML4), 0 for none yet.
 uint64_t g_loaded_pml4[arch::kMaxCpus] = {};
 // Shootdown numbers: the last one that asked each core to flush, and the last
 // one each core has flushed for. Equal means up to date.
+sync::SpinLock g_shootdown_lock{lock_rank::Rank::tlb};
 uint64_t g_shootdown_sequence = 0;
 uint64_t g_flush_requested[arch::kMaxCpus] = {};
 uint64_t g_flush_done[arch::kMaxCpus] = {};
-// Other cores holding a space this batch of unmaps touched. unmap_page adds
-// to it; finish_shootdown() asks them to flush and clears it.
-uint32_t g_stale_cpus = 0;
-// Section references that wait for g_flush_done to catch up.
+// Section references that wait for g_flush_done to catch up. Guarded by
+// g_shootdown_lock.
 object::SectionObject* g_deferred_views = nullptr;
 
-struct SpaceLockStats {
+struct LockStats {
     uint64_t acquisitions;
     uint64_t contended;
     uint64_t wait_cycles;
@@ -71,7 +72,8 @@ struct SpaceLockStats {
     uint64_t hold_max;
 };
 
-SpaceLockStats g_space_lock_stats = {};
+LockStats g_space_lock_stats = {};
+LockStats g_tlb_lock_stats = {};
 
 void assert_space_held(const vm::VmSpace& space, const char* where) {
     if (space.lock != nullptr) {
@@ -79,26 +81,76 @@ void assert_space_held(const vm::VmSpace& space, const char* where) {
     }
 }
 
-void record_space_lock_acquire(bool waited, uint64_t wait_cycles) {
-    __atomic_fetch_add(&g_space_lock_stats.acquisitions, 1u, __ATOMIC_RELAXED);
+void record_lock_acquire(LockStats& stats, bool waited, uint64_t wait_cycles) {
+    __atomic_fetch_add(&stats.acquisitions, 1u, __ATOMIC_RELAXED);
     if (waited) {
-        __atomic_fetch_add(&g_space_lock_stats.contended, 1u, __ATOMIC_RELAXED);
-        __atomic_fetch_add(&g_space_lock_stats.wait_cycles, wait_cycles, __ATOMIC_RELAXED);
-        uint64_t cur = __atomic_load_n(&g_space_lock_stats.wait_max, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&stats.contended, 1u, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&stats.wait_cycles, wait_cycles, __ATOMIC_RELAXED);
+        uint64_t cur = __atomic_load_n(&stats.wait_max, __ATOMIC_RELAXED);
         while (wait_cycles > cur &&
-               !__atomic_compare_exchange_n(&g_space_lock_stats.wait_max, &cur, wait_cycles,
+               !__atomic_compare_exchange_n(&stats.wait_max, &cur, wait_cycles,
                                             true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
         }
     }
 }
 
-void record_space_lock_release(uint64_t hold_cycles) {
-    __atomic_fetch_add(&g_space_lock_stats.hold_cycles, hold_cycles, __ATOMIC_RELAXED);
-    uint64_t cur = __atomic_load_n(&g_space_lock_stats.hold_max, __ATOMIC_RELAXED);
+void record_lock_release(LockStats& stats, uint64_t hold_cycles) {
+    __atomic_fetch_add(&stats.hold_cycles, hold_cycles, __ATOMIC_RELAXED);
+    uint64_t cur = __atomic_load_n(&stats.hold_max, __ATOMIC_RELAXED);
     while (hold_cycles > cur &&
-           !__atomic_compare_exchange_n(&g_space_lock_stats.hold_max, &cur, hold_cycles,
+           !__atomic_compare_exchange_n(&stats.hold_max, &cur, hold_cycles,
                                         true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
     }
+}
+
+class ScopedShootdownLock {
+public:
+    ScopedShootdownLock() : saved_if_(arch::save_and_disable_interrupts()), start_(0) {
+        const uint64_t before = arch::read_timestamp_counter();
+        const bool waited = sync::acquire(g_shootdown_lock);
+        const uint64_t now = arch::read_timestamp_counter();
+        start_ = now;
+        record_lock_acquire(g_tlb_lock_stats, waited, waited ? (now - before) : 0);
+    }
+
+    ~ScopedShootdownLock() {
+        const uint64_t hold = arch::read_timestamp_counter() - start_;
+        record_lock_release(g_tlb_lock_stats, hold);
+        sync::release(g_shootdown_lock);
+        arch::restore_interrupts(saved_if_);
+    }
+
+    ScopedShootdownLock(const ScopedShootdownLock&) = delete;
+    ScopedShootdownLock& operator=(const ScopedShootdownLock&) = delete;
+
+private:
+    uint64_t saved_if_;
+    uint64_t start_;
+};
+
+void report_lock_stats_line(const char* name, LockStats& stats,
+                            uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz) {
+    const uint64_t acq = __atomic_exchange_n(&stats.acquisitions, 0u, __ATOMIC_RELAXED);
+    const uint64_t cont = __atomic_exchange_n(&stats.contended, 0u, __ATOMIC_RELAXED);
+    const uint64_t wait_c = __atomic_exchange_n(&stats.wait_cycles, 0u, __ATOMIC_RELAXED);
+    const uint64_t wait_m = __atomic_exchange_n(&stats.wait_max, 0u, __ATOMIC_RELAXED);
+    const uint64_t hold_c = __atomic_exchange_n(&stats.hold_cycles, 0u, __ATOMIC_RELAXED);
+    const uint64_t hold_m = __atomic_exchange_n(&stats.hold_max, 0u, __ATOMIC_RELAXED);
+    if (window_cycles == 0 || tsc_khz == 0 || core_count <= 1 || acq == 0) {
+        return;
+    }
+    auto to_us = [tsc_khz](uint64_t cycles) { return (cycles * 1000ull) / tsc_khz; };
+    const uint64_t core_cycles = window_cycles * core_count;
+    console::printf(
+        "smp-stats: %s acq=%llu contended=%llu%% wait=%llu%% (max %llu us) "
+        "held=%llu%% (max %llu us)\n",
+        name,
+        (unsigned long long)acq,
+        (unsigned long long)((cont * 100ull) / acq),
+        (unsigned long long)(core_cycles != 0 ? (wait_c * 100ull) / core_cycles : 0),
+        (unsigned long long)to_us(wait_m),
+        (unsigned long long)((hold_c * 100ull) / window_cycles),
+        (unsigned long long)to_us(hold_m));
 }
 
 bool map_page_locked(vm::VmSpace& space, uint64_t virtual_address, uint64_t physical_address, uint64_t flags);
@@ -471,15 +523,16 @@ bool unmap_kernel_page(uint64_t virtual_address) {
 
 // A user page of `space` stopped being mapped, or lost permissions: this core
 // invalidates it if it holds the space, and every other core holding it is
-// noted for finish_shootdown().
-void note_user_unmap(const vm::VmSpace& space, uint64_t virtual_address) {
+// noted on `space.stale_cpus` for finish_shootdown(). Caller holds space.lock.
+void note_user_unmap(vm::VmSpace& space, uint64_t virtual_address) {
+    assert_space_held(space, "vm::note_user_unmap");
     const uint32_t self = arch::cpu_index();
     if ((read_page_table_root() & kPageMask) == space.pml4_physical) {
         invalidate_page(virtual_address);
     }
     for (uint32_t cpu = 0; cpu < arch::kMaxCpus; ++cpu) {
         if (cpu != self && __atomic_load_n(&g_loaded_pml4[cpu], __ATOMIC_SEQ_CST) == space.pml4_physical) {
-            g_stale_cpus |= 1u << cpu;
+            space.stale_cpus |= 1u << cpu;
         }
     }
 }
@@ -493,42 +546,56 @@ bool flushed_since(uint32_t cpus, uint64_t sequence) {
     return true;
 }
 
-// Ends a batch of user unmaps. The cores noted stale get a new shootdown
-// number and a reschedule IPI; nobody waits for them. Returns the number, or
-// 0 when no other core held the space, which also leaves *cpus at 0.
-uint64_t finish_shootdown(uint32_t& cpus) {
-    cpus = g_stale_cpus;
-    g_stale_cpus = 0;
+// Ends a batch of user unmaps on `space`. The cores noted stale get a strictly
+// monotonic shootdown number under g_shootdown_lock and a reschedule IPI;
+// nobody waits for them. Returns the number, or 0 when no other core held the
+// space, which also leaves *cpus at 0.
+uint64_t finish_shootdown(vm::VmSpace& space, uint32_t& cpus) {
+    assert_space_held(space, "vm::finish_shootdown");
+    cpus = space.stale_cpus;
+    space.stale_cpus = 0;
     if (cpus == 0) {
         return 0;
     }
-    g_shootdown_sequence += 1;
+    uint64_t sequence = 0;
+    {
+        ScopedShootdownLock guard;
+        g_shootdown_sequence += 1;
+        sequence = g_shootdown_sequence;
+        for (uint32_t cpu = 0; cpu < arch::kMaxCpus; ++cpu) {
+            if ((cpus & (1u << cpu)) != 0) {
+                __atomic_store_n(&g_flush_requested[cpu], sequence, __ATOMIC_RELEASE);
+            }
+        }
+    }
     for (uint32_t cpu = 0; cpu < arch::kMaxCpus; ++cpu) {
         if ((cpus & (1u << cpu)) != 0) {
-            __atomic_store_n(&g_flush_requested[cpu], g_shootdown_sequence, __ATOMIC_RELEASE);
             smp::kick(cpu);
         }
     }
-    return g_shootdown_sequence;
+    return sequence;
 }
 
 // Gives up one reference to `section` whose pages were just unmapped. Released
 // now when no other core can reach them; otherwise queued until the cores of
-// this shootdown have flushed. A section already queued waits for the newer
-// shootdown too, which is later than the one it waited for.
+// this shootdown have flushed. A section already queued waits for the highest
+// shootdown sequence among its pending unmaps.
 void release_section_after_shootdown(object::SectionObject& section, uint32_t cpus, uint64_t sequence) {
     if (sequence == 0) {
         object::Header* header = &section.header;
         object::release(header);
         return;
     }
+    ScopedShootdownLock guard;
     if (section.deferred_refs == 0) {
         section.deferred_next = g_deferred_views;
         g_deferred_views = &section;
     }
     section.deferred_refs += 1;
     section.deferred_cpus |= cpus;
-    section.deferred_sequence = sequence;
+    if (sequence > section.deferred_sequence) {
+        section.deferred_sequence = sequence;
+    }
 }
 
 // --- Anonymous regions (vm::map_region and the rest) -------------------------
@@ -676,18 +743,23 @@ bool release_mapped_pages(vm::VmSpace& space, uint64_t start, uint64_t end) {
     }
 
     uint32_t cpus = 0;
-    const uint64_t sequence = finish_shootdown(cpus);
-    while (records != nullptr) {
-        DeferredPages* next = records->next;
-        if (sequence == 0) {
+    const uint64_t sequence = finish_shootdown(space, cpus);
+    if (sequence == 0) {
+        while (records != nullptr) {
+            DeferredPages* next = records->next;
             free_deferred_record(records);
-        } else {
+            records = next;
+        }
+    } else if (records != nullptr) {
+        ScopedShootdownLock guard;
+        while (records != nullptr) {
+            DeferredPages* next = records->next;
             records->sequence = sequence;
             records->cpus = cpus;
             records->next = g_deferred_pages;
             g_deferred_pages = records;
+            records = next;
         }
-        records = next;
     }
     return true;
 }
@@ -973,9 +1045,9 @@ vm::RegionStatus map_region_locked(vm::VmSpace& space, uint64_t& address, uint64
 
 namespace vm {
 
-/* Motivo del ultimo fallo de map_section_view, para poder distinguirlo del
- * ENOMEM generico que devuelve: 1 seccion invalida, 2 grant, 3 sin lugar libre,
- * 4 rango ocupado, 5 sin vistas libres, 6 map_page. */
+/* Reason for the last map_section_view failure, to distinguish it from the
+ * generic ENOMEM it returns: 1 invalid section, 2 grant, 3 no free slot,
+ * 4 occupied range, 5 no free view slot, 6 map_page. */
 uint32_t g_view_failure = 0;
 
 void initialize(const boot::BootInfo& boot_info) {
@@ -995,7 +1067,7 @@ bool ready() {
 }
 
 uint32_t last_view_failure() {
-    return g_view_failure;
+    return __atomic_load_n(&g_view_failure, __ATOMIC_RELAXED);
 }
 
 
@@ -1021,6 +1093,7 @@ bool create_address_space(VmSpace& space) {
     memset(space.section_views, 0, sizeof(space.section_views));
     space.regions = nullptr;
     space.image_end = 0;
+    space.stale_cpus = 0;
     return true;
 }
 
@@ -1041,7 +1114,7 @@ ScopedSpaceLock::ScopedSpaceLock(const VmSpace& space) : lock_(space.lock), star
     const bool waited = sync::acquire(*lock_);
     const uint64_t now = arch::read_timestamp_counter();
     start_ = now;
-    record_space_lock_acquire(waited, waited ? (now - before) : 0);
+    record_lock_acquire(g_space_lock_stats, waited, waited ? (now - before) : 0);
 }
 
 ScopedSpaceLock::~ScopedSpaceLock() {
@@ -1049,7 +1122,7 @@ ScopedSpaceLock::~ScopedSpaceLock() {
         return;
     }
     const uint64_t hold = arch::read_timestamp_counter() - start_;
-    record_space_lock_release(hold);
+    record_lock_release(g_space_lock_stats, hold);
     sync::release(*lock_);
 }
 
@@ -1063,26 +1136,11 @@ void transfer_address_space(VmSpace& dst, VmSpace& src) {
 }
 
 void report_space_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz) {
-    const uint64_t acq = __atomic_exchange_n(&g_space_lock_stats.acquisitions, 0u, __ATOMIC_RELAXED);
-    const uint64_t cont = __atomic_exchange_n(&g_space_lock_stats.contended, 0u, __ATOMIC_RELAXED);
-    const uint64_t wait_c = __atomic_exchange_n(&g_space_lock_stats.wait_cycles, 0u, __ATOMIC_RELAXED);
-    const uint64_t wait_m = __atomic_exchange_n(&g_space_lock_stats.wait_max, 0u, __ATOMIC_RELAXED);
-    const uint64_t hold_c = __atomic_exchange_n(&g_space_lock_stats.hold_cycles, 0u, __ATOMIC_RELAXED);
-    const uint64_t hold_m = __atomic_exchange_n(&g_space_lock_stats.hold_max, 0u, __ATOMIC_RELAXED);
-    if (window_cycles == 0 || tsc_khz == 0 || core_count <= 1 || acq == 0) {
-        return;
-    }
-    auto to_us = [tsc_khz](uint64_t cycles) { return (cycles * 1000ull) / tsc_khz; };
-    const uint64_t core_cycles = window_cycles * core_count;
-    console::printf(
-        "smp-stats: space-lock acq=%llu contended=%llu%% wait=%llu%% (max %llu us) "
-        "held=%llu%% (max %llu us)\n",
-        (unsigned long long)acq,
-        (unsigned long long)((cont * 100ull) / acq),
-        (unsigned long long)(core_cycles != 0 ? (wait_c * 100ull) / core_cycles : 0),
-        (unsigned long long)to_us(wait_m),
-        (unsigned long long)((hold_c * 100ull) / window_cycles),
-        (unsigned long long)to_us(hold_m));
+    report_lock_stats_line("space-lock", g_space_lock_stats, window_cycles, core_count, tsc_khz);
+}
+
+void report_tlb_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz) {
+    report_lock_stats_line("tlb-lock", g_tlb_lock_stats, window_cycles, core_count, tsc_khz);
 }
 
 void destroy_address_space(VmSpace& space) {
@@ -1130,6 +1188,7 @@ void destroy_address_space(VmSpace& space) {
     // The regions' pages went with the tables above; this is their list.
     free_regions(space);
     space.image_end = 0;
+    space.stale_cpus = 0;
 }
 
 uint64_t resident_user_bytes(const VmSpace& space) {
@@ -1349,13 +1408,13 @@ bool map_section_view(VmSpace& space, object::SectionObject& section, uint32_t a
     uint64_t rollback_seq = 0;
     {
         ScopedSpaceLock guard(space);
-        g_view_failure = 1;
+        __atomic_store_n(&g_view_failure, 1u, __ATOMIC_RELAXED);
         if (!g_ready || !section.in_use || section.page_count == 0 || section.physical_pages == nullptr) {
             return false;
         }
 
         if ((access_mask & section.access_mask) != access_mask || (access_mask & max_access) != access_mask) {
-            g_view_failure = 2;
+            __atomic_store_n(&g_view_failure, 2u, __ATOMIC_RELAXED);
             return false;
         }
 
@@ -1371,17 +1430,17 @@ bool map_section_view(VmSpace& space, object::SectionObject& section, uint32_t a
 
         if (base_address == 0) {
             if (!choose_section_view_base(space, view_size, base_address)) {
-                g_view_failure = 3;
+                __atomic_store_n(&g_view_failure, 3u, __ATOMIC_RELAXED);
                 return false;
             }
         } else if (!user_range_is_free(space, base_address, view_size)) {
-            g_view_failure = 4;
+            __atomic_store_n(&g_view_failure, 4u, __ATOMIC_RELAXED);
             return false;
         }
 
         VmSpace::SectionView* view = find_free_section_view(space);
         if (view == nullptr) {
-            g_view_failure = 5;
+            __atomic_store_n(&g_view_failure, 5u, __ATOMIC_RELAXED);
             return false;
         }
 
@@ -1402,7 +1461,7 @@ bool map_section_view(VmSpace& space, object::SectionObject& section, uint32_t a
             }
             const uint64_t virtual_address = base_address + (page_index * memory::kPageSize);
             if (!map_page_locked(space, virtual_address, section.physical_pages[page_index], page_flags)) {
-                g_view_failure = 6;
+                __atomic_store_n(&g_view_failure, 6u, __ATOMIC_RELAXED);
                 for (uint64_t rollback = 0; rollback < page_index; ++rollback) {
                     if (section.external_memory != 0 && section.physical_pages[rollback] == 0) {
                         continue;
@@ -1410,7 +1469,7 @@ bool map_section_view(VmSpace& space, object::SectionObject& section, uint32_t a
                     (void)unmap_page_locked(space, base_address + (rollback * memory::kPageSize), nullptr);
                 }
                 object::retain(&section.header);
-                rollback_seq = finish_shootdown(rollback_cpus);
+                rollback_seq = finish_shootdown(space, rollback_cpus);
                 rollback_release = true;
                 break;
             }
@@ -1474,7 +1533,7 @@ ViewProtect protect_section_view(VmSpace& space, uint64_t base_address, uint32_t
         note_user_unmap(space, page);
     }
     uint32_t cpus = 0;
-    (void)finish_shootdown(cpus);
+    (void)finish_shootdown(space, cpus);
     view->access_mask = access_mask;
     return ViewProtect::ok;
 }
@@ -1487,7 +1546,7 @@ FixedRange classify_fixed_range(const VmSpace& space, uint64_t base_address, uin
     return user_range_is_free(space, base_address, size) ? FixedRange::free : FixedRange::occupied;
 }
 
-bool unmap_section_view(VmSpace& space, uint64_t base_address) {
+UnmapViewStatus unmap_section_view_ex(VmSpace& space, uint64_t base_address, bool allow_file_backed) {
     object::SectionObject* released_section = nullptr;
     uint32_t cpus = 0;
     uint64_t sequence = 0;
@@ -1495,7 +1554,10 @@ bool unmap_section_view(VmSpace& space, uint64_t base_address) {
         ScopedSpaceLock guard(space);
         VmSpace::SectionView* view = find_section_view(space, base_address);
         if (view == nullptr) {
-            return false;
+            return UnmapViewStatus::not_found;
+        }
+        if (!allow_file_backed && view->section != nullptr && view->section->file_backed != 0) {
+            return UnmapViewStatus::needs_bkl;
         }
 
         const uint64_t page_count = view->size_bytes / memory::kPageSize;
@@ -1504,7 +1566,7 @@ bool unmap_section_view(VmSpace& space, uint64_t base_address) {
         }
 
         released_section = view->section;
-        sequence = finish_shootdown(cpus);
+        sequence = finish_shootdown(space, cpus);
         memset(view, 0, sizeof(*view));
     }
 
@@ -1512,7 +1574,11 @@ bool unmap_section_view(VmSpace& space, uint64_t base_address) {
     if (released_section != nullptr) {
         release_section_after_shootdown(*released_section, cpus, sequence);
     }
-    return true;
+    return UnmapViewStatus::ok;
+}
+
+bool unmap_section_view(VmSpace& space, uint64_t base_address) {
+    return unmap_section_view_ex(space, base_address, true) == UnmapViewStatus::ok;
 }
 
 bool map_kernel_pages(const uint64_t* physical_pages, uint64_t page_count, uint64_t flags, void** virtual_base) {
@@ -1837,33 +1903,73 @@ void sync_user_tlb() {
 }
 
 void reclaim_deferred_views() {
-    DeferredPages** pages_link = &g_deferred_pages;
-    while (*pages_link != nullptr) {
-        DeferredPages* const record = *pages_link;
-        if (!flushed_since(record->cpus, record->sequence)) {
-            pages_link = &record->next;
-            continue;
-        }
-        *pages_link = record->next;
-        free_deferred_record(record);
-    }
+    // Releasing a file-backed section calls vfs::release(), which still runs
+    // under the BKL until slice 5.6. Leave file-backed entries for a BKL-held
+    // reclaim (such as the BSP tick) when called from an unlocked syscall.
+    const bool can_release_file_backed = smp::scheduling_count() <= 1 || smp::kernel_locked_here();
 
-    object::SectionObject** link = &g_deferred_views;
-    while (*link != nullptr) {
-        object::SectionObject* const section = *link;
-        if (!flushed_since(section->deferred_cpus, section->deferred_sequence)) {
-            link = &section->deferred_next;
-            continue;
+    struct ReadySection {
+        object::SectionObject* section;
+        uint32_t refs;
+    };
+    constexpr size_t kBatch = 32;
+
+    for (;;) {
+        DeferredPages* ready_pages = nullptr;
+        ReadySection ready_sections[kBatch] = {};
+        size_t ready_section_count = 0;
+        bool more_sections = false;
+
+        {
+            ScopedShootdownLock guard;
+            DeferredPages** pages_link = &g_deferred_pages;
+            while (*pages_link != nullptr) {
+                DeferredPages* const record = *pages_link;
+                if (!flushed_since(record->cpus, record->sequence)) {
+                    pages_link = &record->next;
+                    continue;
+                }
+                *pages_link = record->next;
+                record->next = ready_pages;
+                ready_pages = record;
+            }
+
+            object::SectionObject** link = &g_deferred_views;
+            while (*link != nullptr) {
+                object::SectionObject* const section = *link;
+                if ((section->file_backed != 0 && !can_release_file_backed) ||
+                    !flushed_since(section->deferred_cpus, section->deferred_sequence)) {
+                    link = &section->deferred_next;
+                    continue;
+                }
+                if (ready_section_count >= kBatch) {
+                    more_sections = true;
+                    break;
+                }
+                *link = section->deferred_next;
+                ready_sections[ready_section_count++] = {section, section->deferred_refs};
+                section->deferred_next = nullptr;
+                section->deferred_refs = 0;
+                section->deferred_cpus = 0;
+                section->deferred_sequence = 0;
+            }
         }
-        *link = section->deferred_next;
-        uint32_t refs = section->deferred_refs;
-        section->deferred_next = nullptr;
-        section->deferred_refs = 0;
-        section->deferred_cpus = 0;
-        section->deferred_sequence = 0;
-        while (refs-- > 0) {
-            object::Header* header = &section->header;
-            object::release(header);
+
+        const bool any = ready_pages != nullptr || ready_section_count != 0;
+        while (ready_pages != nullptr) {
+            DeferredPages* next = ready_pages->next;
+            free_deferred_record(ready_pages);
+            ready_pages = next;
+        }
+        for (size_t i = 0; i < ready_section_count; ++i) {
+            uint32_t refs = ready_sections[i].refs;
+            while (refs-- > 0) {
+                object::Header* header = &ready_sections[i].section->header;
+                object::release(header);
+            }
+        }
+        if (!more_sections || !any) {
+            break;
         }
     }
 }
@@ -1938,7 +2044,7 @@ RegionStatus protect_regions(VmSpace& space, uint64_t address, uint64_t size, ui
         note_user_unmap(space, page);
     }
     uint32_t cpus = 0;
-    (void)finish_shootdown(cpus);
+    (void)finish_shootdown(space, cpus);
     return RegionStatus::ok;
 }
 
@@ -1997,7 +2103,7 @@ RegionStatus map_private_file(VmSpace& space, uint64_t& address, uint64_t size, 
                 note_user_unmap(space, page);
             }
             uint32_t cpus = 0;
-            (void)finish_shootdown(cpus);
+            (void)finish_shootdown(space, cpus);
             (void)region::remove(*space.regions, target, target + size);
             (void)region::insert(*space.regions, target, target + size, access, false);
             address = target;
@@ -2095,7 +2201,7 @@ RegionStatus remap_region(VmSpace& space, uint64_t address, uint64_t old_size, u
     // The pages stay owned, so nothing waits for the other cores' flush: they
     // only have to stop using the old addresses.
     uint32_t cpus = 0;
-    (void)finish_shootdown(cpus);
+    (void)finish_shootdown(space, cpus);
     (void)region::remove(*space.regions, address, old_end);
     (void)region::insert(*space.regions, target, target + new_size, access);
     new_address = target;

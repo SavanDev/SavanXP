@@ -326,10 +326,10 @@ void test_klog_concurrent() {
     check(total_read.load(std::memory_order_relaxed) > 0, "klog readers observed records");
 }
 
-// Slice 5.5 hierarchy: a waker takes handle_table -> object -> scheduler ->
-// address_space in strict rank order, while other threads take shorter
+// Slice 5.5/5.5b hierarchy: handle_table -> object -> scheduler ->
+// address_space -> tlb in strict rank order, while other threads take shorter
 // suffixes of the chain (object -> scheduler, scheduler -> address_space,
-// address_space alone), as pipe wakers, event setters and user copies do.
+// address_space -> tlb, and tlb alone as reclaim_deferred_views does).
 // Each lock guards one counter; the totals prove mutual exclusion, and the
 // rank hooks fail the test on any out-of-order acquisition.
 void test_object_lock_hierarchy() {
@@ -337,10 +337,12 @@ void test_object_lock_hierarchy() {
     sync::SpinLock object{lock_rank::Rank::object};
     sync::SpinLock scheduler{lock_rank::Rank::scheduler};
     sync::SpinLock space{lock_rank::Rank::address_space};
+    sync::SpinLock tlb{lock_rank::Rank::tlb};
     uint64_t handle_count = 0;
     uint64_t object_count = 0;
     uint64_t scheduler_count = 0;
     uint64_t space_count = 0;
+    uint64_t tlb_count = 0;
     std::atomic<uint32_t> refcount{1};
     constexpr uint32_t kIterations = 6000;
     std::atomic<uint32_t> ready{0};
@@ -356,7 +358,7 @@ void test_object_lock_hierarchy() {
                 std::this_thread::yield();
             }
             for (uint32_t i = 0; i < kIterations; ++i) {
-                switch ((cpu + i) % 4u) {
+                switch ((cpu + i) % 5u) {
                     case 0: {
                         sync::ScopedInterruptsOffLock h(handles);
                         ++handle_count;
@@ -367,6 +369,8 @@ void test_object_lock_hierarchy() {
                         ++scheduler_count;
                         sync::ScopedInterruptsOffLock a(space);
                         ++space_count;
+                        sync::ScopedInterruptsOffLock t(tlb);
+                        ++tlb_count;
                         break;
                     }
                     case 1: {
@@ -383,15 +387,22 @@ void test_object_lock_hierarchy() {
                         ++space_count;
                         break;
                     }
-                    default: {
+                    case 3: {
                         sync::ScopedInterruptsOffLock a(space);
                         ++space_count;
+                        sync::ScopedInterruptsOffLock t(tlb);
+                        ++tlb_count;
+                        break;
+                    }
+                    default: {
+                        sync::ScopedInterruptsOffLock t(tlb);
+                        ++tlb_count;
                         // The last reference is dropped outside every lock,
-                        // as object::release runs after the wakers unlock.
+                        // as reclaim_deferred_views releases sections after unlocking.
                         break;
                     }
                 }
-                if ((cpu + i) % 4u == 0u) {
+                if ((cpu + i) % 5u == 0u) {
                     const uint32_t before = refcount.fetch_sub(1, std::memory_order_acq_rel);
                     check(before > 1u, "refcount never drops the creator reference");
                 }
@@ -402,11 +413,12 @@ void test_object_lock_hierarchy() {
     for (auto& worker : workers) {
         worker.join();
     }
-    const uint64_t per_kind = static_cast<uint64_t>(kThreads) * kIterations / 4u;
+    const uint64_t per_kind = static_cast<uint64_t>(kThreads) * kIterations / 5u;
     check(handle_count == per_kind, "handle_table lock mutual exclusion");
     check(object_count == per_kind * 2u, "object lock mutual exclusion");
     check(scheduler_count == per_kind * 3u, "scheduler lock mutual exclusion");
     check(space_count == per_kind * 3u, "address_space lock mutual exclusion");
+    check(tlb_count == per_kind * 3u, "tlb lock mutual exclusion");
     check(refcount.load(std::memory_order_relaxed) == 1u, "refcount balanced");
 }
 

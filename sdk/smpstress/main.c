@@ -1030,6 +1030,108 @@ static void test_round_trips_5_5(void) {
     g_rt_noise_event = -1;
 }
 
+/* --- Phase 8: BKL-free sections, views, protect_view and shootdowns ------- */
+
+#define SEC_STRESS_THREADS 4u
+#define SEC_STRESS_ROUNDS 120u
+#define SEC_STRESS_PAGES 4u
+#define SEC_STRESS_BYTES (SEC_STRESS_PAGES * 4096u)
+
+static volatile uint32_t g_sec_go = 0;
+static int32_t g_sec_shared = -1;
+static volatile uint32_t g_sec_ops = 0;
+
+static void sec_stress_worker(void* arg) {
+    uint32_t worker_id = (uint32_t)(uintptr_t)arg;
+    uint32_t round;
+
+    spin_wait_go(&g_sec_go);
+    for (round = 0; round < SEC_STRESS_ROUNDS; ++round) {
+        long sec = sxn_section_create(SEC_STRESS_BYTES, SXN_SECTION_READ | SXN_SECTION_WRITE);
+        CHECK(sec >= 0, "sec stress create");
+        if (sec >= 0) {
+            long base = sxn_map_view(sec, SXN_SECTION_READ | SXN_SECTION_WRITE);
+            CHECK(base > 0, "sec stress map");
+            /* Close handle while view holds the section (heap arena pattern). */
+            CHECK(sxn_close(sec) == 0, "sec stress close handle");
+            if (base > 0) {
+                uint32_t page;
+                uint32_t tag = (worker_id << 16) ^ (round * 2654435761u) ^ 0x5c5c0001u;
+                for (page = 0; page < SEC_STRESS_PAGES; ++page) {
+                    volatile uint32_t* word = (volatile uint32_t*)(uintptr_t)(base + page * 4096u);
+                    *word = tag ^ page;
+                }
+                CHECK(sxn_protect_view((uint64_t)base, SXN_SECTION_READ) == 0, "sec stress protect ro");
+                for (page = 0; page < SEC_STRESS_PAGES; ++page) {
+                    volatile uint32_t* word = (volatile uint32_t*)(uintptr_t)(base + page * 4096u);
+                    CHECK(*word == (tag ^ page), "sec stress verify ro");
+                }
+                CHECK(sxn_protect_view((uint64_t)base, SXN_SECTION_READ | SXN_SECTION_WRITE) == 0,
+                      "sec stress protect rw");
+                CHECK(sxn_unmap_view((uint64_t)base) == 0, "sec stress unmap private");
+            }
+        }
+
+        /* Concurrently map/unmap a shared section to stress deferred_views
+         * accumulation and multi-core TLB shootdown sequences on one object. */
+        if (g_sec_shared >= 0) {
+            long shared_base = sxn_map_view(g_sec_shared, SXN_SECTION_READ | SXN_SECTION_WRITE);
+            CHECK(shared_base > 0, "sec stress map shared");
+            if (shared_base > 0) {
+                volatile uint32_t* slot = (volatile uint32_t*)(uintptr_t)shared_base + worker_id;
+                uint32_t expected = (worker_id << 24) | round;
+                *slot = expected;
+                CHECK(*slot == expected, "sec stress shared slot");
+                CHECK(sxn_unmap_view((uint64_t)shared_base) == 0, "sec stress unmap shared");
+            }
+        }
+        __atomic_fetch_add(&g_sec_ops, 1u, __ATOMIC_RELAXED);
+    }
+    sxn_thread_exit(0);
+}
+
+static void test_sections_and_views_5_5b(void) {
+    uint64_t stacks[SEC_STRESS_THREADS] = {0, 0, 0, 0};
+    int32_t threads[SEC_STRESS_THREADS] = {-1, -1, -1, -1};
+    uint64_t start_ns;
+    char line[128];
+    uint32_t i;
+
+    log_line("smpstress: phase 8 (BKL-free sections, views, protect & shootdowns)");
+    __atomic_store_n(&g_sec_go, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_sec_ops, 0u, __ATOMIC_RELAXED);
+    g_sec_shared = (int32_t)sxn_section_create(4096u, SXN_SECTION_READ | SXN_SECTION_WRITE);
+    CHECK(g_sec_shared >= 0, "sec stress shared create");
+
+    for (i = 0; i < SEC_STRESS_THREADS; ++i) {
+        void* sp = alloc_thread_stack(&stacks[i]);
+        CHECK(sp != 0, "sec stress stack");
+        if (sp != 0) {
+            threads[i] = (int32_t)sxn_thread_create(sec_stress_worker, (void*)(uintptr_t)i, sp, 0);
+            CHECK(threads[i] >= 0, "sec stress thread create");
+        }
+    }
+    start_ns = sxn_clock_ns();
+    __atomic_store_n(&g_sec_go, 1u, __ATOMIC_RELEASE);
+    for (i = 0; i < SEC_STRESS_THREADS; ++i) {
+        if (threads[i] >= 0) {
+            CHECK(sxn_wait_one(threads[i], 60000) == 0, "sec stress join");
+            (void)sxn_close(threads[i]);
+        }
+        free_thread_stack(stacks[i]);
+    }
+    if (g_sec_shared >= 0) {
+        CHECK(sxn_close(g_sec_shared) == 0, "sec stress close shared");
+        g_sec_shared = -1;
+    }
+    CHECK(__atomic_load_n(&g_sec_ops, __ATOMIC_ACQUIRE) == SEC_STRESS_THREADS * SEC_STRESS_ROUNDS,
+          "sec stress total ops");
+    snprintf(line, sizeof(line), "smpstress: phase 8 %u section/view cycles in %llu ms",
+             (unsigned)__atomic_load_n(&g_sec_ops, __ATOMIC_RELAXED),
+             (unsigned long long)((sxn_clock_ns() - start_ns) / 1000000ull));
+    log_line(line);
+}
+
 int main(int argc, char** argv) {
     struct savanxp_system_info info;
     const char* self_path = (argc > 0 && argv != 0 && argv[0] != 0) ? argv[0] : "/bin/smpstress.sxe";
@@ -1055,6 +1157,7 @@ int main(int argc, char** argv) {
     test_thread_churn_and_klog();
     test_unlocked_syscalls_5_5a();
     test_round_trips_5_5();
+    test_sections_and_views_5_5b();
     elapsed_ms = (sxn_clock_ns() - start_ns) / 1000000ull;
 
     if (__atomic_load_n(&g_failures, __ATOMIC_SEQ_CST) == 0) {
