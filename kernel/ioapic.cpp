@@ -157,7 +157,8 @@ void resolve_isa(uint8_t irq, uint32_t& gsi, ioapic::Polarity& pol, ioapic::Trig
  * a vector that arrived edge-triggered; hardware that keeps the trigger mode
  * never gets here for a level line. */
 void level_eoi_after_edge(uint8_t vector) {
-    for (size_t i = 0; i < g_routed_count; ++i) {
+    const size_t count = __atomic_load_n(&g_routed_count, __ATOMIC_ACQUIRE);
+    for (size_t i = 0; i < count; ++i) {
         if (g_routed[i].vector != vector || !g_routed[i].level) continue;
         IoApic* io = owner_of_gsi(g_routed[i].gsi);
         if (!io) continue;
@@ -208,7 +209,8 @@ bool initialize(uint64_t rsdp_addr, uint64_t hhdm_offset) {
 
 bool ready() { return g_ready; }
 
-uint8_t route_gsi(uint32_t gsi, Polarity pol, Trigger trg, arch::IrqHandler handler) {
+uint8_t route_gsi(uint32_t gsi, Polarity pol, Trigger trg, arch::IrqHandler handler,
+                  bool requires_kernel_lock) {
     if (!g_ready) return 0;
     IoApic* io = owner_of_gsi(gsi);
     if (!io) return 0;
@@ -216,11 +218,8 @@ uint8_t route_gsi(uint32_t gsi, Polarity pol, Trigger trg, arch::IrqHandler hand
     const bool active_low = pol == Polarity::active_low;
     const bool level = trg == Trigger::level;
 
-    // GSI ya ruteada: es una linea compartida, no una linea nueva. El SCI cae
-    // siempre aca (lo piden acpi::start_sci y el glue de uACPI) y con INTx pasa
-    // lo mismo cuando dos links PCI resuelven a la misma GSI. Reusar el vector y
-    // encadenar el handler; reprogramar la entrada de redireccion con un vector
-    // nuevo dejaria huerfano al handler anterior.
+    // Already routed GSI: shared line, not a new allocation. Reuse its vector
+    // and chain the handler so the existing owner stays attached.
     if (Routed* existing = find_routed(gsi)) {
         if (existing->active_low != active_low || existing->level != level) {
             console::printf(
@@ -229,7 +228,7 @@ uint8_t route_gsi(uint32_t gsi, Polarity pol, Trigger trg, arch::IrqHandler hand
         }
         const bool was_empty = arch::interrupt_handler_count(existing->vector) == 0;
         if (!arch::register_interrupt_handler(
-                existing->vector, handler, arch::InterruptEoi::local_apic)) {
+                existing->vector, handler, arch::InterruptEoi::local_apic, requires_kernel_lock)) {
             console::printf("ioapic: could not chain a handler on GSI %u\n", unsigned(gsi));
             return 0;
         }
@@ -248,10 +247,10 @@ uint8_t route_gsi(uint32_t gsi, Polarity pol, Trigger trg, arch::IrqHandler hand
     const uint8_t vector = alloc_vector();
     if (!vector) { console::printf("ioapic: vector pool exhausted\n"); return 0; }
 
-    // Registrar el handler con EOI al Local APIC (la entrega pasa por el).
-    // TOCAR EN ARCH: requiere el trampolin vector_NN para `vector` en la IDT.
+    // Register the handler with Local APIC EOI.
+    // Note: `vector` must have a matching vector_NN stub in the IDT.
     if (!arch::register_interrupt_handler(
-            vector, handler, arch::InterruptEoi::local_apic)) {
+            vector, handler, arch::InterruptEoi::local_apic, requires_kernel_lock)) {
         return 0;
     }
 
@@ -268,14 +267,15 @@ uint8_t route_gsi(uint32_t gsi, Polarity pol, Trigger trg, arch::IrqHandler hand
     // During boot that is the BSP; spread() moves every GSI to the APs once they schedule.
     write_redirection(*io, gsi, vector, active_low, level,
                       /*masked=*/false, low_extra, high);
-    g_routed[g_routed_count++] = Routed{gsi, vector, active_low, level};
+    g_routed[g_routed_count] = Routed{gsi, vector, active_low, level};
+    __atomic_store_n(&g_routed_count, g_routed_count + 1, __ATOMIC_RELEASE);
     return vector;
 }
 
-uint8_t route_legacy_irq(uint8_t isa_irq, arch::IrqHandler handler) {
+uint8_t route_legacy_irq(uint8_t isa_irq, arch::IrqHandler handler, bool requires_kernel_lock) {
     uint32_t gsi; Polarity pol; Trigger trg;
     resolve_isa(isa_irq, gsi, pol, trg);
-    return route_gsi(gsi, pol, trg, handler);
+    return route_gsi(gsi, pol, trg, handler, requires_kernel_lock);
 }
 
 uint32_t spread(const uint32_t* lapic_ids, uint32_t count) {

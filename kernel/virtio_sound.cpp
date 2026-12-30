@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "kernel/audio.hpp"
+#include "kernel/audio_device.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
 #include "kernel/pnp.hpp"
@@ -924,22 +925,28 @@ bool start(const pci::DeviceInfo& pci_device) {
 // recording, then the queues and the function given back. A device that
 // does not reset keeps everything and is listed as failed.
 bool stop() {
-    if (!g_started) {
-        return true;
-    }
-    // Streams end in order first, as audio:: ends them: the device is told
-    // to stop and release each one before the reset takes its queues away.
-    vs_stop();
-    vs_capture_stop();
-    g_ready = false;
-    if (!virtio_pci::quiesce_device(g_device) || lifecycle::quiesce_injected(kDriverName)) {
-        console::write_line("virtio-sound: the device did not reset; it keeps its queues");
-        inventory::pci_failed(g_device.pci_device);
-        return false;
+    {
+        audio_device::ScopedAudioLock guard;
+        if (!g_started) {
+            return true;
+        }
+        // Streams end in order first, as audio:: ends them: the device is told
+        // to stop and release each one before the reset takes its queues away.
+        vs_stop();
+        vs_capture_stop();
+        g_ready = false;
+        if (!virtio_pci::quiesce_device(g_device) || lifecycle::quiesce_injected(kDriverName)) {
+            console::write_line("virtio-sound: the device did not reset; it keeps its queues");
+            inventory::pci_failed(g_device.pci_device);
+            return false;
+        }
     }
     g_acquired.unwind();
-    g_started = false;
-    reset_state();
+    {
+        audio_device::ScopedAudioLock guard;
+        g_started = false;
+        reset_state();
+    }
     return true;
 }
 
@@ -948,17 +955,24 @@ bool stop() {
 // is the strongest the device has, read back. Quiet, everything is given
 // back and the device started anew; still not quiet, it keeps it all.
 bool recover(const pci::DeviceInfo& pci_device) {
-    if (!g_started) {
-        return false;
-    }
-    if (!virtio_pci::reset_device(g_device) || lifecycle::quiesce_injected(kDriverName)) {
-        console::write_line("virtio-sound: the device is still not reset; it keeps its queues");
-        inventory::pci_failed(g_device.pci_device);
-        return false;
+    {
+        audio_device::ScopedAudioLock guard;
+        if (!g_started) {
+            return false;
+        }
+        g_ready = false;
+        if (!virtio_pci::reset_device(g_device) || lifecycle::quiesce_injected(kDriverName)) {
+            console::write_line("virtio-sound: the device is still not reset; it keeps its queues");
+            inventory::pci_failed(g_device.pci_device);
+            return false;
+        }
     }
     g_acquired.unwind();
-    g_started = false;
-    reset_state();
+    {
+        audio_device::ScopedAudioLock guard;
+        g_started = false;
+        reset_state();
+    }
     return start(pci_device);
 }
 
@@ -991,13 +1005,19 @@ bool subject_idle(const pci::DeviceInfo&) {
 }
 
 bool subject_remove(const pci::DeviceInfo&) {
-    if (!g_started) {
-        return true;
+    {
+        audio_device::ScopedAudioLock guard;
+        if (!g_started) {
+            return true;
+        }
+        g_ready = false;
     }
-    g_ready = false;
     g_acquired.unwind();
-    g_started = false;
-    reset_state();
+    {
+        audio_device::ScopedAudioLock guard;
+        g_started = false;
+        reset_state();
+    }
     return true;
 }
 

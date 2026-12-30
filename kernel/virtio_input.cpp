@@ -579,18 +579,25 @@ bool start(const pci::DeviceInfo& pci_device) {
 // Reset and read back, then the queue and the function given back. A
 // device that does not reset keeps everything and is listed as failed.
 bool stop(const pci::DeviceInfo& pci_device) {
-    Role* role = role_of(pci_device);
-    if (role == nullptr) {
-        return true;
-    }
-    *role->ready = false;
-    if (!virtio_pci::quiesce_device(*role->device) || lifecycle::quiesce_injected(kDriverName)) {
-        console::printf("virtio-input: the %s did not reset; it keeps its queue\n", role->name);
-        inventory::pci_failed(pci_device);
-        return false;
+    Role* role = nullptr;
+    {
+        input::ScopedInputLock guard;
+        role = role_of(pci_device);
+        if (role == nullptr) {
+            return true;
+        }
+        *role->ready = false;
+        if (!virtio_pci::quiesce_device(*role->device) || lifecycle::quiesce_injected(kDriverName)) {
+            console::printf("virtio-input: the %s did not reset; it keeps its queue\n", role->name);
+            inventory::pci_failed(pci_device);
+            return false;
+        }
     }
     role->acquired.unwind();
-    role->started = false;
+    {
+        input::ScopedInputLock guard;
+        role->started = false;
+    }
     return true;
 }
 
@@ -600,17 +607,25 @@ bool stop(const pci::DeviceInfo& pci_device) {
 // back and the function started anew, finding its role again; still not
 // quiet, it keeps it all.
 bool recover(const pci::DeviceInfo& pci_device) {
-    Role* role = role_of(pci_device);
-    if (role == nullptr) {
-        return false;
-    }
-    if (!virtio_pci::reset_device(*role->device) || lifecycle::quiesce_injected(kDriverName)) {
-        console::printf("virtio-input: the %s is still not reset; it keeps its queue\n", role->name);
-        inventory::pci_failed(pci_device);
-        return false;
+    Role* role = nullptr;
+    {
+        input::ScopedInputLock guard;
+        role = role_of(pci_device);
+        if (role == nullptr) {
+            return false;
+        }
+        *role->ready = false;
+        if (!virtio_pci::reset_device(*role->device) || lifecycle::quiesce_injected(kDriverName)) {
+            console::printf("virtio-input: the %s is still not reset; it keeps its queue\n", role->name);
+            inventory::pci_failed(pci_device);
+            return false;
+        }
     }
     role->acquired.unwind();
-    role->started = false;
+    {
+        input::ScopedInputLock guard;
+        role->started = false;
+    }
     return start(pci_device);
 }
 
@@ -620,13 +635,20 @@ bool idle(const pci::DeviceInfo& pci_device) {
 }
 
 bool remove(const pci::DeviceInfo& pci_device) {
-    Role* role = role_of(pci_device);
-    if (role == nullptr) {
-        return true;
+    Role* role = nullptr;
+    {
+        input::ScopedInputLock guard;
+        role = role_of(pci_device);
+        if (role == nullptr) {
+            return true;
+        }
+        *role->ready = false;
     }
-    *role->ready = false;
     role->acquired.unwind();
-    role->started = false;
+    {
+        input::ScopedInputLock guard;
+        role->started = false;
+    }
     return true;
 }
 

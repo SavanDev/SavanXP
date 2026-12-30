@@ -256,7 +256,7 @@ void drain_from_poll() {
         return;
     }
     g_polls_to_safety_drain = kSafetyPolls - 1;
-    const uint32_t delivered = g_irq_count;
+    const uint32_t delivered = __atomic_load_n(&g_irq_count, __ATOMIC_RELAXED);
     // Bytes waiting with no interrupt since the last check. Once can be an
     // interrupt pending while the tick runs with IF=0; twice in a row means
     // the interrupts do not arrive.
@@ -919,12 +919,14 @@ void list_device(bool keyboard, bool started) {
 }
 
 void keyboard_irq() {
-    g_irq_count = g_irq_count + 1;
+    input::ScopedInputLock guard;
+    __atomic_fetch_add(&g_irq_count, 1u, __ATOMIC_RELAXED);
     (void)drain_controller_output_to_queue();
 }
 
 void mouse_irq() {
-    g_irq_count = g_irq_count + 1;
+    input::ScopedInputLock guard;
+    __atomic_fetch_add(&g_irq_count, 1u, __ATOMIC_RELAXED);
     (void)drain_controller_output_to_queue();
 }
 
@@ -969,8 +971,8 @@ void initialize() {
 
     if (g_keyboard_active) {
         const bool keyboard_routed = use_ioapic
-            ? ioapic::route_legacy_irq(1, keyboard_irq) != 0
-            : arch::register_irq_handler(1, keyboard_irq);
+            ? ioapic::route_legacy_irq(1, keyboard_irq, /*requires_kernel_lock=*/false) != 0
+            : arch::register_irq_handler(1, keyboard_irq, /*requires_kernel_lock=*/false);
         if (!keyboard_routed) {
             console::write_line("ps2: failed to route irq1");
             list_device(true, false);
@@ -980,8 +982,8 @@ void initialize() {
 
     if (g_mouse_ready) {
         const bool mouse_routed = use_ioapic
-            ? ioapic::route_legacy_irq(12, mouse_irq) != 0
-            : arch::register_irq_handler(12, mouse_irq);
+            ? ioapic::route_legacy_irq(12, mouse_irq, /*requires_kernel_lock=*/false) != 0
+            : arch::register_irq_handler(12, mouse_irq, /*requires_kernel_lock=*/false);
         if (!mouse_routed) {
             console::write_line("ps2: failed to route irq12");
             g_mouse_ready = false;

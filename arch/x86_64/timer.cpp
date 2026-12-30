@@ -297,7 +297,7 @@ namespace timer
         // que el splash suelta la pantalla.
         boot_screen::animate();
         device::service_background();
-        input::poll();
+        input::poll_from_tick();
         azalia::poll();
         console::serial_tick();
         if (g_backend == Backend::local_apic)

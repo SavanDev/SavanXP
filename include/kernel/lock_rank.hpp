@@ -30,50 +30,61 @@ enum class Rank : uint8_t {
     kernel = 0,
     // Display/GPU backend lock (display::, fb_gpu::, virtio_gpu::, slice 5.7a).
     // Held across GPU commands, surface imports/presents and driver event
-    // signals (which may take handle_table, object, scheduler, address_space,
-    // tlb, console, heap, physical_memory and timer).
+    // signals (which may take input, handle_table, object, scheduler,
+    // address_space, tlb, console, heap, physical_memory and timer).
     gpu = 1,
+    // Audio subsystem and device lock (audio_device::, audio::, azalia::,
+    // ac97::, virtio_sound::, slice 5.7b). Held across PCM period submission,
+    // capture reads and mixer/endpoint ioctls (which may take address_space,
+    // console, heap, physical_memory and timer).
+    audio = 2,
+    // Input layer, PS/2 raw queue, virtio-input and /dev/input0|/dev/mouse0
+    // queues (input::, ui::, ps2::, virtio_input::, slice 5.7b). Taken by
+    // BKL-free PS/2 IRQ1/IRQ12 handlers, input polling and unlocked device
+    // reads/ioctls; may take scheduler (tty line wake), address_space and
+    // console.
+    input = 3,
     // Per-process handle table (Process::handles[], slice 5.5).
-    handle_table = 2,
+    handle_table = 4,
     // Per-object locks (pipes, ports, sections, object pools, slice 5.5).
     // A pipe waker holds this across g_scheduler_lock and the target's
     // address_space lock.
-    object = 3,
+    object = 5,
     // The scheduler's lock (process::, slice 5.4b/5.5): thread states, wait
     // queues, waitable object signals, pipe readiness summaries, schedule
     // cursor and per-CPU current/leaving/kicked state.
-    scheduler = 4,
+    scheduler = 6,
     // Per-process user address space lock (vm::VmSpace::lock, slice 5.5):
     // page tables, section views, anonymous regions, and cross-process
     // user memory copies.
-    address_space = 5,
+    address_space = 7,
     // User-half TLB shootdown sequence, flush requests and deferred view/page
     // lists (vm::, slice 5.5b). Taken inside address_space by finish_shootdown
     // and release_mapped_pages, and standalone by reclaim_deferred_views.
-    tlb = 6,
+    tlb = 8,
     // Block layer writeback queue, read cache and device registry (block::,
     // slice 5.6a). Never held across disk I/O or unlocked device waits; may
     // allocate from heap and log errors via console.
-    block = 7,
+    block = 9,
     // uACPI's spinlocks (uacpi_kernel_create_spinlock), taken inside kernel.
     // uACPI logs through the console with them held.
-    acpi = 8,
+    acpi = 10,
     // The console and its serial queue (console::), slice 5.3. It feeds the
     // system log with it held; framebuffer flushes run after releasing it.
-    console = 9,
+    console = 11,
     // The system log (klog::), slice 5.3.
-    klog = 10,
+    klog = 12,
     // The kernel heap (heap::, operator new), slice 5.3. It takes pages from
     // the allocator below with it held.
-    heap = 11,
+    heap = 13,
     // The physical page allocator (memory::), a leaf (slice 5.3).
-    physical_memory = 12,
+    physical_memory = 14,
     // CMOS RTC wall-clock cache and timezone rule state (rtc::, slice 5.6a).
     // Calls timer::monotonic_ns() with it held; never calls into VFS/storage.
-    rtc = 13,
+    rtc = 15,
     // The monotonic PM timer state (timer::monotonic_ns), the innermost leaf:
     // reached from klog, scheduler, rtc and unlocked clock syscalls.
-    timer = 14,
+    timer = 16,
     count,
 };
 
@@ -100,6 +111,10 @@ constexpr const char* name(Rank rank) {
             return "kernel";
         case Rank::gpu:
             return "gpu";
+        case Rank::audio:
+            return "audio";
+        case Rank::input:
+            return "input";
         case Rank::handle_table:
             return "handle_table";
         case Rank::object:

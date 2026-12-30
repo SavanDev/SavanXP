@@ -217,7 +217,7 @@ SCENARIOS: dict[str, Scenario] = {
         "smpstress",
         "SMP STRESS PASS",
         "SMP STRESS FAIL",
-        "Multi-core SUN concurrency stress: 5.2 storage races, TLB/sections, wait_address, pipes/events, thread churn, 5.5 round trips, 5.5b section/view shootdowns, 5.6a file gate, 5.7a GPU lock",
+        "Multi-core SUN concurrency stress: 5.2 storage races, TLB/sections, wait_address, pipes/events, thread churn, 5.5 round trips, 5.5b section/view shootdowns, 5.6a file gate, 5.7a GPU lock, 5.7b audio/input locks",
         300.0,
         prepare=(
             "./tools/build-user.sh --source sdk/smpstress --name smpstress --native",

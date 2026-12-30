@@ -2,9 +2,11 @@
 
 #include "abi/savanxp_native_abi.h"
 #include "arch/cpu.hpp"
+#include "kernel/audio_device.hpp"
 #include "kernel/block.hpp"
 #include "kernel/console.hpp"
 #include "kernel/display.hpp"
+#include "kernel/input.hpp"
 #include "kernel/ioapic.hpp"
 #include "kernel/memory_type.hpp"
 #include "kernel/object.hpp"
@@ -127,6 +129,7 @@ uint64_t g_report_cycles = 0;
 // a stopping or user-resume path, so this is not a strict "never acquired"
 // count.
 uint64_t g_unlocked_syscalls = 0;
+uint64_t g_unlocked_irqs = 0;
 
 // Que cores planifican, por indice denso. El BSP siempre.
 bool g_can_schedule[smp::kMaxCpus] = {true};
@@ -917,6 +920,10 @@ void note_unlocked_syscall() {
     __atomic_fetch_add(&g_unlocked_syscalls, 1u, __ATOMIC_RELAXED);
 }
 
+void note_unlocked_irq() {
+    __atomic_fetch_add(&g_unlocked_irqs, 1u, __ATOMIC_RELAXED);
+}
+
 void report_lock_stats() {
     const uint64_t now = arch::read_timestamp_counter();
     const uint64_t window = now - g_stats_window_start;
@@ -934,6 +941,7 @@ void report_lock_stats() {
         }
         g_hold_max_tag = kNoTag;
         __atomic_exchange_n(&g_unlocked_syscalls, 0u, __ATOMIC_RELAXED);
+        __atomic_exchange_n(&g_unlocked_irqs, 0u, __ATOMIC_RELAXED);
         process::report_scheduler_lock_stats(0, 0, 0);
         process::report_object_and_handle_lock_stats(0, 0, 0);
         object::report_object_lock_stats(0, 0, 0);
@@ -941,6 +949,8 @@ void report_lock_stats() {
         vm::report_tlb_lock_stats(0, 0, 0);
         block::report_block_lock_stats(0, 0, 0);
         display::report_gpu_lock_stats(0, 0, 0);
+        audio_device::report_audio_lock_stats(0, 0, 0);
+        input::report_input_lock_stats(0, 0, 0);
         return;
     }
 
@@ -1048,9 +1058,17 @@ void report_lock_stats() {
         *best = {};
     }
     const uint64_t unlocked = __atomic_exchange_n(&g_unlocked_syscalls, 0u, __ATOMIC_RELAXED);
-    console::printf(" report=%llu us unlocked=%llu\n",
-        (unsigned long long)to_us(g_report_cycles),
-        (unsigned long long)unlocked);
+    const uint64_t unlocked_irq = __atomic_exchange_n(&g_unlocked_irqs, 0u, __ATOMIC_RELAXED);
+    if (unlocked_irq != 0) {
+        console::printf(" report=%llu us unlocked=%llu unlocked_irq=%llu\n",
+            (unsigned long long)to_us(g_report_cycles),
+            (unsigned long long)unlocked,
+            (unsigned long long)unlocked_irq);
+    } else {
+        console::printf(" report=%llu us unlocked=%llu\n",
+            (unsigned long long)to_us(g_report_cycles),
+            (unsigned long long)unlocked);
+    }
     process::report_scheduler_lock_stats(window, g_scheduling_count, khz);
     process::report_object_and_handle_lock_stats(window, g_scheduling_count, khz);
     object::report_object_lock_stats(window, g_scheduling_count, khz);
@@ -1058,6 +1076,8 @@ void report_lock_stats() {
     vm::report_tlb_lock_stats(window, g_scheduling_count, khz);
     block::report_block_lock_stats(window, g_scheduling_count, khz);
     display::report_gpu_lock_stats(window, g_scheduling_count, khz);
+    audio_device::report_audio_lock_stats(window, g_scheduling_count, khz);
+    input::report_input_lock_stats(window, g_scheduling_count, khz);
 
     for (DoorStats& stats : g_door_stats) {
         stats = {};

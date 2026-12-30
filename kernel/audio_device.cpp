@@ -3,10 +3,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "arch/cpu.hpp"
 #include "kernel/audio.hpp"
+#include "kernel/console.hpp"
 #include "kernel/device.hpp"
+#include "kernel/lock_rank.hpp"
 #include "kernel/object.hpp"
 #include "kernel/process.hpp"
+#include "kernel/spinlock.hpp"
 #include "kernel/timer.hpp"
 #include "abi/savanxp_abi.h"
 #include "audio/peak_meter.h"
@@ -28,6 +32,44 @@ uint32_t g_owner_pid = 0;
 // Capture has an independent owner and DMA stream on HDA and virtio-sound.
 // Closing one direction must leave the other direction running.
 uint32_t g_capture_owner_pid = 0;
+
+// Serializes /dev/audio0 operations, audio backend calls and azalia::poll()
+// across cores (SMP_ROADMAP.md, slice 5.7b).
+constinit sync::SpinLock g_audio_lock{lock_rank::Rank::audio};
+
+struct AudioLockStats {
+    uint64_t acquisitions = 0;
+    uint64_t contended = 0;
+    uint64_t wait_cycles = 0;
+    uint64_t wait_max = 0;
+    uint64_t hold_cycles = 0;
+    uint64_t hold_max = 0;
+};
+
+AudioLockStats g_audio_lock_stats = {};
+
+void record_audio_acquire(bool waited, uint64_t wait_cycles) {
+    __atomic_fetch_add(&g_audio_lock_stats.acquisitions, 1u, __ATOMIC_RELAXED);
+    if (!waited) {
+        return;
+    }
+    __atomic_fetch_add(&g_audio_lock_stats.contended, 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_audio_lock_stats.wait_cycles, wait_cycles, __ATOMIC_RELAXED);
+    uint64_t current = __atomic_load_n(&g_audio_lock_stats.wait_max, __ATOMIC_RELAXED);
+    while (wait_cycles > current &&
+           !__atomic_compare_exchange_n(
+               &g_audio_lock_stats.wait_max, &current, wait_cycles, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    }
+}
+
+void record_audio_release(uint64_t hold_cycles) {
+    __atomic_fetch_add(&g_audio_lock_stats.hold_cycles, hold_cycles, __ATOMIC_RELAXED);
+    uint64_t current = __atomic_load_n(&g_audio_lock_stats.hold_max, __ATOMIC_RELAXED);
+    while (hold_cycles > current &&
+           !__atomic_compare_exchange_n(
+               &g_audio_lock_stats.hold_max, &current, hold_cycles, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    }
+}
 
 int negative_error(sx_status code) {
     return -static_cast<int>(code);
@@ -62,6 +104,7 @@ int capture_stop() {
 }
 
 int audio_read(uint64_t user_buffer, size_t count) {
+    audio_device::ScopedAudioLock guard;
     savanxp_audio_info info = {};
     if (!audio::get_capture_info(info)) {
         return negative_error(SX_ENODEV);
@@ -113,6 +156,7 @@ int audio_read(uint64_t user_buffer, size_t count) {
 }
 
 int audio_write(uint64_t user_buffer, size_t count) {
+    audio_device::ScopedAudioLock guard;
     savanxp_audio_info info = {};
     if (!audio::ready() || !audio::get_info(info)) {
         return negative_error(SX_ENODEV);
@@ -164,6 +208,7 @@ int audio_write(uint64_t user_buffer, size_t count) {
 }
 
 int audio_ioctl(uint64_t request, uint64_t argument, uint32_t granted_access) {
+    audio_device::ScopedAudioLock guard;
     switch (request) {
         case AUDIO_IOC_GET_INFO: {
             savanxp_audio_info info = {};
@@ -272,6 +317,7 @@ int audio_ioctl(uint64_t request, uint64_t argument, uint32_t granted_access) {
 }
 
 void audio_close(uint32_t access) {
+    audio_device::ScopedAudioLock guard;
     const uint32_t pid = process::current_pid();
     if ((access & object::access_write) && g_owner_pid != 0 && g_owner_pid == pid) {
         audio::stop();
@@ -287,10 +333,70 @@ void audio_close(uint32_t access) {
 
 namespace audio_device {
 
+ScopedAudioLock::ScopedAudioLock() : start_(0) {
+    const uint64_t before = arch::read_timestamp_counter();
+    const bool waited = sync::acquire(g_audio_lock);
+    const uint64_t now = arch::read_timestamp_counter();
+    start_ = now;
+    record_audio_acquire(waited, waited ? (now - before) : 0);
+}
+
+ScopedAudioLock::~ScopedAudioLock() {
+    const uint64_t hold = arch::read_timestamp_counter() - start_;
+    record_audio_release(hold);
+    sync::release(g_audio_lock);
+}
+
+ScopedTryAudioLock::ScopedTryAudioLock() : start_(0), acquired_(false) {
+    if (!sync::try_acquire(g_audio_lock)) {
+        return;
+    }
+    acquired_ = true;
+    start_ = arch::read_timestamp_counter();
+    record_audio_acquire(false, 0);
+}
+
+ScopedTryAudioLock::~ScopedTryAudioLock() {
+    if (!acquired_) {
+        return;
+    }
+    const uint64_t hold = arch::read_timestamp_counter() - start_;
+    record_audio_release(hold);
+    sync::release(g_audio_lock);
+}
+
+void report_audio_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz) {
+    const uint64_t acq = __atomic_exchange_n(&g_audio_lock_stats.acquisitions, 0u, __ATOMIC_RELAXED);
+    const uint64_t cont = __atomic_exchange_n(&g_audio_lock_stats.contended, 0u, __ATOMIC_RELAXED);
+    const uint64_t wait_c = __atomic_exchange_n(&g_audio_lock_stats.wait_cycles, 0u, __ATOMIC_RELAXED);
+    const uint64_t wait_m = __atomic_exchange_n(&g_audio_lock_stats.wait_max, 0u, __ATOMIC_RELAXED);
+    const uint64_t hold_c = __atomic_exchange_n(&g_audio_lock_stats.hold_cycles, 0u, __ATOMIC_RELAXED);
+    const uint64_t hold_m = __atomic_exchange_n(&g_audio_lock_stats.hold_max, 0u, __ATOMIC_RELAXED);
+    if (window_cycles == 0 || tsc_khz == 0 || core_count <= 1 || acq == 0) {
+        return;
+    }
+    auto to_us = [tsc_khz](uint64_t cycles) { return (cycles * 1000ull) / tsc_khz; };
+    const uint64_t core_cycles = window_cycles * core_count;
+    console::printf(
+        "smp-stats: audio-lock acq=%llu contended=%llu%% wait=%llu%% (max %llu us) "
+        "held=%llu%% (max %llu us)\n",
+        (unsigned long long)acq,
+        (unsigned long long)((cont * 100ull) / acq),
+        (unsigned long long)(core_cycles != 0 ? (wait_c * 100ull) / core_cycles : 0),
+        (unsigned long long)to_us(wait_m),
+        (unsigned long long)((hold_c * 100ull) / window_cycles),
+        (unsigned long long)to_us(hold_m));
+}
+
+bool is_audio_device(const device::Device* dev) {
+    return dev == &g_audio_device;
+}
+
 void release_session_for(uint32_t pid) {
     if (pid == 0) {
         return;
     }
+    ScopedAudioLock guard;
     if (g_owner_pid == pid) {
         audio::stop();
         g_owner_pid = 0;

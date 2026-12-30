@@ -1362,6 +1362,129 @@ static void test_gpu_lock_5_7a(void) {
     log_line(line);
 }
 
+/* --- Phase 11: Slice 5.7b BKL-free audio & input locks ------------------- */
+
+#define DEV_STRESS_THREADS 4u
+#define DEV_STRESS_ROUNDS 250u
+
+static volatile uint32_t g_dev_go = 0;
+static volatile uint32_t g_dev_done = 0;
+static long g_audio_handle = -1;
+static long g_kbd_handle = -1;
+static long g_ptr_handle = -1;
+
+static void audio_input_stress_worker(void* arg) {
+    uint32_t round;
+
+    (void)arg;
+    spin_wait_go(&g_dev_go);
+    for (round = 0; round < DEV_STRESS_ROUNDS; ++round) {
+        if (g_audio_handle >= 0) {
+            struct savanxp_audio_info audio_info;
+            long vol;
+            long muted;
+
+            memset(&audio_info, 0, sizeof(audio_info));
+            CHECK(sxn_device_control(g_audio_handle, AUDIO_IOC_GET_INFO,
+                                     (unsigned long)(uintptr_t)&audio_info) == 0 &&
+                  audio_info.sample_rate_hz > 0u,
+                  "audio stress GET_INFO");
+            vol = sxn_device_control(g_audio_handle, AUDIO_IOC_GET_VOLUME, 0);
+            CHECK(vol >= 0 && vol <= 100, "audio stress GET_VOLUME");
+            muted = sxn_device_control(g_audio_handle, AUDIO_IOC_GET_MUTED, 0);
+            CHECK(muted == 0 || muted == 1, "audio stress GET_MUTED");
+        }
+        if (g_kbd_handle >= 0) {
+            long layout = sxn_device_control(g_kbd_handle, INPUT_IOC_GET_LAYOUT, 0);
+            CHECK(layout >= 0 && layout < SAVANXP_KEYBOARD_LAYOUT_COUNT,
+                  "input stress GET_LAYOUT");
+        }
+        if (g_ptr_handle >= 0) {
+            long speed = sxn_device_control(g_ptr_handle, INPUT_IOC_GET_POINTER_SPEED, 0);
+            CHECK(speed >= SAVANXP_POINTER_SPEED_MIN && speed <= SAVANXP_POINTER_SPEED_MAX,
+                  "input stress GET_POINTER_SPEED");
+        }
+    }
+    __atomic_fetch_add(&g_dev_done, 1u, __ATOMIC_RELEASE);
+    sxn_thread_exit(0);
+}
+
+static void audio_input_bkl_contender(void* arg) {
+    struct savanxp_system_info info;
+    uint32_t iters = 0;
+
+    (void)arg;
+    spin_wait_go(&g_dev_go);
+    while (__atomic_load_n(&g_dev_done, __ATOMIC_ACQUIRE) < DEV_STRESS_THREADS) {
+        memset(&info, 0, sizeof(info));
+        (void)sxn_system_info(&info);
+        ++iters;
+    }
+    CHECK(iters > 0u, "audio/input stress BKL contender ran");
+    sxn_thread_exit(0);
+}
+
+static void test_audio_input_locks_5_7b(void) {
+    uint64_t stacks[DEV_STRESS_THREADS + 1u] = {0};
+    int32_t threads[DEV_STRESS_THREADS + 1u] = {-1, -1, -1, -1, -1};
+    uint64_t start_ns;
+    char line[128];
+    uint32_t i;
+
+    log_line("smpstress: phase 11 (BKL-free /dev/audio0 & input devices, Rank::audio/input)");
+    g_audio_handle = sxn_open_device("audio0", SXN_DEVICE_READ);
+    g_kbd_handle = sxn_open_device("keyboard", SXN_DEVICE_READ);
+    g_ptr_handle = sxn_open_device("pointer", SXN_DEVICE_READ);
+    CHECK(g_kbd_handle >= 0, "input stress open keyboard");
+    CHECK(g_ptr_handle >= 0, "input stress open pointer");
+    CHECK(g_audio_handle >= 0, "audio stress open audio0");
+
+    __atomic_store_n(&g_dev_go, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_dev_done, 0u, __ATOMIC_RELAXED);
+    for (i = 0; i < DEV_STRESS_THREADS; ++i) {
+        void* sp = alloc_thread_stack(&stacks[i]);
+        CHECK(sp != 0, "audio/input stress worker stack");
+        if (sp != 0) {
+            threads[i] = (int32_t)sxn_thread_create(audio_input_stress_worker, 0, sp, 0);
+            CHECK(threads[i] >= 0, "audio/input stress worker create");
+        }
+    }
+    {
+        void* sp = alloc_thread_stack(&stacks[DEV_STRESS_THREADS]);
+        CHECK(sp != 0, "audio/input stress contender stack");
+        if (sp != 0) {
+            threads[DEV_STRESS_THREADS] = (int32_t)sxn_thread_create(audio_input_bkl_contender, 0, sp, 0);
+            CHECK(threads[DEV_STRESS_THREADS] >= 0, "audio/input stress contender create");
+        }
+    }
+
+    start_ns = sxn_clock_ns();
+    __atomic_store_n(&g_dev_go, 1u, __ATOMIC_RELEASE);
+    for (i = 0; i <= DEV_STRESS_THREADS; ++i) {
+        if (threads[i] >= 0) {
+            CHECK(sxn_wait_one(threads[i], 30000) == 0, "audio/input stress join");
+            (void)sxn_close(threads[i]);
+        }
+        free_thread_stack(stacks[i]);
+    }
+    if (g_audio_handle >= 0) {
+        (void)sxn_close(g_audio_handle);
+        g_audio_handle = -1;
+    }
+    if (g_kbd_handle >= 0) {
+        (void)sxn_close(g_kbd_handle);
+        g_kbd_handle = -1;
+    }
+    if (g_ptr_handle >= 0) {
+        (void)sxn_close(g_ptr_handle);
+        g_ptr_handle = -1;
+    }
+    snprintf(line, sizeof(line), "smpstress: phase 11 %u audio/input queries in %llu ms",
+             (unsigned)(DEV_STRESS_THREADS * DEV_STRESS_ROUNDS * 5u),
+             (unsigned long long)((sxn_clock_ns() - start_ns) / 1000000ull));
+    log_line(line);
+}
+
 int main(int argc, char** argv) {
     struct savanxp_system_info info;
     const char* self_path = (argc > 0 && argv != 0 && argv[0] != 0) ? argv[0] : "/bin/smpstress.sxe";
@@ -1390,6 +1513,7 @@ int main(int argc, char** argv) {
     test_sections_and_views_5_5b();
     test_files_and_storage_gate_5_6a();
     test_gpu_lock_5_7a();
+    test_audio_input_locks_5_7b();
     elapsed_ms = (sxn_clock_ns() - start_ns) / 1000000ull;
 
     if (__atomic_load_n(&g_failures, __ATOMIC_SEQ_CST) == 0) {

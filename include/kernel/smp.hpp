@@ -238,6 +238,9 @@ void report_lock_stats();
 // may still take the kernel lock briefly for a subsystem recheck or to finish
 // a stopping or user-resume path; this is not a strict "never acquired" count.
 void note_unlocked_syscall();
+// Counts a device interrupt vector dispatched without taking the big kernel
+// lock (slice 5.7b).
+void note_unlocked_irq();
 
 // Names what the current holder is doing, for the longest hold in the report:
 // handle_syscall() and handle_invalid_opcode() tag each system call with its

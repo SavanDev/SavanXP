@@ -30,21 +30,19 @@ bool ready();
 enum class Polarity : uint8_t { active_high, active_low };
 enum class Trigger  : uint8_t { edge, level };
 
-// Rutea una GSI cruda hacia un handler. Elige un vector libre, programa la
-// entrada de redireccion del IOAPIC dueño de esa GSI y registra el handler con
-// EOI al Local APIC. `polarity`/`trigger` vienen de _PRT o del SCI de la FADT.
-// Si la GSI ya estaba ruteada la trata como linea compartida: reusa el vector y
-// encadena el handler (el SCI lo piden acpi::start_sci y uACPI; con INTx pasa lo
-// mismo cuando dos links PCI resuelven a la misma GSI). Cada handler encadenado
-// debe chequear si el evento es suyo antes de actuar.
-// Devuelve el vector asignado, o 0 si fallo.
+// Routes a raw GSI to a handler. Picks a free vector, programs the owning
+// IOAPIC's redirection entry and registers the handler with Local APIC EOI.
+// `polarity`/`trigger` come from _PRT or the FADT SCI. If the GSI is already
+// routed it is treated as a shared line: the vector is reused and the handler
+// is chained. Set `requires_kernel_lock = false` only for handlers that manage
+// their own locking (slice 5.7b). Returns the assigned vector, or 0 on failure.
 uint8_t route_gsi(uint32_t gsi, Polarity polarity, Trigger trigger,
-                  arch::IrqHandler handler);
+                  arch::IrqHandler handler, bool requires_kernel_lock = true);
 
-// Rutea una IRQ ISA legacy (0..15) aplicando el override de la MADT si existe
-// (p.ej. IRQ0->GSI2, o polaridad/trigger no-default). Punto de entrada para
-// migrar PS/2. Devuelve el vector asignado o 0.
-uint8_t route_legacy_irq(uint8_t isa_irq, arch::IrqHandler handler);
+// Routes a legacy ISA IRQ (0..15), applying any MADT override (e.g. IRQ0->GSI2
+// or non-default polarity/trigger). Returns the assigned vector or 0.
+uint8_t route_legacy_irq(uint8_t isa_irq, arch::IrqHandler handler,
+                         bool requires_kernel_lock = true);
 
 // Enmascara / desenmascara una GSI ya ruteada (bit 16 de la entrada).
 void set_gsi_masked(uint32_t gsi, bool masked);

@@ -85,20 +85,21 @@ void reset_input_queue() {
     memset(g_input_queue, 0, sizeof(g_input_queue));
     g_input_read_index = 0;
     g_input_write_index = 0;
-    g_input_count = 0;
+    __atomic_store_n(&g_input_count, 0u, __ATOMIC_RELEASE);
 }
 
 void reset_mouse_queue() {
     memset(g_mouse_queue, 0, sizeof(g_mouse_queue));
     g_mouse_read_index = 0;
     g_mouse_write_index = 0;
-    g_mouse_count = 0;
+    __atomic_store_n(&g_mouse_count, 0u, __ATOMIC_RELEASE);
 }
 
 void enqueue_event(uint32_t type, uint32_t key, int32_t ascii, uint32_t modifiers) {
-    if (g_input_count == kInputQueueCapacity) {
+    size_t count = g_input_count;
+    if (count == kInputQueueCapacity) {
         g_input_read_index = (g_input_read_index + 1) % kInputQueueCapacity;
-        g_input_count -= 1;
+        count -= 1;
     }
 
     g_input_queue[g_input_write_index] = {
@@ -108,21 +109,18 @@ void enqueue_event(uint32_t type, uint32_t key, int32_t ascii, uint32_t modifier
         .modifiers = modifiers,
     };
     g_input_write_index = (g_input_write_index + 1) % kInputQueueCapacity;
-    g_input_count += 1;
+    __atomic_store_n(&g_input_count, count + 1, __ATOMIC_RELEASE);
 }
 
 void enqueue_mouse_event(int32_t delta_x, int32_t delta_y, int32_t wheel, uint32_t buttons, int32_t absolute_x, int32_t absolute_y, bool has_absolute) {
-    if (g_mouse_count == kMouseQueueCapacity) {
-        // Al descartar el mas viejo se arrastran sus ticks de rueda al que pasa
-        // a ser el mas viejo, porque un tick de rueda perdido es scroll que no
-        // ocurre nunca. Un delta de movimiento perdido, en cambio, si se
-        // recupera: el evento que entra trae la posicion verdadera del puntero
-        // y el consumidor la asigna, asi que los deltas descartados en el
-        // camino dejan de sumar sobre una base equivocada. Por eso el
-        // descartado se lleva solo la rueda y nada mas.
+    size_t count = g_mouse_count;
+    if (count == kMouseQueueCapacity) {
+        // Carry the dropped oldest entry's wheel ticks onto the new oldest
+        // entry so scroll events are never lost; motion deltas recover via
+        // subsequent absolute coordinates.
         const int32_t dropped_wheel = g_mouse_queue[g_mouse_read_index].wheel;
         g_mouse_read_index = (g_mouse_read_index + 1) % kMouseQueueCapacity;
-        g_mouse_count -= 1;
+        count -= 1;
         g_mouse_queue[g_mouse_read_index].wheel += dropped_wheel;
     }
 
@@ -136,32 +134,24 @@ void enqueue_mouse_event(int32_t delta_x, int32_t delta_y, int32_t wheel, uint32
         .flags = has_absolute ? SAVANXP_MOUSE_FLAG_ABSOLUTE : 0u,
     };
     g_mouse_write_index = (g_mouse_write_index + 1) % kMouseQueueCapacity;
-    g_mouse_count += 1;
+    __atomic_store_n(&g_mouse_count, count + 1, __ATOMIC_RELEASE);
 }
 
 bool input_device_can_read() {
-    return g_input_count != 0;
+    return __atomic_load_n(&g_input_count, __ATOMIC_ACQUIRE) != 0;
 }
 
-int keyboard_control_ioctl(uint64_t request, uint64_t argument, uint32_t granted_access);
-
-bool claim_held(uint32_t pid) {
-    if (pid == 0) {
-        return false;
-    }
-    const process::Process* proc = process::find(pid);
-    return proc != nullptr && proc->life == process::Lifecycle::alive;
-}
+int keyboard_control_ioctl_locked(uint64_t request, uint64_t argument, uint32_t granted_access);
 
 // Input ownership (docs/kernel/USERS_AND_PERMISSIONS.md#elevation): once
-// windowd claims a device, its events are windowd's alone. Without it any
-// system process could drain the keyboard while the elevation prompt waits.
-int claim_reader(uint32_t& reader_pid) {
+// windowd claims a device, its events are windowd's alone until it exits
+// (release_input_claims_for clears the pid on process termination).
+int claim_reader_locked(uint32_t& reader_pid) {
     process::Process* caller = process::current();
     if (caller == nullptr || !cred::acts_as_system(caller->credentials)) {
         return negative_error(SX_EPERM);
     }
-    if (claim_held(reader_pid) && reader_pid != caller->pid) {
+    if (reader_pid != 0 && reader_pid != caller->pid) {
         return negative_error(SX_EBUSY);
     }
     reader_pid = caller->pid;
@@ -169,42 +159,49 @@ int claim_reader(uint32_t& reader_pid) {
 }
 
 // A read by anybody but the claimant, while the claim holds.
-bool read_refused(uint32_t reader_pid) {
-    return claim_held(reader_pid) && reader_pid != process::current_pid();
+bool read_refused_locked(uint32_t reader_pid) {
+    return reader_pid != 0 && reader_pid != process::current_pid();
 }
 
-int pointer_control_ioctl(uint64_t request, uint64_t argument, uint32_t granted_access) {
+int pointer_control_ioctl_locked(uint64_t request, uint64_t argument, uint32_t granted_access) {
     switch (request) {
         case INPUT_IOC_SET_POINTER_SPEED:
             if ((granted_access & object::access_write) == 0) {
                 return negative_error(SX_EACCES);
             }
-            if (argument > SAVANXP_POINTER_SPEED_MAX || !input::set_pointer_speed(static_cast<int>(argument))) {
+            if (argument > SAVANXP_POINTER_SPEED_MAX || !input::set_pointer_speed_locked(static_cast<int>(argument))) {
                 return negative_error(SX_EINVAL);
             }
             return 0;
         case INPUT_IOC_GET_POINTER_SPEED:
-            return input::pointer_speed();
+            return input::pointer_speed_locked();
         default:
             return negative_error(SX_ENOSYS);
     }
 }
 
+int pointer_control_ioctl(uint64_t request, uint64_t argument, uint32_t granted_access) {
+    input::ScopedInputLock guard;
+    return pointer_control_ioctl_locked(request, argument, granted_access);
+}
+
 int mouse_ioctl(uint64_t request, uint64_t argument, uint32_t granted_access) {
+    input::ScopedInputLock guard;
     if (request == INPUT_IOC_CLAIM) {
-        return claim_reader(g_mouse_reader_pid);
+        return claim_reader_locked(g_mouse_reader_pid);
     }
-    return pointer_control_ioctl(request, argument, granted_access);
+    return pointer_control_ioctl_locked(request, argument, granted_access);
 }
 
 int input_ioctl(uint64_t request, uint64_t argument, uint32_t granted_access) {
+    input::ScopedInputLock guard;
     if (request == INPUT_IOC_CLAIM) {
-        return claim_reader(g_input_reader_pid);
+        return claim_reader_locked(g_input_reader_pid);
     }
-    return keyboard_control_ioctl(request, argument, granted_access);
+    return keyboard_control_ioctl_locked(request, argument, granted_access);
 }
 
-int keyboard_control_ioctl(uint64_t request, uint64_t argument, uint32_t granted_access) {
+int keyboard_control_ioctl_locked(uint64_t request, uint64_t argument, uint32_t granted_access) {
     if (request == INPUT_IOC_SET_LAYOUT && (granted_access & object::access_write) == 0) {
         return negative_error(SX_EACCES);
     }
@@ -221,8 +218,13 @@ int keyboard_control_ioctl(uint64_t request, uint64_t argument, uint32_t granted
     }
 }
 
+int keyboard_control_ioctl(uint64_t request, uint64_t argument, uint32_t granted_access) {
+    input::ScopedInputLock guard;
+    return keyboard_control_ioctl_locked(request, argument, granted_access);
+}
+
 bool mouse_device_can_read() {
-    return g_mouse_count != 0;
+    return __atomic_load_n(&g_mouse_count, __ATOMIC_ACQUIRE) != 0;
 }
 
 void release_graphics_session() {
@@ -231,13 +233,17 @@ void release_graphics_session() {
     }
 
     __atomic_store_n(&g_owner_pid, 0u, __ATOMIC_RELEASE);
-    reset_input_queue();
-    reset_mouse_queue();
+    {
+        input::ScopedInputLock guard;
+        reset_input_queue();
+        reset_mouse_queue();
+    }
     console::set_framebuffer_console_enabled(true);
 }
 
 int read_input_device(uint64_t user_buffer, size_t count) {
-    if (read_refused(g_input_reader_pid)) {
+    input::ScopedInputLock guard;
+    if (read_refused_locked(g_input_reader_pid)) {
         return negative_error(SX_EBUSY);
     }
     if (count < sizeof(savanxp_input_event)) {
@@ -254,7 +260,7 @@ int read_input_device(uint64_t user_buffer, size_t count) {
             return negative_error(SX_EINVAL);
         }
         g_input_read_index = (g_input_read_index + 1) % kInputQueueCapacity;
-        g_input_count -= 1;
+        __atomic_store_n(&g_input_count, g_input_count - 1, __ATOMIC_RELEASE);
         copied += sizeof(savanxp_input_event);
     }
 
@@ -262,10 +268,21 @@ int read_input_device(uint64_t user_buffer, size_t count) {
 }
 
 int read_mouse_device(uint64_t user_buffer, size_t count) {
-    if (read_refused(g_mouse_reader_pid)) {
+    if (input::pointer_poll_requires_bkl()) {
+        {
+            input::ScopedInputLock check_guard;
+            if (read_refused_locked(g_mouse_reader_pid)) {
+                return negative_error(SX_EBUSY);
+            }
+        }
+        input::poll_bkl_pointers();
+    }
+
+    input::ScopedInputLock guard;
+    if (read_refused_locked(g_mouse_reader_pid)) {
         return negative_error(SX_EBUSY);
     }
-    input::poll_pointers();
+    input::poll_pointers_locked();
 
     if (count < sizeof(savanxp_mouse_event)) {
         return negative_error(SX_EINVAL);
@@ -281,7 +298,7 @@ int read_mouse_device(uint64_t user_buffer, size_t count) {
             return negative_error(SX_EINVAL);
         }
         g_mouse_read_index = (g_mouse_read_index + 1) % kMouseQueueCapacity;
-        g_mouse_count -= 1;
+        __atomic_store_n(&g_mouse_count, g_mouse_count - 1, __ATOMIC_RELEASE);
         copied += sizeof(savanxp_mouse_event);
     }
 
@@ -370,9 +387,12 @@ bool acquire_graphics_session(uint32_t pid) {
     }
 
     __atomic_store_n(&g_owner_pid, pid, __ATOMIC_RELEASE);
-    reset_input_queue();
-    reset_mouse_queue();
-    input::reset_pointers();
+    {
+        input::ScopedInputLock guard;
+        reset_input_queue();
+        reset_mouse_queue();
+        input::reset_pointers_locked();
+    }
     console::set_framebuffer_console_enabled(false);
     // From here on the screen belongs to the graphics client: stop the boot
     // splash from repainting its bar underneath.
@@ -395,6 +415,29 @@ void release_graphics_session(uint32_t pid) {
 bool owns_graphics_session(uint32_t pid) {
     const uint32_t current_owner = __atomic_load_n(&g_owner_pid, __ATOMIC_ACQUIRE);
     return current_owner != 0 && current_owner == pid;
+}
+
+void release_input_claims_for(uint32_t pid) {
+    if (pid == 0) {
+        return;
+    }
+    input::ScopedInputLock guard;
+    if (g_input_reader_pid == pid) {
+        g_input_reader_pid = 0;
+    }
+    if (g_mouse_reader_pid == pid) {
+        g_mouse_reader_pid = 0;
+    }
+}
+
+bool is_unlocked_input_device(const device::Device* dev, bool is_read) {
+    if (dev == &g_input_device || dev == &g_keyboard_control_device || dev == &g_pointer_control_device) {
+        return true;
+    }
+    if (dev == &g_mouse_device) {
+        return !is_read || !input::pointer_poll_requires_bkl();
+    }
+    return false;
 }
 
 void handle_key_event(uint32_t key, bool pressed, uint32_t character, uint32_t modifiers) {

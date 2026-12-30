@@ -3716,7 +3716,8 @@ bool start(const pci::DeviceInfo& pci_device) {
         // owns delivery there), so the driver ends up polling.
         ++stage;
         ok = !stage_failed(stage, "interrupt");
-        if (ok && arch::register_interrupt_handler(kGpuMsixVector, gpu_irq, arch::InterruptEoi::local_apic)) {
+        if (ok && arch::register_interrupt_handler(
+                kGpuMsixVector, gpu_irq, arch::InterruptEoi::local_apic, /*requires_kernel_lock=*/false)) {
             if (virtio_pci::enable_msix(g_device, kGpuMsixVector)) {
                 g_gpu_msix_enabled = true;
                 g_irq_registered = true;
@@ -3761,7 +3762,7 @@ bool start(const pci::DeviceInfo& pci_device) {
                 pci_device.irq_line < 16 &&
                 inventory::pci_claim_resource(pci_device, SXN_DEVICE_RESOURCE_IRQ, pci_device.irq_line, 1,
                     SXN_DEVICE_RESOURCE_SHARED) &&
-                arch::register_irq_handler(pci_device.irq_line, gpu_irq)) {
+                arch::register_irq_handler(pci_device.irq_line, gpu_irq, /*requires_kernel_lock=*/false)) {
                 arch::enable_irq(pci_device.irq_line);
                 g_irq_line = pci_device.irq_line;
                 g_legacy_irq_line = pci_device.irq_line;

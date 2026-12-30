@@ -131,10 +131,12 @@ uint64_t now_ms() {
 
 void submit_usage(uint8_t usage, bool pressed) {
     if (usage == kUsagePrintScreen) {
+        input::ScopedInputLock guard;
         input::submit_key(SAVANXP_KEY_PRINT_SCREEN, pressed);
         return;
     }
     if (usage == kUsagePause) {
+        input::ScopedInputLock guard;
         input::submit_key(SAVANXP_KEY_PAUSE, pressed);
         return;
     }
@@ -145,6 +147,7 @@ void submit_usage(uint8_t usage, bool pressed) {
         code = kModifierToSet1[usage - 0xe0];
     }
     if (code != 0) {
+        input::ScopedInputLock guard;
         input::submit_scancode(code & 0x7f, (code & kE0) != 0, pressed);
     }
 }
@@ -251,6 +254,7 @@ void handle_pointer_report(Pointer& pointer, const uint8_t* report, size_t lengt
     const uint32_t mask = (buttons & 1u ? SAVANXP_MOUSE_BUTTON_LEFT : 0u) |
         (buttons & 2u ? SAVANXP_MOUSE_BUTTON_RIGHT : 0u) | (buttons & 4u ? SAVANXP_MOUSE_BUTTON_MIDDLE : 0u);
     if (!pointer.absolute) {
+        input::ScopedInputLock guard;
         input::submit_mouse_event({dx, dy, wheel, mask, 0, 0, false});
         return;
     }
@@ -263,7 +267,10 @@ void handle_pointer_report(Pointer& pointer, const uint8_t* report, size_t lengt
     pointer.have_position = true;
     pointer.last_x = x;
     pointer.last_y = y;
-    input::submit_mouse_event({delta_x, delta_y, wheel, mask, x, y, true});
+    {
+        input::ScopedInputLock guard;
+        input::submit_mouse_event({delta_x, delta_y, wheel, mask, x, y, true});
+    }
 }
 
 Endpoint* endpoint_for(Device& device, uint8_t address) {
@@ -639,6 +646,7 @@ void start_input() {
         .set_keyboard_leds = &set_keyboard_leds,
         .set_screen_extent = &set_screen_extent,
         .reset_pointer = &reset_pointer,
+        .requires_kernel_lock = true,
     });
 }
 

@@ -29,6 +29,7 @@
 
 // SavanXP bus/DMA/audio adapter for the selective OpenBSD port.
 #include "kernel/azalia.hpp"
+#include "kernel/audio_device.hpp"
 #include "azalia/azalia_port.hpp"
 #include "azalia/capture.hpp"
 #include "azalia/playback.hpp"
@@ -762,16 +763,28 @@ bool start(const pci::DeviceInfo& dev) {
 // Quiet, then everything start() took given back. A controller that will not
 // quiesce keeps all of it and is listed as failed.
 bool stop(const pci::DeviceInfo& dev) {
-    Controller* c = controller_of(dev);
-    if (!c || !c->started) return true;
-    if (!quiesce(*c)) {
-        console::write_line("azalia: the controller did not quiesce; it keeps its buffers");
-        inventory::pci_failed(dev);
-        return false;
+    Controller* c = nullptr;
+    {
+        audio_device::ScopedAudioLock guard;
+        c = controller_of(dev);
+        if (!c || !c->started) return true;
+        if (!quiesce(*c)) {
+            console::write_line("azalia: the controller did not quiesce; it keeps its buffers");
+            inventory::pci_failed(dev);
+            return false;
+        }
+        for (Device& d : g_devices) {
+            if (!d.in_use || d.ctrl != c) continue;
+            d.online = false;
+            d.prepared = d.capture_prepared = false;
+        }
     }
     c->acquired.unwind();
-    c->started = false;
-    c->in_use = false;
+    {
+        audio_device::ScopedAudioLock guard;
+        c->started = false;
+        c->in_use = false;
+    }
     return true;
 }
 
@@ -784,23 +797,31 @@ bool stop(const pci::DeviceInfo& dev) {
 // given back and the controller started anew; still not quiet, it keeps it
 // all.
 bool recover(const pci::DeviceInfo& dev) {
-    Controller* c = controller_of(dev);
-    if (!c || !c->started) return false;
-    for (Device& d : g_devices) {
-        if (!d.in_use || d.ctrl != c) continue;
-        d.prepared = d.capture_prepared = false;
-        d.playback_dma_stopped = d.capture_dma_stopped = true;
-    }
-    mmio_write(c,HDA_GCTL,mmio_read(c,HDA_GCTL,4)&~HDA_GCTL_CRST,4);
-    for (unsigned i = 0; i < 5000 && (mmio_read(c,HDA_GCTL,4)&HDA_GCTL_CRST); ++i) delay_us(c,10);
-    if (!quiesce(*c)) {
-        console::write_line("azalia: the controller is still not quiet after its reset; it keeps its buffers");
-        inventory::pci_failed(dev);
-        return false;
+    Controller* c = nullptr;
+    {
+        audio_device::ScopedAudioLock guard;
+        c = controller_of(dev);
+        if (!c || !c->started) return false;
+        for (Device& d : g_devices) {
+            if (!d.in_use || d.ctrl != c) continue;
+            d.online = false;
+            d.prepared = d.capture_prepared = false;
+            d.playback_dma_stopped = d.capture_dma_stopped = true;
+        }
+        mmio_write(c,HDA_GCTL,mmio_read(c,HDA_GCTL,4)&~HDA_GCTL_CRST,4);
+        for (unsigned i = 0; i < 5000 && (mmio_read(c,HDA_GCTL,4)&HDA_GCTL_CRST); ++i) delay_us(c,10);
+        if (!quiesce(*c)) {
+            console::write_line("azalia: the controller is still not quiet after its reset; it keeps its buffers");
+            inventory::pci_failed(dev);
+            return false;
+        }
     }
     c->acquired.unwind();
-    c->started = false;
-    c->in_use = false;
+    {
+        audio_device::ScopedAudioLock guard;
+        c->started = false;
+        c->in_use = false;
+    }
     return start(dev);
 }
 
@@ -812,16 +833,24 @@ bool idle(const pci::DeviceInfo& dev) {
 }
 
 bool remove(const pci::DeviceInfo& dev) {
-    Controller* c = controller_of(dev);
-    if (!c || !c->started) return true;
-    for (Device& d : g_devices) {
-        if (!d.in_use || d.ctrl != c) continue;
-        d.prepared = d.capture_prepared = false;
-        d.playback_dma_stopped = d.capture_dma_stopped = true;
+    Controller* c = nullptr;
+    {
+        audio_device::ScopedAudioLock guard;
+        c = controller_of(dev);
+        if (!c || !c->started) return true;
+        for (Device& d : g_devices) {
+            if (!d.in_use || d.ctrl != c) continue;
+            d.online = false;
+            d.prepared = d.capture_prepared = false;
+            d.playback_dma_stopped = d.capture_dma_stopped = true;
+        }
     }
     c->acquired.unwind();
-    c->started = false;
-    c->in_use = false;
+    {
+        audio_device::ScopedAudioLock guard;
+        c->started = false;
+        c->in_use = false;
+    }
     return true;
 }
 
@@ -892,6 +921,10 @@ const audio::Driver g_driver = {"azalia",60,probe,backend,backend_at};
 namespace azalia {
 const audio::Driver& driver() { return g_driver; }
 void poll() {
+    audio_device::ScopedTryAudioLock guard;
+    if (!guard.acquired()) {
+        return;
+    }
     const uint64_t now = timer::monotonic_ns();
     for (Device& d : g_devices) if (d.in_use) d.tick(now);
 }

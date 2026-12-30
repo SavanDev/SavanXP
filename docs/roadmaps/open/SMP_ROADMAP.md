@@ -881,11 +881,11 @@ must keep the row's guarantee with its own locks.
   already held is refused too, since two locks of one rank have no order. A
   violation panics before the lock spins, with `lock order: X taken while
   holding Y`; `panic-lock-order` makes one on purpose and `lock-rank-test`
-  holds the rule on the host. Ranked today: `kernel`, `gpu`, `handle_table`,
-  `object`, `scheduler`, `address_space`, `tlb`, `block`, `acpi`, `console`,
-  `klog`, `heap`, `physical_memory`, `rtc` and `timer`. SxFS's mutation guard
-  and uACPI's mutexes are not `sync::SpinLock`s yet; the header names the
-  slice that ranks each.
+  holds the rule on the host. Ranked today: `kernel`, `gpu`, `audio`, `input`,
+  `handle_table`, `object`, `scheduler`, `address_space`, `tlb`, `block`,
+  `acpi`, `console`, `klog`, `heap`, `physical_memory`, `rtc` and `timer`.
+  SxFS's mutation guard and uACPI's mutexes are not `sync::SpinLock`s yet; the
+  header names the slice that ranks each.
 - **New locks spin with `arch::lock_spin_hint()`** ([known traps](#known-traps)),
   and each one reports like the kernel lock does, or it cannot be shown to be
   the next bottleneck.
@@ -1814,12 +1814,12 @@ unretained `Vnode*` is safe.
   `smp-stress`, phase 9 passed with 0 ms lost ticks and `block-lock
   contended=0%`.
 
-**5.7 — drivers. In progress: slice 5.7a (display/GPU + targeted/unlocked
-`poll`) done (2026-12-30); input, audio, network and non-BKL device IRQs
-pending.** The bulk of the lines, as the original plan said: one lock per
-device instance, interrupt handlers marked one by one. GPU first, because
-`SXN_SYS_DEVICE_CONTROL` and `SAVANXP_SYS_POLL` were the top holders under
-`spin`; then input, audio, network.
+**5.7 — drivers. In progress: slices 5.7a (display/GPU + targeted/unlocked
+`poll`) and 5.7b (audio, input and BKL-free GPU/PS/2 IRQs) done (2026-12-30);
+network and NIC IRQs (5.7c) pending.** The bulk of the lines, as the original
+plan said: one lock per device instance, interrupt handlers marked one by one.
+GPU first, because `SXN_SYS_DEVICE_CONTROL` and `SAVANXP_SYS_POLL` were the
+top holders under `spin`; then audio, input and network.
 
 - *Display/GPU lock (`Rank::gpu`), BKL-free `/dev/gpu0` control and
   targeted/unlocked `SAVANXP_SYS_POLL` (slice 5.7a).* **Done (2026-12-30).**
@@ -1873,6 +1873,47 @@ device instance, interrupt handlers marked one by one. GPU first, because
   DPC starvation; both final `shoot.sh` screenshots verified clean.
   In 4-core KVM `taskbar-smoke` and `sxgui-smoke`, `SAVANXP_SYS_POLL` left
   the top BKL holders and calm-window BKL `wait` dropped to 0%.
+- *Audio (`Rank::audio`), input (`Rank::input`) and BKL-free device IRQs
+  (slice 5.7b).* **Done (2026-12-30).** Eliminates `/dev/audio0` writes
+  (`SXN_SYS_WRITE`), input device reads/ioctls and `virtio_gpu`/PS/2 device
+  interrupts from the big kernel lock.
+  Adds `Rank::audio` (`g_audio_lock` in `kernel/audio_device.cpp`, reported as
+  `smp-stats: audio-lock`) and `Rank::input` (`g_input_lock` in
+  `kernel/input.cpp`, reported as `smp-stats: input-lock`) between `gpu` and
+  `handle_table`. Serializes `/dev/audio0` reads, writes, ioctls, close and
+  `release_session_for`, uses `ScopedTryAudioLock` in `azalia::poll()` so the
+  BSP tick never stalls on an active audio write, and tears down driver state
+  under `Rank::audio` before `acquired.unwind()` in `azalia`, `ac97` and
+  `virtio_sound`. Serializes input driver polling, keyboard/pointer settings,
+  PS/2 raw queue and `/dev/input0`|`/dev/mouse0` queues under `Rank::input`
+  (`input::poll_from_tick()` uses `ScopedTryInputLock` for non-BKL drivers and
+  keeps `usb-hid` polling on the BKL; `ui::release_input_claims_for()`
+  reclaims reader claims on process exit).
+  Adds per-handler `requires_kernel_lock` opt-out in
+  `arch::register_interrupt_handler()`, `arch::register_irq_handler()`,
+  `ioapic::route_gsi()` and `ioapic::route_legacy_irq()`: `dispatch_external_vector()`
+  still enters/leaves the kernel for phase 3's TLB rule, skips the BKL when
+  every handler on the vector opts out (counting `unlocked_irq=` in
+  `smp-stats:`), and tracks per-vector `in_flight` so
+  `unregister_interrupt_handler()` drains concurrent BKL-free dispatches
+  before returning. Moves `virtio_gpu` MSI-X/legacy IRQ and PS/2 IRQ1/IRQ12
+  off the BKL. Unlocks SUN and POSIX `READ`/`WRITE`/`DEVICE_CONTROL`/`IOCTL`
+  on `/dev/audio0` and `READ`/`DEVICE_CONTROL`/`IOCTL` on `/dev/input0`,
+  `/dev/keyboard`, `/dev/pointer` and `/dev/mouse0` (falling back to the BKL
+  for `/dev/mouse0` reads when `usb-hid` is registered).
+  Verification: `lock-rank-test` and `spinlock-concurrency-test` (TSan) cover
+  `Rank::audio`, `Rank::input` and `try_acquire`; `smp-stress` adds phase 11
+  (4 threads × 250 concurrent `/dev/audio0`, `/dev/keyboard` and `/dev/pointer`
+  queries racing a BKL contender: 5 000 queries in 4 ms, `audio-lock` wait=0%
+  max 24 µs, `input-lock` wait=0% max 7 µs). Measured on 2026-12-30 (Ryzen 5
+  1600, KVM): `./build.sh build` OK; `./build.sh test` 116 passed + 5 Win32
+  fixture tests skipped out of 121; KVM `audio-devices`, `audiod-smoke`,
+  `kbd-smoke`, `usb-kbd-smoke` and `lifecycle-virtio-gpu` (`--virtio`, 4 cores)
+  pass; full `tools/kvm_suite.sh`: 24 of 24 passed (12 scenarios × 2 and 4
+  cores, zero NO BOOTs). In 4-core KVM `taskbar-smoke` and `sxgui-smoke`,
+  `SXN_SYS_WRITE` (`/dev/audio0`) left the BKL (`audio-lock contended=0%
+  wait=0%`) and PS/2 interrupts ran BKL-free (`doors irq=0/0/0`,
+  `unlocked_irq=10–14`, `input-lock contended=0% wait=0%`).
 
 **5.8 — `fork`'s copy outside the lock.** `vm::clone_address_space` copies
 every present page of the parent inside the system call, with the lock held:

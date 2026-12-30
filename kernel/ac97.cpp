@@ -5,6 +5,7 @@
 
 #include "arch/x86/io.hpp"
 #include "kernel/audio.hpp"
+#include "kernel/audio_device.hpp"
 #include "kernel/console.hpp"
 #include "kernel/dma.hpp"
 #include "kernel/inventory.hpp"
@@ -626,14 +627,19 @@ void forget() {
 // not quiesce keeps all of it and is listed as failed: its buffers may still
 // be read.
 bool stop() {
-    if (!g_started) {
-        return true;
-    }
-    if (!quiesce()) {
-        console::write_line("ac97: the controller did not quiesce; it keeps its buffers");
-        g_dma_ctx.shutdown(false);
-        inventory::pci_failed(g_pci);
-        return false;
+    {
+        audio_device::ScopedAudioLock guard;
+        if (!g_started) {
+            return true;
+        }
+        if (!quiesce()) {
+            console::write_line("ac97: the controller did not quiesce; it keeps its buffers");
+            g_dma_ctx.shutdown(false);
+            inventory::pci_failed(g_pci);
+            return false;
+        }
+        g_ready = false;
+        g_prepared = false;
     }
     forget();
     return true;
@@ -641,13 +647,16 @@ bool stop() {
 
 // Surprise removal (D5): detach without touching absent hardware registers.
 bool subject_remove(const pci::DeviceInfo&) {
-    if (!g_started) {
-        return true;
-    }
-    g_ready = false;
-    g_prepared = false;
-    if (g_dma_ctx.isolated()) {
-        iommu::block(g_pci);
+    {
+        audio_device::ScopedAudioLock guard;
+        if (!g_started) {
+            return true;
+        }
+        g_ready = false;
+        g_prepared = false;
+        if (g_dma_ctx.isolated()) {
+            iommu::block(g_pci);
+        }
     }
     forget();
     return true;
@@ -660,19 +669,24 @@ bool subject_remove(const pci::DeviceInfo&) {
 // Quiet, everything is given back and the controller started anew; still
 // not quiet, it keeps it all.
 bool recover(const pci::DeviceInfo& controller) {
-    if (!g_started) {
-        return false;
-    }
-    const uint32_t control = in32(static_cast<uint16_t>(g_nabm_base + kGlobCnt));
-    out32(static_cast<uint16_t>(g_nabm_base + kGlobCnt), control & ~kGlobCntColdReset);
-    // The reset is held for at least 1 us; each port read takes about that.
-    for (uint32_t read = 0; read < 1000u; ++read) {
-        (void)in32(static_cast<uint16_t>(g_nabm_base + kGlobCnt));
-    }
-    if (!quiesce()) {
-        console::write_line("ac97: the controller is still not quiet after its reset; it keeps its buffers");
-        inventory::pci_failed(g_pci);
-        return false;
+    {
+        audio_device::ScopedAudioLock guard;
+        if (!g_started) {
+            return false;
+        }
+        const uint32_t control = in32(static_cast<uint16_t>(g_nabm_base + kGlobCnt));
+        out32(static_cast<uint16_t>(g_nabm_base + kGlobCnt), control & ~kGlobCntColdReset);
+        // The reset is held for at least 1 us; each port read takes about that.
+        for (uint32_t read = 0; read < 1000u; ++read) {
+            (void)in32(static_cast<uint16_t>(g_nabm_base + kGlobCnt));
+        }
+        if (!quiesce()) {
+            console::write_line("ac97: the controller is still not quiet after its reset; it keeps its buffers");
+            inventory::pci_failed(g_pci);
+            return false;
+        }
+        g_ready = false;
+        g_prepared = false;
     }
     forget();
     return start(controller);

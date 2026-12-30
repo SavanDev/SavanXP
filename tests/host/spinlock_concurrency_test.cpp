@@ -516,6 +516,87 @@ void test_gpu_rank_and_try_acquire() {
     check(try_success + try_busy == expected_odd, "try_acquire accounting");
 }
 
+void test_audio_and_input_ranks() {
+    sync::SpinLock gpu_lock{lock_rank::Rank::gpu};
+    sync::SpinLock audio_lock{lock_rank::Rank::audio};
+    sync::SpinLock input_lock{lock_rank::Rank::input};
+    sync::SpinLock sched_lock{lock_rank::Rank::scheduler};
+    sync::SpinLock space_lock{lock_rank::Rank::address_space};
+    uint64_t audio_ops = 0;
+    uint64_t input_ops = 0;
+    uint64_t try_audio_ok = 0;
+    uint64_t try_audio_busy = 0;
+    uint64_t try_input_ok = 0;
+    uint64_t try_input_busy = 0;
+    constexpr uint32_t kIterations = 3000;
+    std::atomic<uint32_t> ready{0};
+
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (uint32_t cpu = 0; cpu < kThreads; ++cpu) {
+        workers.emplace_back([&, cpu]() {
+            tl_cpu_index = cpu;
+            tl_held_ranks = 0;
+            ready.fetch_add(1, std::memory_order_release);
+            while (ready.load(std::memory_order_acquire) < kThreads) {
+                std::this_thread::yield();
+            }
+            for (uint32_t i = 0; i < kIterations; ++i) {
+                switch (cpu % 3u) {
+                    case 0u: {
+                        sync::ScopedInterruptsOffLock a(audio_lock);
+                        sync::ScopedInterruptsOffLock sp(space_lock);
+                        ++audio_ops;
+                        break;
+                    }
+                    case 1u: {
+                        if ((i & 7u) == 0u) {
+                            sync::ScopedInterruptsOffLock g(gpu_lock);
+                            sync::ScopedInterruptsOffLock in(input_lock);
+                            ++input_ops;
+                        } else {
+                            sync::ScopedInterruptsOffLock in(input_lock);
+                            sync::ScopedInterruptsOffLock sc(sched_lock);
+                            sync::ScopedInterruptsOffLock sp(space_lock);
+                            ++input_ops;
+                        }
+                        break;
+                    }
+                    default: {
+                        if (sync::try_acquire(audio_lock)) {
+                            ++try_audio_ok;
+                            sync::release(audio_lock);
+                        } else {
+                            __atomic_fetch_add(&try_audio_busy, 1u, __ATOMIC_RELAXED);
+                        }
+                        if (sync::try_acquire(input_lock)) {
+                            ++try_input_ok;
+                            sync::release(input_lock);
+                        } else {
+                            __atomic_fetch_add(&try_input_busy, 1u, __ATOMIC_RELAXED);
+                        }
+                        break;
+                    }
+                }
+            }
+            check(tl_held_ranks == 0, "audio/input ranks cleared");
+        });
+    }
+    for (auto& worker : workers) {
+        worker.join();
+    }
+    uint32_t c0 = 0, c1 = 0, c2 = 0;
+    for (uint32_t cpu = 0; cpu < kThreads; ++cpu) {
+        if (cpu % 3u == 0u) ++c0;
+        else if (cpu % 3u == 1u) ++c1;
+        else ++c2;
+    }
+    check(audio_ops == static_cast<uint64_t>(c0) * kIterations, "audio lock mutual exclusion");
+    check(input_ops == static_cast<uint64_t>(c1) * kIterations, "input lock mutual exclusion");
+    check(try_audio_ok + try_audio_busy == static_cast<uint64_t>(c2) * kIterations, "audio try_acquire accounting");
+    check(try_input_ok + try_input_busy == static_cast<uint64_t>(c2) * kIterations, "input try_acquire accounting");
+}
+
 } // namespace
 
 int main() {
@@ -525,6 +606,7 @@ int main() {
     test_object_lock_hierarchy();
     test_storage_and_rtc_ranks();
     test_gpu_rank_and_try_acquire();
+    test_audio_and_input_ranks();
     if (g_failures.load(std::memory_order_relaxed) != 0) {
         return 1;
     }

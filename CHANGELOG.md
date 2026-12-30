@@ -92,6 +92,11 @@ changes not released yet; each released version has its own file in
   `monotonic_ns` now run without taking the big kernel lock (`smp-stats:` reports `unlocked=` and `sched-lock`). Adds
   multi-threaded TSan host test `spinlock-concurrency-test` and SUN race stress scenario `smp-stress`. See
   [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md#the-slices).
+- **Audio/input locks, BKL-free `/dev/audio0` & input syscalls, and lock-free GPU/PS/2 IRQs (SMP slice 5.7b):**
+  Adds `Rank::audio` (`smp-stats: audio-lock`), `Rank::input` (`smp-stats: input-lock`), and per-vector BKL-free IRQ
+  dispatch (`smp-stats: unlocked_irq=`), moving `virtio_gpu` MSI-X/INTx and PS/2 IRQ1/IRQ12 plus SUN/POSIX `/dev/audio0`,
+  `/dev/input0`, `/dev/mouse0`, `/dev/keyboard` and `/dev/pointer` operations off the big kernel lock (`smp-stress` phase 11).
+  See [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md#the-slices).
 - **Display/GPU lock, BKL-free `/dev/gpu0` control and fast POSIX `poll` (SMP slice 5.7a):**
   Adds `Rank::gpu` (`smp-stats: gpu-lock`) to serialize `display::`/`fb_gpu`/`virtio_gpu`, unlocks SUN
   `SXN_SYS_DEVICE_CONTROL` and POSIX `SAVANXP_SYS_IOCTL` on `/dev/gpu0` (frame, query, cursor and 3D ioctls), SUN

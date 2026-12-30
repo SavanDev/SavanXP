@@ -2396,10 +2396,11 @@ void terminate_process(process::Process& proc, int exit_code) {
     display::release_session_for(exiting_pid);
     // 3D contexts belong to the process, not to the display session.
     display::gpu3d_release_for(exiting_pid);
-    /* Y lo mismo con el audio: /dev/audio0 tiene un unico dueno y windowd mata
-       al cliente cuando cierran la ventana, asi que sin esto la sesion queda
-       tomada por un pid muerto y el proximo programa con sonido recibe EBUSY. */
+    /* Same for audio and input reader claims: /dev/audio0 has a single owner
+       per direction and /dev/input0|/dev/mouse0 can be claimed by windowd.
+       Reclaim by PID here so a killed owner never leaves them busy. */
     audio_device::release_session_for(exiting_pid);
+    ui::release_input_claims_for(exiting_pid);
     // Every thread ends with the process. Their slots and kernel stacks stay
     // until the reap: one of them may be the stack this code is running on.
     for (process::Thread& thread : used_thread_slots()) {

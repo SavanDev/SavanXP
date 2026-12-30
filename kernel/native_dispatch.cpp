@@ -6,6 +6,7 @@
 
 #include "arch/cpu.hpp"
 #include "abi/savanxp_native_abi.h"
+#include "kernel/audio_device.hpp"
 #include "kernel/block.hpp"
 #include "kernel/console.hpp"
 #include "kernel/device.hpp"
@@ -29,6 +30,7 @@
 #include "kernel/sx.hpp"
 #include "kernel/timer.hpp"
 #include "kernel/tty.hpp"
+#include "kernel/ui.hpp"
 #include "kernel/vfs.hpp"
 
 namespace process {
@@ -2806,24 +2808,14 @@ namespace detail {
 
 namespace {
 
-bool handle_is_regular_file(Process& proc, uint64_t fd, uint32_t access) {
-    object::Header* header = lookup_handle_retained(proc, fd, access);
-    if (header == nullptr) {
-        return false;
-    }
-    const object::IoObject* file = object::as_io(header);
-    const bool is_file = file != nullptr && file->kind == HandleKind::vnode &&
-                         file->node != nullptr && file->node->type == vfs::NodeType::file;
-    release_object_with_bkl_if_last(header);
-    return is_file;
-}
-
 } // namespace
 
-// BKL-free native file, wall-clock and GPU syscalls (SMP_ROADMAP.md,
-// slices 5.6a and 5.7a). File operations run under the non-spinning storage
-// owner gate; wall-clock reads run under g_rtc_lock (Rank::rtc); /dev/gpu0
-// control and gfx info run under display::'s g_gpu_lock (Rank::gpu).
+// BKL-free native file, wall-clock, GPU, audio and input syscalls
+// (SMP_ROADMAP.md, slices 5.6a, 5.7a and 5.7b). File operations run under the
+// non-spinning storage owner gate; wall-clock reads run under g_rtc_lock
+// (Rank::rtc); /dev/gpu0 control and gfx info run under Rank::gpu; /dev/audio0
+// runs under Rank::audio; /dev/input0|/dev/mouse0|/dev/keyboard|/dev/pointer
+// run under Rank::input.
 bool try_unlocked_native_file_syscall(Thread& caller, SavedContext* context, SavedContext*& out_context) {
     out_context = context;
     const uint64_t number = context->rax;
@@ -2834,14 +2826,18 @@ bool try_unlocked_native_file_syscall(Thread& caller, SavedContext* context, Sav
 
     switch (number) {
         case SXN_SYS_DEVICE_CONTROL: {
-            if (!gpu_device::ioctl_unlocked_eligible(context->rsi)) {
-                return false;
-            }
             uint32_t granted_access = object::access_none;
             object::Header* header = lookup_handle_retained(proc, context->rdi, object::access_query, &granted_access);
             object::IoObject* file = object::as_io(header);
-            if (file == nullptr || file->kind != HandleKind::device ||
-                !gpu_device::is_gpu_device(file->device)) {
+            if (file == nullptr || file->kind != HandleKind::device) {
+                release_object_with_bkl_if_last(header);
+                return false;
+            }
+            const bool unlocked_gpu =
+                gpu_device::is_gpu_device(file->device) && gpu_device::ioctl_unlocked_eligible(context->rsi);
+            const bool unlocked_audio = audio_device::is_audio_device(file->device);
+            const bool unlocked_input = ui::is_unlocked_input_device(file->device, /*is_read=*/false);
+            if (!unlocked_gpu && !unlocked_audio && !unlocked_input) {
                 release_object_with_bkl_if_last(header);
                 return false;
             }
@@ -2882,7 +2878,43 @@ bool try_unlocked_native_file_syscall(Thread& caller, SavedContext* context, Sav
         case SXN_SYS_WRITE: {
             const bool is_write = number == SXN_SYS_WRITE;
             const uint32_t access = is_write ? object::access_write : object::access_read;
-            if (!handle_is_regular_file(proc, context->rdi, access)) {
+            object::Header* probe_header = lookup_handle_retained(proc, context->rdi, access);
+            object::IoObject* probe_file = object::as_io(probe_header);
+            if (probe_file == nullptr) {
+                release_object_with_bkl_if_last(probe_header);
+                return false;
+            }
+            if (probe_file->kind == HandleKind::device) {
+                const bool unlocked_dev =
+                    audio_device::is_audio_device(probe_file->device) ||
+                    (!is_write && ui::is_unlocked_input_device(probe_file->device, /*is_read=*/true));
+                if (!unlocked_dev) {
+                    release_object_with_bkl_if_last(probe_header);
+                    return false;
+                }
+                int result = 0;
+                const uint32_t required_flag = is_write ? open_write : open_read;
+                const size_t count = static_cast<size_t>(context->rdx);
+                if ((probe_file->open_flags & required_flag) == 0) {
+                    result = sx::negative_error(SX_EBADF);
+                } else if (count == 0) {
+                    result = 0;
+                } else if (!sx::validate_user_range(context->rsi, count, !is_write)) {
+                    result = sx::negative_error(SX_EINVAL);
+                } else {
+                    result = is_write
+                        ? device::write(probe_file->device, context->rsi, count)
+                        : device::read(probe_file->device, context->rsi, count);
+                }
+                release_object_with_bkl_if_last(probe_header);
+                context->rax = static_cast<uint64_t>(result);
+                return true;
+            }
+            const bool is_regular_file = probe_file->kind == HandleKind::vnode &&
+                                         probe_file->node != nullptr &&
+                                         probe_file->node->type == vfs::NodeType::file;
+            release_object_with_bkl_if_last(probe_header);
+            if (!is_regular_file) {
                 return false;
             }
             if (!try_enter_unlocked_storage(caller, context, out_context, is_write)) {

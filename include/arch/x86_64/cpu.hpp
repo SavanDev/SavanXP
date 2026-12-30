@@ -133,13 +133,18 @@ bool send_ipi(uint32_t destination_lapic_id, uint8_t vector);
 // it to stop the machine on a panic. Same failure cases as send_ipi.
 bool send_nmi(uint32_t destination_lapic_id);
 
-bool register_irq_handler(uint8_t irq, IrqHandler handler);
-bool register_interrupt_handler(uint8_t vector, IrqHandler handler, InterruptEoi eoi);
-// Takes `handler` off the vector's chain; false when it was not on it. The
-// dispatcher reads the chain under the kernel lock, so called with that lock
-// held, or during boot on the BSP before the APs run, the handler is not
-// running anywhere when this returns and never runs again
-// (docs/kernel/DRIVER_LIFECYCLE.md).
+// Registers an IRQ/interrupt handler. When `requires_kernel_lock` is false and
+// every handler on the vector is also lock-free, dispatch_external_vector()
+// runs the vector without taking the big kernel lock (while still entering and
+// leaving the kernel for the phase 3 TLB rule).
+bool register_irq_handler(uint8_t irq, IrqHandler handler, bool requires_kernel_lock = true);
+bool register_interrupt_handler(uint8_t vector, IrqHandler handler, InterruptEoi eoi,
+                                bool requires_kernel_lock = true);
+// Takes `handler` off the vector's chain; false when it was not on it.
+// Called with the kernel lock held, or during boot on the BSP before the APs
+// run: for lock-free vectors, waits for any in-flight dispatch to finish before
+// returning, so the handler is not running anywhere when this returns and never
+// runs again (docs/kernel/DRIVER_LIFECYCLE.md).
 bool unregister_interrupt_handler(uint8_t vector, IrqHandler handler);
 // How many handlers the vector's chain holds.
 uint8_t interrupt_handler_count(uint8_t vector);

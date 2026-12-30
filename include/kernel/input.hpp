@@ -70,24 +70,70 @@ struct Driver {
     // Optional, absolute pointers only: forget the last position, so the
     // next sample is reported as a jump instead of a delta.
     void (*reset_pointer)();
+    // True when `poll` touches a subsystem that still requires the big kernel
+    // lock (for example usb-hid polling xHCI/EHCI/OHCI/UHCI). Drivers with
+    // requires_kernel_lock == false run their `poll` under Rank::input.
+    bool requires_kernel_lock = false;
 };
+
+// Serializes input drivers (PS/2, virtio-input), keyboard state, pointer
+// scaling and /dev/input0|/dev/mouse0 queues under Rank::input (slice 5.7b).
+class ScopedInputLock {
+public:
+    ScopedInputLock();
+    ~ScopedInputLock();
+    ScopedInputLock(const ScopedInputLock&) = delete;
+    ScopedInputLock& operator=(const ScopedInputLock&) = delete;
+
+private:
+    uint64_t start_;
+};
+
+// Non-blocking acquisition for the BSP tick's input::poll_from_tick().
+class ScopedTryInputLock {
+public:
+    ScopedTryInputLock();
+    ~ScopedTryInputLock();
+    ScopedTryInputLock(const ScopedTryInputLock&) = delete;
+    ScopedTryInputLock& operator=(const ScopedTryInputLock&) = delete;
+    bool acquired() const { return acquired_; }
+
+private:
+    uint64_t start_;
+    bool acquired_;
+};
+
+void report_input_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz);
 
 void initialize();
 bool register_driver(const Driver& driver);
 bool keyboard_available();
 bool pointer_available();
+// True when any registered pointer driver still requires the big kernel lock
+// to poll (currently usb-hid).
+bool pointer_poll_requires_bkl();
 
 void poll();
+// Non-blocking variant for the BSP timer tick: skips non-BKL input drivers
+// when Rank::input is contended while still servicing any BKL-bound driver.
+void poll_from_tick();
 void poll_pointers();
+// Polls non-BKL pointer drivers with Rank::input already held by the caller.
+void poll_pointers_locked();
+// Polls BKL-bound pointer drivers (usb-hid) outside Rank::input under the BKL.
+void poll_bkl_pointers();
 void set_screen_extent(uint32_t width, uint32_t height);
 void reset_pointers();
+void reset_pointers_locked();
 
-// What drivers report.
+// What drivers report (callers hold Rank::input).
 void submit_mouse_event(const MouseEvent& event);
 // The relative pointer speed, SAVANXP_POINTER_SPEED_MIN..MAX; false and no
 // change out of range. Applied in submit_mouse_event to every relative event.
 bool set_pointer_speed(int speed);
+bool set_pointer_speed_locked(int speed);
 int pointer_speed();
+int pointer_speed_locked();
 
 /* The keyboard core (kernel/keyboard.cpp): modifiers, lock keys, layouts and
  * the translation to SAVANXP_KEY_* and text. Keyboard drivers report physical

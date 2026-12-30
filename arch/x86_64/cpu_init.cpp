@@ -122,17 +122,34 @@ using InterruptHandler = void (*)();
 using arch::InterruptEoi;
 using arch::IrqHandler;
 
-// Una linea de interrupcion puede tener mas de un dueño legitimo: el SCI lo
-// piden la ACPI hand-rolled y uACPI, y varios links PCI pueden caer en la misma
-// GSI. El vector acumula handlers en orden de registro y todos corren antes del
-// unico EOI.
+// An interrupt line can have more than one legitimate owner: ACPI and uACPI
+// both share the SCI, and multiple PCI links can resolve to the same GSI. The
+// vector collects handlers in registration order and runs all of them before
+// the single EOI. A vector skips the big kernel lock when every active handler
+// on it declared requires_kernel_lock = false; `in_flight` tracks concurrent
+// BKL-free dispatches so unregister_interrupt_handler() waits for them cleanly.
 constexpr uint8_t kMaxSharedHandlers = 4;
 
 struct ExternalHandlerSlot {
     IrqHandler handlers[kMaxSharedHandlers];
+    bool handler_needs_bkl[kMaxSharedHandlers];
     uint8_t count;
     InterruptEoi eoi;
+    bool needs_bkl;
+    uint32_t in_flight;
 };
+
+bool slot_requires_bkl(const ExternalHandlerSlot& slot) {
+    if (slot.count == 0) {
+        return true;
+    }
+    for (uint8_t index = 0; index < slot.count; ++index) {
+        if (slot.handlers[index] != nullptr && slot.handler_needs_bkl[index]) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // Six fixed entries -- null, kernel code and data, user data, user code, and
 // user 32-bit code -- then one TSS descriptor per core. There is one GDT,
@@ -648,20 +665,36 @@ void dispatch_external_vector(uint8_t vector) {
         return;
     }
 
-    // Device IRQs run drivers, and drivers are kernel state: they take the
-    // lock. IPIs do not -- the ping arrives while the BSP, which sent it, is
-    // running the boot and waiting for the acknowledgement. These handlers do
-    // not switch context, so releasing the lock here is safe.
-    const bool takes_kernel_lock = vector < arch::kIpiPingVector;
-    if (takes_kernel_lock) {
+    // Device IRQs enter and leave the kernel for the phase 3 TLB rule. Vectors
+    // whose handlers all opted out of the big kernel lock run without taking
+    // it; `in_flight` lets unregister_interrupt_handler() drain them safely
+    // without deadlocking against BKL-requiring vectors. IPIs skip both.
+    const bool is_device_vector = vector < arch::kIpiPingVector;
+    ExternalHandlerSlot& slot = g_external_handlers[vector];
+    bool takes_kernel_lock = false;
+    if (is_device_vector) {
         smp::enter_kernel();
-        smp::lock_kernel(smp::Door::device_irq);
+        takes_kernel_lock = __atomic_load_n(&slot.needs_bkl, __ATOMIC_ACQUIRE);
+        if (takes_kernel_lock) {
+            smp::lock_kernel(smp::Door::device_irq);
+        } else {
+            __atomic_fetch_add(&slot.in_flight, 1u, __ATOMIC_SEQ_CST);
+            // Re-check after publishing in_flight so a concurrent transition
+            // back to BKL mode (sharing a vector with a BKL handler) never
+            // runs a BKL handler without the lock.
+            if (__atomic_load_n(&slot.needs_bkl, __ATOMIC_ACQUIRE)) {
+                __atomic_fetch_sub(&slot.in_flight, 1u, __ATOMIC_RELEASE);
+                takes_kernel_lock = true;
+                smp::lock_kernel(smp::Door::device_irq);
+            }
+        }
     }
 
-    const ExternalHandlerSlot& slot = g_external_handlers[vector];
-    for (uint8_t index = 0; index < slot.count; ++index) {
-        if (slot.handlers[index] != nullptr) {
-            slot.handlers[index]();
+    const uint8_t count = __atomic_load_n(&slot.count, __ATOMIC_ACQUIRE);
+    for (uint8_t index = 0; index < count; ++index) {
+        const IrqHandler handler = __atomic_load_n(&slot.handlers[index], __ATOMIC_ACQUIRE);
+        if (handler != nullptr) {
+            handler();
         }
     }
 
@@ -672,7 +705,7 @@ void dispatch_external_vector(uint8_t vector) {
         case InterruptEoi::local_apic: {
             const bool broadcast = local_apic_level_triggered(vector);
             local_apic_eoi();
-            if (!broadcast && takes_kernel_lock && g_edge_eoi_hook != nullptr) {
+            if (!broadcast && is_device_vector && g_edge_eoi_hook != nullptr) {
                 g_edge_eoi_hook(vector);
             }
             break;
@@ -682,8 +715,13 @@ void dispatch_external_vector(uint8_t vector) {
             break;
     }
 
-    if (takes_kernel_lock) {
-        smp::unlock_kernel();
+    if (is_device_vector) {
+        if (takes_kernel_lock) {
+            smp::unlock_kernel();
+        } else {
+            __atomic_fetch_sub(&slot.in_flight, 1u, __ATOMIC_RELEASE);
+            smp::note_unlocked_irq();
+        }
         // Outside even when the vector came in ring 0: the only kernel code
         // that runs with interrupts on is a core asleep in
         // smp::wait_for_interrupt(), which is outside, or the boot before the
@@ -1294,40 +1332,59 @@ bool send_nmi(uint32_t destination_lapic_id) {
     return send_icr(destination_lapic_id, kApicIcrDeliveryNmi | kApicIcrAssert);
 }
 
-bool register_irq_handler(uint8_t irq, IrqHandler handler) {
+bool register_irq_handler(uint8_t irq, IrqHandler handler, bool requires_kernel_lock) {
     if (irq >= kIrqCount) {
         return false;
     }
-    return register_interrupt_handler(static_cast<uint8_t>(kPicVectorBase + irq), handler, InterruptEoi::pic);
+    return register_interrupt_handler(
+        static_cast<uint8_t>(kPicVectorBase + irq), handler, InterruptEoi::pic, requires_kernel_lock);
 }
 
-bool register_interrupt_handler(uint8_t vector, IrqHandler handler, InterruptEoi eoi) {
+bool register_interrupt_handler(uint8_t vector, IrqHandler handler, InterruptEoi eoi,
+                                bool requires_kernel_lock) {
     if (vector >= kIdtEntryCount || vector < kPicVectorBase || handler == nullptr) {
         return false;
     }
 
+    const uint64_t flags = save_and_disable_interrupts();
     ExternalHandlerSlot& slot = g_external_handlers[vector];
-    // Un vector compartido tiene que acordar como se acusa recibo: mezclar EOI
-    // al PIC y al APIC local sobre la misma linea no significa nada.
+    // A shared vector must agree on its EOI target: mixing PIC and Local APIC
+    // EOIs on the same line is invalid.
     if (slot.count != 0 && slot.eoi != eoi) {
+        restore_interrupts(flags);
         return false;
     }
     for (uint8_t index = 0; index < slot.count; ++index) {
         if (slot.handlers[index] == handler) {
-            return true; // idempotente: re-registrar el mismo handler no duplica
+            restore_interrupts(flags);
+            return true; // Idempotent: re-registering the same handler does not duplicate it.
         }
     }
     if (slot.count >= kMaxSharedHandlers) {
+        restore_interrupts(flags);
         return false;
     }
 
+    const bool adding_bkl_to_unlocked =
+        slot.count != 0 && !__atomic_load_n(&slot.needs_bkl, __ATOMIC_ACQUIRE) && requires_kernel_lock;
+    if (adding_bkl_to_unlocked) {
+        // Flip the vector back to BKL mode and wait for any in-flight unlocked
+        // dispatch to drain before publishing the BKL-requiring handler.
+        __atomic_store_n(&slot.needs_bkl, true, __ATOMIC_SEQ_CST);
+        while (__atomic_load_n(&slot.in_flight, __ATOMIC_ACQUIRE) != 0) {
+            lock_spin_hint();
+        }
+    }
+
+    const uint8_t pos = slot.count;
     slot.eoi = eoi;
-    slot.handlers[slot.count] = handler;
-    // Publicar el handler antes que el contador: si la linea dispara en el medio,
-    // el dispatcher ve la cadena vieja completa o la nueva completa, nunca una
-    // entrada a medio escribir.
-    asm volatile("" ::: "memory");
-    slot.count = static_cast<uint8_t>(slot.count + 1);
+    slot.handler_needs_bkl[pos] = requires_kernel_lock;
+    __atomic_store_n(&slot.handlers[pos], handler, __ATOMIC_RELEASE);
+    // Publish the handler before incrementing count so a concurrent dispatch
+    // sees either the old chain or the complete new chain.
+    __atomic_store_n(&slot.count, static_cast<uint8_t>(pos + 1), __ATOMIC_RELEASE);
+    __atomic_store_n(&slot.needs_bkl, slot_requires_bkl(slot), __ATOMIC_RELEASE);
+    restore_interrupts(flags);
     return true;
 }
 
@@ -1336,23 +1393,38 @@ bool unregister_interrupt_handler(uint8_t vector, IrqHandler handler) {
         return false;
     }
     // IF=0 on this core keeps a nested dispatch from reading the chain while
-    // it closes up; the kernel lock keeps the other cores out of it.
+    // it closes up; the kernel lock keeps other BKL dispatches out, and
+    // draining `in_flight` waits for any concurrent BKL-free dispatch to finish.
     const uint64_t flags = save_and_disable_interrupts();
     ExternalHandlerSlot& slot = g_external_handlers[vector];
-    bool found = false;
+    uint8_t found_index = kMaxSharedHandlers;
     for (uint8_t index = 0; index < slot.count; ++index) {
         if (slot.handlers[index] == handler) {
-            found = true;
-        } else if (found) {
-            slot.handlers[index - 1] = slot.handlers[index];
+            found_index = index;
+            break;
         }
     }
-    if (found) {
-        slot.count = static_cast<uint8_t>(slot.count - 1);
-        slot.handlers[slot.count] = nullptr;
+    if (found_index == kMaxSharedHandlers) {
+        restore_interrupts(flags);
+        return false;
     }
+
+    __atomic_store_n(&slot.handlers[found_index], static_cast<IrqHandler>(nullptr), __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&slot.in_flight, __ATOMIC_ACQUIRE) != 0) {
+        lock_spin_hint();
+    }
+
+    for (uint8_t index = static_cast<uint8_t>(found_index + 1); index < slot.count; ++index) {
+        slot.handlers[index - 1] = slot.handlers[index];
+        slot.handler_needs_bkl[index - 1] = slot.handler_needs_bkl[index];
+    }
+    const uint8_t next_count = static_cast<uint8_t>(slot.count - 1);
+    slot.handlers[next_count] = nullptr;
+    slot.handler_needs_bkl[next_count] = false;
+    __atomic_store_n(&slot.count, next_count, __ATOMIC_RELEASE);
+    __atomic_store_n(&slot.needs_bkl, slot_requires_bkl(slot), __ATOMIC_RELEASE);
     restore_interrupts(flags);
-    return found;
+    return true;
 }
 
 uint8_t interrupt_handler_count(uint8_t vector) {
