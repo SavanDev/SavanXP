@@ -159,6 +159,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **Setting the date in local RTC mode refuses a UTC year outside 2000..2099:** `rtc::valid_time`
+  checks the UTC year before applying `rtc_offset`, so `sxn_set_system_time(4102444800)` returns
+  `-EINVAL` even with `rtc_offset=-10800` instead of shifting 2100 into 2099. Host test `rtc-test`.
 - **Polling-only `virtio-rng` no longer causes a level-triggered INTx storm when sharing a PCI GSI:** `virtio-rng`
   keeps PCI `InterruptDisable` set, clears any latched ISR bit and sets `VRING_AVAIL_F_NO_INTERRUPT` on its request
   queue (preventing a ~100 kHz GSI 11 storm under AMD-Vi alongside `iud_rtl8139`).

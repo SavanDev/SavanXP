@@ -495,11 +495,16 @@ bool read_time(savanxp_realtime* value) {
 }
 
 bool valid_time(const savanxp_realtime& value) {
+    // The UTC year is checked first: in local mode a negative rtc_offset
+    // would otherwise shift 2100-01-01 UTC into 2099 on the chip and pass.
+    if (value.year < 2000u || value.year > 2099u) {
+        return false;
+    }
     if (!valid_calendar_fields(value)) {
         return false;
     }
     if (g_rtc_offset == 0) {
-        return value.year >= 2000u && value.year <= 2099u;
+        return true;
     }
     const savanxp_realtime chip = shift_realtime(value, g_rtc_offset);
     return valid_chip_time(chip);

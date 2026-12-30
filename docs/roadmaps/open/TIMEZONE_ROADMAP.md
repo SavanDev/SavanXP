@@ -112,8 +112,10 @@ being written and stores that as the new `rtc_offset`.
   `epoch_seconds()` only marks the rewrite due; `rtc::run_deferred()` does it
   from `storage_safe_point()` (the start of a system call, or the tick), and
   retries a failed one a minute later.
-- **The writable range** (`rtc::valid_time`, years 2000..2099) applies to
-  what the chip holds, so in `local` mode the UTC limits move by the offset.
+- **The writable range** (`rtc::valid_time`) checks the UTC year
+  **2000..2099** first; in `local` mode the value shifted by `rtc_offset` must
+  also fit the chip's 2000..2099. An offset never widens the accepted UTC
+  range, only narrows it at the edges.
 
 ## The gotchas worth remembering
 

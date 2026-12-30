@@ -165,10 +165,12 @@ reached without the kernel lock` when a caller has neither.
 (`realtime()` / `set_realtime()` in the SDK). The `valid` flag is output-only
 and is ignored on input.
 
-The kernel accepts years **2000..2099** with a leap-aware day check
-(`rtc::valid_time`): a bad date returns `-EINVAL` without touching the chip,
-and a chip that never leaves its update cycle returns `-EIO` instead of
-hanging the caller. The write freezes the chip with the SET bit so all seven
+The kernel accepts years **2000..2099** in UTC with a leap-aware day check
+(`rtc::valid_time`): the UTC year is checked before applying `rtc_offset`, and
+in `local` mode the value shifted onto the chip must also stay within
+2000..2099. A bad date returns `-EINVAL` without touching the chip, and a chip
+that never leaves its update cycle returns `-EIO` instead of hanging the
+caller. The write freezes the chip with the SET bit so all seven
 registers land on the same second, recomputes the weekday, then releases it.
 
 `/bin/date` is POSIX's face: bare it prints local time with the zone's
@@ -266,6 +268,7 @@ press outside closes it.
 | `ntp-smoke` | syncing the date over the network | a host fixture plus a closed port |
 | `native-test`, `date-smoke` | whether the date can be believed | QEMU's RTC; a date set, set before the floor, restored |
 | `tzrule-test` | parsing `TZ` strings, DST transitions, folds and gaps | host arithmetic, northern and southern zones |
+| `rtc-test` | `rtc::valid_time` year limits with 0, negative and positive `rtc_offset` | host `kernel/rtc.cpp` over a fake `/system/time.cfg` |
 | `native-test` | the zone and mode calls, `sxn_set_system_time` | a set, a refusal and a restore |
 | `tz-smoke` | the boot correction of a stale `rtc_offset` | a chip left on EST in July |
 | `tz-transition-smoke` | a DST transition crossed while running | a chip five minutes before spring forward |
