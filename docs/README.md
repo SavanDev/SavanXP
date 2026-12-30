@@ -12,9 +12,10 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
 - [`AUDIT_REPORT.md`](audits/AUDIT_REPORT.md) — the independent integrity audit,
   its findings, and the fixes and regression checks for file and image preservation.
 - [`BKL_AUDIT.md`](audits/BKL_AUDIT.md) — the 2026-12-29 audit of the big
-  kernel lock in code and documentation, including its read-only second pass:
-  what runs without it, what still holds it, the KVM measurements, the
-  `native-test` diagnosis, and the stale claims corrected.
+  kernel lock in code and documentation (with its read-only second pass and the
+  2026-12-30 resolution note covering `90f00ec7` and slices 5.5b–5.8): what ran
+  without it, what held it, the KVM measurements, the `native-test` diagnosis,
+  and the stale claims corrected.
 
 ## Build — `build/`
 

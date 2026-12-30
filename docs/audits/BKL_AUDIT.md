@@ -13,6 +13,19 @@ and wait paths around it, the `smp-stats:` instrumentation, the checks that
 were run, and the BKL claims in the active documentation and previous audits.
 The living roadmap is [SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md).
 
+> [!NOTE]
+> **Follow-up resolution (2026-12-30):** This document is preserved verbatim as
+> the historical 2026-12-29 snapshot at commit `1129e2c2`. Every BKL slice and
+> correctness priority listed in [Remaining work](#remaining-work) and
+> [Priorities from the second pass](#priorities-from-the-second-pass-maximum-4)
+> has since been resolved on `master` (all verified with 116/116 non-skipped
+> host tests and 24/24 PASS on `tools/kvm_suite.sh`):
+> - Priority 1 (`rtc::valid_time()` UTC year validation, `native-test` failure): fixed in `90f00ec7`.
+> - Priority 2 (section/view BKL holds + files/VFS/SxFS/FAT): slices 5.5b (`0f0fe8ef`), 5.6a (`99b05967`, also unlocking `SYSTEM_TIME*` under `Rank::rtc`) and 5.6b (`586d195d`, `fs::VolumeGate`, `FF_FS_REENTRANT = 1`, VFS per-node pinning).
+> - Priority 3 (GPU/display, audio, input, network/NIC, fast/unlocked `poll`, and BKL-free GPU/PS/2/NIC IRQs): slices 5.7a (`f8694f88`), 5.7b (`e078f7f5`) and 5.7c (`67ee5815`).
+> - Slice 5.8 (interruptible BKL-free `fork` address-space/section copy): landed in `e72f17af`.
+> - Only non-BKL follow-ups remain open in their own tracks: SxFS commits per operation (`SXFS_ROADMAP.md`), real-hardware tick & 5.2 polish items (`POLISH_ROADMAP.md`, K-2..K-9), and per-disk DMA bounce buffers in `ahci.cpp`/`nvme.cpp`. See [SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md) for current numbers and details.
+
 ## Verdict
 
 **The BKL is not gone; it remains the default lock for kernel state and most
@@ -320,6 +333,10 @@ the Build 1228 run; current `umass` requests unlocked reads.
 7. **Tests.** `native-test` currently fails its two date/time checks in this
    environment; the full 24-run KVM suite and the hardware checks were not
    re-run in this audit.
+
+*(Historical list as of 2026-12-29; items 1–3, 4's `poll` cost, 6 and 7 were
+resolved on 2026-12-30 — see the follow-up note at the top of this document and
+[SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md#the-slices).)*
 
 ## Second pass (read-only, 2026-12-29)
 
@@ -862,6 +879,9 @@ current host date.**
    `clone_address_space()`. Removing `SYSTEM_TIME*` from the BKL would require
    handling the epoch cache, CMOS reads and timezone mutations; the evidence
    does not justify that now.
+
+*(Historical priorities as of 2026-12-29; all four were subsequently addressed
+on 2026-12-30 — see the follow-up note at the top of this document.)*
 
 ### Second-pass commands and verification
 
