@@ -419,11 +419,20 @@ gate is an interrupt gate and nothing re-enables interrupts in the syscall path
 the device to completion inside the syscall. Until a write returns, no other
 process runs and no timer is serviced, cursor included.
 
-**Small writes are bound by flushes.** A commit has four ordering points and
-QEMU turns each device flush into an `fsync` of the image file, so on this host a
-commit costs about 60–75 ms whatever the device. What would lower it further is
-fewer commits per user-visible operation, not fewer sectors: a truncate and the
-rewrite that follows it are two commits today.
+**Small writes are bound by flushes.** A commit has ordering points and QEMU
+turns each device flush into an `fsync` of the image file, so on a spinning
+host disk a commit costs about 60–75 ms whatever the device. Lowering it
+requires fewer commits per user-visible operation, not fewer sectors:
+- SxFS v2 folded truncating rewrites into one commit in V2-A
+  (`kernel/sxfs.cpp`).
+- On 2026-12-30, SxFS v3 added `sxfs3_replace()` (`libsxfs3/sxfs3.c`, wired in
+  `kernel/sxfs3.cpp:write()`), folding truncating rewrites into one atomic
+  transaction (2 flushes instead of 4, falling back to truncate+checkpoint+write
+  only when free space requires reusing the file's own freed blocks; asserted
+  by `sxfs3-writer-test` and `sxfs3-vfs-test`), and aligned
+  `FILE_COPY_BUFFER_SIZE` (`include/shell/file_copy.h`) and `kFileWriteChunk`
+  (`kernel/sx_file.cpp`) to `kWritePiece` (256 KiB), cutting a 4 MiB copy on
+  SxFS v3 from 256 commits (512 flushes) to 16 commits (32 flushes).
 
 **The IDE flush never ran until the ordering points.** The driver wrote FLUSH
 CACHE straight after a command's last sector, while the drive was still busy

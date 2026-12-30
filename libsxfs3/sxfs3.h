@@ -218,6 +218,11 @@ int sxfs3_rename(struct sxfs3_volume* volume, const char* from, const char* to);
  * blocks they cover, and overwrite written blocks in place; reads return
  * zeros for holes and unwritten blocks and stop at the size. */
 int sxfs3_write(struct sxfs3_volume* volume, uint64_t ino, uint64_t offset, const void* data, size_t length);
+/* Truncates a regular file to zero and writes [data, data + length) in one
+ * transaction whenever the freed blocks and new data fit in one step. Falls
+ * back to committing the truncation first if free space requires reusing the
+ * old blocks. */
+int sxfs3_replace(struct sxfs3_volume* volume, uint64_t ino, const void* data, size_t length);
 int sxfs3_read(struct sxfs3_volume* volume, uint64_t ino, uint64_t offset, void* data, size_t length,
                size_t* read);
 /* Sets the size: shrinking frees the blocks past it, growing leaves a hole. */

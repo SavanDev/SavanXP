@@ -26,8 +26,10 @@ namespace sx {
 
 namespace {
 
-// Largest piece of a write handed to a file in one vfs::write.
-constexpr size_t kFileWriteChunk = 64u * 1024u;
+// Largest piece of a write handed to a file in one vfs::write (matches
+// kernel/sxfs3.cpp kWritePiece and FILE_COPY_BUFFER_SIZE so large writes and
+// file copies commit once per 256 KiB instead of once per 16-64 KiB).
+constexpr size_t kFileWriteChunk = 256u * 1024u;
 // Largest piece of a read asked of a file in one vfs::read: one device
 // command on SxFS (128 sectors), where a 256-byte piece was half a sector.
 constexpr size_t kFileReadChunk = 64u * 1024u;

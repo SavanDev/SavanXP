@@ -29,7 +29,9 @@
 /* Folders deeper than this below the source are refused (ENAMETOOLONG long
  * before, in practice: a path is at most FILE_COPY_PATH_CAPACITY). */
 #define FILE_COPY_MAX_DEPTH 32
-#define FILE_COPY_BUFFER_SIZE 16384
+/* Matches kernel/sx_file.cpp (kFileWriteChunk) and kernel/sxfs3.cpp
+ * (kWritePiece) so a 4 MiB copy commits 16 times instead of 256. */
+#define FILE_COPY_BUFFER_SIZE (256u * 1024u)
 
 enum file_copy_flags {
     /* Remove the source once copied; try a rename first. */

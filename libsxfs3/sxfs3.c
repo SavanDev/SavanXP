@@ -1919,6 +1919,82 @@ int sxfs3_truncate(struct sxfs3_volume* v, uint64_t ino, uint64_t size) {
     return op_end(v, rc);
 }
 
+int sxfs3_replace(struct sxfs3_volume* v, uint64_t ino, const void* data, size_t length) {
+    if (length == 0) {
+        return sxfs3_truncate(v, ino, 0);
+    }
+    if (data == NULL) {
+        return SXFS3_ERR_INVALID;
+    }
+    op_begin(v);
+    struct entry* ie;
+    struct sxfs3_inode* rec;
+    int rc = file_inode(v, ino, &ie, &rec);
+    if (rc == SXFS3_OK && !is_type(rec, SXFS3_MODE_FILE)) {
+        rc = SXFS3_ERR_INVALID;
+    }
+    if (rc == SXFS3_OK && (rec->flags & SXFS3_INODE_INLINE) != 0) {
+        if (length <= SXFS3_INLINE_CAPACITY) {
+            rc = touch_inode(v, ie);
+            if (rc == SXFS3_OK) {
+                memcpy(rec->data, data, length);
+                if (length < SXFS3_INLINE_CAPACITY) {
+                    memset(rec->data + length, 0, SXFS3_INLINE_CAPACITY - length);
+                }
+                rec->size = length;
+                stamp(v, rec, 1);
+            }
+            return op_end(v, rc);
+        }
+        /* Growing past inline capacity: drop old inline bytes directly rather
+         * than allocating a data block for them only to discard it. */
+        rc = touch_inode(v, ie);
+        if (rc == SXFS3_OK) {
+            memset(rec->data, 0, sizeof(rec->data));
+            *(struct sxfs3_tree_header*)rec->data =
+                (struct sxfs3_tree_header){SXFS3_TREE_MAGIC, 0, SXFS3_ROOT_EXTENTS, 0};
+            rec->flags &= (uint16_t)~SXFS3_INODE_INLINE;
+            rec->size = 0;
+        }
+    } else if (rc == SXFS3_OK) {
+        rc = touch_inode(v, ie);
+        if (rc == SXFS3_OK) {
+            rec->size = 0;
+            stamp(v, rec, 1);
+            rc = release_tail(v, ino, 0);
+        }
+    }
+    uint64_t pos = 0;
+    while (pos < length && rc == SXFS3_OK) {
+        uint64_t step_end = (pos / BS + STEP_BLOCKS) * BS;
+        if (step_end > length) {
+            step_end = length;
+        }
+        rc = write_step(v, ino, pos, step_end, (const uint8_t*)data, 0);
+        if (rc == SXFS3_OK) {
+            rc = step(v, step_end < length);
+            pos = step_end;
+        }
+    }
+    /* If the first write step hit NO_SPACE while old blocks were still held for
+     * rollback/replay, abort the combined transaction, commit and checkpoint
+     * the truncation so those blocks become allocatable, and write the new
+     * contents. */
+    const int retry_split =
+        rc == SXFS3_ERR_NO_SPACE && pos == 0 && v->tx_freed.count > v->op_freed_mark && !v->batch;
+    rc = op_end(v, rc);
+    if (retry_split) {
+        rc = sxfs3_truncate(v, ino, 0);
+        if (rc == SXFS3_OK) {
+            rc = checkpoint(v);
+        }
+        if (rc == SXFS3_OK) {
+            rc = sxfs3_write(v, ino, 0, data, length);
+        }
+    }
+    return rc;
+}
+
 int sxfs3_fallocate(struct sxfs3_volume* v, uint64_t ino, uint64_t offset, uint64_t length) {
     if (length == 0 || offset > UINT64_MAX - length) {
         return SXFS3_ERR_INVALID;

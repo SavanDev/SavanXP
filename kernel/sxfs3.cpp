@@ -567,11 +567,19 @@ Status write(vfs::Vnode& node, size_t offset, const void* buffer, size_t count, 
     }
     Call call(*volume);
     int rc = SXFS3_OK;
-    if (truncate) {
-        rc = sxfs3_truncate(volume->library, file->ino, 0);
-        offset = 0;
-    }
     const uint8_t* bytes = static_cast<const uint8_t*>(buffer);
+    if (truncate) {
+        offset = 0;
+        if (count == 0) {
+            rc = sxfs3_truncate(volume->library, file->ino, 0);
+        } else {
+            const size_t piece = count < kWritePiece ? count : kWritePiece;
+            rc = sxfs3_replace(volume->library, file->ino, bytes, piece);
+            if (rc == SXFS3_OK) {
+                written += piece;
+            }
+        }
+    }
     while (rc == SXFS3_OK && written < count) {
         const size_t piece = count - written < kWritePiece ? count - written : kWritePiece;
         rc = sxfs3_write(volume->library, file->ino, offset + written, bytes + written, piece);

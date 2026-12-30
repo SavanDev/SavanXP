@@ -652,6 +652,29 @@ void run() {
     run_big_directories();
     run_short_write();
 
+    // Phase 5.1: a truncating rewrite of an existing extent file through the
+    // VFS commits once (2 flushes) instead of truncating and writing in two
+    // separate commits (4 flushes).
+    {
+        vfs::Vnode* rw = open_path("/docs/b.txt", SAVANXP_OPEN_WRITE);
+        uint8_t first_buf[SXFS3_BLOCK_SIZE * 2];
+        uint8_t second_buf[SXFS3_BLOCK_SIZE * 2];
+        memset(first_buf, 'A', sizeof(first_buf));
+        memset(second_buf, 'B', sizeof(second_buf));
+        check(rw != nullptr && vfs::write(*rw, 0, first_buf, sizeof(first_buf), true).length == sizeof(first_buf),
+              "grow /docs/b.txt to 2 extent blocks");
+        const size_t flushes_before = hoststub::flushes();
+        check(vfs::write(*rw, 0, second_buf, sizeof(second_buf), true).length == sizeof(second_buf),
+              "truncating rewrite of 2-block extent file");
+        const size_t flushes_after = hoststub::flushes();
+        check(flushes_after - flushes_before == 2u,
+              "truncating rewrite on SxFS v3 commits once (2 flushes, not 4)");
+        uint8_t verify_buf[SXFS3_BLOCK_SIZE * 2];
+        check(vfs::read(*rw, 0, verify_buf, sizeof(verify_buf)).length == sizeof(verify_buf) &&
+                  memcmp(verify_buf, second_buf, sizeof(verify_buf)) == 0,
+              "truncating rewrite content matches");
+    }
+
     check(fs::sync(g_mount), "sync");
     sxfs3_text report = {};
     const char* why = nullptr;

@@ -10,11 +10,11 @@
 > `fs::VolumeGate`, FatFs `FF_FS_REENTRANT 1`, VFS per-node pinning), 5.7a/5.7b/5.7c
 > (display/GPU, audio, input, network/NIC, IOAPIC leaf lock, fast `poll` and
 > BKL-free GPU/PS/2/NIC IRQs) and 5.8 (interruptible BKL-free `fork` copy) all
-> landed on 2026-12-30. Only two non-BKL items under 5.1 remain open in their
-> own tracks: SxFS commits per operation ([SXFS_ROADMAP.md](SXFS_ROADMAP.md))
-> and the real-hardware tick measurement ([POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52),
-> K-5). The 2026-12-29 code and documentation audit (with its 2026-12-30
-> resolution note) is in [BKL_AUDIT.md](../../audits/BKL_AUDIT.md).
+> landed on 2026-12-30. Under 5.1, only the real-hardware tick measurement
+> ([POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52), K-5)
+> remains open (SxFS commits per operation landed on 2026-12-30). The 2026-12-29
+> code and documentation audit (with its 2026-12-30 resolution note) is in
+> [BKL_AUDIT.md](../../audits/BKL_AUDIT.md).
 >
 > Phase 0 landed as `smp::` ([smp.hpp](../../../include/kernel/smp.hpp),
 > [smp.cpp](../../../arch/x86_64/smp.cpp)): the APs start, identify themselves by
@@ -625,10 +625,10 @@ write uses.
 
 ## Phase 5 — taking the lock apart — **DONE**
 
-*(Slices 5.0–5.8 completed on 2026-12-30. The two remaining non-BKL items under
-5.1 — SxFS commits per operation in [SXFS_ROADMAP.md](SXFS_ROADMAP.md) and the
-real-hardware tick measurement in [POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52)
-— plus 5.2's loose ends are tracked in those roadmaps.)*
+*(Slices 5.0–5.8 completed on 2026-12-30. Under 5.1, only the real-hardware
+tick measurement in [POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52)
+(K-5) remains pending hardware access; SxFS commits per operation landed on
+2026-12-30.)*
 
 **Goal:** kernel work on one core stops excluding kernel work on another, one
 subsystem at a time, and no device wait freezes the machine. Every slice
@@ -972,10 +972,16 @@ concurrency, so nothing here can add a race.
   queue, which costs what the output costs. On hardware a port read is
   about a microsecond, so the gain there is small; it has not been
   measured.
-- *Commits per operation.* A copy should not pay a journal commit's flushes
-  for every `write`; confirm the count first. This is SxFS work
-  ([SXFS_ROADMAP.md](SXFS_ROADMAP.md), "Where the remaining cost is") and it
-  is what turns 50 s into about one, lock or no lock.
+- *Commits per operation.* **Done (2026-12-30).** SxFS v3 now exposes
+  `sxfs3_replace()` (`libsxfs3/sxfs3.c`, called from `kernel/sxfs3.cpp:write()`
+  on truncating rewrites), folding truncate + write into a single atomic
+  transaction (2 flushes instead of 4, with a truncate+checkpoint+write
+  fallback on nearly-full volumes; verified by `sxfs3-writer-test` including
+  power-cut prefix/reorder recovery and `sxfs3-vfs-test`), and
+  `FILE_COPY_BUFFER_SIZE` (`include/shell/file_copy.h`) plus `kFileWriteChunk`
+  (`kernel/sx_file.cpp`) now match `kWritePiece` (256 KiB), cutting a 4 MiB
+  copy (`cp`, Files, desktop) on SxFS v3 from 256 commits (512 flushes) to 16
+  commits (32 flushes). See [SXFS_ROADMAP.md](SXFS_ROADMAP.md#where-the-remaining-cost-is).
 - *`poll`.* **Done (2026-12-30, landed with slice 5.7a).** The ~30 µs cost
   was not the descriptor scan: `poll_fds()` called `input::poll()` (PS/2
   port read) and `net::poll()` (RTL8139 register read and socket sweep) on

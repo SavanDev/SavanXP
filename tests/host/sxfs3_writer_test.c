@@ -1618,6 +1618,14 @@ static void workload(struct world* w) {
      * once a checkpoint has released them. */
     w_create(w, "/after", 0644, 0, 0);
     w_fill(w, "/after", 0, 6u * BS, 77);
+    {
+        uint64_t ino = 0;
+        CHECK(sxfs3_lookup(w->v, "/after", &ino));
+        uint8_t* replacement = xmalloc(3u * BS);
+        memset(replacement, 0xA5, 3u * BS);
+        CHECK(sxfs3_replace(w->v, ino, replacement, 3u * BS));
+        free(replacement);
+    }
     w_mkdir(w, "/after-dir", 0755);
 }
 
@@ -1847,6 +1855,108 @@ static void scenario_power_cuts(void) {
     world_end(&w);
 }
 
+static void scenario_replace(void) {
+    struct world w;
+    world_begin(&w, SXFS3_MIN_TOTAL_BLOCKS, SXFS3_MIN_JOURNAL_BLOCKS);
+    uint64_t ino = 0;
+    CHECK(sxfs3_create(w.v, "/r", 0644, 0, 0, &ino));
+
+    /* 1. Inline -> inline: 1 commit. */
+    uint64_t seq = sxfs3_superblock(w.v)->sequence;
+    CHECK(sxfs3_replace(w.v, ino, "hello-world", 11));
+    if (sxfs3_superblock(w.v)->sequence != seq + 1u) {
+        fail("replace inline->inline took %" PRIu64 " commits, expected 1",
+             sxfs3_superblock(w.v)->sequence - seq);
+    }
+
+    /* 2. Inline -> extents: 1 commit. */
+    uint8_t* big1 = xmalloc(5u * BS);
+    memset(big1, 0x33, 5u * BS);
+    seq = sxfs3_superblock(w.v)->sequence;
+    CHECK(sxfs3_replace(w.v, ino, big1, 5u * BS));
+    if (sxfs3_superblock(w.v)->sequence != seq + 1u) {
+        fail("replace inline->extents took %" PRIu64 " commits, expected 1",
+             sxfs3_superblock(w.v)->sequence - seq);
+    }
+
+    /* 3. Extents -> extents (different size): 1 commit. */
+    uint8_t* big2 = xmalloc(3u * BS + 17u);
+    memset(big2, 0x5A, 3u * BS + 17u);
+    seq = sxfs3_superblock(w.v)->sequence;
+    CHECK(sxfs3_replace(w.v, ino, big2, 3u * BS + 17u));
+    if (sxfs3_superblock(w.v)->sequence != seq + 1u) {
+        fail("replace extents->extents took %" PRIu64 " commits, expected 1",
+             sxfs3_superblock(w.v)->sequence - seq);
+    }
+    uint8_t* got = xmalloc(4u * BS);
+    size_t got_len = 0;
+    CHECK(sxfs3_read(w.v, ino, 0, got, 4u * BS, &got_len));
+    if (got_len != 3u * BS + 17u || memcmp(got, big2, got_len) != 0) {
+        fail("replace extents->extents readback mismatch (len=%zu)", got_len);
+    }
+
+    /* 4. Nearly-full volume fallback: old blocks must be freed and reused. */
+    CHECK(sxfs3_sync(w.v));
+    if (sxfs3_superblock(w.v)->free_blocks > 16u) {
+        uint64_t filler_ino = 0;
+        CHECK(sxfs3_create(w.v, "/filler", 0644, 0, 0, &filler_ino));
+        /* Leave only 2 free blocks so replacing a 4-block file needs its own
+         * freed blocks back via the two-commit fallback. */
+        uint8_t zero_block[BS];
+        memset(zero_block, 0, sizeof(zero_block));
+        uint64_t off = 0;
+        CHECK(sxfs3_batch_begin(w.v));
+        while (sxfs3_superblock(w.v)->free_blocks > 2u) {
+            const int wrc = sxfs3_write(w.v, filler_ino, off, zero_block, BS);
+            if (wrc == SXFS3_ERR_NO_SPACE) {
+                break;
+            }
+            CHECK(wrc);
+            off += BS;
+        }
+        CHECK(sxfs3_batch_end(w.v));
+        CHECK(sxfs3_sync(w.v));
+
+        uint8_t* big3 = xmalloc(4u * BS);
+        memset(big3, 0xC7, 4u * BS);
+        CHECK(sxfs3_replace(w.v, ino, big3, 4u * BS));
+        CHECK(sxfs3_read(w.v, ino, 0, got, 4u * BS, &got_len));
+        if (got_len != 4u * BS || memcmp(got, big3, 4u * BS) != 0) {
+            fail("replace full-disk fallback readback mismatch (len=%zu)", got_len);
+        }
+        free(big3);
+    }
+
+    /* 5. Replace with length 0 truncates cleanly in 1 commit. */
+    seq = sxfs3_superblock(w.v)->sequence;
+    CHECK(sxfs3_replace(w.v, ino, NULL, 0));
+    if (sxfs3_superblock(w.v)->sequence != seq + 1u) {
+        fail("replace ->empty took %" PRIu64 " commits, expected 1",
+             sxfs3_superblock(w.v)->sequence - seq);
+    }
+    struct sxfs3_stat st;
+    CHECK(sxfs3_stat(w.v, ino, &st));
+    if (st.size != 0) {
+        fail("replace ->empty left size %" PRIu64, st.size);
+    }
+
+    free(got);
+    free(big2);
+    free(big1);
+    CHECK(sxfs3_close(w.v));
+    w.v = NULL;
+    struct sxfs3_text report = {0};
+    const char* why = NULL;
+    report_of(w.dev.data, w.dev.blocks, &report, &why);
+    if (report.count == 0 || strcmp(report.lines[0], "verdict ok") != 0 ||
+        strcmp(find_line(&report, "leaked "), "leaked 0") != 0) {
+        fail("scenario_replace validation failed: %s (%s)", report.count ? report.lines[0] : "?",
+             why ? why : "-");
+    }
+    sxfs3_text_free(&report);
+    world_end(&w);
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
@@ -1873,6 +1983,7 @@ int main(int argc, char** argv) {
     scenario_large();
     scenario_held();
     scenario_check_finds();
+    scenario_replace();
     scenario_power_cuts();
     if (manifest != NULL) {
         fclose(manifest);

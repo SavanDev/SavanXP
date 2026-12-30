@@ -154,6 +154,10 @@ changes not released yet; each released version has its own file in
 
 ### Changed
 
+- **SxFS v3 truncating rewrites commit once and file copies commit 16× less often (SMP phase 5.1):**
+  `sxfs3_replace()` (`libsxfs3`, wired into `kernel/sxfs3.cpp:write()`) folds truncate + write into one atomic
+  transaction (2 flushes instead of 4), and `FILE_COPY_BUFFER_SIZE` + `kFileWriteChunk` are raised to 256 KiB
+  to match `kWritePiece` (4 MiB copy: 256 → 16 commits). See [`SXFS_ROADMAP.md`](docs/roadmaps/open/SXFS_ROADMAP.md#where-the-remaining-cost-is).
 - **FAT writes queue through the block writeback cache instead of draining the whole queue per sector (K-6):**
   `fat_diskio.cpp` now calls `block::write_cached()` and `block::flush()` for normal I/O and `CTRL_SYNC`, leaving
   `block::sync()` for explicit `fat::sync()` and unmount ([`FAT_ROADMAP.md`](docs/roadmaps/open/FAT_ROADMAP.md)).
