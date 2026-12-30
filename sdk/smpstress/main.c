@@ -1603,6 +1603,119 @@ static void test_net_lock_5_7c(void) {
     log_line(line);
 }
 
+/* --- Phase 13: self-reap active kernel stack / CR3 vs BKL-free page alloc - */
+
+#define SELF_REAP_ROUNDS 16u
+#define SELF_REAP_MT_ROUNDS 8u
+#define SELF_REAP_ALLOC_THREADS 2u
+
+static volatile uint32_t g_self_reap_go = 0;
+static volatile uint32_t g_self_reap_stop = 0;
+static volatile uint32_t g_self_reap_allocs = 0;
+static volatile uint32_t g_child_mt_ready = 0;
+
+static void child_mt_sibling(void* arg) {
+    (void)arg;
+    __atomic_store_n(&g_child_mt_ready, 1u, __ATOMIC_RELEASE);
+    for (;;) {
+        long sec = sxn_section_create(4096u, SXN_SECTION_READ | SXN_SECTION_WRITE);
+        if (sec >= 0) {
+            (void)sxn_close(sec);
+        }
+    }
+}
+
+static void run_child_mt_exit(void) {
+    uint64_t stack_base = 0;
+    void* sp = alloc_thread_stack(&stack_base);
+
+    if (sp != 0) {
+        long tid = sxn_thread_create(child_mt_sibling, 0, sp, 0);
+        if (tid >= 0) {
+            uint32_t spins = 0;
+            while (__atomic_load_n(&g_child_mt_ready, __ATOMIC_ACQUIRE) == 0u && spins < 1000000u) {
+                __asm__ volatile("pause" ::: "memory");
+                ++spins;
+            }
+        }
+    }
+    sxn_exit(SMP_CHILD_NOOP_EXIT);
+}
+
+static void self_reap_page_allocator(void* arg) {
+    (void)arg;
+    spin_wait_go(&g_self_reap_go);
+    while (__atomic_load_n(&g_self_reap_stop, __ATOMIC_ACQUIRE) == 0u) {
+        long sec = sxn_section_create(4096u, SXN_SECTION_READ | SXN_SECTION_WRITE);
+        if (sec >= 0) {
+            long base = sxn_map_view(sec, SXN_SECTION_READ | SXN_SECTION_WRITE);
+            if (base > 0) {
+                volatile uint64_t* word = (volatile uint64_t*)(uintptr_t)base;
+                *word = 0x55aa55aa55aa55aaull;
+                (void)sxn_unmap_view((uint64_t)base);
+            }
+            (void)sxn_close(sec);
+            __atomic_fetch_add(&g_self_reap_allocs, 1u, __ATOMIC_RELAXED);
+        }
+    }
+    sxn_thread_exit(0);
+}
+
+static void test_self_reap_stack_and_cr3(const char* self_path) {
+    uint64_t stacks[SELF_REAP_ALLOC_THREADS] = {0};
+    int32_t threads[SELF_REAP_ALLOC_THREADS] = {-1, -1};
+    uint64_t start_ns;
+    char line[160];
+    uint32_t i;
+
+    log_line("smpstress: phase 13 (self-reap active stack/CR3 vs BKL-free page alloc)");
+    __atomic_store_n(&g_self_reap_go, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_self_reap_stop, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_self_reap_allocs, 0u, __ATOMIC_RELAXED);
+
+    for (i = 0; i < SELF_REAP_ALLOC_THREADS; ++i) {
+        void* sp = alloc_thread_stack(&stacks[i]);
+        CHECK(sp != 0, "self-reap allocator stack");
+        if (sp != 0) {
+            threads[i] = (int32_t)sxn_thread_create(self_reap_page_allocator, 0, sp, 0);
+            CHECK(threads[i] >= 0, "self-reap allocator thread");
+        }
+    }
+
+    start_ns = sxn_clock_ns();
+    __atomic_store_n(&g_self_reap_go, 1u, __ATOMIC_RELEASE);
+
+    for (i = 0; i < SELF_REAP_ROUNDS + SELF_REAP_MT_ROUNDS; ++i) {
+        const char* mode = i < SELF_REAP_ROUNDS ? "child-noop" : "child-mt-exit";
+        char* child_argv[3] = {(char*)self_path, (char*)mode, 0};
+        int status = 0;
+        long pid = sxn_spawn_stdio(self_path, child_argv, 2);
+
+        CHECK(pid > 0, "self-reap spawn child");
+        if (pid > 0) {
+            long reaped = sxn_waitpid((int)pid, &status);
+            CHECK(reaped == pid, "self-reap waitpid pid");
+            CHECK(status == SMP_CHILD_NOOP_EXIT, "self-reap waitpid status");
+        }
+    }
+
+    __atomic_store_n(&g_self_reap_stop, 1u, __ATOMIC_RELEASE);
+    for (i = 0; i < SELF_REAP_ALLOC_THREADS; ++i) {
+        if (threads[i] >= 0) {
+            CHECK(sxn_wait_one(threads[i], 30000) == 0, "self-reap allocator join");
+            (void)sxn_close(threads[i]);
+        }
+        free_thread_stack(stacks[i]);
+    }
+    CHECK(__atomic_load_n(&g_self_reap_allocs, __ATOMIC_RELAXED) > 0u,
+          "self-reap concurrent BKL-free allocations ran");
+    snprintf(line, sizeof(line), "smpstress: phase 13 %u self-reaps vs %u BKL-free allocs in %llu ms",
+             (unsigned)(SELF_REAP_ROUNDS + SELF_REAP_MT_ROUNDS),
+             (unsigned)__atomic_load_n(&g_self_reap_allocs, __ATOMIC_RELAXED),
+             (unsigned long long)((sxn_clock_ns() - start_ns) / 1000000ull));
+    log_line(line);
+}
+
 int main(int argc, char** argv) {
     struct savanxp_system_info info;
     const char* self_path = (argc > 0 && argv != 0 && argv[0] != 0) ? argv[0] : "/bin/smpstress.sxe";
@@ -1612,6 +1725,9 @@ int main(int argc, char** argv) {
 
     if (argc >= 2 && strcmp(argv[1], "child-noop") == 0) {
         sxn_exit(SMP_CHILD_NOOP_EXIT);
+    }
+    if (argc >= 2 && strcmp(argv[1], "child-mt-exit") == 0) {
+        run_child_mt_exit();
     }
 
     memset(&info, 0, sizeof(info));
@@ -1633,6 +1749,7 @@ int main(int argc, char** argv) {
     test_gpu_lock_5_7a();
     test_audio_input_locks_5_7b();
     test_net_lock_5_7c();
+    test_self_reap_stack_and_cr3(self_path);
     elapsed_ms = (sxn_clock_ns() - start_ns) / 1000000ull;
 
     if (__atomic_load_n(&g_failures, __ATOMIC_SEQ_CST) == 0) {

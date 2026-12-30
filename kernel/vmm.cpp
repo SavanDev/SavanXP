@@ -1151,7 +1151,9 @@ void destroy_address_space(VmSpace& space) {
 
     // Its process runs nowhere else by now, and the cores that ran it loaded
     // another space since. This core may still hold it (a process that reaps
-    // itself), until the scheduler switches away before dropping the lock.
+    // itself, or exec replacing its own image): switch hardware CR3 back to
+    // the kernel PML4 before freeing any page tables so a concurrent BKL-free
+    // allocation on another core cannot zero the live PML4.
     const uint32_t self = arch::cpu_index();
     for (uint32_t cpu = 0; cpu < arch::kMaxCpus; ++cpu) {
         if (__atomic_load_n(&g_loaded_pml4[cpu], __ATOMIC_SEQ_CST) != space.pml4_physical) {
@@ -1161,6 +1163,9 @@ void destroy_address_space(VmSpace& space) {
             panic("vm: destroying an address space another core has loaded");
         }
         __atomic_store_n(&g_loaded_pml4[cpu], 0ULL, __ATOMIC_SEQ_CST);
+    }
+    if ((read_page_table_root() & kPageMask) == space.pml4_physical) {
+        arch::load_page_table_root(g_kernel_pml4_physical);
     }
 
     for (size_t index = 0; index < kMaxSectionViews; ++index) {

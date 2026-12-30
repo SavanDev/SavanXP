@@ -199,6 +199,11 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **Self-reaping processes no longer free their active kernel stack or live `%cr3` PML4 while still executing on them:**
+  `release_process_resources()` retires the active stack until the core switches away and `vm::destroy_address_space()`
+  loads the kernel PML4 first, preventing concurrent BKL-free allocations from zeroing a live stack (`smp-stress` phase 13).
+- **`sessiond` no longer restarts `compositord` while shutting down:** its main loop now checks `g_ending` before
+  treating an empty `waitpid` (`-ECHILD`) as a dead session.
 - **BSP timer tick no longer polls `virtio-rng` at 1000 Hz or stalls behind overdue writeback on busy SMP cores (K-3):**
   `random::tick()` polls `virtio_rng::poll()` only when the entropy pool needs seed bits (cutting `random::tick` from
   17–19 µs to 0.0–0.2 µs/tick), APs leaving unlocked storage syscalls step overdue writeback BKL-free

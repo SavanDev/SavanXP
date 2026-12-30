@@ -273,11 +273,11 @@ static void end_session_thread(void* argument) {
                 continue;
             }
             log_line("sessiond: ending the session");
-            g_ending = 1;
+            __atomic_store_n(&g_ending, 1, __ATOMIC_RELEASE);
             status = ask_windowd_to_end();
             if (status == -SAVANXP_ECANCELED) {
                 log_line("sessiond: an application cancelled the end of the session");
-                g_ending = 0;
+                __atomic_store_n(&g_ending, 0, __ATOMIC_RELEASE);
                 if (g_windowd.pid > 0 && g_desktop.pid <= 0) {
                     (void)start_child(&g_desktop);
                 }
@@ -317,6 +317,18 @@ int main(void) {
         int status = 0;
         long pid = 0;
 
+        if (__atomic_load_n(&g_ending, __ATOMIC_ACQUIRE)) {
+            /* The end-session thread owns the session now: reap anything that
+             * exits, and never restart the session while shutting down. */
+            pid = sxn_waitpid(-1, &status);
+            if (pid < 0) {
+                sessiond_sleep(100);
+            } else if (pid == g_desktop.pid) {
+                g_desktop.pid = 0;
+            }
+            continue;
+        }
+
         if (g_windowd.pid <= 0) {
             if (start_session() < 0 && !may_restart(&g_windowd)) {
                 log_line("sessiond: the session will not come up; giving up");
@@ -326,17 +338,17 @@ int main(void) {
         }
 
         pid = sxn_waitpid(-1, &status);
-        if (pid < 0) {
-            /* No child: nothing to watch. Start over. */
-            g_windowd.pid = 0;
-            continue;
-        }
-        if (g_ending) {
+        if (__atomic_load_n(&g_ending, __ATOMIC_ACQUIRE)) {
             /* The end-session thread owns the session now: reap, restart
              * nothing. */
             if (pid == g_desktop.pid) {
                 g_desktop.pid = 0;
             }
+            continue;
+        }
+        if (pid < 0) {
+            /* No child: nothing to watch. Start over. */
+            g_windowd.pid = 0;
             continue;
         }
 

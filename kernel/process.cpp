@@ -1584,6 +1584,8 @@ void wake_storage_waiters();
 uint32_t init_pid();
 Process* allocate_process_slot(bool idle);
 Thread* allocate_thread(Process& proc);
+void drain_retired_threads();
+void retire_active_thread(Thread& thread, bool detach_process);
 void release_thread(Thread& thread);
 void reset_process_slot(Process& proc);
 void release_address_space(Process& proc);
@@ -1696,6 +1698,7 @@ void reset_process_slot(process::Process& proc) {
 }
 
 process::Thread* allocate_thread(process::Process& proc) {
+    drain_retired_threads();
     for (process::Thread& slot : g_threads) {
         if (slot.state != process::State::unused) {
             continue;
@@ -1745,18 +1748,72 @@ process::Thread* allocate_thread(process::Process& proc) {
     return nullptr;
 }
 
-// The thread running here can be released too: a process that exits reaps
-// itself when it is an orphan or its parent is already waiting. Its kernel
-// stack stays in use until the scheduler switches away, which is safe only
-// because nothing allocates in between and the big kernel lock is held until
-// resume_context has left this stack. A thread that exits on its own while
-// its process lives on must not rely on that (THREADS_ROADMAP.md, phase 1).
+// The thread whose kernel stack %rsp is currently executing on `cpu`:
+// while a context switch is in progress (`leaving != nullptr`), %rsp stays on
+// `leaving`'s stack until context.S / resume_context switches %rsp and
+// savanxp_kernel_leave() clears `leaving` and `leaving->on_cpu`.
+process::Thread* active_stack_thread(const smp::Cpu& cpu) {
+    return cpu.leaving != nullptr ? cpu.leaving : cpu.current;
+}
+
+void drain_retired_threads() {
+    if (!smp::kernel_locked_here()) {
+        return;
+    }
+    for (smp::Cpu& cpu : smp::g_cpu_state) {
+        process::Thread* const retired = cpu.retired;
+        if (retired == nullptr || __atomic_load_n(&retired->on_cpu, __ATOMIC_ACQUIRE)) {
+            continue;
+        }
+        bool still_referenced = false;
+        for (const smp::Cpu& other : smp::g_cpu_state) {
+            if (other.current == retired || other.leaving == retired) {
+                still_referenced = true;
+                break;
+            }
+        }
+        if (still_referenced) {
+            continue;
+        }
+        cpu.retired = nullptr;
+        release_thread(*retired);
+    }
+}
+
+void retire_active_thread(process::Thread& thread, bool detach_process) {
+    if (detach_process && thread.process != nullptr) {
+        if (thread.process->thread_count != 0) {
+            thread.process->thread_count -= 1;
+        }
+        thread.process = nullptr;
+    }
+    if (this_cpu().retired == &thread) {
+        return;
+    }
+    drain_retired_threads();
+    process_assert(this_cpu().retired == nullptr,
+        "process: retiring a thread while another retired thread is still active on this cpu");
+    this_cpu().retired = &thread;
+}
+
+// Frees a thread's kernel stack, objects and slot once no core is executing on
+// its stack. A self-reaping process (or a thread exiting on its own) must
+// retire its active stack via retire_active_thread() instead of calling this
+// directly: physical page allocation runs outside the BKL (SMP phase 5.3+),
+// so freeing an in-use stack would let another core allocate and zero it while
+// this core is still returning down it.
 void release_thread(process::Thread& thread) {
-    // Another core still running on it would be resuming freed memory: a
-    // thread is released only once every core has left it.
     for (uint32_t index = 0; index < smp::kMaxCpus; ++index) {
-        process_assert(index == this_cpu().index || smp::g_cpu_state[index].current != &thread,
+        const smp::Cpu& cpu = smp::g_cpu_state[index];
+        process_assert(active_stack_thread(cpu) != &thread,
+            "process: releasing a thread whose kernel stack is still active");
+        process_assert(index == this_cpu().index || cpu.current != &thread,
             "process: releasing a thread another core is running");
+        process_assert(index == this_cpu().index || cpu.leaving != &thread,
+            "process: releasing a thread another core is leaving");
+    }
+    if (this_cpu().current == &thread) {
+        __atomic_store_n(&this_cpu().current, nullptr, __ATOMIC_RELEASE);
     }
     if (thread.sleep_timer != nullptr) {
         object::Header* header = &thread.sleep_timer->header;
@@ -1793,9 +1850,15 @@ void release_address_space(process::Process& proc) {
 }
 
 void release_process_resources(process::Process& proc) {
+    drain_retired_threads();
+    process::Thread* const active_stack = active_stack_thread(this_cpu());
     for (process::Thread& thread : used_thread_slots()) {
         if (thread.state != process::State::unused && thread.process == &proc) {
-            release_thread(thread);
+            if (&thread == active_stack) {
+                retire_active_thread(thread, true);
+            } else {
+                release_thread(thread);
+            }
         }
     }
     free_subsystem_state(proc);
@@ -3543,18 +3606,10 @@ bool has_runnable_non_idle() {
 }
 
 process::SavedContext* choose_next_context(process::SavedContext* current_context) {
-    // A thread that ended here earlier is off its kernel stack now, unless it
-    // is still current or leaving this core. Release it BEFORE taking
-    // g_scheduler_lock because freeing its kernel stack waits for kernel TLBs,
-    // which requires no lock other than the big kernel lock to be held.
-    if (smp::kernel_locked_here() &&
-        this_cpu().retired != nullptr && this_cpu().retired != this_cpu().current &&
-        this_cpu().retired != this_cpu().leaving &&
-        !__atomic_load_n(&this_cpu().retired->on_cpu, __ATOMIC_ACQUIRE)) {
-        process::Thread* const retired = this_cpu().retired;
-        this_cpu().retired = nullptr;
-        process::detail::release_thread(*retired);
-    }
+    // Release any retired thread whose core has already switched off its
+    // kernel stack, BEFORE taking g_scheduler_lock (freeing a stack takes
+    // Rank::memory and may interact with object/heap locks).
+    process::detail::drain_retired_threads();
 
     ScopedSchedulerLock sched_guard;
     if (this_cpu().current != nullptr && current_context != nullptr) {
@@ -4421,7 +4476,8 @@ bool end_other_threads(Thread& self) {
 bool current_thread_must_stop() {
     const Thread* const thread = this_cpu().current;
     return thread != nullptr &&
-           (__atomic_load_n(&thread->process->exit_requested, __ATOMIC_ACQUIRE) ||
+           ((thread->process != nullptr &&
+             __atomic_load_n(&thread->process->exit_requested, __ATOMIC_ACQUIRE)) ||
             __atomic_load_n(&thread->end_requested, __ATOMIC_ACQUIRE));
 }
 
@@ -4492,10 +4548,7 @@ void exit_current_thread(int exit_code) {
 
     // Its kernel stack is the one in use: the next pass through the scheduler
     // on this core frees it, from another stack.
-    if (this_cpu().retired != nullptr) {
-        process::detail::release_thread(*this_cpu().retired);
-    }
-    this_cpu().retired = self;
+    process::detail::retire_active_thread(*self, false);
     if (block::storage_owned_here()) {
         process::detail::leave_unlocked_storage();
     }
@@ -5503,7 +5556,8 @@ SavedContext* finish_user_call(Thread* caller, SavedContext* result) {
     // still the thread running here, it stops now, before returning to ring
     // 3. If the syscall blocked it or gave the CPU to someone else, it no
     // longer runs anywhere, which may be what the process was waiting for.
-    if (caller != nullptr && caller->state != State::unused && caller->process->exit_requested) {
+    if (caller != nullptr && caller->state != State::unused && caller->process != nullptr &&
+        caller->process->exit_requested) {
         if (caller == this_cpu().current && caller->state == State::running) {
             terminate_current(caller->process->exit_code);
         }
@@ -5513,7 +5567,7 @@ SavedContext* finish_user_call(Thread* caller, SavedContext* result) {
         // if the parent was already waiting). Resuming it would run a dead
         // thread in user mode, and its process may be reaped from another core
         // while it is still the one on this core.
-        if (this_cpu().current != nullptr && this_cpu().current->state != State::running) {
+        if (this_cpu().current == nullptr || this_cpu().current->state != State::running) {
             return choose_next_context(nullptr);
         }
     }
@@ -5534,10 +5588,7 @@ SavedContext* finish_user_call(Thread* caller, SavedContext* result) {
         object::end_thread_object(caller->object, 0);
         process::detail::wake_waiters_for_object(&caller->object->header);
         if (caller == this_cpu().leaving) {
-            if (this_cpu().retired != nullptr && this_cpu().retired != caller) {
-                process::detail::release_thread(*this_cpu().retired);
-            }
-            this_cpu().retired = caller;
+            process::detail::retire_active_thread(*caller, false);
         } else {
             process::detail::release_thread(*caller);
         }
@@ -5561,6 +5612,7 @@ SavedContext* finish_user_call(Thread* caller, SavedContext* result) {
 } // namespace
 
 static SavedContext* schedule_timer_tick(SavedContext* context) {
+    process::detail::drain_retired_threads();
     if (this_cpu().current == nullptr) {
         return context;
     }
