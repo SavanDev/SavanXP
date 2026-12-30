@@ -1132,6 +1132,115 @@ static void test_sections_and_views_5_5b(void) {
     log_line(line);
 }
 
+/* --- Phase 9: BKL-free files under storage owner gate (slice 5.6a) -------- */
+
+#define FILE_STRESS_THREADS 4u
+#define FILE_STRESS_ROUNDS 20u
+
+static volatile uint32_t g_file_go = 0;
+static volatile uint32_t g_file_done = 0;
+
+static void file_stress_worker(void* arg) {
+    uint32_t id = (uint32_t)(uintptr_t)arg;
+    char path_a[96];
+    char path_b[96];
+    char payload[128];
+    char readback[128];
+    uint32_t round;
+
+    snprintf(path_a, sizeof(path_a), "/tmp/smp56_%u_a.tmp", (unsigned)id);
+    snprintf(path_b, sizeof(path_b), "/tmp/smp56_%u_b.tmp", (unsigned)id);
+
+    spin_wait_go(&g_file_go);
+    for (round = 0; round < FILE_STRESS_ROUNDS; ++round) {
+        struct sxn_file_info info;
+        uint64_t t0 = sxn_system_time_ns();
+        int len = snprintf(payload, sizeof(payload), "smp56-w%u-r%u-t%llu",
+                           (unsigned)id, (unsigned)round, (unsigned long long)t0);
+        long fd;
+        long got;
+
+        CHECK(len > 0, "file stress payload");
+        CHECK(sxn_write_file(path_a, payload, (size_t)len) == 0, "file stress write_file");
+        memset(&info, 0, sizeof(info));
+        CHECK(sxn_query_path(path_a, &info) == 0 && info.size == (uint64_t)len,
+              "file stress query_path");
+        CHECK(sxn_rename_path(path_a, path_b) == 0, "file stress rename_path");
+
+        fd = sxn_open_file(path_b, SXN_FILE_READ);
+        CHECK(fd >= 0, "file stress open_file");
+        if (fd >= 0) {
+            memset(readback, 0, sizeof(readback));
+            got = sxn_read(fd, readback, sizeof(readback));
+            CHECK(got == len && memcmp(readback, payload, (size_t)len) == 0, "file stress readback");
+            CHECK(sxn_close(fd) == 0, "file stress close");
+        }
+        CHECK(sxn_delete_path(path_b) == 0, "file stress delete_path");
+    }
+    __atomic_fetch_add(&g_file_done, 1u, __ATOMIC_RELEASE);
+    sxn_thread_exit(0);
+}
+
+static void file_stress_bkl_contender(void* arg) {
+    struct savanxp_system_info info;
+    uint32_t iters = 0;
+
+    (void)arg;
+    spin_wait_go(&g_file_go);
+    while (__atomic_load_n(&g_file_done, __ATOMIC_ACQUIRE) < FILE_STRESS_THREADS) {
+        memset(&info, 0, sizeof(info));
+        (void)sxn_system_info(&info);
+        (void)sxn_system_time_ns();
+        ++iters;
+    }
+    CHECK(iters > 0u, "file stress BKL/clock contender ran");
+    sxn_thread_exit(0);
+}
+
+static void test_files_and_storage_gate_5_6a(void) {
+    uint64_t stacks[FILE_STRESS_THREADS + 1u] = {0};
+    int32_t threads[FILE_STRESS_THREADS + 1u] = {-1, -1, -1, -1, -1};
+    uint64_t start_ns;
+    char line[128];
+    uint32_t i;
+
+    log_line("smpstress: phase 9 (BKL-free file syscalls & storage gate)");
+    __atomic_store_n(&g_file_go, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_file_done, 0u, __ATOMIC_RELAXED);
+    (void)sxn_make_directory("/tmp");
+
+    for (i = 0; i < FILE_STRESS_THREADS; ++i) {
+        void* sp = alloc_thread_stack(&stacks[i]);
+        CHECK(sp != 0, "file stress worker stack");
+        if (sp != 0) {
+            threads[i] = (int32_t)sxn_thread_create(file_stress_worker, (void*)(uintptr_t)i, sp, 0);
+            CHECK(threads[i] >= 0, "file stress worker create");
+        }
+    }
+    {
+        void* sp = alloc_thread_stack(&stacks[FILE_STRESS_THREADS]);
+        CHECK(sp != 0, "file stress contender stack");
+        if (sp != 0) {
+            threads[FILE_STRESS_THREADS] = (int32_t)sxn_thread_create(file_stress_bkl_contender, 0, sp, 0);
+            CHECK(threads[FILE_STRESS_THREADS] >= 0, "file stress contender create");
+        }
+    }
+
+    start_ns = sxn_clock_ns();
+    __atomic_store_n(&g_file_go, 1u, __ATOMIC_RELEASE);
+    for (i = 0; i <= FILE_STRESS_THREADS; ++i) {
+        if (threads[i] >= 0) {
+            CHECK(sxn_wait_one(threads[i], 60000) == 0, "file stress join");
+            (void)sxn_close(threads[i]);
+        }
+        free_thread_stack(stacks[i]);
+    }
+    snprintf(line, sizeof(line), "smpstress: phase 9 %u file cycles in %llu ms",
+             (unsigned)(FILE_STRESS_THREADS * FILE_STRESS_ROUNDS),
+             (unsigned long long)((sxn_clock_ns() - start_ns) / 1000000ull));
+    log_line(line);
+}
+
 int main(int argc, char** argv) {
     struct savanxp_system_info info;
     const char* self_path = (argc > 0 && argv != 0 && argv[0] != 0) ? argv[0] : "/bin/smpstress.sxe";
@@ -1158,6 +1267,7 @@ int main(int argc, char** argv) {
     test_unlocked_syscalls_5_5a();
     test_round_trips_5_5();
     test_sections_and_views_5_5b();
+    test_files_and_storage_gate_5_6a();
     elapsed_ms = (sxn_clock_ns() - start_ns) / 1000000ull;
 
     if (__atomic_load_n(&g_failures, __ATOMIC_SEQ_CST) == 0) {

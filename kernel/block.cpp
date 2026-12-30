@@ -2,11 +2,110 @@
 
 #include <stdint.h>
 
+#include "arch/cpu.hpp"
 #include "kernel/console.hpp"
 #include "kernel/heap.hpp"
+#include "kernel/lock_rank.hpp"
+#include "kernel/spinlock.hpp"
 #include "kernel/string.hpp"
 
 namespace {
+
+// Guards the block device table, writeback queue, read cache and in-flight
+// command metadata (SMP_ROADMAP.md, slice 5.6a). NEVER held across a device
+// driver call (read/write/flush/enumerate/shutdown) or g_unlocked_wait, so
+// partition devices can forward to their parent disk without recursing and
+// disk waits never hold a spinlock.
+sync::SpinLock g_block_lock{lock_rank::Rank::block};
+
+struct BlockLockStats {
+    uint64_t acquisitions;
+    uint64_t contended;
+    uint64_t wait_cycles;
+    uint64_t wait_max;
+    uint64_t hold_cycles;
+    uint64_t hold_max;
+};
+
+BlockLockStats g_block_lock_stats = {};
+
+void record_block_lock_acquire(bool waited, uint64_t wait_cycles) {
+    __atomic_fetch_add(&g_block_lock_stats.acquisitions, 1u, __ATOMIC_RELAXED);
+    if (waited) {
+        __atomic_fetch_add(&g_block_lock_stats.contended, 1u, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&g_block_lock_stats.wait_cycles, wait_cycles, __ATOMIC_RELAXED);
+        uint64_t cur = __atomic_load_n(&g_block_lock_stats.wait_max, __ATOMIC_RELAXED);
+        while (wait_cycles > cur &&
+               !__atomic_compare_exchange_n(&g_block_lock_stats.wait_max, &cur, wait_cycles,
+                                            true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+        }
+    }
+}
+
+void record_block_lock_release(uint64_t hold_cycles) {
+    __atomic_fetch_add(&g_block_lock_stats.hold_cycles, hold_cycles, __ATOMIC_RELAXED);
+    uint64_t cur = __atomic_load_n(&g_block_lock_stats.hold_max, __ATOMIC_RELAXED);
+    while (hold_cycles > cur &&
+           !__atomic_compare_exchange_n(&g_block_lock_stats.hold_max, &cur, hold_cycles,
+                                        true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    }
+}
+
+class ScopedBlockLock {
+public:
+    ScopedBlockLock() : saved_if_(arch::save_and_disable_interrupts()), start_(0), locked_(true) {
+        const uint64_t before = arch::read_timestamp_counter();
+        const bool waited = sync::acquire(g_block_lock);
+        const uint64_t now = arch::read_timestamp_counter();
+        start_ = now;
+        record_block_lock_acquire(waited, waited ? (now - before) : 0);
+    }
+
+    ~ScopedBlockLock() {
+        if (locked_) {
+            unlock();
+        }
+    }
+
+    void unlock() {
+        if (!locked_) {
+            return;
+        }
+        const uint64_t hold = arch::read_timestamp_counter() - start_;
+        record_block_lock_release(hold);
+        sync::release(g_block_lock);
+        arch::restore_interrupts(saved_if_);
+        locked_ = false;
+    }
+
+    void relock() {
+        if (locked_) {
+            return;
+        }
+        saved_if_ = arch::save_and_disable_interrupts();
+        const uint64_t before = arch::read_timestamp_counter();
+        const bool waited = sync::acquire(g_block_lock);
+        const uint64_t now = arch::read_timestamp_counter();
+        start_ = now;
+        record_block_lock_acquire(waited, waited ? (now - before) : 0);
+        locked_ = true;
+    }
+
+    ScopedBlockLock(const ScopedBlockLock&) = delete;
+    ScopedBlockLock& operator=(const ScopedBlockLock&) = delete;
+
+private:
+    uint64_t saved_if_;
+    uint64_t start_;
+    bool locked_;
+};
+
+// Non-spinning storage ownership gate: holds the CPU index of the core that
+// currently owns VFS/filesystem/storage execution, or kNoStorageOwner when
+// free. Other storage callers park at the door (WaitReason::storage) rather
+// than spinning with IF=0.
+constexpr uint32_t kNoStorageOwner = 0xffffffffu;
+uint32_t g_storage_owner_cpu = kNoStorageOwner;
 
 // Physical disks, the LiveCD ramdisk and up to 32 partition devices share
 // this table. Keep room for both when increasing the partition capacity.
@@ -249,6 +348,8 @@ struct InFlight {
     bool ok;
     bool flush;
     size_t device;
+    const block::DeviceOps* ops;
+    void* context;
     uint32_t lba;
     uint32_t count;
     uint32_t remaining;
@@ -275,6 +376,7 @@ enum class Prepared {
 };
 
 Prepared prepare() {
+    sync::assert_held(g_block_lock, "block::prepare");
     Pending* record = g_queue_head;
     if (record == nullptr) {
         return Prepared::nothing;
@@ -289,6 +391,8 @@ Prepared prepare() {
     command = {};
     command.sequence = ++g_command_sequence;
     command.device = record->device;
+    command.ops = device.ops;
+    command.context = device.context;
     if (record->sector_count == 0) {
         if (!device.unflushed || device.ops->flush == nullptr) {
             device.unflushed = false;
@@ -331,17 +435,18 @@ Prepared prepare() {
     return Prepared::command;
 }
 
-// The device wait. Touches only the driver and the bytes prepare() chose.
+// The device wait. Runs with g_block_lock NOT held; touches only the driver
+// and the bytes prepare() chose.
 void execute() {
     InFlight& command = g_in_flight;
-    const Device& device = g_devices[command.device];
     command.ok = command.flush
-        ? device.ops->flush(device.context)
-        : device.ops->write(device.context, command.lba, command.count, command.source);
+        ? command.ops->flush(command.context)
+        : command.ops->write(command.context, command.lba, command.count, command.source);
     __atomic_store_n(&command.done, true, __ATOMIC_RELEASE);
 }
 
 bool complete() {
+    sync::assert_held(g_block_lock, "block::complete");
     InFlight& command = g_in_flight;
     command.active = false;
     Device& device = g_devices[command.device];
@@ -376,21 +481,23 @@ bool complete() {
     return true;
 }
 
-// Under the lock, before anything calls into a driver: a command another core
-// is executing without the lock ends first. It is one device command, and the
-// core executing it waits for nothing but the device.
-void settle() {
-    if (!g_in_flight.active) {
-        return;
+// Settles any in-flight command without spinning under g_block_lock.
+void settle_locked(ScopedBlockLock& guard) {
+    while (g_in_flight.active) {
+        if (!__atomic_load_n(&g_in_flight.done, __ATOMIC_ACQUIRE)) {
+            guard.unlock();
+            while (!__atomic_load_n(&g_in_flight.done, __ATOMIC_ACQUIRE)) {
+                arch::lock_spin_hint();
+            }
+            guard.relock();
+            continue;
+        }
+        (void)complete();
     }
-    while (!__atomic_load_n(&g_in_flight.done, __ATOMIC_ACQUIRE)) {
-        __builtin_ia32_pause();
-    }
-    (void)complete();
 }
 
-bool step() {
-    settle();
+bool step_locked(ScopedBlockLock& guard) {
+    settle_locked(guard);
     switch (prepare()) {
         case Prepared::nothing:
             return false;
@@ -399,16 +506,23 @@ bool step() {
         case Prepared::command:
             break;
     }
+    guard.unlock();
     execute();
+    guard.relock();
     return complete();
 }
 
+bool step() {
+    ScopedBlockLock guard;
+    return step_locked(guard);
+}
+
 // Drains until `bytes` more fit in the queue. False if the queue is stuck.
-bool make_room(uint64_t bytes) {
+bool make_room_locked(ScopedBlockLock& guard, uint64_t bytes) {
     bool waited = false;
     while (g_queue_head != nullptr && g_stats.queued_bytes + bytes > kMaxQueuedBytes) {
         waited = true;
-        if (!step()) {
+        if (!step_locked(guard)) {
             return false;
         }
     }
@@ -419,9 +533,10 @@ bool make_room(uint64_t bytes) {
 }
 
 bool drain_all() {
-    settle();
+    ScopedBlockLock guard;
+    settle_locked(guard);
     while (g_queue_head != nullptr) {
-        if (!step()) {
+        if (!step_locked(guard)) {
             return false;
         }
     }
@@ -431,13 +546,23 @@ bool drain_all() {
         if (!device.present || !defers(device) || !device.unflushed) {
             continue;
         }
-        if (device.ops->flush != nullptr && !device.ops->flush(device.context)) {
-            fail(device, "flush");
-            ok = false;
-            continue;
+        if (device.ops->flush != nullptr) {
+            const Device snapshot = device;
+            guard.unlock();
+            const bool flushed = snapshot.ops->flush(snapshot.context);
+            guard.relock();
+            if (!flushed) {
+                if (index < g_device_count && g_devices[index].present) {
+                    fail(g_devices[index], "flush");
+                }
+                ok = false;
+                continue;
+            }
         }
         ++g_stats.device_flushes;
-        device.unflushed = false;
+        if (index < g_device_count && g_devices[index].present) {
+            g_devices[index].unflushed = false;
+        }
     }
     return ok;
 }
@@ -476,6 +601,7 @@ bool queue_has_device(size_t index) {
 namespace block {
 
 bool register_driver(const Driver& driver) {
+    ScopedBlockLock guard;
     if (g_driver_count >= kMaxDrivers || driver.enumerate == nullptr) {
         return false;
     }
@@ -492,6 +618,7 @@ size_t register_device(
     const char* name,
     const DeviceIdentity* identity)
 {
+    ScopedBlockLock guard;
     if (ops.read == nullptr || sector_count == 0) {
         return kInvalidDevice;
     }
@@ -524,6 +651,7 @@ size_t register_device(
 }
 
 bool unregister_device(size_t index) {
+    ScopedBlockLock guard;
     Device* device = nullptr;
     if (!device_for_index(index, device) || queue_has_device(index)) {
         return false;
@@ -538,6 +666,7 @@ bool unregister_device(size_t index) {
 }
 
 void set_pci_id(size_t index, uint32_t pci_id) {
+    ScopedBlockLock guard;
     Device* device = nullptr;
     if (device_for_index(index, device)) {
         device->pci_id = pci_id;
@@ -545,53 +674,65 @@ void set_pci_id(size_t index, uint32_t pci_id) {
 }
 
 uint32_t device_pci_id(size_t index) {
+    ScopedBlockLock guard;
     Device* device = nullptr;
     return device_for_index(index, device) ? device->pci_id : 0;
 }
 
 size_t probe_all() {
-    settle();
-    memset(g_devices, 0, sizeof(g_devices));
-    g_device_count = 0;
-    g_ready = false;
+    const Driver* ordered[kMaxDrivers] = {};
+    size_t count = 0;
+    {
+        ScopedBlockLock guard;
+        settle_locked(guard);
+        memset(g_devices, 0, sizeof(g_devices));
+        g_device_count = 0;
+        g_ready = false;
 
-    // Seleccion directa sobre el array en vez de ordenarlo, igual que
-    // display::bind_best. La diferencia es que aca no se corta en el primero:
-    // enumeran todos los drivers y sus devices conviven.
-    bool enumerated[kMaxDrivers] = {};
-    for (size_t attempt = 0; attempt < g_driver_count; ++attempt) {
-        size_t best = kMaxDrivers;
-        for (size_t i = 0; i < g_driver_count; ++i) {
-            if (enumerated[i]) {
-                continue;
+        // Direct selection over the array instead of sorting, like
+        // display::bind_best; all drivers enumerate so their devices coexist.
+        bool enumerated[kMaxDrivers] = {};
+        for (size_t attempt = 0; attempt < g_driver_count; ++attempt) {
+            size_t best = kMaxDrivers;
+            for (size_t i = 0; i < g_driver_count; ++i) {
+                if (enumerated[i]) {
+                    continue;
+                }
+                if (best == kMaxDrivers || g_drivers[i]->priority > g_drivers[best]->priority) {
+                    best = i;
+                }
             }
-            if (best == kMaxDrivers || g_drivers[i]->priority > g_drivers[best]->priority) {
-                best = i;
+            if (best == kMaxDrivers) {
+                break;
             }
+            enumerated[best] = true;
+            ordered[count++] = g_drivers[best];
         }
-        if (best == kMaxDrivers) {
-            break;
-        }
-
-        enumerated[best] = true;
-        g_drivers[best]->enumerate();
     }
+    for (size_t i = 0; i < count; ++i) {
+        ordered[i]->enumerate();
+    }
+    ScopedBlockLock guard;
     return g_device_count;
 }
 
 bool ready() {
+    ScopedBlockLock guard;
     return g_ready;
 }
 
 uint32_t generation() {
+    ScopedBlockLock guard;
     return g_generation;
 }
 
 size_t device_count() {
+    ScopedBlockLock guard;
     return g_device_count;
 }
 
 bool device_info(size_t index, DeviceInfo& info) {
+    ScopedBlockLock guard;
     Device* device = nullptr;
     if (!device_for_index(index, device)) {
         return false;
@@ -638,7 +779,7 @@ void copy_ata_string(const uint16_t* identify, size_t first_word, size_t word_co
 namespace {
 
 struct UnlockedRead {
-    const Device* device;
+    Device device;
     uint32_t lba;
     uint32_t count;
     void* buffer;
@@ -647,8 +788,8 @@ struct UnlockedRead {
     bool ok;
 };
 
-// Without the kernel lock: the command another core was executing ends
-// first (its records stay queued until that core completes them, so the
+// Without g_block_lock (and without the kernel lock): the command another core
+// was executing ends first (its records stay queued until completed, so the
 // overlay still sees them), then the read.
 void run_unlocked_read(void* context) {
     UnlockedRead& job = *static_cast<UnlockedRead*>(context);
@@ -656,10 +797,10 @@ void run_unlocked_read(void* context) {
         execute();
     } else if (job.command_running) {
         while (!__atomic_load_n(&g_in_flight.done, __ATOMIC_ACQUIRE)) {
-            __builtin_ia32_pause();
+            arch::lock_spin_hint();
         }
     }
-    job.ok = job.device->ops->read(job.device->context, job.lba, job.count, job.buffer);
+    job.ok = job.device.ops->read(job.device.context, job.lba, job.count, job.buffer);
 }
 
 // The queue must move although a reader keeps the disk: somebody waits for it
@@ -671,27 +812,30 @@ bool drain_wanted() {
 }
 
 // The device read of a disk that queues its writes, or asks for unlocked
-// reads: without the kernel lock when the kernel allows it here, under it
-// otherwise. Without the lock it
-// carries one writeback command first when the queue must move: no idle or
-// tick steps while a read owns storage, so back-to-back reads would stop it.
-bool read_device(const Device& device, uint32_t lba, uint32_t sector_count, void* buffer) {
-    if (g_unlocked_wait != nullptr && !g_reading_unlocked) {
-        UnlockedRead job = {&device, lba, sector_count, buffer,
+// reads: always runs device.ops->read outside g_block_lock, and outside the
+// kernel lock when the kernel allows it here. Without the lock it carries one
+// writeback command first when the queue must move.
+bool read_device_locked(ScopedBlockLock& guard, const Device& device_snapshot,
+                        uint32_t lba, uint32_t sector_count, void* buffer) {
+    const UnlockedWait wait = g_unlocked_wait;
+    if (wait != nullptr && !__atomic_load_n(&g_reading_unlocked, __ATOMIC_ACQUIRE)) {
+        UnlockedRead job = {device_snapshot, lba, sector_count, buffer,
                             g_in_flight.active && !__atomic_load_n(&g_in_flight.done, __ATOMIC_ACQUIRE), false, false};
         if (!job.command_running && drain_wanted()) {
-            settle();
+            settle_locked(guard);
             job.command_ours = prepare() == Prepared::command;
         }
-        g_reading_unlocked = true;
-        g_unlocked_read_context = device.context;
-        const bool waited = g_unlocked_wait(run_unlocked_read, &job);
-        g_unlocked_read_context = nullptr;
-        g_reading_unlocked = false;
+        __atomic_store_n(&g_unlocked_read_context, device_snapshot.context, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_reading_unlocked, true, __ATOMIC_SEQ_CST);
+        guard.unlock();
+        const bool waited = wait(run_unlocked_read, &job);
+        guard.relock();
+        __atomic_store_n(&g_unlocked_read_context, static_cast<const void*>(nullptr), __ATOMIC_RELEASE);
+        __atomic_store_n(&g_reading_unlocked, false, __ATOMIC_SEQ_CST);
         if (waited) {
             // A command that finished meanwhile is completed here if the core
             // that ran it has not done so yet.
-            settle();
+            settle_locked(guard);
             return job.ok;
         }
         if (job.command_ours) {
@@ -699,32 +843,96 @@ bool read_device(const Device& device, uint32_t lba, uint32_t sector_count, void
             g_in_flight.active = false;
         }
     }
-    settle();
-    return device.ops->read(device.context, lba, sector_count, buffer);
+    settle_locked(guard);
+    guard.unlock();
+    const bool ok = device_snapshot.ops->read(device_snapshot.context, lba, sector_count, buffer);
+    guard.relock();
+    return ok;
 }
 
 } // namespace
 
 void set_unlocked_wait(UnlockedWait wait) {
+    ScopedBlockLock guard;
     g_unlocked_wait = wait;
 }
 
 bool waiting_unlocked() {
-    return g_reading_unlocked;
+    return __atomic_load_n(&g_reading_unlocked, __ATOMIC_ACQUIRE);
+}
+
+bool try_acquire_storage_owner() {
+    if (__atomic_load_n(&g_reading_unlocked, __ATOMIC_ACQUIRE)) {
+        return false;
+    }
+    uint32_t expected = kNoStorageOwner;
+    const uint32_t self = arch::cpu_index();
+    return __atomic_compare_exchange_n(&g_storage_owner_cpu, &expected, self,
+                                       false, __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE);
+}
+
+void release_storage_owner() {
+    __atomic_store_n(&g_storage_owner_cpu, kNoStorageOwner, __ATOMIC_SEQ_CST);
+}
+
+bool storage_owned_here() {
+    return __atomic_load_n(&g_storage_owner_cpu, __ATOMIC_ACQUIRE) == arch::cpu_index();
+}
+
+bool storage_owned_by_other_cpu() {
+    const uint32_t self = arch::cpu_index();
+    const uint32_t owner = __atomic_load_n(&g_storage_owner_cpu, __ATOMIC_ACQUIRE);
+    if (owner != kNoStorageOwner && owner != self) {
+        return true;
+    }
+    return __atomic_load_n(&g_reading_unlocked, __ATOMIC_ACQUIRE) && owner != self;
+}
+
+bool storage_busy() {
+    return __atomic_load_n(&g_storage_owner_cpu, __ATOMIC_ACQUIRE) != kNoStorageOwner ||
+           __atomic_load_n(&g_reading_unlocked, __ATOMIC_ACQUIRE);
+}
+
+void report_block_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz) {
+    const uint64_t acq = __atomic_exchange_n(&g_block_lock_stats.acquisitions, 0u, __ATOMIC_RELAXED);
+    const uint64_t cont = __atomic_exchange_n(&g_block_lock_stats.contended, 0u, __ATOMIC_RELAXED);
+    const uint64_t wait_c = __atomic_exchange_n(&g_block_lock_stats.wait_cycles, 0u, __ATOMIC_RELAXED);
+    const uint64_t wait_m = __atomic_exchange_n(&g_block_lock_stats.wait_max, 0u, __ATOMIC_RELAXED);
+    const uint64_t hold_c = __atomic_exchange_n(&g_block_lock_stats.hold_cycles, 0u, __ATOMIC_RELAXED);
+    const uint64_t hold_m = __atomic_exchange_n(&g_block_lock_stats.hold_max, 0u, __ATOMIC_RELAXED);
+    if (window_cycles == 0 || tsc_khz == 0 || core_count <= 1 || acq == 0) {
+        return;
+    }
+    auto to_us = [tsc_khz](uint64_t cycles) { return (cycles * 1000ull) / tsc_khz; };
+    const uint64_t core_cycles = window_cycles * core_count;
+    console::printf(
+        "smp-stats: block-lock acq=%llu contended=%llu%% wait=%llu%% (max %llu us) "
+        "held=%llu%% (max %llu us)\n",
+        (unsigned long long)acq,
+        (unsigned long long)((cont * 100ull) / acq),
+        (unsigned long long)(core_cycles != 0 ? (wait_c * 100ull) / core_cycles : 0),
+        (unsigned long long)to_us(wait_m),
+        (unsigned long long)((hold_c * 100ull) / window_cycles),
+        (unsigned long long)to_us(hold_m));
 }
 
 const void* unlocked_read_context() {
-    return g_reading_unlocked ? g_unlocked_read_context : nullptr;
+    return __atomic_load_n(&g_reading_unlocked, __ATOMIC_ACQUIRE)
+        ? __atomic_load_n(&g_unlocked_read_context, __ATOMIC_ACQUIRE)
+        : nullptr;
 }
 
 bool read(size_t index, uint32_t lba, uint32_t sector_count, void* buffer) {
+    ScopedBlockLock guard;
     Device* device = nullptr;
     if (!device_for_index(index, device) ||
         !request_in_range(*device, lba, sector_count, buffer)) {
         return false;
     }
     uint8_t* out = static_cast<uint8_t*>(buffer);
-    const bool cached = defers(*device) && sector_count <= kCacheMaxRequest;
+    const Device snapshot = *device;
+    const bool deferred = defers(snapshot);
+    const bool cached = deferred && sector_count <= kCacheMaxRequest;
     if (cached) {
         uint32_t held = 0;
         while (held < sector_count && cache_find(index, lba + held) != nullptr) {
@@ -739,16 +947,22 @@ bool read(size_t index, uint32_t lba, uint32_t sector_count, void* buffer) {
         }
         ++g_cache_stats.misses;
     }
-    if (!reads_unlocked(*device)) {
-        // A partition forwards to its disk's read, which settles and waits
-        // for the disk itself; a ramdisk shares nothing with a disk command.
-        if (!device->ops->read(device->context, lba, sector_count, buffer)) {
+    if (!reads_unlocked(snapshot)) {
+        // A partition forwards to its disk's read, which re-enters block::read
+        // and settles/waits itself; release g_block_lock before forwarding.
+        guard.unlock();
+        const bool ok = snapshot.ops->read(snapshot.context, lba, sector_count, buffer);
+        if (!ok) {
             return false;
         }
-    } else if (!read_device(*device, lba, sector_count, buffer)) {
+        if (!deferred) {
+            return true;
+        }
+        guard.relock();
+    } else if (!read_device_locked(guard, snapshot, lba, sector_count, buffer)) {
         return false;
     }
-    if (defers(*device)) {
+    if (deferred) {
         overlay_queued(index, lba, sector_count, out);
     }
     if (cached) {
@@ -761,21 +975,24 @@ bool read(size_t index, uint32_t lba, uint32_t sector_count, void* buffer) {
 }
 
 bool write_cached(size_t index, uint32_t lba, uint32_t sector_count, const void* buffer) {
+    ScopedBlockLock guard;
     Device* device = nullptr;
     if (!device_for_index(index, device) || !device->writable ||
         !request_in_range(*device, lba, sector_count, buffer)) {
         return false;
     }
-    if (!defers(*device)) {
-        settle();
-        return device->ops->write(device->context, lba, sector_count, buffer);
+    const Device snapshot = *device;
+    if (!defers(snapshot)) {
+        settle_locked(guard);
+        guard.unlock();
+        return snapshot.ops->write(snapshot.context, lba, sector_count, buffer);
     }
     if (device->failed) {
         return false;
     }
 
     const uint64_t bytes = static_cast<uint64_t>(sector_count) * kSectorSize;
-    if (!make_room(bytes)) {
+    if (!make_room_locked(guard, bytes)) {
         return false;
     }
     // From here the write is issued, whichever way it travels: reads must see
@@ -785,13 +1002,18 @@ bool write_cached(size_t index, uint32_t lba, uint32_t sector_count, const void*
     if (memory == nullptr) {
         // No heap for the copy: empty the queue and write through, which keeps
         // the order because nothing is left in front of this write.
+        guard.unlock();
         const bool drain_ok = drain_all();
-        if (!drain_ok || !device->ops->write(device->context, lba, sector_count, buffer)) {
+        const bool wrote = drain_ok && snapshot.ops->write(snapshot.context, lba, sector_count, buffer);
+        guard.relock();
+        if (!wrote) {
             // Not issued after all: the device may hold either copy.
             cache_forget_device(index);
             return false;
         }
-        device->unflushed = true;
+        if (device_for_index(index, device)) {
+            device->unflushed = true;
+        }
         return true;
     }
     Pending* record = static_cast<Pending*>(memory);
@@ -810,13 +1032,16 @@ bool write_cached(size_t index, uint32_t lba, uint32_t sector_count, const void*
 }
 
 bool flush(size_t index) {
+    ScopedBlockLock guard;
     Device* device = nullptr;
     if (!device_for_index(index, device) || !device->writable) {
         return false;
     }
-    if (!defers(*device)) {
-        settle();
-        return device->ops->flush == nullptr || device->ops->flush(device->context);
+    const Device snapshot = *device;
+    if (!defers(snapshot)) {
+        settle_locked(guard);
+        guard.unlock();
+        return snapshot.ops->flush == nullptr || snapshot.ops->flush(snapshot.context);
     }
     if (device->failed) {
         return false;
@@ -832,6 +1057,7 @@ bool flush(size_t index) {
     void* memory = heap::allocate(sizeof(Pending));
     if (memory == nullptr) {
         // An ordering point that cannot be queued is honoured by draining.
+        guard.unlock();
         return drain_all();
     }
     Pending* record = static_cast<Pending*>(memory);
@@ -845,17 +1071,29 @@ bool flush(size_t index) {
 }
 
 bool sync(size_t index) {
-    Device* device = nullptr;
-    if (!device_for_index(index, device)) {
-        return false;
+    {
+        ScopedBlockLock guard;
+        Device* device = nullptr;
+        if (!device_for_index(index, device)) {
+            return false;
+        }
     }
     return drain_all();
 }
 
 void report_health(bool failed) {
-    for (size_t i = 0; i < g_driver_count; ++i) {
-        if (g_drivers[i]->report_health != nullptr) {
-            g_drivers[i]->report_health(failed);
+    const Driver* drivers[kMaxDrivers] = {};
+    size_t count = 0;
+    {
+        ScopedBlockLock guard;
+        count = g_driver_count;
+        for (size_t i = 0; i < count; ++i) {
+            drivers[i] = g_drivers[i];
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (drivers[i]->report_health != nullptr) {
+            drivers[i]->report_health(failed);
         }
     }
 }
@@ -868,24 +1106,52 @@ bool shutdown_all() {
     // drain_all() settles a command in flight on another core first: power-off
     // from the SCI waits for it rather than cutting it off.
     const bool drained = drain_all();
-    for (size_t i = 0; i < g_driver_count; ++i) {
-        if (g_drivers[i]->shutdown != nullptr) {
-            g_drivers[i]->shutdown();
+    const Driver* drivers[kMaxDrivers] = {};
+    size_t count = 0;
+    {
+        ScopedBlockLock guard;
+        count = g_driver_count;
+        for (size_t i = 0; i < count; ++i) {
+            drivers[i] = g_drivers[i];
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (drivers[i]->shutdown != nullptr) {
+            drivers[i]->shutdown();
         }
     }
     return drained;
 }
 
 bool writeback_checkpoint(uint64_t& ticket) {
-    for (size_t i = 0; i < g_device_count; ++i) {
-        const Device& device = g_devices[i];
-        if (device.present && device.writable && defers(device) && !flush(i)) return false;
+    size_t count = 0;
+    {
+        ScopedBlockLock guard;
+        count = g_device_count;
     }
+    for (size_t i = 0; i < count; ++i) {
+        bool need_flush = false;
+        {
+            ScopedBlockLock guard;
+            if (i < g_device_count) {
+                const Device& device = g_devices[i];
+                need_flush = device.present && device.writable && defers(device);
+            }
+        }
+        if (need_flush && !flush(i)) {
+            return false;
+        }
+    }
+    ScopedBlockLock guard;
     ticket = g_last_ticket;
-    g_wanted_ticket = ticket;
+    if (ticket > g_wanted_ticket) {
+        g_wanted_ticket = ticket;
+    }
     return true;
 }
+
 WritebackCompletion writeback_completion(uint64_t ticket) {
+    ScopedBlockLock guard;
     if (ticket > g_last_ticket) return WritebackCompletion::invalid;
     if (ticket <= g_completed_ticket) return WritebackCompletion::complete;
     if (g_queue_head && g_devices[g_queue_head->device].failed) return WritebackCompletion::failed;
@@ -901,9 +1167,10 @@ bool writeback_step() {
 }
 
 BackgroundStep begin_writeback_step(uint64_t& command) {
-    // A read owns the disk; its overlay of the queue must see no command
-    // land between its device read and its return.
-    if (g_reading_unlocked) {
+    ScopedBlockLock guard;
+    // Storage is owned by a reader or unlocked file syscall; its overlay of
+    // the queue must see no command land between its device read and return.
+    if (storage_busy()) {
         return BackgroundStep::none;
     }
     // Another core's command still running makes that core the drain; waiting
@@ -911,7 +1178,7 @@ BackgroundStep begin_writeback_step(uint64_t& command) {
     if (g_in_flight.active && !__atomic_load_n(&g_in_flight.done, __ATOMIC_ACQUIRE)) {
         return BackgroundStep::none;
     }
-    settle();
+    settle_locked(guard);
     switch (prepare()) {
         case Prepared::nothing:
             return BackgroundStep::none;
@@ -929,6 +1196,7 @@ void run_writeback_step() {
 }
 
 void finish_writeback_step(uint64_t command) {
+    ScopedBlockLock guard;
     // Another core may have needed the device meanwhile and completed it, and
     // a third may already have begun the next command.
     if (g_in_flight.active && g_in_flight.sequence == command) {
@@ -937,10 +1205,11 @@ void finish_writeback_step(uint64_t command) {
 }
 
 void writeback_tick(uint64_t now_ms) {
+    ScopedBlockLock guard;
     g_clock_ms = now_ms;
     // A command in flight is the drain already running on another core; a
-    // read waiting without the lock owns the disk.
-    if (g_in_flight.active || g_reading_unlocked) {
+    // core owning storage owns the disk.
+    if (g_in_flight.active || storage_busy()) {
         return;
     }
     if (g_queue_head == nullptr || now_ms - g_queue_head->queued_ms < kMaxAgeMs ||
@@ -949,27 +1218,34 @@ void writeback_tick(uint64_t now_ms) {
     }
     g_last_forced_ms = now_ms;
     g_forcing_step = true;
-    (void)step();
+    (void)step_locked(guard);
     g_forcing_step = false;
 }
 
 bool writeback_pending() {
+    ScopedBlockLock guard;
     return g_queue_head != nullptr && !g_devices[g_queue_head->device].failed;
 }
 
 bool storage_callers_should_wait() {
-    return writeback_pending() && g_stats.queued_bytes >= kParkCallersBytes;
+    ScopedBlockLock guard;
+    return g_queue_head != nullptr && !g_devices[g_queue_head->device].failed &&
+           g_stats.queued_bytes >= kParkCallersBytes;
 }
 
 bool storage_callers_may_resume() {
-    return !writeback_pending() || g_stats.queued_bytes <= kResumeCallersBytes;
+    ScopedBlockLock guard;
+    return g_queue_head == nullptr || g_devices[g_queue_head->device].failed ||
+           g_stats.queued_bytes <= kResumeCallersBytes;
 }
 
 WritebackStats writeback_stats() {
+    ScopedBlockLock guard;
     return g_stats;
 }
 
 ReadCacheStats read_cache_stats() {
+    ScopedBlockLock guard;
     return g_cache_stats;
 }
 

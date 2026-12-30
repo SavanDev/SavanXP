@@ -65,7 +65,7 @@ int g_publishing = 0;
 bool g_ready = false;
 int g_last_error = SX_ENOENT;
 bool node_is_held(const vfs::Vnode& node) {
-    return node.references != 0;
+    return __atomic_load_n(&node.references, __ATOMIC_ACQUIRE) != 0;
 }
 
 // A node that has a name in the tree: not invalidated, and not unlinked while
@@ -2016,7 +2016,8 @@ static bool do_unlink(const cred::Credentials& who, const char* path) {
 }
 
 void retain(Vnode& node) {
-    if (node.references++ == 0 && node.backend == Backend::volume && node.volume_driver != nullptr &&
+    if (__atomic_fetch_add(&node.references, 1u, __ATOMIC_ACQ_REL) == 0 &&
+        node.backend == Backend::volume && node.volume_driver != nullptr &&
         node.volume_driver->open != nullptr) {
         node.volume_driver->open(node);
     }
@@ -2028,23 +2029,45 @@ bool is_held(const Vnode& node) {
 
 namespace {
 Vnode* g_deferred_releases = nullptr;
+
+void push_deferred_release(Vnode& node) {
+    Vnode* head = __atomic_load_n(&g_deferred_releases, __ATOMIC_ACQUIRE);
+    for (;;) {
+        node.deferred_release_next = head;
+        if (__atomic_compare_exchange_n(&g_deferred_releases, &head, &node,
+                                        true, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            return;
+        }
+    }
+}
 } // namespace
 
 void release(Vnode& node) {
-    // An unbalanced release must not wrap the count into "held forever".
-    if (node.references == 0) {
-        return;
-    }
-    // The node stays held by this reference while it waits, so it is queued
-    // once and cannot be freed meanwhile.
-    if (node.references == 1 && node.backend == Backend::volume && block::waiting_unlocked()) {
-        node.deferred_release_next = g_deferred_releases;
-        g_deferred_releases = &node;
-        return;
-    }
-    --node.references;
-    if (node_is_held(node)) {
-        return;
+    uint32_t old = __atomic_load_n(&node.references, __ATOMIC_RELAXED);
+    for (;;) {
+        // An unbalanced release must not wrap the count into "held forever".
+        if (old == 0u) {
+            return;
+        }
+        if (old > 1u) {
+            if (__atomic_compare_exchange_n(&node.references, &old, old - 1u,
+                                            true, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                return;
+            }
+            continue;
+        }
+        // The node stays held by this last reference while another core owns
+        // storage (or a disk read waits unlocked), so it is queued once and
+        // cannot be freed meanwhile.
+        if (block::storage_owned_by_other_cpu() ||
+            (node.backend == Backend::volume && block::waiting_unlocked())) {
+            push_deferred_release(node);
+            return;
+        }
+        if (__atomic_compare_exchange_n(&node.references, &old, 0u,
+                                        true, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            break;
+        }
     }
     if (node.backend == Backend::volume && node.volume_driver != nullptr && node.volume_driver->close != nullptr) {
         node.volume_driver->close(node);
@@ -2060,11 +2083,17 @@ void release(Vnode& node) {
 }
 
 void release_deferred() {
-    while (g_deferred_releases != nullptr) {
-        Vnode& node = *g_deferred_releases;
-        g_deferred_releases = node.deferred_release_next;
-        node.deferred_release_next = nullptr;
-        release(node);
+    for (;;) {
+        Vnode* list = __atomic_exchange_n(&g_deferred_releases, static_cast<Vnode*>(nullptr), __ATOMIC_ACQ_REL);
+        if (list == nullptr) {
+            return;
+        }
+        while (list != nullptr) {
+            Vnode& node = *list;
+            list = node.deferred_release_next;
+            node.deferred_release_next = nullptr;
+            release(node);
+        }
     }
 }
 

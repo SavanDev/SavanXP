@@ -6,8 +6,10 @@
 #include "kernel/console.hpp"
 #include "kernel/credentials.hpp"
 #include "kernel/fs.hpp"
+#include "kernel/lock_rank.hpp"
 #include "kernel/panic.hpp"
 #include "kernel/smp.hpp"
+#include "kernel/spinlock.hpp"
 #include "kernel/string.hpp"
 #include "kernel/sx.hpp"
 #include "kernel/timer.hpp"
@@ -176,12 +178,12 @@ uint64_t g_epoch_base_ns = 0;
 // Someone set the date since boot (civil_status).
 bool g_set_since_boot = false;
 
-// System time zone and CMOS RTC mode (owned by the kernel). Like the epoch
-// cache above, this state has no lock of its own: the big kernel lock
-// serializes every path that reaches it (system calls, the tick's
-// storage_safe_point, interrupts), and boot runs before the other cores.
-// require_serialized() turns a caller outside both into a panic instead of a
-// torn zone string or a chip rewritten twice.
+// System time zone, CMOS RTC mode and epoch cache (owned by the kernel).
+// g_rtc_lock (Rank::rtc) serializes CMOS port I/O, the epoch cache and
+// timezone rule state so filesystems and unlocked calls can read wall time
+// without holding the big kernel lock (SMP_ROADMAP.md, slice 5.6a).
+// Config file writes (/system/time.cfg) always run outside g_rtc_lock.
+sync::SpinLock g_rtc_lock{lock_rank::Rank::rtc};
 char g_tz[SAVANXP_TZ_CAPACITY] = "UTC0";
 // Zero offset and no DST, which is UTC0, until initialize_timezone() parses
 // the file at boot.
@@ -197,11 +199,10 @@ bool g_rtc_sync_pending = false;
 uint64_t g_rtc_sync_retry_ms = 0;
 constexpr uint64_t kRtcSyncRetryMs = 60000;
 
-// scheduling_count(), not online_count(): during boot the APs are online but
-// parked, and kernel_main runs without the lock (fs::attach stamps mtimes).
-void require_serialized() {
+// Config-writing paths (/system/time.cfg) still require storage serialization.
+void require_config_serialized() {
     if (smp::scheduling_count() > 1 && !smp::kernel_locked_here()) {
-        panic("rtc: time zone state reached without the kernel lock");
+        panic("rtc: time zone config reached without the kernel lock");
     }
 }
 
@@ -438,14 +439,25 @@ int write_time_config(const char* tz, uint32_t rtc_mode, int32_t rtc_offset) {
 // only when a rewrite was due and failed. Runs where no filesystem change is
 // half done: at boot and from run_deferred(), never from epoch_seconds().
 bool sync_local_rtc_for_utc(int64_t utc_sec) {
-    if (g_syncing_rtc || g_rtc_mode != SAVANXP_RTC_MODE_LOCAL || !g_rule.has_dst) {
-        return true;
+    char tz_copy[SAVANXP_TZ_CAPACITY] = {};
+    uint32_t rtc_mode = SAVANXP_RTC_MODE_UTC;
+    int32_t old_offset = 0;
+    int32_t desired_offset = 0;
+    {
+        sync::ScopedInterruptsOffLock guard(g_rtc_lock);
+        if (g_syncing_rtc || g_rtc_mode != SAVANXP_RTC_MODE_LOCAL || !g_rule.has_dst) {
+            return true;
+        }
+        desired_offset = tzrule_offset_at(&g_rule, utc_sec, nullptr, nullptr);
+        if (desired_offset == g_rtc_offset) {
+            return true;
+        }
+        g_syncing_rtc = true;
+        strcpy(tz_copy, g_tz);
+        rtc_mode = g_rtc_mode;
+        old_offset = g_rtc_offset;
     }
-    const int32_t desired_offset = tzrule_offset_at(&g_rule, utc_sec, nullptr, nullptr);
-    if (desired_offset == g_rtc_offset) {
-        return true;
-    }
-    g_syncing_rtc = true;
+
     int32_t y = 0;
     uint32_t m = 0, d = 0, hh = 0, mm = 0, ss = 0;
     tzrule_epoch_to_civil(utc_sec + static_cast<int64_t>(desired_offset), &y, &m, &d, &hh, &mm, &ss, nullptr);
@@ -459,25 +471,34 @@ bool sync_local_rtc_for_utc(int64_t utc_sec) {
     new_chip.valid = y >= 1970 ? 1 : 0;
     bool synced = false;
     if (valid_chip_time(new_chip)) {
-        // Persist first. A storage failure must leave the chip on its old
-        // offset so the transition can be retried.
-        if (write_time_config(g_tz, g_rtc_mode, desired_offset) == 0 &&
-            write_raw_time(new_chip)) {
-            g_rtc_offset = desired_offset;
-            synced = true;
+        // Persist first (outside g_rtc_lock, since write_time_config reaches
+        // the VFS). A storage failure leaves the chip on its old offset.
+        if (write_time_config(tz_copy, rtc_mode, desired_offset) == 0) {
+            bool chip_ok = false;
+            {
+                sync::ScopedInterruptsOffLock guard(g_rtc_lock);
+                chip_ok = write_raw_time(new_chip);
+                if (chip_ok) {
+                    g_rtc_offset = desired_offset;
+                }
+            }
+            if (chip_ok) {
+                synced = true;
+            } else {
+                (void)write_time_config(tz_copy, rtc_mode, old_offset);
+            }
         } else {
-            (void)write_time_config(g_tz, g_rtc_mode, g_rtc_offset);
+            (void)write_time_config(tz_copy, rtc_mode, old_offset);
         }
     }
-    g_syncing_rtc = false;
+    {
+        sync::ScopedInterruptsOffLock guard(g_rtc_lock);
+        g_syncing_rtc = false;
+    }
     return synced;
 }
 
-} // namespace
-
-namespace rtc {
-
-bool read_time(savanxp_realtime* value) {
+bool read_time_locked(savanxp_realtime* value) {
     if (value == nullptr) {
         return false;
     }
@@ -494,7 +515,7 @@ bool read_time(savanxp_realtime* value) {
     return true;
 }
 
-bool valid_time(const savanxp_realtime& value) {
+bool valid_time_locked(const savanxp_realtime& value) {
     // The UTC year is checked first: in local mode a negative rtc_offset
     // would otherwise shift 2100-01-01 UTC into 2099 on the chip and pass.
     if (value.year < 2000u || value.year > 2099u) {
@@ -510,20 +531,10 @@ bool valid_time(const savanxp_realtime& value) {
     return valid_chip_time(chip);
 }
 
-bool write_time(const savanxp_realtime& value) {
-    require_serialized();
-    if (!valid_time(value)) {
-        return false;
-    }
-    const savanxp_realtime chip = g_rtc_offset != 0 ? shift_realtime(value, g_rtc_offset) : value;
-    return write_raw_time(chip);
-}
-
-uint64_t epoch_seconds() {
-    require_serialized();
+uint64_t epoch_seconds_locked() {
     if (!g_epoch_known) {
         savanxp_realtime now = {};
-        if (!read_time(&now) || now.valid == 0) {
+        if (!read_time_locked(&now) || now.valid == 0) {
             return 0;
         }
         const int64_t days = tzrule_days_from_civil(now.year, now.month, now.day);
@@ -546,28 +557,62 @@ uint64_t epoch_seconds() {
     return now_sec;
 }
 
-void run_deferred() {
-    require_serialized();
-    if (!g_rtc_sync_pending || timer::monotonic_ms() < g_rtc_sync_retry_ms) {
-        return;
+} // namespace
+
+namespace rtc {
+
+bool read_time(savanxp_realtime* value) {
+    sync::ScopedInterruptsOffLock guard(g_rtc_lock);
+    return read_time_locked(value);
+}
+
+bool valid_time(const savanxp_realtime& value) {
+    sync::ScopedInterruptsOffLock guard(g_rtc_lock);
+    return valid_time_locked(value);
+}
+
+bool write_time(const savanxp_realtime& value) {
+    sync::ScopedInterruptsOffLock guard(g_rtc_lock);
+    if (!valid_time_locked(value)) {
+        return false;
     }
-    g_rtc_sync_pending = false;
+    const savanxp_realtime chip = g_rtc_offset != 0 ? shift_realtime(value, g_rtc_offset) : value;
+    return write_raw_time(chip);
+}
+
+uint64_t epoch_seconds() {
+    sync::ScopedInterruptsOffLock guard(g_rtc_lock);
+    return epoch_seconds_locked();
+}
+
+void run_deferred() {
+    require_config_serialized();
+    {
+        sync::ScopedInterruptsOffLock guard(g_rtc_lock);
+        if (!g_rtc_sync_pending || timer::monotonic_ms() < g_rtc_sync_retry_ms) {
+            return;
+        }
+        g_rtc_sync_pending = false;
+    }
     const uint64_t now = epoch_seconds();
     if (now != 0 && !sync_local_rtc_for_utc(static_cast<int64_t>(now))) {
+        sync::ScopedInterruptsOffLock guard(g_rtc_lock);
         g_rtc_sync_pending = true;
         g_rtc_sync_retry_ms = timer::monotonic_ms() + kRtcSyncRetryMs;
     }
 }
 
 uint64_t epoch_ns() {
-    if (epoch_seconds() == 0) {
+    sync::ScopedInterruptsOffLock guard(g_rtc_lock);
+    if (epoch_seconds_locked() == 0) {
         return 0;
     }
     return g_epoch_base * 1000000000ULL + (timer::monotonic_ns() - g_epoch_base_ns);
 }
 
 void civil_status(CivilStatus& out) {
-    out.now = epoch_seconds();
+    sync::ScopedInterruptsOffLock guard(g_rtc_lock);
+    out.now = epoch_seconds_locked();
     out.source = out.now == 0 ? kCivilSourceNone : g_set_since_boot ? kCivilSourceSet : kCivilSourceRtc;
     out.reason = out.now == 0             ? kCivilNoDate
                  : out.now < kCivilFloor  ? kCivilBeforeFloor
@@ -661,15 +706,15 @@ void initialize_timezone(bool disk_mounted) {
 }
 
 void get_timezone(savanxp_timezone& out) {
-    require_serialized();
+    sync::ScopedInterruptsOffLock guard(g_rtc_lock);
     memset(&out, 0, sizeof(out));
     strcpy(out.tz, g_tz);
     out.rtc_mode = g_rtc_mode;
-    out.offset_sec = tzrule_offset_at(&g_rule, static_cast<int64_t>(epoch_seconds()), nullptr, nullptr);
+    out.offset_sec = tzrule_offset_at(&g_rule, static_cast<int64_t>(epoch_seconds_locked()), nullptr, nullptr);
 }
 
 int set_timezone(const savanxp_timezone& value) {
-    require_serialized();
+    require_config_serialized();
     if (value.rtc_mode != SAVANXP_RTC_MODE_UTC && value.rtc_mode != SAVANXP_RTC_MODE_LOCAL) {
         return sx::negative_error(SX_EINVAL);
     }
@@ -693,20 +738,29 @@ int set_timezone(const savanxp_timezone& value) {
     int32_t new_rtc_offset = 0;
     savanxp_realtime utc_now = {};
     bool have_utc = false;
-    if (value.rtc_mode == SAVANXP_RTC_MODE_LOCAL) {
-        if (read_time(&utc_now) && utc_now.valid != 0) {
-            have_utc = true;
-            const int64_t utc_sec = tzrule_civil_to_epoch(
-                utc_now.year, utc_now.month, utc_now.day,
-                utc_now.hour, utc_now.minute, utc_now.second);
-            new_rtc_offset = tzrule_offset_at(&new_rule, utc_sec, nullptr, nullptr);
-        } else {
-            new_rtc_offset = new_rule.std_offset_sec;
+    char old_tz[SAVANXP_TZ_CAPACITY] = {};
+    uint32_t old_mode = SAVANXP_RTC_MODE_UTC;
+    int32_t old_offset = 0;
+    {
+        sync::ScopedInterruptsOffLock guard(g_rtc_lock);
+        strcpy(old_tz, g_tz);
+        old_mode = g_rtc_mode;
+        old_offset = g_rtc_offset;
+        if (value.rtc_mode == SAVANXP_RTC_MODE_LOCAL) {
+            if (read_time_locked(&utc_now) && utc_now.valid != 0) {
+                have_utc = true;
+                const int64_t utc_sec = tzrule_civil_to_epoch(
+                    utc_now.year, utc_now.month, utc_now.day,
+                    utc_now.hour, utc_now.minute, utc_now.second);
+                new_rtc_offset = tzrule_offset_at(&new_rule, utc_sec, nullptr, nullptr);
+            } else {
+                new_rtc_offset = new_rule.std_offset_sec;
+            }
         }
     }
 
     savanxp_realtime new_chip = {};
-    const bool chip_changes = new_rtc_offset != g_rtc_offset;
+    const bool chip_changes = new_rtc_offset != old_offset;
     if (chip_changes) {
         if (!have_utc && !read_time(&utc_now)) {
             return sx::negative_error(SX_EIO);
@@ -717,29 +771,36 @@ int set_timezone(const savanxp_timezone& value) {
         }
     }
 
-    // File first, chip second, as for a DST transition: writing the file
-    // stamps its mtime through epoch_seconds(), which must still find the
-    // chip on the offset g_rtc_offset describes.
+    // File first (outside g_rtc_lock), chip second, as for a DST transition:
+    // writing the file stamps its mtime through epoch_seconds(), which must
+    // still find the chip on the offset g_rtc_offset describes.
     const int cfg_status = write_time_config(value.tz, value.rtc_mode, new_rtc_offset);
     if (cfg_status != 0) {
         return cfg_status;
     }
-    if (chip_changes && !write_raw_time(new_chip)) {
-        (void)write_time_config(g_tz, g_rtc_mode, g_rtc_offset);
+    bool chip_ok = true;
+    {
+        sync::ScopedInterruptsOffLock guard(g_rtc_lock);
+        if (chip_changes) {
+            chip_ok = write_raw_time(new_chip);
+        }
+        if (chip_ok) {
+            strcpy(g_tz, value.tz);
+            g_rule = new_rule;
+            g_rtc_mode = value.rtc_mode;
+            g_rtc_offset = new_rtc_offset;
+            g_epoch_known = false;
+            g_rtc_sync_pending = false;
+        }
+    }
+    if (!chip_ok) {
+        (void)write_time_config(old_tz, old_mode, old_offset);
         return sx::negative_error(SX_EIO);
     }
-
-    strcpy(g_tz, value.tz);
-    g_rule = new_rule;
-    g_rtc_mode = value.rtc_mode;
-    g_rtc_offset = new_rtc_offset;
-    g_epoch_known = false;
-    g_rtc_sync_pending = false;
     return 0;
 }
 
 int set_epoch_seconds(uint64_t utc_seconds) {
-    require_serialized();
     // Past 9999 the civil fields no longer fit; the chip ends at 2099 anyway.
     if (utc_seconds > 253402300799ull) {
         return sx::negative_error(SX_EINVAL);
@@ -754,23 +815,26 @@ int set_epoch_seconds(uint64_t utc_seconds) {
     value.hour = static_cast<uint8_t>(hh);
     value.minute = static_cast<uint8_t>(mm);
     value.second = static_cast<uint8_t>(ss);
-    if (!valid_time(value)) {
+    sync::ScopedInterruptsOffLock guard(g_rtc_lock);
+    if (!valid_time_locked(value)) {
         return sx::negative_error(SX_EINVAL);
     }
-    return write_time(value) ? 0 : sx::negative_error(SX_EIO);
+    const savanxp_realtime chip = g_rtc_offset != 0 ? shift_realtime(value, g_rtc_offset) : value;
+    return write_raw_time(chip) ? 0 : sx::negative_error(SX_EIO);
 }
 
 void drop_epoch_cache() {
+    sync::ScopedInterruptsOffLock guard(g_rtc_lock);
     g_epoch_known = false;
 }
 
 int32_t timezone_offset_at(uint64_t utc_seconds) {
-    require_serialized();
+    sync::ScopedInterruptsOffLock guard(g_rtc_lock);
     return tzrule_offset_at(&g_rule, static_cast<int64_t>(utc_seconds), nullptr, nullptr);
 }
 
 uint64_t timezone_local_to_utc(int64_t local_naive_seconds) {
-    require_serialized();
+    sync::ScopedInterruptsOffLock guard(g_rtc_lock);
     int64_t utc_sec = 0;
     if (tzrule_local_to_utc(&g_rule, local_naive_seconds, -1, &utc_sec, nullptr, nullptr) != 0) {
         return local_naive_seconds > 0 ? static_cast<uint64_t>(local_naive_seconds) : 0;

@@ -1144,6 +1144,7 @@ add_executable(savanxp-rtc-test
     tests/host/kernel_string_stubs.cpp
     tests/host/rtc_test.cpp)
 target_include_directories(savanxp-rtc-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
+target_compile_definitions(savanxp-rtc-test PRIVATE SAVANXP_HOST_CPU_INDEX)
 target_compile_options(savanxp-rtc-test PRIVATE -UNDEBUG -O1 -Wall -Wextra -Werror)
 set_target_properties(savanxp-rtc-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
 add_test(NAME rtc-test COMMAND savanxp-rtc-test)
@@ -1330,8 +1331,9 @@ add_executable(savanxp-block-writeback-test
 target_include_directories(savanxp-block-writeback-test PRIVATE
     "${CMAKE_SOURCE_DIR}/include"
     "${CMAKE_SOURCE_DIR}/tests/host")
+target_compile_definitions(savanxp-block-writeback-test PRIVATE SAVANXP_HOST_CPU_INDEX)
 target_compile_options(savanxp-block-writeback-test PRIVATE -O1 -Wall -Wextra -Wno-deprecated)
-set_target_properties(savanxp-block-writeback-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES)
+set_target_properties(savanxp-block-writeback-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
 
 add_executable(savanxp-sxfs-volume-test
     kernel/sxfs.cpp

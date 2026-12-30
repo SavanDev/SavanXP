@@ -102,6 +102,17 @@ bool try_unlocked_map_view(Process& proc, uint64_t fd, uint64_t base, uint32_t f
 bool try_unlocked_unmap_view(Process& proc, uint64_t base_address, int& result);
 bool try_unlocked_protect_view(Process& proc, uint64_t base_address, uint32_t flags, int& result);
 bool try_unlocked_close(Process& proc, uint64_t fd, int& result);
+// Non-spinning storage ownership gate for BKL-free file syscalls (slice 5.6a).
+// try_enter_unlocked_storage() either acquires storage ownership (returning
+// true, after draining deferred VFS releases and trimming if low) or parks the
+// calling thread at the door (setting out_context and returning false).
+bool try_enter_unlocked_storage(Thread& self, SavedContext* context, SavedContext*& out_context,
+                                bool check_queue_room);
+void leave_unlocked_storage();
+// Drops a retained object reference without the BKL when it is not the last
+// reference; briefly takes the BKL only if this is the final reference.
+void release_object_with_bkl_if_last(object::Header*& object);
+bool try_unlocked_native_file_syscall(Thread& caller, SavedContext* context, SavedContext*& out_context);
 // Evaluates a pipe IoObject's readiness from its scheduler-locked summary
 // (caller holds g_scheduler_lock).
 short pipe_poll_revents_locked(const object::IoObject& file, short events);

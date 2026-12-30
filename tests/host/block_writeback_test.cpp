@@ -23,6 +23,8 @@
 #include "kernel/block.hpp"
 #include "kernel/console.hpp"
 #include "kernel/heap.hpp"
+#include "kernel/lock_rank.hpp"
+#include "kernel/spinlock.hpp"
 
 extern "C" int memcmp(const void*, const void*, size_t);
 extern "C" void* memset(void*, int, size_t);
@@ -43,6 +45,37 @@ void printf(const char* format, ...) {
     va_end(args);
 }
 } // namespace console
+
+namespace arch {
+bool g_lock_spin_pause = true;
+uint32_t cpu_index() { return 0; }
+uint64_t save_and_disable_interrupts() { return 0; }
+void restore_interrupts(uint64_t) {}
+} // namespace arch
+
+namespace lock_rank {
+static uint32_t g_held_ranks = 0;
+void check_acquire(Rank rank) {
+    if (conflict(g_held_ranks, rank) != Rank::count) {
+        fprintf(stderr, "block-writeback-test: lock order violation\n");
+        abort();
+    }
+}
+void note_held(Rank rank) { g_held_ranks |= bit(rank); }
+void note_released(Rank rank) { g_held_ranks &= ~bit(rank); }
+uint32_t held_here() { return g_held_ranks; }
+bool is_held_here(Rank rank) { return is_held(g_held_ranks, rank); }
+void report_unheld(Rank, const char*) {
+    fprintf(stderr, "block-writeback-test: lock not held\n");
+    abort();
+}
+void assert_held(Rank rank, const char*) {
+    if (!is_held(g_held_ranks, rank)) {
+        fprintf(stderr, "block-writeback-test: lock not held\n");
+        abort();
+    }
+}
+} // namespace lock_rank
 
 namespace {
 
@@ -761,6 +794,27 @@ int main() {
     uint8_t sector[kSectorSize] = {};
     check(block::device_count() == 40 && block::read(39, 0, 1, sector),
           "the last of 40 registered devices can be read");
+
+    // Storage owner gate (slice 5.6a): excludes concurrent owners and pauses
+    // background writeback steps while owned.
+    reset();
+    uint8_t gate_data[kSectorSize];
+    fill(gate_data, 0x7a, 1);
+    check(block::write_cached(0, 5, 1, gate_data), "storage gate: queue a sector");
+    check(!block::storage_busy() && !block::storage_owned_here(), "storage gate starts free");
+    check(block::try_acquire_storage_owner(), "storage gate acquires when free");
+    check(block::storage_busy() && block::storage_owned_here() && !block::storage_owned_by_other_cpu(),
+          "storage gate reports owned here");
+    check(!block::try_acquire_storage_owner(), "storage gate refuses second owner");
+    uint64_t gate_cmd = 0;
+    check(block::begin_writeback_step(gate_cmd) == block::BackgroundStep::none,
+          "background writeback skips while storage gate is held");
+    block::release_storage_owner();
+    check(!block::storage_busy() && !block::storage_owned_here(), "storage gate clears on release");
+    check(block::begin_writeback_step(gate_cmd) == block::BackgroundStep::in_flight,
+          "background writeback resumes once storage gate is released");
+    block::run_writeback_step();
+    block::finish_writeback_step(gate_cmd);
 
     printf("%s (%d checks, %d failures)\n",
            g_failures == 0 ? "BLOCK WRITEBACK TEST PASS" : "BLOCK WRITEBACK TEST FAIL",

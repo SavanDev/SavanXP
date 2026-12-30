@@ -882,10 +882,10 @@ must keep the row's guarantee with its own locks.
   violation panics before the lock spins, with `lock order: X taken while
   holding Y`; `panic-lock-order` makes one on purpose and `lock-rank-test`
   holds the rule on the host. Ranked today: `kernel`, `handle_table`,
-  `object`, `scheduler`, `address_space`, `tlb`, `acpi`, `console`, `klog`,
-  `heap`, `physical_memory` and `timer`. SxFS's mutation guard, virtio-gpu's
-  lock words and uACPI's mutexes are not `sync::SpinLock`s yet; the header
-  names the slice that ranks each.
+  `object`, `scheduler`, `address_space`, `tlb`, `block`, `acpi`, `console`,
+  `klog`, `heap`, `physical_memory`, `rtc` and `timer`. SxFS's mutation guard,
+  virtio-gpu's lock words and uACPI's mutexes are not `sync::SpinLock`s yet;
+  the header names the slice that ranks each.
 - **New locks spin with `arch::lock_spin_hint()`** ([known traps](#known-traps)),
   and each one reports like the kernel lock does, or it cannot be shown to be
   the next bottleneck.
@@ -1740,13 +1740,73 @@ round trip is made of — pipe read and write, `WAIT_ONE`, `EVENT_SET` — and
   4-core KVM `smp-stress`, phase 8 completed 480 cycles in 13–15 ms with
   `tlb-lock acq=21056 contended=0% wait=0% (max 3 us) held=0% (max 7 us)`.
 
-**5.6 — files.** The VFS, then SxFS per volume, then FatFs with
+**5.6 — files. In progress: slice 5.6a done (2026-12-30); per-volume parallel
+filesystem concurrency (SxFS per-volume lock, FatFs `FF_FS_REENTRANT`, VFS
+cache pinning) pending.** The VFS, then SxFS per volume, then FatFs with
 `FF_FS_REENTRANT`. After 5.2 the paths are already audited for running twice.
 The VFS's bounded cache gives slots back at system-call entry because, under
 the one lock, no other core can be halfway through a lookup there
 ([VFS_ROADMAP.md](VFS_ROADMAP.md#vfs-c--component-resolution-and-bounded-directory-caches),
 slice 2): taking the VFS off that lock needs another rule for when an
 unretained `Vnode*` is safe.
+
+- *Block/RTC locks, non-spinning storage owner gate and BKL-free file syscalls
+  (slice 5.6a).* **Done (2026-12-30).** Closes the `sxfs3-smoke` BKL holds
+  highlighted by the 2026-12-29 audit (`BKL_AUDIT.md`, priority 2: `held`
+  18–50%, `wait` up to 27%, 8.1–9.8 ms holds in `SXN_SYS_WRITE_FILE` and
+  `SXN_SYS_DELETE_PATH`) without holding a spinlock across disk waits or
+  regressing 5.2's unlocked disk reads.
+  Adds two new ranks to [`lock_rank.hpp`](../../../include/kernel/lock_rank.hpp):
+  `Rank::block` (`g_block_lock` in `kernel/block.cpp`, reported as
+  `smp-stats: block-lock`, guarding the device table, writeback queue, read
+  cache and in-flight command metadata while always unlocking around driver
+  I/O, partition forwarding and `g_unlocked_wait`), and `Rank::rtc`
+  (`g_rtc_lock` in `kernel/rtc.cpp`, serializing CMOS I/O, epoch cache and
+  timezone queries so filesystems and wall-clock calls no longer require the
+  BKL; config file writes still run outside `g_rtc_lock`).
+  Generalizes 5.2's single-owner storage rule into a non-spinning storage
+  ownership gate (`block::try_acquire_storage_owner`, `release_storage_owner`,
+  `storage_busy`, `storage_owned_here`, `storage_owned_by_other_cpu`): at most
+  one core runs VFS/filesystem/storage code at a time without holding the BKL
+  or spinning with `IF=0`, while competing storage callers park at the door
+  (`WaitReason::storage`, re-checked under `g_scheduler_lock` to prevent lost
+  wakeups; `WaitReason::queue_room` and `WaitReason::writeback` parking and
+  tick rechecks are likewise scheduler-locked). `vfs::retain`/`vfs::release`
+  use atomic reference counts and a lock-free deferred-release stack when
+  another core owns storage; `vm::reclaim_deferred_views()` skips file-backed
+  sections while `block::storage_busy()`; `finish_context_switch()` panics if
+  storage ownership is ever leaked across kernel exit.
+  Unlocks SUN `READ`/`WRITE` (regular files), `READ_FILE_AT`/`WRITE_FILE_AT`,
+  `SEEK_FILE`, `WRITE_FILE`, `WRITE_IF_UNCHANGED`, `DELETE_IF_UNCHANGED`,
+  `FLUSH_FILE`, `MAKE_DIRECTORY`, `RENAME_PATH`/`RENAME_NOREPLACE`,
+  `DELETE_PATH`, `DELETE_DIRECTORY`, `SET_FILE_SIZE`, `QUERY_PATH`,
+  `QUERY_LINK`, `QUERY_FILE`, `FILE_REVISION`, `READ_LINK`, `MAKE_LINK`,
+  `SYSTEM_TIME` and `SYSTEM_TIME_NS`, plus POSIX `READ`/`WRITE` (regular
+  files), `PREAD`/`PWRITE`, `SEEK`, `UNLINK`, `MKDIR`/`MKDIR_MODE`, `RMDIR`,
+  `TRUNCATE`, `RENAME`/`RENAME_NOREPLACE`, `STAT`/`STAT_EX`/`STAT64`,
+  `LSTAT64`, `READLINK` and `ACCESS`.
+  What remains for 5.6b (parallel operations across distinct volumes):
+  ranking SxFS v2's `MutationGuard` and SxFS v3's `Call` per volume, enabling
+  FatFs `FF_FS_REENTRANT` (safe only once a volume lock never wraps a
+  BKL-dropping `run_without_kernel_lock`), and replacing global VFS trim
+  ownership with per-node pinning.
+  Verification: `lock-rank-test`, `spinlock-concurrency-test` (TSan),
+  `rtc-test`, `block-writeback-test` (storage owner gate + writeback pause),
+  and `smp-stress` phase 9 (4 threads × 20 concurrent BKL-free file cycles
+  racing a BKL `sxn_system_info` contender + `sxn_system_time_ns`).
+  Measured on 2026-12-30 (Ryzen 5 1600, KVM): `./build.sh build` OK (0
+  warnings); `./build.sh test` 116 passed + 5 Win32 fixture tests skipped out
+  of 121; TCG smokes `smoke`, `native-test`, `power-smoke`,
+  `power-button-smoke` and `linux-hello` pass; `./tools/verify_doom_persistence.sh`
+  passes; full `tools/kvm_suite.sh`: 24 of 24 passed (12 scenarios × 2 and
+  4 cores, zero NO BOOTs). In 4-core KVM `sxfs3-smoke`, BKL `held` dropped
+  from 40–48% to 7%, `wait` from 20–27% to 0%, peak hold from 8 111 µs to
+  144–248 µs, and lost ticks to 0–3 ms (0%), with `block-lock acq=19876
+  contended=0% wait=0% (max 0 us) held=1% (max 29 us)`. In 4-core KVM `smoke`,
+  BKL acquisitions dropped from 1 517 577 (pre-5.5b) to 24 553–25 936
+  (`held` 12–15%, `wait` 1–2%, `unlocked` 1 380 113–1 632 035). In 4-core KVM
+  `smp-stress`, phase 9 passed with 0 ms lost ticks and `block-lock
+  contended=0%`.
 
 **5.7 — drivers.** The bulk of the lines, as the original plan said, and the
 least urgent: one lock per device instance, interrupt handlers marked one by

@@ -185,7 +185,7 @@ void button_pressed() {
     // answering, and a button that does nothing is worse than an abrupt
     // power-off.
     if (!watcher_alive() || g_button_pending) {
-        if (block::waiting_unlocked()) {
+        if (block::storage_busy()) {
             g_shutdown_deferred = true;
             return;
         }

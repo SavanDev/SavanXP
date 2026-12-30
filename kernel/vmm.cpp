@@ -1,6 +1,7 @@
 #include "kernel/vmm.hpp"
 
 #include "arch/cpu.hpp"
+#include "kernel/block.hpp"
 #include "kernel/console.hpp"
 #include "kernel/heap.hpp"
 #include "kernel/lock_rank.hpp"
@@ -1903,10 +1904,11 @@ void sync_user_tlb() {
 }
 
 void reclaim_deferred_views() {
-    // Releasing a file-backed section calls vfs::release(), which still runs
-    // under the BKL until slice 5.6. Leave file-backed entries for a BKL-held
-    // reclaim (such as the BSP tick) when called from an unlocked syscall.
-    const bool can_release_file_backed = smp::scheduling_count() <= 1 || smp::kernel_locked_here();
+    // Releasing a file-backed section calls vfs::release(), which requires
+    // storage to be free and serialized. Leave file-backed entries for a later
+    // reclaim when called without the BKL or while another core owns storage.
+    const bool can_release_file_backed =
+        (smp::scheduling_count() <= 1 || smp::kernel_locked_here()) && !block::storage_busy();
 
     struct ReadySection {
         object::SectionObject* section;

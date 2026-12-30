@@ -2795,10 +2795,240 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
             break;
     }
 
-    // Standalone native: un proceso nativo solo habla SXN. Cualquier numero
-    // fuera del contrato (incluido el rango posix) es ENOSYS, sin delegacion.
+    // Standalone native: a native process only speaks SXN. Any number outside
+    // the contract (including the POSIX range) is ENOSYS without delegation.
     context->rax = static_cast<uint64_t>(sx::negative_error(SX_ENOSYS));
     return context;
 }
+
+namespace detail {
+
+namespace {
+
+bool handle_is_regular_file(Process& proc, uint64_t fd, uint32_t access) {
+    object::Header* header = lookup_handle_retained(proc, fd, access);
+    if (header == nullptr) {
+        return false;
+    }
+    const object::IoObject* file = object::as_io(header);
+    const bool is_file = file != nullptr && file->kind == HandleKind::vnode &&
+                         file->node != nullptr && file->node->type == vfs::NodeType::file;
+    release_object_with_bkl_if_last(header);
+    return is_file;
+}
+
+} // namespace
+
+// BKL-free native file and wall-clock syscalls (SMP_ROADMAP.md, slice 5.6a).
+// File operations run under the non-spinning storage owner gate instead of the
+// big kernel lock; wall-clock reads run under g_rtc_lock (Rank::rtc).
+bool try_unlocked_native_file_syscall(Thread& caller, SavedContext* context, SavedContext*& out_context) {
+    out_context = context;
+    const uint64_t number = context->rax;
+    Process& proc = *caller.process;
+    if (proc.subsystem_id != subsystem::Id::native && !native_call_open_to_all_subsystems(number)) {
+        return false;
+    }
+
+    switch (number) {
+        case SXN_SYS_SYSTEM_TIME:
+            context->rax = rtc::epoch_seconds();
+            return true;
+        case SXN_SYS_SYSTEM_TIME_NS:
+            context->rax = rtc::epoch_ns();
+            return true;
+        case SXN_SYS_READ:
+        case SXN_SYS_WRITE: {
+            const bool is_write = number == SXN_SYS_WRITE;
+            const uint32_t access = is_write ? object::access_write : object::access_read;
+            if (!handle_is_regular_file(proc, context->rdi, access)) {
+                return false;
+            }
+            if (!try_enter_unlocked_storage(caller, context, out_context, is_write)) {
+                return true;
+            }
+            object::Header* header = lookup_handle_retained(proc, context->rdi, access);
+            object::IoObject* file = object::as_io(header);
+            if (file == nullptr || file->kind != HandleKind::vnode ||
+                file->node == nullptr || file->node->type != vfs::NodeType::file) {
+                leave_unlocked_storage();
+                release_object_with_bkl_if_last(header);
+                return false;
+            }
+            const size_t count = static_cast<size_t>(context->rdx);
+            const size_t capped = count < sx::kMaxIoCount ? count : sx::kMaxIoCount;
+            const int result = sx::io_result_value(is_write
+                ? sx::write_file(proc, *file, context->rsi, capped)
+                : sx::read_file(proc, *file, context->rsi, capped));
+            leave_unlocked_storage();
+            release_object_with_bkl_if_last(header);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_READ_FILE_AT:
+        case SXN_SYS_WRITE_FILE_AT: {
+            const bool is_write = number == SXN_SYS_WRITE_FILE_AT;
+            if (!try_enter_unlocked_storage(caller, context, out_context, is_write)) {
+                return true;
+            }
+            const int result = native_transfer_at(proc, context->rdi, context->rsi,
+                static_cast<size_t>(context->rdx), context->r10, is_write,
+                sx::AppendHandle::write_at_position);
+            leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_SEEK_FILE: {
+            if (!try_enter_unlocked_storage(caller, context, out_context, false)) {
+                return true;
+            }
+            const int64_t result = native_seek_file(proc, context->rdi, context->rsi, context->rdx);
+            leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_WRITE_FILE: {
+            if (!try_enter_unlocked_storage(caller, context, out_context, true)) {
+                return true;
+            }
+            const int result = native_write_file(caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx));
+            leave_unlocked_storage();
+            out_context = finish_native(*context, result);
+            return true;
+        }
+        case SXN_SYS_WRITE_IF_UNCHANGED: {
+            if (!try_enter_unlocked_storage(caller, context, out_context, true)) {
+                return true;
+            }
+            const uint64_t result = native_write_if_unchanged(caller, context->rdi, context->rsi, context->rdx, context->r10);
+            leave_unlocked_storage();
+            context->rax = result;
+            return true;
+        }
+        case SXN_SYS_DELETE_IF_UNCHANGED: {
+            if (!try_enter_unlocked_storage(caller, context, out_context, true)) {
+                return true;
+            }
+            const uint64_t result = native_delete_if_unchanged(proc, context->rdi, context->rsi, context->rdx);
+            leave_unlocked_storage();
+            context->rax = result;
+            return true;
+        }
+        case SXN_SYS_FLUSH_FILE: {
+            if (!try_enter_unlocked_storage(caller, context, out_context, false)) {
+                return true;
+            }
+            const int result = native_flush_file(caller, context->rdi);
+            leave_unlocked_storage();
+            out_context = finish_native(*context, result);
+            return true;
+        }
+        case SXN_SYS_MAKE_DIRECTORY: {
+            if (!try_enter_unlocked_storage(caller, context, out_context, true)) {
+                return true;
+            }
+            const int result = native_make_directory(caller, context->rdi);
+            leave_unlocked_storage();
+            out_context = finish_native(*context, result);
+            return true;
+        }
+        case SXN_SYS_RENAME_PATH:
+        case SXN_SYS_RENAME_NOREPLACE: {
+            if (!try_enter_unlocked_storage(caller, context, out_context, true)) {
+                return true;
+            }
+            const int result = native_rename_path(caller, context->rdi, context->rsi, number == SXN_SYS_RENAME_PATH);
+            leave_unlocked_storage();
+            out_context = finish_native(*context, result);
+            return true;
+        }
+        case SXN_SYS_DELETE_PATH: {
+            if (!try_enter_unlocked_storage(caller, context, out_context, true)) {
+                return true;
+            }
+            const int result = native_delete_path(caller, context->rdi);
+            leave_unlocked_storage();
+            out_context = finish_native(*context, result);
+            return true;
+        }
+        case SXN_SYS_DELETE_DIRECTORY: {
+            if (!try_enter_unlocked_storage(caller, context, out_context, true)) {
+                return true;
+            }
+            const int result = native_delete_directory(caller, context->rdi);
+            leave_unlocked_storage();
+            out_context = finish_native(*context, result);
+            return true;
+        }
+        case SXN_SYS_SET_FILE_SIZE: {
+            if (!try_enter_unlocked_storage(caller, context, out_context, true)) {
+                return true;
+            }
+            const int result = native_set_file_size(proc, context->rdi, context->rsi);
+            leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_QUERY_PATH: {
+            if (!try_enter_unlocked_storage(caller, context, out_context, false)) {
+                return true;
+            }
+            const int result = native_query_path(proc, context->rdi, context->rsi, static_cast<size_t>(context->rdx));
+            leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_QUERY_LINK: {
+            if (!try_enter_unlocked_storage(caller, context, out_context, false)) {
+                return true;
+            }
+            const int result = native_query_link(proc, context->rdi, context->rsi, static_cast<size_t>(context->rdx));
+            leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_QUERY_FILE: {
+            if (!try_enter_unlocked_storage(caller, context, out_context, false)) {
+                return true;
+            }
+            const int result = native_query_file(proc, context->rdi, context->rsi, static_cast<size_t>(context->rdx));
+            leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_FILE_REVISION: {
+            if (!try_enter_unlocked_storage(caller, context, out_context, false)) {
+                return true;
+            }
+            const auto* file = file_handle(proc, context->rdi, object::access_query);
+            const uint64_t result = file ? file_revision(*file->node) : static_cast<uint64_t>(-SX_EBADF);
+            leave_unlocked_storage();
+            context->rax = result;
+            return true;
+        }
+        case SXN_SYS_READ_LINK: {
+            if (!try_enter_unlocked_storage(caller, context, out_context, false)) {
+                return true;
+            }
+            const int result = native_read_link(proc, context->rdi, context->rsi, static_cast<size_t>(context->rdx));
+            leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_MAKE_LINK: {
+            if (!try_enter_unlocked_storage(caller, context, out_context, true)) {
+                return true;
+            }
+            const int result = native_make_link(proc, context->rdi, context->rsi);
+            leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+} // namespace detail
 
 } // namespace process

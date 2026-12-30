@@ -224,6 +224,10 @@ void retain(Header* object);
 // Increments the reference count only if it is currently non-zero (atomic CAS).
 // Returns false if the object is already being destroyed.
 bool try_retain(Header* object);
+// Decrements refcount atomically only when it is > 1 (never runs destroy).
+// Clears `object` and returns true on success; returns false leaving `object`
+// untouched if this is the last reference.
+bool release_if_not_last(Header*& object);
 void release(Header*& object);
 IoObject* as_io(Header* object);
 const IoObject* as_io(const Header* object);

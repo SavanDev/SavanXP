@@ -228,6 +228,22 @@ bool try_retain(Header* object) {
     return false;
 }
 
+bool release_if_not_last(Header*& object) {
+    Header* current = object;
+    if (current == nullptr) {
+        return true;
+    }
+    uint32_t old = __atomic_load_n(&current->refcount, __ATOMIC_RELAXED);
+    while (old > 1u) {
+        if (__atomic_compare_exchange_n(&current->refcount, &old, old - 1u,
+                                        true, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            object = nullptr;
+            return true;
+        }
+    }
+    return false;
+}
+
 void release(Header*& object) {
     Header* current = object;
     object = nullptr;

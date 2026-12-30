@@ -143,6 +143,16 @@ bool read(size_t index, uint32_t lba, uint32_t sector_count, void* buffer);
 using UnlockedWait = bool (*)(void (*work)(void* context), void* context);
 void set_unlocked_wait(UnlockedWait wait);
 bool waiting_unlocked();
+// Non-spinning storage ownership gate (SMP_ROADMAP.md, slice 5.6a): at most
+// one core owns storage (VFS, filesystems and disk I/O) at a time without
+// holding the big kernel lock or spinning with IF=0. Other storage callers
+// park at the door (WaitReason::storage) and wake when ownership is released.
+bool try_acquire_storage_owner();
+void release_storage_owner();
+bool storage_owned_here();
+bool storage_owned_by_other_cpu();
+bool storage_busy();
+void report_block_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz);
 // The DeviceOps context of the disk such a read is waiting for, or nullptr
 // when no read waits without the lock. A driver that shares its hardware
 // with code still running under the lock (USB) keeps that code off it while

@@ -23,9 +23,11 @@
 #include "kernel/console.hpp"
 #include "kernel/credentials.hpp"
 #include "kernel/fs.hpp"
+#include "kernel/lock_rank.hpp"
 #include "kernel/panic.hpp"
 #include "kernel/rtc.hpp"
 #include "kernel/smp.hpp"
+#include "kernel/spinlock.hpp"
 #include "kernel/sx.hpp"
 #include "kernel/string.hpp"
 #include "kernel/timer.hpp"
@@ -99,6 +101,32 @@ bool kernel_locked_here() {
     return true;
 }
 } // namespace smp
+
+namespace arch {
+bool g_lock_spin_pause = true;
+uint32_t cpu_index() { return 0; }
+uint64_t save_and_disable_interrupts() { return 0; }
+void restore_interrupts(uint64_t) {}
+} // namespace arch
+
+namespace lock_rank {
+static uint32_t g_held_ranks = 0;
+void check_acquire(Rank rank) {
+    if (conflict(g_held_ranks, rank) != Rank::count) {
+        panic("rtc-test: lock order violation");
+    }
+}
+void note_held(Rank rank) { g_held_ranks |= bit(rank); }
+void note_released(Rank rank) { g_held_ranks &= ~bit(rank); }
+uint32_t held_here() { return g_held_ranks; }
+bool is_held_here(Rank rank) { return is_held(g_held_ranks, rank); }
+void report_unheld(Rank, const char*) { panic("rtc-test: lock not held"); }
+void assert_held(Rank rank, const char*) {
+    if (!is_held(g_held_ranks, rank)) {
+        panic("rtc-test: lock not held");
+    }
+}
+} // namespace lock_rank
 
 namespace timer {
 uint64_t monotonic_ns() {

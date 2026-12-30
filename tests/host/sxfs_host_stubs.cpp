@@ -387,6 +387,25 @@ bool waiting_unlocked() {
     return false;
 }
 
+bool try_acquire_storage_owner() {
+    return true;
+}
+
+void release_storage_owner() {
+}
+
+bool storage_owned_here() {
+    return true;
+}
+
+bool storage_owned_by_other_cpu() {
+    return false;
+}
+
+bool storage_busy() {
+    return false;
+}
+
 bool sync_all() {
     return flush(0);
 }

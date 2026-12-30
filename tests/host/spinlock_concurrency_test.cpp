@@ -422,6 +422,48 @@ void test_object_lock_hierarchy() {
     check(refcount.load(std::memory_order_relaxed) == 1u, "refcount balanced");
 }
 
+void test_storage_and_rtc_ranks() {
+    sync::SpinLock block_lock{lock_rank::Rank::block};
+    sync::SpinLock heap_lock{lock_rank::Rank::heap};
+    sync::SpinLock rtc_lock{lock_rank::Rank::rtc};
+    sync::SpinLock timer_lock{lock_rank::Rank::timer};
+    uint64_t block_count = 0;
+    uint64_t rtc_count = 0;
+    constexpr uint32_t kIterations = 4000;
+    std::atomic<uint32_t> ready{0};
+
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (uint32_t cpu = 0; cpu < kThreads; ++cpu) {
+        workers.emplace_back([&, cpu]() {
+            tl_cpu_index = cpu;
+            tl_held_ranks = 0;
+            ready.fetch_add(1, std::memory_order_release);
+            while (ready.load(std::memory_order_acquire) < kThreads) {
+                std::this_thread::yield();
+            }
+            for (uint32_t i = 0; i < kIterations; ++i) {
+                if (((cpu + i) & 1u) == 0u) {
+                    sync::ScopedInterruptsOffLock b(block_lock);
+                    sync::ScopedInterruptsOffLock h(heap_lock);
+                    ++block_count;
+                } else {
+                    sync::ScopedInterruptsOffLock r(rtc_lock);
+                    sync::ScopedInterruptsOffLock t(timer_lock);
+                    ++rtc_count;
+                }
+            }
+            check(tl_held_ranks == 0, "storage/rtc ranks cleared");
+        });
+    }
+    for (auto& worker : workers) {
+        worker.join();
+    }
+    const uint64_t half = (static_cast<uint64_t>(kThreads) * kIterations) / 2u;
+    check(block_count == half, "block lock mutual exclusion");
+    check(rtc_count == half, "rtc lock mutual exclusion");
+}
+
 } // namespace
 
 int main() {
@@ -429,6 +471,7 @@ int main() {
     test_physical_memory_concurrent();
     test_klog_concurrent();
     test_object_lock_hierarchy();
+    test_storage_and_rtc_ranks();
     if (g_failures.load(std::memory_order_relaxed) != 0) {
         return 1;
     }

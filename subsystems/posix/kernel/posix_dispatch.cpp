@@ -84,10 +84,34 @@ static bool posix_call_avoids_storage(process::Process& proc, const process::Sav
 
 namespace process {
 
+namespace {
+
+int path_argument(Process& caller, uint64_t user, char* path, char* resolved) {
+    sx_status status = sx::copy_user_path_from(caller, user, path, vfs::kMaxPathLength);
+    if (status == sx::kStatusOk) {
+        status = resolve_process_path_status(caller, path, resolved, vfs::kMaxPathLength);
+    }
+    return status == sx::kStatusOk ? 0 : sx::negative_error(status);
+}
+
+bool posix_handle_is_regular_file(Process& proc, uint64_t fd, uint32_t access) {
+    object::Header* header = detail::lookup_handle_retained(proc, fd, access);
+    if (header == nullptr) {
+        return false;
+    }
+    const object::IoObject* file = object::as_io(header);
+    const bool is_file = file != nullptr && file->kind == HandleKind::vnode &&
+                         file->node != nullptr && file->node->type == vfs::NodeType::file;
+    detail::release_object_with_bkl_if_last(header);
+    return is_file;
+}
+
+} // namespace
+
 // POSIX translation dispatcher: runs in its own unit against the published
-// process:: boundary (frontera de traduccion POSIX). Same numbers, structs,
-// errors and blocking protocol as when it shared process.cpp's translation
-// unit; only the call path moved (see docs/kernel/KERNEL_NATIVE_API.md).
+// process:: boundary. Same numbers, structs, errors and blocking protocol as
+// when it shared process.cpp's translation unit; only the call path moved
+// (see docs/kernel/KERNEL_NATIVE_API.md).
 //
 // The registration is deliberately NOT in a static initializer: it has to
 // happen before the first process is created, and static-init order across
@@ -95,9 +119,10 @@ namespace process {
 static bool posix_dispatch_unlocked(process::Thread& caller, process::SavedContext* context,
                                     process::SavedContext*& out_context) {
     out_context = context;
+    Process& proc = *caller.process;
     switch (context->rax) {
         case SAVANXP_SYS_GETPID:
-            context->rax = caller.process->pid;
+            context->rax = proc.pid;
             return true;
         case SAVANXP_SYS_UPTIME_MS:
             context->rax = current_uptime_ms();
@@ -107,20 +132,20 @@ static bool posix_dispatch_unlocked(process::Thread& caller, process::SavedConte
             return true;
         case SAVANXP_SYS_EVENT_SET: {
             int result = 0;
-            (void)detail::try_unlocked_event_set(*caller.process, context->rdi, result);
+            (void)detail::try_unlocked_event_set(proc, context->rdi, result);
             context->rax = static_cast<uint64_t>(result);
             return true;
         }
         case SAVANXP_SYS_EVENT_RESET: {
             int result = 0;
-            (void)detail::try_unlocked_event_reset(*caller.process, context->rdi, result);
+            (void)detail::try_unlocked_event_reset(proc, context->rdi, result);
             context->rax = static_cast<uint64_t>(result);
             return true;
         }
         case SAVANXP_SYS_SEMAPHORE_RELEASE: {
             int result = 0;
             (void)detail::try_unlocked_semaphore_release(
-                *caller.process, context->rdi, static_cast<uint32_t>(context->rsi), result);
+                proc, context->rdi, static_cast<uint32_t>(context->rsi), result);
             context->rax = static_cast<uint64_t>(result);
             return true;
         }
@@ -134,14 +159,14 @@ static bool posix_dispatch_unlocked(process::Thread& caller, process::SavedConte
         case SAVANXP_SYS_SECTION_CREATE: {
             int result = 0;
             (void)detail::try_unlocked_section_create(
-                *caller.process, context->rdi, static_cast<uint32_t>(context->rsi), result);
+                proc, context->rdi, static_cast<uint32_t>(context->rsi), result);
             context->rax = static_cast<uint64_t>(result);
             return true;
         }
         case SAVANXP_SYS_MAP_VIEW: {
             int64_t result = 0;
             if (!detail::try_unlocked_map_view(
-                    *caller.process, context->rdi, 0, static_cast<uint32_t>(context->rsi), result)) {
+                    proc, context->rdi, 0, static_cast<uint32_t>(context->rsi), result)) {
                 return false;
             }
             context->rax = static_cast<uint64_t>(result);
@@ -150,7 +175,7 @@ static bool posix_dispatch_unlocked(process::Thread& caller, process::SavedConte
         case SAVANXP_SYS_MAP_VIEW_AT: {
             int64_t result = 0;
             if (!detail::try_unlocked_map_view(
-                    *caller.process, context->rdi, context->rsi, static_cast<uint32_t>(context->rdx), result)) {
+                    proc, context->rdi, context->rsi, static_cast<uint32_t>(context->rdx), result)) {
                 return false;
             }
             context->rax = static_cast<uint64_t>(result);
@@ -158,7 +183,7 @@ static bool posix_dispatch_unlocked(process::Thread& caller, process::SavedConte
         }
         case SAVANXP_SYS_UNMAP_VIEW: {
             int result = 0;
-            if (!detail::try_unlocked_unmap_view(*caller.process, context->rdi, result)) {
+            if (!detail::try_unlocked_unmap_view(proc, context->rdi, result)) {
                 return false;
             }
             context->rax = static_cast<uint64_t>(result);
@@ -167,24 +192,226 @@ static bool posix_dispatch_unlocked(process::Thread& caller, process::SavedConte
         case SAVANXP_SYS_PROTECT_VIEW: {
             int result = 0;
             (void)detail::try_unlocked_protect_view(
-                *caller.process, context->rdi, static_cast<uint32_t>(context->rsi), result);
+                proc, context->rdi, static_cast<uint32_t>(context->rsi), result);
             context->rax = static_cast<uint64_t>(result);
             return true;
         }
         case SAVANXP_SYS_CLOSE: {
             int result = 0;
-            if (!detail::try_unlocked_close(*caller.process, context->rdi, result)) {
+            if (!detail::try_unlocked_close(proc, context->rdi, result)) {
                 return false;
             }
             context->rax = static_cast<uint64_t>(result);
             return true;
         }
         case SAVANXP_SYS_READ:
-            return detail::try_unlocked_pipe_read(
-                caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx), context, out_context);
-        case SAVANXP_SYS_WRITE:
-            return detail::try_unlocked_pipe_write(
-                caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx), true, context, out_context);
+        case SAVANXP_SYS_WRITE: {
+            const bool is_write = context->rax == SAVANXP_SYS_WRITE;
+            if (is_write
+                    ? detail::try_unlocked_pipe_write(
+                          caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx), true, context, out_context)
+                    : detail::try_unlocked_pipe_read(
+                          caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx), context, out_context)) {
+                return true;
+            }
+            const uint32_t access = is_write ? object::access_write : object::access_read;
+            if (!posix_handle_is_regular_file(proc, context->rdi, access)) {
+                return false;
+            }
+            if (!detail::try_enter_unlocked_storage(caller, context, out_context, is_write)) {
+                return true;
+            }
+            object::Header* header = detail::lookup_handle_retained(proc, context->rdi, access);
+            object::IoObject* file = object::as_io(header);
+            if (file == nullptr || file->kind != HandleKind::vnode ||
+                file->node == nullptr || file->node->type != vfs::NodeType::file) {
+                detail::leave_unlocked_storage();
+                detail::release_object_with_bkl_if_last(header);
+                return false;
+            }
+            const size_t count = static_cast<size_t>(context->rdx);
+            const size_t capped = count < sx::kMaxIoCount ? count : sx::kMaxIoCount;
+            const int result = sx::io_result_value(is_write
+                ? sx::write_file(proc, *file, context->rsi, capped)
+                : sx::read_file(proc, *file, context->rsi, capped));
+            detail::leave_unlocked_storage();
+            detail::release_object_with_bkl_if_last(header);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_PREAD:
+        case SAVANXP_SYS_PWRITE: {
+            const bool is_write = context->rax == SAVANXP_SYS_PWRITE;
+            if (!detail::try_enter_unlocked_storage(caller, context, out_context, is_write)) {
+                return true;
+            }
+            const int result = transfer_fd_at(proc, context->rdi, context->rsi,
+                static_cast<size_t>(context->rdx), static_cast<int64_t>(context->r10), is_write);
+            detail::leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_SEEK: {
+            if (!detail::try_enter_unlocked_storage(caller, context, out_context, false)) {
+                return true;
+            }
+            const int64_t result = seek_fd(proc, context->rdi, static_cast<int64_t>(context->rsi), context->rdx);
+            detail::leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_UNLINK: {
+            if (!detail::try_enter_unlocked_storage(caller, context, out_context, true)) {
+                return true;
+            }
+            int result = sx::negative_error(SAVANXP_ENOMEM);
+            vfs::PathBuffer path;
+            vfs::PathBuffer resolved;
+            if (path != nullptr && resolved != nullptr) {
+                const int bad_path = path_argument(proc, context->rdi, path, resolved);
+                result = bad_path != 0 ? bad_path : unlink_path(proc, resolved);
+            }
+            detail::leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_MKDIR:
+        case SAVANXP_SYS_MKDIR_MODE: {
+            if (!detail::try_enter_unlocked_storage(caller, context, out_context, true)) {
+                return true;
+            }
+            int result = sx::negative_error(SAVANXP_ENOMEM);
+            vfs::PathBuffer path;
+            vfs::PathBuffer resolved;
+            if (path != nullptr && resolved != nullptr) {
+                const int bad_path = path_argument(proc, context->rdi, path, resolved);
+                if (bad_path != 0) {
+                    result = bad_path;
+                } else {
+                    const uint16_t mode = context->rax == SAVANXP_SYS_MKDIR_MODE
+                        ? static_cast<uint16_t>(context->rsi & vfs::kModePermissions)
+                        : vfs::kDefaultDirectoryPermissions;
+                    result = mkdir_path(proc, resolved, mode);
+                }
+            }
+            detail::leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_RMDIR: {
+            if (!detail::try_enter_unlocked_storage(caller, context, out_context, true)) {
+                return true;
+            }
+            int result = sx::negative_error(SAVANXP_ENOMEM);
+            vfs::PathBuffer path;
+            vfs::PathBuffer resolved;
+            if (path != nullptr && resolved != nullptr) {
+                const int bad_path = path_argument(proc, context->rdi, path, resolved);
+                result = bad_path != 0 ? bad_path : rmdir_path(proc, resolved);
+            }
+            detail::leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_TRUNCATE: {
+            if (!detail::try_enter_unlocked_storage(caller, context, out_context, true)) {
+                return true;
+            }
+            int result = sx::negative_error(SAVANXP_ENOMEM);
+            vfs::PathBuffer path;
+            vfs::PathBuffer resolved;
+            if (path != nullptr && resolved != nullptr) {
+                const int bad_path = path_argument(proc, context->rdi, path, resolved);
+                result = bad_path != 0 ? bad_path : truncate_path(proc, resolved, context->rsi);
+            }
+            detail::leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_RENAME:
+        case SAVANXP_SYS_RENAME_NOREPLACE: {
+            if (!detail::try_enter_unlocked_storage(caller, context, out_context, true)) {
+                return true;
+            }
+            int result = sx::negative_error(SAVANXP_ENOMEM);
+            vfs::PathBuffer old_path;
+            vfs::PathBuffer new_path;
+            vfs::PathBuffer resolved_old;
+            vfs::PathBuffer resolved_new;
+            if (old_path != nullptr && new_path != nullptr && resolved_old != nullptr && resolved_new != nullptr) {
+                int bad_path = path_argument(proc, context->rdi, old_path, resolved_old);
+                if (bad_path == 0) {
+                    bad_path = path_argument(proc, context->rsi, new_path, resolved_new);
+                }
+                result = bad_path != 0
+                    ? bad_path
+                    : rename_path(proc, resolved_old, resolved_new, context->rax == SAVANXP_SYS_RENAME);
+            }
+            detail::leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_STAT:
+        case SAVANXP_SYS_STAT_EX:
+        case SAVANXP_SYS_STAT64: {
+            if (!detail::try_enter_unlocked_storage(caller, context, out_context, false)) {
+                return true;
+            }
+            int result = sx::negative_error(SAVANXP_ENOMEM);
+            vfs::PathBuffer path;
+            vfs::PathBuffer resolved;
+            if (path != nullptr && resolved != nullptr) {
+                const int bad_path = path_argument(proc, context->rdi, path, resolved);
+                if (bad_path != 0) {
+                    result = bad_path;
+                } else {
+                    const StatLayout layout = context->rax == SAVANXP_SYS_STAT64 ? StatLayout::wide
+                        : context->rax == SAVANXP_SYS_STAT_EX ? StatLayout::extended
+                        : StatLayout::short_form;
+                    result = stat_path(proc, resolved, context->rsi, layout);
+                }
+            }
+            detail::leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_LSTAT64:
+        case SAVANXP_SYS_READLINK: {
+            if (!detail::try_enter_unlocked_storage(caller, context, out_context, false)) {
+                return true;
+            }
+            int result = sx::negative_error(SAVANXP_ENOMEM);
+            vfs::PathBuffer path;
+            vfs::PathBuffer resolved;
+            if (path != nullptr && resolved != nullptr) {
+                const int bad_path = path_argument(proc, context->rdi, path, resolved);
+                if (bad_path != 0) {
+                    result = bad_path;
+                } else {
+                    result = context->rax == SAVANXP_SYS_LSTAT64
+                        ? lstat_path(proc, resolved, context->rsi, StatLayout::wide)
+                        : readlink_path(proc, resolved, context->rsi, static_cast<size_t>(context->rdx));
+                }
+            }
+            detail::leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_ACCESS: {
+            if (!detail::try_enter_unlocked_storage(caller, context, out_context, false)) {
+                return true;
+            }
+            int result = sx::negative_error(SAVANXP_ENOMEM);
+            vfs::PathBuffer path;
+            vfs::PathBuffer resolved;
+            if (path != nullptr && resolved != nullptr) {
+                const int bad_path = path_argument(proc, context->rdi, path, resolved);
+                result = bad_path != 0 ? bad_path : access_path(proc, resolved, static_cast<uint32_t>(context->rsi));
+            }
+            detail::leave_unlocked_storage();
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
         default:
             return false;
     }
@@ -226,14 +453,6 @@ bool idle_writeback_step() {
     smp::run_without_kernel_lock([](void*) { block::run_writeback_step(); }, nullptr);
     block::finish_writeback_step(command);
     return true;
-}
-
-int path_argument(Process& caller, uint64_t user, char* path, char* resolved) {
-    sx_status status = sx::copy_user_path_from(caller, user, path, vfs::kMaxPathLength);
-    if (status == sx::kStatusOk) {
-        status = resolve_process_path_status(caller, path, resolved, vfs::kMaxPathLength);
-    }
-    return status == sx::kStatusOk ? 0 : sx::negative_error(status);
 }
 
 } // namespace
@@ -413,7 +632,7 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
             // the core halts instead. A batch of serial output goes first, and
             // does not need storage (console::serial_idle_step).
             if (caller.idle && !has_runnable_non_idle() && !console::serial_idle_step() &&
-                (block::waiting_unlocked() || (!idle_writeback_step() && !usb::service()))) {
+                (block::storage_busy() || (!idle_writeback_step() && !usb::service()))) {
                 smp::wait_for_interrupt();
             }
             self.state = State::ready;

@@ -46,22 +46,29 @@ enum class Rank : uint8_t {
     // lists (vm::, slice 5.5b). Taken inside address_space by finish_shootdown
     // and release_mapped_pages, and standalone by reclaim_deferred_views.
     tlb = 5,
+    // Block layer writeback queue, read cache and device registry (block::,
+    // slice 5.6a). Never held across disk I/O or unlocked device waits; may
+    // allocate from heap and log errors via console.
+    block = 6,
     // uACPI's spinlocks (uacpi_kernel_create_spinlock), taken inside kernel.
     // uACPI logs through the console with them held.
-    acpi = 6,
+    acpi = 7,
     // The console and its serial queue (console::), slice 5.3. It feeds the
     // system log and draws through the display driver with it held.
-    console = 7,
+    console = 8,
     // The system log (klog::), slice 5.3.
-    klog = 8,
+    klog = 9,
     // The kernel heap (heap::, operator new), slice 5.3. It takes pages from
     // the allocator below with it held.
-    heap = 9,
+    heap = 10,
     // The physical page allocator (memory::), a leaf (slice 5.3).
-    physical_memory = 10,
+    physical_memory = 11,
+    // CMOS RTC wall-clock cache and timezone rule state (rtc::, slice 5.6a).
+    // Calls timer::monotonic_ns() with it held; never calls into VFS/storage.
+    rtc = 12,
     // The monotonic PM timer state (timer::monotonic_ns), the innermost leaf:
-    // reached from klog, scheduler and unlocked clock syscalls.
-    timer = 11,
+    // reached from klog, scheduler, rtc and unlocked clock syscalls.
+    timer = 13,
     count,
 };
 
@@ -96,6 +103,8 @@ constexpr const char* name(Rank rank) {
             return "address_space";
         case Rank::tlb:
             return "tlb";
+        case Rank::block:
+            return "block";
         case Rank::acpi:
             return "acpi";
         case Rank::console:
@@ -106,6 +115,8 @@ constexpr const char* name(Rank rank) {
             return "heap";
         case Rank::physical_memory:
             return "physical_memory";
+        case Rank::rtc:
+            return "rtc";
         case Rank::timer:
             return "timer";
         case Rank::count:

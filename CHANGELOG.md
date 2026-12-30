@@ -92,6 +92,12 @@ changes not released yet; each released version has its own file in
   `monotonic_ns` now run without taking the big kernel lock (`smp-stats:` reports `unlocked=` and `sched-lock`). Adds
   multi-threaded TSan host test `spinlock-concurrency-test` and SUN race stress scenario `smp-stress`. See
   [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md#the-slices).
+- **Block/RTC locks, non-spinning storage owner gate and BKL-free file/clock syscalls (SMP slice 5.6a):**
+  Adds `Rank::block` (`smp-stats: block-lock`), `Rank::rtc`, and a non-spinning storage ownership gate so SUN and POSIX
+  file I/O, path/metadata mutations (`WRITE_FILE`, `DELETE_PATH`, `RENAME`, `MKDIR`, `STAT*`, `READ`/`WRITE`/`PREAD`/
+  `PWRITE`, `UNLINK`, etc.) and `SXN_SYS_SYSTEM_TIME*` run without taking the big kernel lock (`sxfs3-smoke` BKL
+  `held` 40–48% → 7%, `wait` 20–27% → 0%). Adds `smp-stress` phase 9 and storage-gate host tests. See
+  [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md#the-slices).
 - **Per-process handle tables, per-object/pipe/address-space/TLB locks and BKL-free object/section syscalls (SMP slice 5.5/5.5b):**
   SUN and POSIX `EVENT_SET`/`EVENT_RESET`/`WAIT_ONE`/`WAIT_MANY`, pipe `READ`/`WRITE`, anonymous `SECTION_CREATE`/
   `MAP_VIEW`/`MAP_VIEW_AT`/`UNMAP_VIEW`/`PROTECT_VIEW`, non-file `CLOSE`, SUN `WAIT_ADDRESS` and POSIX

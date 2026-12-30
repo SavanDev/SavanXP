@@ -1400,19 +1400,45 @@ void recheck_parked_threads(uint64_t current_tick, bool honour_deadline) {
         // again from its `syscall`: nothing to complete, only to run it.
         if (thread.wait_reason == process::WaitReason::queue_room) {
             if (block::storage_callers_may_resume()) {
-                thread.wait_reason = process::WaitReason::none;
-                thread.state = process::State::ready;
-                process::detail::reset_time_slice(thread);
+                ScopedSchedulerLock sched_guard;
+                if (thread.state == process::State::blocked_wait &&
+                    thread.wait_reason == process::WaitReason::queue_room) {
+                    thread.wait_reason = process::WaitReason::none;
+                    thread.state = process::State::ready;
+                    process::detail::reset_time_slice(thread);
+                }
             }
             continue;
         }
         // The queue's progress signals nobody: the tick looks, as it does for
         // POSIX's sync.
         if (thread.wait_reason == process::WaitReason::writeback) {
-            const auto completion = block::writeback_completion(thread.wait_ticket);
+            uint64_t ticket = 0;
+            {
+                ScopedSchedulerLock sched_guard;
+                if (thread.state != process::State::blocked_wait ||
+                    thread.wait_reason != process::WaitReason::writeback) {
+                    continue;
+                }
+                ticket = thread.wait_ticket;
+            }
+            const auto completion = block::writeback_completion(ticket);
             if (completion != block::WritebackCompletion::pending) {
-                process::detail::complete_blocked_wait(thread,
-                    completion == block::WritebackCompletion::complete ? 0 : negative_error(SX_EIO));
+                DetachedObjects detached;
+                {
+                    ScopedSchedulerLock sched_guard;
+                    if (thread.state == process::State::blocked_wait &&
+                        thread.wait_reason == process::WaitReason::writeback &&
+                        thread.wait_ticket == ticket) {
+                        clear_wait_state_locked(thread, detached);
+                        thread.context->rax = static_cast<uint64_t>(
+                            completion == block::WritebackCompletion::complete ? 0 : negative_error(SX_EIO));
+                        thread.state = process::State::ready;
+                        process::detail::reset_time_slice(thread);
+                        note_woken(thread);
+                    }
+                }
+                detached.release_all();
             }
             continue;
         }
@@ -2421,10 +2447,15 @@ int complete_blocked_wait(process::Thread& thread, int result) {
 }
 
 int park_for_writeback(process::Thread& self, uint64_t ticket) {
-    clear_wait_state(self);
-    self.wait_reason = process::WaitReason::writeback;
-    self.wait_ticket = ticket;
-    self.state = process::State::blocked_wait;
+    DetachedObjects detached;
+    {
+        ScopedSchedulerLock sched_guard;
+        clear_wait_state_locked(self, detached);
+        self.wait_reason = process::WaitReason::writeback;
+        self.wait_ticket = ticket;
+        self.state = process::State::blocked_wait;
+    }
+    detached.release_all();
     return process::kBlockedResult;
 }
 
@@ -3939,6 +3970,9 @@ Process* create_user_process(const char* path, int argc, const char* const* argv
 }
 
 void finish_context_switch() {
+    if (block::storage_owned_here()) {
+        panic("process: storage owner leaked across kernel leave");
+    }
     Thread* const leaving = this_cpu().leaving;
     if (leaving != nullptr) {
         this_cpu().leaving = nullptr;
@@ -4056,6 +4090,9 @@ void terminate_current(int exit_code) {
 
     // The next thread may be one this exit just woke (a parent in wait4):
     // its pending signals are delivered before it reaches user mode.
+    if (block::storage_owned_here()) {
+        process::detail::leave_unlocked_storage();
+    }
     SavedContext* next = prepare_user_return(choose_next_context(nullptr));
     arch::resume_context(next, this_cpu().current->process->address_space.pml4_physical);
 }
@@ -4308,6 +4345,9 @@ void exit_current_thread(int exit_code) {
         process::detail::release_thread(*this_cpu().retired);
     }
     this_cpu().retired = self;
+    if (block::storage_owned_here()) {
+        process::detail::leave_unlocked_storage();
+    }
     SavedContext* next = prepare_user_return(choose_next_context(nullptr));
     arch::resume_context(next, this_cpu().current->process->address_space.pml4_physical);
 }
@@ -4458,25 +4498,44 @@ void wake_storage_waiters() {
 
 bool wait_for_disk_unlocked(void (*work)(void*), void* context) {
     Thread* const self = this_cpu().current;
-    if (g_keep_lock_for_reads || smp::online_count() <= 1 || self == nullptr || self->process->idle ||
-        !smp::lock_held_for_system_call()) {
+    if (g_keep_lock_for_reads || smp::online_count() <= 1 || self == nullptr || self->process->idle) {
         return false;
     }
-    smp::run_system_call_without_kernel_lock(work, context);
-    // They run once this call gives the lock up; by then the read is over.
-    wake_storage_waiters();
-    return true;
+    if (smp::lock_held_for_system_call()) {
+        smp::run_system_call_without_kernel_lock(work, context);
+        // They run once this call gives the lock up; by then the read is over.
+        wake_storage_waiters();
+        return true;
+    }
+    // Unlocked 5.6 storage syscall: the BKL is already not held and this core
+    // owns the storage gate, so run the device read directly without locks.
+    if (!smp::kernel_locked_here() && block::storage_owned_here()) {
+        work(context);
+        return true;
+    }
+    return false;
 }
 
 // The call starts again from its `int 0x80` or `syscall` (two bytes each)
-// once the read is over. Nothing of it has run, so nothing is undone.
-SavedContext* park_for_storage(Thread& self, SavedContext* context) {
-    context->rip -= 2;
-    clear_wait_state(self);
-    self.wait_reason = WaitReason::storage;
-    self.wake_deadline_ms = 0;
-    self.state = State::blocked_wait;
-    return choose_next_context(context);
+// once storage is free. Re-checks storage_busy() under g_scheduler_lock so a
+// concurrent leave_unlocked_storage() -> wake_storage_waiters() cannot lose
+// this wakeup; returns nullptr if storage became free before parking.
+SavedContext* park_for_storage_if_busy(Thread& self, SavedContext* context) {
+    DetachedObjects detached;
+    bool parked = false;
+    {
+        ScopedSchedulerLock sched_guard;
+        if (block::storage_busy()) {
+            context->rip -= 2;
+            clear_wait_state_locked(self, detached);
+            self.wait_reason = WaitReason::storage;
+            self.wake_deadline_ms = 0;
+            self.state = State::blocked_wait;
+            parked = true;
+        }
+    }
+    detached.release_all();
+    return parked ? choose_next_context(context) : nullptr;
 }
 
 // A call that may reach storage while the writeback queue is past its park
@@ -4490,17 +4549,22 @@ bool must_wait_for_queue_room(const Thread* caller, subsystem::Id id, const Save
 }
 
 SavedContext* park_for_queue_room(Thread& self, SavedContext* context) {
-    context->rip -= 2;
-    clear_wait_state(self);
-    self.wait_reason = WaitReason::queue_room;
-    self.wake_deadline_ms = 0;
-    self.state = State::blocked_wait;
+    DetachedObjects detached;
+    {
+        ScopedSchedulerLock sched_guard;
+        context->rip -= 2;
+        clear_wait_state_locked(self, detached);
+        self.wait_reason = WaitReason::queue_room;
+        self.wake_deadline_ms = 0;
+        self.state = State::blocked_wait;
+    }
+    detached.release_all();
     return choose_next_context(context);
 }
 
-// No code is halfway through storage here: no read owns it, and every other
-// path into it runs to the end under the lock. What was put off while one did
-// runs now.
+// No code is halfway through storage here: no read or unlocked syscall owns
+// it, and every other path into it runs to the end under the gate. What was
+// put off while storage was busy runs now.
 void storage_safe_point() {
     vfs::release_deferred();
     rtc::run_deferred();
@@ -4902,6 +4966,48 @@ bool try_unlocked_close(Process& proc, uint64_t fd, int& result) {
     return true;
 }
 
+bool try_enter_unlocked_storage(Thread& self, SavedContext* context, SavedContext*& out_context,
+                                bool check_queue_room) {
+    for (;;) {
+        if (block::try_acquire_storage_owner()) {
+            break;
+        }
+        if (SavedContext* parked = park_for_storage_if_busy(self, context)) {
+            out_context = parked;
+            return false;
+        }
+    }
+    // We now own storage exclusively; drain deferred VFS releases and trim the
+    // VFS node cache if low. RTC/power deferred work stay on the BKL safe point.
+    vfs::release_deferred();
+    vfs::trim_if_low();
+    if (check_queue_room && block::storage_callers_should_wait()) {
+        leave_unlocked_storage();
+        out_context = park_for_queue_room(self, context);
+        return false;
+    }
+    out_context = context;
+    return true;
+}
+
+void leave_unlocked_storage() {
+    block::release_storage_owner();
+    wake_storage_waiters();
+}
+
+void release_object_with_bkl_if_last(object::Header*& object) {
+    if (object == nullptr || object::release_if_not_last(object)) {
+        return;
+    }
+    if (smp::kernel_locked_here()) {
+        object::release(object);
+        return;
+    }
+    smp::lock_kernel(smp::Door::syscall);
+    object::release(object);
+    smp::unlock_kernel();
+}
+
 } // namespace detail
 
 namespace {
@@ -5026,13 +5132,22 @@ bool try_unlocked_syscall(Thread& caller, subsystem::Id id, SavedContext* contex
             return true;
         }
         case SXN_SYS_READ:
-            return detail::try_unlocked_pipe_read(
-                caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx), context, out_context);
+            if (detail::try_unlocked_pipe_read(
+                    caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx), context, out_context)) {
+                return true;
+            }
+            return detail::try_unlocked_native_file_syscall(caller, context, out_context);
         case SXN_SYS_WRITE:
-            return detail::try_unlocked_pipe_write(
-                caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx), true, context, out_context);
+            if (detail::try_unlocked_pipe_write(
+                    caller, context->rdi, context->rsi, static_cast<size_t>(context->rdx), true, context, out_context)) {
+                return true;
+            }
+            return detail::try_unlocked_native_file_syscall(caller, context, out_context);
         default:
             break;
+    }
+    if (detail::try_unlocked_native_file_syscall(caller, context, out_context)) {
+        return true;
     }
     return subsystem::dispatch_unlocked(id, caller, context, out_context);
 }
@@ -5090,22 +5205,38 @@ SavedContext* handle_syscall(SavedContext* context) {
 
     smp::lock_kernel(smp::Door::syscall);
     smp::tag_lock_hold(static_cast<uint32_t>(id), static_cast<uint32_t>(syscall_number));
-    if (block::waiting_unlocked()) {
-        if (caller != nullptr && !subsystem::runs_without_storage(id, *caller->process, *context)) {
-            return park_for_storage(*caller, context);
+    bool owns_storage = false;
+    if (caller != nullptr && !caller->process->idle &&
+        !subsystem::runs_without_storage(id, *caller->process, *context)) {
+        for (;;) {
+            if (block::try_acquire_storage_owner()) {
+                owns_storage = true;
+                break;
+            }
+            if (SavedContext* parked = park_for_storage_if_busy(*caller, context)) {
+                return parked;
+            }
         }
-    } else {
         storage_safe_point();
         // The one point where no kernel code is halfway through a lookup with
         // an unretained Vnode pointer: published directories are given back
         // here when the tree runs low (docs/roadmaps/open/VFS_ROADMAP.md,
-        // VFS-C). Not while a read owns storage: its lookup may be one.
+        // VFS-C).
         vfs::trim_if_low();
         if (must_wait_for_queue_room(caller, id, *context)) {
+            detail::leave_unlocked_storage();
             return park_for_queue_room(*caller, context);
         }
+    } else if (block::try_acquire_storage_owner()) {
+        storage_safe_point();
+        vfs::trim_if_low();
+        detail::leave_unlocked_storage();
     }
-    return prepare_user_return(finish_user_call(caller, subsystem::dispatch(id, context)));
+    SavedContext* const dispatched = subsystem::dispatch(id, context);
+    if (owns_storage && block::storage_owned_here()) {
+        detail::leave_unlocked_storage();
+    }
+    return prepare_user_return(finish_user_call(caller, dispatched));
 }
 
 SavedContext* handle_invalid_opcode(SavedContext* context) {
@@ -5129,18 +5260,33 @@ SavedContext* handle_invalid_opcode(SavedContext* context) {
             // system call, tagged like one.
             smp::reclassify_lock_hold(smp::Door::syscall);
             smp::tag_lock_hold(static_cast<uint32_t>(proc.subsystem_id), static_cast<uint32_t>(context->rax));
-            if (block::waiting_unlocked()) {
-                if (!subsystem::runs_without_storage(proc.subsystem_id, proc, *context)) {
-                    return park_for_storage(*caller, context);
+            bool owns_storage = false;
+            if (!subsystem::runs_without_storage(proc.subsystem_id, proc, *context)) {
+                for (;;) {
+                    if (block::try_acquire_storage_owner()) {
+                        owns_storage = true;
+                        break;
+                    }
+                    if (SavedContext* parked = park_for_storage_if_busy(*caller, context)) {
+                        return parked;
+                    }
                 }
-            } else {
                 storage_safe_point();
                 vfs::trim_if_low();
                 if (must_wait_for_queue_room(caller, proc.subsystem_id, *context)) {
+                    detail::leave_unlocked_storage();
                     return park_for_queue_room(*caller, context);
                 }
+            } else if (block::try_acquire_storage_owner()) {
+                storage_safe_point();
+                vfs::trim_if_low();
+                detail::leave_unlocked_storage();
             }
-            return prepare_user_return(finish_user_call(caller, trap(context)));
+            SavedContext* const dispatched = trap(context);
+            if (owns_storage && block::storage_owned_here()) {
+                detail::leave_unlocked_storage();
+            }
+            return prepare_user_return(finish_user_call(caller, dispatched));
         }
     }
     // The line the ordinary exception path prints, without CR2, which only a
@@ -5249,10 +5395,11 @@ static SavedContext* schedule_timer_tick(SavedContext* context) {
         // The writeback queue's clock, and its drain of last resort when no
         // core has gone idle for a while.
         block::writeback_tick(current_tick);
-        // Releases and a power-off put off while a read owned storage, when
-        // no system call comes to run them.
-        if (!block::waiting_unlocked()) {
+        // Releases and a power-off put off while storage was busy, when no
+        // system call comes to run them.
+        if (block::try_acquire_storage_owner()) {
             storage_safe_point();
+            process::detail::leave_unlocked_storage();
         }
         // What the IOMMU logged since the last look: faults, mostly.
         iommu::tick(current_tick);
