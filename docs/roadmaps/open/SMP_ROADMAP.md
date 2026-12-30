@@ -882,8 +882,9 @@ must keep the row's guarantee with its own locks.
   violation panics before the lock spins, with `lock order: X taken while
   holding Y`; `panic-lock-order` makes one on purpose and `lock-rank-test`
   holds the rule on the host. Ranked today: `kernel`, `gpu`, `audio`, `input`,
-  `handle_table`, `object`, `scheduler`, `address_space`, `tlb`, `block`,
-  `acpi`, `console`, `klog`, `heap`, `physical_memory`, `rtc` and `timer`.
+  `net`, `handle_table`, `object`, `scheduler`, `address_space`, `tlb`,
+  `block`, `acpi`, `console`, `klog`, `heap`, `physical_memory`, `rtc`,
+  `ioapic` and `timer`.
   SxFS's mutation guard and uACPI's mutexes are not `sync::SpinLock`s yet; the
   header names the slice that ranks each.
 - **New locks spin with `arch::lock_spin_hint()`** ([known traps](#known-traps)),
@@ -1814,12 +1815,12 @@ unretained `Vnode*` is safe.
   `smp-stress`, phase 9 passed with 0 ms lost ticks and `block-lock
   contended=0%`.
 
-**5.7 — drivers. In progress: slices 5.7a (display/GPU + targeted/unlocked
-`poll`) and 5.7b (audio, input and BKL-free GPU/PS/2 IRQs) done (2026-12-30);
-network and NIC IRQs (5.7c) pending.** The bulk of the lines, as the original
-plan said: one lock per device instance, interrupt handlers marked one by one.
-GPU first, because `SXN_SYS_DEVICE_CONTROL` and `SAVANXP_SYS_POLL` were the
-top holders under `spin`; then audio, input and network.
+**5.7 — drivers. Done (2026-12-30): slices 5.7a (display/GPU + targeted/unlocked
+`poll`), 5.7b (audio, input and BKL-free GPU/PS/2 IRQs) and 5.7c (network/NIC,
+BKL-free socket syscalls and lock-free NIC IRQs).** The bulk of the lines, as
+the original plan said: one lock per device instance, interrupt handlers marked
+one by one. GPU first, because `SXN_SYS_DEVICE_CONTROL` and `SAVANXP_SYS_POLL`
+were the top holders under `spin`; then audio, input and network.
 
 - *Display/GPU lock (`Rank::gpu`), BKL-free `/dev/gpu0` control and
   targeted/unlocked `SAVANXP_SYS_POLL` (slice 5.7a).* **Done (2026-12-30).**
@@ -1914,6 +1915,49 @@ top holders under `spin`; then audio, input and network.
   `SXN_SYS_WRITE` (`/dev/audio0`) left the BKL (`audio-lock contended=0%
   wait=0%`) and PS/2 interrupts ran BKL-free (`doors irq=0/0/0`,
   `unlocked_irq=10–14`, `input-lock contended=0% wait=0%`).
+- *Network/NIC (`Rank::net`), IOAPIC leaf lock (`Rank::ioapic`), BKL-free
+  socket syscalls and lock-free NIC IRQs (slice 5.7c).* **Done (2026-12-30).**
+  Eliminates `SXN_SYS_SOCKET_RECVFROM` (the #1 non-idle BKL holder left on the
+  desktop after 5.7b), SUN/POSIX socket operations, `/dev/net0` query ioctls
+  and `rtl8139`/`rtl8168` interrupts from the big kernel lock.
+  Adds `Rank::net` (`g_net_lock` in `kernel/net.cpp`, reported as
+  `smp-stats: net-lock`) between `input` and `handle_table`, plus leaf
+  `Rank::ioapic` (`g_ioapic_lock` in `kernel/ioapic.cpp`) protecting the
+  indexed `IOREGSEL`/`IOWIN` window so level-triggered GSIs on IOAPICs without
+  an EOI register (including QEMU Q35's version `0x11` IOAPIC) run BKL-free.
+  `net::tick()` uses `ScopedTryNetLock` so the BSP tick never stalls on active
+  network work; `wait_for_tick()` and IUD's `proxy_bring_up()` drop `Rank::net`
+  around `smp::wait_for_interrupt()` via `ScopedNetUnlock` (recording true hold
+  time without sleep time); IUD host event signals defer via
+  `net::defer_object_signal()` until right after `Rank::net` releases; and
+  socket readiness (`socket_can_read`/`can_write`/`has_error`/`has_hangup`/
+  `bound`) is published into atomic `Socket::readiness_flags` on lock release so
+  scheduler-locked wait/poll checks never acquire `Rank::net`.
+  Marks `SDF_CLASS_NET` (`rtl8139`) and `rtl8168` IRQs BKL-free (taking
+  `ScopedNetLock` in the handler), tears down `sdf_host`/`virtio_net` state
+  under `Rank::net` before `acquired.unwind()`, and keeps USB `rndis` on the
+  BKL via `Driver::requires_kernel_lock`. Unlocks SUN `SOCKET_CREATE`, `BIND`,
+  `CONNECT`, `STATUS`, `SENDTO`, `RECVFROM`, socket `READ`/`WRITE`/`CLOSE` and
+  `/dev/net0` query `DEVICE_CONTROL`, plus POSIX `SOCKET`, `BIND`, `SETSOCKOPT`,
+  non-blocking `RECVFROM`/`READ`/`WRITE`, ready/non-blocking `POLL` on sockets,
+  socket `CLOSE` and `/dev/net0` query `IOCTL` (also adding missing socket
+  syscalls to `posix_call_avoids_storage()` and `native_call_avoids_storage()`
+  so blocking `SAVANXP_SYS_CONNECT` never holds storage ownership across
+  `smp::wait_for_interrupt()`).
+  Verification: `lock-rank-test` and `spinlock-concurrency-test` (TSan) cover
+  `Rank::net` and `Rank::ioapic`; `smp-stress` adds phase 12 (4 threads × 150
+  concurrent `/dev/net0` queries + SUN UDP socket create/bind/recvfrom/close:
+  600 cycles in 24 ms, `net-lock wait=0% max 371 us`). Measured on 2026-12-30
+  (Ryzen 5 1600, KVM): `./build.sh build` OK; `./build.sh test` +
+  `win32-harness-test` 116 passed + 5 Win32 fixture tests skipped out of 121;
+  4-core KVM `tcp-smoke`, `net-smoke`, `posix-dns`, `https-smoke`,
+  `rndis-smoke`, `iud-rtl8139-unconfined`, `lifecycle-virtio-net --virtio` and
+  `smp-stress` all pass; full `tools/kvm_suite.sh`: 24 of 24 passed (12
+  scenarios × 2 and 4 cores, zero NO BOOTs). In 4-core KVM `https-smoke`,
+  `doors irq=0/0/0` with `unlocked_irq=1795` (window 1) and `314` (window 2),
+  `net-lock` max hold 755–849 µs; in 4-core KVM `taskbar-smoke` and
+  `sxgui-smoke`, `SXN_SYS_SOCKET_RECVFROM` left the BKL completely
+  (`net-lock contended=0% wait=0%`, `doors irq=0/0/0`).
 
 **5.8 — `fork`'s copy outside the lock.** `vm::clone_address_space` copies
 every present page of the parent inside the system call, with the lock held:

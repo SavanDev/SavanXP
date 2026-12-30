@@ -49,6 +49,7 @@
 #include "arch/x86/io.hpp"
 #include "kernel/console.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/net.hpp"
 #include "kernel/pnp.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/physical_memory.hpp"
@@ -520,6 +521,7 @@ void poll_receive() {
 }
 
 void irq_handler() {
+    net::ScopedNetLock guard;
     g_irq_count = g_irq_count + 1;
     if (g_irq_count == 1) {
         console::write("rtl8168: first INTx received through the IOAPIC\n");
@@ -760,7 +762,8 @@ bool probe() {
     if (g_pci_device.bus == 0) {
         uint32_t gsi = 0;
         const uint8_t vector = uacpi_glue::route_pci_intx(
-            g_pci_device.bus, g_pci_device.slot, g_pci_device.function, &irq_handler, &gsi);
+            g_pci_device.bus, g_pci_device.slot, g_pci_device.function, &irq_handler, &gsi,
+            /*requires_kernel_lock=*/false);
         g_irq_routed = vector != 0;
         // A record for now: the handler is already chained, and there is no
         // way yet to take it back if the line was refused.

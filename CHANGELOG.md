@@ -92,6 +92,11 @@ changes not released yet; each released version has its own file in
   `monotonic_ns` now run without taking the big kernel lock (`smp-stats:` reports `unlocked=` and `sched-lock`). Adds
   multi-threaded TSan host test `spinlock-concurrency-test` and SUN race stress scenario `smp-stress`. See
   [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md#the-slices).
+- **Network/NIC lock, BKL-free socket syscalls and lock-free NIC IRQs (SMP slice 5.7c):**
+  Adds `Rank::net` (`smp-stats: net-lock`) and leaf `Rank::ioapic`, moving `rtl8139`/`rtl8168` IRQs, SUN socket
+  syscalls (`SOCKET_CREATE`..`RECVFROM`, `READ`/`WRITE`/`CLOSE`), POSIX `SOCKET`/`BIND`/`SETSOCKOPT`/non-blocking
+  socket I/O/`POLL`/`CLOSE` and `/dev/net0` query ioctls off the big kernel lock while keeping USB RNDIS on the BKL
+  (`smp-stress` phase 12). See [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md#the-slices).
 - **Audio/input locks, BKL-free `/dev/audio0` & input syscalls, and lock-free GPU/PS/2 IRQs (SMP slice 5.7b):**
   Adds `Rank::audio` (`smp-stats: audio-lock`), `Rank::input` (`smp-stats: input-lock`), and per-vector BKL-free IRQ
   dispatch (`smp-stats: unlocked_irq=`), moving `virtio_gpu` MSI-X/INTx and PS/2 IRQ1/IRQ12 plus SUN/POSIX `/dev/audio0`,

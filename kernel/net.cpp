@@ -9,10 +9,12 @@
 #include "arch/cpu.hpp"
 #include "kernel/console.hpp"
 #include "kernel/device.hpp"
+#include "kernel/lock_rank.hpp"
 #include "kernel/nic.hpp"
 #include "kernel/object.hpp"
 #include "kernel/process.hpp"
 #include "kernel/smp.hpp"
+#include "kernel/spinlock.hpp"
 #include "kernel/string.hpp"
 #include "kernel/timer.hpp"
 
@@ -112,6 +114,9 @@ struct Socket {
     // entro.
     uint32_t recv_timeout_ms;
     uint32_t send_timeout_ms;
+    // Lock-free readiness snapshot published whenever Rank::net releases so
+    // scheduler-locked wait/poll checks never need to acquire Rank::net.
+    uint32_t readiness_flags;
     TcpRange out_of_order[kTcpOutOfOrderSlots];
     size_t packet_queue_head;
     size_t packet_queue_size;
@@ -135,6 +140,118 @@ constexpr uint8_t kIpProtocolUdp = 17;
 constexpr uint8_t kIpProtocolTcp = 6;
 constexpr uint16_t kPingIdentifier = 0x5358;
 constexpr size_t kMaxSockets = 32;
+constexpr uint32_t kSocketReadyRead = 1u << 0;
+constexpr uint32_t kSocketReadyWrite = 1u << 1;
+constexpr uint32_t kSocketReadyError = 1u << 2;
+constexpr uint32_t kSocketReadyHangup = 1u << 3;
+constexpr uint32_t kSocketReadyBound = 1u << 4;
+
+// Serializes the network stack, NIC dispatcher and NIC drivers (slice 5.7c).
+constinit sync::SpinLock g_net_lock{lock_rank::Rank::net};
+
+struct NetLockStats {
+    uint64_t acquisitions = 0;
+    uint64_t contended = 0;
+    uint64_t wait_cycles = 0;
+    uint64_t wait_max = 0;
+    uint64_t hold_cycles = 0;
+    uint64_t hold_max = 0;
+};
+
+NetLockStats g_net_lock_stats = {};
+uint64_t g_net_lock_acquired_tsc = 0;
+uint32_t g_active_socket_mask = 0;
+
+constexpr size_t kMaxDeferredNetSignals = 8;
+object::Header* g_deferred_net_signals[kMaxDeferredNetSignals] = {};
+size_t g_deferred_net_signal_count = 0;
+
+void record_net_acquire(bool waited, uint64_t wait_cycles) {
+    __atomic_fetch_add(&g_net_lock_stats.acquisitions, 1u, __ATOMIC_RELAXED);
+    if (!waited) {
+        return;
+    }
+    __atomic_fetch_add(&g_net_lock_stats.contended, 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_net_lock_stats.wait_cycles, wait_cycles, __ATOMIC_RELAXED);
+    uint64_t current = __atomic_load_n(&g_net_lock_stats.wait_max, __ATOMIC_RELAXED);
+    while (wait_cycles > current &&
+           !__atomic_compare_exchange_n(
+               &g_net_lock_stats.wait_max, &current, wait_cycles, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    }
+}
+
+void record_net_release(uint64_t hold_cycles) {
+    __atomic_fetch_add(&g_net_lock_stats.hold_cycles, hold_cycles, __ATOMIC_RELAXED);
+    uint64_t current = __atomic_load_n(&g_net_lock_stats.hold_max, __ATOMIC_RELAXED);
+    while (hold_cycles > current &&
+           !__atomic_compare_exchange_n(
+               &g_net_lock_stats.hold_max, &current, hold_cycles, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    }
+}
+
+struct DeferredNetSignalBatch {
+    object::Header* objects[kMaxDeferredNetSignals] = {};
+    size_t count = 0;
+
+    void take_locked() {
+        count = g_deferred_net_signal_count;
+        for (size_t i = 0; i < count; ++i) {
+            objects[i] = g_deferred_net_signals[i];
+            g_deferred_net_signals[i] = nullptr;
+        }
+        g_deferred_net_signal_count = 0;
+    }
+
+    void dispatch_unlocked() {
+        for (size_t i = 0; i < count; ++i) {
+            object::Header* header = objects[i];
+            objects[i] = nullptr;
+            if (header == nullptr) {
+                continue;
+            }
+            if (object::EventObject* event = object::as_event(header)) {
+                object::set_event(event);
+            }
+            process::notify_object_signal(header);
+            object::release(header);
+        }
+        count = 0;
+    }
+};
+
+uint32_t compute_socket_readiness(const net::Socket& socket) {
+    if (!socket.in_use) {
+        return 0;
+    }
+    uint32_t flags = 0;
+    const bool has_error = socket.aborted || socket.route_error != 0;
+    if (has_error) {
+        flags |= kSocketReadyRead | kSocketReadyWrite | kSocketReadyError;
+    } else if (socket.type == SAVANXP_SOCK_DGRAM) {
+        if (socket.packet_queue_size != 0) {
+            flags |= kSocketReadyRead;
+        }
+        if (!socket.route_pending) {
+            flags |= kSocketReadyWrite;
+        }
+    } else if (socket.type == SAVANXP_SOCK_STREAM) {
+        if (socket.rx_size != 0 || socket.fin_received) {
+            flags |= kSocketReadyRead;
+        }
+        if (socket.connected && !socket.fin_received && !socket.tx_pending) {
+            flags |= kSocketReadyWrite;
+        }
+    }
+    if (socket.type == SAVANXP_SOCK_STREAM && socket.fin_received) {
+        flags |= kSocketReadyHangup;
+    }
+    if (socket.bound) {
+        flags |= kSocketReadyBound;
+    }
+    return flags;
+}
+
+void sync_active_socket_readiness();
 constexpr uint16_t kEphemeralPortStart = 49152;
 constexpr uint16_t kEphemeralPortEnd = 65535;
 // LAN/slirp retransmission: exponential backoff and six retries give about
@@ -332,6 +449,7 @@ void set_status(uint32_t status) {
 bool resolve_arp(uint32_t target_ip, uint32_t timeout_ms, uint8_t out_mac[6]);
 int prepare_route(net::Socket& socket, uint32_t destination_ip, uint8_t out_mac[6]);
 int prepare_interface();
+void interface_lost_locked();
 
 void net_log(const char* format, ...) {
     if (!kLogNet) {
@@ -467,6 +585,7 @@ bool transport_checksum_valid(uint32_t source_ip, uint32_t destination_ip, uint8
 // sibling asked it to end (process::current_thread_must_stop). The loops
 // below return -EINTR then, which nobody in user mode ever sees.
 bool wait_for_tick() {
+    net::ScopedNetUnlock unlock_guard;
     smp::wait_for_interrupt();
     return process::current_thread_must_stop();
 }
@@ -1237,7 +1356,7 @@ void dhcp_tick() {
     }
     const uint64_t now = monotonic_ms();
     if (g_up && now >= g_dhcp.expires_ms) {
-        net::interface_lost();
+        interface_lost_locked();
     }
     if (g_dhcp.phase == DhcpPhase::idle ||
         (g_dhcp.phase == DhcpPhase::requesting && now >= g_dhcp.offer_deadline_ms)) {
@@ -1283,7 +1402,7 @@ void handle_dhcp(const uint8_t* data, size_t length) {
         return;
     }
     if (reply.type == dhcp::Type::nak) {
-        net::interface_lost();
+        interface_lost_locked();
         return;
     }
     if (reply.type != dhcp::Type::ack || lease.address != g_dhcp.lease.address ||
@@ -1868,6 +1987,7 @@ int prepare_route(net::Socket& socket, uint32_t destination_ip, uint8_t out_mac[
 
 
 int net_ioctl(uint64_t request, uint64_t argument, uint32_t granted_access) {
+    net::ScopedNetLock guard;
     if (request != NET_IOC_GET_INFO && request != NET_IOC_GET_TCP_STATS &&
         request != NET_IOC_GET_TCP_LIFETIMES && request != NET_IOC_GET_DNS && (granted_access & object::access_write) == 0) {
         return negative_error(SX_EACCES);
@@ -2021,16 +2141,207 @@ int net_ioctl(uint64_t request, uint64_t argument, uint32_t granted_access) {
     }
 }
 
+void sync_active_socket_readiness() {
+    uint32_t mask = g_active_socket_mask;
+    uint32_t next_mask = 0;
+    while (mask != 0) {
+        const uint32_t bit_index = static_cast<uint32_t>(__builtin_ctz(mask));
+        mask &= mask - 1u;
+        net::Socket& socket = g_sockets[bit_index];
+        const uint32_t flags = compute_socket_readiness(socket);
+        __atomic_store_n(&socket.readiness_flags, flags, __ATOMIC_RELEASE);
+        if (socket.in_use) {
+            next_mask |= (1u << bit_index);
+        }
+    }
+    g_active_socket_mask = next_mask;
+}
+
+void mark_socket_active(const net::Socket* socket) {
+    if (socket == nullptr) {
+        return;
+    }
+    const ptrdiff_t index = socket - g_sockets;
+    if (index >= 0 && static_cast<size_t>(index) < kMaxSockets) {
+        g_active_socket_mask |= (1u << static_cast<uint32_t>(index));
+    }
+}
+
+void interface_lost_locked() {
+    g_up = false;
+    if (uses_dhcp()) {
+        g_ipv4 = g_mask = g_gateway = g_dns = 0;
+    } else {
+        g_ipv4 = kStaticIpv4;
+        g_mask = kStaticMask;
+        g_gateway = kStaticGateway;
+        g_dns = kStaticDns;
+    }
+    g_dhcp = {};
+    flush_arp_cache();
+    nic::discard_transmit();
+    g_tcp_reorder.in_use = false;
+    for (auto& socket : g_sockets) {
+        if (!socket.in_use) {
+            continue;
+        }
+        socket.route_pending = false;
+        socket.route_error = 0;
+        socket.packet_queue_head = 0;
+        socket.packet_queue_size = 0;
+        if (socket.type == SAVANXP_SOCK_STREAM && socket.tcp_state != net::TcpState::closed) {
+            tcp_abort(socket, SAVANXP_NET_STATUS_TCP_RESET);
+        }
+    }
+    set_status(nic::present() ? SAVANXP_NET_STATUS_IDLE : SAVANXP_NET_STATUS_NO_DEVICE);
+}
+
+int bind_ipv4_locked(net::Socket* socket, const savanxp_sockaddr_in& address);
+int connect_ipv4_locked(net::Socket* socket, uint32_t ipv4, uint16_t port, uint32_t timeout_ms, bool nonblocking);
+int socket_status_locked(const net::Socket* socket);
+int sendto_ipv4_locked(net::Socket* socket, uint64_t user_buffer, size_t count, const savanxp_sockaddr_in& address);
+int recvfrom_ipv4_locked(net::Socket* socket, uint64_t user_buffer, size_t count,
+                         savanxp_sockaddr_in* peer, uint32_t timeout_ms, bool nonblocking,
+                         size_t* packet_size = nullptr);
+int read_socket_bytes_locked(net::Socket* socket, uint8_t* output, size_t count, bool nonblocking);
+int read_socket_locked(net::Socket* socket, uint64_t user_buffer, size_t count, bool nonblocking);
+int write_socket_locked(net::Socket* socket, uint64_t user_buffer, size_t count, bool nonblocking);
+
 } // namespace
 
 namespace net {
 
-int read_socket_bytes(Socket* socket, uint8_t* output, size_t count, bool nonblocking);
-int read_socket(Socket* socket, uint64_t user_buffer, size_t count, bool nonblocking);
-int write_socket(Socket* socket, uint64_t user_buffer, size_t count, bool nonblocking);
+ScopedNetLock::ScopedNetLock() : start_(0) {
+    const uint64_t before = arch::read_timestamp_counter();
+    const bool waited = sync::acquire(g_net_lock);
+    const uint64_t now = arch::read_timestamp_counter();
+    g_net_lock_acquired_tsc = now;
+    start_ = now;
+    record_net_acquire(waited, waited ? (now - before) : 0);
+}
+
+ScopedNetLock::~ScopedNetLock() {
+    sync_active_socket_readiness();
+    DeferredNetSignalBatch batch;
+    batch.take_locked();
+    const uint64_t hold = arch::read_timestamp_counter() - g_net_lock_acquired_tsc;
+    record_net_release(hold);
+    sync::release(g_net_lock);
+    batch.dispatch_unlocked();
+}
+
+ScopedTryNetLock::ScopedTryNetLock() : start_(0), acquired_(false) {
+    if (!sync::try_acquire(g_net_lock)) {
+        return;
+    }
+    acquired_ = true;
+    const uint64_t now = arch::read_timestamp_counter();
+    g_net_lock_acquired_tsc = now;
+    start_ = now;
+    record_net_acquire(false, 0);
+}
+
+ScopedTryNetLock::~ScopedTryNetLock() {
+    if (!acquired_) {
+        return;
+    }
+    sync_active_socket_readiness();
+    DeferredNetSignalBatch batch;
+    batch.take_locked();
+    const uint64_t hold = arch::read_timestamp_counter() - g_net_lock_acquired_tsc;
+    record_net_release(hold);
+    sync::release(g_net_lock);
+    batch.dispatch_unlocked();
+}
+
+ScopedNetUnlock::ScopedNetUnlock() : was_held_(lock_rank::is_held_here(lock_rank::Rank::net)) {
+    if (!was_held_) {
+        return;
+    }
+    sync_active_socket_readiness();
+    DeferredNetSignalBatch batch;
+    batch.take_locked();
+    const uint64_t hold = arch::read_timestamp_counter() - g_net_lock_acquired_tsc;
+    record_net_release(hold);
+    sync::release(g_net_lock);
+    batch.dispatch_unlocked();
+}
+
+ScopedNetUnlock::~ScopedNetUnlock() {
+    if (!was_held_) {
+        return;
+    }
+    const uint64_t before = arch::read_timestamp_counter();
+    const bool waited = sync::acquire(g_net_lock);
+    const uint64_t now = arch::read_timestamp_counter();
+    g_net_lock_acquired_tsc = now;
+    record_net_acquire(waited, waited ? (now - before) : 0);
+}
+
+void defer_object_signal(object::Header* header) {
+    if (header == nullptr) {
+        return;
+    }
+    if (!lock_rank::is_held_here(lock_rank::Rank::net)) {
+        if (object::EventObject* event = object::as_event(header)) {
+            object::set_event(event);
+        }
+        process::notify_object_signal(header);
+        return;
+    }
+    for (size_t i = 0; i < g_deferred_net_signal_count; ++i) {
+        if (g_deferred_net_signals[i] == header) {
+            return;
+        }
+    }
+    if (g_deferred_net_signal_count < kMaxDeferredNetSignals) {
+        object::retain(header);
+        g_deferred_net_signals[g_deferred_net_signal_count++] = header;
+    }
+}
+
+void report_net_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz) {
+    const uint64_t acq = __atomic_exchange_n(&g_net_lock_stats.acquisitions, 0u, __ATOMIC_RELAXED);
+    const uint64_t cont = __atomic_exchange_n(&g_net_lock_stats.contended, 0u, __ATOMIC_RELAXED);
+    const uint64_t wait_c = __atomic_exchange_n(&g_net_lock_stats.wait_cycles, 0u, __ATOMIC_RELAXED);
+    const uint64_t wait_m = __atomic_exchange_n(&g_net_lock_stats.wait_max, 0u, __ATOMIC_RELAXED);
+    const uint64_t hold_c = __atomic_exchange_n(&g_net_lock_stats.hold_cycles, 0u, __ATOMIC_RELAXED);
+    const uint64_t hold_m = __atomic_exchange_n(&g_net_lock_stats.hold_max, 0u, __ATOMIC_RELAXED);
+    if (window_cycles == 0 || tsc_khz == 0 || core_count <= 1 || acq == 0) {
+        return;
+    }
+    auto to_us = [tsc_khz](uint64_t cycles) { return (cycles * 1000ull) / tsc_khz; };
+    const uint64_t core_cycles = window_cycles * core_count;
+    console::printf(
+        "smp-stats: net-lock acq=%llu contended=%llu%% wait=%llu%% (max %llu us) "
+        "held=%llu%% (max %llu us)\n",
+        (unsigned long long)acq,
+        (unsigned long long)((cont * 100ull) / acq),
+        (unsigned long long)(core_cycles != 0 ? (wait_c * 100ull) / core_cycles : 0),
+        (unsigned long long)to_us(wait_m),
+        (unsigned long long)((hold_c * 100ull) / window_cycles),
+        (unsigned long long)to_us(hold_m));
+}
+
+bool is_net_device(const device::Device* dev) {
+    return dev == &g_device;
+}
+
+bool ioctl_unlocked_eligible(uint64_t request) {
+    switch (request) {
+        case NET_IOC_GET_INFO:
+        case NET_IOC_GET_TCP_STATS:
+        case NET_IOC_GET_TCP_LIFETIMES:
+        case NET_IOC_GET_DNS:
+            return true;
+        default:
+            return false;
+    }
+}
 
 int create_socket(uint32_t domain, uint32_t type, uint32_t protocol, Socket*& out_socket,
                   bool asynchronous) {
+    ScopedNetLock guard;
     out_socket = nullptr;
     if (domain != SAVANXP_AF_INET) {
         return negative_error(SX_EINVAL);
@@ -2075,14 +2386,17 @@ int create_socket(uint32_t domain, uint32_t type, uint32_t protocol, Socket*& ou
     slot->type = type;
     slot->protocol = type == SAVANXP_SOCK_STREAM ? SAVANXP_IPPROTO_TCP : SAVANXP_IPPROTO_UDP;
     slot->tcp_state = net::TcpState::closed;
+    mark_socket_active(slot);
     out_socket = slot;
     return 0;
 }
 
 void close_socket(Socket* socket) {
+    ScopedNetLock guard;
     if (socket == nullptr || !socket->in_use) {
         return;
     }
+    mark_socket_active(socket);
     if (socket->type == SAVANXP_SOCK_STREAM && socket->connected && !socket->aborted) {
         // Final handle release detaches the protocol state. Preserve accepted
         // data until acknowledged before putting FIN in its single send slot.
@@ -2098,6 +2412,7 @@ void close_socket(Socket* socket) {
 }
 
 int bind_socket(Socket* socket, uint64_t user_address) {
+    ScopedNetLock guard;
     if (socket == nullptr || !socket->in_use) {
         return negative_error(SX_EBADF);
     }
@@ -2109,10 +2424,242 @@ int bind_socket(Socket* socket, uint64_t user_address) {
     if (!process::copy_from_user(&address, user_address, sizeof(address))) {
         return negative_error(SX_EINVAL);
     }
-    return bind_ipv4(socket, address);
+    return bind_ipv4_locked(socket, address);
 }
 
 int bind_ipv4(Socket* socket, const savanxp_sockaddr_in& address) {
+    ScopedNetLock guard;
+    return bind_ipv4_locked(socket, address);
+}
+
+int connect_socket(Socket* socket, uint64_t user_address, uint32_t timeout_ms, bool nonblocking) {
+    ScopedNetLock guard;
+    if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_STREAM || socket->protocol != SAVANXP_IPPROTO_TCP) {
+        return negative_error(SX_EBADF);
+    }
+    if (user_address == 0 || !process::validate_user_range(user_address, sizeof(savanxp_sockaddr_in), false)) {
+        return negative_error(SX_EINVAL);
+    }
+    savanxp_sockaddr_in address = {};
+    if (!process::copy_from_user(&address, user_address, sizeof(address))) {
+        return negative_error(SX_EINVAL);
+    }
+    return connect_ipv4_locked(socket, address.ipv4, address.port, timeout_ms, nonblocking);
+}
+
+int connect_ipv4(Socket* socket, uint32_t ipv4, uint16_t port, uint32_t timeout_ms, bool nonblocking) {
+    ScopedNetLock guard;
+    return connect_ipv4_locked(socket, ipv4, port, timeout_ms, nonblocking);
+}
+
+int socket_status(const Socket* socket) {
+    ScopedNetLock guard;
+    return socket_status_locked(socket);
+}
+
+bool socket_local_endpoint(const Socket* socket, savanxp_sockaddr_in& endpoint) {
+    ScopedNetLock guard;
+    if (socket == nullptr || !socket->in_use) return false;
+    endpoint = {};
+    endpoint.port = socket->bound ? socket->local_port : 0;
+    // A stream that reached for a peer has the interface's address as its
+    // source; a datagram socket keeps the address it was bound to.
+    const bool reached = socket->type == SAVANXP_SOCK_STREAM &&
+        (socket->connected || socket->tcp_state != TcpState::closed);
+    endpoint.ipv4 = reached ? g_ipv4 : socket->bound_ip;
+    return true;
+}
+
+bool socket_remote_endpoint(const Socket* socket, savanxp_sockaddr_in& endpoint) {
+    ScopedNetLock guard;
+    if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_STREAM || !socket->connected) {
+        return false;
+    }
+    endpoint = {};
+    endpoint.ipv4 = socket->remote_ip;
+    endpoint.port = socket->remote_port;
+    return true;
+}
+
+int sendto_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t user_address, bool nonblocking) {
+    ScopedNetLock guard;
+    // A TCP send on an already connected stream has no destination argument.
+    if (socket != nullptr && socket->in_use && socket->type == SAVANXP_SOCK_STREAM) {
+        if (user_address != 0) {
+            return negative_error(SX_EINVAL);
+        }
+        return write_socket_locked(socket, user_buffer, count, nonblocking);
+    }
+
+    if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_DGRAM || socket->protocol != SAVANXP_IPPROTO_UDP || count == 0 || count > kMaxUdpPayload) {
+        return count == 0 ? 0 : negative_error(SX_EINVAL);
+    }
+    if (user_address == 0 || !process::validate_user_range(user_address, sizeof(savanxp_sockaddr_in), false) ||
+        !process::validate_user_range(user_buffer, count, false)) {
+        return negative_error(SX_EINVAL);
+    }
+    savanxp_sockaddr_in address = {};
+    if (!process::copy_from_user(&address, user_address, sizeof(address))) {
+        return negative_error(SX_EINVAL);
+    }
+    return sendto_ipv4_locked(socket, user_buffer, count, address);
+}
+
+int sendto_ipv4(Socket* socket, uint64_t user_buffer, size_t count,
+                const savanxp_sockaddr_in& address) {
+    ScopedNetLock guard;
+    return sendto_ipv4_locked(socket, user_buffer, count, address);
+}
+
+int recvfrom_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t user_address, uint32_t timeout_ms, bool nonblocking) {
+    ScopedNetLock guard;
+    if (socket && socket->type == SAVANXP_SOCK_DGRAM && socket->route_error) {
+        return socket->route_error;
+    }
+    // A connected TCP stream uses the same receive deadline as read().
+    if (socket != nullptr && socket->in_use && socket->type == SAVANXP_SOCK_STREAM) {
+        const int received = read_socket_locked(socket, user_buffer, count, nonblocking);
+        if (received >= 0 && user_address != 0) {
+            if (!process::validate_user_range(user_address, sizeof(savanxp_sockaddr_in), true)) {
+                return negative_error(SX_EINVAL);
+            }
+            savanxp_sockaddr_in address = {};
+            address.ipv4 = socket->remote_ip;
+            address.port = socket->remote_port;
+            if (!process::copy_to_user(user_address, &address, sizeof(address))) {
+                return negative_error(SX_EINVAL);
+            }
+        }
+        return received;
+    }
+
+    if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_DGRAM || socket->protocol != SAVANXP_IPPROTO_UDP || count == 0 || !process::validate_user_range(user_buffer, count, true)) {
+        return negative_error(SX_EINVAL);
+    }
+    if (user_address != 0 && !process::validate_user_range(user_address, sizeof(savanxp_sockaddr_in), true)) {
+        return negative_error(SX_EINVAL);
+    }
+    savanxp_sockaddr_in peer = {};
+    const int result = recvfrom_ipv4_locked(socket, user_buffer, count, user_address ? &peer : nullptr,
+                                            timeout_ms, nonblocking);
+    if (result >= 0 && user_address && !process::copy_to_user(user_address, &peer, sizeof(peer))) {
+        return negative_error(SX_EINVAL);
+    }
+    return result;
+}
+
+int recvfrom_ipv4(Socket* socket, uint64_t user_buffer, size_t count,
+                  savanxp_sockaddr_in* peer, uint32_t timeout_ms, bool nonblocking,
+                  size_t* packet_size) {
+    ScopedNetLock guard;
+    return recvfrom_ipv4_locked(socket, user_buffer, count, peer, timeout_ms, nonblocking, packet_size);
+}
+
+int read_socket_bytes(Socket* socket, uint8_t* output, size_t count, bool nonblocking) {
+    ScopedNetLock guard;
+    return read_socket_bytes_locked(socket, output, count, nonblocking);
+}
+
+int read_socket(Socket* socket, uint64_t user_buffer, size_t count, bool nonblocking) {
+    ScopedNetLock guard;
+    return read_socket_locked(socket, user_buffer, count, nonblocking);
+}
+
+int write_socket(Socket* socket, uint64_t user_buffer, size_t count, bool nonblocking) {
+    ScopedNetLock guard;
+    return write_socket_locked(socket, user_buffer, count, nonblocking);
+}
+
+int set_socket_option(Socket* socket, uint32_t option, uint64_t value) {
+    ScopedNetLock guard;
+    if (socket == nullptr || !socket->in_use) {
+        return negative_error(SX_EBADF);
+    }
+    if (value > 0xffffffffull) {
+        return negative_error(SX_EINVAL);
+    }
+    switch (option) {
+        case SAVANXP_SO_RCVTIMEO:
+            __atomic_store_n(&socket->recv_timeout_ms, static_cast<uint32_t>(value), __ATOMIC_RELEASE);
+            return 0;
+        case SAVANXP_SO_SNDTIMEO:
+            socket->send_timeout_ms = static_cast<uint32_t>(value);
+            return 0;
+        default:
+            return negative_error(SX_ENOSYS);
+    }
+}
+
+uint32_t socket_recv_timeout_ms(const Socket* socket) {
+    return socket != nullptr ? __atomic_load_n(&socket->recv_timeout_ms, __ATOMIC_ACQUIRE) : 0;
+}
+
+bool socket_can_read(const Socket* socket) {
+    return socket != nullptr && (__atomic_load_n(&socket->readiness_flags, __ATOMIC_ACQUIRE) & kSocketReadyRead) != 0;
+}
+
+bool socket_can_write(const Socket* socket) {
+    return socket != nullptr && (__atomic_load_n(&socket->readiness_flags, __ATOMIC_ACQUIRE) & kSocketReadyWrite) != 0;
+}
+
+bool socket_bound(const Socket* socket) {
+    return socket != nullptr && (__atomic_load_n(&socket->readiness_flags, __ATOMIC_ACQUIRE) & kSocketReadyBound) != 0;
+}
+
+bool socket_has_error(const Socket* socket) {
+    return socket != nullptr && (__atomic_load_n(&socket->readiness_flags, __ATOMIC_ACQUIRE) & kSocketReadyError) != 0;
+}
+
+bool socket_has_hangup(const Socket* socket) {
+    return socket != nullptr && (__atomic_load_n(&socket->readiness_flags, __ATOMIC_ACQUIRE) & kSocketReadyHangup) != 0;
+}
+
+void initialize() {
+    ScopedNetLock guard;
+    memset(g_sockets, 0, sizeof(g_sockets));
+    g_active_socket_mask = 0;
+    g_device.ioctl = net_ioctl;
+    g_ready = device::register_node("/dev/net0", &g_device, true);
+
+    if (uses_dhcp()) {
+        g_ipv4 = g_mask = g_gateway = g_dns = 0;
+    }
+    // The selected NIC delivers frames and reports driver failures through these callbacks.
+    nic::attach(kNicEvents);
+    set_status(nic::present() ? SAVANXP_NET_STATUS_IDLE : SAVANXP_NET_STATUS_NO_DEVICE);
+}
+
+void interface_lost() {
+    ScopedNetLock guard;
+    interface_lost_locked();
+}
+
+bool ready() {
+    return __atomic_load_n(&g_up, __ATOMIC_ACQUIRE);
+}
+
+bool present() {
+    return nic::present();
+}
+
+void poll() {
+    ScopedNetLock guard;
+    net_pump();
+}
+
+void tick() {
+    ScopedTryNetLock guard;
+    if (!guard.acquired()) {
+        return;
+    }
+    net_pump(true);
+}
+
+} // namespace net
+
+namespace {
+
+int bind_ipv4_locked(net::Socket* socket, const savanxp_sockaddr_in& address) {
     if (socket == nullptr || !socket->in_use) {
         return negative_error(SX_EBADF);
     }
@@ -2124,21 +2671,7 @@ int bind_ipv4(Socket* socket, const savanxp_sockaddr_in& address) {
     return result;
 }
 
-int connect_socket(Socket* socket, uint64_t user_address, uint32_t timeout_ms, bool nonblocking) {
-    if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_STREAM || socket->protocol != SAVANXP_IPPROTO_TCP) {
-        return negative_error(SX_EBADF);
-    }
-    if (user_address == 0 || !process::validate_user_range(user_address, sizeof(savanxp_sockaddr_in), false)) {
-        return negative_error(SX_EINVAL);
-    }
-    savanxp_sockaddr_in address = {};
-    if (!process::copy_from_user(&address, user_address, sizeof(address))) {
-        return negative_error(SX_EINVAL);
-    }
-    return connect_ipv4(socket, address.ipv4, address.port, timeout_ms, nonblocking);
-}
-
-int connect_ipv4(Socket* socket, uint32_t ipv4, uint16_t port, uint32_t timeout_ms, bool nonblocking) {
+int connect_ipv4_locked(net::Socket* socket, uint32_t ipv4, uint16_t port, uint32_t timeout_ms, bool nonblocking) {
     if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_STREAM || socket->protocol != SAVANXP_IPPROTO_TCP) {
         return negative_error(SX_EBADF);
     }
@@ -2187,7 +2720,7 @@ int connect_ipv4(Socket* socket, uint32_t ipv4, uint16_t port, uint32_t timeout_
         return tcp_abort_error(*socket);
     }
 
-    if (nonblocking) return socket_status(socket);
+    if (nonblocking) return socket_status_locked(socket);
 
     const uint32_t effective_timeout = timeout_ms != 0 ? timeout_ms : 3000u;
     const uint64_t start_ms = monotonic_ms();
@@ -2211,67 +2744,22 @@ int connect_ipv4(Socket* socket, uint32_t ipv4, uint16_t port, uint32_t timeout_
     return 0;
 }
 
-int socket_status(const Socket* socket) {
+int socket_status_locked(const net::Socket* socket) {
     if (socket == nullptr || !socket->in_use) return negative_error(SX_EBADF);
     if (socket->aborted) return tcp_abort_error(*socket);
     if (socket->route_error) {
         return socket->route_error;
     }
     if (socket->connected) return 0;
-    if (socket->tcp_state == TcpState::syn_sent) return negative_error(SX_EAGAIN);
+    if (socket->tcp_state == net::TcpState::syn_sent) return negative_error(SX_EAGAIN);
     return negative_error(SX_EINVAL);
 }
 
-bool socket_local_endpoint(const Socket* socket, savanxp_sockaddr_in& endpoint) {
-    if (socket == nullptr || !socket->in_use) return false;
-    endpoint = {};
-    endpoint.port = socket->bound ? socket->local_port : 0;
-    // A stream that reached for a peer has the interface's address as its
-    // source; a datagram socket keeps the address it was bound to.
-    const bool reached = socket->type == SAVANXP_SOCK_STREAM &&
-        (socket->connected || socket->tcp_state != TcpState::closed);
-    endpoint.ipv4 = reached ? g_ipv4 : socket->bound_ip;
-    return true;
-}
-
-bool socket_remote_endpoint(const Socket* socket, savanxp_sockaddr_in& endpoint) {
-    if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_STREAM || !socket->connected) {
-        return false;
-    }
-    endpoint = {};
-    endpoint.ipv4 = socket->remote_ip;
-    endpoint.port = socket->remote_port;
-    return true;
-}
-
-int sendto_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t user_address, bool nonblocking) {
-    // A TCP send on an already connected stream has no destination argument.
-    if (socket != nullptr && socket->in_use && socket->type == SAVANXP_SOCK_STREAM) {
-        if (user_address != 0) {
-            return negative_error(SX_EINVAL);
-        }
-        return write_socket(socket, user_buffer, count, nonblocking);
-    }
-
-    if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_DGRAM || socket->protocol != SAVANXP_IPPROTO_UDP || count == 0 || count > kMaxUdpPayload) {
-        return count == 0 ? 0 : negative_error(SX_EINVAL);
-    }
-    if (user_address == 0 || !process::validate_user_range(user_address, sizeof(savanxp_sockaddr_in), false) ||
-        !process::validate_user_range(user_buffer, count, false)) {
-        return negative_error(SX_EINVAL);
-    }
-    savanxp_sockaddr_in address = {};
-    if (!process::copy_from_user(&address, user_address, sizeof(address))) {
-        return negative_error(SX_EINVAL);
-    }
-    return sendto_ipv4(socket, user_buffer, count, address);
-}
-
-int sendto_ipv4(Socket* socket, uint64_t user_buffer, size_t count,
-                const savanxp_sockaddr_in& address) {
+int sendto_ipv4_locked(net::Socket* socket, uint64_t user_buffer, size_t count,
+                       const savanxp_sockaddr_in& address) {
     // An empty datagram is valid: the POSIX path returns 0 before it gets
     // here, while Linux sends one.
-    uint8_t payload[kMaxUdpPayload] = {};
+    uint8_t payload[net::kMaxUdpPayload] = {};
     if (!socket || !socket->in_use || socket->type != SAVANXP_SOCK_DGRAM ||
         count > sizeof(payload)) {
         return negative_error(SX_EINVAL);
@@ -2314,45 +2802,9 @@ int sendto_ipv4(Socket* socket, uint64_t user_buffer, size_t count,
     return static_cast<int>(count);
 }
 
-int recvfrom_socket(Socket* socket, uint64_t user_buffer, size_t count, uint64_t user_address, uint32_t timeout_ms, bool nonblocking) {
-    if (socket && socket->type == SAVANXP_SOCK_DGRAM && socket->route_error) {
-        return socket->route_error;
-    }
-    // A connected TCP stream uses the same receive deadline as read().
-    if (socket != nullptr && socket->in_use && socket->type == SAVANXP_SOCK_STREAM) {
-        const int received = read_socket(socket, user_buffer, count, nonblocking);
-        if (received >= 0 && user_address != 0) {
-            if (!process::validate_user_range(user_address, sizeof(savanxp_sockaddr_in), true)) {
-                return negative_error(SX_EINVAL);
-            }
-            savanxp_sockaddr_in address = {};
-            address.ipv4 = socket->remote_ip;
-            address.port = socket->remote_port;
-            if (!process::copy_to_user(user_address, &address, sizeof(address))) {
-                return negative_error(SX_EINVAL);
-            }
-        }
-        return received;
-    }
-
-    if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_DGRAM || socket->protocol != SAVANXP_IPPROTO_UDP || count == 0 || !process::validate_user_range(user_buffer, count, true)) {
-        return negative_error(SX_EINVAL);
-    }
-    if (user_address != 0 && !process::validate_user_range(user_address, sizeof(savanxp_sockaddr_in), true)) {
-        return negative_error(SX_EINVAL);
-    }
-    savanxp_sockaddr_in peer = {};
-    const int result = recvfrom_ipv4(socket, user_buffer, count, user_address ? &peer : nullptr,
-                                    timeout_ms, nonblocking);
-    if (result >= 0 && user_address && !process::copy_to_user(user_address, &peer, sizeof(peer))) {
-        return negative_error(SX_EINVAL);
-    }
-    return result;
-}
-
-int recvfrom_ipv4(Socket* socket, uint64_t user_buffer, size_t count,
-                  savanxp_sockaddr_in* peer, uint32_t timeout_ms, bool nonblocking,
-                  size_t* packet_size) {
+int recvfrom_ipv4_locked(net::Socket* socket, uint64_t user_buffer, size_t count,
+                         savanxp_sockaddr_in* peer, uint32_t timeout_ms, bool nonblocking,
+                         size_t* packet_size) {
     if (!socket || !socket->in_use || socket->type != SAVANXP_SOCK_DGRAM ||
         (count && !process::validate_user_range(user_buffer, count, true))) {
         return negative_error(SX_EINVAL);
@@ -2376,7 +2828,7 @@ int recvfrom_ipv4(Socket* socket, uint64_t user_buffer, size_t count,
     while (true) {
         net_pump();
 
-        UdpPacket packet = {};
+        net::UdpPacket packet = {};
         if (dequeue_udp_packet(*socket, packet)) {
             const size_t to_copy = packet.length < count ? packet.length : count;
             if (to_copy && !process::copy_to_user(user_buffer, packet.data, to_copy)) {
@@ -2403,10 +2855,7 @@ int recvfrom_ipv4(Socket* socket, uint64_t user_buffer, size_t count,
     }
 }
 
-// Espera a que se confirme el segmento en vuelo. El tope esta por encima del
-// presupuesto de retransmision a proposito: el que tiene que cortar es el abort
-// del RTO, que sabe por que murio la conexion, y no un timeout ciego.
-int wait_for_send_window(Socket& socket) {
+int wait_for_send_window(net::Socket& socket) {
     const uint64_t start_ms = monotonic_ms();
     while (socket.tx_pending) {
         net_pump();
@@ -2428,21 +2877,10 @@ int wait_for_send_window(Socket& socket) {
     return socket.aborted ? tcp_abort_error(socket) : 0;
 }
 
-/*
- * Nucleo del read de un stream. Deja los bytes en memoria del KERNEL a
- * proposito: cuando el despertador del tick reintenta un read estacionado, el
- * proceso dueno de ese read NO es el que esta corriendo, asi que la copia a
- * userland tiene que hacerla el llamador -- que es el unico que sabe a que
- * espacio de direcciones va. Copiar aca adentro con copy_to_user escribia en el
- * proceso equivocado, y el sintoma era un stream que llegaba con bytes ajenos
- * en el medio.
- */
-int read_socket_bytes(Socket* socket, uint8_t* output, size_t count, bool nonblocking) {
+int read_socket_bytes_locked(net::Socket* socket, uint8_t* output, size_t count, bool nonblocking) {
     if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_STREAM || output == nullptr || count == 0) {
         return count == 0 ? 0 : negative_error(SX_EBADF);
     }
-    // Lo que ya esta en el buffer se entrega aunque la conexion se haya caido:
-    // son bytes que llegaron y se confirmaron antes del cierre.
     if (!socket->connected && socket->rx_size == 0) {
         if (socket->aborted) {
             return tcp_abort_error(*socket);
@@ -2450,7 +2888,7 @@ int read_socket_bytes(Socket* socket, uint8_t* output, size_t count, bool nonblo
         if (socket->fin_received) {
             return 0;
         }
-        return negative_error(socket->tcp_state == TcpState::syn_sent ? SX_EAGAIN : SX_EBADF);
+        return negative_error(socket->tcp_state == net::TcpState::syn_sent ? SX_EAGAIN : SX_EBADF);
     }
     const uint64_t start_ms = monotonic_ms();
     while (socket->rx_size == 0) {
@@ -2467,10 +2905,6 @@ int read_socket_bytes(Socket* socket, uint8_t* output, size_t count, bool nonblo
         if (nonblocking) {
             return negative_error(SX_EAGAIN);
         }
-        // Antes habia 5000 ms fijos aca, y no eran un plazo sino una trampa:
-        // una respuesta que tardaba mas fallaba sobre una conexion sana. Un
-        // cliente que hace long-poll -- pregunta y el servidor le retiene el
-        // pedido -- es justamente el caso que no puede vivir con eso.
         if (socket->recv_timeout_ms != 0 && monotonic_ms() - start_ms >= socket->recv_timeout_ms) {
             return negative_error(SX_ETIMEDOUT);
         }
@@ -2480,13 +2914,7 @@ int read_socket_bytes(Socket* socket, uint8_t* output, size_t count, bool nonblo
     }
 
     const uint16_t window_before = socket->advertised_window;
-    const size_t copied = dequeue_tcp_bytes(*socket, output, count < kTcpSegmentMax ? count : kTcpSegmentMax);
-
-    // La app se atraso, la ventana anunciada quedo abajo de un segmento util y
-    // este read acaba de hacer lugar. Hay que avisarlo: el peer no manda porque
-    // la ventana que conoce es chica, y la ventana no crece sola en el aire --
-    // los dos lados se quedan esperando al otro. Se espera a tener un MSS libre
-    // para no invitar a mandar segmentos diminutos.
+    const size_t copied = dequeue_tcp_bytes(*socket, output, count < net::kTcpSegmentMax ? count : net::kTcpSegmentMax);
     const size_t free_after = tcp_rx_free(*socket);
     if (socket->connected &&
         window_before < kTcpMinUsefulWindow &&
@@ -2498,13 +2926,13 @@ int read_socket_bytes(Socket* socket, uint8_t* output, size_t count, bool nonblo
     return static_cast<int>(copied);
 }
 
-int read_socket(Socket* socket, uint64_t user_buffer, size_t count, bool nonblocking) {
+int read_socket_locked(net::Socket* socket, uint64_t user_buffer, size_t count, bool nonblocking) {
     if (!process::validate_user_range(user_buffer, count, true)) {
         return negative_error(SX_EINVAL);
     }
 
-    uint8_t scratch[kTcpSegmentMax] = {};
-    const int received = read_socket_bytes(socket, scratch, count, nonblocking);
+    uint8_t scratch[net::kTcpSegmentMax] = {};
+    const int received = read_socket_bytes_locked(socket, scratch, count, nonblocking);
     if (received <= 0) {
         return received;
     }
@@ -2514,7 +2942,7 @@ int read_socket(Socket* socket, uint64_t user_buffer, size_t count, bool nonbloc
     return received;
 }
 
-int write_socket(Socket* socket, uint64_t user_buffer, size_t count, bool nonblocking) {
+int write_socket_locked(net::Socket* socket, uint64_t user_buffer, size_t count, bool nonblocking) {
     if (socket == nullptr || !socket->in_use || socket->type != SAVANXP_SOCK_STREAM) {
         return negative_error(SX_EBADF);
     }
@@ -2522,7 +2950,7 @@ int write_socket(Socket* socket, uint64_t user_buffer, size_t count, bool nonblo
         return tcp_abort_error(*socket);
     }
     if (!socket->connected) {
-        return negative_error(socket->tcp_state == TcpState::syn_sent ? SX_EAGAIN : SX_EBADF);
+        return negative_error(socket->tcp_state == net::TcpState::syn_sent ? SX_EAGAIN : SX_EBADF);
     }
     if (count == 0) {
         return 0;
@@ -2530,15 +2958,10 @@ int write_socket(Socket* socket, uint64_t user_buffer, size_t count, bool nonblo
     if (!process::validate_user_range(user_buffer, count, false)) {
         return negative_error(SX_EINVAL);
     }
-    // Escritura corta, que es el contrato de write(2): antes un write de mas de
-    // un segmento devolvia EINVAL, y cualquier codigo portado que hiciera
-    // write(fd, buffer, 4096) fallaba en vez de escribir lo que entraba.
     if (count > net::kTcpSegmentMax) {
         count = net::kTcpSegmentMax;
     }
 
-    // Hay un solo segmento en vuelo por socket: mientras el anterior no este
-    // confirmado, la ranura de retransmision no se puede reusar.
     if (socket->tx_pending) {
         if (nonblocking) {
             return negative_error(SX_EAGAIN);
@@ -2549,8 +2972,8 @@ int write_socket(Socket* socket, uint64_t user_buffer, size_t count, bool nonblo
         }
     }
 
-    // A blocking writer releases the kernel lock while sleeping. Another
-    // operation may have reset the stream before this writer reacquires it.
+    // A blocking writer releases Rank::net and the kernel lock while sleeping.
+    // Another operation may have reset the stream before it resumes.
     if (socket->aborted) {
         return tcp_abort_error(*socket);
     }
@@ -2564,9 +2987,6 @@ int write_socket(Socket* socket, uint64_t user_buffer, size_t count, bool nonblo
     }
     socket->send_next += static_cast<uint32_t>(count);
 
-    // Volver enseguida en modo no bloqueante ahora es honesto: el segmento
-    // quedo guardado, asi que si se pierde lo repite el RTO en vez de
-    // desaparecer sin que nadie se entere.
     if (nonblocking) {
         return static_cast<int>(count);
     }
@@ -2578,134 +2998,4 @@ int write_socket(Socket* socket, uint64_t user_buffer, size_t count, bool nonblo
     return static_cast<int>(count);
 }
 
-int set_socket_option(Socket* socket, uint32_t option, uint64_t value) {
-    if (socket == nullptr || !socket->in_use) {
-        return negative_error(SX_EBADF);
-    }
-    if (value > 0xffffffffull) {
-        return negative_error(SX_EINVAL);
-    }
-    switch (option) {
-        case SAVANXP_SO_RCVTIMEO:
-            socket->recv_timeout_ms = static_cast<uint32_t>(value);
-            return 0;
-        case SAVANXP_SO_SNDTIMEO:
-            socket->send_timeout_ms = static_cast<uint32_t>(value);
-            return 0;
-        default:
-            return negative_error(SX_ENOSYS);
-    }
-}
-
-uint32_t socket_recv_timeout_ms(const Socket* socket) {
-    return socket != nullptr ? socket->recv_timeout_ms : 0;
-}
-
-bool socket_can_read(const Socket* socket) {
-    if (socket == nullptr || !socket->in_use) {
-        return false;
-    }
-    if (socket->aborted || socket->route_error) {
-        return true;
-    }
-    if (socket->type == SAVANXP_SOCK_DGRAM) {
-        return socket->packet_queue_size != 0;
-    }
-    if (socket->type == SAVANXP_SOCK_STREAM) {
-        return socket->rx_size != 0 || socket->fin_received;
-    }
-    return false;
-}
-
-bool socket_can_write(const Socket* socket) {
-    if (socket == nullptr || !socket->in_use) {
-        return false;
-    }
-    if (socket->aborted || socket->route_error) {
-        return true;
-    }
-    if (socket->type == SAVANXP_SOCK_DGRAM) {
-        return !socket->route_pending;
-    }
-    if (socket->type == SAVANXP_SOCK_STREAM) {
-        // A healthy stream needs its single retransmission slot free before
-        // another write can accept bytes.
-        return socket->connected && !socket->fin_received && !socket->tx_pending;
-    }
-    return false;
-}
-
-bool socket_bound(const Socket* socket) {
-    return socket && socket->in_use && socket->bound;
-}
-
-bool socket_has_error(const Socket* socket) {
-    return socket && socket->in_use && (socket->aborted || socket->route_error);
-}
-
-bool socket_has_hangup(const Socket* socket) {
-    if (socket == nullptr || !socket->in_use) {
-        return false;
-    }
-    return socket->type == SAVANXP_SOCK_STREAM && socket->fin_received;
-}
-
-void initialize() {
-    memset(g_sockets, 0, sizeof(g_sockets));
-    g_device.ioctl = net_ioctl;
-    g_ready = device::register_node("/dev/net0", &g_device, true);
-
-    if (uses_dhcp()) {
-        g_ipv4 = g_mask = g_gateway = g_dns = 0;
-    }
-    // The selected NIC delivers frames and reports driver failures through these callbacks.
-    nic::attach(kNicEvents);
-    set_status(nic::present() ? SAVANXP_NET_STATUS_IDLE : SAVANXP_NET_STATUS_NO_DEVICE);
-}
-
-void interface_lost() {
-    g_up = false;
-    if (uses_dhcp()) {
-        g_ipv4 = g_mask = g_gateway = g_dns = 0;
-    } else {
-        g_ipv4 = kStaticIpv4;
-        g_mask = kStaticMask;
-        g_gateway = kStaticGateway;
-        g_dns = kStaticDns;
-    }
-    g_dhcp = {};
-    flush_arp_cache();
-    nic::discard_transmit();
-    g_tcp_reorder.in_use = false;
-    for (auto& socket : g_sockets) {
-        if (!socket.in_use) {
-            continue;
-        }
-        socket.route_pending = false;
-        socket.route_error = 0;
-        socket.packet_queue_head = 0;
-        socket.packet_queue_size = 0;
-        if (socket.type == SAVANXP_SOCK_STREAM && socket.tcp_state != TcpState::closed) {
-            tcp_abort(socket, SAVANXP_NET_STATUS_TCP_RESET);
-        }
-    }
-    set_status(nic::present() ? SAVANXP_NET_STATUS_IDLE : SAVANXP_NET_STATUS_NO_DEVICE);
-}
-
-bool ready() {
-    return g_up;
-}
-
-bool present() {
-    return nic::present();
-}
-
-void poll() {
-    net_pump();
-}
-
-void tick() {
-    net_pump(true);
-}
-
-} // namespace net
+} // namespace

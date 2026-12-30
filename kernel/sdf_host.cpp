@@ -19,6 +19,7 @@
 #include "kernel/ioapic.hpp"
 #include "kernel/iommu.hpp"
 #include "kernel/lifecycle.hpp"
+#include "kernel/net.hpp"
 #include "kernel/pci.hpp"
 #include "kernel/pnp.hpp"
 #include "kernel/string.hpp"
@@ -110,9 +111,17 @@ sdf_device g_devices[kMaxSdfDevices] = {};
 template <size_t Slot>
 void irq_trampoline() {
     sdf_device& dev = g_devices[Slot];
-    if (dev.in_use && dev.irq.active && dev.irq.handler != nullptr) {
-        dev.irq.handler(&dev, &dev.irq, dev.irq.drv_ctx);
+    if (!dev.in_use || !dev.irq.active || dev.irq.handler == nullptr) {
+        return;
     }
+    if (dev.driver != nullptr && dev.driver->device_class == SDF_CLASS_NET) {
+        net::ScopedNetLock guard;
+        if (dev.in_use && dev.irq.active && dev.irq.handler != nullptr) {
+            dev.irq.handler(&dev, &dev.irq, dev.irq.drv_ctx);
+        }
+        return;
+    }
+    dev.irq.handler(&dev, &dev.irq, dev.irq.drv_ctx);
 }
 
 using RawIrqFn = void (*)();
@@ -391,16 +400,36 @@ bool host_stop(sdf_device& dev) {
     if (!dev.started) {
         return true;
     }
-    if (!host_quiesce(dev)) {
-        console::printf("%s: the device did not quiesce; it keeps its buffers\n", dev.driver->name);
-        inventory::pci_failed(dev.pci);
-        return false;
-    }
-    if (dev.driver->stop != nullptr) {
-        dev.driver->stop(&dev, dev.drv_ctx);
+    const bool is_net = dev.driver != nullptr && dev.driver->device_class == SDF_CLASS_NET;
+    if (is_net) {
+        net::ScopedNetLock guard;
+        if (!host_quiesce(dev)) {
+            console::printf("%s: the device did not quiesce; it keeps its buffers\n", dev.driver->name);
+            inventory::pci_failed(dev.pci);
+            return false;
+        }
+        if (dev.driver->stop != nullptr) {
+            dev.driver->stop(&dev, dev.drv_ctx);
+        }
+        dev.started = false;
+        dev.nic.registered = false;
+    } else {
+        if (!host_quiesce(dev)) {
+            console::printf("%s: the device did not quiesce; it keeps its buffers\n", dev.driver->name);
+            inventory::pci_failed(dev.pci);
+            return false;
+        }
+        if (dev.driver->stop != nullptr) {
+            dev.driver->stop(&dev, dev.drv_ctx);
+        }
     }
     dev.acquired.unwind();
-    reset_device_slot(dev);
+    if (is_net) {
+        net::ScopedNetLock guard;
+        reset_device_slot(dev);
+    } else {
+        reset_device_slot(dev);
+    }
     return true;
 }
 
@@ -408,17 +437,35 @@ bool host_remove(sdf_device& dev) {
     if (!dev.started) {
         return true;
     }
-    dev.started = false;
-    if (dev.driver != nullptr && dev.driver->remove != nullptr) {
-        dev.driver->remove(&dev, dev.drv_ctx);
-    }
-    // Surprise removal: never touch absent hardware registers; block in IOMMU
-    // if isolated and unwind software/host resources cleanly.
-    if (dev.dma.isolated()) {
-        iommu::block(dev.pci);
+    const bool is_net = dev.driver != nullptr && dev.driver->device_class == SDF_CLASS_NET;
+    if (is_net) {
+        net::ScopedNetLock guard;
+        dev.started = false;
+        dev.nic.registered = false;
+        if (dev.driver != nullptr && dev.driver->remove != nullptr) {
+            dev.driver->remove(&dev, dev.drv_ctx);
+        }
+        if (dev.dma.isolated()) {
+            iommu::block(dev.pci);
+        }
+    } else {
+        dev.started = false;
+        if (dev.driver != nullptr && dev.driver->remove != nullptr) {
+            dev.driver->remove(&dev, dev.drv_ctx);
+        }
+        // Surprise removal: never touch absent hardware registers; block in IOMMU
+        // if isolated and unwind software/host resources cleanly.
+        if (dev.dma.isolated()) {
+            iommu::block(dev.pci);
+        }
     }
     dev.acquired.unwind();
-    reset_device_slot(dev);
+    if (is_net) {
+        net::ScopedNetLock guard;
+        reset_device_slot(dev);
+    } else {
+        reset_device_slot(dev);
+    }
     return true;
 }
 
@@ -427,17 +474,38 @@ bool host_recover(sdf_device& dev, const pci::DeviceInfo& pci_dev) {
         return false;
     }
     const sdf_driver_t& drv = *dev.driver;
-    const bool reset_ok = drv.recover(&dev, dev.drv_ctx) == SDF_OK;
-    if (!reset_ok || !host_quiesce(dev)) {
-        console::printf("%s: the device is still not quiet after its reset; it keeps its buffers\n", drv.name);
-        inventory::pci_failed(dev.pci);
-        return false;
-    }
-    if (drv.stop != nullptr) {
-        drv.stop(&dev, dev.drv_ctx);
+    const bool is_net = drv.device_class == SDF_CLASS_NET;
+    if (is_net) {
+        net::ScopedNetLock guard;
+        const bool reset_ok = drv.recover(&dev, dev.drv_ctx) == SDF_OK;
+        if (!reset_ok || !host_quiesce(dev)) {
+            console::printf("%s: the device is still not quiet after its reset; it keeps its buffers\n", drv.name);
+            inventory::pci_failed(dev.pci);
+            return false;
+        }
+        if (drv.stop != nullptr) {
+            drv.stop(&dev, dev.drv_ctx);
+        }
+        dev.started = false;
+        dev.nic.registered = false;
+    } else {
+        const bool reset_ok = drv.recover(&dev, dev.drv_ctx) == SDF_OK;
+        if (!reset_ok || !host_quiesce(dev)) {
+            console::printf("%s: the device is still not quiet after its reset; it keeps its buffers\n", drv.name);
+            inventory::pci_failed(dev.pci);
+            return false;
+        }
+        if (drv.stop != nullptr) {
+            drv.stop(&dev, dev.drv_ctx);
+        }
     }
     dev.acquired.unwind();
-    reset_device_slot(dev);
+    if (is_net) {
+        net::ScopedNetLock guard;
+        reset_device_slot(dev);
+    } else {
+        reset_device_slot(dev);
+    }
     return host_start(dev, drv, pci_dev);
 }
 
@@ -835,8 +903,9 @@ sdf_status_t sdf_irq_request(sdf_device_t* dev, uint32_t flags, sdf_irq_handler_
     }
 
     uint32_t gsi = 0;
+    const bool needs_bkl = dev->driver == nullptr || dev->driver->device_class != SDF_CLASS_NET;
     const uint8_t vector = uacpi_glue::route_pci_intx(
-        dev->pci.bus, dev->pci.slot, dev->pci.function, kTrampolines[dev->slot_index], &gsi);
+        dev->pci.bus, dev->pci.slot, dev->pci.function, kTrampolines[dev->slot_index], &gsi, needs_bkl);
     if (vector == 0) {
         return SDF_ERR_UNSUPPORTED;
     }

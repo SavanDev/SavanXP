@@ -23,6 +23,7 @@ void dump_pci_routing();
 // on success *gsi_out, when given, is the GSI it reached. Assumes the function
 // sits on the root bus (the _PRT is the root's, keyed by device).
 uint8_t route_pci_intx(uint8_t bus, uint8_t dev, uint8_t func,
-                       arch::IrqHandler handler, uint32_t* gsi_out = nullptr);
+                       arch::IrqHandler handler, uint32_t* gsi_out = nullptr,
+                       bool requires_kernel_lock = true);
 
 } // namespace uacpi_glue

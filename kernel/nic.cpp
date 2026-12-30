@@ -80,26 +80,32 @@ const Driver* bind_best() {
         probed[best] = true;
         const Driver* candidate = g_drivers[best];
         if (candidate->probe()) {
-            g_bound_driver = candidate;
-            g_nic = &candidate->nic();
+            __atomic_store_n(&g_bound_driver, candidate, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_nic, &candidate->nic(), __ATOMIC_RELEASE);
             return candidate;
         }
     }
     return nullptr;
 }
 
-const Driver* bound_driver() { return g_bound_driver; }
+const Driver* bound_driver() { return __atomic_load_n(&g_bound_driver, __ATOMIC_ACQUIRE); }
+
+bool requires_kernel_lock() {
+    const Driver* driver = bound_driver();
+    return driver != nullptr && driver->requires_kernel_lock;
+}
 
 bool present() {
-    return g_nic != nullptr && (g_nic->present == nullptr || g_nic->present());
+    const Nic* active = __atomic_load_n(&g_nic, __ATOMIC_ACQUIRE);
+    return active != nullptr && (active->present == nullptr || active->present());
 }
 
 bool bind_if_unassigned(const Driver& driver) {
     if (g_bound_driver != nullptr || g_events.frame == nullptr || !driver.probe()) {
         return false;
     }
-    g_bound_driver = &driver;
-    g_nic = &driver.nic();
+    __atomic_store_n(&g_bound_driver, &driver, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_nic, &driver.nic(), __ATOMIC_RELEASE);
     g_nic->attach(g_events);
     g_ticks_to_safety_poll = 0;
     g_interrupts_at_safety_poll = 0;
@@ -112,8 +118,8 @@ bool unbind(const Driver& driver) {
     if (g_bound_driver != &driver) {
         return false;
     }
-    g_bound_driver = nullptr;
-    g_nic = nullptr;
+    __atomic_store_n(&g_bound_driver, static_cast<const Driver*>(nullptr), __ATOMIC_RELEASE);
+    __atomic_store_n(&g_nic, static_cast<const Nic*>(nullptr), __ATOMIC_RELEASE);
     discard_transmit();
     g_ticks_to_safety_poll = 0;
     g_interrupts_at_safety_poll = 0;

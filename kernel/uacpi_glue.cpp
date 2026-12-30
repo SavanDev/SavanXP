@@ -302,7 +302,8 @@ uacpi_iteration_decision route_find_cb(void* user, uacpi_namespace_node* node, u
 }
 
 uint8_t route_pci_intx(uint8_t bus, uint8_t dev, uint8_t func,
-                       arch::IrqHandler handler, uint32_t* gsi_out) {
+                       arch::IrqHandler handler, uint32_t* gsi_out,
+                       bool requires_kernel_lock) {
     const uint8_t pin = pci::read_config_u8(bus, dev, func, 0x3D); // Interrupt Pin
     if (pin < 1 || pin > 4) {
         return 0; // el dispositivo no usa INTx
@@ -325,7 +326,7 @@ uint8_t route_pci_intx(uint8_t bus, uint8_t dev, uint8_t func,
     const ioapic::Trigger trg = ctx.result.triggering == UACPI_TRIGGERING_LEVEL
                                     ? ioapic::Trigger::level
                                     : ioapic::Trigger::edge;
-    const uint8_t vec = ioapic::route_gsi(ctx.result.gsi, pol, trg, handler);
+    const uint8_t vec = ioapic::route_gsi(ctx.result.gsi, pol, trg, handler, requires_kernel_lock);
     console::printf("uacpi: INTx dev %u INT%c -> GSI %u %s (vector %u)\n",
                     static_cast<unsigned>(dev), static_cast<char>('A' + ctx.target_pin),
                     static_cast<unsigned>(ctx.result.gsi), vec ? "routed" : "FAILED",

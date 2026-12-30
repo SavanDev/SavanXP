@@ -44,47 +44,57 @@ enum class Rank : uint8_t {
     // reads/ioctls; may take scheduler (tty line wake), address_space and
     // console.
     input = 3,
+    // Network stack, NIC dispatcher and network driver lock (net::, nic::,
+    // rtl8139/rtl8168/virtio_net/iud-nic, slice 5.7c). Held across socket
+    // operations, RX/TX packet processing and BKL-free NIC IRQs (which may
+    // take address_space, console, heap, physical_memory and timer; IUD host
+    // event signals are deferred until right after Rank::net is released).
+    net = 4,
     // Per-process handle table (Process::handles[], slice 5.5).
-    handle_table = 4,
+    handle_table = 5,
     // Per-object locks (pipes, ports, sections, object pools, slice 5.5).
     // A pipe waker holds this across g_scheduler_lock and the target's
     // address_space lock.
-    object = 5,
+    object = 6,
     // The scheduler's lock (process::, slice 5.4b/5.5): thread states, wait
     // queues, waitable object signals, pipe readiness summaries, schedule
     // cursor and per-CPU current/leaving/kicked state.
-    scheduler = 6,
+    scheduler = 7,
     // Per-process user address space lock (vm::VmSpace::lock, slice 5.5):
     // page tables, section views, anonymous regions, and cross-process
     // user memory copies.
-    address_space = 7,
+    address_space = 8,
     // User-half TLB shootdown sequence, flush requests and deferred view/page
     // lists (vm::, slice 5.5b). Taken inside address_space by finish_shootdown
     // and release_mapped_pages, and standalone by reclaim_deferred_views.
-    tlb = 8,
+    tlb = 9,
     // Block layer writeback queue, read cache and device registry (block::,
     // slice 5.6a). Never held across disk I/O or unlocked device waits; may
     // allocate from heap and log errors via console.
-    block = 9,
+    block = 10,
     // uACPI's spinlocks (uacpi_kernel_create_spinlock), taken inside kernel.
     // uACPI logs through the console with them held.
-    acpi = 10,
+    acpi = 11,
     // The console and its serial queue (console::), slice 5.3. It feeds the
     // system log with it held; framebuffer flushes run after releasing it.
-    console = 11,
+    console = 12,
     // The system log (klog::), slice 5.3.
-    klog = 12,
+    klog = 13,
     // The kernel heap (heap::, operator new), slice 5.3. It takes pages from
     // the allocator below with it held.
-    heap = 13,
+    heap = 14,
     // The physical page allocator (memory::), a leaf (slice 5.3).
-    physical_memory = 14,
+    physical_memory = 15,
     // CMOS RTC wall-clock cache and timezone rule state (rtc::, slice 5.6a).
     // Calls timer::monotonic_ns() with it held; never calls into VFS/storage.
-    rtc = 15,
+    rtc = 16,
+    // IOAPIC indexed register window (IOREGSEL/IOWIN in ioapic.cpp, slice
+    // 5.7c). Leaf hardware lock guarding MMIO redirection updates and
+    // level-triggered EOI fallback on IOAPICs without an EOI register.
+    ioapic = 17,
     // The monotonic PM timer state (timer::monotonic_ns), the innermost leaf:
     // reached from klog, scheduler, rtc and unlocked clock syscalls.
-    timer = 16,
+    timer = 18,
     count,
 };
 
@@ -115,6 +125,8 @@ constexpr const char* name(Rank rank) {
             return "audio";
         case Rank::input:
             return "input";
+        case Rank::net:
+            return "net";
         case Rank::handle_table:
             return "handle_table";
         case Rank::object:
@@ -139,6 +151,8 @@ constexpr const char* name(Rank rank) {
             return "physical_memory";
         case Rank::rtc:
             return "rtc";
+        case Rank::ioapic:
+            return "ioapic";
         case Rank::timer:
             return "timer";
         case Rank::count:

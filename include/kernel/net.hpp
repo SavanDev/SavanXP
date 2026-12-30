@@ -5,6 +5,12 @@
 
 struct savanxp_sockaddr_in;
 
+namespace device {
+struct Device;
+}
+namespace object {
+struct Header;
+}
 namespace process {
 struct Process;
 }
@@ -13,6 +19,57 @@ namespace net {
 
 struct Socket;
 constexpr size_t kMaxUdpPayload = 1024;
+
+// Serializes the network stack, NIC dispatcher and network drivers under
+// Rank::net (SMP_ROADMAP.md, slice 5.7c). Publishes atomic socket readiness
+// flags and drains deferred IUD event signals on release.
+class ScopedNetLock {
+public:
+    ScopedNetLock();
+    ~ScopedNetLock();
+    ScopedNetLock(const ScopedNetLock&) = delete;
+    ScopedNetLock& operator=(const ScopedNetLock&) = delete;
+
+private:
+    uint64_t start_;
+};
+
+// Non-blocking acquisition for the BSP tick's net::tick(): skips when another
+// core is already pumping or operating on the network stack.
+class ScopedTryNetLock {
+public:
+    ScopedTryNetLock();
+    ~ScopedTryNetLock();
+    ScopedTryNetLock(const ScopedTryNetLock&) = delete;
+    ScopedTryNetLock& operator=(const ScopedTryNetLock&) = delete;
+    bool acquired() const { return acquired_; }
+
+private:
+    uint64_t start_;
+    bool acquired_;
+};
+
+// Temporarily drops Rank::net (if held on this core) around a blocking
+// smp::wait_for_interrupt(), draining deferred host event signals before
+// sleeping and reacquiring Rank::net on wakeup.
+class ScopedNetUnlock {
+public:
+    ScopedNetUnlock();
+    ~ScopedNetUnlock();
+    ScopedNetUnlock(const ScopedNetUnlock&) = delete;
+    ScopedNetUnlock& operator=(const ScopedNetUnlock&) = delete;
+
+private:
+    bool was_held_;
+};
+
+// Queues an object::EventObject wakeup to run right after Rank::net is
+// released so IUD proxy notifications never take scheduler/BKL locks while
+// holding Rank::net.
+void defer_object_signal(object::Header* header);
+void report_net_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz);
+bool is_net_device(const device::Device* dev);
+bool ioctl_unlocked_eligible(uint64_t request);
 
 void initialize();
 void interface_lost();

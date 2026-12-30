@@ -22,6 +22,7 @@
 #include "kernel/iommu.hpp"
 #include "kernel/iud.hpp"
 #include "kernel/net.hpp"
+#include "kernel/nic.hpp"
 #include "kernel/random.hpp"
 #include "kernel/panic.hpp"
 #include "kernel/pci.hpp"
@@ -1950,6 +1951,19 @@ int evaluate_unlocked_poll_handles(const short* events, short* revents,
                     }
                     if ((events[i] & SAVANXP_POLLOUT) != 0) {
                         mask = static_cast<short>(mask | SAVANXP_POLLOUT);
+                    }
+                } else if (io->kind == HandleKind::socket) {
+                    if ((events[i] & SAVANXP_POLLIN) != 0 && net::socket_can_read(io->socket)) {
+                        mask = static_cast<short>(mask | SAVANXP_POLLIN);
+                    }
+                    if ((events[i] & SAVANXP_POLLOUT) != 0 && net::socket_can_write(io->socket)) {
+                        mask = static_cast<short>(mask | SAVANXP_POLLOUT);
+                    }
+                    if (net::socket_has_hangup(io->socket)) {
+                        mask = static_cast<short>(mask | SAVANXP_POLLHUP);
+                    }
+                    if (net::socket_has_error(io->socket)) {
+                        mask = static_cast<short>(mask | SAVANXP_POLLERR);
                     }
                 }
             } else if ((events[i] & SAVANXP_POLLIN) != 0 && object::can_satisfy_wait(header)) {
@@ -4982,12 +4996,17 @@ bool try_unlocked_close(Process& proc, uint64_t fd, int& result) {
             return true;
         }
         object::Header* candidate = proc.handles[fd].object;
+        const bool safe_socket =
+            candidate->type == object::Type::io &&
+            object::as_io(candidate)->kind == HandleKind::socket &&
+            !nic::requires_kernel_lock();
         const bool safe_without_bkl =
             candidate->type == object::Type::event ||
             candidate->type == object::Type::semaphore ||
             candidate->type == object::Type::timer ||
             (candidate->type == object::Type::section &&
-             object::as_section(candidate)->file_backed == 0);
+             object::as_section(candidate)->file_backed == 0) ||
+            safe_socket;
         if (!safe_without_bkl) {
             return false;
         }

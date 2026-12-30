@@ -1485,6 +1485,124 @@ static void test_audio_input_locks_5_7b(void) {
     log_line(line);
 }
 
+/* --- Phase 12: Slice 5.7c BKL-free network & socket locks ---------------- */
+
+#define NET_STRESS_THREADS 4u
+#define NET_STRESS_ROUNDS 150u
+
+static volatile uint32_t g_net_go = 0;
+static volatile uint32_t g_net_done = 0;
+static long g_net_handle = -1;
+
+static void net_stress_worker(void* arg) {
+    uint32_t worker_id = (uint32_t)(uintptr_t)arg;
+    uint32_t round;
+
+    spin_wait_go(&g_net_go);
+    for (round = 0; round < NET_STRESS_ROUNDS; ++round) {
+        struct savanxp_net_info net_info;
+        struct savanxp_net_tcp_stats tcp_stats;
+        struct savanxp_net_tcp_lifetimes lifetimes;
+        long sock;
+
+        if (g_net_handle >= 0) {
+            memset(&net_info, 0, sizeof(net_info));
+            CHECK(sxn_device_control(g_net_handle, NET_IOC_GET_INFO,
+                                     (unsigned long)(uintptr_t)&net_info) == 0,
+                  "net stress GET_INFO");
+            memset(&tcp_stats, 0, sizeof(tcp_stats));
+            CHECK(sxn_device_control(g_net_handle, NET_IOC_GET_TCP_STATS,
+                                     (unsigned long)(uintptr_t)&tcp_stats) == 0,
+                  "net stress GET_TCP_STATS");
+            memset(&lifetimes, 0, sizeof(lifetimes));
+            CHECK(sxn_device_control(g_net_handle, NET_IOC_GET_TCP_LIFETIMES,
+                                     (unsigned long)(uintptr_t)&lifetimes) == 0,
+                  "net stress GET_TCP_LIFETIMES");
+        }
+
+        sock = sxn_socket_create(SXN_SOCKET_UDP);
+        CHECK(sock >= 0, "net stress socket create");
+        if (sock >= 0) {
+            struct sxn_ipv4_endpoint ep;
+            uint8_t buf[32];
+            long got;
+
+            memset(&ep, 0, sizeof(ep));
+            ep.port = (uint16_t)(41000u + worker_id * 100u + (round & 31u));
+            CHECK(sxn_socket_bind(sock, &ep) == 0, "net stress socket bind");
+            got = sxn_socket_recvfrom(sock, buf, sizeof(buf), &ep);
+            CHECK(got == -SAVANXP_EAGAIN || got >= 0, "net stress socket recvfrom");
+            CHECK(sxn_close(sock) == 0, "net stress socket close");
+        }
+    }
+    __atomic_fetch_add(&g_net_done, 1u, __ATOMIC_RELEASE);
+    sxn_thread_exit(0);
+}
+
+static void net_stress_bkl_contender(void* arg) {
+    struct savanxp_system_info info;
+    uint32_t iters = 0;
+
+    (void)arg;
+    spin_wait_go(&g_net_go);
+    while (__atomic_load_n(&g_net_done, __ATOMIC_ACQUIRE) < NET_STRESS_THREADS) {
+        memset(&info, 0, sizeof(info));
+        (void)sxn_system_info(&info);
+        ++iters;
+    }
+    CHECK(iters > 0u, "net stress BKL contender ran");
+    sxn_thread_exit(0);
+}
+
+static void test_net_lock_5_7c(void) {
+    uint64_t stacks[NET_STRESS_THREADS + 1u] = {0};
+    int32_t threads[NET_STRESS_THREADS + 1u] = {-1, -1, -1, -1, -1};
+    uint64_t start_ns;
+    char line[128];
+    uint32_t i;
+
+    log_line("smpstress: phase 12 (BKL-free /dev/net0 & sockets, Rank::net)");
+    g_net_handle = sxn_open_device("net0", SXN_DEVICE_READ);
+    CHECK(g_net_handle >= 0, "net stress open net0");
+
+    __atomic_store_n(&g_net_go, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_net_done, 0u, __ATOMIC_RELAXED);
+    for (i = 0; i < NET_STRESS_THREADS; ++i) {
+        void* sp = alloc_thread_stack(&stacks[i]);
+        CHECK(sp != 0, "net stress worker stack");
+        if (sp != 0) {
+            threads[i] = (int32_t)sxn_thread_create(net_stress_worker, (void*)(uintptr_t)i, sp, 0);
+            CHECK(threads[i] >= 0, "net stress worker create");
+        }
+    }
+    {
+        void* sp = alloc_thread_stack(&stacks[NET_STRESS_THREADS]);
+        CHECK(sp != 0, "net stress contender stack");
+        if (sp != 0) {
+            threads[NET_STRESS_THREADS] = (int32_t)sxn_thread_create(net_stress_bkl_contender, 0, sp, 0);
+            CHECK(threads[NET_STRESS_THREADS] >= 0, "net stress contender create");
+        }
+    }
+
+    start_ns = sxn_clock_ns();
+    __atomic_store_n(&g_net_go, 1u, __ATOMIC_RELEASE);
+    for (i = 0; i <= NET_STRESS_THREADS; ++i) {
+        if (threads[i] >= 0) {
+            CHECK(sxn_wait_one(threads[i], 30000) == 0, "net stress join");
+            (void)sxn_close(threads[i]);
+        }
+        free_thread_stack(stacks[i]);
+    }
+    if (g_net_handle >= 0) {
+        (void)sxn_close(g_net_handle);
+        g_net_handle = -1;
+    }
+    snprintf(line, sizeof(line), "smpstress: phase 12 %u net/socket cycles in %llu ms",
+             (unsigned)(NET_STRESS_THREADS * NET_STRESS_ROUNDS),
+             (unsigned long long)((sxn_clock_ns() - start_ns) / 1000000ull));
+    log_line(line);
+}
+
 int main(int argc, char** argv) {
     struct savanxp_system_info info;
     const char* self_path = (argc > 0 && argv != 0 && argv[0] != 0) ? argv[0] : "/bin/smpstress.sxe";
@@ -1514,6 +1632,7 @@ int main(int argc, char** argv) {
     test_files_and_storage_gate_5_6a();
     test_gpu_lock_5_7a();
     test_audio_input_locks_5_7b();
+    test_net_lock_5_7c();
     elapsed_ms = (sxn_clock_ns() - start_ns) / 1000000ull;
 
     if (__atomic_load_n(&g_failures, __ATOMIC_SEQ_CST) == 0) {

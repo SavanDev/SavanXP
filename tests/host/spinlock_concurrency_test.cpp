@@ -597,6 +597,58 @@ void test_audio_and_input_ranks() {
     check(try_input_ok + try_input_busy == static_cast<uint64_t>(c2) * kIterations, "input try_acquire accounting");
 }
 
+void test_net_rank_and_try_acquire() {
+    sync::SpinLock net_lock{lock_rank::Rank::net};
+    sync::SpinLock space_lock{lock_rank::Rank::address_space};
+    sync::SpinLock console_lock{lock_rank::Rank::console};
+    uint64_t net_ops = 0;
+    uint64_t try_net_ok = 0;
+    uint64_t try_net_busy = 0;
+    constexpr uint32_t kIterations = 3000;
+    std::atomic<uint32_t> ready{0};
+
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (uint32_t cpu = 0; cpu < kThreads; ++cpu) {
+        workers.emplace_back([&, cpu]() {
+            tl_cpu_index = cpu;
+            tl_held_ranks = 0;
+            ready.fetch_add(1, std::memory_order_release);
+            while (ready.load(std::memory_order_acquire) < kThreads) {
+                std::this_thread::yield();
+            }
+            for (uint32_t i = 0; i < kIterations; ++i) {
+                if ((cpu & 1u) == 0u) {
+                    sync::ScopedInterruptsOffLock n(net_lock);
+                    {
+                        sync::ScopedInterruptsOffLock sp(space_lock);
+                        ++net_ops;
+                    }
+                    {
+                        sync::ScopedInterruptsOffLock c(console_lock);
+                        ++net_ops;
+                    }
+                } else {
+                    if (sync::try_acquire(net_lock)) {
+                        ++try_net_ok;
+                        sync::release(net_lock);
+                    } else {
+                        __atomic_fetch_add(&try_net_busy, 1u, __ATOMIC_RELAXED);
+                    }
+                }
+            }
+            check(tl_held_ranks == 0, "net ranks cleared");
+        });
+    }
+    for (auto& worker : workers) {
+        worker.join();
+    }
+    const uint64_t expected_even = (static_cast<uint64_t>(kThreads / 2u) * kIterations) * 2u;
+    const uint64_t expected_odd = static_cast<uint64_t>(kThreads - (kThreads / 2u)) * kIterations;
+    check(net_ops == expected_even, "net lock mutual exclusion");
+    check(try_net_ok + try_net_busy == expected_odd, "net try_acquire accounting");
+}
+
 } // namespace
 
 int main() {
@@ -607,6 +659,7 @@ int main() {
     test_storage_and_rtc_ranks();
     test_gpu_rank_and_try_acquire();
     test_audio_and_input_ranks();
+    test_net_rank_and_try_acquire();
     if (g_failures.load(std::memory_order_relaxed) != 0) {
         return 1;
     }

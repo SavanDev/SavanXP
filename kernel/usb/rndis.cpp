@@ -373,7 +373,7 @@ const nic::Nic kNic = {
 const nic::Nic& nic_of() { return kNic; }
 
 const ClassDriver kClass = {"rndis", &probe, &detach, nullptr, &service};
-const nic::Driver kDriver = {"rndis", 120, &present, &nic_of, true};
+const nic::Driver kDriver = {"rndis", 120, &present, &nic_of, true, true};
 
 } // namespace
 

@@ -17,6 +17,8 @@
 #include "kernel/acpi_tables.hpp"
 #include "kernel/console.hpp"
 #include "kernel/iommu.hpp"
+#include "kernel/lock_rank.hpp"
+#include "kernel/spinlock.hpp"
 #include "kernel/string.hpp"
 #include "kernel/vmm.hpp"
 
@@ -52,6 +54,7 @@ constexpr uint8_t kFirstVersionWithEoi = 0x20;
 constexpr size_t kMaxIoApics = 4;
 constexpr size_t kMaxIsos    = 16;
 constexpr size_t kMaxRouted  = 16;
+constinit sync::SpinLock g_ioapic_lock{lock_rank::Rank::ioapic};
 IoApic g_ioapics[kMaxIoApics]; size_t g_ioapic_count = 0;
 Iso    g_isos[kMaxIsos];       size_t g_iso_count = 0;
 Routed g_routed[kMaxRouted];   size_t g_routed_count = 0;
@@ -102,6 +105,7 @@ void write_redirection(IoApic& io, uint32_t gsi, uint8_t vector,
     if (active_low) low |= (1u << 13);
     if (level)      low |= (1u << 15);
     if (masked)     low |= (1u << 16);
+    sync::ScopedInterruptsOffLock guard(g_ioapic_lock);
     ioapic_write(io, index + 1, high);
     ioapic_write(io, index, low);
 }
@@ -168,6 +172,7 @@ void level_eoi_after_edge(uint8_t vector) {
         }
         // No EOI register: an entry made edge-triggered drops its remote IRR.
         const uint32_t index = 0x10 + (g_routed[i].gsi - io->gsi_base) * 2;
+        sync::ScopedInterruptsOffLock guard(g_ioapic_lock);
         const uint32_t low = ioapic_read(*io, index);
         ioapic_write(*io, index, (low | (1u << 16)) & ~(1u << 15));
         ioapic_write(*io, index, low);
@@ -297,7 +302,10 @@ uint32_t spread(const uint32_t* lapic_ids, uint32_t count) {
         // Only the high half: one 32-bit write, so the entry never names half
         // an old destination. The vector, mask and trigger stay as routed.
         const uint32_t index = 0x10 + (g_routed[i].gsi - io->gsi_base) * 2;
-        ioapic_write(*io, index + 1, high);
+        {
+            sync::ScopedInterruptsOffLock guard(g_ioapic_lock);
+            ioapic_write(*io, index + 1, high);
+        }
         console::printf("ioapic: GSI %u (vector %u) -> lapic %u\n",
                         unsigned(g_routed[i].gsi), unsigned(g_routed[i].vector), unsigned(lapic));
         ++moved;
@@ -320,6 +328,7 @@ void set_gsi_masked(uint32_t gsi, bool masked) {
     IoApic* io = owner_of_gsi(gsi);
     if (!io) return;
     const uint32_t index = 0x10 + (gsi - io->gsi_base) * 2;
+    sync::ScopedInterruptsOffLock guard(g_ioapic_lock);
     uint32_t low = ioapic_read(*io, index);
     if (masked) low |= (1u << 16); else low &= ~(1u << 16);
     ioapic_write(*io, index, low);

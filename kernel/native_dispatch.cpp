@@ -21,6 +21,7 @@
 #include "kernel/klog.hpp"
 #include "kernel/object.hpp"
 #include "kernel/net.hpp"
+#include "kernel/nic.hpp"
 #include "kernel/process_detail.hpp"
 #include "kernel/random.hpp"
 #include "kernel/random_crypto.hpp"
@@ -1910,6 +1911,9 @@ bool native_call_avoids_storage(Process& proc, const SavedContext& context) {
         case SXN_SYS_GFX_ACQUIRE:
         case SXN_SYS_GFX_RELEASE:
         case SXN_SYS_GFX_PRESENT:
+        case SXN_SYS_SOCKET_CREATE:
+        case SXN_SYS_SOCKET_BIND:
+        case SXN_SYS_SOCKET_CONNECT:
         case SXN_SYS_SOCKET_STATUS:
         case SXN_SYS_SOCKET_SENDTO:
         case SXN_SYS_SOCKET_RECVFROM:
@@ -2837,12 +2841,60 @@ bool try_unlocked_native_file_syscall(Thread& caller, SavedContext* context, Sav
                 gpu_device::is_gpu_device(file->device) && gpu_device::ioctl_unlocked_eligible(context->rsi);
             const bool unlocked_audio = audio_device::is_audio_device(file->device);
             const bool unlocked_input = ui::is_unlocked_input_device(file->device, /*is_read=*/false);
-            if (!unlocked_gpu && !unlocked_audio && !unlocked_input) {
+            const bool unlocked_net =
+                net::is_net_device(file->device) &&
+                net::ioctl_unlocked_eligible(context->rsi) &&
+                !nic::requires_kernel_lock();
+            if (!unlocked_gpu && !unlocked_audio && !unlocked_input && !unlocked_net) {
                 release_object_with_bkl_if_last(header);
                 return false;
             }
             const int result = device::ioctl(
                 file->device, file->device_state, context->rsi, context->rdx, granted_access);
+            release_object_with_bkl_if_last(header);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_SOCKET_CREATE: {
+            if (nic::requires_kernel_lock()) {
+                return false;
+            }
+            context->rax = static_cast<uint64_t>(native_socket_create(proc, context->rdi));
+            return true;
+        }
+        case SXN_SYS_SOCKET_BIND:
+        case SXN_SYS_SOCKET_CONNECT:
+        case SXN_SYS_SOCKET_STATUS:
+        case SXN_SYS_SOCKET_SENDTO:
+        case SXN_SYS_SOCKET_RECVFROM: {
+            if (nic::requires_kernel_lock()) {
+                return false;
+            }
+            const uint32_t access = number == SXN_SYS_SOCKET_RECVFROM ? object::access_read :
+                (number == SXN_SYS_SOCKET_STATUS ? object::access_query : object::access_write);
+            object::Header* header = lookup_handle_retained(proc, context->rdi, access);
+            object::IoObject* file = object::as_io(header);
+            int result = -SX_EBADF;
+            if (file != nullptr && file->kind == HandleKind::socket) {
+                result = -SX_EINVAL;
+                if (number == SXN_SYS_SOCKET_BIND) {
+                    result = net::bind_socket(file->socket, context->rsi);
+                } else if (number == SXN_SYS_SOCKET_CONNECT) {
+                    result = net::connect_socket(file->socket, context->rsi, 0, true);
+                } else if (number == SXN_SYS_SOCKET_STATUS) {
+                    net::poll();
+                    result = net::socket_status(file->socket);
+                } else {
+                    sxn_datagram request = {};
+                    if (sx::copy_from_user(&request, context->rsi, sizeof(request))) {
+                        if (number == SXN_SYS_SOCKET_SENDTO) {
+                            result = net::sendto_socket(file->socket, request.buffer, request.size, request.endpoint, true);
+                        } else {
+                            result = net::recvfrom_socket(file->socket, request.buffer, request.size, request.endpoint, 0, true);
+                        }
+                    }
+                }
+            }
             release_object_with_bkl_if_last(header);
             context->rax = static_cast<uint64_t>(result);
             return true;
@@ -2883,6 +2935,29 @@ bool try_unlocked_native_file_syscall(Thread& caller, SavedContext* context, Sav
             if (probe_file == nullptr) {
                 release_object_with_bkl_if_last(probe_header);
                 return false;
+            }
+            if (probe_file->kind == HandleKind::socket) {
+                if (nic::requires_kernel_lock()) {
+                    release_object_with_bkl_if_last(probe_header);
+                    return false;
+                }
+                int result = 0;
+                const uint32_t required_flag = is_write ? open_write : open_read;
+                const size_t count = static_cast<size_t>(context->rdx);
+                if ((probe_file->open_flags & required_flag) == 0) {
+                    result = sx::negative_error(SX_EBADF);
+                } else if (count == 0) {
+                    result = 0;
+                } else if (!sx::validate_user_range(context->rsi, count, !is_write)) {
+                    result = sx::negative_error(SX_EINVAL);
+                } else {
+                    result = is_write
+                        ? net::write_socket(probe_file->socket, context->rsi, count, true)
+                        : net::read_socket(probe_file->socket, context->rsi, count, true);
+                }
+                release_object_with_bkl_if_last(probe_header);
+                context->rax = static_cast<uint64_t>(result);
+                return true;
             }
             if (probe_file->kind == HandleKind::device) {
                 const bool unlocked_dev =

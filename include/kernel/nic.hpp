@@ -60,6 +60,9 @@ struct Driver {
     // Solo valido despues de un probe() que devolvio true.
     const Nic& (*nic)();
     bool dhcp = false;
+    // True when this NIC touches a subsystem that still requires the big
+    // kernel lock (currently usb-rndis sharing xHCI/EHCI/OHCI/UHCI).
+    bool requires_kernel_lock = false;
 };
 
 constexpr size_t kMaxDrivers = 4;
@@ -69,6 +72,8 @@ bool register_driver(const Driver& driver);
 // hardware. Devuelve el driver elegido, o nullptr si no hay NIC.
 const Driver* bind_best();
 const Driver* bound_driver();
+// True when the currently bound NIC driver still requires the big kernel lock.
+bool requires_kernel_lock();
 
 // Dispatcher. Todo es no-op seguro si no quedo ningun NIC atado.
 bool present();

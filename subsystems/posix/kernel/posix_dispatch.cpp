@@ -47,6 +47,10 @@ static bool posix_call_avoids_storage(process::Process& proc, const process::Sav
         case SAVANXP_SYS_TIMER_SET:
         case SAVANXP_SYS_TIMER_CANCEL:
         case SAVANXP_SYS_SEMAPHORE_RELEASE:
+        case SAVANXP_SYS_SOCKET:
+        case SAVANXP_SYS_BIND:
+        case SAVANXP_SYS_CONNECT:
+        case SAVANXP_SYS_SETSOCKOPT:
         case SAVANXP_SYS_SENDTO:
         case SAVANXP_SYS_RECVFROM:
         // The process table, copied out.
@@ -71,6 +75,8 @@ static bool posix_call_avoids_storage(process::Process& proc, const process::Sav
 #include "kernel/gpu_device.hpp"
 #include "kernel/heap.hpp"
 #include "kernel/inventory.hpp"
+#include "kernel/net.hpp"
+#include "kernel/nic.hpp"
 #include "kernel/random.hpp"
 #include "kernel/random_crypto.hpp"
 #include "kernel/rtc.hpp"
@@ -201,12 +207,95 @@ static bool posix_dispatch_unlocked(process::Thread& caller, process::SavedConte
                 gpu_device::is_gpu_device(file->device) && gpu_device::ioctl_unlocked_eligible(context->rsi);
             const bool unlocked_audio = audio_device::is_audio_device(file->device);
             const bool unlocked_input = ui::is_unlocked_input_device(file->device, /*is_read=*/false);
-            if (!unlocked_gpu && !unlocked_audio && !unlocked_input) {
+            const bool unlocked_net =
+                net::is_net_device(file->device) &&
+                net::ioctl_unlocked_eligible(context->rsi) &&
+                !nic::requires_kernel_lock();
+            if (!unlocked_gpu && !unlocked_audio && !unlocked_input && !unlocked_net) {
                 detail::release_object_with_bkl_if_last(header);
                 return false;
             }
             const int result = device::ioctl(
                 file->device, file->device_state, context->rsi, context->rdx, granted_access);
+            detail::release_object_with_bkl_if_last(header);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_SOCKET: {
+            if (nic::requires_kernel_lock()) {
+                return false;
+            }
+            net::Socket* socket = nullptr;
+            const int create_result = net::create_socket(
+                static_cast<uint32_t>(context->rdi),
+                static_cast<uint32_t>(context->rsi),
+                static_cast<uint32_t>(context->rdx),
+                socket);
+            if (create_result < 0) {
+                context->rax = static_cast<uint64_t>(create_result);
+                return true;
+            }
+            object::IoObject* file = detail::allocate_io_object();
+            if (file == nullptr) {
+                net::close_socket(socket);
+                context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_ENOMEM));
+                return true;
+            }
+            file->kind = HandleKind::socket;
+            file->open_flags = open_read | open_write;
+            file->socket = socket;
+            file->header.destroy = detail::destroy_io_object;
+            const int fd = detail::allocate_fd(
+                proc, &file->header, detail::object_access_for_open_flags(file->open_flags), object::handle_none);
+            if (fd < 0) {
+                net::close_socket(socket);
+                detail::discard_io_object(file);
+                context->rax = static_cast<uint64_t>(fd);
+                return true;
+            }
+            context->rax = static_cast<uint64_t>(fd);
+            return true;
+        }
+        case SAVANXP_SYS_BIND: {
+            if (nic::requires_kernel_lock()) {
+                return false;
+            }
+            object::Header* header = detail::lookup_handle_retained(proc, context->rdi, object::access_write);
+            object::IoObject* file = object::as_io(header);
+            const int result = (file != nullptr && file->kind == HandleKind::socket)
+                ? net::bind_socket(file->socket, context->rsi)
+                : sx::negative_error(SAVANXP_EBADF);
+            detail::release_object_with_bkl_if_last(header);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_SETSOCKOPT: {
+            if (nic::requires_kernel_lock()) {
+                return false;
+            }
+            object::Header* header = detail::lookup_handle_retained(proc, context->rdi, object::access_write);
+            object::IoObject* file = object::as_io(header);
+            const int result = (file != nullptr && file->kind == HandleKind::socket)
+                ? net::set_socket_option(file->socket, static_cast<uint32_t>(context->rsi), context->rdx)
+                : sx::negative_error(SAVANXP_EBADF);
+            detail::release_object_with_bkl_if_last(header);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_RECVFROM: {
+            if (nic::requires_kernel_lock() || !net::ready()) {
+                return false;
+            }
+            object::Header* header = detail::lookup_handle_retained(proc, context->rdi, object::access_read);
+            object::IoObject* file = object::as_io(header);
+            if (file == nullptr || file->kind != HandleKind::socket ||
+                (file->open_flags & open_nonblock) == 0) {
+                detail::release_object_with_bkl_if_last(header);
+                return false;
+            }
+            const int result = net::recvfrom_socket(
+                file->socket, context->rsi, static_cast<size_t>(context->rdx), context->r10,
+                static_cast<uint32_t>(context->r8), true);
             detail::release_object_with_bkl_if_last(header);
             context->rax = static_cast<uint64_t>(result);
             return true;
@@ -245,6 +334,8 @@ static bool posix_dispatch_unlocked(process::Thread& caller, process::SavedConte
             short events[kUnlockedPollMaxEntries] = {};
             short revents[kUnlockedPollMaxEntries] = {};
             bool fallback = false;
+            bool has_socket = false;
+            const bool net_unlocked = !nic::requires_kernel_lock();
             for (size_t i = 0; i < count; ++i) {
                 events[i] = entries[i].events;
                 if (entries[i].fd < 0) {
@@ -254,9 +345,13 @@ static bool posix_dispatch_unlocked(process::Thread& caller, process::SavedConte
                     proc, static_cast<uint64_t>(entries[i].fd), object::access_synchronize);
                 retained[i] = header;
                 const object::IoObject* io = object::as_io(header);
-                if (io != nullptr && io->kind != HandleKind::pipe && io->kind != HandleKind::vnode) {
-                    fallback = true;
-                    break;
+                if (io != nullptr) {
+                    if (io->kind == HandleKind::socket && net_unlocked) {
+                        has_socket = true;
+                    } else if (io->kind != HandleKind::pipe && io->kind != HandleKind::vnode) {
+                        fallback = true;
+                        break;
+                    }
                 }
             }
             if (fallback) {
@@ -266,6 +361,9 @@ static bool posix_dispatch_unlocked(process::Thread& caller, process::SavedConte
                 return false;
             }
             device::service_background();
+            if (has_socket) {
+                net::poll();
+            }
             const int ready = detail::evaluate_unlocked_poll_handles(events, revents, retained, count);
             for (size_t i = 0; i < count; ++i) {
                 detail::release_object_with_bkl_if_last(retained[i]);
@@ -303,6 +401,29 @@ static bool posix_dispatch_unlocked(process::Thread& caller, process::SavedConte
             if (probe_file == nullptr) {
                 detail::release_object_with_bkl_if_last(probe_header);
                 return false;
+            }
+            if (probe_file->kind == HandleKind::socket) {
+                if (nic::requires_kernel_lock() || (probe_file->open_flags & open_nonblock) == 0) {
+                    detail::release_object_with_bkl_if_last(probe_header);
+                    return false;
+                }
+                int result = 0;
+                const uint32_t required_flag = is_write ? open_write : open_read;
+                const size_t count = static_cast<size_t>(context->rdx);
+                if ((probe_file->open_flags & required_flag) == 0) {
+                    result = sx::negative_error(SAVANXP_EBADF);
+                } else if (count == 0) {
+                    result = 0;
+                } else if (!vm::is_user_range_accessible(proc.address_space, context->rsi, count, !is_write)) {
+                    result = sx::negative_error(SAVANXP_EINVAL);
+                } else {
+                    result = is_write
+                        ? net::write_socket(probe_file->socket, context->rsi, count, true)
+                        : net::read_socket(probe_file->socket, context->rsi, count, true);
+                }
+                detail::release_object_with_bkl_if_last(probe_header);
+                context->rax = static_cast<uint64_t>(result);
+                return true;
             }
             if (probe_file->kind == HandleKind::device) {
                 const bool unlocked_dev =

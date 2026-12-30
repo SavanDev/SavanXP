@@ -9,6 +9,7 @@
 #include "kernel/input.hpp"
 #include "kernel/ioapic.hpp"
 #include "kernel/memory_type.hpp"
+#include "kernel/net.hpp"
 #include "kernel/object.hpp"
 #include "kernel/panic.hpp"
 #include "kernel/physical_memory.hpp"
@@ -951,6 +952,7 @@ void report_lock_stats() {
         display::report_gpu_lock_stats(0, 0, 0);
         audio_device::report_audio_lock_stats(0, 0, 0);
         input::report_input_lock_stats(0, 0, 0);
+        net::report_net_lock_stats(0, 0, 0);
         return;
     }
 
@@ -1078,6 +1080,7 @@ void report_lock_stats() {
     display::report_gpu_lock_stats(window, g_scheduling_count, khz);
     audio_device::report_audio_lock_stats(window, g_scheduling_count, khz);
     input::report_input_lock_stats(window, g_scheduling_count, khz);
+    net::report_net_lock_stats(window, g_scheduling_count, khz);
 
     for (DoorStats& stats : g_door_stats) {
         stats = {};

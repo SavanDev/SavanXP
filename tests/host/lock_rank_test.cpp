@@ -57,7 +57,7 @@ void the_same_rank_twice_is_refused() {
 void the_highest_blocking_rank_is_named() {
     // Ranks above the ones defined today: what the report names is the top
     // one held, whichever rank is being taken.
-    const uint32_t held = bit(Rank::kernel) | (1u << 18) | (1u << 24);
+    const uint32_t held = bit(Rank::kernel) | (1u << 20) | (1u << 24);
     CHECK(static_cast<uint32_t>(conflict(held, Rank::acpi)) == 24u);
     CHECK(static_cast<uint32_t>(conflict(1u << 31, Rank::kernel)) == 31u);
 }
@@ -70,6 +70,7 @@ void every_rank_has_a_name() {
     CHECK(std::strcmp(lock_rank::name(Rank::gpu), "gpu") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::audio), "audio") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::input), "input") == 0);
+    CHECK(std::strcmp(lock_rank::name(Rank::net), "net") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::handle_table), "handle_table") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::object), "object") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::scheduler), "scheduler") == 0);
@@ -78,6 +79,7 @@ void every_rank_has_a_name() {
     CHECK(std::strcmp(lock_rank::name(Rank::block), "block") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::acpi), "acpi") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::rtc), "rtc") == 0);
+    CHECK(std::strcmp(lock_rank::name(Rank::ioapic), "ioapic") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::timer), "timer") == 0);
     CHECK(conflict(bit(Rank::kernel), Rank::gpu) == Rank::count);
     CHECK(conflict(bit(Rank::gpu), Rank::audio) == Rank::count);
@@ -91,6 +93,11 @@ void every_rank_has_a_name() {
     CHECK(conflict(bit(Rank::input), Rank::gpu) == Rank::input);
     CHECK(conflict(bit(Rank::console), Rank::audio) == Rank::console);
     CHECK(conflict(bit(Rank::console), Rank::input) == Rank::console);
+    CHECK(conflict(bit(Rank::net), Rank::address_space) == Rank::count);
+    CHECK(conflict(bit(Rank::net), Rank::console) == Rank::count);
+    CHECK(conflict(bit(Rank::net), Rank::kernel) == Rank::net);
+    CHECK(conflict(bit(Rank::scheduler), Rank::net) == Rank::scheduler);
+    CHECK(conflict(bit(Rank::console), Rank::net) == Rank::console);
     CHECK(conflict(bit(Rank::gpu), Rank::handle_table) == Rank::count);
     CHECK(conflict(bit(Rank::gpu), Rank::console) == Rank::count);
     CHECK(conflict(bit(Rank::gpu), Rank::kernel) == Rank::gpu);
@@ -109,6 +116,9 @@ void every_rank_has_a_name() {
     CHECK(conflict(bit(Rank::tlb), Rank::physical_memory) == Rank::count);
     CHECK(conflict(bit(Rank::tlb), Rank::address_space) == Rank::tlb);
     CHECK(conflict(bit(Rank::physical_memory), Rank::rtc) == Rank::count);
+    CHECK(conflict(bit(Rank::rtc), Rank::ioapic) == Rank::count);
+    CHECK(conflict(bit(Rank::ioapic), Rank::timer) == Rank::count);
+    CHECK(conflict(bit(Rank::timer), Rank::ioapic) == Rank::timer);
     CHECK(conflict(bit(Rank::rtc), Rank::timer) == Rank::count);
     CHECK(conflict(bit(Rank::timer), Rank::rtc) == Rank::timer);
     CHECK(conflict(bit(Rank::address_space), Rank::physical_memory) == Rank::count);

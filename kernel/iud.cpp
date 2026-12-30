@@ -150,8 +150,7 @@ constexpr RawIrqFn kIrqTrampolines[kMaxClaims] = {
 
 void proxy_signal_host(ClaimObject& claim) {
     if (claim.nic_tx_event != nullptr) {
-        object::set_event(claim.nic_tx_event);
-        process::notify_object_signal(&claim.nic_tx_event->header);
+        net::defer_object_signal(&claim.nic_tx_event->header);
     }
 }
 
@@ -213,9 +212,10 @@ bool proxy_bring_up() {
             return false;
         }
         if (smp::kernel_locked_here()) {
+            net::ScopedNetUnlock net_unlock;
             smp::wait_for_interrupt();
         } else {
-            arch::cpu_relax();
+            arch::lock_spin_hint();
         }
     }
 }
@@ -896,8 +896,11 @@ void nic_detach(ClaimObject& claim) {
     }
     if (g_nic_claim == &claim) {
         net::interface_lost();
-        (void)nic::unbind(kProxyDriver);
-        g_nic_claim = nullptr;
+        {
+            net::ScopedNetLock guard;
+            (void)nic::unbind(kProxyDriver);
+            g_nic_claim = nullptr;
+        }
     }
     (void)inventory::pci_unreference(claim.pci, lifecycle::Holder::session);
     if (claim.nic_tx_event != nullptr) {
@@ -950,14 +953,20 @@ int nic_attach(ClaimObject& claim, object::SectionObject*& out_ring_section,
     }
     object::retain(&tx_ev->header);
 
-    claim.nic_ring_section = ring_sec;
-    claim.nic_ring = static_cast<sxn_nic_ring*>(alloc.virtual_address);
-    claim.nic_tx_event = tx_ev;
-    claim.nic_attached = true;
-    g_nic_claim = &claim;
-
-    if (!nic::bind_if_unassigned(kProxyDriver)) {
-        g_nic_claim = nullptr;
+    bool bound = false;
+    {
+        net::ScopedNetLock guard;
+        claim.nic_ring_section = ring_sec;
+        claim.nic_ring = static_cast<sxn_nic_ring*>(alloc.virtual_address);
+        claim.nic_tx_event = tx_ev;
+        claim.nic_attached = true;
+        g_nic_claim = &claim;
+        bound = nic::bind_if_unassigned(kProxyDriver);
+        if (!bound) {
+            g_nic_claim = nullptr;
+        }
+    }
+    if (!bound) {
         claim.nic_attached = false;
         object::Header* ev_h = &tx_ev->header;
         object::release(ev_h);
