@@ -226,11 +226,11 @@ bool mouse_device_can_read() {
 }
 
 void release_graphics_session() {
-    if (g_owner_pid == 0) {
+    if (__atomic_load_n(&g_owner_pid, __ATOMIC_ACQUIRE) == 0) {
         return;
     }
 
-    g_owner_pid = 0;
+    __atomic_store_n(&g_owner_pid, 0u, __ATOMIC_RELEASE);
     reset_input_queue();
     reset_mouse_queue();
     console::set_framebuffer_console_enabled(true);
@@ -357,30 +357,32 @@ bool ready() {
 }
 
 bool graphics_active() {
-    return g_owner_pid != 0;
+    return __atomic_load_n(&g_owner_pid, __ATOMIC_ACQUIRE) != 0;
 }
 
 bool acquire_graphics_session(uint32_t pid) {
     if (pid == 0) {
         return false;
     }
-    if (g_owner_pid != 0) {
-        return g_owner_pid == pid;
+    const uint32_t current_owner = __atomic_load_n(&g_owner_pid, __ATOMIC_ACQUIRE);
+    if (current_owner != 0) {
+        return current_owner == pid;
     }
 
-    g_owner_pid = pid;
+    __atomic_store_n(&g_owner_pid, pid, __ATOMIC_RELEASE);
     reset_input_queue();
     reset_mouse_queue();
     input::reset_pointers();
     console::set_framebuffer_console_enabled(false);
-    // A partir de aca la pantalla es del cliente grafico: el splash del
-    // arranque tiene que dejar de repintar su barra por debajo.
+    // From here on the screen belongs to the graphics client: stop the boot
+    // splash from repainting its bar underneath.
     boot_screen::finish();
     return true;
 }
 
 void release_graphics_session(uint32_t pid) {
-    if (g_owner_pid == 0 || g_owner_pid != pid) {
+    const uint32_t current_owner = __atomic_load_n(&g_owner_pid, __ATOMIC_ACQUIRE);
+    if (current_owner == 0 || current_owner != pid) {
         return;
     }
     if (display::ready()) {
@@ -391,7 +393,8 @@ void release_graphics_session(uint32_t pid) {
 }
 
 bool owns_graphics_session(uint32_t pid) {
-    return g_owner_pid != 0 && g_owner_pid == pid;
+    const uint32_t current_owner = __atomic_load_n(&g_owner_pid, __ATOMIC_ACQUIRE);
+    return current_owner != 0 && current_owner == pid;
 }
 
 void handle_key_event(uint32_t key, bool pressed, uint32_t character, uint32_t modifiers) {

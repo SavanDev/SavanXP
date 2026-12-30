@@ -4,6 +4,7 @@
 #include "arch/cpu.hpp"
 #include "kernel/block.hpp"
 #include "kernel/console.hpp"
+#include "kernel/display.hpp"
 #include "kernel/ioapic.hpp"
 #include "kernel/memory_type.hpp"
 #include "kernel/object.hpp"
@@ -939,6 +940,7 @@ void report_lock_stats() {
         vm::report_space_lock_stats(0, 0, 0);
         vm::report_tlb_lock_stats(0, 0, 0);
         block::report_block_lock_stats(0, 0, 0);
+        display::report_gpu_lock_stats(0, 0, 0);
         return;
     }
 
@@ -1055,6 +1057,7 @@ void report_lock_stats() {
     vm::report_space_lock_stats(window, g_scheduling_count, khz);
     vm::report_tlb_lock_stats(window, g_scheduling_count, khz);
     block::report_block_lock_stats(window, g_scheduling_count, khz);
+    display::report_gpu_lock_stats(window, g_scheduling_count, khz);
 
     for (DoorStats& stats : g_door_stats) {
         stats = {};

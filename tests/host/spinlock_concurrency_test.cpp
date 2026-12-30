@@ -464,6 +464,58 @@ void test_storage_and_rtc_ranks() {
     check(rtc_count == half, "rtc lock mutual exclusion");
 }
 
+void test_gpu_rank_and_try_acquire() {
+    sync::SpinLock gpu_lock{lock_rank::Rank::gpu};
+    sync::SpinLock handle_lock{lock_rank::Rank::handle_table};
+    sync::SpinLock console_lock{lock_rank::Rank::console};
+    uint64_t acquired_count = 0;
+    uint64_t try_success = 0;
+    uint64_t try_busy = 0;
+    constexpr uint32_t kIterations = 4000;
+    std::atomic<uint32_t> ready{0};
+
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (uint32_t cpu = 0; cpu < kThreads; ++cpu) {
+        workers.emplace_back([&, cpu]() {
+            tl_cpu_index = cpu;
+            tl_held_ranks = 0;
+            ready.fetch_add(1, std::memory_order_release);
+            while (ready.load(std::memory_order_acquire) < kThreads) {
+                std::this_thread::yield();
+            }
+            for (uint32_t i = 0; i < kIterations; ++i) {
+                if ((cpu & 1u) == 0u) {
+                    sync::ScopedInterruptsOffLock g(gpu_lock);
+                    {
+                        sync::ScopedInterruptsOffLock h(handle_lock);
+                        ++acquired_count;
+                    }
+                    {
+                        sync::ScopedInterruptsOffLock c(console_lock);
+                        ++acquired_count;
+                    }
+                } else {
+                    if (sync::try_acquire(gpu_lock)) {
+                        ++try_success;
+                        sync::release(gpu_lock);
+                    } else {
+                        __atomic_fetch_add(&try_busy, 1u, __ATOMIC_RELAXED);
+                    }
+                }
+            }
+            check(tl_held_ranks == 0, "gpu ranks cleared");
+        });
+    }
+    for (auto& worker : workers) {
+        worker.join();
+    }
+    const uint64_t expected_even = (static_cast<uint64_t>(kThreads / 2u) * kIterations) * 2u;
+    const uint64_t expected_odd = static_cast<uint64_t>(kThreads - (kThreads / 2u)) * kIterations;
+    check(acquired_count == expected_even, "gpu lock mutual exclusion");
+    check(try_success + try_busy == expected_odd, "try_acquire accounting");
+}
+
 } // namespace
 
 int main() {
@@ -472,6 +524,7 @@ int main() {
     test_klog_concurrent();
     test_object_lock_hierarchy();
     test_storage_and_rtc_ranks();
+    test_gpu_rank_and_try_acquire();
     if (g_failures.load(std::memory_order_relaxed) != 0) {
         return 1;
     }

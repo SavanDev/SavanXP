@@ -881,11 +881,11 @@ must keep the row's guarantee with its own locks.
   already held is refused too, since two locks of one rank have no order. A
   violation panics before the lock spins, with `lock order: X taken while
   holding Y`; `panic-lock-order` makes one on purpose and `lock-rank-test`
-  holds the rule on the host. Ranked today: `kernel`, `handle_table`,
+  holds the rule on the host. Ranked today: `kernel`, `gpu`, `handle_table`,
   `object`, `scheduler`, `address_space`, `tlb`, `block`, `acpi`, `console`,
-  `klog`, `heap`, `physical_memory`, `rtc` and `timer`. SxFS's mutation guard,
-  virtio-gpu's lock words and uACPI's mutexes are not `sync::SpinLock`s yet;
-  the header names the slice that ranks each.
+  `klog`, `heap`, `physical_memory`, `rtc` and `timer`. SxFS's mutation guard
+  and uACPI's mutexes are not `sync::SpinLock`s yet; the header names the
+  slice that ranks each.
 - **New locks spin with `arch::lock_spin_hint()`** ([known traps](#known-traps)),
   and each one reports like the kernel lock does, or it cannot be shown to be
   the next bottleneck.
@@ -962,7 +962,13 @@ concurrency, so nothing here can add a race.
   for every `write`; confirm the count first. This is SxFS work
   ([SXFS_ROADMAP.md](SXFS_ROADMAP.md), "Where the remaining cost is") and it
   is what turns 50 s into about one, lock or no lock.
-- *`poll`.* 30 µs a call is the desktop's main loop; look for the scan.
+- *`poll`.* **Done (2026-12-30, landed with slice 5.7a).** The ~30 µs cost
+  was not the descriptor scan: `poll_fds()` called `input::poll()` (PS/2
+  port read) and `net::poll()` (RTL8139 register read and socket sweep) on
+  every call even when polling only pipes or waitables. `poll_fds()` now
+  polls input hardware only when a tty or non-pty device is in the set and
+  network hardware only when a socket is in the set, while ready/non-blocking
+  pipe, vnode and waitable polls run BKL-free in slice 5.7a.
 
 **5.2 — device waits leave the lock. Done (2026-12-12), by decision; see
 [closing it](#closing-52) for what that accepted and where its loose ends
@@ -1808,10 +1814,65 @@ unretained `Vnode*` is safe.
   `smp-stress`, phase 9 passed with 0 ms lost ticks and `block-lock
   contended=0%`.
 
-**5.7 — drivers.** The bulk of the lines, as the original plan said, and the
-least urgent: one lock per device instance, interrupt handlers marked one by
-one. GPU first, because `SXN_SYS_DEVICE_CONTROL` is the top holder under
+**5.7 — drivers. In progress: slice 5.7a (display/GPU + targeted/unlocked
+`poll`) done (2026-12-30); input, audio, network and non-BKL device IRQs
+pending.** The bulk of the lines, as the original plan said: one lock per
+device instance, interrupt handlers marked one by one. GPU first, because
+`SXN_SYS_DEVICE_CONTROL` and `SAVANXP_SYS_POLL` were the top holders under
 `spin`; then input, audio, network.
+
+- *Display/GPU lock (`Rank::gpu`), BKL-free `/dev/gpu0` control and
+  targeted/unlocked `SAVANXP_SYS_POLL` (slice 5.7a).* **Done (2026-12-30).**
+  Directly closes the `spin` BKL holds from the 2026-12-29 audit
+  (`BKL_AUDIT.md`, priority 3: `held` 62–63% on VGA and 51–55% on virtio,
+  led by `SXN_SYS_DEVICE_CONTROL` and `SAVANXP_SYS_POLL`) and slice 5.1's
+  `poll` cost item.
+  Adds `Rank::gpu` (`g_gpu_lock` in `kernel/display.cpp`, reported as
+  `smp-stats: gpu-lock`) below `handle_table`/`object`/`scheduler`/`console`,
+  plus `sync::try_acquire()` so `display::poll()` skips when contended
+  instead of stalling the BSP tick or concurrent polls (`fb_gpu` sets `poll`
+  to null). Breaks the `console -> display` rank cycle by coalescing
+  framebuffer console flushes under `g_console_lock` and dispatching them
+  after release (or deferring to `console::serial_tick()` when a higher rank
+  is held). Retires `virtio_gpu`'s unranked `AtomicSectionGuard` words,
+  switches `pause_briefly()` to `arch::lock_spin_hint()`, makes `gpu_irq()`
+  stat counters atomic, and defers driver event wakeups
+  (`display::defer_object_signal()`) and `vm::unmap_kernel_pages()`
+  (`display::defer_kernel_unmap()`) until right after `g_gpu_lock` is
+  released so neither BKL rechecks nor `vm::wait_for_kernel_tlb()` ever run
+  holding `Rank::gpu`.
+  Unlocks SUN `SXN_SYS_DEVICE_CONTROL` and POSIX `SAVANXP_SYS_IOCTL` for
+  `/dev/gpu0` frame/query/cursor/3D ioctls (`GPU_IOC_PRESENT_SURFACE_BATCH`,
+  `PRESENT_SURFACE_REGION`, `WAIT_PRESENT`, `WAIT_IDLE`, `GET_INFO`,
+  `GET_STATS`, `GET_PRESENT_TIMELINE`, `GET_CONNECTOR_PROPERTIES`,
+  `GET_SCANOUTS`, `SET_CURSOR`, `MOVE_CURSOR`, `3D_*`), SUN `SXN_SYS_GFX_INFO`,
+  and ready/non-blocking POSIX `SAVANXP_SYS_POLL` on pipes, regular files and
+  waitables (still calling `device::service_background()` under
+  `try_acquire(g_gpu_lock)` so virtio-gpu's MSI-X DPC stays at full speed).
+  `poll_fds()` on the BKL path also skips `input::poll()` and `net::poll()`
+  unless the polled set actually contains a tty/device or socket.
+  Verification: `lock-rank-test` and `spinlock-concurrency-test` (TSan)
+  cover `Rank::gpu` and `sync::try_acquire()`; `smp-stress` adds phase 10
+  (4 threads × 300 concurrent `/dev/gpu0` queries + `sxn_gfx_info` racing a
+  BKL contender: 6 000 queries in 14 ms, `gpu-lock acq=6001 contended=19%
+  wait=0% max 14 us`). Measured on 2026-12-30 (Ryzen 5 1600, KVM):
+  `./build.sh build` OK; `./build.sh test` 116 passed + 5 Win32 fixture tests
+  skipped out of 121; TCG smokes `smoke`, `native-test`, `windowd-smoke`,
+  `taskbar-smoke` and `sxgui-smoke` pass; KVM `gpu-soak` (VGA & `--virtio`,
+  4 cores), `lifecycle-virtio-gpu` (`--virtio`, 4 cores),
+  `panic-display-front` and `panic-display-back` pass; full
+  `tools/kvm_suite.sh`: 24 of 24 passed (12 scenarios × 2 and 4 cores, zero
+  NO BOOTs). On KVM `spin` (4-core VGA):
+  BKL `held` dropped from 65–68% to 8–13%, `wait` from 7–9% to 0%,
+  `contended` from 37–41% to 10–18%, with `SXN_SYS_DEVICE_CONTROL` and
+  `SAVANXP_SYS_POLL` gone from the BKL and `gpu-lock contended=0% wait=0%`
+  at 5 018–6 174 fps (`tl_us` 7–8 → 2–3 µs). On KVM `spin` (2-core
+  `--virtio`): BKL `held` dropped from 51–55% to 9–11%, `wait` from 6–10%
+  to 0–1%, peak FPS rose from 4 638 to 4 978 fps (`compose_us` 27–31 →
+  15–22 µs, `present_us` 27–33 → 21–26 µs), avoiding slice 5.5a's 1 000 fps
+  DPC starvation; both final `shoot.sh` screenshots verified clean.
+  In 4-core KVM `taskbar-smoke` and `sxgui-smoke`, `SAVANXP_SYS_POLL` left
+  the top BKL holders and calm-window BKL `wait` dropped to 0%.
 
 **5.8 — `fork`'s copy outside the lock.** `vm::clone_address_space` copies
 every present page of the parent inside the system call, with the lock held:

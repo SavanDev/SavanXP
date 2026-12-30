@@ -76,6 +76,24 @@ inline bool acquire(SpinLock& lock) {
     return waited;
 }
 
+// Non-blocking ticket acquisition: succeeds only if no core holds or waits on
+// `lock`. Still checks lock order so rank violations are caught even without
+// contention.
+inline bool try_acquire(SpinLock& lock) {
+    lock_rank::check_acquire(lock.rank);
+    uint32_t expected = __atomic_load_n(&lock.now_serving, __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&lock.next_ticket, __ATOMIC_RELAXED) != expected) {
+        return false;
+    }
+    if (!__atomic_compare_exchange_n(
+            &lock.next_ticket, &expected, expected + 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+        return false;
+    }
+    __atomic_store_n(&lock.owner, arch::cpu_index(), __ATOMIC_RELEASE);
+    lock_rank::note_held(lock.rank);
+    return true;
+}
+
 inline void release(SpinLock& lock) {
     lock_rank::note_released(lock.rank);
     // The owner is cleared BEFORE the turn is passed on: afterwards, the next

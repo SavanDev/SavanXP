@@ -194,7 +194,10 @@ int gpu_ioctl(uint64_t request, uint64_t argument, uint32_t granted_access) {
             if (!owns_session()) {
                 return negative_error(SX_EBUSY);
             }
-            const savanxp_fb_info& fb = display::framebuffer_info();
+            savanxp_fb_info fb = {};
+            if (!display::framebuffer_info_copy(fb)) {
+                return negative_error(SX_ENODEV);
+            }
             if (!process::validate_user_range(argument, fb.buffer_size, false)) {
                 return negative_error(SX_EINVAL);
             }
@@ -213,7 +216,10 @@ int gpu_ioctl(uint64_t request, uint64_t argument, uint32_t granted_access) {
                 !process::copy_from_user(&region, argument, sizeof(region))) {
                 return negative_error(SX_EINVAL);
             }
-            const savanxp_fb_info& fb = display::framebuffer_info();
+            savanxp_fb_info fb = {};
+            if (!display::framebuffer_info_copy(fb)) {
+                return negative_error(SX_ENODEV);
+            }
             if (region.pixels == 0 || region.source_pitch == 0 || region.width == 0 || region.height == 0 ||
                 region.x >= fb.width || region.y >= fb.height ||
                 region.width > (fb.width - region.x) ||
@@ -412,6 +418,36 @@ bool initialize() {
     g_gpu_device.close = gpu_close;
     g_gpu_device.backing_pci_id = display::backing_pci_id;
     return device::register_node("/dev/gpu0", &g_gpu_device, true);
+}
+
+bool is_gpu_device(const device::Device* dev) {
+    return dev == &g_gpu_device;
+}
+
+bool ioctl_unlocked_eligible(uint64_t request) {
+    switch (request) {
+        case GPU_IOC_GET_INFO:
+        case GPU_IOC_GET_STATS:
+        case GPU_IOC_GET_PRESENT_TIMELINE:
+        case GPU_IOC_WAIT_PRESENT:
+        case GPU_IOC_WAIT_IDLE:
+        case GPU_IOC_GET_CONNECTOR_PROPERTIES:
+        case GPU_IOC_GET_SCANOUTS:
+        case GPU_IOC_PRESENT_SURFACE_REGION:
+        case GPU_IOC_PRESENT_SURFACE_BATCH:
+        case GPU_IOC_SET_CURSOR:
+        case GPU_IOC_MOVE_CURSOR:
+        case GPU_IOC_3D_GET_CAPSET:
+        case GPU_IOC_3D_CREATE_CONTEXT:
+        case GPU_IOC_3D_DESTROY_CONTEXT:
+        case GPU_IOC_3D_CREATE_RESOURCE:
+        case GPU_IOC_3D_DESTROY_RESOURCE:
+        case GPU_IOC_3D_SUBMIT:
+        case GPU_IOC_3D_TRANSFER:
+            return true;
+        default:
+            return false;
+    }
 }
 
 } // namespace gpu_device

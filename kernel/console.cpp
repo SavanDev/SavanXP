@@ -40,12 +40,25 @@ bool g_serial_ready = false;
 
 // Everything below: the text screen, the serial queue and the deferred
 // output (SMP_ROADMAP.md, slice 5.3). Every entry in the console namespace
-// takes it through sync::ScopedOutputLock, which a core already inside the
-// console, or a panic, goes through without taking it again. The system log
-// (klog, the next rank) and the display driver are called with it held.
-// Still taken inside the kernel lock, where it never waits, except by a core
-// that runs without that lock and prints (below).
+// takes it through ScopedConsoleLock, which a core already inside the console,
+// or a panic, goes through without taking it again. The system log (klog, the
+// next rank) is called with it held; framebuffer flushes to display::
+// (Rank::gpu < Rank::console) are coalesced under g_console_lock and
+// dispatched after releasing it (slice 5.7a).
 constinit sync::SpinLock g_console_lock{lock_rank::Rank::console};
+
+struct PendingFlush {
+    bool full = false;
+    bool has_rect = false;
+    uint32_t x0 = 0;
+    uint32_t y0 = 0;
+    uint32_t x1 = 0;
+    uint32_t y1 = 0;
+};
+
+PendingFlush g_pending_flush = {};
+bool g_has_pending_flush = false;
+bool g_in_display_flush = false;
 
 // Output of the one core that runs without the kernel lock (a disk wait,
 // smp::run_without_kernel_lock): its characters wait here until it holds the
@@ -87,18 +100,107 @@ bool using_gpu_backend() {
 }
 
 void flush_region(uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
-    if (!g_console_visible || !using_gpu_backend() || g_batch_redraw) {
+    if (!g_console_visible || !using_gpu_backend() || g_batch_redraw || width == 0 || height == 0) {
         return;
     }
-    (void)display::flush_rect(x, y, width, height);
+    if (!g_pending_flush.full) {
+        const uint32_t x1 = x + width;
+        const uint32_t y1 = y + height;
+        if (!g_pending_flush.has_rect) {
+            g_pending_flush.has_rect = true;
+            g_pending_flush.x0 = x;
+            g_pending_flush.y0 = y;
+            g_pending_flush.x1 = x1;
+            g_pending_flush.y1 = y1;
+        } else {
+            if (x < g_pending_flush.x0) {
+                g_pending_flush.x0 = x;
+            }
+            if (y < g_pending_flush.y0) {
+                g_pending_flush.y0 = y;
+            }
+            if (x1 > g_pending_flush.x1) {
+                g_pending_flush.x1 = x1;
+            }
+            if (y1 > g_pending_flush.y1) {
+                g_pending_flush.y1 = y1;
+            }
+        }
+    }
+    __atomic_store_n(&g_has_pending_flush, true, __ATOMIC_RELEASE);
 }
 
 void flush_full() {
     if (!g_console_visible || !using_gpu_backend()) {
         return;
     }
-    (void)display::flush();
+    g_pending_flush.full = true;
+    __atomic_store_n(&g_has_pending_flush, true, __ATOMIC_RELEASE);
 }
+
+void dispatch_pending_flush() {
+    if (!__atomic_load_n(&g_has_pending_flush, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    const bool stopping = smp::stopping();
+    if (stopping && g_in_display_flush) {
+        return;
+    }
+    if (!stopping &&
+        lock_rank::conflict(lock_rank::held_here(), lock_rank::Rank::gpu) != lock_rank::Rank::count) {
+        return;
+    }
+    PendingFlush pending = {};
+    {
+        sync::ScopedOutputLock lock(g_console_lock);
+        pending = g_pending_flush;
+        g_pending_flush = {};
+        __atomic_store_n(&g_has_pending_flush, false, __ATOMIC_RELEASE);
+    }
+    if (stopping) {
+        g_in_display_flush = true;
+    }
+    if (pending.full) {
+        (void)display::flush();
+    } else if (pending.has_rect && pending.x1 > pending.x0 && pending.y1 > pending.y0) {
+        (void)display::flush_rect(
+            pending.x0,
+            pending.y0,
+            pending.x1 - pending.x0,
+            pending.y1 - pending.y0);
+    }
+    if (stopping) {
+        g_in_display_flush = false;
+    }
+}
+
+class ScopedConsoleLock {
+public:
+    ScopedConsoleLock()
+        : flags_(arch::save_and_disable_interrupts())
+        , taken_(!sync::held_by_this_cpu(g_console_lock) && !smp::stopping()) {
+        if (taken_) {
+            (void)sync::acquire(g_console_lock);
+        }
+    }
+
+    ~ScopedConsoleLock() {
+        if (taken_) {
+            sync::release(g_console_lock);
+        }
+        arch::restore_interrupts(flags_);
+        if (taken_ || smp::stopping()) {
+            dispatch_pending_flush();
+        }
+    }
+
+    ScopedConsoleLock(const ScopedConsoleLock&) = delete;
+    ScopedConsoleLock& operator=(const ScopedConsoleLock&) = delete;
+
+private:
+    uint64_t flags_;
+    bool taken_;
+};
 
 constexpr uint16_t kUartLineStatus = 5;
 constexpr uint8_t kUartTransmitterEmpty = 0x20;
@@ -463,6 +565,7 @@ void early_init() {
 }
 
 void serial_tick() {
+    dispatch_pending_flush();
     {
         sync::ScopedOutputLock lock(g_console_lock);
         if (g_serial_mode == SerialMode::synchronous_final) {
@@ -493,7 +596,7 @@ void serial_flush_synchronous() {
 }
 
 void init(const boot::BootInfo& boot_info) {
-    sync::ScopedOutputLock lock(g_console_lock);
+    ScopedConsoleLock lock;
     g_framebuffer = boot_info.framebuffer;
     g_boot_framebuffer = boot_info.framebuffer;
     g_format = framebuffer::format_of(g_framebuffer);
@@ -526,7 +629,7 @@ bool framebuffer_ready() {
 }
 
 void set_framebuffer_console_enabled(bool enabled) {
-    sync::ScopedOutputLock lock(g_console_lock);
+    ScopedConsoleLock lock;
     g_console_visible = enabled;
     // Hidden or shown, what is on screen is not the console's any more.
     forget_screen();
@@ -539,13 +642,13 @@ void set_framebuffer_console_enabled(bool enabled) {
 }
 
 void redraw() {
-    sync::ScopedOutputLock lock(g_console_lock);
+    ScopedConsoleLock lock;
     forget_screen();
     redraw_all();
 }
 
 void set_external_framebuffer(void* address, const savanxp_fb_info& info, framebuffer::Format format) {
-    sync::ScopedOutputLock lock(g_console_lock);
+    ScopedConsoleLock lock;
     if (address == nullptr || info.width == 0 || info.height == 0 || info.pitch == 0 || info.bpp != 32) {
         return;
     }
@@ -593,7 +696,7 @@ void detach_framebuffer() {
 }
 
 bool present_pixels(const void* pixels, size_t byte_count) {
-    sync::ScopedOutputLock lock(g_console_lock);
+    ScopedConsoleLock lock;
     if (!framebuffer_ready() || pixels == nullptr) {
         return false;
     }
@@ -613,7 +716,7 @@ bool present_pixels(const void* pixels, size_t byte_count) {
 }
 
 bool present_region(const void* pixels, uint32_t source_pitch, uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
-    sync::ScopedOutputLock lock(g_console_lock);
+    ScopedConsoleLock lock;
     if (!framebuffer_ready() || pixels == nullptr || source_pitch == 0 || width == 0 || height == 0) {
         return false;
     }
@@ -640,7 +743,7 @@ bool present_region(const void* pixels, uint32_t source_pitch, uint32_t x, uint3
 }
 
 void clear() {
-    sync::ScopedOutputLock lock(g_console_lock);
+    ScopedConsoleLock lock;
     memset(g_cells, ' ', sizeof(g_cells));
     g_cursor_row = 0;
     g_cursor_column = 0;
@@ -672,7 +775,7 @@ void begin_deferred_output() {
 }
 
 void end_deferred_output() {
-    sync::ScopedOutputLock lock(g_console_lock);
+    ScopedConsoleLock lock;
     __atomic_store_n(&g_deferring_core, kNoCore, __ATOMIC_RELEASE);
     for (size_t index = 0; index < g_deferred_length; ++index) {
         write_char(g_deferred[index]);
@@ -684,7 +787,7 @@ void end_deferred_output() {
 }
 
 void write_char(char character) {
-    sync::ScopedOutputLock lock(g_console_lock);
+    ScopedConsoleLock lock;
     if (character == '\r') {
         return;
     }
@@ -750,7 +853,7 @@ void write_char(char character) {
 }
 
 void write(const char* text) {
-    sync::ScopedOutputLock lock(g_console_lock);
+    ScopedConsoleLock lock;
     if (text == nullptr) {
         return;
     }
@@ -761,13 +864,13 @@ void write(const char* text) {
 }
 
 void write_line(const char* text) {
-    sync::ScopedOutputLock lock(g_console_lock);
+    ScopedConsoleLock lock;
     write(text);
     write_char('\n');
 }
 
 void vprintf(const char* format, va_list args) {
-    sync::ScopedOutputLock lock(g_console_lock);
+    ScopedConsoleLock lock;
     for (const char* cursor = format; *cursor != '\0'; ++cursor) {
         if (*cursor != '%') {
             write_char(*cursor);

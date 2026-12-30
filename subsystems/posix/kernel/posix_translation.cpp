@@ -316,12 +316,38 @@ int poll_fds(process::Thread& self, uint64_t user_fds, size_t count, int timeout
         return sx::negative_error(SAVANXP_EINVAL);
     }
 
-    // Primera pasada en el contexto del que llama, con interrupciones
-    // habilitadas: es la que atiende el caso comun de "ya hay algo" sin pagar un
-    // cambio de proceso, y la unica que corre cuando el timeout es 0.
+    // First pass in the caller's context: handles the common "already ready"
+    // case without a context switch, and is the only pass when timeout is 0.
+    // Always pump display background work (virtio-gpu MSI-X DPC), but only
+    // poll PS/2/HID or NIC hardware when the polled set actually contains a
+    // matching source (avoids ~20-55 us port/MMIO VM exits per pipe poll).
+    bool has_input_source = false;
+    bool has_socket = false;
+    for (size_t index = 0; index < count; ++index) {
+        const int fd = state->poll_entries[index].fd;
+        if (fd < 0) {
+            continue;
+        }
+        const object::IoObject* file =
+            process::detail::fd_to_io_object(proc, static_cast<uint64_t>(fd), object::access_synchronize);
+        if (file == nullptr) {
+            continue;
+        }
+        if (file->kind == process::HandleKind::tty ||
+            (file->kind == process::HandleKind::device && !pty::is_device(file->device))) {
+            has_input_source = true;
+        } else if (file->kind == process::HandleKind::socket) {
+            has_socket = true;
+        }
+    }
+
     device::service_background();
-    input::poll();
-    net::poll();
+    if (has_input_source) {
+        input::poll();
+    }
+    if (has_socket) {
+        net::poll();
+    }
 
     const int ready = posix::evaluate_poll_entries(*state, proc);
     if (ready != 0 || timeout_ms == 0) {

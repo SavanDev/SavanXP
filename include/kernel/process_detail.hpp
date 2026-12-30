@@ -116,6 +116,11 @@ bool try_unlocked_native_file_syscall(Thread& caller, SavedContext* context, Sav
 // Evaluates a pipe IoObject's readiness from its scheduler-locked summary
 // (caller holds g_scheduler_lock).
 short pipe_poll_revents_locked(const object::IoObject& file, short events);
+// Evaluates a batch of retained pipe, vnode and waitable poll handles under
+// g_scheduler_lock without taking the big kernel lock (SMP_ROADMAP.md, 5.7a).
+// Returns the number of ready handles.
+int evaluate_unlocked_poll_handles(const short* events, short* revents,
+                                   object::Header* const* retained, size_t count);
 
 
 int begin_object_wait(Thread& self, object::Header* const* handles, size_t count, bool wait_all, int64_t timeout_ms, const uint32_t* interests = nullptr);

@@ -454,11 +454,7 @@ struct RuntimeState {
     bool present;
     bool ready;
     bool degraded;
-    volatile uint32_t driver_busy_depth;
-    volatile uint32_t background_service_active;
-    volatile uint32_t control_queue_access_active;
-    volatile uint32_t cursor_queue_access_active;
-    volatile uint32_t recovery_active;
+    bool recovery_in_progress;
 };
 
 struct DriverEvents {
@@ -563,11 +559,7 @@ uint8_t& g_irq_line = g_adapter.transport.irq_line;
 bool& g_irq_registered = g_adapter.transport.irq_registered;
 volatile uint32_t& g_irq_work_pending = g_adapter.transport.irq_work_pending;
 volatile uint32_t& g_scanout_refresh_pending = g_adapter.transport.scanout_refresh_pending;
-volatile uint32_t& g_driver_busy_depth = g_adapter.runtime.driver_busy_depth;
-volatile uint32_t& g_background_service_active = g_adapter.runtime.background_service_active;
-volatile uint32_t& g_control_queue_access_active = g_adapter.runtime.control_queue_access_active;
-volatile uint32_t& g_cursor_queue_access_active = g_adapter.runtime.cursor_queue_access_active;
-volatile uint32_t& g_recovery_active = g_adapter.runtime.recovery_active;
+bool& g_recovery_in_progress = g_adapter.runtime.recovery_in_progress;
 object::EventObject*& g_present_retire_event = g_adapter.events.present_retire_event;
 object::EventObject*& g_scanout_event = g_adapter.events.scanout_event;
 
@@ -659,10 +651,6 @@ uint64_t* resolve_import_pages(object::SectionObject* section_object,
     return section_object->physical_pages + page_offset;
 }
 
-uint32_t atomic_load_u32(const volatile uint32_t& value) {
-    return __atomic_load_n(&value, __ATOMIC_ACQUIRE);
-}
-
 void atomic_store_u32(volatile uint32_t& value, uint32_t next) {
     __atomic_store_n(&value, next, __ATOMIC_RELEASE);
 }
@@ -671,62 +659,9 @@ uint32_t atomic_exchange_u32(volatile uint32_t& value, uint32_t next) {
     return __atomic_exchange_n(&value, next, __ATOMIC_ACQ_REL);
 }
 
-bool atomic_compare_exchange_u32(volatile uint32_t& value, uint32_t& expected, uint32_t desired) {
-    return __atomic_compare_exchange_n(&value, &expected, desired, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-}
-
-uint32_t atomic_increment_u32(volatile uint32_t& value) {
-    return __atomic_add_fetch(&value, 1u, __ATOMIC_ACQ_REL);
-}
-
-uint32_t atomic_decrement_u32(volatile uint32_t& value) {
-    return __atomic_sub_fetch(&value, 1u, __ATOMIC_ACQ_REL);
-}
-
-bool atomic_try_lock_u32(volatile uint32_t& value) {
-    uint32_t expected = 0;
-    return atomic_compare_exchange_u32(value, expected, 1u);
-}
-
-bool atomic_wait_lock_u32(volatile uint32_t& value, uint32_t spin_limit) {
-    if (atomic_try_lock_u32(value)) {
-        return true;
-    }
-
-    for (uint32_t spin = 0; spin < spin_limit; ++spin) {
-        pause_briefly();
-        if (atomic_try_lock_u32(value)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-void atomic_unlock_u32(volatile uint32_t& value) {
-    atomic_store_u32(value, 0u);
-}
-
 void atomic_set_flag(volatile uint32_t& value, bool enabled) {
     atomic_store_u32(value, enabled ? 1u : 0u);
 }
-
-struct AtomicSectionGuard {
-    volatile uint32_t* flag;
-    bool entered;
-
-    AtomicSectionGuard(volatile uint32_t& target, bool wait, uint32_t spin_limit)
-        : flag(&target)
-        , entered(wait ? atomic_wait_lock_u32(target, spin_limit) : atomic_try_lock_u32(target)) {
-    }
-
-    ~AtomicSectionGuard() {
-        if (entered && flag != nullptr) {
-            atomic_unlock_u32(*flag);
-        }
-    }
-
-    bool locked() const { return entered; }
-};
 
 bool ensure_driver_event(object::EventObject*& event_object) {
     if (event_object != nullptr) {
@@ -741,7 +676,7 @@ void signal_driver_event(object::EventObject*& event_object) {
         return;
     }
     object::set_event(event_object);
-    process::notify_object_signal(&event_object->header);
+    display::defer_object_signal(&event_object->header);
 }
 
 int export_driver_event_handle(object::EventObject*& event_object) {
@@ -752,16 +687,12 @@ int export_driver_event_handle(object::EventObject*& event_object) {
     return process::export_handle(&event_object->header, access, object::handle_none);
 }
 
+// All virtio_gpu backend operations are serialized by display::'s Rank::gpu
+// spinlock (SMP_ROADMAP.md, slice 5.7a). DriverBusyGuard is retained as a
+// no-op marker on backend entry points.
 struct DriverBusyGuard {
-    DriverBusyGuard() {
-        atomic_increment_u32(g_driver_busy_depth);
-    }
-
-    ~DriverBusyGuard() {
-        if (atomic_load_u32(g_driver_busy_depth) != 0) {
-            (void)atomic_decrement_u32(g_driver_busy_depth);
-        }
-    }
+    DriverBusyGuard() {}
+    ~DriverBusyGuard() {}
 };
 
 const char* request_type_name(uint32_t type) {
@@ -887,7 +818,7 @@ bool wait_for_gpu_tick(uint64_t deadline_ns) {
 }
 
 void pause_briefly() {
-    arch::cpu_relax();
+    arch::lock_spin_hint();
 }
 
 uint32_t scanout_flags(const GpuScanoutState& scanout) {
@@ -1465,10 +1396,9 @@ void release_pending_head() {
 }
 
 bool submit_command_slot(uint16_t slot_index, const void* request, size_t request_bytes, size_t response_bytes) {
-    AtomicSectionGuard queue_guard(g_control_queue_access_active, true, kCommandActivePollIterations);
     if (!g_ready || !g_control_queue.enabled || slot_index >= g_command_slot_capacity || request == nullptr ||
         request_bytes == 0 || response_bytes == 0 ||
-        request_bytes > kRequestBufferBytes || response_bytes > kResponseBufferBytes || !queue_guard.locked()) {
+        request_bytes > kRequestBufferBytes || response_bytes > kResponseBufferBytes) {
         return false;
     }
 
@@ -1517,10 +1447,9 @@ bool submit_command_slot(uint16_t slot_index, const void* request, size_t reques
 }
 
 bool submit_cursor_command(const void* request, size_t request_bytes, size_t response_bytes) {
-    AtomicSectionGuard queue_guard(g_cursor_queue_access_active, true, kCommandActivePollIterations);
     if (!g_ready || !g_cursor_queue.enabled || request == nullptr || request_bytes == 0 || response_bytes == 0 ||
         request_bytes > kCursorRequestBufferBytes || response_bytes > kCursorResponseBufferBytes ||
-        g_cursor_command.in_use || !queue_guard.locked()) {
+        g_cursor_command.in_use) {
         return false;
     }
 
@@ -1562,11 +1491,7 @@ bool submit_cursor_command(const void* request, size_t request_bytes, size_t res
 }
 
 void poll_cursor_completions() {
-    AtomicSectionGuard queue_guard(g_cursor_queue_access_active, false, 0);
     if (!g_ready || !g_cursor_queue.enabled || !g_cursor_command.in_use) {
-        return;
-    }
-    if (!queue_guard.locked()) {
         return;
     }
 
@@ -1722,11 +1647,7 @@ void submit_ready_deferred_presents() {
 }
 
 void poll_command_completions() {
-    AtomicSectionGuard queue_guard(g_control_queue_access_active, false, 0);
     if (!g_ready || !g_control_queue.enabled) {
-        return;
-    }
-    if (!queue_guard.locked()) {
         return;
     }
 
@@ -2164,9 +2085,11 @@ void abandon_imported_surface(ImportedSurface& surface, const char* reason) {
         (void)ensure_primary_scanout_restored();
     }
     if (surface.virtual_address != nullptr && surface.page_count != 0) {
-        (void)vm::unmap_kernel_pages(surface.virtual_address, surface.page_count);
-    }
-    if (surface.section != nullptr) {
+        display::defer_kernel_unmap(
+            surface.virtual_address,
+            surface.page_count,
+            surface.section != nullptr ? &surface.section->header : nullptr);
+    } else if (surface.section != nullptr) {
         object::Header* header = &surface.section->header;
         object::release(header);
     }
@@ -2599,9 +2522,8 @@ bool any_imported_surface_in_use() {
 
 void release_page_backing(uint64_t*& physical_pages, uint64_t& page_count, void*& virtual_address) {
     if (virtual_address != nullptr && page_count != 0) {
-        (void)vm::unmap_kernel_pages(virtual_address, page_count);
-    }
-    if (physical_pages != nullptr) {
+        display::defer_kernel_unmap(virtual_address, page_count, nullptr, physical_pages);
+    } else if (physical_pages != nullptr) {
         for (uint64_t page_index = 0; page_index < page_count; ++page_index) {
             if (physical_pages[page_index] != 0) {
                 (void)memory::free_pages(physical_pages[page_index], 1);
@@ -2673,9 +2595,11 @@ void release_imported_surface(ImportedSurface& surface) {
         (void)destroy_resource(surface.resource_id);
     }
     if (surface.virtual_address != nullptr && surface.page_count != 0) {
-        (void)vm::unmap_kernel_pages(surface.virtual_address, surface.page_count);
-    }
-    if (surface.section != nullptr) {
+        display::defer_kernel_unmap(
+            surface.virtual_address,
+            surface.page_count,
+            surface.section != nullptr ? &surface.section->header : nullptr);
+    } else if (surface.section != nullptr) {
         object::Header* header = &surface.section->header;
         object::release(header);
     }
@@ -3572,19 +3496,13 @@ bool enter_degraded_mode(const char* reason) {
 }
 
 bool recover_device(const char* reason) {
-    AtomicSectionGuard recovery_guard(g_recovery_active, false, 0);
-    if (!g_present) {
+    if (!g_present || g_recovery_in_progress) {
         return false;
     }
-    if (!recovery_guard.locked()) {
-        const uint64_t deadline_tick = wait_deadline(kIdleWaitMs);
-        while (atomic_load_u32(g_recovery_active) != 0) {
-            if (!wait_for_gpu_tick(deadline_tick)) {
-                break;
-            }
-        }
-        return g_ready && !g_degraded;
-    }
+    g_recovery_in_progress = true;
+    struct RecoveryResetGuard {
+        ~RecoveryResetGuard() { g_recovery_in_progress = false; }
+    } recovery_reset_guard;
 
     g_gpu_stats.recovery_attempts += 1u;
     if (reason != nullptr) {
@@ -3604,11 +3522,9 @@ bool recover_device(const char* reason) {
     }
 
     virtio_pci::set_device_status(g_device, static_cast<uint8_t>(virtio_pci::device_status(g_device) | virtio_pci::kStatusDriverOk));
-    g_ready = true;
+    __atomic_store_n(&g_ready, true, __ATOMIC_RELEASE);
     atomic_set_flag(g_irq_work_pending, false);
     atomic_set_flag(g_scanout_refresh_pending, false);
-    atomic_store_u32(g_control_queue_access_active, 0u);
-    atomic_store_u32(g_cursor_queue_access_active, 0u);
 
     if (!rearm_primary_resources() || !rearm_imported_resources() || !rearm_cursor_resource()) {
         fail_device("recovery failed to rearm resources");
@@ -3623,26 +3539,11 @@ bool recover_device(const char* reason) {
 }
 
 void service_background_work() {
-    if (!g_ready || atomic_load_u32(g_driver_busy_depth) != 0) {
+    if (!g_ready) {
         return;
     }
-
-    uint32_t expected_active = 0;
-    if (!atomic_compare_exchange_u32(g_background_service_active, expected_active, 1u)) {
-        return;
+    while (g_ready && service_background_pass()) {
     }
-
-    for (;;) {
-        if (!g_ready || atomic_load_u32(g_driver_busy_depth) != 0) {
-            break;
-        }
-
-        if (!service_background_pass()) {
-            break;
-        }
-    }
-
-    atomic_store_u32(g_background_service_active, 0u);
 }
 
 void gpu_irq() {
@@ -3650,7 +3551,7 @@ void gpu_irq() {
         // MSI-X does not update the ISR status register; the message itself is
         // the signal. Keep the ISR minimal and defer all draining (including
         // config-change handling) to the background service acting as the DPC.
-        g_gpu_stats.irq_notifications += 1u;
+        __atomic_fetch_add(&g_gpu_stats.irq_notifications, 1u, __ATOMIC_RELAXED);
         atomic_set_flag(g_irq_work_pending, true);
         return;
     }
@@ -3660,21 +3561,18 @@ void gpu_irq() {
         return;
     }
 
-    g_gpu_stats.irq_notifications += 1u;
+    __atomic_fetch_add(&g_gpu_stats.irq_notifications, 1u, __ATOMIC_RELAXED);
     if ((status & 0x2u) != 0) {
         atomic_set_flag(g_scanout_refresh_pending, true);
-        g_gpu_stats.irq_config_events += 1u;
+        __atomic_fetch_add(&g_gpu_stats.irq_config_events, 1u, __ATOMIC_RELAXED);
     }
     atomic_set_flag(g_irq_work_pending, true);
 }
 
 void fail_device(const char* reason) {
-    g_ready = false;
+    __atomic_store_n(&g_ready, false, __ATOMIC_RELEASE);
     atomic_set_flag(g_irq_work_pending, false);
     atomic_set_flag(g_scanout_refresh_pending, false);
-    atomic_store_u32(g_background_service_active, 0u);
-    atomic_store_u32(g_control_queue_access_active, 0u);
-    atomic_store_u32(g_cursor_queue_access_active, 0u);
     release_all_imported_surfaces();
     release_cursor_plane();
     virtio_pci::fail_device(g_device);
@@ -3766,9 +3664,6 @@ void reset_runtime() {
     reset_present_tracking();
     atomic_set_flag(g_irq_work_pending, false);
     atomic_set_flag(g_scanout_refresh_pending, false);
-    atomic_store_u32(g_background_service_active, 0u);
-    atomic_store_u32(g_control_queue_access_active, 0u);
-    atomic_store_u32(g_cursor_queue_access_active, 0u);
 }
 
 // The first virtio-gpu matched by central PnP and held by no other driver.
@@ -4109,7 +4004,7 @@ void initialize(const boot::FramebufferInfo& framebuffer) {
 }
 
 bool ready() {
-    return g_ready;
+    return __atomic_load_n(&g_ready, __ATOMIC_ACQUIRE);
 }
 
 bool present() {
@@ -4125,8 +4020,8 @@ const savanxp_fb_info& framebuffer_info() {
 }
 
 void* framebuffer_address() {
-    Surface* surface = front_surface();
-    return surface != nullptr ? surface->virtual_address : nullptr;
+    const uint32_t index = __atomic_load_n(&g_front_surface_index, __ATOMIC_ACQUIRE);
+    return index < kGpuSurfaceCount ? __atomic_load_n(&g_surfaces[index].virtual_address, __ATOMIC_ACQUIRE) : nullptr;
 }
 
 void wait_for_idle() {
@@ -4334,6 +4229,8 @@ bool get_stats(savanxp_gpu_stats& stats) {
         return false;
     }
     stats = g_gpu_stats;
+    stats.irq_notifications = __atomic_load_n(&g_gpu_stats.irq_notifications, __ATOMIC_RELAXED);
+    stats.irq_config_events = __atomic_load_n(&g_gpu_stats.irq_config_events, __ATOMIC_RELAXED);
     return true;
 }
 

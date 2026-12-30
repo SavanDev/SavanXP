@@ -66,6 +66,8 @@ static bool posix_call_avoids_storage(process::Process& proc, const process::Sav
 #include <stddef.h>
 #include <stdint.h>
 
+#include "kernel/device.hpp"
+#include "kernel/gpu_device.hpp"
 #include "kernel/heap.hpp"
 #include "kernel/inventory.hpp"
 #include "kernel/random.hpp"
@@ -194,6 +196,93 @@ static bool posix_dispatch_unlocked(process::Thread& caller, process::SavedConte
             (void)detail::try_unlocked_protect_view(
                 proc, context->rdi, static_cast<uint32_t>(context->rsi), result);
             context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_IOCTL: {
+            if (!gpu_device::ioctl_unlocked_eligible(context->rsi)) {
+                return false;
+            }
+            uint32_t granted_access = object::access_none;
+            object::Header* header = detail::lookup_handle_retained(
+                proc, context->rdi, object::access_query, &granted_access);
+            object::IoObject* file = object::as_io(header);
+            if (file == nullptr || file->kind != HandleKind::device ||
+                !gpu_device::is_gpu_device(file->device)) {
+                detail::release_object_with_bkl_if_last(header);
+                return false;
+            }
+            const int result = device::ioctl(
+                file->device, file->device_state, context->rsi, context->rdx, granted_access);
+            detail::release_object_with_bkl_if_last(header);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SAVANXP_SYS_POLL: {
+            constexpr size_t kUnlockedPollMaxEntries = 16;
+            const uint64_t user_fds = context->rdi;
+            const size_t count = static_cast<size_t>(context->rsi);
+            const int32_t timeout_ms = static_cast<int32_t>(context->rdx);
+            if (count > posix::POSIX_MAX_POLL_ENTRIES) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_EINVAL));
+                return true;
+            }
+            if (count == 0) {
+                if (timeout_ms != 0) {
+                    return false;
+                }
+                device::service_background();
+                context->rax = 0;
+                return true;
+            }
+            if (count > kUnlockedPollMaxEntries) {
+                return false;
+            }
+            if (!vm::is_user_range_accessible(
+                    proc.address_space, user_fds, count * sizeof(savanxp_pollfd), true)) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_EINVAL));
+                return true;
+            }
+            savanxp_pollfd entries[kUnlockedPollMaxEntries] = {};
+            if (!read_from_process_memory(proc, entries, user_fds, count * sizeof(savanxp_pollfd))) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_EINVAL));
+                return true;
+            }
+            object::Header* retained[kUnlockedPollMaxEntries] = {};
+            short events[kUnlockedPollMaxEntries] = {};
+            short revents[kUnlockedPollMaxEntries] = {};
+            bool fallback = false;
+            for (size_t i = 0; i < count; ++i) {
+                events[i] = entries[i].events;
+                if (entries[i].fd < 0) {
+                    continue;
+                }
+                object::Header* header = detail::lookup_handle_retained(
+                    proc, static_cast<uint64_t>(entries[i].fd), object::access_synchronize);
+                retained[i] = header;
+                const object::IoObject* io = object::as_io(header);
+                if (io != nullptr && io->kind != HandleKind::pipe && io->kind != HandleKind::vnode) {
+                    fallback = true;
+                    break;
+                }
+            }
+            if (fallback) {
+                for (size_t i = 0; i < count; ++i) {
+                    detail::release_object_with_bkl_if_last(retained[i]);
+                }
+                return false;
+            }
+            device::service_background();
+            const int ready = detail::evaluate_unlocked_poll_handles(events, revents, retained, count);
+            for (size_t i = 0; i < count; ++i) {
+                detail::release_object_with_bkl_if_last(retained[i]);
+                entries[i].revents = revents[i];
+            }
+            if (ready == 0 && timeout_ms != 0) {
+                return false;
+            }
+            const bool committed =
+                write_to_process_memory(proc, user_fds, entries, count * sizeof(savanxp_pollfd)) != 0;
+            context->rax = static_cast<uint64_t>(committed ? ready : sx::negative_error(SAVANXP_EINVAL));
             return true;
         }
         case SAVANXP_SYS_CLOSE: {

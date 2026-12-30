@@ -1932,6 +1932,38 @@ short pipe_poll_revents_locked(const object::IoObject& file, short events) {
     return revents;
 }
 
+int evaluate_unlocked_poll_handles(const short* events, short* revents,
+                                   object::Header* const* retained, size_t count) {
+    int ready = 0;
+    ScopedSchedulerLock sched_guard;
+    for (size_t i = 0; i < count; ++i) {
+        short mask = 0;
+        object::Header* const header = retained[i];
+        if (header != nullptr) {
+            const object::IoObject* io = object::as_io(header);
+            if (io != nullptr) {
+                if (io->kind == HandleKind::pipe) {
+                    mask = pipe_poll_revents_locked(*io, events[i]);
+                } else if (io->kind == HandleKind::vnode && io->node != nullptr) {
+                    if ((events[i] & SAVANXP_POLLIN) != 0) {
+                        mask = static_cast<short>(mask | SAVANXP_POLLIN);
+                    }
+                    if ((events[i] & SAVANXP_POLLOUT) != 0) {
+                        mask = static_cast<short>(mask | SAVANXP_POLLOUT);
+                    }
+                }
+            } else if ((events[i] & SAVANXP_POLLIN) != 0 && object::can_satisfy_wait(header)) {
+                mask = static_cast<short>(SAVANXP_POLLIN);
+            }
+        }
+        revents[i] = mask;
+        if (mask != 0) {
+            ++ready;
+        }
+    }
+    return ready;
+}
+
 int pipe_read_op(process::Thread& self, uint64_t fd, object::IoObject* file, uint64_t user_address, size_t count) {
     process::Process& proc = *self.process;
     process::Pipe* pipe = file != nullptr ? file->pipe : nullptr;
@@ -5033,9 +5065,9 @@ SavedContext* yield_current_unlocked(SavedContext* context) {
 // System calls that run without taking the big kernel lock (SMP_ROADMAP.md,
 // phase 5): slices 5.4b (clock, thread id/base, wake_address), 5.5
 // (wait_address, events, wait_one, wait_many, pipe read/write, and POSIX
-// equivalents), and 5.5b (anonymous section/view operations and non-file close;
-// file-backed sections fall back to the BKL until slice 5.6 locks the VFS, and
-// POSIX poll stays under the BKL because it services device background work).
+// equivalents), 5.5b (anonymous section/view operations and non-file close),
+// 5.6a (file I/O, path/metadata mutations and wall-clock reads), and 5.7a
+// (/dev/gpu0 control, gfx info, and ready/non-blocking POSIX pipe/waitable poll).
 bool try_unlocked_syscall(Thread& caller, subsystem::Id id, SavedContext* context, SavedContext*& out_context) {
     out_context = context;
     const uint64_t number = context->rax;

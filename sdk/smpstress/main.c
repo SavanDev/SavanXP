@@ -1241,6 +1241,127 @@ static void test_files_and_storage_gate_5_6a(void) {
     log_line(line);
 }
 
+/* --- Phase 10: Slice 5.7a BKL-free GPU control + gfx_info ---------------- */
+
+#define GPU_STRESS_THREADS 4u
+#define GPU_STRESS_ROUNDS 300u
+
+static volatile uint32_t g_gpu_go = 0;
+static volatile uint32_t g_gpu_done = 0;
+static long g_gpu_handle = -1;
+
+static void gpu_stress_worker(void* arg) {
+    uint32_t round;
+    uint32_t expected_width = (uint32_t)(uintptr_t)arg;
+
+    spin_wait_go(&g_gpu_go);
+    for (round = 0; round < GPU_STRESS_ROUNDS; ++round) {
+        struct savanxp_gpu_info gpu_info;
+        struct savanxp_gpu_stats stats;
+        struct savanxp_gpu_present_timeline timeline;
+        struct savanxp_gpu_scanout_state scanouts;
+        struct sxn_gfx_info gfx;
+
+        memset(&gpu_info, 0, sizeof(gpu_info));
+        CHECK(sxn_device_control(g_gpu_handle, GPU_IOC_GET_INFO, (unsigned long)(uintptr_t)&gpu_info) == 0 &&
+              gpu_info.width == expected_width && gpu_info.bpp == 32u,
+              "gpu stress GET_INFO");
+
+        memset(&stats, 0, sizeof(stats));
+        CHECK(sxn_device_control(g_gpu_handle, GPU_IOC_GET_STATS, (unsigned long)(uintptr_t)&stats) == 0,
+              "gpu stress GET_STATS");
+
+        memset(&timeline, 0, sizeof(timeline));
+        CHECK(sxn_device_control(g_gpu_handle, GPU_IOC_GET_PRESENT_TIMELINE,
+                                 (unsigned long)(uintptr_t)&timeline) == 0 &&
+              timeline.retired_sequence <= timeline.submitted_sequence,
+              "gpu stress GET_PRESENT_TIMELINE");
+
+        memset(&scanouts, 0, sizeof(scanouts));
+        CHECK(sxn_device_control(g_gpu_handle, GPU_IOC_GET_SCANOUTS,
+                                 (unsigned long)(uintptr_t)&scanouts) == 0 &&
+              scanouts.count >= 1u,
+              "gpu stress GET_SCANOUTS");
+
+        memset(&gfx, 0, sizeof(gfx));
+        CHECK(sxn_gfx_info(&gfx) == 0 && gfx.width == expected_width && gfx.bpp == 32u,
+              "gpu stress sxn_gfx_info");
+    }
+    __atomic_fetch_add(&g_gpu_done, 1u, __ATOMIC_RELEASE);
+    sxn_thread_exit(0);
+}
+
+static void gpu_stress_bkl_contender(void* arg) {
+    struct savanxp_system_info info;
+    uint32_t iters = 0;
+
+    (void)arg;
+    spin_wait_go(&g_gpu_go);
+    while (__atomic_load_n(&g_gpu_done, __ATOMIC_ACQUIRE) < GPU_STRESS_THREADS) {
+        memset(&info, 0, sizeof(info));
+        (void)sxn_system_info(&info);
+        ++iters;
+    }
+    CHECK(iters > 0u, "gpu stress BKL contender ran");
+    sxn_thread_exit(0);
+}
+
+static void test_gpu_lock_5_7a(void) {
+    uint64_t stacks[GPU_STRESS_THREADS + 1u] = {0};
+    int32_t threads[GPU_STRESS_THREADS + 1u] = {-1, -1, -1, -1, -1};
+    struct savanxp_gpu_info initial_info;
+    uint64_t start_ns;
+    char line[128];
+    uint32_t i;
+
+    log_line("smpstress: phase 10 (BKL-free /dev/gpu0 control & Rank::gpu)");
+    g_gpu_handle = sxn_open_device("gpu0", SXN_DEVICE_READ);
+    CHECK(g_gpu_handle >= 0, "gpu stress open gpu0");
+    if (g_gpu_handle < 0) {
+        return;
+    }
+    memset(&initial_info, 0, sizeof(initial_info));
+    CHECK(sxn_device_control(g_gpu_handle, GPU_IOC_GET_INFO, (unsigned long)(uintptr_t)&initial_info) == 0 &&
+          initial_info.width > 0u && initial_info.height > 0u,
+          "gpu stress initial GET_INFO");
+
+    __atomic_store_n(&g_gpu_go, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_gpu_done, 0u, __ATOMIC_RELAXED);
+    for (i = 0; i < GPU_STRESS_THREADS; ++i) {
+        void* sp = alloc_thread_stack(&stacks[i]);
+        CHECK(sp != 0, "gpu stress worker stack");
+        if (sp != 0) {
+            threads[i] = (int32_t)sxn_thread_create(
+                gpu_stress_worker, (void*)(uintptr_t)initial_info.width, sp, 0);
+            CHECK(threads[i] >= 0, "gpu stress worker create");
+        }
+    }
+    {
+        void* sp = alloc_thread_stack(&stacks[GPU_STRESS_THREADS]);
+        CHECK(sp != 0, "gpu stress contender stack");
+        if (sp != 0) {
+            threads[GPU_STRESS_THREADS] = (int32_t)sxn_thread_create(gpu_stress_bkl_contender, 0, sp, 0);
+            CHECK(threads[GPU_STRESS_THREADS] >= 0, "gpu stress contender create");
+        }
+    }
+
+    start_ns = sxn_clock_ns();
+    __atomic_store_n(&g_gpu_go, 1u, __ATOMIC_RELEASE);
+    for (i = 0; i <= GPU_STRESS_THREADS; ++i) {
+        if (threads[i] >= 0) {
+            CHECK(sxn_wait_one(threads[i], 30000) == 0, "gpu stress join");
+            (void)sxn_close(threads[i]);
+        }
+        free_thread_stack(stacks[i]);
+    }
+    (void)sxn_close(g_gpu_handle);
+    g_gpu_handle = -1;
+    snprintf(line, sizeof(line), "smpstress: phase 10 %u gpu queries in %llu ms",
+             (unsigned)(GPU_STRESS_THREADS * GPU_STRESS_ROUNDS * 5u),
+             (unsigned long long)((sxn_clock_ns() - start_ns) / 1000000ull));
+    log_line(line);
+}
+
 int main(int argc, char** argv) {
     struct savanxp_system_info info;
     const char* self_path = (argc > 0 && argv != 0 && argv[0] != 0) ? argv[0] : "/bin/smpstress.sxe";
@@ -1268,6 +1389,7 @@ int main(int argc, char** argv) {
     test_round_trips_5_5();
     test_sections_and_views_5_5b();
     test_files_and_storage_gate_5_6a();
+    test_gpu_lock_5_7a();
     elapsed_ms = (sxn_clock_ns() - start_ns) / 1000000ull;
 
     if (__atomic_load_n(&g_failures, __ATOMIC_SEQ_CST) == 0) {

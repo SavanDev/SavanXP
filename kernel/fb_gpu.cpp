@@ -201,17 +201,15 @@ bool remap_vram_aperture() {
 }
 
 bool ready() {
-    return g_fb_base != nullptr && g_fb_info.bpp == 32u && g_fb_info.buffer_size != 0;
+    return __atomic_load_n(&g_fb_base, __ATOMIC_ACQUIRE) != nullptr && g_fb_info.bpp == 32u && g_fb_info.buffer_size != 0;
 }
-
-void poll() {}
 
 const savanxp_fb_info& framebuffer_info() {
     return g_fb_info;
 }
 
 void* framebuffer_address() {
-    return g_fb_base;
+    return __atomic_load_n(&g_fb_base, __ATOMIC_ACQUIRE);
 }
 
 void wait_for_idle() {}
@@ -648,9 +646,11 @@ void release_imported_surface(ImportedSurface& surface) {
         return;
     }
     if (surface.virtual_address != nullptr && surface.page_count != 0) {
-        (void)vm::unmap_kernel_pages(surface.virtual_address, surface.page_count);
-    }
-    if (surface.section != nullptr) {
+        display::defer_kernel_unmap(
+            surface.virtual_address,
+            surface.page_count,
+            surface.section != nullptr ? &surface.section->header : nullptr);
+    } else if (surface.section != nullptr) {
         object::Header* header = &surface.section->header;
         object::release(header);
     }
@@ -927,7 +927,7 @@ int create_scanout_event() {
 
 const display::Backend kBackend = {
     ready,
-    poll,
+    nullptr,
     framebuffer_info,
     framebuffer_address,
     wait_for_idle,

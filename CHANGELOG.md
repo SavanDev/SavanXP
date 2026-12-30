@@ -92,6 +92,12 @@ changes not released yet; each released version has its own file in
   `monotonic_ns` now run without taking the big kernel lock (`smp-stats:` reports `unlocked=` and `sched-lock`). Adds
   multi-threaded TSan host test `spinlock-concurrency-test` and SUN race stress scenario `smp-stress`. See
   [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md#the-slices).
+- **Display/GPU lock, BKL-free `/dev/gpu0` control and fast POSIX `poll` (SMP slice 5.7a):**
+  Adds `Rank::gpu` (`smp-stats: gpu-lock`) to serialize `display::`/`fb_gpu`/`virtio_gpu`, unlocks SUN
+  `SXN_SYS_DEVICE_CONTROL` and POSIX `SAVANXP_SYS_IOCTL` on `/dev/gpu0` (frame, query, cursor and 3D ioctls), SUN
+  `SXN_SYS_GFX_INFO`, and ready/non-blocking POSIX `SAVANXP_SYS_POLL` on pipes/files/waitables, and skips unnecessary
+  input/net polling in `poll` (`spin` BKL `held` 65–68% → 8–13% VGA, 51–55% → 9–11% virtio; `smp-stress` phase 10).
+  See [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md#the-slices).
 - **Block/RTC locks, non-spinning storage owner gate and BKL-free file/clock syscalls (SMP slice 5.6a):**
   Adds `Rank::block` (`smp-stats: block-lock`), `Rank::rtc`, and a non-spinning storage ownership gate so SUN and POSIX
   file I/O, path/metadata mutations (`WRITE_FILE`, `DELETE_PATH`, `RENAME`, `MKDIR`, `STAT*`, `READ`/`WRITE`/`PREAD`/

@@ -67,6 +67,7 @@ void every_rank_has_a_name() {
         CHECK(std::strcmp(lock_rank::name(static_cast<Rank>(index)), "unknown") != 0);
     }
     CHECK(std::strcmp(lock_rank::name(Rank::kernel), "kernel") == 0);
+    CHECK(std::strcmp(lock_rank::name(Rank::gpu), "gpu") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::handle_table), "handle_table") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::object), "object") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::scheduler), "scheduler") == 0);
@@ -76,6 +77,12 @@ void every_rank_has_a_name() {
     CHECK(std::strcmp(lock_rank::name(Rank::acpi), "acpi") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::rtc), "rtc") == 0);
     CHECK(std::strcmp(lock_rank::name(Rank::timer), "timer") == 0);
+    CHECK(conflict(bit(Rank::kernel), Rank::gpu) == Rank::count);
+    CHECK(conflict(bit(Rank::gpu), Rank::handle_table) == Rank::count);
+    CHECK(conflict(bit(Rank::gpu), Rank::console) == Rank::count);
+    CHECK(conflict(bit(Rank::gpu), Rank::kernel) == Rank::gpu);
+    CHECK(conflict(bit(Rank::console), Rank::gpu) == Rank::console);
+    CHECK(conflict(bit(Rank::handle_table), Rank::gpu) == Rank::handle_table);
     CHECK(conflict(bit(Rank::kernel), Rank::handle_table) == Rank::count);
     CHECK(conflict(bit(Rank::handle_table), Rank::object) == Rank::count);
     CHECK(conflict(bit(Rank::object), Rank::scheduler) == Rank::count);

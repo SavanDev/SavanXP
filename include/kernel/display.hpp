@@ -10,6 +10,9 @@
 namespace boot {
 struct FramebufferInfo;
 }
+namespace object {
+struct Header;
+}
 
 namespace display {
 
@@ -108,7 +111,21 @@ bool ready();
 void poll();
 
 const savanxp_fb_info& framebuffer_info();
+// Thread-safe snapshot of the current framebuffer geometry under Rank::gpu.
+bool framebuffer_info_copy(savanxp_fb_info& out);
 void* framebuffer_address();
+bool gpu_lock_held();
+// Queues an object-signal wakeup (process::notify_object_signal) to run right
+// after Rank::gpu is released, so driver event signals never nest BKL
+// subsystem rechecks inside Rank::gpu.
+void defer_object_signal(object::Header* header);
+// Queues vm::unmap_kernel_pages() (and optional section release or physical
+// page-array free) to run right after Rank::gpu is released, so
+// vm::wait_for_kernel_tlb() never waits while holding Rank::gpu.
+void defer_kernel_unmap(void* virtual_address, uint64_t page_count,
+                        object::Header* release_object = nullptr,
+                        uint64_t* free_physical_pages = nullptr);
+void report_gpu_lock_stats(uint64_t window_cycles, uint32_t core_count, uint64_t tsc_khz);
 
 bool acquire_session(uint32_t pid);
 void release_session(uint32_t pid);

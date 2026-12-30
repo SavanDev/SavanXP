@@ -12,6 +12,7 @@
 #include "kernel/pty.hpp"
 #include "kernel/display.hpp"
 #include "kernel/file_lock.hpp"
+#include "kernel/gpu_device.hpp"
 #include "kernel/heap.hpp"
 #include "kernel/inventory.hpp"
 #include "kernel/iud.hpp"
@@ -2819,9 +2820,10 @@ bool handle_is_regular_file(Process& proc, uint64_t fd, uint32_t access) {
 
 } // namespace
 
-// BKL-free native file and wall-clock syscalls (SMP_ROADMAP.md, slice 5.6a).
-// File operations run under the non-spinning storage owner gate instead of the
-// big kernel lock; wall-clock reads run under g_rtc_lock (Rank::rtc).
+// BKL-free native file, wall-clock and GPU syscalls (SMP_ROADMAP.md,
+// slices 5.6a and 5.7a). File operations run under the non-spinning storage
+// owner gate; wall-clock reads run under g_rtc_lock (Rank::rtc); /dev/gpu0
+// control and gfx info run under display::'s g_gpu_lock (Rank::gpu).
 bool try_unlocked_native_file_syscall(Thread& caller, SavedContext* context, SavedContext*& out_context) {
     out_context = context;
     const uint64_t number = context->rax;
@@ -2831,6 +2833,45 @@ bool try_unlocked_native_file_syscall(Thread& caller, SavedContext* context, Sav
     }
 
     switch (number) {
+        case SXN_SYS_DEVICE_CONTROL: {
+            if (!gpu_device::ioctl_unlocked_eligible(context->rsi)) {
+                return false;
+            }
+            uint32_t granted_access = object::access_none;
+            object::Header* header = lookup_handle_retained(proc, context->rdi, object::access_query, &granted_access);
+            object::IoObject* file = object::as_io(header);
+            if (file == nullptr || file->kind != HandleKind::device ||
+                !gpu_device::is_gpu_device(file->device)) {
+                release_object_with_bkl_if_last(header);
+                return false;
+            }
+            const int result = device::ioctl(
+                file->device, file->device_state, context->rsi, context->rdx, granted_access);
+            release_object_with_bkl_if_last(header);
+            context->rax = static_cast<uint64_t>(result);
+            return true;
+        }
+        case SXN_SYS_GFX_INFO: {
+            if (!sx::validate_user_range(context->rdi, sizeof(sxn_gfx_info), true)) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SX_EINVAL));
+                return true;
+            }
+            savanxp_gpu_info gpu_info = {};
+            if (!display::get_info(gpu_info)) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SX_ENODEV));
+                return true;
+            }
+            sxn_gfx_info info = {};
+            info.width = gpu_info.width;
+            info.height = gpu_info.height;
+            info.pitch = gpu_info.pitch;
+            info.bpp = gpu_info.bpp;
+            info.buffer_size = gpu_info.buffer_size;
+            context->rax = sx::copy_to_user(context->rdi, &info, sizeof(info))
+                ? 0
+                : static_cast<uint64_t>(sx::negative_error(SX_EINVAL));
+            return true;
+        }
         case SXN_SYS_SYSTEM_TIME:
             context->rax = rtc::epoch_seconds();
             return true;
