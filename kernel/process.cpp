@@ -4119,7 +4119,7 @@ Process* create_user_process(const char* path, int argc, const char* const* argv
 }
 
 void finish_context_switch() {
-    if (block::storage_owned_here()) {
+    if (block::storage_owned_here() && !smp::this_cpu().in_interrupt_window) {
         panic("process: storage owner leaked across kernel leave");
     }
     Thread* const leaving = this_cpu().leaving;
@@ -5185,6 +5185,19 @@ void wake_storage_waiters() {
 void leave_unlocked_storage() {
     block::release_storage_owner();
     wake_storage_waiters();
+    // On a saturated SMP machine where no AP goes idle, step overdue writeback
+    // here on an AP without the BKL before the BSP tick has to force a
+    // synchronous step with IF=0 (POLISH_ROADMAP K-3).
+    if (!smp::kernel_locked_here() && smp::online_count() > 1 && smp::this_cpu().index != 0 &&
+        block::writeback_overdue()) {
+        uint64_t command = 0;
+        if (block::begin_writeback_step(command) == block::BackgroundStep::in_flight) {
+            smp::leave_kernel();
+            block::run_writeback_step();
+            smp::enter_kernel();
+            block::finish_writeback_step(command);
+        }
+    }
 }
 
 void release_object_with_bkl_if_last(object::Header*& object) {
@@ -5615,6 +5628,17 @@ static SavedContext* schedule_timer_tick(SavedContext* context) {
         return choose_next_context(context);
     }
 
+    // Never preempt a thread executing in ring 0 (for example inside an
+    // smp::interrupt_window() during fork or an unlocked disk wait): switching
+    // away from an active kernel stack could migrate per-CPU state or leave a
+    // device command in flight on the idle thread. Only an idle core halted in
+    // wait_for_interrupt() (waiting_on_device == false) yields from ring 0.
+    if (smp::this_cpu().in_interrupt_window ||
+        ((context->cs & 0x3) == 0 &&
+         (!this_cpu().current->process->idle || smp::this_cpu().waiting_on_device))) {
+        return context;
+    }
+
     if (this_cpu().current->process->idle) {
         if (has_runnable_non_idle()) {
             this_cpu().current->state = State::ready;
@@ -5651,7 +5675,8 @@ SavedContext* handle_reschedule_ipi(SavedContext* context) {
     if (this_cpu().current->end_requested && (context->cs & 0x3) == 0x3) {
         exit_current_thread(0);
     }
-    if (this_cpu().current->process->idle && has_runnable_non_idle()) {
+    if (!smp::this_cpu().in_interrupt_window && this_cpu().current->process->idle &&
+        !smp::this_cpu().waiting_on_device && has_runnable_non_idle()) {
         this_cpu().current->state = State::ready;
         return prepare_user_return(choose_next_context(context));
     }

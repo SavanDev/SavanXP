@@ -53,20 +53,19 @@ Slice 5.2 of [SMP_ROADMAP.md](SMP_ROADMAP.md) moved device waits out of the
 big kernel lock. It was closed on 2026-12-12 by decision
 ([closing it](SMP_ROADMAP.md#closing-52)), and what it left open is listed
 there under "Left open when 5.2 closed"; these are the items that finish
-it. Splitting the lock is not polish: 5.3–5.5 were done by decision even
-though the measured triggers were not met, and 5.6–5.8 remain in
+it. Splitting the lock itself (slices 5.3–5.8) completed on 2026-12-30 in
 [SMP_ROADMAP.md](SMP_ROADMAP.md).
 
 | # | Item | Closed when |
 | --- | --- | --- |
 | K-1 | ~~**Decide whether 5.2 is done.**~~ **Closed 2026-12-12:** 5.2 is done, with the copy's own work accepted (no hold over 2 ms, compositor at its typing rate; the window's doubled `held` and up to 14 ms of lost ticks are the copy's). Its loose ends are K-2 to K-8 | [Recorded](SMP_ROADMAP.md#closing-52) |
 | K-2 | ~~**A parked call waits for a whole run of reads**~~ **Closed 2026-12-30:** `wake_storage_waiters()` now wakes one parked `WaitReason::storage` waiter in round-robin slot order and reserves the next storage turn for it (bounded by a 2-tick deadline and cleared immediately on `clear_wait_state()` / exit / kill); verified by `nativetest` competing-waiter + kill-while-parked assertions under 4-core KVM | Done |
-| K-3 | **The tick still polls devices under the lock** (item 2). The HDA no longer stalls it; the others are not measured one by one | Every device the tick polls is listed with its cost under KVM, and each over a millisecond moves out of the tick or gets an item |
-| K-4 | **`SXN_SYS_WRITE` stopped holding the lock and nobody knows why** | The reason is found and written down, so it does not come back unnoticed |
+| K-3 | ~~**The tick still polls devices under the lock**~~ **Closed 2026-12-30:** every BSP tick component audited under 2- and 4-core KVM (`taskbar-smoke`, `audio-preferences`, `smp-stress`, `diskmgmt-smoke`; full table in [SMP_ROADMAP.md](SMP_ROADMAP.md#closing-52)). Fixed the two findings: `random::tick()` now polls `virtio_rng::poll()` only when `!g_seeded \|\| g_pool_bits < kSeedBits` (`rand` 17–19 µs → 0.0–0.2 µs/tick), and APs leaving unlocked storage syscalls step overdue writeback BKL-free via `block::writeback_overdue()` (`wb` max on saturated 2-core `smp-stress` 12.2 ms → 3.5 ms; 0.5 µs avg / 197 µs max on 4-core). Every polled device averages < 3 µs/tick (`splash` 0.1–1.3, `display` 0.0–0.2, `input` 0.7–1.7, `azalia` 0.3–0.8, `serial` 0.6–0.9, `net` 0.9–2.6, `rand` 0.0–0.2, `iommu`/`iud` 0.0–0.2 µs) | Done |
+| K-4 | ~~**`SXN_SYS_WRITE` stopped holding the lock and nobody knows why**~~ **Closed 2026-12-30:** root cause documented in [SMP_ROADMAP.md](SMP_ROADMAP.md#closing-52): in the 2026-12-11 "serial without the lock" bench, concurrent COM1 disk-file writes stalled QEMU's single global BQL for 30–39 ms during HDA MMIO (`SXN_SYS_WRITE` on `/dev/audio0`); reverting serial into the BKL serialized COM1 against `SXN_SYS_WRITE` so host-disk stalls landed in the tick/RTL8139 instead, and moving serial to `ringbuf`/`/dev/shm` removed them. Slices 5.5/5.6a/5.7b/5.7c have since moved all four main `SXN_SYS_WRITE` targets (pipes, files, `/dev/audio0`, sockets) off the BKL | Done |
 | K-5 | **The tick on hardware** (phase 5.1, measured under KVM only). The **lock-rank check** that was here is built (2026-12-12, [SMP_ROADMAP.md](SMP_ROADMAP.md#the-rules-every-slice-keeps)) | The tick measured on the Ryzen |
 | K-6 | ~~**Every FAT write drains the whole writeback queue under the lock**~~ **Closed 2026-12-30:** [FAT_ROADMAP.md](FAT_ROADMAP.md) updated so `fat_diskio.cpp` queues writes via `block::write_cached()` and orders flushes via `block::flush()`, leaving `block::sync()` for explicit `fat::sync()` / unmount; verified by 4-core KVM `diskmgmt-smoke` (tick handler max 121 µs) and `ehci-stick-smoke` | Done |
-| K-7 | **Ticks lost beside a paced reader with nothing holding the lock** (item 5): 0.5-3.5 s in the worst window on the hard disk, the tick's handler under 0.6 ms and no `smp-stats` line covering it. The 11.4 s freeze and the copy's 1 s window lost with the lock free look like the same unknown | What holds the machine is found (for instance by sampling QEMU's threads, as the TCG future work describes) and either fixed or named as the host's |
-| K-8 | **KVM does not always boot** ("Pending" in 5.2): six of twelve runs stopped inside OVMF or as Limine began to draw, on a loaded host with the hard disk; 25 boots in a row on 2026-12-11 did not reproduce it | Reproduced and fixed, or a documented run of the conditions (hard disk, loaded host, `--keep-running`, QMP open) that boots every time |
+| K-7 | ~~**Ticks lost beside a paced reader with nothing holding the lock**~~ **Closed 2026-12-30 (named as host/QEMU):** sampling QEMU's threads during 4-core KVM `sxfs3-smoke` (8,951 samples across 47 windows; tick handler avg 13–25 µs, max 76–434 µs) showed 527 `worker:bio_await` samples and `lost=10–191 ms` during host disk I/O dropping to `0 ms` in calm windows; opening `smp::interrupt_window()` every 64 spins inside `ahci::issue()` did not reduce `lost=` (`6–272 ms`), confirming the lost ticks are QEMU's host `bio_await`/BQL stalls and KVM periodic LAPIC coalescing rather than a kernel lock or `IF=0` spin. Details in [SMP_ROADMAP.md](SMP_ROADMAP.md#closing-52) | Done |
+| K-8 | ~~**KVM does not always boot**~~ **Closed 2026-12-30:** 10/10 consecutive 4-core KVM `windowd-smoke` boots with QMP open under continuous host CPU+disk load (`dd conv=fdatasync` + `/dev/urandom`) booted and passed (`no_boot=0`), alongside 150+ consecutive zero-`NO BOOT` KVM runs across slices 5.6–5.8 (`tools/kvm_suite.sh`) | Done |
 | K-9 | **A USB stick's writes wait under the lock (software half done 2026-12-30; Ryzen metal run pending).** `DeviceOps::unlocked_writes` (`umass`) now runs stick writes and flushes outside the kernel lock while keeping write-through semantics and `usb::storage_reading_unlocked()` controller exclusion (`block-writeback-test`, 4-core KVM `diskmgmt-smoke`, `usb-hotplug-smoke`, `ehci-stick-smoke`) | The Ryzen's stick root measured again with `smp-stats:` |
 
 ## 3. Closing windows
@@ -176,7 +175,7 @@ the hardware rows above.
 ## Not in this roadmap
 
 Open phases that are new work, not loose ends, and stay where they are:
-the lock split (SMP 5.3–5.7), SxFS v3 qualification and the v2 backlog,
+SxFS v3 qualification and the v2 backlog,
 VFS-C 5b and VFS-E, the Web Viewer's scripting and content process (E7, E8),
 WordPad's Word documents (WP11) and English release (WP12), Linux profiles
 after L6 (L7), the driver framework and the IOMMU's VT-d, the drivers

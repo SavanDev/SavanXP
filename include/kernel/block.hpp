@@ -212,6 +212,11 @@ void run_writeback_step();
 void finish_writeback_step(uint64_t command);
 void writeback_tick(uint64_t now_ms);
 bool writeback_pending();
+// True when queued writes have waited half the forced-step interval without
+// background progress, so an AP leaving an unlocked storage syscall can step
+// the queue without the BKL before the BSP tick falls back to a synchronous
+// step (POLISH_ROADMAP K-3).
+bool writeback_overdue();
 // The system call door's throttle (docs/kernel/BLOCK_WRITEBACK.md,
 // "Draining"): while the queue is past its park mark, a call that may reach
 // storage parks before it starts, and it starts again once the queue is back

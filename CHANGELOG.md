@@ -199,6 +199,10 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **BSP timer tick no longer polls `virtio-rng` at 1000 Hz or stalls behind overdue writeback on busy SMP cores (K-3):**
+  `random::tick()` polls `virtio_rng::poll()` only when the entropy pool needs seed bits (cutting `random::tick` from
+  17–19 µs to 0.0–0.2 µs/tick), APs leaving unlocked storage syscalls step overdue writeback BKL-free
+  (`block::writeback_overdue()`), and `schedule_timer_tick()` never preempts non-idle threads inside `smp::interrupt_window()`.
 - **Setting the date in local RTC mode refuses a UTC year outside 2000..2099:** `rtc::valid_time`
   checks the UTC year before applying `rtc_offset`, so `sxn_set_system_time(4102444800)` returns
   `-EINVAL` even with `rtc_offset=-10800` instead of shifting 2100 into 2099. Host test `rtc-test`.

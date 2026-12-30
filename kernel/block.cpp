@@ -1296,6 +1296,17 @@ bool writeback_pending() {
     return g_queue_head != nullptr && !g_devices[g_queue_head->device].failed;
 }
 
+bool writeback_overdue() {
+    ScopedBlockLock guard;
+    if (g_in_flight.active || storage_busy() || g_queue_head == nullptr ||
+        g_devices[g_queue_head->device].failed) {
+        return false;
+    }
+    constexpr uint64_t kOverdueAgeMs = kMaxAgeMs / 2u;
+    return g_clock_ms - g_queue_head->queued_ms >= kOverdueAgeMs &&
+           g_clock_ms - g_background_progress_ms >= kOverdueAgeMs;
+}
+
 bool storage_callers_should_wait() {
     ScopedBlockLock guard;
     return g_queue_head != nullptr && !g_devices[g_queue_head->device].failed &&

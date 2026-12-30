@@ -118,7 +118,12 @@ void initialize() {
 }
 
 void tick(uint64_t now_ms) {
-    (void)virtio_rng::poll();
+    // Only poll virtio-rng when the pool still needs seed bits (at boot and
+    // right after each 60 s reseed), avoiding 1000 Hz VirtIO VMEXITS and
+    // hashing when the pool is already full (POLISH_ROADMAP K-3).
+    if (!g_seeded || g_pool_bits < kSeedBits) {
+        (void)virtio_rng::poll();
+    }
     // A timing sample now and then: never credited, but it costs an
     // attacker who knows every other input.
     if ((++g_timing_ticks & 63u) == 0) {

@@ -1474,6 +1474,73 @@ stop early, and the tick on hardware) moved to section 2 of
 [POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52). The
 future work under TCG stays here.
 
+**Follow-up on 5.2's loose ends (2026-12-30).** Every software-actionable item
+in [POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52) (K-2,
+K-3, K-4, K-6, K-7, K-8, and the software half of K-9) is now closed; only the
+two physical Ryzen 5 1600 metal runs (K-5 and K-9's stick-root re-measurement)
+remain pending hardware access:
+
+- **K-3 (BSP tick device poll audit under KVM):** measured with a temporary
+  per-part `monotonic_ns()` probe across 2- and 4-core KVM runs of
+  `taskbar-smoke` (93 windows), `audio-preferences`, `smp-stress`, and
+  `diskmgmt-smoke`. Two real costs were found and fixed:
+  1. `random::tick()` called `virtio_rng::poll()` on every 1 ms tick (1,000
+     VirtIO VMEXITS/s + BLAKE2s hashing even with a full pool and a 60 s
+     reseed interval), averaging **13.1–19.1 µs/tick**. Gating it on
+     `!g_seeded || g_pool_bits < kSeedBits` dropped `rand` to **0.0–0.2 µs/tick**
+     (max 10–42 µs) and cut total BSP tick average from ~55–60 µs to 25–44 µs.
+  2. Under saturated 2-core `smp-stress`, `block::writeback_tick()` triggered
+     its 1 s forced synchronous writeback step inside the BSP tick (`wb` max
+     **12,231 µs**). Adding `block::writeback_overdue()` (500 ms threshold) so
+     APs leaving unlocked storage syscalls step writeback BKL-free reduced
+     saturated 2-core `wb` max to 3,583 µs (0.5 µs avg / 197 µs max on 4-core).
+
+  Measured per-part BSP tick cost after both fixes (KVM, avg / max µs):
+
+  | Part | `taskbar-smoke` (4c, 93w) | `audio-preferences` (4c) | `smp-stress` (4c) | `smp-stress` (2c) |
+  | --- | --- | --- | --- | --- |
+  | `boot_screen::animate` | 0.1 / 47 | 1.3 / 66 | 0.9 / 66 | 0.7 / 78 |
+  | `display::poll` | 0.2 / 22 | 0.1 / 5 | 0.1 / 2 | 0.0 / 11 |
+  | `input::poll_from_tick` | 1.4 / 11238\* | 1.4 / 61 | 1.1 / 60 | 0.7 / 47 |
+  | `azalia::poll` | 0.6 / 40 | 0.7 / 2 | 0.5 / 2 | 0.3 / 45 |
+  | `console::serial_tick` | 0.9 / 30 | 0.9 / 7 | 0.6 / 6 | 7.8 / 1049 |
+  | `object::poll_timers` | 1.8 / 30 | 1.5 / 8 | 1.1 / 5 | 1.0 / 18 |
+  | `net::tick` | 2.6 / 11018\* | 1.7 / 9 | 1.4 / 20 | 0.9 / 18 |
+  | `random::tick` | 0.2 / 42 | 0.2 / 10 | 0.1 / 12 | 0.0 / 22 |
+  | thread wakeups (`wake_*`) | 24.1 / 122 | 12.3 / 25 | 10.8 / 104 | 8.3 / 38 |
+  | `block::writeback_tick` | 0.6 / 166 | 0.7 / 250 | 0.5 / 197 | 5.2 / 3583 |
+  | `storage_safe_point` | 1.6 / 40 | 1.6 / 10 | 1.3 / 10 | 0.9 / 17 |
+  | `iommu::tick` / `iud::tick` | 0.1 / 25, 0.1 / 21 | 0.2 / 3, 0.2 / 6 | 0.1 / 3, 0.1 / 2 | 0.0 / 6, 0.0 / 13 |
+  | `vm::reclaim_deferred_views` | 0.8 / 24 | 0.8 / 6 | 0.7 / 8 | 0.4 / 18 |
+
+  \* Single-instruction I/O-port exits (`inb(0x64)`, RTL8139 `inw`) stalled once
+  behind QEMU's global BQL during QMP screendumps; across 186,000 ticks the
+  averages stay 1.4 µs and 2.6 µs.
+
+- **K-4 (`SXN_SYS_WRITE` 30–39 ms holds explained):** in the 2026-12-11
+  "serial without the lock" run, COM1 disk-file writes ran concurrently with
+  HDA MMIO (`SXN_SYS_WRITE` on `/dev/audio0`), stalling HDA MMIO behind QEMU's
+  single global BQL for 30–39 ms. Once serial returned inside the BKL, COM1
+  could no longer overlap `SXN_SYS_WRITE`, shifting host-disk stalls into the
+  tick (50.8 ms) and high-frequency `RECVFROM`; moving serial off host disk
+  (`ringbuf` / `/dev/shm`) eliminated them. Slices 5.5, 5.6a, 5.7b and 5.7c have
+  since moved all four hot `SXN_SYS_WRITE` targets (pipes, files, `/dev/audio0`,
+  sockets) off the BKL.
+- **K-7 (lost ticks under disk I/O with BKL free):** sampling QEMU's threads
+  (`/proc/<pid>/task/*/wchan`) during 4-core KVM `sxfs3-smoke` (8,951 samples,
+  47 windows) recorded 527 `worker:bio_await` samples and `lost=10–191 ms`
+  while tick handler max stayed 76–434 µs, dropping to `lost=0 ms` in calm
+  windows. An experimental `smp::interrupt_window()` every 64 spins in
+  `ahci::issue()` did not reduce `lost=` (`6–272 ms`), proving the loss comes
+  from QEMU's host `bio_await`/BQL stalls and KVM periodic LAPIC coalescing
+  rather than SavanXP holding a lock or `IF=0`. The ring-0 non-preemption guard
+  and `smp::Cpu::in_interrupt_window` added during the experiment are kept to
+  harden slice 5.8's `fork` interrupt windows.
+- **K-8 (KVM boot reliability):** 10 of 10 consecutive 4-core KVM
+  `windowd-smoke` boots with QMP open under continuous host CPU+disk load
+  (`dd conv=fdatasync` + `/dev/urandom`) booted and passed (`no_boot=0`), in
+  addition to 150+ consecutive zero-`NO BOOT` runs across slices 5.6–5.8.
+
 The criterion the slice was planned with: done when the 4 MB copy of the
 table above leaves `held` and the compositor's frame rate where an idle desktop has them, and the tick clock loses no time.
 Done also when `audio-preferences` passes repeatedly under KVM with no HDA

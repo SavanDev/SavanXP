@@ -1180,15 +1180,26 @@ void run_interruptible_without_kernel_lock(void (*work)(void*), void* context) {
 }
 
 void interrupt_window() {
+    if (g_scheduling_count == 0u) {
+        return;
+    }
     if (lock_rank::held_here() != 0u) {
         panic("smp: interrupt_window called while holding a spinlock");
     }
-    leave_kernel();
+    Cpu& self = this_cpu();
+    const bool was_in_kernel = __atomic_load_n(&self.in_kernel, __ATOMIC_RELAXED) != 0u;
+    self.in_interrupt_window = true;
+    if (was_in_kernel) {
+        leave_kernel();
+    }
     // `sti` inhibits interrupts for the immediately following instruction, so
     // `pause` exits the shadow and lets any pending timer/IRQ/IPI fire before
     // `cli` closes the window again.
     asm volatile("sti; pause; cli" : : : "memory");
-    enter_kernel();
+    if (was_in_kernel) {
+        enter_kernel();
+    }
+    self.in_interrupt_window = false;
 }
 
 bool kick_free_core() {

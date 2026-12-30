@@ -291,10 +291,9 @@ namespace timer
         const uint64_t entry_ns = monotonic_ns();
 
         g_ticks = g_ticks + 1;
-        // La barra del splash avanza con el reloj y no con los pasos del
-        // arranque: entre paso y paso pueden pasar segundos, y una barra
-        // clavada es justo lo que parece un cuelgue. No hace nada una vez
-        // que el splash suelta la pantalla.
+        // Advance the splash bar by wall-clock ticks rather than boot steps so
+        // long device probes never look hung. No-op once splash releases the
+        // screen.
         boot_screen::animate();
         device::service_background();
         input::poll_from_tick();

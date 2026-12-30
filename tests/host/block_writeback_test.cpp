@@ -482,8 +482,10 @@ void case_aging_drains_without_idle() {
     block::writeback_tick(10000);
     block::write_cached(0, 1, 1, data);
     block::write_cached(0, 3, 1, data);
+    check(!block::writeback_overdue(), "freshly queued write is not overdue");
     block::writeback_tick(10500);
-    check(g_disk.event_count == 0, "half a second old: left alone");
+    check(g_disk.event_count == 0, "half a second old: left alone by tick");
+    check(block::writeback_overdue(), "half a second old: overdue for AP BKL-free step");
     block::writeback_tick(11000);
     check(g_disk.event_count == 1, "one second old: one step");
     block::writeback_tick(11050);
@@ -491,6 +493,7 @@ void case_aging_drains_without_idle() {
     block::writeback_tick(11100);
     check(g_disk.event_count == 2, "then the next step");
     check(block::sync(0), "sync");
+    check(!block::writeback_overdue(), "empty queue is not overdue");
 }
 
 void case_slow_disk_is_not_starvation() {

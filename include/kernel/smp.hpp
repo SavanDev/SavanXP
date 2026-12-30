@@ -54,6 +54,10 @@ struct Cpu {
     // idle is current (a writeback step) or a system call's thread (a read).
     // Written by the core itself.
     bool waiting_on_device;
+    // True while this core is inside smp::interrupt_window(): a nested timer
+    // or device IRQ returns to this same kernel stack, so storage ownership is
+    // expected to remain held across savanxp_kernel_leave().
+    bool in_interrupt_window;
     // 1 while this core runs kernel code that may touch kernel memory an
     // unmap can take away; 0 while it is outside: in ring 3, asleep in
     // wait_for_interrupt(), spinning for the kernel lock, or waiting for a
