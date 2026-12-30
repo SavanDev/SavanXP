@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "kernel/block.hpp"
+#include "kernel/fs_volume_lock.hpp"
 #include "kernel/rtc.hpp"
 #include "kernel/string.hpp"
 #include "kernel/vfs.hpp"
@@ -107,7 +108,7 @@ struct Volume {
     sxfs_name_set name_set;
     // Por volumen y no global: escribir en el destino del instalador no tiene
     // por que serializar contra la raiz.
-    volatile uint32_t mutation_lock;
+    fs::VolumeGate volume_gate;
     // While a mutation is in flight the snapshot is exactly what the home
     // metadata holds on disk, so a commit only logs and rewrites the sectors
     // that differ from it. Without a snapshot, or after a failed commit (the
@@ -186,17 +187,12 @@ bool valid_journal(const JournalHeader& header) {
 
 class MutationGuard {
 public:
-    explicit MutationGuard(Volume& volume) : volume_(volume) {
-        while (__atomic_test_and_set(&volume_.mutation_lock, __ATOMIC_ACQUIRE)) {
-        }
-    }
-
-    ~MutationGuard() {
-        __atomic_clear(&volume_.mutation_lock, __ATOMIC_RELEASE);
-    }
+    explicit MutationGuard(Volume& volume) : guard_(volume.volume_gate) {}
+    MutationGuard(const MutationGuard&) = delete;
+    MutationGuard& operator=(const MutationGuard&) = delete;
 
 private:
-    Volume& volume_;
+    fs::ScopedVolumeGate guard_;
 };
 
 size_t inode_index(uint32_t inode_id) {

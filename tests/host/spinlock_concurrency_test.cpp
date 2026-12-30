@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "boot/boot_info.hpp"
+#include "kernel/fs_volume_lock.hpp"
 #include "kernel/klog.hpp"
 #include "kernel/lock_rank.hpp"
 #include "kernel/physical_memory.hpp"
@@ -649,6 +650,74 @@ void test_net_rank_and_try_acquire() {
     check(try_net_ok + try_net_busy == expected_odd, "net try_acquire accounting");
 }
 
+void test_fs_volume_gate_parallel_and_contended() {
+    fs::VolumeGate vol_a;
+    fs::VolumeGate vol_b;
+    uint64_t count_a = 0;
+    uint64_t count_b = 0;
+    constexpr uint32_t kIterations = 4000;
+    std::atomic<uint32_t> ready{0};
+
+    // Part 1: distinct volumes run in parallel (barrier inside both gates
+    // would deadlock if they shared a single lock).
+    {
+        std::atomic<uint32_t> both_inside{0};
+        std::thread t1([&]() {
+            fs::ScopedVolumeGate g(vol_a);
+            both_inside.fetch_add(1, std::memory_order_acq_rel);
+            while (both_inside.load(std::memory_order_acquire) < 2u) {
+                std::this_thread::yield();
+            }
+            ++count_a;
+        });
+        std::thread t2([&]() {
+            fs::ScopedVolumeGate g(vol_b);
+            both_inside.fetch_add(1, std::memory_order_acq_rel);
+            while (both_inside.load(std::memory_order_acquire) < 2u) {
+                std::this_thread::yield();
+            }
+            ++count_b;
+        });
+        t1.join();
+        t2.join();
+        check(count_a == 1u && count_b == 1u, "distinct volume gates run concurrently");
+        check(!vol_a.is_held() && !vol_b.is_held(), "volume gates released after parallel run");
+    }
+
+    // Part 2: all threads contend on two volume gates (even -> A, odd -> B,
+    // plus cross-volume try_acquire) verifying mutual exclusion under TSan.
+    count_a = 0;
+    count_b = 0;
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (uint32_t cpu = 0; cpu < kThreads; ++cpu) {
+        workers.emplace_back([&, cpu]() {
+            ready.fetch_add(1, std::memory_order_release);
+            while (ready.load(std::memory_order_acquire) < kThreads) {
+                std::this_thread::yield();
+            }
+            for (uint32_t i = 0; i < kIterations; ++i) {
+                if ((cpu & 1u) == 0u) {
+                    fs::ScopedVolumeGate g(vol_a);
+                    ++count_a;
+                } else {
+                    fs::ScopedVolumeGate g(vol_b);
+                    ++count_b;
+                }
+            }
+        });
+    }
+    for (auto& worker : workers) {
+        worker.join();
+    }
+    const uint64_t expected_a = static_cast<uint64_t>(kThreads / 2u) * kIterations;
+    const uint64_t expected_b = static_cast<uint64_t>(kThreads - (kThreads / 2u)) * kIterations;
+    check(count_a == expected_a, "volume gate A mutual exclusion");
+    check(count_b == expected_b, "volume gate B mutual exclusion");
+    check(vol_a.acquisitions == expected_a + 1u, "volume gate A acquisition count");
+    check(vol_b.acquisitions == expected_b + 1u, "volume gate B acquisition count");
+}
+
 } // namespace
 
 int main() {
@@ -660,6 +729,7 @@ int main() {
     test_gpu_rank_and_try_acquire();
     test_audio_and_input_ranks();
     test_net_rank_and_try_acquire();
+    test_fs_volume_gate_parallel_and_contended();
     if (g_failures.load(std::memory_order_relaxed) != 0) {
         return 1;
     }

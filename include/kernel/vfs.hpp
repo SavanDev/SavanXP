@@ -108,6 +108,11 @@ struct Vnode {
     // file-backed sections read from it. Unlink, rename, rmdir and unmount
     // read it to decide whether a node can go.
     uint32_t references;
+    // Short-lived cache pins (pin/unpin, ScopedPin; SMP_ROADMAP.md slice 5.6b).
+    // Prevents vfs::trim() from evicting a node or any ancestor directory while
+    // an operation is traversing or using it, without affecting unlink/rmdir
+    // semantics (which check `references`).
+    uint32_t pins;
     // A volume directory published on demand (install_volume_directory)
     // carries its driver in volume_driver, with backend memory. Until its
     // first lookup or listing its entries are not in the tree; then the
@@ -282,6 +287,31 @@ void release(Vnode& node);
 // anything, and the releases happen then.
 void release_deferred();
 bool is_held(const Vnode& node);
+// Per-node VFS cache pins (slice 5.6b): keep a Vnode and its ancestor
+// directories out of vfs::trim() while an operation holds an unretained
+// pointer to it, without changing unlink/rmdir/unmount holder semantics.
+void pin(Vnode& node);
+void unpin(Vnode& node);
+bool is_pinned(const Vnode& node);
+
+class ScopedPin {
+public:
+    explicit ScopedPin(Vnode* node) : node_(node) {
+        if (node_ != nullptr) {
+            pin(*node_);
+        }
+    }
+    ~ScopedPin() {
+        if (node_ != nullptr) {
+            unpin(*node_);
+        }
+    }
+    ScopedPin(const ScopedPin&) = delete;
+    ScopedPin& operator=(const ScopedPin&) = delete;
+
+private:
+    Vnode* node_;
+};
 // The absolute path a node has now, rebuilt from its parents, so it follows
 // renames of the node and of the directories above it. False when it does not
 // fit in `capacity` or the node is not in the tree.

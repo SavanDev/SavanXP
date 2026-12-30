@@ -429,10 +429,10 @@ all its phases have landed; the links to it move with it.
   become tables that grow and which stay fixed contracts, and the order to do them.
 - [`SMP_ROADMAP.md`](roadmaps/open/SMP_ROADMAP.md) — more than one core: startup, the big
   kernel lock, TLB shootdown and the lock's counters, all done; and phase 5,
-  taking the lock apart, in progress (5.0–5.5b, 5.6a, 5.7 and 5.8 done, 5.1
-  with open items; 5.6b pending), including the measurement of
-  what runs under the lock, the audio dropouts storage under the lock causes,
-  and the 2026-12-29 BKL audit.
+  taking the lock apart, completed across slices 5.0–5.8 (only the SxFS
+  commits-per-operation item under 5.1 remains in `SXFS_ROADMAP.md`),
+  including the measurement of what runs under the lock, the audio dropouts
+  storage under the lock causes, and the 2026-12-29 BKL audit.
 - [`FRAMEBUFFER_ROADMAP.md`](roadmaps/open/FRAMEBUFFER_ROADMAP.md) — firmware framebuffer
   validation, cache attributes, presentation semantics, emergency output, pixel
   formats, measured performance and the gates for a native display driver.

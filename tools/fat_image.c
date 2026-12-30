@@ -112,6 +112,28 @@ void ff_memfree(void *block)
     free(block);
 }
 
+int ff_mutex_create(int vol)
+{
+    (void)vol;
+    return 1;
+}
+
+void ff_mutex_delete(int vol)
+{
+    (void)vol;
+}
+
+int ff_mutex_take(int vol)
+{
+    (void)vol;
+    return 1;
+}
+
+void ff_mutex_give(int vol)
+{
+    (void)vol;
+}
+
 /* --- The commands ------------------------------------------------------------ */
 
 static int fail(const char *what, int result)

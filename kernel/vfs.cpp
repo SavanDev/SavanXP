@@ -68,6 +68,10 @@ bool node_is_held(const vfs::Vnode& node) {
     return __atomic_load_n(&node.references, __ATOMIC_ACQUIRE) != 0;
 }
 
+bool node_is_pinned(const vfs::Vnode& node) {
+    return __atomic_load_n(&node.pins, __ATOMIC_ACQUIRE) != 0;
+}
+
 // A node that has a name in the tree: not invalidated, and not unlinked while
 // held.
 bool node_is_named(const vfs::Vnode& node) {
@@ -220,7 +224,7 @@ bool populate_directory(int index) {
     while (child >= 0) {
         const int next = g_nodes[child].vnode.next_sibling;
         vfs::Vnode& entry = g_nodes[child].vnode;
-        if (!node_is_held(entry) && entry.first_child < 0) {
+        if (!node_is_held(entry) && !node_is_pinned(entry) && entry.first_child < 0) {
             if (driver.forget != nullptr) {
                 driver.forget(entry);
             }
@@ -2027,6 +2031,24 @@ bool is_held(const Vnode& node) {
     return node_is_held(node);
 }
 
+void pin(Vnode& node) {
+    __atomic_fetch_add(&node.pins, 1u, __ATOMIC_ACQ_REL);
+}
+
+void unpin(Vnode& node) {
+    uint32_t old = __atomic_load_n(&node.pins, __ATOMIC_RELAXED);
+    while (old > 0u) {
+        if (__atomic_compare_exchange_n(&node.pins, &old, old - 1u,
+                                        true, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            return;
+        }
+    }
+}
+
+bool is_pinned(const Vnode& node) {
+    return node_is_pinned(node);
+}
+
 namespace {
 Vnode* g_deferred_releases = nullptr;
 
@@ -2445,6 +2467,7 @@ static bool do_rename(const cred::Credentials& who, const char* old_path, const 
 }
 
 Transfer read(Vnode& node, size_t offset, void* buffer, size_t count) {
+    ScopedPin pin_guard(&node);
     if (node.type != NodeType::file || buffer == nullptr || count == 0) {
         return {0, 0};
     }
@@ -2483,6 +2506,7 @@ uint64_t max_file_size(const Vnode& node) {
 }
 
 Transfer write(Vnode& node, size_t offset, const void* buffer, size_t count, bool truncate) {
+    ScopedPin pin_guard(&node);
     if (node.type != NodeType::file || !node.writable) {
         return {0, SX_EBADF};
     }
@@ -3100,7 +3124,8 @@ uint32_t g_trim_stalled_at = 0;
 bool trim_candidate(int index) {
     const Vnode& node = g_nodes[index].vnode;
     return !g_trim_skip[index] && node.type == NodeType::directory && node.populated && node.first_child >= 0 &&
-           node.volume_driver != nullptr && node.volume_driver->populate != nullptr && !node_is_held(node);
+           node.volume_driver != nullptr && node.volume_driver->populate != nullptr &&
+           !node_is_held(node) && !node_is_pinned(node);
 }
 
 // The directory nobody looked into for the longest time. The ages are taken
@@ -3132,9 +3157,12 @@ bool subtree_can_go(int index, size_t& count) {
     }
     for (size_t at = 0; at < count; ++at) {
         const Vnode& node = g_nodes[g_subtree[at]].vnode;
-        if (node_is_held(node) || node.unlinked || node.volume_driver != directory.volume_driver ||
+        if (node_is_held(node) || node_is_pinned(node) || node.unlinked ||
+            node.volume_driver != directory.volume_driver ||
             g_nodes[g_subtree[at]].aliases > 0 ||
-            (g_nodes[g_subtree[at]].target > 0 && node_is_held(g_nodes[g_nodes[g_subtree[at]].target].vnode))) {
+            (g_nodes[g_subtree[at]].target > 0 &&
+             (node_is_held(g_nodes[g_nodes[g_subtree[at]].target].vnode) ||
+              node_is_pinned(g_nodes[g_nodes[g_subtree[at]].target].vnode)))) {
             return false;
         }
         if (at != 0 && node.type == NodeType::directory) {
@@ -3157,8 +3185,8 @@ bool subtree_can_go(int index, size_t& count) {
 bool loose_candidate(int index) {
     const NodeSlot& slot = g_nodes[index];
     const Vnode& node = slot.vnode;
-    if (node.type == NodeType::invalid || node.unlinked || node_is_held(node) || node.first_child >= 0 ||
-        slot.aliases > 0 || !node.volume_entry || node.parent < 0) {
+    if (node.type == NodeType::invalid || node.unlinked || node_is_held(node) || node_is_pinned(node) ||
+        node.first_child >= 0 || slot.aliases > 0 || !node.volume_entry || node.parent < 0) {
         return false;
     }
     const Vnode& directory = g_nodes[node.parent].vnode;

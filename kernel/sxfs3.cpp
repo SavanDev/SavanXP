@@ -3,6 +3,7 @@
 #include "kernel/block.hpp"
 #include "kernel/console.hpp"
 #include "kernel/fs.hpp"
+#include "kernel/fs_volume_lock.hpp"
 #include "kernel/heap.hpp"
 #include "kernel/rtc.hpp"
 #include "kernel/string.hpp"
@@ -169,8 +170,9 @@ struct Node {
 struct Volume {
     bool in_use;
     bool writable;
-    // A library call is running: a second one would be a bug (see top).
-    bool busy;
+    // Per-volume ownership gate serializing libsxfs3 calls on this mount
+    // without blocking unrelated volumes or holding a spinlock across I/O.
+    fs::VolumeGate volume_gate;
     size_t device_index;
     uint64_t device_blocks;
     sxfs3_volume* library;
@@ -193,18 +195,12 @@ Volume* volume_for_id(fs::VolumeId id) {
 
 class Call {
 public:
-    explicit Call(Volume& volume) : volume_(volume) {
-        if (volume_.busy) {
-            console::printf("sxfs3: %s: a library call entered another one\n", volume_.mount_point);
-        }
-        volume_.busy = true;
-    }
-    ~Call() {
-        volume_.busy = false;
-    }
+    explicit Call(Volume& volume) : guard_(volume.volume_gate) {}
+    Call(const Call&) = delete;
+    Call& operator=(const Call&) = delete;
 
 private:
-    Volume& volume_;
+    fs::ScopedVolumeGate guard_;
 };
 
 /* --- Backend over block:: ------------------------------------------------- */

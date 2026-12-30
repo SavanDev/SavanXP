@@ -885,8 +885,10 @@ must keep the row's guarantee with its own locks.
   `net`, `handle_table`, `object`, `scheduler`, `address_space`, `tlb`,
   `block`, `acpi`, `console`, `klog`, `heap`, `physical_memory`, `rtc`,
   `ioapic` and `timer`.
-  SxFS's mutation guard and uACPI's mutexes are not `sync::SpinLock`s yet; the
-  header names the slice that ranks each.
+  SxFS's per-volume gate (`fs::VolumeGate`, slice 5.6b) is intentionally a
+  non-spinlock ownership gate because filesystem operations hold it across
+  synchronous disk I/O and BKL-dropping read waits; uACPI's mutexes keep
+  uACPI's own internal order and never wait under the kernel lock.
 - **New locks spin with `arch::lock_spin_hint()`** ([known traps](#known-traps)),
   and each one reports like the kernel lock does, or it cannot be shown to be
   the next bottleneck.
@@ -1747,12 +1749,13 @@ round trip is made of — pipe read and write, `WAIT_ONE`, `EVENT_SET` — and
   4-core KVM `smp-stress`, phase 8 completed 480 cycles in 13–15 ms with
   `tlb-lock acq=21056 contended=0% wait=0% (max 3 us) held=0% (max 7 us)`.
 
-**5.6 — files. In progress: slice 5.6a done (2026-12-30); per-volume parallel
-filesystem concurrency (SxFS per-volume lock, FatFs `FF_FS_REENTRANT`, VFS
-cache pinning) pending.** The VFS, then SxFS per volume, then FatFs with
-`FF_FS_REENTRANT`. After 5.2 the paths are already audited for running twice.
-The VFS's bounded cache gives slots back at system-call entry because, under
-the one lock, no other core can be halfway through a lookup there
+**5.6 — files. Done (2026-12-30): slices 5.6a (block/RTC locks, non-spinning
+storage gate and BKL-free file syscalls) and 5.6b (per-volume gates, FatFs
+`FF_FS_REENTRANT` and VFS per-node cache pinning).** The VFS, then SxFS per
+volume, then FatFs with `FF_FS_REENTRANT`. After 5.2 the paths are already
+audited for running twice. The VFS's bounded cache gives slots back at
+system-call entry because, under the one lock, no other core can be halfway
+through a lookup there
 ([VFS_ROADMAP.md](VFS_ROADMAP.md#vfs-c--component-resolution-and-bounded-directory-caches),
 slice 2): taking the VFS off that lock needs another rule for when an
 unretained `Vnode*` is safe.
@@ -1814,6 +1817,48 @@ unretained `Vnode*` is safe.
   (`held` 12–15%, `wait` 1–2%, `unlocked` 1 380 113–1 632 035). In 4-core KVM
   `smp-stress`, phase 9 passed with 0 ms lost ticks and `block-lock
   contended=0%`.
+- *Per-volume ownership gates, FatFs `FF_FS_REENTRANT` and VFS per-node cache
+  pinning (slice 5.6b).* **Done (2026-12-30).** Replaces the remaining unranked
+  / non-atomic filesystem exclusion mechanisms and adds per-node VFS cache
+  pinning so active nodes cannot be evicted by `vfs::trim()`.
+  Adds `fs::VolumeGate` / `fs::ScopedVolumeGate`
+  ([`fs_volume_lock.hpp`](../../../include/kernel/fs_volume_lock.hpp)), an
+  atomic per-volume exclusion gate with x86 `pause` hint and contention
+  counters that is intentionally not a `sync::SpinLock` so volume calls can
+  safely hold it across synchronous disk I/O and `block::`'s BKL-dropping read
+  waits. Migrates SxFS v2's `MutationGuard` (`kernel/sxfs.cpp`, retiring the
+  raw pause-less `__atomic_test_and_set` spinloop) and SxFS v3's `Call`
+  (`kernel/sxfs3.cpp`, upgrading the non-atomic `bool busy` check) onto
+  `fs::ScopedVolumeGate`, and enables `FF_FS_REENTRANT = 1` in
+  `kernel/fatfs/ffconf.h` backed by per-volume `fs::VolumeGate` instances in
+  `kernel/fat_diskio.cpp` (with single-threaded host-tool stubs in
+  `tools/fat_image.c`).
+  Adds atomic per-node cache pinning (`Vnode::pins`, `vfs::pin()`,
+  `vfs::unpin()`, `vfs::is_pinned()`, `vfs::ScopedPin`) in `include/kernel/vfs.hpp`
+  and `kernel/vfs.cpp`, guarding `trim_candidate()`, `subtree_can_go()`,
+  `loose_candidate()` and directory-populate rollback so a pinned node (or any
+  ancestor directory containing one) is never evicted by `vfs::trim()` without
+  altering `unlink`/`rmdir`/`unmount` holder (`references`) semantics;
+  `vfs::read()` and `vfs::write()` pin their active node for the duration of
+  the transfer. Note: `kernel/ahci.cpp` and `kernel/nvme.cpp` each still share
+  one contiguous `g_bounce` DMA buffer across disks, so `block::`'s
+  non-spinning storage ownership gate (`g_storage_owner_cpu`) remains in place
+  to serialize hardware DMA until those storage drivers allocate per-disk
+  bounce buffers (storage driver work, not BKL work: all file/VFS/block
+  syscalls already run off the BKL).
+  Verification: `sxfs3-vfs-test` verifies `vfs::ScopedPin` protects an unheld
+  node across `vfs::trim()` and allows eviction once unpinned;
+  `spinlock-concurrency-test` (TSan) adds
+  `test_fs_volume_gate_parallel_and_contended()` proving parallel acquisition
+  across distinct volumes and mutual exclusion under 6-thread contention;
+  `fat-volume-test` and `fat-vfs-test` exercise FatFs with `FF_FS_REENTRANT = 1`.
+  Measured on 2026-12-30 (Ryzen 5 1600, KVM): `./build.sh build` OK;
+  `./build.sh test` + `win32-harness-test` 116 passed + 5 Win32 fixture tests
+  skipped out of 121; `./tools/verify_doom_persistence.sh` PASS; 4-core KVM
+  `sxfs-smoke`, `sxfs3-smoke` (`held` 6–10%, `wait` 0%, `block-lock
+  contended=0%`), `sxfs3-cut-smoke`, `diskmgmt-smoke` and `smp-stress` pass;
+  full `tools/kvm_suite.sh`: 24 of 24 passed (12 scenarios × 2 and 4 cores,
+  zero NO BOOTs).
 
 **5.7 — drivers. Done (2026-12-30): slices 5.7a (display/GPU + targeted/unlocked
 `poll`), 5.7b (audio, input and BKL-free GPU/PS/2 IRQs) and 5.7c (network/NIC,

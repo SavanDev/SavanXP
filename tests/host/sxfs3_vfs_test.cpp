@@ -627,6 +627,27 @@ void run() {
     check(open_path("/docs/b.txt") != nullptr && reads(open_path("/docs/b.txt"), "solo") && d != nullptr,
           "the tree still answers after a trim");
 
+    // Per-node VFS pinning (slice 5.6b): a pinned node with references == 0
+    // survives vfs::trim(), and becomes evictable again once unpinned.
+    {
+        vfs::Vnode* pinned = open_path("/docs/b.txt");
+        check(pinned != nullptr && !vfs::is_held(*pinned) && !vfs::is_pinned(*pinned),
+              "freshly looked-up node starts unheld and unpinned");
+        {
+            vfs::ScopedPin pin_guard(pinned);
+            check(vfs::is_pinned(*pinned) && !vfs::is_held(*pinned),
+                  "ScopedPin marks node pinned without raising references");
+            (void)vfs::trim(1u << 20);
+            check(pinned->type == vfs::NodeType::file && vfs::is_pinned(*pinned),
+                  "vfs::trim() never evicts a pinned node");
+            check(reads(pinned, "solo"), "pinned node stays readable across trim");
+        }
+        check(!vfs::is_pinned(*pinned), "ScopedPin clears pin on scope exit");
+        (void)vfs::trim(1u << 20);
+        check(pinned->type == vfs::NodeType::invalid, "unpinned node becomes trimmable again");
+        check(reads(open_path("/docs/b.txt"), "solo"), "re-lookup repopulates trimmed node");
+    }
+
     run_symlinks();
     run_big_directories();
     run_short_write();

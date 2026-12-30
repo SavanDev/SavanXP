@@ -92,6 +92,11 @@ changes not released yet; each released version has its own file in
   `monotonic_ns` now run without taking the big kernel lock (`smp-stats:` reports `unlocked=` and `sched-lock`). Adds
   multi-threaded TSan host test `spinlock-concurrency-test` and SUN race stress scenario `smp-stress`. See
   [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md#the-slices).
+- **Per-volume filesystem gates, FatFs `FF_FS_REENTRANT` and VFS per-node cache pinning (SMP slice 5.6b):**
+  Replaces SxFS v2's pause-less `MutationGuard` spinloop and SxFS v3's non-atomic `Call` busy check with per-volume
+  `fs::VolumeGate`, enables FatFs `FF_FS_REENTRANT = 1`, and adds atomic VFS per-node pinning (`vfs::ScopedPin`) so
+  `vfs::trim()` never evicts active nodes (verified by `sxfs3-vfs-test`, TSan `spinlock-concurrency-test`,
+  `fat-*-test` and `diskmgmt-smoke`). See [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md#the-slices).
 - **`fork` copies address-space pages and private sections outside the big kernel lock (SMP slice 5.8):**
   Adds interruptible BKL-free execution (`smp::run_interruptible_without_kernel_lock`, `smp::interrupt_window`),
   copies private user pages and non-shared sections in 16-page batches with cross-core kill/`exec` abort checks,

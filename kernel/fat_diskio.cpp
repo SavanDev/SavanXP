@@ -1,6 +1,7 @@
 #include "kernel/fat_diskio.hpp"
 
 #include "kernel/block.hpp"
+#include "kernel/fs_volume_lock.hpp"
 #include "kernel/heap.hpp"
 #include "kernel/rtc.hpp"
 
@@ -19,6 +20,7 @@ struct Drive {
 };
 
 Drive g_drives[fat_disk::kDrives] = {};
+fs::VolumeGate g_fatfs_mutexes[FF_VOLUMES + 1] = {};
 
 const Drive* drive_for(BYTE pdrv) {
     return pdrv < fat_disk::kDrives && g_drives[pdrv].bound ? &g_drives[pdrv] : nullptr;
@@ -197,6 +199,36 @@ void* ff_memalloc(UINT size) {
 
 void ff_memfree(void* block) {
     heap::free(block);
+}
+
+int ff_mutex_create(int vol) {
+    if (vol < 0 || vol > FF_VOLUMES) {
+        return 0;
+    }
+    g_fatfs_mutexes[vol] = {};
+    return 1;
+}
+
+void ff_mutex_delete(int vol) {
+    if (vol < 0 || vol > FF_VOLUMES) {
+        return;
+    }
+    g_fatfs_mutexes[vol].release();
+}
+
+int ff_mutex_take(int vol) {
+    if (vol < 0 || vol > FF_VOLUMES) {
+        return 0;
+    }
+    g_fatfs_mutexes[vol].acquire();
+    return 1;
+}
+
+void ff_mutex_give(int vol) {
+    if (vol < 0 || vol > FF_VOLUMES) {
+        return;
+    }
+    g_fatfs_mutexes[vol].release();
 }
 
 } // extern "C"

@@ -14,7 +14,7 @@
  *   FF_USE_LFN 3         long names, working buffer on the kernel heap
  *   FF_LFN_UNICODE 2     UTF-8 in and out, as every path in the system is
  *   FF_VOLUMES 4         one per possible mount (fs::kMaxMounts)
- * FF_FS_REENTRANT stays 0: every driver call runs under the big kernel lock.
+ *   FF_FS_REENTRANT 1    per-volume exclusion via fs::VolumeGate (slice 5.6b)
  *
  * FatFs is Copyright (C) 2025 ChaN; see vendor/fatfs/LICENSE.txt.
  */
@@ -313,7 +313,7 @@
 /      lock control is independent of re-entrancy. */
 
 
-#define FF_FS_REENTRANT	0
+#define FF_FS_REENTRANT	1
 #define FF_FS_TIMEOUT	1000
 /* The option FF_FS_REENTRANT switches the re-entrancy (thread safe) of the FatFs
 /  module itself. Note that regardless of this option, file access to different
