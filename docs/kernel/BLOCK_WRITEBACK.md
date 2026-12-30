@@ -193,9 +193,10 @@ it did so with the kernel lock held, so every core stopped for the length of
 the device command. Now a read of a disk that queues its writes waits without
 the lock when it comes from a system call on an SMP machine; elsewhere (boot,
 the tick, one core) it waits under it as before. A disk that writes through
-may ask for the same with `DeviceOps::unlocked_reads`: a USB stick does
-([below](#usb-sticks)). Such a disk gets no read cache and its writes still
-reach the driver under the lock.
+may ask for the same with `DeviceOps::unlocked_reads` and
+`DeviceOps::unlocked_writes`: a USB stick sets both ([below](#usb-sticks)).
+Such a disk gets no read cache and its writes remain synchronous (written
+through), but reads, writes and flushes all wait outside the kernel lock.
 
 - **The read owns storage while it waits.** `block::read` asks the kernel
   (`block::set_unlocked_wait`, installed by `process.cpp`), which releases the
@@ -248,16 +249,18 @@ reach the driver under the lock.
 
 `umass` writes through: a stick can be pulled out, and writes held in memory
 would be lost with it ([REMOVABLE_MEDIA_ROADMAP.md](../roadmaps/open/REMOVABLE_MEDIA_ROADMAP.md)).
-Its reads take the path above all the same (`unlocked_reads`), since a root on
-a stick read under the lock for hundreds of milliseconds at a time on real
-hardware ([SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md#usb-sticks)).
+Its reads, writes and flushes take the unlocked-wait path all the same
+(`unlocked_reads`, `unlocked_writes`), since a root on a stick read under the
+lock for hundreds of milliseconds at a time on real hardware
+([SMP_ROADMAP.md](../roadmaps/open/SMP_ROADMAP.md#usb-sticks)).
 
-- **The reading core drives the controllers alone.** Bulk-Only waits by
+- **The active storage core drives the controllers alone.** Bulk-Only waits by
   polling the host controller, and the wait drains the controller's events,
   the HID reports and port changes of other devices included, whose callbacks
   only record them. Nothing else may touch a controller meanwhile: their
   event rings and transfer state have no lock. So while
-  `block::unlocked_read_context()` names a stick (`usb::storage_reading_unlocked`),
+  `block::unlocked_read_context()` names a stick (`usb::storage_reading_unlocked`)
+  during an unlocked read, write or flush,
   the tick's `usb::poll`, the idle's `usb::service` and RNDIS's transmit and
   receive do nothing, and pick up what was recorded once the read ends.
 - **Removal during the read** is seen by the transfer, which fails or times

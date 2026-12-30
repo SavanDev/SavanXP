@@ -18,10 +18,10 @@
  * Taking a rank again while holding it is out of order too: two locks of one
  * rank have no order between them.
  *
- * What is not ranked yet, and waits for the slice that gives its subsystem
- * locks of its own: SxFS's per-volume mutation guard (5.6b), and uACPI's
- * mutexes, whose order among themselves is uACPI's and which never wait under
- * the kernel lock.
+ * What is intentionally outside sync::SpinLock: per-volume filesystem gates
+ * (fs::VolumeGate, slice 5.6b), which are held across synchronous disk I/O
+ * and BKL-dropping waits, and uACPI's mutexes, whose order among themselves
+ * is uACPI's and which never wait under the kernel lock.
  */
 namespace lock_rank {
 

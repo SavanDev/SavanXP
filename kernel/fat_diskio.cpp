@@ -152,9 +152,10 @@ DRESULT disk_write(BYTE pdrv, const BYTE* buffer, LBA_t sector, UINT count) {
     if ((status_of(pdrv) & STA_PROTECT) != 0) {
         return RES_WRPRT;
     }
-    // Synchronous: a FAT volume is small and rarely written, and FatFs orders
-    // its own writes; the write-back queue would only add a window of loss.
-    return block::write(drive->device_index, sector, count, buffer) ? RES_OK : RES_ERROR;
+    // Queued on deferred-write disks (with ordering points in CTRL_SYNC) so
+    // copying to a FAT partition never drains another volume's writeback queue;
+    // write-through devices (USB sticks) still write directly without the BKL.
+    return block::write_cached(drive->device_index, sector, count, buffer) ? RES_OK : RES_ERROR;
 }
 
 DRESULT disk_ioctl(BYTE pdrv, BYTE command, void* buffer) {
@@ -168,7 +169,9 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE command, void* buffer) {
     }
     switch (command) {
     case CTRL_SYNC:
-        return block::sync(drive->device_index) ? RES_OK : RES_ERROR;
+        // Enqueue an ordering point on deferred-write disks (flushing directly
+        // on write-through sticks); explicit fs::sync/unmount still drains.
+        return block::flush(drive->device_index) ? RES_OK : RES_ERROR;
     case GET_SECTOR_COUNT:
         *static_cast<LBA_t*>(buffer) = info.sector_count;
         return RES_OK;

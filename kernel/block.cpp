@@ -850,6 +850,79 @@ bool read_device_locked(ScopedBlockLock& guard, const Device& device_snapshot,
     return ok;
 }
 
+struct UnlockedWrite {
+    Device device;
+    uint32_t lba;
+    uint32_t count;
+    const void* buffer;
+    bool ok;
+};
+
+void run_unlocked_write(void* context) {
+    UnlockedWrite& job = *static_cast<UnlockedWrite*>(context);
+    job.ok = job.device.ops->write(job.device.context, job.lba, job.count, job.buffer);
+}
+
+struct UnlockedFlush {
+    Device device;
+    bool ok;
+};
+
+void run_unlocked_flush(void* context) {
+    UnlockedFlush& job = *static_cast<UnlockedFlush*>(context);
+    job.ok = job.device.ops->flush == nullptr || job.device.ops->flush(job.device.context);
+}
+
+bool write_device_locked(ScopedBlockLock& guard, const Device& device_snapshot,
+                         uint32_t lba, uint32_t sector_count, const void* buffer) {
+    settle_locked(guard);
+    const UnlockedWait wait = g_unlocked_wait;
+    if (device_snapshot.ops->unlocked_writes && wait != nullptr &&
+        !__atomic_load_n(&g_reading_unlocked, __ATOMIC_ACQUIRE)) {
+        UnlockedWrite job = {device_snapshot, lba, sector_count, buffer, false};
+        __atomic_store_n(&g_unlocked_read_context, device_snapshot.context, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_reading_unlocked, true, __ATOMIC_SEQ_CST);
+        guard.unlock();
+        const bool waited = wait(run_unlocked_write, &job);
+        guard.relock();
+        __atomic_store_n(&g_unlocked_read_context, static_cast<const void*>(nullptr), __ATOMIC_RELEASE);
+        __atomic_store_n(&g_reading_unlocked, false, __ATOMIC_SEQ_CST);
+        if (waited) {
+            return job.ok;
+        }
+    }
+    guard.unlock();
+    const bool ok = device_snapshot.ops->write(device_snapshot.context, lba, sector_count, buffer);
+    guard.relock();
+    return ok;
+}
+
+bool flush_device_locked(ScopedBlockLock& guard, const Device& device_snapshot) {
+    if (device_snapshot.ops->flush == nullptr) {
+        return true;
+    }
+    settle_locked(guard);
+    const UnlockedWait wait = g_unlocked_wait;
+    if (device_snapshot.ops->unlocked_writes && wait != nullptr &&
+        !__atomic_load_n(&g_reading_unlocked, __ATOMIC_ACQUIRE)) {
+        UnlockedFlush job = {device_snapshot, false};
+        __atomic_store_n(&g_unlocked_read_context, device_snapshot.context, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_reading_unlocked, true, __ATOMIC_SEQ_CST);
+        guard.unlock();
+        const bool waited = wait(run_unlocked_flush, &job);
+        guard.relock();
+        __atomic_store_n(&g_unlocked_read_context, static_cast<const void*>(nullptr), __ATOMIC_RELEASE);
+        __atomic_store_n(&g_reading_unlocked, false, __ATOMIC_SEQ_CST);
+        if (waited) {
+            return job.ok;
+        }
+    }
+    guard.unlock();
+    const bool ok = device_snapshot.ops->flush(device_snapshot.context);
+    guard.relock();
+    return ok;
+}
+
 } // namespace
 
 void set_unlocked_wait(UnlockedWait wait) {
@@ -983,9 +1056,7 @@ bool write_cached(size_t index, uint32_t lba, uint32_t sector_count, const void*
     }
     const Device snapshot = *device;
     if (!defers(snapshot)) {
-        settle_locked(guard);
-        guard.unlock();
-        return snapshot.ops->write(snapshot.context, lba, sector_count, buffer);
+        return write_device_locked(guard, snapshot, lba, sector_count, buffer);
     }
     if (device->failed) {
         return false;
@@ -1039,9 +1110,7 @@ bool flush(size_t index) {
     }
     const Device snapshot = *device;
     if (!defers(snapshot)) {
-        settle_locked(guard);
-        guard.unlock();
-        return snapshot.ops->flush == nullptr || snapshot.ops->flush(snapshot.context);
+        return flush_device_locked(guard, snapshot);
     }
     if (device->failed) {
         return false;

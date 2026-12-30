@@ -154,6 +154,9 @@ changes not released yet; each released version has its own file in
 
 ### Changed
 
+- **FAT writes queue through the block writeback cache instead of draining the whole queue per sector (K-6):**
+  `fat_diskio.cpp` now calls `block::write_cached()` and `block::flush()` for normal I/O and `CTRL_SYNC`, leaving
+  `block::sync()` for explicit `fat::sync()` and unmount ([`FAT_ROADMAP.md`](docs/roadmaps/open/FAT_ROADMAP.md)).
 - **`rtl8168` now acquires its IPv4 address, gateway and DNS server through DHCP** instead of QEMU's static `10.0.2.15`/`10.0.2.3`
   setup, outgoing UDP datagrams carry computed checksums, `net: DHCP ready` logs the gateway and DNS server, and `rtl8168: link up`
   is logged once per link transition. See [`docs/net/NETWORKING.md`](docs/net/NETWORKING.md#usb-tethering).
@@ -209,9 +212,12 @@ changes not released yet; each released version has its own file in
   keeps its two 8 KiB address-space records on the heap, which crashed the kernel some minutes after yt-dlp ran.
 - **A Linux program reading a pipe now sees its end once every writer is gone:** `pipe` and `pipe2` kept one
   reference of their own to each end, so `a | b` from a shell never finished. `linux-tools` runs one now.
-- **A system installed on a USB stick no longer freezes every core while it reads its disk:** stick reads wait without the
-  kernel lock, as the other disks' do (`DeviceOps::unlocked_reads`); writes stay written through. See
-  [`docs/kernel/BLOCK_WRITEBACK.md`](docs/kernel/BLOCK_WRITEBACK.md#usb-sticks).
+- **A system installed on a USB stick no longer freezes every core while it accesses its disk (K-9):** stick reads,
+  writes and flushes all wait without the kernel lock (`DeviceOps::unlocked_reads`, `DeviceOps::unlocked_writes`)
+  while writes remain written through. See [`docs/kernel/BLOCK_WRITEBACK.md`](docs/kernel/BLOCK_WRITEBACK.md#usb-sticks).
+- **Parked storage callers take fair round-robin turns instead of being starved by a looping reader (K-2):**
+  `wake_storage_waiters()` wakes one parked `WaitReason::storage` thread per slot cursor and reserves the next
+  turn (bounded by a 2-tick deadline and cleared on exit/kill). Asserted by `nativetest`.
 - **`./build.sh iso` works again on a development image that carries Half-Life
   data.** The LiveCD leaves out the paths in `SAVANXP_ISO_EXCLUDE` (default
   `games/xash3d/valve`), and a volume that does not fit names its largest folders.

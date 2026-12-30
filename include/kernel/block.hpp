@@ -58,6 +58,10 @@ struct DeviceOps {
     // keep everything else off its hardware meanwhile
     // (unlocked_read_context()).
     bool unlocked_reads = false;
+    // A disk that writes through whose writes and flushes may also run without
+    // the kernel lock (via set_unlocked_wait(), publishing unlocked_read_context()
+    // so USB controllers stay off its hardware meanwhile; POLISH_ROADMAP K-9).
+    bool unlocked_writes = false;
 };
 
 // Driver de almacenamiento. A diferencia de display y audio, aca NO se elige un

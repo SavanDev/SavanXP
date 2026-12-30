@@ -233,15 +233,16 @@ bool flush_op(void* context) {
 
 // Written through: a stick can be pulled out, and writes held back in memory
 // would be lost with it (and would keep its block device from going away).
-// Read without the kernel lock all the same: Bulk-Only polls the controller
-// to completion, and while it does nothing else touches the controllers
-// (storage_reading_unlocked). Writes still wait under the lock.
+// Read, write and flush without the kernel lock all the same: Bulk-Only polls
+// the controller to completion, and while it does nothing else touches the
+// controllers (storage_reading_unlocked / unlocked_read_context()).
 const block::DeviceOps kOps = {
     &read_op,
     &write_op,
     &flush_op,
     /*deferred_writes=*/false,
     /*unlocked_reads=*/true,
+    /*unlocked_writes=*/true,
 };
 
 void copy_trimmed(char* out, size_t capacity, const uint8_t* text, size_t length) {

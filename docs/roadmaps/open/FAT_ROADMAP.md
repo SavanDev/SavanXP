@@ -107,8 +107,8 @@ What the compiled module asks of the driver, measured on the phase 0 build:
 |---|---|
 | `disk_initialize`, `disk_status` | `block::device_info`; `STA_PROTECT` when the device is not writable |
 | `disk_read` | `block::read(device_index, lba, count, buffer)` |
-| `disk_write` | `block::write` (synchronous; the ESP is not where write-back pays) |
-| `disk_ioctl(CTRL_SYNC)` | `block::sync(device_index)` |
+| `disk_write` | `block::write_cached` (queued on deferred-write disks so FAT writes never drain another volume's writeback queue, POLISH_ROADMAP K-6; write-through without the BKL on USB sticks, K-9) |
+| `disk_ioctl(CTRL_SYNC)` | `block::flush(device_index)` (ordering point on deferred-write disks, direct flush on write-through sticks; explicit `fs::sync` / `unmount` still calls `block::sync`) |
 | `disk_ioctl(GET_SECTOR_COUNT / GET_SECTOR_SIZE)` | `DeviceInfo::sector_count`, 512 |
 
 FatFs's physical drive number is our FatFs volume slot; the glue keeps the

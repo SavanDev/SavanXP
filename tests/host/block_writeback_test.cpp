@@ -686,11 +686,11 @@ void case_read_outside_the_lock() {
     (void)drain();
 }
 
-// A USB stick: written through, read without the kernel lock.
+// A USB stick: written through, read/written/flushed without the kernel lock.
 FakeDisk g_stick = {};
 const void* g_context_seen = nullptr;
 const block::DeviceOps kStickOps = {&fake_read, &fake_write, &fake_flush, /*deferred_writes=*/false,
-                                    /*unlocked_reads=*/true};
+                                    /*unlocked_reads=*/true, /*unlocked_writes=*/true};
 
 bool stick_wait(void (*work)(void*), void* context) {
     if (!g_fake_wait.allow) {
@@ -704,7 +704,7 @@ bool stick_wait(void (*work)(void*), void* context) {
 }
 
 void case_stick_reads_outside_the_lock() {
-    printf("case: a written-through stick is read without the kernel lock\n");
+    printf("case: a written-through stick is read, written and flushed without the kernel lock\n");
     reset();
     g_stick.image = static_cast<uint8_t*>(calloc(kSectors, kSectorSize));
     const size_t stick = block::register_device(kStickOps, &g_stick, kSectors, true, "usb0");
@@ -717,7 +717,18 @@ void case_stick_reads_outside_the_lock() {
     check(block::write_cached(stick, 5, 1, data) && g_stick.event_count == 1 && sector_is(g_stick.image, 5, 0x71) &&
               !block::writeback_pending(),
           "its write goes straight to the device, nothing queued");
-    check(g_fake_wait.calls == 0, "and does not wait without the lock");
+    check(g_fake_wait.calls == 1 && g_fake_wait.saw_owner && g_context_seen == &g_stick,
+          "its write goes through the kernel's unlocked wait naming the stick");
+    check(!block::waiting_unlocked() && block::unlocked_read_context() == nullptr,
+          "and clears unlocked state after write");
+    g_fake_wait = {};
+    g_context_seen = nullptr;
+    check(block::flush(stick) && g_fake_wait.calls == 1 && g_fake_wait.saw_owner && g_context_seen == &g_stick,
+          "its flush also goes through the kernel's unlocked wait naming the stick");
+    check(!block::waiting_unlocked() && block::unlocked_read_context() == nullptr,
+          "and clears unlocked state after flush");
+    g_fake_wait = {};
+    g_context_seen = nullptr;
     check(block::read(stick, 5, 1, back) && g_fake_wait.calls == 1 && sector_is(back, 0, 0x71),
           "a read goes through the kernel's wait");
     check(g_fake_wait.saw_owner && g_context_seen == &g_stick, "owning storage, and naming the stick it waits for");
@@ -728,6 +739,8 @@ void case_stick_reads_outside_the_lock() {
     g_fake_wait.allow = false;
     check(block::read(stick, 5, 1, back) && g_fake_wait.calls == 0 && sector_is(back, 0, 0x71),
           "where the kernel says no, it reads under the lock");
+    check(block::write_cached(stick, 6, 1, data) && g_fake_wait.calls == 0 && sector_is(g_stick.image, 6, 0x71),
+          "where the kernel says no, it writes under the lock");
     g_fake_wait = {};
     check(block::read(1, 0, 1, back) && g_fake_wait.calls == 0, "memory is still read directly");
     block::set_unlocked_wait(nullptr);

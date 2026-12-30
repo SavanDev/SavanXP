@@ -6354,6 +6354,16 @@ int main(int argc, char** argv) {
     if (argc > 1 && streq(argv[1], "device-user")) {
         device_user_child();
     }
+    if (argc > 1 && streq(argv[1], "storage-kill-victim")) {
+        unsigned char buf[4096];
+        for (;;) {
+            const long fh = sxn_open_file("/bin/nativetest.sxe", 0);
+            if (fh >= 0) {
+                (void)sxn_read(fh, buf, sizeof(buf));
+                (void)sxn_close(fh);
+            }
+        }
+    }
     if (argc > 1 && streq(argv[1], "log-other")) {
         log_other_child();
     }
@@ -7507,6 +7517,43 @@ int main(int argc, char** argv) {
                 }
             }
         }
+    }
+
+    /* K-2 (POLISH_ROADMAP): fair storage turn under read contention plus
+     * kill-while-parked safety so a killed storage waiter never leaves the
+     * reserved turn stuck. */
+    {
+        char* victim_args[] = {"/bin/nativetest.sxe", "storage-kill-victim"};
+        long victims[2];
+        victims[0] = sxn_spawn("/bin/nativetest.sxe", victim_args, 2);
+        victims[1] = sxn_spawn("/bin/nativetest.sxe", victim_args, 2);
+        check(victims[0] > 0 && victims[1] > 0);
+        int ok_opens = 0;
+        for (int iter = 0; iter < 80; ++iter) {
+            const long fh = sxn_open_file("/bin/nativetest.sxe", 0);
+            if (fh >= 0) {
+                ok_opens += 1;
+                (void)sxn_close(fh);
+            }
+        }
+        check(ok_opens == 80);
+        for (int i = 0; i < 2; ++i) {
+            if (victims[i] > 0) {
+                int32_t vstatus = 0;
+                check(sxn_terminate(victims[i], 99) == 0);
+                check(sxn_waitpid(victims[i], &vstatus) == victims[i] && vstatus == 99);
+            }
+        }
+        /* Storage must remain immediately acquirable after killing parked waiters. */
+        int post_kill_opens = 0;
+        for (int iter = 0; iter < 40; ++iter) {
+            const long fh = sxn_open_file("/bin/nativetest.sxe", 0);
+            if (fh >= 0) {
+                post_kill_opens += 1;
+                (void)sxn_close(fh);
+            }
+        }
+        check(post_kill_opens == 40);
     }
 
     sxn_exit(g_failures == 0 ? 0 : 1);

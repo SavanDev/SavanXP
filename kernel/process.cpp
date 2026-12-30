@@ -410,8 +410,20 @@ void recheck_parked_threads(uint64_t current_tick, bool honour_deadline);
 void release_all_handles(process::Process& proc);
 void maybe_bkl_subsystem_recheck(bool need_bkl_recheck);
 
+// Fair storage turn (POLISH_ROADMAP K-2): when storage is released while other
+// threads are parked in WaitReason::storage, the next waiter in round-robin
+// order is woken and named here so the releasing thread yields rather than
+// monopolizing storage across back-to-back calls. Bounded by a short tick
+// deadline and cleared immediately if the reserved thread exits or is killed.
+process::Thread* g_storage_turn_owner = nullptr;
+uint64_t g_storage_turn_deadline_tick = 0;
+size_t g_storage_wake_cursor = 0;
+
 void clear_wait_state_locked(process::Thread& thread, DetachedObjects& detached) {
     sync::assert_held(g_scheduler_lock, "process::clear_wait_state_locked");
+    if (g_storage_turn_owner == &thread) {
+        g_storage_turn_owner = nullptr;
+    }
     if (thread.wait_reserved == 1) {
         for (size_t index = 0; index < thread.wait_handle_count; ++index) {
             detached.push(thread.waited_objects[index]);
@@ -441,6 +453,9 @@ void clear_wait_state_locked(process::Thread& thread, DetachedObjects& detached)
 
 void clear_wait_state_locked(process::Thread& thread, object::Header* (&retained)[process::kMaxWaitHandles]) {
     sync::assert_held(g_scheduler_lock, "process::clear_wait_state_locked");
+    if (g_storage_turn_owner == &thread) {
+        g_storage_turn_owner = nullptr;
+    }
     if (thread.wait_reserved == 1) {
         for (size_t index = 0; index < thread.wait_handle_count; ++index) {
             retained[index] = thread.waited_objects[index];
@@ -1565,6 +1580,7 @@ namespace detail {
 uint64_t now_ms();
 void proc_log(const char* format, ...);
 void reset_time_slice(Thread& thread);
+void wake_storage_waiters();
 uint32_t init_pid();
 Process* allocate_process_slot(bool idle);
 Thread* allocate_thread(Process& proc);
@@ -2785,11 +2801,19 @@ void clear_wait_state(process::Thread& thread) {
     // Detach under g_scheduler_lock first: releasing a pipe after unlocking
     // can wake and recheck other waiters without re-entering g_scheduler_lock.
     DetachedObjects detached;
+    bool dropped_storage_turn = false;
     {
         ScopedSchedulerLock sched_guard;
+        if (g_storage_turn_owner == &thread) {
+            g_storage_turn_owner = nullptr;
+            dropped_storage_turn = true;
+        }
         clear_wait_state_locked(thread, detached);
     }
     detached.release_all();
+    if (dropped_storage_turn && !block::storage_busy()) {
+        process::detail::wake_storage_waiters();
+    }
 }
 
 void switch_to_thread_locked(process::Thread* target) {
@@ -4602,25 +4626,22 @@ namespace {
 // that come from elsewhere wait for a safe point (storage_safe_point). See
 // docs/kernel/BLOCK_WRITEBACK.md, "Reads outside the kernel lock".
 
-// Each parked call goes to a free idle core at once; with none left, this
-// core hands itself over when the reading call returns, as a tick's wakeup
-// does: audiod parks here when it opens a file, and a 20 ms slice is longer
-// than its device can wait.
-void wake_storage_waiters() {
-    for (Thread& thread : used_thread_slots()) {
-        {
-            ScopedSchedulerLock sched_guard;
-            if (thread.state != State::blocked_wait || thread.wait_reason != WaitReason::storage) {
-                continue;
-            }
-            thread.wait_reason = WaitReason::none;
-            thread.state = State::ready;
-            process::detail::reset_time_slice(thread);
-        }
-        if (!smp::kick_free_core()) {
-            note_woken(thread);
-        }
+bool storage_turn_owner_alive_locked() {
+    sync::assert_held(g_scheduler_lock, "process::storage_turn_owner_alive_locked");
+    Thread* const owner = g_storage_turn_owner;
+    if (owner == nullptr) {
+        return false;
     }
+    const bool expired = timer::ticks() >= g_storage_turn_deadline_tick;
+    if (expired ||
+        (owner->state != State::ready && owner->state != State::running) ||
+        owner->process == nullptr ||
+        __atomic_load_n(&owner->process->exit_requested, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&owner->end_requested, __ATOMIC_ACQUIRE)) {
+        g_storage_turn_owner = nullptr;
+        return false;
+    }
+    return true;
 }
 
 bool wait_for_disk_unlocked(void (*work)(void*), void* context) {
@@ -4631,7 +4652,7 @@ bool wait_for_disk_unlocked(void (*work)(void*), void* context) {
     if (smp::lock_held_for_system_call()) {
         smp::run_system_call_without_kernel_lock(work, context);
         // They run once this call gives the lock up; by then the read is over.
-        wake_storage_waiters();
+        process::detail::wake_storage_waiters();
         return true;
     }
     // Unlocked 5.6 storage syscall: the BKL is already not held and this core
@@ -4643,16 +4664,20 @@ bool wait_for_disk_unlocked(void (*work)(void*), void* context) {
     return false;
 }
 
-// The call starts again from its `int 0x80` or `syscall` (two bytes each)
-// once storage is free. Re-checks storage_busy() under g_scheduler_lock so a
-// concurrent leave_unlocked_storage() -> wake_storage_waiters() cannot lose
-// this wakeup; returns nullptr if storage became free before parking.
-SavedContext* park_for_storage_if_busy(Thread& self, SavedContext* context) {
+// Atomically acquires storage ownership for `self` under g_scheduler_lock (if
+// storage is free and no other live waiter holds the reserved fair turn), or
+// parks `self` on WaitReason::storage with rip rewound to retry its syscall.
+SavedContext* acquire_storage_or_park(Thread& self, SavedContext* context) {
     DetachedObjects detached;
     bool parked = false;
     {
         ScopedSchedulerLock sched_guard;
-        if (block::storage_busy()) {
+        const bool yielded_turn = storage_turn_owner_alive_locked() && g_storage_turn_owner != &self;
+        if (!yielded_turn && block::try_acquire_storage_owner()) {
+            if (g_storage_turn_owner == &self) {
+                g_storage_turn_owner = nullptr;
+            }
+        } else {
             context->rip -= 2;
             clear_wait_state_locked(self, detached);
             self.wait_reason = WaitReason::storage;
@@ -4663,6 +4688,14 @@ SavedContext* park_for_storage_if_busy(Thread& self, SavedContext* context) {
     }
     detached.release_all();
     return parked ? choose_next_context(context) : nullptr;
+}
+
+bool try_acquire_storage_opportunistic() {
+    ScopedSchedulerLock sched_guard;
+    if (storage_turn_owner_alive_locked()) {
+        return false;
+    }
+    return block::try_acquire_storage_owner();
 }
 
 // A call that may reach storage while the writeback queue is past its park
@@ -5100,14 +5133,9 @@ bool try_unlocked_close(Process& proc, uint64_t fd, int& result) {
 
 bool try_enter_unlocked_storage(Thread& self, SavedContext* context, SavedContext*& out_context,
                                 bool check_queue_room) {
-    for (;;) {
-        if (block::try_acquire_storage_owner()) {
-            break;
-        }
-        if (SavedContext* parked = park_for_storage_if_busy(self, context)) {
-            out_context = parked;
-            return false;
-        }
+    if (SavedContext* parked = acquire_storage_or_park(self, context)) {
+        out_context = parked;
+        return false;
     }
     // We now own storage exclusively; drain deferred VFS releases and trim the
     // VFS node cache if low. RTC/power deferred work stay on the BKL safe point.
@@ -5120,6 +5148,38 @@ bool try_enter_unlocked_storage(Thread& self, SavedContext* context, SavedContex
     }
     out_context = context;
     return true;
+}
+
+// Fair round-robin storage wakeup (POLISH_ROADMAP K-2): wakes the next parked
+// waiter in slot order and reserves the upcoming turn for it so a releasing
+// reader looping on storage yields once instead of starving parked callers.
+void wake_storage_waiters() {
+    Thread* woken = nullptr;
+    {
+        ScopedSchedulerLock sched_guard;
+        if (storage_turn_owner_alive_locked()) {
+            return;
+        }
+        const size_t bound = g_thread_bound;
+        for (size_t offset = 0; offset < bound; ++offset) {
+            const size_t idx = (g_storage_wake_cursor + offset) % bound;
+            Thread& thread = g_threads[idx];
+            if (thread.state != State::blocked_wait || thread.wait_reason != WaitReason::storage) {
+                continue;
+            }
+            thread.wait_reason = WaitReason::none;
+            thread.state = State::ready;
+            reset_time_slice(thread);
+            g_storage_turn_owner = &thread;
+            g_storage_turn_deadline_tick = timer::ticks() + 2u;
+            g_storage_wake_cursor = (idx + 1u) % bound;
+            woken = &thread;
+            break;
+        }
+    }
+    if (woken != nullptr && !smp::kick_free_core()) {
+        note_woken(*woken);
+    }
 }
 
 void leave_unlocked_storage() {
@@ -5340,15 +5400,10 @@ SavedContext* handle_syscall(SavedContext* context) {
     bool owns_storage = false;
     if (caller != nullptr && !caller->process->idle &&
         !subsystem::runs_without_storage(id, *caller->process, *context)) {
-        for (;;) {
-            if (block::try_acquire_storage_owner()) {
-                owns_storage = true;
-                break;
-            }
-            if (SavedContext* parked = park_for_storage_if_busy(*caller, context)) {
-                return parked;
-            }
+        if (SavedContext* parked = acquire_storage_or_park(*caller, context)) {
+            return parked;
         }
+        owns_storage = true;
         storage_safe_point();
         // The one point where no kernel code is halfway through a lookup with
         // an unretained Vnode pointer: published directories are given back
@@ -5359,7 +5414,7 @@ SavedContext* handle_syscall(SavedContext* context) {
             detail::leave_unlocked_storage();
             return park_for_queue_room(*caller, context);
         }
-    } else if (block::try_acquire_storage_owner()) {
+    } else if (try_acquire_storage_opportunistic()) {
         storage_safe_point();
         vfs::trim_if_low();
         detail::leave_unlocked_storage();
@@ -5394,22 +5449,17 @@ SavedContext* handle_invalid_opcode(SavedContext* context) {
             smp::tag_lock_hold(static_cast<uint32_t>(proc.subsystem_id), static_cast<uint32_t>(context->rax));
             bool owns_storage = false;
             if (!subsystem::runs_without_storage(proc.subsystem_id, proc, *context)) {
-                for (;;) {
-                    if (block::try_acquire_storage_owner()) {
-                        owns_storage = true;
-                        break;
-                    }
-                    if (SavedContext* parked = park_for_storage_if_busy(*caller, context)) {
-                        return parked;
-                    }
+                if (SavedContext* parked = acquire_storage_or_park(*caller, context)) {
+                    return parked;
                 }
+                owns_storage = true;
                 storage_safe_point();
                 vfs::trim_if_low();
                 if (must_wait_for_queue_room(caller, proc.subsystem_id, *context)) {
                     detail::leave_unlocked_storage();
                     return park_for_queue_room(*caller, context);
                 }
-            } else if (block::try_acquire_storage_owner()) {
+            } else if (try_acquire_storage_opportunistic()) {
                 storage_safe_point();
                 vfs::trim_if_low();
                 detail::leave_unlocked_storage();
@@ -5528,10 +5578,13 @@ static SavedContext* schedule_timer_tick(SavedContext* context) {
         // core has gone idle for a while.
         block::writeback_tick(current_tick);
         // Releases and a power-off put off while storage was busy, when no
-        // system call comes to run them.
-        if (block::try_acquire_storage_owner()) {
+        // system call comes to run them. Also wakes a parked storage waiter if
+        // an expired reserved turn left storage free.
+        if (try_acquire_storage_opportunistic()) {
             storage_safe_point();
             process::detail::leave_unlocked_storage();
+        } else if (!block::storage_busy()) {
+            process::detail::wake_storage_waiters();
         }
         // What the IOMMU logged since the last look: faults, mostly.
         iommu::tick(current_tick);
