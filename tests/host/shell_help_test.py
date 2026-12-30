@@ -31,6 +31,7 @@ NOT_COMMANDS = {
     "driverd": "the IUD supervisor service started by init",
     "iud_rtl8139": "an isolated userland driver host spawned by driverd with a device claim handle",
     "x11d": "the X server the linux launcher starts",
+    "webview_content": "Web Viewer's per-window content process, spawned with private IPC pipes",
     "mediaplayer": "only built when FFmpeg is installed",
 }
 

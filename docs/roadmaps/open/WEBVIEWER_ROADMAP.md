@@ -1,15 +1,16 @@
 # Web Viewer: the native browser
 
-> **Status as of 2026-12-04: N1–N5, D1 and E1–E7 are implemented.** Web Viewer runs as
-> `/system/webview.sxe`, resolves through SUN's `sxndns`, loads on a
-> per-window network worker through SUN's `sxnhttp`, opens validated
+> **Status as of 2026-12-30: N1–N5, D1 and E1–E8 are implemented.** Web Viewer runs as
+> `/system/webview.sxe` paired with a per-window content process
+> (`/system/webview_content.sxe`), resolves through SUN's `sxndns`, loads on
+> a per-window network worker through SUN's `sxnhttp`, opens validated
 > `https://`, and saves what it does not show in a download window of its
-> own. It reads HTML through libhubbub and libdom
-> ([WEBVIEWER_ENGINE.md](../../desktop/WEBVIEWER_ENGINE.md)) and builds its
-> boxes from the DOM using computed CSS and lays them out in the normal
-> flow, with floats, positioning, overflow, tables and images. It runs
-> inline scripts on local pages and explicitly trusted origins. The next
-> engine stage is E8.
+> own. The content process reads HTML through libhubbub and libdom
+> ([WEBVIEWER_ENGINE.md](../../desktop/WEBVIEWER_ENGINE.md)), computes CSS
+> styles, lays out normal flow, floats, positioning, overflow, tables and
+> images, and runs inline QuickJS-ng scripts on every origin by default
+> (with per-origin blocking in the View menu). All planned stages through E8
+> are complete; further capabilities sit under [Later](#later).
 
 ## Direction
 
@@ -313,9 +314,104 @@ every page; the trusted list stays as a way to turn them off. The IPC
 contract (what crosses, how input and resizes travel back, how a hung
 content process is detected) is written here before the code.
 
+#### E8 IPC contract
+
+- **Processes and privileges.** `/system/webview.sxe` (the UI process) owns
+  the window, menus, toolbar, address bar, history, Favorites, downloads,
+  network worker (`sxnhttp`/`sxndns`/OpenSSL), picture threads and image
+  decoders (`libsximg`/`libnsgif`). It does not link libhubbub, libdom,
+  libcss, QuickJS-ng or `system/webview/engine/`. `/system/webview_content.sxe`
+  (the content process, one per window, spawned on demand with `sxn_spawn_ex`)
+  inherits only two anonymous pipes (`handles[0]` = UI-to-content read end on
+  handle 3, `handles[1]` = content-to-UI write end on handle 4) and links the
+  engine, QuickJS-ng and `libgfx2d`/`libsxfont` for read-only interface font
+  metrics (`sxngui_load_interface_faces`). It makes no windowd or network
+  calls.
+- **Framing and deadlock avoidance.** Every message begins with a 32-byte
+  `struct webview_ipc_header` (`magic`, `version`, `type`, `flags`, `seq`,
+  `id`, `payload_size`, `arg0`, `arg1`) followed by `payload_size` bytes
+  (capped at 32 MiB). Both pipes are non-blocking and multiplexed with
+  `sxn_wait_io` (`SXN_IO_READ` and `SXN_IO_WRITE`): a dedicated content I/O
+  thread in the UI process drains incoming frames while sending queued
+  commands and wakes the UI thread with `sxngui_app_wake`; the content
+  process multiplexes its command pipe, reply pipe and script timer deadlines
+  in one loop. Neither process blocks on pipe writes, and the UI thread never
+  blocks on the content process.
+- **What crosses (UI to content):**
+  - `PARSE` (`id = nav_id`): flags (`plain`, `scripting`), document URL and
+    raw bytes. The content process parses into a candidate document without
+    disturbing the displayed page, enumerates `<link rel="stylesheet">`
+    elements and replies `SHEETS_NEEDED`.
+  - `ABORT_LOAD` (`id = nav_id`): drops a pending candidate document.
+  - `COMMIT` (`id = nav_id`, viewport width/height): commits the candidate
+    under `page_id` with fetched stylesheet bytes, opens the script realm and
+    runs inline scripts, `DOMContentLoaded` and `load` when scripting is on,
+    builds the box tree, lays out and replies `FRAME`.
+  - `RESIZE` (`id = page_id`, width/height): re-lays out the active tree and
+    replies `FRAME`.
+  - `SET_MODE` (`id = page_id`, `show_source`, width/height): switches
+    between rendered DOM and plain-text View Source without destroying the
+    DOM, script realm or cached image sizes, and replies `FRAME`.
+  - `IMAGE_UPDATE` (`id = page_id`): updated `(index, state, width, height)`
+    tuples as pictures decode or fail in the UI process; content updates its
+    per-page image table, re-lays out and replies `FRAME`.
+  - `CLICK` (`id = page_id`, local x/y and scroll): sent when the active page
+    has scripting enabled. Content hit-tests its live box tree, dispatches
+    the bubbling `click` event, pushes an updated `FRAME` if the DOM changed,
+    and replies `CLICK_RESULT` (`cancelled`, `has_link`, `href`,
+    `script_error`, `has_timers`). Non-scripted clicks and pointer hover hit
+    test locally against the last `FRAME`'s link rectangles with no roundtrip.
+  - `RELOAD_FONTS` (`id = page_id`, width/height): reloads interface faces
+    after a system font setting change, rebuilds and re-lays out, and replies
+    `FRAME`.
+  - `PING`: liveness probe answered immediately with `PONG`.
+  - `TEST_CRASH` and `TEST_HANG`: diagnostic commands reachable only from
+    local address-bar `about:crash` and `about:hang` (never from remote links
+    or redirects) to trigger a real hardware fault or an unresponsive content
+    process in tests.
+- **What crosses (content to UI):**
+  - `SHEETS_NEEDED` (`id = nav_id`): ordered list of stylesheet `href`
+    strings for the UI network worker to resolve and fetch.
+  - `FRAME` (`id = page_id`, `seq` or 0 for timer-driven updates): resolved
+    canvas colour, viewport overflow, total height, `<title>`, script error
+    status, `scripting_active`/`has_timers` flags, image `src` list, link
+    `href` list, flat display-list paint operations (`FILL_RECT`,
+    `BORDER_BAND`, `TEXT`, `MARKER_SHAPE`, `IMAGE`, each with pre-composited
+    RGB colour, `fixed` flag and optional clip rectangle) in CSS 2.1
+    Appendix E order, and flat link hit-test rectangles. The UI process
+    validates every count, offset and index as untrusted input; a malformed
+    message terminates the content process as crashed.
+  - `CLICK_RESULT` (`id = page_id`, `seq`): click disposition and link URL.
+  - `PONG` (`seq`): heartbeat reply.
+- **Timers, hangs and crash recovery.** Script timers run inside the content
+  process's `sxn_wait_io` loop and push updated `FRAME` messages whenever a
+  callback mutates the DOM or raises an error. The UI process tracks the age
+  of the oldest unanswered request (and sends periodic `PING` probes while a
+  page is live); if the content process produces no response for 5 seconds,
+  the UI terminates it with `sxn_terminate`, reaps it and shows the error
+  page ("The content process stopped responding."). Pipe EOF, abnormal exit
+  or protocol error shows the error page ("The content process stopped
+  unexpectedly."). Both error pages are painted directly by the UI process
+  with a clickable Reload button alongside Refresh / F5; reloading or
+  navigating spawns a fresh content process.
+- **Script policy.** With parsing, layout and QuickJS-ng isolated in the
+  content process, scripts run on every page by default (local and remote).
+  The per-window origin list becomes a blocklist: **View > Block scripts from
+  this origin** disables scripts for that origin and reloads with `<noscript>`
+  fallback, and **View > Allow scripts from this origin** removes the block
+  and reloads with scripts enabled.
+
 **Done when:** a page that crashes the content process leaves the window
 open with an error page, Reload brings it back, and the E7 corpus passes
 unchanged with scripts allowed on any origin.
+
+**Implemented 2026-12-30.** Parsing, libdom, libcss, box layout and
+QuickJS-ng run in `/system/webview_content.sxe`, one per window, while
+`/system/webview.sxe` paints validated display lists, handles chrome,
+networking, downloads and images, and recovers from content-process faults
+and 5-second hangs with an error page and Reload. Inline scripts now run by
+default on all origins with **View > Block/Allow scripts from this origin**
+acting as a per-window blocklist. The checkpoint below has the details.
 
 ### Later
 
@@ -366,6 +462,46 @@ corpus run; security fixes in the parsers are taken when published.
 
 The stages as they landed, newest first. Their "next step" lists and
 mentions of the Ladybird plan are history; the stages above are current.
+
+## E8 implementation checkpoint — 2026-12-30
+
+**E8 is complete.** The IPC contract is above and the user-visible contract
+is in [WEBVIEWER.md](../../desktop/WEBVIEWER.md#scripting-and-the-content-process-e7-e8)
+and [WEBVIEWER_ENGINE.md](../../desktop/WEBVIEWER_ENGINE.md#scripting).
+
+- **Process split** (`cmake/SystemServices.cmake`, `webview_content.c`):
+  `/system/webview.sxe` no longer links libhubbub, libdom, libcss,
+  QuickJS-ng or `system/webview/engine/` (shrinking from 6.4 MB to 1.4 MB).
+  `/system/webview_content.sxe` (6.0 MB) is spawned on demand per window via
+  `sxn_spawn_ex` with only two anonymous pipe handles (handles 3 and 4) and
+  uses `libgfx2d`/`libsxfont` for read-only interface font metrics without a
+  windowd or network connection.
+- **IPC and display list** (`content_ipc.c`, `content_pipe.c`,
+  `content_display.c`): fixed 32-byte framed headers with adaptive
+  non-blocking pipe writes multiplexed via `sxn_wait_io` on a dedicated UI
+  content I/O thread and in the content process's main loop alongside script
+  timer deadlines. The content process sends resolved flat paint operations
+  and link hit-test rectangles; the UI process validates every count, offset
+  and index as untrusted data.
+- **Crash and hang recovery** (`webview.c`): pipe EOF, malformed IPC or a
+  5-second timeout on pending requests / periodic `PING` probes terminates
+  and reaps the content process and paints a UI error page with a clickable
+  **Reload** button alongside Refresh and F5. Local-only `about:crash` and
+  `about:hang` exercise real page-fault (`exception #14`) and hang watchdog
+  recovery.
+- **Default-on scripting:** inline scripts run on every local and remote
+  origin by default in the isolated content process; **View > Block scripts
+  from this origin** and **View > Allow scripts from this origin** manage
+  the window's blocklist.
+- **Evidence:** `webview-content-ipc-test` (host, ASan) checks wire codecs,
+  display-list roundtrips across the layout corpus and rejection of
+  truncated, overflowing and malformed untrusted payloads; `shell-help-test`,
+  `webengine-*`, `webview-favorites-test` and the full host suite pass;
+  `./tools/shoot.sh --scenario webview` passed all 114 captures (`webview:
+  OK`, including default-on remote scripts, per-origin block/re-allow,
+  `about:crash` + Reload button recovery, `about:hang` + F5 recovery, and
+  byte-exact D1 downloads); `smoke`, `sxgui-smoke`, `webengine-test` and
+  `./tools/verify_doom_persistence.sh --jobs 8` passed.
 
 ## E6 implementation checkpoint — 2026-11-27
 

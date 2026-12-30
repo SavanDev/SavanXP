@@ -4819,6 +4819,7 @@ def scenario_webview_http(s):
         webview_e6_tables(s, hostport)
         webview_e6_images(s, hostport)
         webview_e7_scripts(s, hostport)
+        webview_e8_content_process(s, hostport)
         check_downloads_on_disk()
     finally:
         if tls is not None:
@@ -4965,7 +4966,7 @@ def webview_e6_images(s, hostport):
 
 
 def webview_e7_scripts(s, hostport):
-    """Exercises script policy, callbacks and recovery in the actual SUN window."""
+    """Exercises default-on isolated scripting, callbacks, blocklist and recovery."""
     def focus_address():
         bar = s.shot("webview-e7-address")
         at = expect_text(bar, (0, 0, *bar.size), "Address", TEXT, FACE, "address field", solid_only=True)
@@ -4983,17 +4984,13 @@ def webview_e7_scripts(s, hostport):
         at = expect_text(bar, (0, 0, *bar.size), "View", TEXT, FACE, "View menu", solid_only=True)
         s.qmp.move_to(at[0] + 6, at[1] + 5)
         s.qmp.click()
-        _, at = wait_for_text(s, "webview-e7-menu", text, "enabled origin trust command", 12)
+        _, at = wait_for_text(s, "webview-e7-menu", text, "enabled origin script command", 12)
         s.qmp.move_to(at[0] + 10, at[1] + 6)
         s.qmp.click()
 
+    # E8: with the engine isolated in the content process, remote origins run
+    # scripts by default without an upfront allow grant.
     open_page("/e7-script.html")
-    blocked, _ = wait_for_text(s, "webview-e7-blocked", "Scripting disabled",
-                               "untrusted origin shows noscript", 20, TEXT, FIELD)
-    expect_text(blocked, (0, 0, *blocked.size), "Before scripting", TEXT, FIELD,
-                "untrusted inline script stayed off", which="title", solid_only=True)
-
-    trust_command("Allow scripts from this origin")
     loaded, at = wait_for_text(s, "webview-e7-timer", "Run click handler",
                               "script page link", 20, LINK, FIELD)
     loaded, _ = wait_for_text(s, "webview-e7-timer", "Timer fired", "interval callback", 20, TEXT, FIELD)
@@ -5007,20 +5004,26 @@ def webview_e7_scripts(s, hostport):
 
     open_page("/e7-memory.html")
     capped, _ = wait_for_text(s, "webview-e7-memory", "A page script reported an error.",
-                              "the native engine rejected excess allocation", 20)
+                              "the content process rejected excess allocation", 20)
     expect_text(capped, (0, 0, *capped.size), "Two buffers allocated", TEXT, FIELD,
-                "the native engine stopped before the third allocation", solid_only=True)
+                "the content process stopped before the third allocation", solid_only=True)
 
     open_page("/e7-loop.html")
     halted, _ = wait_for_text(s, "webview-e7-limit", "Script stopped: execution limit exceeded.",
-                              "loop interrupted on the SUN UI thread", 20)
+                              "loop interrupted in the content process", 20)
     expect_text(halted, (0, 0, *halted.size), "Document still visible", TEXT, FIELD,
                 "page rendered after interrupting the loop", which="title", solid_only=True)
 
     open_page("/e7-script.html")
     wait_for_text(s, "webview-e7-recovered", "Timer fired", "a new page runs scripts after the timeout", 20, TEXT, FIELD)
     trust_command("Block scripts from this origin")
-    wait_for_text(s, "webview-e7-revoked", "Scripting disabled", "revocation reloads without scripts", 20, TEXT, FIELD)
+    blocked, _ = wait_for_text(s, "webview-e7-revoked", "Scripting disabled",
+                               "blocking the origin reloads with noscript", 20, TEXT, FIELD)
+    expect_text(blocked, (0, 0, *blocked.size), "Before scripting", TEXT, FIELD,
+                "blocked origin script stayed off", which="title", solid_only=True)
+    trust_command("Allow scripts from this origin")
+    wait_for_text(s, "webview-e7-reallowed", "Timer fired",
+                  "re-allowing the origin reloads with scripts", 20, TEXT, FIELD)
 
     s.open_console()
     html = "<p>Before</p><script>document.body.textContent=730241859</script>"
@@ -5030,7 +5033,54 @@ def webview_e7_scripts(s, hostport):
     s.qmp.type_line("file:///users/user/e7-local.html")
     s.qmp.tap("ret")
     wait_for_text(s, "webview-e7-local", "730241859",
-                  "local files run scripts without an origin grant", 20, TEXT, FIELD)
+                  "local files run scripts in the content process", 20, TEXT, FIELD)
+
+
+def webview_e8_content_process(s, hostport):
+    """E8: content process crash and hang leave Web Viewer open; Reload recovers."""
+    def focus_address():
+        bar = s.shot("webview-e8-address")
+        at = expect_text(bar, (0, 0, *bar.size), "Address", TEXT, FACE, "address field", solid_only=True)
+        s.qmp.move_to(at[0] + 110, at[1] + 4)
+        s.qmp.click()
+        s.qmp.chord("ctrl", "a")
+
+    focus_address()
+    type_http_url(s, hostport, "/index.html")
+    s.qmp.tap("ret")
+    wait_for_text(s, "webview-e8-before-crash", "It works over HTTP",
+                  "page rendered before content crash", 20, TEXT, FIELD, which="title")
+
+    # Fault the content process: Web Viewer stays open with the error page.
+    focus_address()
+    s.qmp.type_line("about:crash")
+    s.qmp.tap("ret")
+    crashed, _ = wait_for_text(s, "webview-e8-crashed", "The content process stopped unexpectedly.",
+                               "error page after content crash", 20, TEXT, FIELD)
+    expect_text(crashed, (0, 0, *crashed.size), "This page could not be displayed", TEXT, FIELD,
+                "crash error heading", which="title", solid_only=True)
+    hint_at = expect_text(crashed, (0, 0, *crashed.size), "Click Reload or press F5 to try again.",
+                          TEXT, FIELD, "crash error hint", solid_only=True)
+    reload_at = expect_text(crashed, (0, hint_at[1] + 16, crashed.size[0], crashed.size[1]),
+                            "Reload", TEXT, FACE, "error page Reload button", solid_only=True)
+    s.qmp.move_to(reload_at[0] + 10, reload_at[1] + 4)
+    s.qmp.click()
+    wait_for_text(s, "webview-e8-reloaded", "It works over HTTP",
+                  "Reload respawned the content process and brought the page back", 20,
+                  TEXT, FIELD, which="title")
+
+    # Hang the content process: watchdog kills it after 5 s and shows error page.
+    focus_address()
+    s.qmp.type_line("about:hang")
+    s.qmp.tap("ret")
+    hung, _ = wait_for_text(s, "webview-e8-hung", "The content process stopped responding.",
+                            "error page after content hang watchdog", 25, TEXT, FIELD)
+    expect_text(hung, (0, 0, *hung.size), "This page could not be displayed", TEXT, FIELD,
+                "hang error heading", which="title", solid_only=True)
+    s.qmp.tap("f5")
+    wait_for_text(s, "webview-e8-hung-reloaded", "It works over HTTP",
+                  "F5 respawned the content process after a hang", 20,
+                  TEXT, FIELD, which="title")
 
 
 def wait_for_text(s, name, text, label, timeout, colour=None, background=None, which="body"):

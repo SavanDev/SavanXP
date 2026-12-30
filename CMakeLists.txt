@@ -1189,6 +1189,24 @@ target_link_libraries(savanxp-webengine-script-test PRIVATE netsurf_dom_host qui
 target_compile_options(savanxp-webengine-script-test PRIVATE -O1 -Wall -Wextra)
 add_test(NAME webengine-script-test COMMAND savanxp-webengine-script-test "${CMAKE_SOURCE_DIR}/tools/webview-test-www")
 set_tests_properties(webengine-script-test PROPERTIES TIMEOUT 10)
+add_executable(savanxp-webview-content-ipc-test
+    system/webview/content_ipc.c
+    system/webview/content_display.c
+    system/webview/engine/webengine.c
+    system/webview/engine/webengine_box.c
+    system/webview/engine/webengine_html.c
+    system/webview/engine/webengine_layout.c
+    system/webview/engine/webengine_lines.c
+    system/webview/engine/webengine_paint.c
+    system/webview/engine/webengine_table.c
+    system/webview/engine/webengine_select.c
+    tests/host/webview_content_ipc_test.c)
+target_include_directories(savanxp-webview-content-ipc-test PRIVATE
+    "${CMAKE_SOURCE_DIR}/system/webview"
+    "${CMAKE_SOURCE_DIR}/system/webview/engine")
+target_link_libraries(savanxp-webview-content-ipc-test PRIVATE netsurf_css_host netsurf_dom_host)
+target_compile_options(savanxp-webview-content-ipc-test PRIVATE -O1 -Wall -Wextra)
+add_test(NAME webview-content-ipc-test COMMAND savanxp-webview-content-ipc-test "${CMAKE_SOURCE_DIR}/tools/webview-test-www")
 include(CheckCSourceCompiles)
 # The toolchain makes try_compile build a static library; the probe must link.
 set(SAVANXP_SAVED_TRY_COMPILE_TYPE "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
@@ -1200,7 +1218,7 @@ unset(CMAKE_REQUIRED_FLAGS)
 unset(CMAKE_REQUIRED_LINK_OPTIONS)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE "${SAVANXP_SAVED_TRY_COMPILE_TYPE}")
 if(SAVANXP_HOST_LINKS_ASAN)
-    foreach(test_target savanxp-webengine-test savanxp-webengine-layout-test savanxp-webengine-script-test)
+    foreach(test_target savanxp-webengine-test savanxp-webengine-layout-test savanxp-webengine-script-test savanxp-webview-content-ipc-test)
         target_compile_options(${test_target} PRIVATE -fsanitize=address -fno-omit-frame-pointer)
         target_link_options(${test_target} PRIVATE -fsanitize=address)
     endforeach()
@@ -1853,7 +1871,7 @@ target_link_options(savanxp-compositor-effects-test PRIVATE -Wl,--gc-sections)
 add_test(NAME compositor-effects-test COMMAND savanxp-compositor-effects-test)
 
 add_custom_target(savanxp_tests
-    DEPENDS savanxp-screen-capture-test savanxp-rndis-network-test savanxp-file-copy-error-test savanxp-file-paste-test savanxp-sxgui-menu-test savanxp-sxgui-textedit-test savanxp-sxgui-completion-test savanxp-sxgui-propgrid-test savanxp-sxgui-iconview-test savanxp-sxgui-design-test savanxp-imgview-test savanxp-console-complete-test savanxp-webview-favorites-test savanxp-sxndns-message-test savanxp-sxnhttp-message-test savanxp-rtc-test savanxp-tzrule-test savanxp-webengine-test savanxp-webengine-layout-test savanxp-webengine-script-test savanxp-sxbasic-test savanxp-sxbide-complete-test savanxp-sxjpeg-test savanxp-compositor-effects-test savanxp-cursor-cur-test savanxp-audio-preference-io-test savanxp-kernel-memory-compare-test savanxp-physical-memory-test savanxp-spinlock-concurrency-test savanxp-random-crypto-test savanxp-pointer-motion-test savanxp-keyboard-layout-test savanxp-region-list-test savanxp-framebuffer-layout-test savanxp-memory-type-test savanxp-fb-present-test savanxp-device-inventory-test savanxp-lifecycle-test savanxp-dma-test savanxp-io-request-test savanxp-sdf-rtl8139-test savanxp-sdf-f4-test savanxp-sdf-qualification-test savanxp-pnp-test savanxp-pci-rules-test savanxp-usb-client-rules-test savanxp-driver-policy-test savanxp-audio-preferences-test savanxp-audio-peak-meter-test savanxp-audio-devices-test savanxp-azalia-capture-test savanxp-jack-policy-test savanxp-sxmidi-fm-test savanxp-azalia-test savanxp-gfx2d-test savanxp-sxgl-test savanxp-sxgl-conformance-test savanxp-audio-test savanxp-partition-test savanxp-acpi-tables-test savanxp-iommu-tables-test savanxp-lock-rank-test savanxp-amd-vi-tables-test savanxp-vt-d-tables-test savanxp-sxdisk-test savanxp-block-writeback-test savanxp-sxfs-volume-test savanxp-sxfs-namespace-test savanxp-sxfs-vfs-test savanxp-sxfs-recovery-test savanxp-sxfs3-fixture-test savanxp-sxfs3-writer-test savanxp-sxfs3-scale-test savanxp-sxfs3-vfs-test savanxp-fs-registry-test savanxp-fat-volume-test savanxp-fat-vfs-test savanxp-kernel-audio-gain-test savanxp-ccleste-wav-test savanxp-sxmidi-test savanxp-doom-mus-test savanxp-sximg-test savanxp-sxfont-test savanxp-pixels-text-test savanxp-ui-face-files-test savanxp-sxfont-ui-test
+    DEPENDS savanxp-screen-capture-test savanxp-rndis-network-test savanxp-file-copy-error-test savanxp-file-paste-test savanxp-sxgui-menu-test savanxp-sxgui-textedit-test savanxp-sxgui-completion-test savanxp-sxgui-propgrid-test savanxp-sxgui-iconview-test savanxp-sxgui-design-test savanxp-imgview-test savanxp-console-complete-test savanxp-webview-favorites-test savanxp-sxndns-message-test savanxp-sxnhttp-message-test savanxp-rtc-test savanxp-tzrule-test savanxp-webengine-test savanxp-webengine-layout-test savanxp-webengine-script-test savanxp-webview-content-ipc-test savanxp-sxbasic-test savanxp-sxbide-complete-test savanxp-sxjpeg-test savanxp-compositor-effects-test savanxp-cursor-cur-test savanxp-audio-preference-io-test savanxp-kernel-memory-compare-test savanxp-physical-memory-test savanxp-spinlock-concurrency-test savanxp-random-crypto-test savanxp-pointer-motion-test savanxp-keyboard-layout-test savanxp-region-list-test savanxp-framebuffer-layout-test savanxp-memory-type-test savanxp-fb-present-test savanxp-device-inventory-test savanxp-lifecycle-test savanxp-dma-test savanxp-io-request-test savanxp-sdf-rtl8139-test savanxp-sdf-f4-test savanxp-sdf-qualification-test savanxp-pnp-test savanxp-pci-rules-test savanxp-usb-client-rules-test savanxp-driver-policy-test savanxp-audio-preferences-test savanxp-audio-peak-meter-test savanxp-audio-devices-test savanxp-azalia-capture-test savanxp-jack-policy-test savanxp-sxmidi-fm-test savanxp-azalia-test savanxp-gfx2d-test savanxp-sxgl-test savanxp-sxgl-conformance-test savanxp-audio-test savanxp-partition-test savanxp-acpi-tables-test savanxp-iommu-tables-test savanxp-lock-rank-test savanxp-amd-vi-tables-test savanxp-vt-d-tables-test savanxp-sxdisk-test savanxp-block-writeback-test savanxp-sxfs-volume-test savanxp-sxfs-namespace-test savanxp-sxfs-vfs-test savanxp-sxfs-recovery-test savanxp-sxfs3-fixture-test savanxp-sxfs3-writer-test savanxp-sxfs3-scale-test savanxp-sxfs3-vfs-test savanxp-fs-registry-test savanxp-fat-volume-test savanxp-fat-vfs-test savanxp-kernel-audio-gain-test savanxp-ccleste-wav-test savanxp-sxmidi-test savanxp-doom-mus-test savanxp-sximg-test savanxp-sxfont-test savanxp-pixels-text-test savanxp-ui-face-files-test savanxp-sxfont-ui-test
     COMMENT "Building SavanXP host tests")
 add_test(NAME gfx2d-test COMMAND savanxp-gfx2d-test)
 add_test(NAME sxgl-test COMMAND savanxp-sxgl-test)

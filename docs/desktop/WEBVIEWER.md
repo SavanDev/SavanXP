@@ -1,10 +1,12 @@
 # Web Viewer: the rendering contract
 
-> Web Viewer runs on SUN as `/system/webview.sxe` (N1), loads remote pages on a
+> Web Viewer runs on SUN as `/system/webview.sxe` (N1) paired with a per-window
+> content process `/system/webview_content.sxe` (E8), loads remote pages on a
 > network worker with Stop (N3) through SUN's HTTP loader (N4), over validated
-> HTTPS (N5), and saves what it does not show (D1). It parses HTML through
-> libhubbub and libdom (E2), computes styles with libcss (E3) and lays pages
-> out in CSS boxes (E4) with floats and positioning (E5). See the [roadmap](../roadmaps/open/WEBVIEWER_ROADMAP.md).
+> HTTPS (N5), and saves what it does not show (D1). The content process parses
+> HTML through libhubbub and libdom (E2), computes styles with libcss (E3),
+> lays pages out in CSS boxes (E4) with floats, positioning, tables and images
+> (E5–E6) and runs QuickJS-ng scripts (E7). See the [roadmap](../roadmaps/open/WEBVIEWER_ROADMAP.md).
 >
 > It is built only when the OpenSSL port is (`ports/openssl/build.sh`, then
 > `./build.sh build`); without it the image has no Web Viewer and the registry
@@ -315,23 +317,38 @@ Two overrides exist for tests: `webview --dns 10.0.2.2:5353` at launch, and
 system DNS. These settings stay out of history. Changing the server or mode
 empties the DNS cache.
 
-## Scripting
+## Scripting and the content process (E7, E8)
 
-Local HTML files can run inline JavaScript. Remote pages render with
-`<noscript>` content by default. To allow scripts for the current page's
-origin, choose **View > Allow scripts from this origin**. The grant covers
-the exact scheme, host and port for the life of this window. Web Viewer
-checks the final address after redirects. **View > Block scripts from this
-origin** revokes the grant and stops its queued callbacks. Both commands
-reload the page.
+HTML parsing, libdom, libcss, box layout and QuickJS-ng run inside a separate
+per-window content process (`/system/webview_content.sxe`) connected to
+`/system/webview.sxe` over two non-blocking anonymous pipes. The UI process
+keeps the chrome, network worker, TLS, downloads and image decoders, validates
+every display list and hit-test table received from the content process, and
+never links the HTML/CSS/DOM/JS engine.
+
+If the content process faults, exits unexpectedly or stops responding for five
+seconds (checked by a watchdog and periodic pings), the UI process stays open,
+terminates any hung child, and paints an error page directly with a clickable
+**Reload** button alongside Refresh and F5. Reloading or navigating spawns a
+fresh content process. Local-only address-bar commands `about:crash` and
+`about:hang` exercise fault and hang recovery and stay out of history (remote
+links and redirects cannot reach them).
+
+Because parsing and QuickJS-ng run in the content process, inline JavaScript
+runs on every local and remote page by default. To turn scripts off for the
+current remote page's origin, choose **View > Block scripts from this origin**
+(which adds the exact scheme, host and port to the window's blocklist and
+reloads with `<noscript>` fallback); **View > Allow scripts from this origin**
+removes the block and reloads with scripts enabled. Web Viewer checks the final
+address after redirects.
 
 Scripts run after parsing. A page can read the document and its elements,
 replace their text, and react to document readiness, page load, clicks
-and timers. View Source shows the original response. Each page has a
-separate JavaScript runtime with an execution budget, a memory limit and
-a stack limit. When a script exceeds the execution budget, the document
-remains available and the status bar reports the interruption.
-[Engine scripting contract](WEBVIEWER_ENGINE.md#scripting)
+and timers. View Source shows the original response without destroying the
+page's realm. Each page has a separate JavaScript runtime with an execution
+budget, a memory limit and a stack limit. When a script exceeds the execution
+budget, the document remains available and the status bar reports the
+interruption. [Engine scripting contract](WEBVIEWER_ENGINE.md#scripting)
 
 ## What it is not (yet)
 
@@ -400,5 +417,9 @@ The SUN socket contract is checked by `smoke native-network` and
 initialization without a NIC, route timeout and TCP refusal/reset/retry errors.
 
 The E7 host test `webengine-script-test` asserts DOM changes, listener and
-timer callbacks, memory limits, and interruption. The visual scenario
-checks the policy and rendered output in the SUN application.
+timer callbacks, memory limits, and interruption. The E8 host test
+`webview-content-ipc-test` checks wire framing, display-list roundtrips over
+the layout corpus and rejection of malformed untrusted payloads. The visual
+scenario checks default-on remote scripting, per-origin blocking and
+re-allowing, local scripting, content-process fault recovery via `about:crash`
+and Reload, and hang watchdog recovery via `about:hang` and F5.

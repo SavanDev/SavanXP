@@ -595,9 +595,10 @@ interrupts execution at its polling points, including in loops. The bridge
 also limits each microtask drain to 256 jobs. The runtime allocator caps
 reserved memory at 8 MiB, QuickJS checks a 128 KiB stack limit, and the bridge
 caps DOM text mutations at a cumulative 2 MiB per page. Timers and listeners
-are bounded. Runtime work stays on the UI thread for local documents and
-explicitly trusted origins. The later E8 content process owns the isolation
-boundary for scripts from other origins.
+are bounded. Since E8, the parser, DOM, CSS engine, layout engine and QuickJS
+realm all run inside the per-window content process
+(`/system/webview_content.sxe`), which isolates faults and hangs from the UI
+process and enables scripts by default on remote origins.
 
 ## Tests
 
@@ -608,6 +609,10 @@ boundary for scripts from other origins.
   holds (`getElementsByTagName("*")`). Where the host compiler links
   AddressSanitizer, the test is built with it, and its leak checker fails the
   test when the glue keeps a reference that keeps a document alive.
+- **`webview-content-ipc-test`** (host, `tests/host/webview_content_ipc_test.c`)
+  checks the E8 wire codecs, display-list encoding and decoding across the
+  layout corpus, link hit-testing and rejection of truncated, overflowing or
+  otherwise malformed untrusted IPC payloads under AddressSanitizer.
 - **`webengine-test`** (guest scenario, `/system/enginetest.sxe`) is a SUN PIE
   linking the SUN archives. It runs the same self-test, then a 235 KiB page
   of 8000 styled elements, which is past any fixed buffer and exercises the

@@ -244,18 +244,38 @@ savanxp_program(NAME linuxtest TEST NATIVE SOURCES subsystems/linux/tests/linuxt
 # fixtures through winhost and compares their output with Windows XP's.
 savanxp_program(NAME win32test TEST NATIVE SOURCES subsystems/win32/tests/win32test.c)
 
-# Web Viewer parses HTML through libdom and hubbub and paints with SXGUI.
-# It opens https:// through sxnhttp's TLS (system/runtime/sxnhttp_tls.c) and
-# the OpenSSL port, so it is built only when the port is (ports/openssl); the
-# registry drops it otherwise.
+# Web Viewer (docs/desktop/WEBVIEWER.md, E8): /system/webview.sxe is the UI
+# process (chrome, network worker, TLS, downloads, picture threads) and links
+# no HTML/CSS/DOM/JS engine. /system/webview_content.sxe is the per-window
+# content process (libhubbub, libdom, libcss, layout, QuickJS-ng and interface
+# font metrics) connected over two anonymous pipes. Built only when the OpenSSL
+# port is present (ports/openssl).
 if(SAVANXP_HAVE_OPENSSL)
-    savanxp_system_service(NAME webview LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} libsximg libssl libcrypto netsurf_css netsurf_dom
-        netsurf_nsgif quickjs_sun
-        SOURCES webview.c engine/webengine_script.c download.c favorites.c picture_gif.c engine/webengine_html.c engine/webengine.c engine/webengine_select.c
-                engine/webengine_box.c engine/webengine_layout.c engine/webengine_lines.c
-                engine/webengine_paint.c engine/webengine_table.c
+    savanxp_system_service(NAME webview LINK_PROFILE PIE DEPENDS ${SAVANXP_SUN_TOOLKIT} libsximg libssl libcrypto
+        netsurf_nsgif
+        SOURCES webview.c content_ipc.c content_pipe.c download.c favorites.c picture_gif.c
         SHARED_SOURCES system/runtime/sxnhttp_tls.c)
     add_dependencies(webview netsurf_symbols)
+
+    savanxp_program(NAME webview_content NATIVE LINK_PROFILE PIE
+        DEPENDS libgfx2d libsxfont netsurf_css netsurf_dom quickjs_sun
+        SOURCES system/webview/webview_content.c
+                system/webview/content_ipc.c
+                system/webview/content_pipe.c
+                system/webview/content_display.c
+                system/webview/engine/webengine_script.c
+                system/webview/engine/webengine_html.c
+                system/webview/engine/webengine.c
+                system/webview/engine/webengine_select.c
+                system/webview/engine/webengine_box.c
+                system/webview/engine/webengine_layout.c
+                system/webview/engine/webengine_lines.c
+                system/webview/engine/webengine_paint.c
+                system/webview/engine/webengine_table.c)
+    target_include_directories(webview_content PRIVATE
+        "${CMAKE_SOURCE_DIR}/system/include"
+        "${CMAKE_SOURCE_DIR}/system/webview")
+    add_dependencies(webview_content netsurf_symbols)
 endif()
 
 # Native image viewer over the common memory-only decoder.

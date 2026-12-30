@@ -8,6 +8,11 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Web Viewer content-process isolation and default-on scripting (E8):** HTML parsing, libdom, libcss, layout and
+  QuickJS-ng now run in a per-window `/system/webview_content.sxe` process communicating with `/system/webview.sxe` over
+  non-blocking pipes; crashes and 5-second hangs terminate only the content process and show a UI error page with Reload
+  (`about:crash`, `about:hang`), and inline JavaScript now runs on every origin by default with **View > Block/Allow
+  scripts from this origin** acting as a per-window blocklist. See [`WEBVIEWER_ROADMAP.md`](docs/roadmaps/open/WEBVIEWER_ROADMAP.md#e8--the-content-process) and [`WEBVIEWER.md`](docs/desktop/WEBVIEWER.md#scripting-and-the-content-process-e7-e8).
 - **Image Viewer roadmap completed (EXIF orientation, GIF, view rotation, clipboard copy, wallpaper, slideshow, Paint JPEG/GIF):**
   `libsximg` adds EXIF `APP1` orientation (1..8) for JPEG and a GIF87a/89a decoder (`sx_gif_info`, `sx_gif_decode_into`,
   `sx_gif_decode_argb_into`, `SX_IMAGE_FORMAT_GIF`); `imgview` adds Rotate Left/Right (`L`/`R`), Edit > Copy (`Ctrl+C`,
