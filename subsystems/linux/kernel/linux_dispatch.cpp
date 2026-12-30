@@ -3465,6 +3465,16 @@ bool linux_interpreter_source(void* credentials, const char* guest, elf::Interpr
     return true;
 }
 
+static bool linux_call_avoids_storage(process::Process&, const process::SavedContext& context) {
+    switch (context.rax) {
+        case sslx::abi::kSysFork:
+        case sslx::abi::kSysVfork:
+            return true;
+        default:
+            return false;
+    }
+}
+
 void initialize_linux_subsystem() {
     subsystem::register_wait_recheck(subsystem::Id::linux, &sslx::recheck_transport);
     subsystem::register_user_events(subsystem::Id::linux, &sslx::tick_signals, &sslx::resume_for_signal);
@@ -3474,6 +3484,7 @@ void initialize_linux_subsystem() {
     subsystem::register_process_state_hooks(subsystem::Id::linux, &sslx::linux_signals_copied, nullptr);
     subsystem::register_process_state_size(subsystem::Id::linux, sizeof(sslx::ProcessState));
     subsystem::register_thread_state_size(subsystem::Id::linux, sizeof(sslx::ThreadState));
+    subsystem::register_storage_free(subsystem::Id::linux, &linux_call_avoids_storage);
     subsystem::register_dispatcher(subsystem::Id::linux, &sslx::dispatch_linux_int80);
     subsystem::register_trap_dispatcher(subsystem::Id::linux, &sslx::dispatch_linux_syscall);
 }

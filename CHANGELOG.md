@@ -92,6 +92,11 @@ changes not released yet; each released version has its own file in
   `monotonic_ns` now run without taking the big kernel lock (`smp-stats:` reports `unlocked=` and `sched-lock`). Adds
   multi-threaded TSan host test `spinlock-concurrency-test` and SUN race stress scenario `smp-stress`. See
   [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md#the-slices).
+- **`fork` copies address-space pages and private sections outside the big kernel lock (SMP slice 5.8):**
+  Adds interruptible BKL-free execution (`smp::run_interruptible_without_kernel_lock`, `smp::interrupt_window`),
+  copies private user pages and non-shared sections in 16-page batches with cross-core kill/`exec` abort checks,
+  and marks POSIX/Linux `fork`/`vfork` storage-free (`smptest` adds 4 MiB fork isolation and mid-fork kill checks).
+  See [`SMP_ROADMAP.md`](docs/roadmaps/open/SMP_ROADMAP.md#the-slices).
 - **Network/NIC lock, BKL-free socket syscalls and lock-free NIC IRQs (SMP slice 5.7c):**
   Adds `Rank::net` (`smp-stats: net-lock`) and leaf `Rank::ioapic`, moving `rtl8139`/`rtl8168` IRQs, SUN socket
   syscalls (`SOCKET_CREATE`..`RECVFROM`, `READ`/`WRITE`/`CLOSE`), POSIX `SOCKET`/`BIND`/`SETSOCKOPT`/non-blocking

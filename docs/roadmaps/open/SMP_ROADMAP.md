@@ -1959,25 +1959,44 @@ were the top holders under `spin`; then audio, input and network.
   `sxgui-smoke`, `SXN_SYS_SOCKET_RECVFROM` left the BKL completely
   (`net-lock contended=0% wait=0%`, `doors irq=0/0/0`).
 
-**5.8 — `fork`'s copy outside the lock.** `vm::clone_address_space` copies
-every present page of the parent inside the system call, with the lock held:
-tens of MB for a Python process, so `fork` is among the longest holds once a
-program forks at all, and `SAVANXP_SYS_SPAWN` already tops the table above.
-The copy could run in three steps: with the lock, create the child's space,
-take the section references and mark the parent as forking; without it, copy
-the pages, since the child is not visible to anyone yet and the parent's
-thread is inside the call; with the lock again, publish the child. What it
-needs first: (1) nothing may change the parent's page tables during the copy:
-`VmSpace::lock` (slice 5.5) already serializes those changes and
-`vm::clone_address_space` holds it around the snapshot; (2) a way to run long
-work without the lock and with interrupts on, which
-`smp::run_without_kernel_lock` (interrupts off, for device waits) is not,
-with the thread marked so a kill waits for the copy to end. It does not make
-the copy cheaper: copy-on-write is what does that. `vfork` already avoids it
-where the child only calls `execve`
+**5.8 — `fork`'s copy outside the lock. Done (2026-12-30).**
+`vm::clone_address_space` previously copied every present page and private
+section of the parent while holding the big kernel lock and `IF=0`. It now
+runs in three steps without holding the BKL across the bulk copy:
+1. Under the BKL, `make_child()` allocates a heap-backed private `VmSpace` and
+   initializes its kernel PML4 half via `vm::create_address_space()`.
+2. Outside the BKL (`smp::run_interruptible_without_kernel_lock()`),
+   `vm::clone_address_space()` snapshots regions and retained section views
+   under `source`'s `VmSpace::lock`, walks present private user PTEs in
+   16-page batches (releasing `VmSpace::lock` and calling
+   `smp::interrupt_window()` — `leave_kernel()`, `sti; pause; cli`,
+   `enter_kernel()` — between batches so timers, IRQs, TLB shootdowns and
+   preemption run freely), and clones private sections in 16-page batches via
+   `object::clone_section()` without redundant zeroing. Each batch checks
+   `process::current_thread_must_stop()` (atomic loads of `exit_requested` and
+   `end_requested`) so a concurrent `terminate_process()` or sibling `exec`
+   (which both defer teardown while the forking thread is `running`/`on_cpu`
+   or `stopped_in_kernel`) aborts the copy cleanly.
+3. Back under the BKL, `make_child()` releases deferred source section
+   references (ensuring file-backed section teardown never touches VFS outside
+   storage ownership), destroys the private `VmSpace` if aborted or failed, or
+   allocates and publishes the child process slot.
+`SAVANXP_SYS_FORK`, `SAVANXP_SYS_VFORK`, and Linux `kSysFork`/`kSysVfork`
+are marked storage-free (`runs_without_storage`) so `fork` never holds
+`storage_owner` across an interrupt window.
+Verification: `smptest` (`subsystems/posix/userland/smptest.c`) adds
+`check_unlocked_fork()` (4 MiB private `mmap` + BSS fork verifying byte-for-byte
+isolation plus cross-core `SIGTERM` mid-fork cancellation). Measured on
+2026-12-30 (Ryzen 5 1600, KVM): `./build.sh build` OK; `./build.sh test` +
+`win32-harness-test` 116 passed + 5 Win32 fixture tests skipped out of 121;
+4-core KVM `smoke` (`smptest: 4 MiB unlocked fork ok in 2 ms`,
+`mid-fork cross-core kill ok`, `SAVANXP_SYS_FORK` absent from `top held`
+with `space-lock contended=0%`), `pthread-test`, `linux-hello`, and
+`linux-restart` pass; full `tools/kvm_suite.sh`: 24 of 24 passed (12
+scenarios × 2 and 4 cores, zero NO BOOTs). `vfork` still lends the space
+without copying where the child only calls `execve`
 ([USER_ADDRESS_SPACE.md](../../kernel/USER_ADDRESS_SPACE.md#lending-the-space-vfork),
-2026-12-16). Waits for a measurement that shows a `fork` hold matters to
-something a person does.
+2026-12-16).
 
 **Size.** 5.1 is days per item. 5.2's first cut is on the order of phase 3;
 the full version is on the order of phase 2. 5.3 to 5.7 are each a phase 2 or

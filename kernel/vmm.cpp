@@ -1259,98 +1259,62 @@ bool unmap_page(VmSpace& space, uint64_t virtual_address, uint64_t* physical_add
     return unmap_page_locked(space, virtual_address, physical_address);
 }
 
-bool clone_address_space(const VmSpace& source, VmSpace& destination) {
+bool clone_address_space(const VmSpace& source, VmSpace& destination, const CloneOptions* options) {
     if (!g_ready) {
         return false;
     }
 
-    VmSpace clone = {};
-    if (!create_address_space(clone)) {
+    struct CloneScratch {
+        VmSpace clone;
+        VmSpace::SectionView snapped_views[kMaxSectionViews];
+    };
+    auto* scratch = static_cast<CloneScratch*>(heap::allocate(sizeof(CloneScratch), alignof(CloneScratch)));
+    if (scratch == nullptr) {
+        return false;
+    }
+    memset(scratch, 0, sizeof(*scratch));
+
+    const bool destination_ready = options != nullptr && options->destination_ready;
+    bool (*const should_abort)(void*) = options != nullptr ? options->should_abort : nullptr;
+    void (*const yield_point)(void*) = options != nullptr ? options->yield_point : nullptr;
+    void* const cb_ctx = options != nullptr ? options->context : nullptr;
+
+    VmSpace& target = destination_ready ? destination : scratch->clone;
+    if (!destination_ready && !create_address_space(target)) {
+        heap::free(scratch);
         return false;
     }
 
-    // Snapshot section views while holding source's address-space lock, then
-    // release it before calling object::clone_section (Rank::object <
-    // Rank::address_space).
-    VmSpace::SectionView snapped_views[kMaxSectionViews] = {};
+    auto in_snapped_views = [](const VmSpace::SectionView* views, size_t count, uint64_t address) -> bool {
+        for (size_t i = 0; i < count; ++i) {
+            const uint64_t base = views[i].base_address;
+            if (address >= base && address - base < views[i].size_bytes) {
+                return true;
+            }
+        }
+        return false;
+    };
+
     size_t snapped_count = 0;
     bool copy_ok = true;
+
+    // Step 1: snapshot metadata, regions and retained section views under
+    // source's address-space lock so private-page copying and section cloning
+    // run in bounded batches without holding Rank::address_space across MBs.
     {
         ScopedSpaceLock source_guard(source);
         if (source.pml4_physical == 0 || source.pml4_virtual == nullptr) {
             copy_ok = false;
         } else {
-            clone.next_section_base = source.next_section_base;
-            clone.image_end = source.image_end;
+            target.next_section_base = source.next_section_base;
+            target.image_end = source.image_end;
             if (source.regions != nullptr && source.regions->count != 0) {
-                if (!reserve_regions(clone, source.regions->count)) {
+                if (!reserve_regions(target, source.regions->count)) {
                     copy_ok = false;
                 } else {
-                    memcpy(clone.regions->entries, source.regions->entries, source.regions->count * sizeof(region::Region));
-                    clone.regions->count = source.regions->count;
-                }
-            }
-            for (uint64_t pml4_slot = 0; copy_ok && pml4_slot < kKernelPml4Start; ++pml4_slot) {
-                const uint64_t pml4e = source.pml4_virtual[pml4_slot];
-                if ((pml4e & kPagePresent) == 0 || (pml4e & kPageUser) == 0) {
-                    continue;
-                }
-                uint64_t* pdpt = physical_to_virtual(pml4e & kPageMask);
-                if (pdpt == nullptr) {
-                    copy_ok = false;
-                    break;
-                }
-                for (uint64_t pdpt_slot = 0; copy_ok && pdpt_slot < 512; ++pdpt_slot) {
-                    const uint64_t pdpte = pdpt[pdpt_slot];
-                    if ((pdpte & kPagePresent) == 0 || (pdpte & kPageUser) == 0) {
-                        continue;
-                    }
-                    uint64_t* pd = physical_to_virtual(pdpte & kPageMask);
-                    if (pd == nullptr) {
-                        copy_ok = false;
-                        break;
-                    }
-                    for (uint64_t pd_slot = 0; copy_ok && pd_slot < 512; ++pd_slot) {
-                        const uint64_t pde = pd[pd_slot];
-                        if ((pde & kPagePresent) == 0 || (pde & kPageUser) == 0) {
-                            continue;
-                        }
-                        uint64_t* pt = physical_to_virtual(pde & kPageMask);
-                        if (pt == nullptr) {
-                            copy_ok = false;
-                            break;
-                        }
-                        for (uint64_t pt_slot = 0; pt_slot < 512; ++pt_slot) {
-                            const uint64_t pte = pt[pt_slot];
-                            if ((pte & kPagePresent) == 0 || ((pte & kPageUser) == 0 && (pte & kRegionHidden) == 0)) {
-                                continue;
-                            }
-                            const uint64_t virtual_address =
-                                sign_extend_48((pml4_slot << 39) | (pdpt_slot << 30) | (pd_slot << 21) | (pt_slot << 12));
-                            if (section_view_for_address(source, virtual_address) != nullptr) {
-                                continue;
-                            }
-                            memory::PageAllocation page = {};
-                            if (!memory::allocate_page(page)) {
-                                copy_ok = false;
-                                break;
-                            }
-                            const uint64_t source_physical = pte & kPageMask;
-                            uint64_t flags = pte & (kPageUser | kRegionHidden);
-                            if ((pte & kPageWrite) != 0) {
-                                flags |= kPageWrite;
-                            }
-                            if ((pte & kPageNoExecute) != 0) {
-                                flags |= kPageNoExecute;
-                            }
-                            memcpy(page.virtual_address, physical_to_virtual(source_physical), memory::kPageSize);
-                            if (!map_page_locked(clone, virtual_address, page.physical_address, flags)) {
-                                (void)memory::free_allocation(page);
-                                copy_ok = false;
-                                break;
-                            }
-                        }
-                    }
+                    memcpy(target.regions->entries, source.regions->entries,
+                           source.regions->count * sizeof(region::Region));
+                    target.regions->count = source.regions->count;
                 }
             }
             if (copy_ok) {
@@ -1359,27 +1323,123 @@ bool clone_address_space(const VmSpace& source, VmSpace& destination) {
                         continue;
                     }
                     object::retain(&view.section->header);
-                    snapped_views[snapped_count++] = view;
+                    scratch->snapped_views[snapped_count++] = view;
                 }
             }
         }
     }
 
-    if (!copy_ok) {
-        destroy_address_space(clone);
-        return false;
+    // Step 2: copy present private (non-section) user pages in 16-page batches,
+    // releasing source's space lock and opening an interrupt window between
+    // batches so timer ticks, IRQs, TLB shootdowns and kills never stall.
+    constexpr uint64_t kEndPageCursor = kKernelPml4Start << 27;
+    constexpr size_t kCloneBatchPages = 16;
+    constexpr size_t kScanBatchLimit = 4096;
+    uint64_t page_cursor = 0;
+    while (copy_ok && page_cursor < kEndPageCursor) {
+        if (should_abort != nullptr && should_abort(cb_ctx)) {
+            copy_ok = false;
+            break;
+        }
+        {
+            ScopedSpaceLock source_guard(source);
+            if (source.pml4_physical == 0 || source.pml4_virtual == nullptr) {
+                copy_ok = false;
+                break;
+            }
+            size_t copied_in_batch = 0;
+            size_t scanned_in_batch = 0;
+            while (copy_ok && page_cursor < kEndPageCursor &&
+                   copied_in_batch < kCloneBatchPages && scanned_in_batch < kScanBatchLimit) {
+                const uint64_t pml4_slot = (page_cursor >> 27) & 0x1ffu;
+                const uint64_t pml4e = source.pml4_virtual[pml4_slot];
+                if ((pml4e & kPagePresent) == 0 || (pml4e & kPageUser) == 0) {
+                    page_cursor = (pml4_slot + 1u) << 27;
+                    continue;
+                }
+                uint64_t* pdpt = physical_to_virtual(pml4e & kPageMask);
+                if (pdpt == nullptr) {
+                    copy_ok = false;
+                    break;
+                }
+                const uint64_t pdpt_slot = (page_cursor >> 18) & 0x1ffu;
+                const uint64_t pdpte = pdpt[pdpt_slot];
+                if ((pdpte & kPagePresent) == 0 || (pdpte & kPageUser) == 0) {
+                    page_cursor = (page_cursor + (1ull << 18)) & ~((1ull << 18) - 1ull);
+                    continue;
+                }
+                uint64_t* pd = physical_to_virtual(pdpte & kPageMask);
+                if (pd == nullptr) {
+                    copy_ok = false;
+                    break;
+                }
+                const uint64_t pd_slot = (page_cursor >> 9) & 0x1ffu;
+                const uint64_t pde = pd[pd_slot];
+                if ((pde & kPagePresent) == 0 || (pde & kPageUser) == 0) {
+                    page_cursor = (page_cursor + (1ull << 9)) & ~((1ull << 9) - 1ull);
+                    continue;
+                }
+                uint64_t* pt = physical_to_virtual(pde & kPageMask);
+                if (pt == nullptr) {
+                    copy_ok = false;
+                    break;
+                }
+                const uint64_t pt_slot = page_cursor & 0x1ffu;
+                const uint64_t pte = pt[pt_slot];
+                ++page_cursor;
+                ++scanned_in_batch;
+                if ((pte & kPagePresent) == 0 || ((pte & kPageUser) == 0 && (pte & kRegionHidden) == 0)) {
+                    continue;
+                }
+                const uint64_t virtual_address =
+                    sign_extend_48((pml4_slot << 39) | (pdpt_slot << 30) | (pd_slot << 21) | (pt_slot << 12));
+                if (section_view_for_address(source, virtual_address) != nullptr ||
+                    in_snapped_views(scratch->snapped_views, snapped_count, virtual_address)) {
+                    continue;
+                }
+                memory::PageAllocation page = {};
+                if (!memory::allocate_page(page)) {
+                    copy_ok = false;
+                    break;
+                }
+                const uint64_t source_physical = pte & kPageMask;
+                uint64_t flags = pte & (kPageUser | kRegionHidden);
+                if ((pte & kPageWrite) != 0) {
+                    flags |= kPageWrite;
+                }
+                if ((pte & kPageNoExecute) != 0) {
+                    flags |= kPageNoExecute;
+                }
+                memcpy(page.virtual_address, physical_to_virtual(source_physical), memory::kPageSize);
+                if (!map_page_locked(target, virtual_address, page.physical_address, flags)) {
+                    (void)memory::free_allocation(page);
+                    copy_ok = false;
+                    break;
+                }
+                ++copied_in_batch;
+            }
+        }
+        if (copy_ok && page_cursor < kEndPageCursor && yield_point != nullptr) {
+            yield_point(cb_ctx);
+        }
     }
 
-    for (size_t i = 0; i < snapped_count; ++i) {
-        const VmSpace::SectionView& view = snapped_views[i];
+    // Step 3: map shared section views and clone private section views.
+    for (size_t i = 0; copy_ok && i < snapped_count; ++i) {
+        if (should_abort != nullptr && should_abort(cb_ctx)) {
+            copy_ok = false;
+            break;
+        }
+        const VmSpace::SectionView& view = scratch->snapped_views[i];
         uint64_t base_address = view.base_address;
         bool mapped = false;
         if (view.share_on_fork != 0) {
-            mapped = map_section_view(clone, *view.section, view.access_mask, view.max_access, base_address, true);
+            mapped = map_section_view(target, *view.section, view.access_mask, view.max_access, base_address, true);
         } else {
-            object::SectionObject* cloned_section = object::clone_section(*view.section);
+            object::SectionObject* cloned_section =
+                object::clone_section(*view.section, should_abort, yield_point, cb_ctx);
             if (cloned_section != nullptr) {
-                mapped = map_section_view(clone, *cloned_section, view.access_mask, view.max_access, base_address, false);
+                mapped = map_section_view(target, *cloned_section, view.access_mask, view.max_access, base_address, false);
                 if (!mapped) {
                     object::Header* header = &cloned_section->header;
                     object::release(header);
@@ -1387,19 +1447,42 @@ bool clone_address_space(const VmSpace& source, VmSpace& destination) {
             }
         }
         if (!mapped) {
-            for (size_t j = i; j < snapped_count; ++j) {
-                object::Header* header = &snapped_views[j].section->header;
-                object::release(header);
-            }
-            destroy_address_space(clone);
-            return false;
+            copy_ok = false;
+            break;
         }
-        object::Header* header = &snapped_views[i].section->header;
-        object::release(header);
+        if (yield_point != nullptr) {
+            yield_point(cb_ctx);
+        }
     }
 
-    transfer_address_space(destination, clone);
-    return true;
+    // Hand retained source sections back to the caller if deferred release was
+    // requested; otherwise release them now.
+    size_t deferred_out = 0;
+    const bool defer_releases =
+        options != nullptr && options->deferred_releases != nullptr &&
+        options->deferred_release_count != nullptr &&
+        options->deferred_release_capacity >= snapped_count;
+    for (size_t i = 0; i < snapped_count; ++i) {
+        object::Header* header = &scratch->snapped_views[i].section->header;
+        if (defer_releases) {
+            options->deferred_releases[deferred_out++] = header;
+        } else {
+            object::release(header);
+        }
+    }
+    if (options != nullptr && options->deferred_release_count != nullptr) {
+        *options->deferred_release_count = deferred_out;
+    }
+
+    if (!destination_ready) {
+        if (!copy_ok) {
+            destroy_address_space(scratch->clone);
+        } else {
+            transfer_address_space(destination, scratch->clone);
+        }
+    }
+    heap::free(scratch);
+    return copy_ok;
 }
 
 bool map_section_view(VmSpace& space, object::SectionObject& section, uint32_t access_mask, uint32_t max_access,

@@ -2906,8 +2906,90 @@ namespace {
 process::Process* make_child(process::Thread& parent_thread, const process::SavedContext& parent_context,
                              process::Thread** child_main, bool lend) {
     process::Process& parent = *parent_thread.process;
+    if (current_thread_must_stop()) {
+        return nullptr;
+    }
+
+    // For fork (slice 5.8), prepare the child's private VmSpace under the BKL,
+    // copy pages and private sections outside the BKL with brief interrupt
+    // windows between batches, and only allocate/publish the child process
+    // slot once the copy finishes cleanly under the BKL.
+    vm::VmSpace* cloned_space = nullptr;
+    if (!lend) {
+        cloned_space = static_cast<vm::VmSpace*>(heap::allocate(sizeof(vm::VmSpace), alignof(vm::VmSpace)));
+        if (cloned_space == nullptr) {
+            return nullptr;
+        }
+        memset(cloned_space, 0, sizeof(*cloned_space));
+        if (!vm::create_address_space(*cloned_space)) {
+            heap::free(cloned_space);
+            return nullptr;
+        }
+
+        auto* deferred_releases = static_cast<object::Header**>(
+            heap::allocate(vm::kMaxSectionViews * sizeof(object::Header*), alignof(object::Header*)));
+        if (deferred_releases == nullptr) {
+            vm::destroy_address_space(*cloned_space);
+            heap::free(cloned_space);
+            return nullptr;
+        }
+        size_t deferred_count = 0;
+
+        struct ForkCloneContext {
+            const vm::VmSpace* source;
+            vm::VmSpace* destination;
+            object::Header** deferred_releases;
+            size_t* deferred_count;
+            bool interruptible;
+            bool ok;
+        };
+        const bool can_unlock = smp::kernel_locked_here() && !block::storage_owned_here();
+        ForkCloneContext clone_ctx = {
+            .source = &parent.address_space,
+            .destination = cloned_space,
+            .deferred_releases = deferred_releases,
+            .deferred_count = &deferred_count,
+            .interruptible = can_unlock,
+            .ok = false,
+        };
+        auto run_clone = [](void* raw) {
+            auto* ctx = static_cast<ForkCloneContext*>(raw);
+            vm::CloneOptions opts = {};
+            opts.destination_ready = true;
+            opts.should_abort = [](void*) -> bool { return process::current_thread_must_stop(); };
+            opts.yield_point = ctx->interruptible ? [](void*) { smp::interrupt_window(); } : nullptr;
+            opts.deferred_releases = ctx->deferred_releases;
+            opts.deferred_release_count = ctx->deferred_count;
+            opts.deferred_release_capacity = vm::kMaxSectionViews;
+            ctx->ok = vm::clone_address_space(*ctx->source, *ctx->destination, &opts);
+        };
+        if (can_unlock) {
+            smp::run_interruptible_without_kernel_lock(run_clone, &clone_ctx);
+        } else {
+            run_clone(&clone_ctx);
+        }
+
+        for (size_t i = 0; i < deferred_count; ++i) {
+            object::Header* header = deferred_releases[i];
+            if (header != nullptr) {
+                object::release(header);
+            }
+        }
+        heap::free(deferred_releases);
+
+        if (!clone_ctx.ok || current_thread_must_stop()) {
+            vm::destroy_address_space(*cloned_space);
+            heap::free(cloned_space);
+            return nullptr;
+        }
+    }
+
     process::Process* child = detail::allocate_process_slot(false);
     if (child == nullptr) {
+        if (cloned_space != nullptr) {
+            vm::destroy_address_space(*cloned_space);
+            heap::free(cloned_space);
+        }
         return nullptr;
     }
 
@@ -2915,16 +2997,12 @@ process::Process* make_child(process::Thread& parent_thread, const process::Save
     // A fork acts as its parent did (USERS_AND_PERMISSIONS.md, "The token").
     child->credentials = parent.credentials;
     memcpy(child->name, parent.name, sizeof(child->name));
-    // fork hereda el estado privado, cwd incluido: lo copia el nucleo, que no
-    // sabe que hay un cwd dentro.
+    // fork inherits the subsystem's private state (including cwd) via the hook.
     process::copy_subsystem_state(*child, parent);
 
-    // A lent space moves last, once nothing below can fail: a failure would
-    // otherwise release the parent's own space with the child.
-    if (!lend && !vm::clone_address_space(parent.address_space, child->address_space)) {
-        process::free_subsystem_state(*child);
-        detail::reset_process_slot(*child);
-        return nullptr;
+    if (cloned_space != nullptr) {
+        vm::transfer_address_space(child->address_space, *cloned_space);
+        heap::free(cloned_space);
     }
 
     process::Thread* const child_thread = detail::allocate_thread(*child);
@@ -4318,7 +4396,9 @@ bool end_other_threads(Thread& self) {
 
 bool current_thread_must_stop() {
     const Thread* const thread = this_cpu().current;
-    return thread != nullptr && (thread->process->exit_requested || thread->end_requested);
+    return thread != nullptr &&
+           (__atomic_load_n(&thread->process->exit_requested, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&thread->end_requested, __ATOMIC_ACQUIRE));
 }
 
 uint32_t live_thread_count(const Process& proc) {

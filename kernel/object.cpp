@@ -607,29 +607,82 @@ SectionObject* acquire_file_range_section(
     return section_object;
 }
 
-SectionObject* clone_section(const SectionObject& source) {
-    if (!source.in_use || source.external_memory != 0) {
+SectionObject* clone_section(const SectionObject& source,
+                             bool (*should_abort)(void*),
+                             void (*yield_point)(void*),
+                             void* callback_context) {
+    if (!source.in_use || source.external_memory != 0 || source.page_count == 0 ||
+        source.physical_pages == nullptr) {
         return nullptr;
     }
 
-    SectionObject* section_object = create_section(source.size_bytes, source.access_mask);
-    if (section_object == nullptr) {
+    const uint64_t page_count = source.page_count;
+    uint64_t* pages = static_cast<uint64_t*>(
+        heap::allocate(static_cast<size_t>(page_count * sizeof(uint64_t)), alignof(uint64_t)));
+    if (pages == nullptr) {
         return nullptr;
     }
+    memset(pages, 0, static_cast<size_t>(page_count * sizeof(uint64_t)));
 
+    constexpr uint64_t kBatchPages = 16;
     uint64_t remaining = source.size_bytes;
-    for (uint64_t page_index = 0; page_index < source.page_count; ++page_index) {
-        const size_t page_bytes = static_cast<size_t>(remaining > memory::kPageSize ? memory::kPageSize : remaining);
-        memcpy(
-            vm::physical_to_virtual(section_object->physical_pages[page_index]),
-            vm::physical_to_virtual(source.physical_pages[page_index]),
-            page_bytes);
-        if (remaining <= memory::kPageSize) {
+    uint64_t allocated = 0;
+    bool ok = true;
+    for (uint64_t page_index = 0; page_index < page_count; ++page_index) {
+        if ((page_index % kBatchPages) == 0u) {
+            if (page_index != 0u && yield_point != nullptr) {
+                yield_point(callback_context);
+            }
+            if (should_abort != nullptr && should_abort(callback_context)) {
+                ok = false;
+                break;
+            }
+        }
+        memory::PageAllocation page = {};
+        if (!memory::allocate_page(page)) {
+            ok = false;
             break;
         }
-        remaining -= memory::kPageSize;
+        const size_t page_bytes = static_cast<size_t>(remaining > memory::kPageSize ? memory::kPageSize : remaining);
+        memcpy(page.virtual_address, vm::physical_to_virtual(source.physical_pages[page_index]), page_bytes);
+        if (page_bytes < memory::kPageSize) {
+            memset(static_cast<uint8_t*>(page.virtual_address) + page_bytes, 0, memory::kPageSize - page_bytes);
+        }
+        pages[page_index] = page.physical_address;
+        allocated = page_index + 1;
+        remaining = remaining > memory::kPageSize ? (remaining - memory::kPageSize) : 0;
     }
-    return section_object;
+
+    if (ok && (should_abort == nullptr || !should_abort(callback_context))) {
+        ScopedObjectLock guard(g_section_table_lock);
+        for (SectionObject& section_object : g_section_objects) {
+            if (section_object.in_use) {
+                continue;
+            }
+            memset(&section_object, 0, sizeof(section_object));
+            section_object.physical_pages = pages;
+            section_object.header.type = Type::section;
+            section_object.header.destroy = destroy_section;
+            section_object.in_use = true;
+            section_object.access_mask = source.access_mask;
+            section_object.size_bytes = source.size_bytes;
+            section_object.page_count = page_count;
+            section_object.allocation = {
+                .physical_address = 0,
+                .virtual_address = nullptr,
+                .page_count = page_count,
+            };
+            return &section_object;
+        }
+    }
+
+    for (uint64_t page_index = 0; page_index < allocated; ++page_index) {
+        if (pages[page_index] != 0) {
+            (void)memory::free_pages(pages[page_index], 1);
+        }
+    }
+    heap::free(pages);
+    return nullptr;
 }
 
 PortObject* as_port(Header* object) {

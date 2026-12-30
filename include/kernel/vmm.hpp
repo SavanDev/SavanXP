@@ -10,6 +10,7 @@ struct SpinLock;
 }
 
 namespace object {
+struct Header;
 struct SectionObject;
 }
 
@@ -165,7 +166,23 @@ bool map_page(VmSpace& space, uint64_t virtual_address, uint64_t physical_addres
 // Only for pages of section views: the other cores holding the space are
 // asked to flush when the view is released (see "TLB coherence" below).
 bool unmap_page(VmSpace& space, uint64_t virtual_address, uint64_t* physical_address);
-bool clone_address_space(const VmSpace& source, VmSpace& destination);
+struct CloneOptions {
+    // True when `destination` was already created with create_address_space().
+    bool destination_ready = false;
+    // Called with zero spinlocks held between page batches; true aborts copy.
+    bool (*should_abort)(void*) = nullptr;
+    // Called with zero spinlocks held between page batches for interrupts.
+    void (*yield_point)(void*) = nullptr;
+    void* context = nullptr;
+    // Optional buffer to defer releasing retained source sections back to the
+    // caller (e.g. under the BKL so file-backed releases never touch VFS
+    // outside storage ownership).
+    object::Header** deferred_releases = nullptr;
+    size_t* deferred_release_count = nullptr;
+    size_t deferred_release_capacity = 0;
+};
+
+bool clone_address_space(const VmSpace& source, VmSpace& destination, const CloneOptions* options = nullptr);
 // Bytes de usuario mapeados en este espacio ahora mismo. Es lo que el
 // administrador de tareas muestra como uso de memoria de un proceso: paginas
 // presentes con el bit de usuario, contadas recorriendo las tablas.

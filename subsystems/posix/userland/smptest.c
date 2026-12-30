@@ -182,6 +182,116 @@ static int check_pipe_ping_pong(void) {
     return 1;
 }
 
+static unsigned char g_fork_private_pages[512u * 4096u];
+
+static int check_unlocked_fork(void) {
+    /* Multi-MB private mapping + BSS pages so fork's BKL-free copy spans
+     * many 16-page batches and interrupt windows in both the page-table walk
+     * and private section cloning, verifying data integrity and cross-core
+     * SIGTERM cancellation mid-fork. */
+    const size_t map_pages = 512u; /* 2 MiB private section view */
+    const size_t map_bytes = map_pages * 4096u;
+    const size_t bss_pages = 512u; /* 2 MiB private non-section PTEs */
+    unsigned char* private_map = (unsigned char*)mmap(
+        0, map_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (result_is_error((long)private_map)) {
+        puts_out("smptest: FAIL mmap for unlocked fork\n");
+        return 0;
+    }
+    for (size_t page = 0; page < map_pages; ++page) {
+        private_map[page * 4096u] = (unsigned char)((page * 37u + 11u) & 0xffu);
+        private_map[page * 4096u + 4095u] = (unsigned char)((page ^ 0xa5u) & 0xffu);
+    }
+    for (size_t page = 0; page < bss_pages; ++page) {
+        g_fork_private_pages[page * 4096u] = (unsigned char)((page * 53u + 7u) & 0xffu);
+        g_fork_private_pages[page * 4096u + 4095u] = (unsigned char)((page ^ 0x5au) & 0xffu);
+    }
+
+    const unsigned long start_ms = uptime_ms();
+    long child = savanxp_fork();
+    if (child < 0) {
+        munmap(private_map, map_bytes);
+        printf("smptest: FAIL 4 MiB fork (%s)\n", result_error_string(child));
+        return 0;
+    }
+    if (child == 0) {
+        for (size_t page = 0; page < map_pages; ++page) {
+            if (private_map[page * 4096u] != (unsigned char)((page * 37u + 11u) & 0xffu) ||
+                private_map[page * 4096u + 4095u] != (unsigned char)((page ^ 0xa5u) & 0xffu)) {
+                exit(11);
+            }
+            private_map[page * 4096u] ^= 0xffu;
+        }
+        for (size_t page = 0; page < bss_pages; ++page) {
+            if (g_fork_private_pages[page * 4096u] != (unsigned char)((page * 53u + 7u) & 0xffu) ||
+                g_fork_private_pages[page * 4096u + 4095u] != (unsigned char)((page ^ 0x5au) & 0xffu)) {
+                exit(12);
+            }
+            g_fork_private_pages[page * 4096u] ^= 0xffu;
+        }
+        exit(0);
+    }
+
+    int status = -1;
+    if (savanxp_waitpid((int)child, &status) < 0 || status != 0) {
+        munmap(private_map, map_bytes);
+        printf("smptest: FAIL 4 MiB fork child status=%d\n", status);
+        return 0;
+    }
+    const unsigned long elapsed_ms = uptime_ms() - start_ms;
+    for (size_t page = 0; page < map_pages; ++page) {
+        if (private_map[page * 4096u] != (unsigned char)((page * 37u + 11u) & 0xffu)) {
+            munmap(private_map, map_bytes);
+            puts_out("smptest: FAIL child mutated parent private section\n");
+            return 0;
+        }
+    }
+    for (size_t page = 0; page < bss_pages; ++page) {
+        if (g_fork_private_pages[page * 4096u] != (unsigned char)((page * 53u + 7u) & 0xffu)) {
+            munmap(private_map, map_bytes);
+            puts_out("smptest: FAIL child mutated parent bss\n");
+            return 0;
+        }
+    }
+    printf("smptest: 4 MiB unlocked fork ok in %lu ms\n", elapsed_ms);
+
+    /* Kill a child while it repeatedly forks 4 MiB on another core. */
+    long forker = savanxp_fork();
+    if (forker < 0) {
+        munmap(private_map, map_bytes);
+        puts_out("smptest: FAIL spawning mid-fork kill victim\n");
+        return 0;
+    }
+    if (forker == 0) {
+        for (;;) {
+            long gc = savanxp_fork();
+            if (gc == 0) {
+                exit(0);
+            }
+            if (gc > 0) {
+                int gc_status = 0;
+                (void)savanxp_waitpid((int)gc, &gc_status);
+            }
+        }
+    }
+    sleep_ms(40);
+    if (savanxp_kill((int)forker, SAVANXP_SIGTERM) < 0) {
+        munmap(private_map, map_bytes);
+        puts_out("smptest: FAIL kill mid-fork victim\n");
+        return 0;
+    }
+    status = -1;
+    if (savanxp_waitpid((int)forker, &status) < 0 || status != 128 + SAVANXP_SIGTERM) {
+        munmap(private_map, map_bytes);
+        printf("smptest: FAIL mid-fork kill status=%d\n", status);
+        return 0;
+    }
+
+    munmap(private_map, map_bytes);
+    puts_out("smptest: mid-fork cross-core kill ok\n");
+    return 1;
+}
+
 int main(void) {
     struct savanxp_system_info info;
     unsigned int cores;
@@ -199,7 +309,7 @@ int main(void) {
     if (cores > 1u && !check_parallel_spin(cores)) {
         return 1;
     }
-    if (!check_cross_core_kill() || !check_pipe_ping_pong()) {
+    if (!check_cross_core_kill() || !check_pipe_ping_pong() || !check_unlocked_fork()) {
         return 1;
     }
 

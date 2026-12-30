@@ -1156,6 +1156,41 @@ void run_quietly_without_kernel_lock(void (*work)(void*), void* context) {
     g_hold_tag = tag;
 }
 
+void run_interruptible_without_kernel_lock(void (*work)(void*), void* context) {
+    arch::disable_interrupts();
+    if (!kernel_locked_here()) {
+        work(context);
+        return;
+    }
+    if (lock_rank::held_here() != lock_rank::bit(lock_rank::Rank::kernel)) {
+        panic("smp: run_interruptible_without_kernel_lock called holding nested locks");
+    }
+    const uint32_t door = g_hold_door;
+    const uint32_t tag = g_hold_tag;
+    unlock_kernel();
+    // Keep in_kernel=1 while `work` touches kernel memory with IF=0; it drops
+    // in_kernel around each interrupt_window() so TLB shootdowns and timers
+    // never stall, and we drop in_kernel before spinning on lock_kernel().
+    work(context);
+    arch::disable_interrupts();
+    leave_kernel();
+    lock_kernel(Door::wake);
+    reclassify_lock_hold(static_cast<Door>(door));
+    g_hold_tag = tag;
+}
+
+void interrupt_window() {
+    if (lock_rank::held_here() != 0u) {
+        panic("smp: interrupt_window called while holding a spinlock");
+    }
+    leave_kernel();
+    // `sti` inhibits interrupts for the immediately following instruction, so
+    // `pause` exits the shadow and lets any pending timer/IRQ/IPI fire before
+    // `cli` closes the window again.
+    asm volatile("sti; pause; cli" : : : "memory");
+    enter_kernel();
+}
+
 bool kick_free_core() {
     const uint32_t self = arch::cpu_index();
     for (uint32_t index = 0; index < kMaxCpus; ++index) {

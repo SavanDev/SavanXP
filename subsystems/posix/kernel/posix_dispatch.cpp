@@ -53,6 +53,8 @@ static bool posix_call_avoids_storage(process::Process& proc, const process::Sav
         case SAVANXP_SYS_SETSOCKOPT:
         case SAVANXP_SYS_SENDTO:
         case SAVANXP_SYS_RECVFROM:
+        case SAVANXP_SYS_FORK:
+        case SAVANXP_SYS_VFORK:
         // The process table, copied out.
         case SAVANXP_SYS_PROC_INFO:
             return true;

@@ -262,7 +262,10 @@ SectionObject* acquire_file_range_section(
     uint64_t offset,
     uint64_t length,
     uint32_t access_mask);
-SectionObject* clone_section(const SectionObject& source);
+SectionObject* clone_section(const SectionObject& source,
+                             bool (*should_abort)(void*) = nullptr,
+                             void (*yield_point)(void*) = nullptr,
+                             void* callback_context = nullptr);
 SemaphoreObject* create_semaphore(int32_t initial_count, int32_t max_count);
 PortObject* as_port(Header* object);
 ThreadObject* as_thread(Header* object);

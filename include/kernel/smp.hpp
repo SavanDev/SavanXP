@@ -286,6 +286,17 @@ void run_system_call_without_kernel_lock(void (*work)(void*), void* context);
 // and there is one deferral buffer, and the hold taken again keeps the door
 // and the name of the one released. `work` must not write to the console.
 void run_quietly_without_kernel_lock(void (*work)(void*), void* context);
+// Runs long BKL-free work (`fork`'s page copy, slice 5.8) inside a system
+// call: drops the big kernel lock while keeping in_kernel=1 across IF=0
+// batches, and lets `work` open brief interrupt windows via interrupt_window()
+// with zero spinlocks held. Reacquires the big kernel lock on return and
+// preserves the caller's door and syscall tag. Caller must not own storage.
+void run_interruptible_without_kernel_lock(void (*work)(void*), void* context);
+// Opens a brief interrupt/preemption window during BKL-free work: panics if
+// any spinlock is held, leaves the kernel for phase 3's TLB rule, enables
+// interrupts past the `sti` shadow so pending timers/IRQs/IPIs can run,
+// disables interrupts again, and re-enters the kernel (syncing TLBs).
+void interrupt_window();
 
 // Another scheduling core is in its idle and free to take up a thread now
 // (not waiting for a device); it is sent a reschedule IPI so it does so at
