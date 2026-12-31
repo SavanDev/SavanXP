@@ -19,6 +19,12 @@
 #include "abi/savanxp_native_abi.h"
 #include "savanxp/syscall.h"
 
+#ifdef SAVANXP_HOST_SXN_MOCK
+/* Host tests can supply mock syscall dispatch without inline int $0x80. */
+long sxn_trap(unsigned long number, unsigned long a, unsigned long b, unsigned long c);
+long sxn_trap4(
+    unsigned long number, unsigned long a, unsigned long b, unsigned long c, unsigned long d);
+#else
 static inline long sxn_trap(unsigned long number, unsigned long a, unsigned long b, unsigned long c) {
     long result;
 
@@ -41,6 +47,7 @@ static inline long sxn_trap4(
                      : "rcx", "r11", "cc", "memory");
     return result;
 }
+#endif
 
 static inline long sxn_info(struct sxn_native_info* out) {
     return sxn_trap(SXN_SYS_INFO, (unsigned long)out, 0, 0);

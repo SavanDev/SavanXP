@@ -98,6 +98,10 @@ def defined_symbols(path: Path) -> set[str]:
 LOADER_IMPORTS = {"__stack_chk_fail", "__stack_chk_guard", "sx_image_base",
                   "sx_loader_report"}
 
+# Host test targets compile ldso.c for Linux with sanitizers and mock traps;
+# only guest objects are held to the freestanding SXN-only import set.
+LOADER_HOST_TEST_TARGETS = {"savanxp-ldso-test.dir"}
+
 
 def loader_violations(root: Path) -> list[str]:
     """Every compiled copy of the loader that imports something it should not.
@@ -118,13 +122,16 @@ def loader_violations(root: Path) -> list[str]:
     for path in objects:
         if not path.is_file():
             continue
+        target_dir = path.relative_to(root).parts[1]
+        if target_dir in LOADER_HOST_TEST_TARGETS:
+            continue
         out = subprocess.run(
             ["nm", "--undefined-only", "--format=posix", str(path)],
             capture_output=True, text=True, check=False,
         ).stdout
         extra = sorted({line.split()[0] for line in out.splitlines() if line.strip()} - LOADER_IMPORTS)
         if extra:
-            found.append(f"{path.relative_to(root).parts[1]}: {', '.join(extra)}")
+            found.append(f"{target_dir}: {', '.join(extra)}")
     return found
 
 

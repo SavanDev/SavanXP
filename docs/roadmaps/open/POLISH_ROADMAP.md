@@ -127,7 +127,7 @@ that roadmap names as needed to close it.
 | A-1 | AZ-2: a converter with a format override and no PCM fails the whole codec | The widget is disabled instead, with a host test |
 | A-2 | AZ-3: busy waits under the kernel lock (blocking `capture_read`, a stop on `poll()`'s error path) | Both waits leave the lock or become bounded parks, measured with `smp-stats:` |
 | A-3 | AZ-4: selecting the connector already selected restarts DMA | It returns at once, with a test |
-| A-4 | AZ-7: the adapter (`kernel/azalia.cpp`) has no host test | `submit`/`poll` arithmetic and the rollbacks have one |
+| A-4 | ~~AZ-7: the adapter (`kernel/azalia.cpp`) has no host test~~ **Closed 2026-12-31:** `azalia-adapter-test` covers `start()` stage rollbacks, unsupported release, `configure`/`submit`/`poll` ring wraparound and drop cap, `select_endpoint` rollback, missed deadline stop, and zero-leak `stop()` | Done |
 | A-5 | P-1 to P-4 on the Ryzen (connectors by hand, jack sense, line-in and gain, restart with preferences) | Recorded results, as [8](#8-real-hardware) |
 
 AZ-1, AZ-5, AZ-6, AZ-8 to AZ-10 stay with HW-6 and the drivers roadmap.

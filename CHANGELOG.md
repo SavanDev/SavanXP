@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Host tests for kernel objects, Azalia adapter, dynamic loader and POSIX runtime (`object-table-test`,
+  `azalia-adapter-test`, `ldso-test`, `posix-runtime-test`):** closes `AZ-7`/`A-4` and covers pool exhaustion,
+  refcounting, `submit`/`poll` rollbacks, `DT_HASH`/`DT_GNU_HASH` relocations, `sx_malloc` arenas, `setvbuf` and `fflush(NULL)`.
 - **Host parser tests for ELF64, USB HID and the network stack (`elf-loader-test`, `hid-report-test`,
   `net-parser-test`):** cover malformed headers/segments/descriptors/frames, TCP sequence wraparound, DHCP bounds, and
   zero-leak page/socket reclamation under ASan+UBSan.
@@ -213,6 +216,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **POSIX `setvbuf` honors `_IONBF` and `_IOLBF` and `fflush(NULL)` flushes all writable streams (audit M7, M13):**
+  unbuffered streams write directly, line-buffered streams flush on `'\n'`, and `fflush(NULL)` flushes every open
+  writable stream while attempting the rest on error (`posix-runtime-test`).
 - **Integer wrap-around guards in `kernel/elf.cpp`:** native `PT_INTERP` bounds use `range_within()`, and `PT_PHDR`
   and `ET_DYN` entry-point checks reject `uint64_t` overflow when adding `load_bias` (`elf-loader-test`).
 - **Integer overflow and overlapping memory-map counting bugs in `kernel/heap.cpp` and `kernel/physical_memory.cpp`:**

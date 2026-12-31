@@ -87,6 +87,7 @@
 #define SX_IOLBF 1
 #define SX_IONBF 2
 
+#ifndef SAVANXP_HOST_POSIX_TEST
 /* Stack canary for the in-tree POSIX userland. crt0 replaces this zero with
  * the fresh value supplied by the kernel before it calls main. */
 uintptr_t __stack_chk_guard = 0;
@@ -99,6 +100,7 @@ __attribute__((noreturn)) void __stack_chk_fail(void) {
         __asm__ volatile("");
     }
 }
+#endif
 
 typedef long ssize_t;
 typedef long off_t;
@@ -230,6 +232,7 @@ struct sx_FILE {
     int eof;
     int error;
     int is_stdio;
+    int buffer_mode;
     int can_read;
     int can_write;
     size_t write_buffer_used;
@@ -304,11 +307,11 @@ static sx_alloc_header* g_free_blocks = 0;
 static size_t g_mapped_bytes = 0;
 static struct sx_FILE g_file_pool[SX_FILE_POOL_CAPACITY] = {};
 static struct sx_FILE g_stdin_file = {
-    .fd = 0, .in_use = 1, .is_stdio = 1, .can_read = 1, .pushback = -1};
+    .fd = 0, .in_use = 1, .is_stdio = 1, .buffer_mode = SX_IONBF, .can_read = 1, .pushback = -1};
 static struct sx_FILE g_stdout_file = {
-    .fd = 1, .in_use = 1, .is_stdio = 1, .can_write = 1, .pushback = -1};
+    .fd = 1, .in_use = 1, .is_stdio = 1, .buffer_mode = SX_IONBF, .can_write = 1, .pushback = -1};
 static struct sx_FILE g_stderr_file = {
-    .fd = 2, .in_use = 1, .is_stdio = 1, .can_write = 1, .pushback = -1};
+    .fd = 2, .in_use = 1, .is_stdio = 1, .buffer_mode = SX_IONBF, .can_write = 1, .pushback = -1};
 static struct sx_DIR g_dir_pool[SX_DIR_POOL_CAPACITY] = {};
 static struct sx_socket_state g_socket_states[SX_SOCKET_STATE_CAPACITY] = {};
 static char g_path_env[] = "/bin:/rescue/bin";
@@ -2886,6 +2889,7 @@ static FILE* sx_allocate_file(void) {
             memset(&g_file_pool[index], 0, sizeof(g_file_pool[index]));
             g_file_pool[index].fd = -1;
             g_file_pool[index].in_use = 1;
+            g_file_pool[index].buffer_mode = SX_IOFBF;
             g_file_pool[index].pushback = -1;
             return &g_file_pool[index];
         }
@@ -3579,9 +3583,17 @@ static size_t sx_fwrite_unlocked(const void* buffer, size_t size, size_t count, 
     }
     {
         const size_t total = size * count;
-        const size_t written = stream->is_stdio
-            ? sx_direct_write(stream, (const unsigned char*)buffer, total)
-            : sx_buffered_write(stream, (const unsigned char*)buffer, total);
+        size_t written = 0;
+        if (stream->is_stdio || stream->buffer_mode == SX_IONBF) {
+            written = sx_direct_write(stream, (const unsigned char*)buffer, total);
+        } else {
+            written = sx_buffered_write(stream, (const unsigned char*)buffer, total);
+            if (stream->buffer_mode == SX_IOLBF &&
+                sx_memchr(buffer, '\n', written) != 0 &&
+                sx_flush_stream(stream) == EOF) {
+                return 0;
+            }
+        }
         return written / size;
     }
 }
@@ -3632,8 +3644,20 @@ static long sx_ftell_unlocked(FILE* stream) {
 
 static int sx_fflush_unlocked(FILE* stream) {
     if (stream == 0) {
-        errno = SAVANXP_EINVAL;
-        return EOF;
+        int result = 0;
+        if (sx_flush_stream(&g_stdout_file) == EOF) {
+            result = EOF;
+        }
+        if (sx_flush_stream(&g_stderr_file) == EOF) {
+            result = EOF;
+        }
+        for (size_t index = 0; index < SX_FILE_POOL_CAPACITY; ++index) {
+            FILE* entry = &g_file_pool[index];
+            if (entry->in_use && entry->can_write && sx_flush_stream(entry) == EOF) {
+                result = EOF;
+            }
+        }
+        return result;
     }
     return sx_flush_stream(stream);
 }
@@ -4231,10 +4255,9 @@ static FILE* sx_fdopen_unlocked(int fd, const char* mode) {
     return stream;
 }
 
-/* El buffer es fijo y vive adentro del FILE, asi que no se puede adoptar el que
- * pasa el programa. Se acepta la llamada -- que es lo que espera un port, que
- * la usa para pedir "mas rapido", no para cambiar la semantica -- y solo se
- * rechaza un modo invalido. */
+/* The buffer is fixed inside FILE, so caller-supplied buffers are ignored;
+ * _IOFBF, _IOLBF, and _IONBF modes are honored and pending writes are flushed
+ * before switching modes. */
 int sx_setvbuf(FILE* stream, char* buffer, int mode, size_t size) {
     (void)buffer;
     (void)size;
@@ -4242,7 +4265,15 @@ int sx_setvbuf(FILE* stream, char* buffer, int mode, size_t size) {
         errno = SAVANXP_EINVAL;
         return -1;
     }
-    return 0;
+    sx_lock_acquire(&g_stdio_lock);
+    int result = 0;
+    if (stream->write_buffer_used != 0 && sx_flush_stream(stream) == EOF) {
+        result = -1;
+    } else {
+        stream->buffer_mode = mode;
+    }
+    sx_lock_release(&g_stdio_lock);
+    return result;
 }
 
 void sx_setbuf(FILE* stream, char* buffer) {
@@ -4346,6 +4377,7 @@ __attribute__((visibility("hidden"))) long sx_vfork_failed(long result) {
  * each side, and goes back on the stack after the call (musl does the same).
  * -EAGAIN means other threads run on the space and it cannot be lent: then
  * this is sx_fork, which holds the heap and stdio locks across the copy. */
+#ifndef SAVANXP_HOST_POSIX_TEST
 __asm__(
     ".text\n"
     ".globl sx_vfork\n"
@@ -4368,6 +4400,7 @@ __asm__(
     ".set vfork, sx_vfork\n");
 _Static_assert(SAVANXP_SYS_VFORK == 91, "sx_vfork names the call by number");
 _Static_assert(SAVANXP_EAGAIN == 11, "sx_vfork tests -EAGAIN by value");
+#endif
 
 void* sx_mmap(void* address, size_t length, int prot, int flags, int fd, off_t offset) {
     unsigned long section_flags = 0;
@@ -6006,12 +6039,12 @@ void sx_clearerr(FILE* stream) {
     sx_lock_release(&g_stdio_lock);
 }
 
-/* Nombres estandar como alias debiles de la implementacion sx_*.
+#ifndef SAVANXP_HOST_POSIX_TEST
+/* Standard names as weak aliases of the sx_* implementation.
  *
- * Los headers ya no renombran con #define: declaran el nombre estandar, y
- * el simbolo tiene que existir de verdad para que linkee codigo de terceros
- * que solo conoce <string.h> y compania. Debiles para que una app que traiga
- * su propia version gane el link en vez de chocar. */
+ * Headers no longer rename with #define: they declare the standard names, and
+ * the symbols must actually exist so third-party code links against them.
+ * Weak so an application bringing its own definition wins at link time. */
 __attribute__((weak, alias("sx_isspace"))) int isspace(int character);
 __attribute__((weak, alias("sx_isprint"))) int isprint(int character);
 __attribute__((weak, alias("sx_isdigit"))) int isdigit(int character);
@@ -6240,3 +6273,4 @@ __attribute__((weak, alias("sx_imaxdiv"))) imaxdiv_t imaxdiv(intmax_t numerator,
 __attribute__((weak, alias("sx_strtoimax"))) intmax_t strtoimax(const char* text, char** endptr, int base);
 __attribute__((weak, alias("sx_strtoumax"))) uintmax_t strtoumax(const char* text, char** endptr, int base);
 __attribute__((weak, alias("sx_mkdir"))) int mkdir(const char* path, mode_t mode);
+#endif
