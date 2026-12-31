@@ -1219,8 +1219,12 @@ unset(CMAKE_REQUIRED_LINK_OPTIONS)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE "${SAVANXP_SAVED_TRY_COMPILE_TYPE}")
 if(SAVANXP_HOST_LINKS_ASAN)
     foreach(test_target savanxp-webengine-test savanxp-webengine-layout-test savanxp-webengine-script-test savanxp-webview-content-ipc-test)
-        target_compile_options(${test_target} PRIVATE -fsanitize=address -fno-omit-frame-pointer)
+        target_compile_options(${test_target} PRIVATE -UNDEBUG -fsanitize=address -fno-omit-frame-pointer)
         target_link_options(${test_target} PRIVATE -fsanitize=address)
+    endforeach()
+else()
+    foreach(test_target savanxp-webengine-test savanxp-webengine-layout-test savanxp-webengine-script-test savanxp-webview-content-ipc-test)
+        target_compile_options(${test_target} PRIVATE -UNDEBUG)
     endforeach()
 endif()
 add_test(NAME webengine-test COMMAND savanxp-webengine-test "${CMAKE_SOURCE_DIR}/tools/webview-test-www")
@@ -1788,34 +1792,103 @@ check_cxx_source_compiles("int main() { return 0; }" SAVANXP_HOST_LINKS_ASAN_UBS
 unset(CMAKE_REQUIRED_FLAGS)
 unset(CMAKE_REQUIRED_LINK_OPTIONS)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE "${SAVANXP_SAVED_TRY_COMPILE_TYPE}")
+set(SAVANXP_HOST_C_ASAN_UBSAN_TARGETS
+    savanxp-sdf-rtl8139-test
+    savanxp-sdf-f4-test
+    savanxp-sdf-qualification-test
+    savanxp-driver-policy-test
+    savanxp-console-complete-test
+    savanxp-file-copy-error-test
+    savanxp-file-paste-test
+    savanxp-imgview-test
+    savanxp-pixels-text-test
+    savanxp-screen-capture-test
+    savanxp-sxbasic-test
+    savanxp-sxbide-complete-test
+    savanxp-sxfont-test
+    savanxp-sxfont-ui-test
+    savanxp-sxfs3-fixture-test
+    savanxp-sxfs3-scale-test
+    savanxp-sxfs3-writer-test
+    savanxp-sxgui-completion-test
+    savanxp-sxgui-design-test
+    savanxp-sxgui-iconview-test
+    savanxp-sxgui-menu-test
+    savanxp-sxgui-propgrid-test
+    savanxp-sxgui-textedit-test
+    savanxp-sxjpeg-test
+    savanxp-sxmidi-fm-test
+    savanxp-sxndns-message-test
+    savanxp-sxnhttp-message-test
+    savanxp-tzrule-test
+    savanxp-ui-face-files-test
+    savanxp-webview-favorites-test)
+set(SAVANXP_HOST_CXX_ASAN_UBSAN_TARGETS
+    savanxp-acpi-tables-test
+    savanxp-lock-rank-test
+    savanxp-iommu-tables-test
+    savanxp-amd-vi-tables-test
+    savanxp-vt-d-tables-test
+    savanxp-physical-memory-test
+    savanxp-device-inventory-test
+    savanxp-lifecycle-test
+    savanxp-dma-test
+    savanxp-io-request-test
+    savanxp-pnp-test
+    savanxp-pci-rules-test
+    savanxp-usb-client-rules-test
+    savanxp-audio-devices-test
+    savanxp-audio-peak-meter-test
+    savanxp-audio-preference-io-test
+    savanxp-audio-preferences-test
+    savanxp-audio-test
+    savanxp-azalia-capture-test
+    savanxp-azalia-test
+    savanxp-block-writeback-test
+    savanxp-ccleste-wav-test
+    savanxp-doom-mus-test
+    savanxp-fat-vfs-test
+    savanxp-fat-volume-test
+    savanxp-fb-present-test
+    savanxp-framebuffer-layout-test
+    savanxp-fs-registry-test
+    savanxp-gfx2d-test
+    savanxp-jack-policy-test
+    savanxp-kernel-audio-gain-test
+    savanxp-kernel-memory-compare-test
+    savanxp-keyboard-layout-test
+    savanxp-memory-type-test
+    savanxp-partition-test
+    savanxp-pointer-motion-test
+    savanxp-random-crypto-test
+    savanxp-region-list-test
+    savanxp-rndis-network-test
+    savanxp-rtc-test
+    savanxp-sxdisk-test
+    savanxp-sxfs-namespace-test
+    savanxp-sxfs-recovery-test
+    savanxp-sxfs-vfs-test
+    savanxp-sxfs-volume-test
+    savanxp-sxfs3-vfs-test
+    savanxp-sxgl-conformance-test
+    savanxp-sxgl-test
+    savanxp-sximg-test
+    savanxp-sxmidi-test)
+# Keep host test assertions active even in Release builds.
+foreach(test_target ${SAVANXP_HOST_C_ASAN_UBSAN_TARGETS} ${SAVANXP_HOST_CXX_ASAN_UBSAN_TARGETS})
+    target_compile_options(${test_target} PRIVATE -UNDEBUG)
+endforeach()
 if(SAVANXP_HOST_LINKS_ASAN_UBSAN_C)
-    foreach(test_target
-            savanxp-sdf-rtl8139-test
-            savanxp-sdf-f4-test
-            savanxp-sdf-qualification-test
-            savanxp-driver-policy-test)
+    foreach(test_target ${SAVANXP_HOST_C_ASAN_UBSAN_TARGETS})
         target_compile_options(${test_target} PRIVATE
-            -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+            -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
         target_link_options(${test_target} PRIVATE -fsanitize=address,undefined)
     endforeach()
 endif()
 if(SAVANXP_HOST_LINKS_ASAN_UBSAN_CXX)
-    foreach(test_target
-            savanxp-acpi-tables-test
-            savanxp-lock-rank-test
-            savanxp-iommu-tables-test
-            savanxp-amd-vi-tables-test
-            savanxp-vt-d-tables-test
-            savanxp-physical-memory-test
-            savanxp-device-inventory-test
-            savanxp-lifecycle-test
-            savanxp-dma-test
-            savanxp-io-request-test
-            savanxp-pnp-test
-            savanxp-pci-rules-test
-            savanxp-usb-client-rules-test)
+    foreach(test_target ${SAVANXP_HOST_CXX_ASAN_UBSAN_TARGETS})
         target_compile_options(${test_target} PRIVATE
-            -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+            -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
         target_link_options(${test_target} PRIVATE -fsanitize=address,undefined)
     endforeach()
 endif()
@@ -1830,6 +1903,7 @@ check_cxx_source_compiles("int main() { return 0; }" SAVANXP_HOST_LINKS_TSAN_CXX
 unset(CMAKE_REQUIRED_FLAGS)
 unset(CMAKE_REQUIRED_LINK_OPTIONS)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE "${SAVANXP_SAVED_TRY_COMPILE_TYPE}")
+target_compile_options(savanxp-spinlock-concurrency-test PRIVATE -UNDEBUG)
 if(SAVANXP_HOST_LINKS_TSAN_CXX)
     target_compile_options(savanxp-spinlock-concurrency-test PRIVATE
         -fsanitize=thread -fno-omit-frame-pointer)
@@ -1869,6 +1943,13 @@ target_compile_options(savanxp-compositor-effects-test PRIVATE
     -UNDEBUG -ffunction-sections -fdata-sections)
 target_link_options(savanxp-compositor-effects-test PRIVATE -Wl,--gc-sections)
 add_test(NAME compositor-effects-test COMMAND savanxp-compositor-effects-test)
+if(SAVANXP_HOST_LINKS_ASAN_UBSAN_C)
+    foreach(test_target savanxp-compositor-effects-test savanxp-cursor-cur-test)
+        target_compile_options(${test_target} PRIVATE
+            -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+        target_link_options(${test_target} PRIVATE -fsanitize=address,undefined)
+    endforeach()
+endif()
 
 add_custom_target(savanxp_tests
     DEPENDS savanxp-screen-capture-test savanxp-rndis-network-test savanxp-file-copy-error-test savanxp-file-paste-test savanxp-sxgui-menu-test savanxp-sxgui-textedit-test savanxp-sxgui-completion-test savanxp-sxgui-propgrid-test savanxp-sxgui-iconview-test savanxp-sxgui-design-test savanxp-imgview-test savanxp-console-complete-test savanxp-webview-favorites-test savanxp-sxndns-message-test savanxp-sxnhttp-message-test savanxp-rtc-test savanxp-tzrule-test savanxp-webengine-test savanxp-webengine-layout-test savanxp-webengine-script-test savanxp-webview-content-ipc-test savanxp-sxbasic-test savanxp-sxbide-complete-test savanxp-sxjpeg-test savanxp-compositor-effects-test savanxp-cursor-cur-test savanxp-audio-preference-io-test savanxp-kernel-memory-compare-test savanxp-physical-memory-test savanxp-spinlock-concurrency-test savanxp-random-crypto-test savanxp-pointer-motion-test savanxp-keyboard-layout-test savanxp-region-list-test savanxp-framebuffer-layout-test savanxp-memory-type-test savanxp-fb-present-test savanxp-device-inventory-test savanxp-lifecycle-test savanxp-dma-test savanxp-io-request-test savanxp-sdf-rtl8139-test savanxp-sdf-f4-test savanxp-sdf-qualification-test savanxp-pnp-test savanxp-pci-rules-test savanxp-usb-client-rules-test savanxp-driver-policy-test savanxp-audio-preferences-test savanxp-audio-peak-meter-test savanxp-audio-devices-test savanxp-azalia-capture-test savanxp-jack-policy-test savanxp-sxmidi-fm-test savanxp-azalia-test savanxp-gfx2d-test savanxp-sxgl-test savanxp-sxgl-conformance-test savanxp-audio-test savanxp-partition-test savanxp-acpi-tables-test savanxp-iommu-tables-test savanxp-lock-rank-test savanxp-amd-vi-tables-test savanxp-vt-d-tables-test savanxp-sxdisk-test savanxp-block-writeback-test savanxp-sxfs-volume-test savanxp-sxfs-namespace-test savanxp-sxfs-vfs-test savanxp-sxfs-recovery-test savanxp-sxfs3-fixture-test savanxp-sxfs3-writer-test savanxp-sxfs3-scale-test savanxp-sxfs3-vfs-test savanxp-fs-registry-test savanxp-fat-volume-test savanxp-fat-vfs-test savanxp-kernel-audio-gain-test savanxp-ccleste-wav-test savanxp-sxmidi-test savanxp-doom-mus-test savanxp-sximg-test savanxp-sxfont-test savanxp-pixels-text-test savanxp-ui-face-files-test savanxp-sxfont-ui-test
@@ -2039,6 +2120,9 @@ add_test(NAME smoke-runner-layout-test
     COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/tests/host/smoke_runner_layout_test.py"
             --root "${CMAKE_SOURCE_DIR}")
+add_test(NAME run-smoke-verdict-test
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_SOURCE_DIR}/tests/host/run_smoke_verdict_test.py")
 # build.sh --quiet (docs/build/BUILD_CMAKE.md, "Quiet output").
 add_test(NAME build-log-summary-test
     COMMAND "${Python3_EXECUTABLE}"

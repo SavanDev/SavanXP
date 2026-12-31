@@ -195,6 +195,102 @@ def run_qmp_callback(callback: Path, qmp_path: Path, log_dir: Path, run_tag: str
         raise QmpError(f"QMP callback failed with status {result.returncode}: {callback}")
 
 
+def monitor_smoke_process(
+    process: subprocess.Popen[bytes],
+    log_path: Path,
+    timeout: float,
+    success_token: str,
+    failure_token: str,
+    completion: str = "serial",
+    ready_token: str = "",
+    allow_panic: bool = False,
+    on_ready: object = None,
+    host_done: threading.Event | None = None,
+    host_result: list[tuple[int, str]] | None = None,
+    settle_seconds: float = 2.0,
+) -> tuple[int, str]:
+    """Monitor a smoke child process and its serial log until completion.
+
+    Failure tokens, unexpected kernel panics, and unexpected non-zero exits
+    always override an earlier success token during the settle window.
+    """
+    output = bytearray()
+    offset = 0
+    deadline = time.monotonic() + timeout
+    settle_until: float | None = None
+    qmp_sent = False
+    qmp_error = False
+    status = 1
+    reason = "QEMU exited before the success token"
+
+    while True:
+        if log_path.exists():
+            with log_path.open("rb") as serial_log:
+                serial_log.seek(offset)
+                chunk = serial_log.read()
+            if chunk:
+                offset += len(chunk)
+                output.extend(chunk)
+                text = output.decode("utf-8", errors="replace")
+                if not qmp_sent and ready_token and ready_token in text:
+                    if on_ready is not None:
+                        try:
+                            on_ready()
+                            qmp_sent = True
+                        except (OSError, QmpError) as exc:
+                            qmp_error = True
+                            status = 1
+                            reason = f"QMP driver failed: {exc}"
+                if not qmp_error:
+                    if failure_token and failure_token in text:
+                        status = 1
+                        reason = f"failure token {failure_token!r} observed"
+                        break
+                    if not allow_panic and "*** PANIC ***" in text:
+                        status = 1
+                        reason = "unexpected kernel panic observed"
+                        break
+                if completion == "host":
+                    if host_done is not None and host_done.is_set() and host_result:
+                        status, host_reason = host_result[0]
+                        reason = host_reason
+                        if status == 0:
+                            print(success_token, flush=True)
+                            if settle_until is None:
+                                settle_until = time.monotonic() + settle_seconds
+                elif status != 0 and not qmp_error and success_token and success_token in text:
+                    status = 0
+                    reason = f"success token {success_token!r} observed"
+                    settle_until = time.monotonic() + settle_seconds
+
+        if completion == "host" and host_done is not None and host_done.is_set() and host_result:
+            status, host_reason = host_result[0]
+            reason = host_reason
+            if status == 0 and settle_until is None:
+                print(success_token, flush=True)
+                settle_until = time.monotonic() + settle_seconds
+
+        now = time.monotonic()
+        if now >= deadline:
+            if status != 0:
+                reason = f"timed out after {timeout:g}s"
+            break
+        if settle_until is not None and now >= settle_until:
+            break
+        if status == 1 and reason != "QEMU exited before the success token":
+            break
+        if process.poll() is not None:
+            if status == 0 and process.returncode != 0:
+                status = 1
+                reason = f"QEMU exited with status {process.returncode} after the success token"
+            elif status != 0:
+                reason = f"QEMU exited with status {process.returncode} before the success token"
+            break
+        time.sleep(0.1)
+
+    return status, reason
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--scenario", required=True)
@@ -586,33 +682,24 @@ def main() -> int:
             preexec_fn=_die_with_parent,
             env=qemu_environment,
         )
-        output = bytearray()
-        offset = 0
-        deadline = time.monotonic() + args.timeout
-        settle_until: float | None = None
-        qmp_sent = False
-        qmp_error = False
-        reason = "QEMU exited before the success token"
-
         def run_host_completion() -> None:
+            nonlocal host_thread
             shots_dir = log_dir / f"{run_tag}-screenshots"
             try:
                 if args.host_action == "visual":
-                    # El escenario visual se encarga de sus propias aserciones de
-                    # pixeles: si scrollea y el area no se mueve, levanta Failure
-                    # y esto es un fallo del smoke, no una excepcion opaca.
+                    # The visual scenario runs its own pixel assertions: if it
+                    # scrolls and the area does not move, it raises Failure as
+                    # a smoke failure rather than an opaque exception.
                     paths = run_shoot_scenario(
                         args.visual_scenario,
                         qmp_path,
                         shots_dir,
                         args.ready_wait,
-                        # En la maquina virtio el puntero es un tablet ABSOLUTO:
-                        # los escenarios se posicionan con _abs_move y no con el
-                        # truco de empujar el raton contra una esquina, que solo
-                        # sirve para el PS/2 relativo. Sin esto el host mueve el
-                        # raton con ejes rel, el guest los convierte en posicion
-                        # y las aserciones de pixeles caian en la ventana
-                        # equivocada -- tools/shoot.sh ya lo pasaba, el runner no.
+                        # On the virtio machine the pointer is an ABSOLUTE
+                        # tablet: scenarios move with _abs_move rather than
+                        # pushing a relative mouse against a corner. Without
+                        # this, relative axes land in the wrong window (matching
+                        # tools/shoot.sh).
                         abs_pointer=args.virtio,
                         serial=log_path,
                     )
@@ -626,87 +713,47 @@ def main() -> int:
             finally:
                 host_done.set()
 
+        def handle_ready() -> None:
+            nonlocal host_thread
+            if args.completion == "host":
+                host_thread = threading.Thread(
+                    target=run_host_completion,
+                    name=f"{args.scenario}-host",
+                    daemon=True,
+                )
+                host_thread.start()
+            elif args.qmp_callback:
+                run_qmp_callback(
+                    args.qmp_callback.resolve(), qmp_path, log_dir, run_tag,
+                    args.usb_host, run_disk, max(60.0, args.timeout), tls_port,
+                    sxfs3_disk, args.sxfs_cli.resolve(),
+                )
+            else:
+                with QmpClient(qmp_path) as client:
+                    if args.qmp_driver == "kbd":
+                        send_kbd_smoke_actions(client)
+                    elif args.qmp_driver == "pointer":
+                        send_pointer_smoke_actions(client)
+                    else:
+                        raise QmpError(
+                            f"unsupported QMP driver: {args.qmp_driver}"
+                        )
+
         try:
-            while True:
-                if log_path.exists():
-                    with log_path.open("rb") as serial_log:
-                        serial_log.seek(offset)
-                        chunk = serial_log.read()
-                    if chunk:
-                        offset += len(chunk)
-                        output.extend(chunk)
-                        text = output.decode("utf-8", errors="replace")
-                        if not qmp_sent and args.ready_token and args.ready_token in text:
-                            if args.completion == "host":
-                                host_thread = threading.Thread(
-                                    target=run_host_completion,
-                                    name=f"{args.scenario}-host",
-                                    daemon=True,
-                                )
-                                host_thread.start()
-                                qmp_sent = True
-                            else:
-                                try:
-                                    if args.qmp_callback:
-                                        run_qmp_callback(
-                                            args.qmp_callback.resolve(), qmp_path, log_dir, run_tag,
-                                            args.usb_host, run_disk, max(60.0, deadline - time.monotonic()), tls_port,
-                                            sxfs3_disk, args.sxfs_cli.resolve(),
-                                        )
-                                    else:
-                                        with QmpClient(qmp_path) as client:
-                                            if args.qmp_driver == "kbd":
-                                                send_kbd_smoke_actions(client)
-                                            elif args.qmp_driver == "pointer":
-                                                send_pointer_smoke_actions(client)
-                                            else:
-                                                raise QmpError(
-                                                    f"unsupported QMP driver: {args.qmp_driver}"
-                                                )
-                                    qmp_sent = True
-                                except (OSError, QmpError) as exc:
-                                    qmp_error = True
-                                    status = 1
-                                    reason = f"QMP driver failed: {exc}"
-                        if args.completion == "host":
-                            if host_done.is_set() and host_result:
-                                status, host_reason = host_result[0]
-                                reason = host_reason
-                                if status == 0:
-                                    print(args.success_token, flush=True)
-                                    if settle_until is None:
-                                        settle_until = time.monotonic() + 2.0
-                        elif status == 0 or qmp_error:
-                            pass
-                        elif args.failure_token in text:
-                            status = 1
-                            reason = f"failure token {args.failure_token!r} observed"
-                        elif args.success_token in text:
-                            status = 0
-                            reason = f"success token {args.success_token!r} observed"
-                            settle_until = time.monotonic() + 2.0
-
-                if args.completion == "host" and host_done.is_set() and host_result:
-                    status, host_reason = host_result[0]
-                    reason = host_reason
-                    if status == 0 and settle_until is None:
-                        print(args.success_token, flush=True)
-                        settle_until = time.monotonic() + 2.0
-
-                now = time.monotonic()
-                if now >= deadline:
-                    if status != 0:
-                        reason = f"timed out after {args.timeout:g}s"
-                    break
-                if settle_until is not None and now >= settle_until:
-                    break
-                if status == 1 and reason != "QEMU exited before the success token":
-                    break
-                if process.poll() is not None:
-                    if status != 0:
-                        reason = f"QEMU exited with status {process.returncode} before the success token"
-                    break
-                time.sleep(0.1)
+            allow_panic = args.scenario.startswith("panic-")
+            status, reason = monitor_smoke_process(
+                process,
+                log_path,
+                args.timeout,
+                args.success_token,
+                args.failure_token,
+                completion=args.completion,
+                ready_token=args.ready_token,
+                allow_panic=allow_panic,
+                on_ready=handle_ready if args.ready_token else None,
+                host_done=host_done,
+                host_result=host_result,
+            )
         finally:
             stop_process(process, monitor_path)
             if host_thread is not None and host_thread.is_alive():

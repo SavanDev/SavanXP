@@ -374,7 +374,7 @@ static void sx_audio_mixer_render(
             }
             sample_index = (uint32_t)sample_index_wide;
 
-            sample_value = ((int)voice->samples[sample_index] - 128) << 8;
+            sample_value = ((int)voice->samples[sample_index] - 128) * 256;
             mixed_left += (sample_value * voice->left_gain) / 127;
             mixed_right += (sample_value * voice->right_gain) / 127;
             if (voice->position_fixed > UINT64_MAX - voice->step_fixed)

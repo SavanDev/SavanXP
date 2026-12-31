@@ -46,6 +46,7 @@ int main(void) {
 
     if (!fetch_local_ip(&local_ip)) {
         puts_err("udptest: unable to query local ip\n");
+        puts_out("UDP SMOKE FAIL\n");
         return 1;
     }
 
@@ -59,6 +60,7 @@ int main(void) {
         if (tx_fd >= 0) {
             savanxp_close((int)tx_fd);
         }
+        puts_out("UDP SMOKE FAIL\n");
         return 1;
     }
 
@@ -69,6 +71,7 @@ int main(void) {
         eprintf("udptest: bind failed (%s)\n", result_error_string(status));
         savanxp_close((int)rx_fd);
         savanxp_close((int)tx_fd);
+        puts_out("UDP SMOKE FAIL\n");
         return 1;
     }
 
@@ -78,6 +81,7 @@ int main(void) {
         eprintf("udptest: sendto failed (%s)\n", result_error_string(status));
         savanxp_close((int)rx_fd);
         savanxp_close((int)tx_fd);
+        puts_out("UDP SMOKE FAIL\n");
         return 1;
     }
 
@@ -88,6 +92,7 @@ int main(void) {
         eprintf("udptest: recvfrom failed (%s)\n", result_error_string(status));
         savanxp_close((int)rx_fd);
         savanxp_close((int)tx_fd);
+        puts_out("UDP SMOKE FAIL\n");
         return 1;
     }
 
@@ -98,5 +103,6 @@ int main(void) {
 
     savanxp_close((int)rx_fd);
     savanxp_close((int)tx_fd);
+    puts_out("UDP SMOKE PASS\n");
     return 0;
 }

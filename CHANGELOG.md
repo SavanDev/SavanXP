@@ -159,6 +159,9 @@ changes not released yet; each released version has its own file in
 
 ### Changed
 
+- **Host C/C++ tests enable ASan+UBSan and `-UNDEBUG`, and `./build.sh test` runs CTest in parallel:** catches
+  leaks, UAF, OOB and UB across `savanxp_tests` (`spinlock-concurrency-test` stays on TSan); `fdtest` now runs inside
+  `smoke`, and `udp-smoke` exercises `udptest`.
 - **SxFS v3 truncating rewrites commit once and file copies commit 16× less often (SMP phase 5.1):**
   `sxfs3_replace()` (`libsxfs3`, wired into `kernel/sxfs3.cpp:write()`) folds truncate + write into one atomic
   transaction (2 flushes instead of 4), and `FILE_COPY_BUFFER_SIZE` + `kFileWriteChunk` are raised to 256 KiB
@@ -204,6 +207,12 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **`tools/run_smoke.py` no longer ignores post-PASS failures during the settle window:** failure tokens, unexpected
+  kernel panics (outside `panic-*` scenarios) and non-zero QEMU exits after the success token now fail the scenario
+  (`run-smoke-verdict-test`).
+- **Undefined behavior caught by UBSan in console tab-completion and the POSIX audio mixer:** `system/console/complete.c`
+  parenthesizes `typed + (slash + 1)` so `slash == -1` does not form `typed[-1]`, and `audio.c` replaces a negative
+  signed left shift with `* 256`.
 - **Self-reaping processes no longer free their active kernel stack or live `%cr3` PML4 while still executing on them:**
   `release_process_resources()` retires the active stack until the core switches away and `vm::destroy_address_space()`
   loads the kernel PML4 first, preventing concurrent BKL-free allocations from zeroing a live stack (`smp-stress` phase 13).

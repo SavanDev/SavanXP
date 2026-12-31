@@ -108,7 +108,7 @@ int main() {
         sx_wav_release(&wav);
     }
     {
-        /* Basura: falla limpio sin colgar ni ensuciar la salida. */
+        /* Junk input: fails cleanly without hanging or corrupting output. */
         const unsigned char junk[] = {'N', 'O', 'P', 'E'};
         struct sx_wav wav = {};
         wav.samples = (unsigned char*)0x1;
@@ -118,6 +118,7 @@ int main() {
         sx_wav_release(&wav);
     }
 
-    printf(g_failures == 0 ? "CCLESTE WAV TEST PASS\n" : "CCLESTE WAV TEST FAIL\n");
+    printf(g_failures == 0 ? "CCLESTE WAV TEST PASS (%d checks)\n" : "CCLESTE WAV TEST FAIL (%d/%d failed)\n",
+           g_failures == 0 ? g_checks : g_failures, g_checks);
     return g_failures == 0 ? 0 : 1;
 }

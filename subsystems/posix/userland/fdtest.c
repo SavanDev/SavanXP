@@ -10,10 +10,16 @@ static int check_dup2_stdout(void) {
     }
 
     if (savanxp_dup2((int)file_fd, 1) < 0) {
+        savanxp_close((int)saved_stdout);
+        savanxp_close((int)file_fd);
+        (void)savanxp_unlink("/fdtest.txt");
         return 0;
     }
     puts_out("dup2 works\n");
     if (savanxp_dup2((int)saved_stdout, 1) < 0) {
+        savanxp_close((int)saved_stdout);
+        savanxp_close((int)file_fd);
+        (void)savanxp_unlink("/fdtest.txt");
         return 0;
     }
 
@@ -22,16 +28,19 @@ static int check_dup2_stdout(void) {
 
     read_fd = (int)savanxp_open("/fdtest.txt");
     if (read_fd < 0) {
+        (void)savanxp_unlink("/fdtest.txt");
         return 0;
     }
 
     memset(buffer, 0, sizeof(buffer));
     if (savanxp_read(read_fd, buffer, sizeof(buffer) - 1) <= 0) {
         savanxp_close(read_fd);
+        (void)savanxp_unlink("/fdtest.txt");
         return 0;
     }
 
     savanxp_close(read_fd);
+    (void)savanxp_unlink("/fdtest.txt");
     return strncmp(buffer, "dup2 works", 10) == 0;
 }
 

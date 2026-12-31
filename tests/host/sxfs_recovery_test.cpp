@@ -655,7 +655,16 @@ int main() {
     }
     g_pending_image = static_cast<uint8_t*>(malloc(kImageBytes));
     g_ctx = static_cast<sxfs_ctx*>(calloc(1, sizeof(sxfs_ctx)));
-    if (buffers[4] == nullptr || g_pending_image == nullptr || g_ctx == nullptr) {
+    if (buffers[0] == nullptr || buffers[1] == nullptr || buffers[2] == nullptr || buffers[3] == nullptr ||
+        buffers[4] == nullptr || g_pending_image == nullptr || g_ctx == nullptr) {
+        for (uint8_t*& buffer : buffers) {
+            free(buffer);
+            buffer = nullptr;
+        }
+        free(g_pending_image);
+        g_pending_image = nullptr;
+        free(g_ctx);
+        g_ctx = nullptr;
         printf("SxFS RECOVERY TEST FAIL: no memory\n");
         return 1;
     }
@@ -666,6 +675,15 @@ int main() {
     case_repair_finishes_committed_deletions(buffers[0]);
     case_repair_leaves_what_it_cannot_attribute(buffers[0], buffers[1]);
     case_large_directory_names(buffers[0]);
+
+    for (uint8_t*& buffer : buffers) {
+        free(buffer);
+        buffer = nullptr;
+    }
+    free(g_pending_image);
+    g_pending_image = nullptr;
+    free(g_ctx);
+    g_ctx = nullptr;
 
     printf("%s (%d checks, %d failures)\n", g_failures == 0 ? "SxFS RECOVERY TEST PASS" : "SxFS RECOVERY TEST FAIL",
            g_checks, g_failures);

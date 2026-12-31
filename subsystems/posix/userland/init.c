@@ -283,6 +283,7 @@ static int run_automation_spec(const char* spec) {
     const char* volume_argv[] = {"/bin/volume", "75", 0};
     const char* audiorecord_argv[] = {"/bin/audiotest", "--record", 0};
     const char* nettest_argv[] = {"/bin/nettest", 0};
+    const char* udptest_argv[] = {"/bin/udptest", 0};
     const char* tcptest_argv[] = {"/bin/tcptest", 0, 0};
     const char* ntptest_argv[] = {"/bin/ntptest", 0, 0};
     const char* dnstest_argv[] = {"/bin/dnstest", 0, 0};
@@ -505,6 +506,10 @@ static int run_automation_spec(const char* spec) {
         } else if (strcmp(spec, "netsmoke") == 0) {
             path = "/bin/nettest";
             argv = nettest_argv;
+            argc = 1;
+        } else if (strcmp(spec, "udpsmoke") == 0) {
+            path = "/bin/udptest";
+            argv = udptest_argv;
             argc = 1;
         } else if (strcmp(spec, "mediaplayer") == 0) {
             path = "/bin/mediaplayer";

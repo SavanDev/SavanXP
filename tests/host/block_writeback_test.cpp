@@ -159,7 +159,8 @@ bool part_write(void*, uint32_t lba, uint32_t count, const void* buffer) {
 bool part_flush(void*) {
     return block::flush(0);
 }
-const block::DeviceOps kPartitionOps = {&part_read, &part_write, &part_flush, /*deferred_writes=*/false};
+const block::DeviceOps kPartitionOps = {&part_read, &part_write, &part_flush, /*deferred_writes=*/false,
+                                          /*unlocked_reads=*/false, /*unlocked_writes=*/false};
 
 void enumerate() {
     (void)block::register_device(kDiskOps, &g_disk, kSectors, true, "disk");
@@ -167,7 +168,7 @@ void enumerate() {
     (void)block::register_device(kPartitionOps, nullptr, 1000, true, "diskp1");
 }
 
-const block::Driver kDriver = {"fake", 1, &enumerate};
+const block::Driver kDriver = {"fake", 1, &enumerate, /*report_health=*/nullptr, /*shutdown=*/nullptr};
 
 // Fresh disks and a fresh device table. The queue must already be empty: every
 // case ends with a sync.

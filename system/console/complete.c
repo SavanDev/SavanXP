@@ -196,7 +196,7 @@ int con_complete_begin(struct con_completion* completion, const char* line, int 
     if (typed_length - (slash + 1) >= CON_COMPLETE_NAME) {
         return 0;
     }
-    copy_text(completion->prefix, CON_COMPLETE_NAME, typed + slash + 1);
+    copy_text(completion->prefix, CON_COMPLETE_NAME, typed + (slash + 1));
     typed[slash + 1] = '\0';
     copy_text(completion->head, CON_COMPLETE_PATH, typed);
 

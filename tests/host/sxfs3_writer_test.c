@@ -662,7 +662,7 @@ static void read_back(struct world* w, const char* name) {
             uint8_t* data = xmalloc((size_t)o->size + 1);
             size_t got;
             CHECK(sxfs3_read(w->v, ino, 0, data, (size_t)o->size + 1, &got));
-            if (got != o->size || memcmp(data, o->data, (size_t)o->size) != 0) {
+            if (got != o->size || (o->size != 0 && memcmp(data, o->data, (size_t)o->size) != 0)) {
                 fail("%s: %s reads back wrong", name, w->m.names[i].path);
             }
             free(data);
@@ -670,7 +670,7 @@ static void read_back(struct world* w, const char* name) {
             char target[SXFS3_MAX_SYMLINK_TARGET];
             size_t length;
             CHECK(sxfs3_readlink(w->v, ino, target, sizeof(target), &length));
-            if (length != o->size || memcmp(target, o->data, length) != 0) {
+            if (length != o->size || (length != 0 && memcmp(target, o->data, length) != 0)) {
                 fail("%s: %s's target reads back wrong", name, w->m.names[i].path);
             }
         }

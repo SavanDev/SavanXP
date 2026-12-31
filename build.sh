@@ -577,7 +577,8 @@ build_target() {
 run_ctest() {
     local label=$1 log=$2
     shift 2
-    run_step ctest "$label" "$log" ctest --test-dir "$BUILD_DIR" --output-on-failure "$@"
+    local ctest_jobs=${JOBS:-$(nproc 2>/dev/null || echo 4)}
+    run_step ctest "$label" "$log" ctest --test-dir "$BUILD_DIR" --output-on-failure --parallel "$ctest_jobs" "$@"
 }
 
 case "$COMMAND" in

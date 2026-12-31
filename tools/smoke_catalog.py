@@ -845,6 +845,12 @@ SCENARIOS: dict[str, Scenario] = {
         "NET SMOKE FAIL",
         "User-network ICMP and ARP self-test",
     ),
+    "udp-smoke": _qemu_scenario(
+        "udpsmoke",
+        "UDP SMOKE PASS",
+        "UDP SMOKE FAIL",
+        "Local UDP socket bind/sendto/recvfrom self-test",
+    ),
     "rndis-smoke": _qemu_scenario(
         "netsmoke", "NET SMOKE PASS", "NET SMOKE FAIL",
         "USB RNDIS on xHCI obtains a DHCP lease and exchanges ARP and ICMP",

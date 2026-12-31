@@ -458,10 +458,12 @@ int main(void) {
      * create/write/rm/update dejan el bitmap y los extents fuera de sincronia,
      * aqui se ve. */
     const char* fscheck_argv[] = {"/bin/fscheck", 0};
+    const char* fdtest_argv[] = {"/bin/fdtest", 0};
 
     puts_out("SMOKE START\n");
 
     if (!file_exists("/bin/forktest") ||
+        !file_exists("/bin/fdtest") ||
         !file_exists("/bin/vforktest") ||
         !file_exists("/bin/smptest") ||
         !file_exists("/bin/polltest") ||
@@ -507,6 +509,7 @@ int main(void) {
     }
 
     if (!run_and_expect("/bin/forktest", forktest_argv, 1, 0) ||
+        !run_and_expect("/bin/fdtest", fdtest_argv, 1, 0) ||
         /* vfork lends the space; with threads it copies (USER_ADDRESS_SPACE.md). */
         !run_and_expect("/bin/vforktest", vforktest_argv, 1, 0) ||
         /* cwd, herencia por fork y conservacion por exec (isolation slice B). */
