@@ -99,6 +99,126 @@ static int devices_list_the_machine(void) {
     return 1;
 }
 
+/* Verifies that repeated anonymous sections, file opens, and forked child
+ * processes leaving mappings open reclaim pages, sections, and process slots
+ * without leaking. */
+static int validate_resource_reclamation(void) {
+    static const unsigned long kParentBytes = 2u * 1024u * 1024u;
+    static const unsigned long kChildBytes = 1u * 1024u * 1024u;
+    static const uint64_t kMemSlackBytes = 256u * 1024u;
+    static const int kRounds = 8;
+    struct savanxp_system_info before;
+    struct savanxp_system_info after;
+    int round;
+
+    /* Warm up once before capturing the baseline. */
+    {
+        long sec = section_create(kChildBytes, SAVANXP_SECTION_READ | SAVANXP_SECTION_WRITE);
+        if (sec >= 0) {
+            volatile unsigned char* view =
+                (volatile unsigned char*)map_view((int)sec, SAVANXP_SECTION_READ | SAVANXP_SECTION_WRITE);
+            if (view != 0) {
+                for (unsigned long off = 0; off < kChildBytes; off += 4096u) {
+                    view[off] = 0x5au;
+                }
+                (void)unmap_view((void*)view);
+            }
+            (void)savanxp_close((int)sec);
+        }
+        long pid = savanxp_fork();
+        if (pid == 0) {
+            long csec = section_create(kChildBytes, SAVANXP_SECTION_READ | SAVANXP_SECTION_WRITE);
+            if (csec >= 0) {
+                volatile unsigned char* cview =
+                    (volatile unsigned char*)map_view((int)csec, SAVANXP_SECTION_READ | SAVANXP_SECTION_WRITE);
+                if (cview != 0) {
+                    for (unsigned long off = 0; off < kChildBytes; off += 4096u) {
+                        cview[off] = 0xa5u;
+                    }
+                }
+            }
+            exit(0);
+        }
+        if (pid > 0) {
+            int status = -1;
+            (void)savanxp_waitpid((int)pid, &status);
+        }
+    }
+
+    if (system_info(&before) != 0) {
+        puts_out("SMOKE FAIL system_info before reclamation check\n");
+        return 0;
+    }
+
+    for (round = 0; round < kRounds; ++round) {
+        long sec = section_create(kParentBytes, SAVANXP_SECTION_READ | SAVANXP_SECTION_WRITE);
+        volatile unsigned char* view;
+        long pid;
+        int status = -1;
+        if (sec < 0) {
+            printf("SMOKE FAIL section_create round=%d\n", round);
+            return 0;
+        }
+        view = (volatile unsigned char*)map_view((int)sec, SAVANXP_SECTION_READ | SAVANXP_SECTION_WRITE);
+        if (view == 0 || (long)view < 0) {
+            (void)savanxp_close((int)sec);
+            printf("SMOKE FAIL map_view round=%d\n", round);
+            return 0;
+        }
+        for (unsigned long off = 0; off < kParentBytes; off += 4096u) {
+            view[off] = (unsigned char)(round + 1);
+        }
+        if (unmap_view((void*)view) != 0 || savanxp_close((int)sec) != 0) {
+            printf("SMOKE FAIL unmap/close round=%d\n", round);
+            return 0;
+        }
+
+        pid = savanxp_fork();
+        if (pid < 0) {
+            printf("SMOKE FAIL fork round=%d\n", round);
+            return 0;
+        }
+        if (pid == 0) {
+            /* Deliberately exit without unmapping/closing so exit teardown reclaims. */
+            long csec = section_create(kChildBytes, SAVANXP_SECTION_READ | SAVANXP_SECTION_WRITE);
+            if (csec < 0) exit(1);
+            volatile unsigned char* cview =
+                (volatile unsigned char*)map_view((int)csec, SAVANXP_SECTION_READ | SAVANXP_SECTION_WRITE);
+            if (cview == 0 || (long)cview < 0) exit(2);
+            for (unsigned long off = 0; off < kChildBytes; off += 4096u) {
+                cview[off] = (unsigned char)(0x80 + round);
+            }
+            exit(0);
+        }
+        if (savanxp_waitpid((int)pid, &status) < 0 || status != 0) {
+            printf("SMOKE FAIL reclaim child status=%d round=%d\n", status, round);
+            return 0;
+        }
+    }
+
+    if (system_info(&after) != 0) {
+        puts_out("SMOKE FAIL system_info after reclamation check\n");
+        return 0;
+    }
+
+    printf("smoke: reclaim mem_before=%llu mem_after=%llu sections=%u->%u file_sections=%u->%u procs=%u->%u\n",
+           (unsigned long long)before.memory_free_bytes,
+           (unsigned long long)after.memory_free_bytes,
+           before.sections_live, after.sections_live,
+           before.file_sections_live, after.file_sections_live,
+           before.process_count, after.process_count);
+
+    if (after.sections_live != before.sections_live ||
+        after.file_sections_live != before.file_sections_live ||
+        after.process_count != before.process_count ||
+        after.memory_free_bytes + kMemSlackBytes < before.memory_free_bytes) {
+        puts_out("SMOKE FAIL resource reclamation leak detected\n");
+        return 0;
+    }
+    puts_out("smoke: ok resource_reclamation\n");
+    return 1;
+}
+
 static int run_and_expect(const char* path, const char* const* argv, int argc, int expected_status) {
     int status = -1;
     long pid = spawn(path, argv, argc);
@@ -588,6 +708,7 @@ int main(void) {
         !run_and_expect("/bin/imagetest", imagetest_disk_argv, 1, 0) ||
         !run_and_expect("/bin/gputest", gputest_argv, 2, 0) ||
         !run_and_expect("/bin/audiotest", audiotest_argv, 2, 0) ||
+        !validate_resource_reclamation() ||
         !run_and_expect("/bin/fscheck", fscheck_argv, 0, 0)) {
         puts_out("SMOKE FAIL\n");
         return 1;

@@ -390,7 +390,9 @@ QEMU and OVMF) and the packages are the same `pacman` list as in
 2. `./build.sh test`, the whole host suite;
 3. `./tools/verify_doom_persistence.sh` with its deterministic WAD fixture, so
    the `build/disk.img` persistence rule is checked on every push;
-4. the `smoke`, `native-test`, `windowd-smoke` and `sxgui-smoke` QEMU scenarios.
+4. the `smoke`, `native-test`, `windowd-smoke`, `sxgui-smoke`, `net-smoke`,
+   `udp-smoke`, `power-smoke`, `sxfs3-smoke`, `win32-hello` and `linux-hello`
+   QEMU scenarios.
 
 The smokes run under TCG: the container has no `/dev/kvm`, and TCG is the
 portable path the harness is designed around. When a step fails,

@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Guest resource-reclamation checks in `smoke` and `nativetest`:** repeat anonymous/file sections, events, pipes,
+  ports, and exited/killed child processes, asserting live sections, file sections, process counts, open handles, and
+  free RAM return cleanly within a 256 KiB slack.
 - **Host tests for kernel objects, Azalia adapter, dynamic loader and POSIX runtime (`object-table-test`,
   `azalia-adapter-test`, `ldso-test`, `posix-runtime-test`):** closes `AZ-7`/`A-4` and covers pool exhaustion,
   refcounting, `submit`/`poll` rollbacks, `DT_HASH`/`DT_GNU_HASH` relocations, `sx_malloc` arenas, `setvbuf` and `fflush(NULL)`.
@@ -168,6 +171,9 @@ changes not released yet; each released version has its own file in
 
 ### Changed
 
+- **Stage 1 CI (`.github/workflows/ci.yml`) adds `net-smoke`, `udp-smoke`, `power-smoke`, `sxfs3-smoke`,
+  `win32-hello`, and `linux-hello`:** covers networking, power-off/writeback, SxFS v3, Win32, and Linux on every push
+  (~8m 35s added under TCG).
 - **Host C/C++ tests enable ASan+UBSan and `-UNDEBUG`, and `./build.sh test` runs CTest in parallel:** catches
   leaks, UAF, OOB and UB across `savanxp_tests` (`spinlock-concurrency-test` stays on TSan); `fdtest` now runs inside
   `smoke`, and `udp-smoke` exercises `udptest`.

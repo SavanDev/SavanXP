@@ -6199,6 +6199,203 @@ static void test_pty_allocation(void) {
     check(wrong == -SAVANXP_EINVAL);
 }
 
+static void leak_append_text(char* buf, size_t cap, size_t* pos, const char* text) {
+    while (*text != '\0' && *pos + 1 < cap) {
+        buf[(*pos)++] = *text++;
+    }
+    buf[*pos] = '\0';
+}
+
+static void leak_append_u64(char* buf, size_t cap, size_t* pos, uint64_t value) {
+    char tmp[24];
+    size_t n = 0;
+    if (value == 0) {
+        tmp[n++] = '0';
+    } else {
+        while (value > 0 && n < sizeof(tmp)) {
+            tmp[n++] = (char)('0' + (value % 10u));
+            value /= 10u;
+        }
+    }
+    while (n > 0 && *pos + 1 < cap) {
+        buf[(*pos)++] = tmp[--n];
+    }
+    buf[*pos] = '\0';
+}
+
+/* Reclaims handles, views, anonymous/file sections, ports, and exited/killed
+ * child processes across repeated rounds so leaks surface immediately. */
+static void test_resource_reclamation(uint32_t self_pid) {
+    static const uint64_t kAnonBytes = 2u * 1024u * 1024u;
+    static const uint64_t kMemSlackBytes = 256u * 1024u;
+    static const int kRounds = 8;
+    struct savanxp_system_info before_sys;
+    struct savanxp_system_info after_sys;
+    struct sxn_process_query before_self;
+    struct sxn_process_query after_self;
+    char* exit_args[] = {"/bin/nativetest.sxe", "leak-child-exit"};
+    char* kill_args[] = {"/bin/nativetest.sxe", "leak-child-kill"};
+    struct timespec nap = {0, 10000000L};
+
+    /* One warm-up round so lazy kernel allocator/cache growth settles. */
+    {
+        const long sec = sxn_section_create(1u << 20, SXN_SECTION_READ | SXN_SECTION_WRITE);
+        const long view = sec >= 0 ? sxn_map_view(sec, SXN_SECTION_READ | SXN_SECTION_WRITE) : -1;
+        if (view > 0) {
+            volatile uint8_t* p = (volatile uint8_t*)(uintptr_t)view;
+            for (uint64_t off = 0; off < (1u << 20); off += 4096u) {
+                p[off] = 0x5au;
+            }
+            (void)sxn_unmap_view((uint64_t)view);
+        }
+        if (sec >= 0) (void)sxn_close(sec);
+        const long f = sxn_open_file("/system/native-file-test.txt", SXN_FILE_READ);
+        if (f >= 0) {
+            const long fsec = sxn_section_open_range(f, 0, 0, SXN_SECTION_READ);
+            if (fsec >= 0) (void)sxn_close(fsec);
+            (void)sxn_close(f);
+        }
+        const long ev = sxn_event_create(0);
+        if (ev >= 0) (void)sxn_close(ev);
+        int32_t pfds[2] = {-1, -1};
+        if (sxn_pipe_create(pfds) == 0) {
+            (void)sxn_close(pfds[0]);
+            (void)sxn_close(pfds[1]);
+        }
+        const long port = sxn_port_create("nativetest-leak-port");
+        if (port >= 0) (void)sxn_close(port);
+        const long kid = sxn_spawn("/bin/nativetest.sxe", exit_args, 2);
+        if (kid > 0) {
+            int status = -1;
+            (void)sxn_waitpid(kid, &status);
+        }
+    }
+
+    check(sxn_system_info(&before_sys) == 0);
+    check(sxn_process_query(self_pid, &before_self) == 0);
+
+    for (int round = 0; round < kRounds; ++round) {
+        const long sec = sxn_section_create(kAnonBytes, SXN_SECTION_READ | SXN_SECTION_WRITE);
+        check(sec >= 0);
+        if (sec >= 0) {
+            const long view = sxn_map_view(sec, SXN_SECTION_READ | SXN_SECTION_WRITE);
+            check(view > 0);
+            if (view > 0) {
+                volatile uint8_t* p = (volatile uint8_t*)(uintptr_t)view;
+                for (uint64_t off = 0; off < kAnonBytes; off += 4096u) {
+                    p[off] = (uint8_t)(round + 1);
+                }
+                check(sxn_unmap_view((uint64_t)view) == 0);
+            }
+            check(sxn_close(sec) == 0);
+        }
+
+        const long f = sxn_open_file("/system/native-file-test.txt", SXN_FILE_READ);
+        check(f >= 0);
+        if (f >= 0) {
+            const long fsec = sxn_section_open_range(f, 0, 0, SXN_SECTION_READ);
+            check(fsec >= 0);
+            if (fsec >= 0) {
+                const long view = sxn_map_view(fsec, SXN_SECTION_READ);
+                check(view > 0);
+                if (view > 0) {
+                    volatile const uint8_t* p = (volatile const uint8_t*)(uintptr_t)view;
+                    (void)p[0];
+                    check(sxn_unmap_view((uint64_t)view) == 0);
+                }
+                check(sxn_close(fsec) == 0);
+            }
+            check(sxn_close(f) == 0);
+        }
+
+        const long ev = sxn_event_create(0);
+        check(ev >= 0);
+        if (ev >= 0) {
+            check(sxn_event_set(ev) == 0);
+            check(sxn_wait_one(ev, 0) == 0);
+            check(sxn_close(ev) == 0);
+        }
+
+        int32_t pfds[2] = {-1, -1};
+        check(sxn_pipe_create(pfds) == 0);
+        if (pfds[0] >= 0 && pfds[1] >= 0) {
+            uint8_t msg[4] = {1, 2, 3, (uint8_t)round};
+            uint8_t got[4] = {0, 0, 0, 0};
+            check(sxn_write(pfds[1], msg, sizeof(msg)) == (long)sizeof(msg));
+            check(sxn_read(pfds[0], got, sizeof(got)) == (long)sizeof(got));
+            check(sxn_close(pfds[0]) == 0);
+            check(sxn_close(pfds[1]) == 0);
+        }
+
+        const long port = sxn_port_create("nativetest-leak-port");
+        check(port >= 0);
+        if (port >= 0) {
+            check(sxn_close(port) == 0);
+        }
+
+        const long exit_kid = sxn_spawn("/bin/nativetest.sxe", exit_args, 2);
+        check(exit_kid > 0);
+        if (exit_kid > 0) {
+            int status = -1;
+            check(sxn_waitpid(exit_kid, &status) == exit_kid && status == 0);
+        }
+
+        const long kill_kid = sxn_spawn("/bin/nativetest.sxe", kill_args, 2);
+        check(kill_kid > 0);
+        if (kill_kid > 0) {
+            int ready = 0;
+            for (int attempt = 0; attempt < 200; ++attempt) {
+                const long probe = sxn_port_create("nativetest-leak-ready");
+                if (probe == -SAVANXP_EEXIST) {
+                    ready = 1;
+                    break;
+                }
+                if (probe >= 0) {
+                    (void)sxn_close(probe);
+                }
+                (void)nanosleep(&nap, 0);
+            }
+            check(ready);
+            int status = -1;
+            check(sxn_terminate(kill_kid, 77) == 0);
+            check(sxn_waitpid(kill_kid, &status) == kill_kid && status == 77);
+        }
+    }
+
+    check(sxn_system_info(&after_sys) == 0);
+    check(sxn_process_query(self_pid, &after_self) == 0);
+
+    {
+        char line[192];
+        size_t pos = 0;
+        line[0] = '\0';
+        leak_append_text(line, sizeof(line), &pos, "nativetest: reclaim mem_before=");
+        leak_append_u64(line, sizeof(line), &pos, before_sys.memory_free_bytes);
+        leak_append_text(line, sizeof(line), &pos, " mem_after=");
+        leak_append_u64(line, sizeof(line), &pos, after_sys.memory_free_bytes);
+        leak_append_text(line, sizeof(line), &pos, " sections=");
+        leak_append_u64(line, sizeof(line), &pos, before_sys.sections_live);
+        leak_append_text(line, sizeof(line), &pos, "->");
+        leak_append_u64(line, sizeof(line), &pos, after_sys.sections_live);
+        leak_append_text(line, sizeof(line), &pos, " procs=");
+        leak_append_u64(line, sizeof(line), &pos, before_sys.process_count);
+        leak_append_text(line, sizeof(line), &pos, "->");
+        leak_append_u64(line, sizeof(line), &pos, after_sys.process_count);
+        leak_append_text(line, sizeof(line), &pos, " handles=");
+        leak_append_u64(line, sizeof(line), &pos, before_self.handle_count);
+        leak_append_text(line, sizeof(line), &pos, "->");
+        leak_append_u64(line, sizeof(line), &pos, after_self.handle_count);
+        (void)sxn_log(line);
+    }
+
+    check(after_self.handle_count == before_self.handle_count);
+    check(after_sys.sections_live == before_sys.sections_live);
+    check(after_sys.file_sections_live == before_sys.file_sections_live);
+    check(after_sys.process_count == before_sys.process_count);
+    check(after_sys.memory_free_bytes + kMemSlackBytes >= before_sys.memory_free_bytes);
+    check(sxn_log("nativetest: resource reclamation done") == 0);
+}
+
 int main(int argc, char** argv) {
     struct sxn_native_info info;
     struct sxn_native_info raw;
@@ -6362,6 +6559,46 @@ int main(int argc, char** argv) {
                 (void)sxn_read(fh, buf, sizeof(buf));
                 (void)sxn_close(fh);
             }
+        }
+    }
+    if (argc > 1 && streq(argv[1], "leak-child-exit")) {
+        /* Deliberately leave every handle, view, and section open so exit()
+         * teardown must reclaim all of them. */
+        const long file = sxn_open_file("/system/native-file-test.txt", SXN_FILE_READ);
+        const long sec = sxn_section_create(1u << 20, SXN_SECTION_READ | SXN_SECTION_WRITE);
+        const long view = sec >= 0 ? sxn_map_view(sec, SXN_SECTION_READ | SXN_SECTION_WRITE) : -1;
+        if (view > 0) {
+            volatile uint8_t* p = (volatile uint8_t*)(uintptr_t)view;
+            for (uint64_t off = 0; off < (1u << 20); off += 4096u) {
+                p[off] = 0xa5u;
+            }
+        }
+        if (file >= 0) {
+            (void)sxn_section_open_range(file, 0, 0, SXN_SECTION_READ);
+        }
+        (void)sxn_event_create(0);
+        int32_t pfds[2] = {-1, -1};
+        (void)sxn_pipe_create(pfds);
+        sxn_exit(0);
+    }
+    if (argc > 1 && streq(argv[1], "leak-child-kill")) {
+        /* Allocate resources, advertise readiness through a named port, and
+         * wait to be terminated so kill teardown must reclaim everything. */
+        const long sec = sxn_section_create(1u << 20, SXN_SECTION_READ | SXN_SECTION_WRITE);
+        const long view = sec >= 0 ? sxn_map_view(sec, SXN_SECTION_READ | SXN_SECTION_WRITE) : -1;
+        if (view > 0) {
+            volatile uint8_t* p = (volatile uint8_t*)(uintptr_t)view;
+            for (uint64_t off = 0; off < (1u << 20); off += 4096u) {
+                p[off] = 0x3cu;
+            }
+        }
+        (void)sxn_event_create(0);
+        int32_t pfds[2] = {-1, -1};
+        (void)sxn_pipe_create(pfds);
+        (void)sxn_port_create("nativetest-leak-ready");
+        struct timespec nap = {0, 50000000L};
+        for (;;) {
+            (void)nanosleep(&nap, 0);
         }
     }
     if (argc > 1 && streq(argv[1], "log-other")) {
@@ -7556,6 +7793,7 @@ int main(int argc, char** argv) {
         check(post_kill_opens == 40);
     }
 
+    test_resource_reclamation(info.pid);
     sxn_exit(g_failures == 0 ? 0 : 1);
     __builtin_unreachable();
 }

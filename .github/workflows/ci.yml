@@ -60,6 +60,24 @@ jobs:
       - name: Smoke - SxGUI drawing
         run: ./build.sh smoke sxgui-smoke
 
+      - name: Smoke - networking (ICMP/ARP)
+        run: ./build.sh smoke net-smoke
+
+      - name: Smoke - UDP loopback
+        run: ./build.sh smoke udp-smoke
+
+      - name: Smoke - power-off and clean remount
+        run: ./build.sh smoke power-smoke
+
+      - name: Smoke - SxFS v3 filesystem
+        run: ./build.sh smoke sxfs3-smoke
+
+      - name: Smoke - Win32 PE32 fixtures
+        run: ./build.sh smoke win32-hello
+
+      - name: Smoke - Linux ELF fixtures
+        run: ./build.sh smoke linux-hello
+
       - name: Upload smoke logs
         if: failure()
         uses: actions/upload-artifact@v7

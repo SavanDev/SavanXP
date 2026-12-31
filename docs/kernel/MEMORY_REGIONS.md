@@ -173,4 +173,11 @@ about 100 MiB in one download.
 - **Placement randomization**: regions are placed from `kRegionBase` up, the
   same addresses on every run.
 - **Freeing empty page tables**: a table left empty by an unmap stays until
-  the space goes. The next region in the range reuses it.
+  the space goes. The next region in the range reuses it. For section views,
+  `choose_section_view_base()` (`kernel/vmm.cpp`) advances `next_section_base`
+  monotonically until wraparound, so repeated `map_view`/`unmap_view` cycles in
+  one long-lived process retain one 4 KiB PT page per new 2 MiB VA slot until
+  the `VmSpace` is destroyed (measured as -32 KiB across 8 x 2 MiB rounds in
+  `smoke` and `nativetest`, with 0 bytes leaked across child exits/kills).
+  Freeing empty page tables on unmap or reusing freed view slots is left as a
+  separate follow-up.
