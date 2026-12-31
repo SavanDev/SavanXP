@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Host parser tests for ELF64, USB HID and the network stack (`elf-loader-test`, `hid-report-test`,
+  `net-parser-test`):** cover malformed headers/segments/descriptors/frames, TCP sequence wraparound, DHCP bounds, and
+  zero-leak page/socket reclamation under ASan+UBSan.
 - **Host unit tests for the kernel heap and byte-range file locks (`heap-test`, `file-lock-test`):** cover
   alignment, bidirectional coalescing, arena zero-leak release, invalid-free panics, POSIX/SUN lock policies, FIFO
   waiter grants, `EDEADLK` cycles, table exhaustion and atomic split refusal under ASan+UBSan.
@@ -210,6 +213,8 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **Integer wrap-around guards in `kernel/elf.cpp`:** native `PT_INTERP` bounds use `range_within()`, and `PT_PHDR`
+  and `ET_DYN` entry-point checks reject `uint64_t` overflow when adding `load_bias` (`elf-loader-test`).
 - **Integer overflow and overlapping memory-map counting bugs in `kernel/heap.cpp` and `kernel/physical_memory.cpp`:**
   overflow-checked alignment/arena/page-count arithmetic prevents wrap-around allocations, and `total_page_count()` sums
   merged regions so overlapping firmware entries are not double-counted (`heap-test`, `physical-memory-test`).

@@ -521,8 +521,10 @@ static bool load_image(
             return false;
         }
         if (program.type == kProgramHeaderTable) {
-            program_headers_address = program.virtual_address + load_bias;
-            has_program_header_entry = true;
+            if (program.virtual_address <= ~uint64_t(0) - load_bias) {
+                program_headers_address = program.virtual_address + load_bias;
+                has_program_header_entry = true;
+            }
             continue;
         }
         if (program.type == kProgramInterp) {
@@ -536,7 +538,7 @@ static bool load_image(
             }
             if (interpreter_path_length == 0 && program.file_size > 0 &&
                 program.file_size <= kMaxInterpreterPath &&
-                program.offset + program.file_size <= size) {
+                range_within(program.offset, program.file_size, size)) {
                 char candidate[kMaxInterpreterPath];
                 if (read_image(context, program.offset, candidate, static_cast<size_t>(program.file_size))) {
                     const uint64_t limit = program.file_size;
@@ -633,8 +635,9 @@ static bool load_image(
             }
         }
 
-        if (executable && header.entry + load_bias >= vaddr &&
-            header.entry + load_bias < vaddr + program.file_size) {
+        const uint64_t entry = header.entry + load_bias;
+        if (executable && entry >= header.entry && entry >= vaddr &&
+            entry < vaddr + program.file_size) {
             entry_is_executable = true;
         }
         if (!has_program_header_entry && program.offset <= header.program_header_offset &&
