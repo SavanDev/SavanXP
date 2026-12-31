@@ -152,7 +152,10 @@ void initialize(const boot::BootInfo& boot_info) {
 
     for (size_t index = 0; index < boot_info.memory_map_entries; ++index) {
         const boot::MemoryRegion& entry = boot_info.memory_map[index];
-        if (entry.type != boot::MemoryRegionType::usable) {
+        if (entry.type != boot::MemoryRegionType::usable ||
+            entry.length == 0 ||
+            entry.base > ~uint64_t(0) - entry.length ||
+            entry.base > ~uint64_t(0) - (kPageSize - 1)) {
             continue;
         }
 
@@ -168,7 +171,12 @@ void initialize(const boot::BootInfo& boot_info) {
             reset_state();
             return;
         }
-        g_total_pages += (end - start) / kPageSize;
+    }
+
+    // Sum after merging so overlapping usable firmware entries are never double-counted.
+    g_total_pages = 0;
+    for (size_t index = 0; index < g_region_count; ++index) {
+        g_total_pages += (g_regions[index].end - g_regions[index].base) / kPageSize;
     }
 
     g_ready = g_region_count != 0 && g_total_pages != 0;
@@ -189,7 +197,7 @@ bool allocate_contiguous_pages(uint64_t page_count, PageAllocation& allocation) 
 // Regions are sorted by address and each allocation is carved from the bottom
 // of the first that fits, so this hands out the lowest free run.
 bool allocate_contiguous_pages_below(uint64_t page_count, uint64_t limit, PageAllocation& allocation) {
-    if (!g_ready || page_count == 0) {
+    if (!g_ready || page_count == 0 || page_count > ~uint64_t(0) / kPageSize || limit < kPageSize) {
         return false;
     }
 
@@ -197,7 +205,7 @@ bool allocate_contiguous_pages_below(uint64_t page_count, uint64_t limit, PageAl
     sync::ScopedInterruptsOffLock guard(g_lock);
     // A single page comes from the spilled ones first, which only a single
     // page can use, leaving the runs for contiguous requests.
-    if (page_count == 1 && g_spill_head != 0 && g_spill_head + kPageSize <= limit) {
+    if (page_count == 1 && g_spill_head != 0 && g_spill_head <= limit - kPageSize) {
         const uint64_t physical = g_spill_head;
         g_spill_head = *reinterpret_cast<const uint64_t*>(physical + g_hhdm_offset);
         --g_spill_count;
@@ -208,7 +216,7 @@ bool allocate_contiguous_pages_below(uint64_t page_count, uint64_t limit, PageAl
     }
     for (size_t index = 0; index < g_region_count; ++index) {
         FreeRegion& region = g_regions[index];
-        if (region.base >= limit || region.base + byte_count > limit) {
+        if (region.base >= limit || byte_count > limit - region.base) {
             break;
         }
         if ((region.end - region.base) < byte_count) {
@@ -229,14 +237,12 @@ bool allocate_contiguous_pages_below(uint64_t page_count, uint64_t limit, PageAl
 }
 
 bool free_pages(uint64_t physical_address, uint64_t page_count) {
-    if (!g_ready || page_count == 0 || (physical_address & (kPageSize - 1)) != 0) {
+    if (!g_ready || page_count == 0 || (physical_address & (kPageSize - 1)) != 0 ||
+        page_count > (~uint64_t(0) - physical_address) / kPageSize) {
         return false;
     }
 
     const uint64_t byte_count = page_count * kPageSize;
-    if (byte_count == 0) {
-        return false;
-    }
     sync::ScopedInterruptsOffLock guard(g_lock);
     // A full table of runs (memory freed in scattered pages) never loses a
     // page: each goes on the spill list instead.

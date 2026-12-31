@@ -8,6 +8,9 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Host unit tests for the kernel heap and byte-range file locks (`heap-test`, `file-lock-test`):** cover
+  alignment, bidirectional coalescing, arena zero-leak release, invalid-free panics, POSIX/SUN lock policies, FIFO
+  waiter grants, `EDEADLK` cycles, table exhaustion and atomic split refusal under ASan+UBSan.
 - **Web Viewer content-process isolation and default-on scripting (E8):** HTML parsing, libdom, libcss, layout and
   QuickJS-ng now run in a per-window `/system/webview_content.sxe` process communicating with `/system/webview.sxe` over
   non-blocking pipes; crashes and 5-second hangs terminate only the content process and show a UI error page with Reload
@@ -207,6 +210,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **Integer overflow and overlapping memory-map counting bugs in `kernel/heap.cpp` and `kernel/physical_memory.cpp`:**
+  overflow-checked alignment/arena/page-count arithmetic prevents wrap-around allocations, and `total_page_count()` sums
+  merged regions so overlapping firmware entries are not double-counted (`heap-test`, `physical-memory-test`).
 - **`tools/run_smoke.py` no longer ignores post-PASS failures during the settle window:** failure tokens, unexpected
   kernel panics (outside `panic-*` scenarios) and non-zero QEMU exits after the success token now fail the scenario
   (`run-smoke-verdict-test`).

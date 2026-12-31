@@ -91,5 +91,101 @@ int main() {
     check((run.physical_address & (memory::kPageSize - 1)) == 0 && run.page_count == 8, "a whole run");
 
     std::free(ram);
-    std::puts("physical-memory-test: PASS (more holes than runs, no page lost or handed out twice)");
+
+    // initialize() edge cases: missing HHDM or no usable regions.
+    {
+        boot::MemoryRegion empty_map[1] = {{kBase, 4 * memory::kPageSize, boot::MemoryRegionType::reserved}};
+        boot::BootInfo bad_hhdm = {};
+        bad_hhdm.hhdm_offset = 0;
+        bad_hhdm.memory_map = map;
+        bad_hhdm.memory_map_entries = 1;
+        memory::initialize(bad_hhdm);
+        check(!memory::ready(), "hhdm_offset==0 leaves allocator unready");
+        memory::PageAllocation dummy = {};
+        check(!memory::allocate_page(dummy), "unready allocator refuses allocations");
+
+        boot::BootInfo no_usable = {};
+        no_usable.hhdm_offset = 0x1000;
+        no_usable.memory_map = empty_map;
+        no_usable.memory_map_entries = 1;
+        memory::initialize(no_usable);
+        check(!memory::ready(), "no usable regions leaves allocator unready");
+    }
+
+    // Multi-region memory map: sub-1 MiB clamping, reserved ignored, unaligned
+    // bounds rounded inward, and overlapping usable regions never double-counted.
+    {
+        constexpr uint64_t kLowBase = 0x00100000;
+        constexpr uint64_t kLowPages = 16;
+        constexpr uint64_t kHighBase = 0x100000000ULL;
+        constexpr uint64_t kHighPages = 16;
+        void* low_ram = std::aligned_alloc(memory::kPageSize, kLowPages * memory::kPageSize);
+        check(low_ram != nullptr, "low RAM buffer");
+        // Overlapping entries inside [kLowBase, kLowBase + kLowPages * 4 KiB],
+        // a sub-1 MiB entry clamped at 1 MiB, an unaligned entry rounded inward,
+        // and a reserved entry that must be ignored.
+        boot::MemoryRegion multi[6] = {
+            {0x00080000, (kLowBase + 8 * memory::kPageSize) - 0x00080000, boot::MemoryRegionType::usable},
+            {kLowBase + 4 * memory::kPageSize, 12 * memory::kPageSize, boot::MemoryRegionType::usable},
+            {kLowBase + 6 * memory::kPageSize + 123, 3 * memory::kPageSize, boot::MemoryRegionType::usable},
+            {kLowBase + 100 * memory::kPageSize, 32 * memory::kPageSize, boot::MemoryRegionType::reserved},
+            {0xfffffffffffff000ULL, 0x2000, boot::MemoryRegionType::usable}, // wraps: ignored
+            {kHighBase, kHighPages * memory::kPageSize, boot::MemoryRegionType::usable},
+        };
+        // Note: use a single HHDM for low_ram tests below; test overlap count first.
+        boot::BootInfo overlap_info = {};
+        overlap_info.hhdm_offset = reinterpret_cast<uint64_t>(low_ram) - kLowBase;
+        overlap_info.memory_map = multi;
+        overlap_info.memory_map_entries = 6;
+        memory::initialize(overlap_info);
+        check(memory::ready(), "multi-region initialize");
+        check(memory::total_page_count() == kLowPages + kHighPages,
+              "overlapping usable entries are not double-counted");
+        check(memory::free_page_count() == kLowPages + kHighPages,
+              "free_page_count matches deduplicated total_page_count");
+
+        // DMA32 allocation stays strictly below 4 GiB and fails once low RAM is exhausted.
+        memory::PageAllocation low_run = {};
+        check(memory::allocate_contiguous_pages_below(kLowPages, memory::kDma32Limit, low_run),
+              "DMA32 run allocated from low region");
+        check(low_run.physical_address == kLowBase &&
+                  low_run.physical_address + low_run.page_count * memory::kPageSize <= memory::kDma32Limit,
+              "DMA32 run strictly below 4 GiB");
+        memory::PageAllocation none_low = {};
+        check(!memory::allocate_contiguous_pages_below(1, memory::kDma32Limit, none_low),
+              "DMA32 fails once low RAM is exhausted despite free high RAM");
+        memory::PageAllocation high_run = {};
+        check(memory::allocate_contiguous_pages(kHighPages, high_run),
+              "unbounded allocation succeeds from high region");
+        check(high_run.physical_address == kHighBase, "high allocation came from above 4 GiB");
+        check(memory::free_page_count() == 0, "both regions exhausted");
+
+        // Partial free of a contiguous run, then coalescing back into one run.
+        check(memory::free_pages(low_run.physical_address, 3), "free first 3 pages of run");
+        check(memory::free_pages(low_run.physical_address + 5 * memory::kPageSize, 3),
+              "free pages 5..7 of run");
+        check(memory::free_page_count() == 6, "partial frees counted accurately");
+        check(memory::free_pages(low_run.physical_address + 3 * memory::kPageSize, 2),
+              "free middle 2 pages of run");
+        check(memory::free_page_count() == 8, "coalesced partial frees counted accurately");
+        memory::PageAllocation recoalesced = {};
+        check(memory::allocate_contiguous_pages_below(8, memory::kDma32Limit, recoalesced),
+              "recoalesced 8-page DMA32 run succeeds");
+        check(recoalesced.physical_address == kLowBase, "recoalesced run starts at base");
+
+        // Invalid and overflow arguments must fail cleanly without changing free count.
+        const uint64_t free_before = memory::free_page_count();
+        memory::PageAllocation bad = {};
+        check(!memory::allocate_contiguous_pages(0, bad), "0-page allocation refused");
+        check(!memory::allocate_contiguous_pages(uint64_t(1) << 52, bad), "overflow page count refused");
+        check(!memory::allocate_contiguous_pages_below(1, 2048, bad), "sub-page limit refused");
+        check(!memory::free_pages(kLowBase + 1, 1), "unaligned free refused");
+        check(!memory::free_pages(kLowBase, 0), "0-page free refused");
+        check(!memory::free_pages(kLowBase, uint64_t(1) << 52), "overflow free count refused");
+        check(memory::free_page_count() == free_before, "invalid calls leave free count untouched");
+
+        std::free(low_ram);
+    }
+
+    std::puts("physical-memory-test: PASS (spill list, overlaps, DMA32 limit, partial free, invalid inputs)");
 }

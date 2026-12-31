@@ -1615,6 +1615,31 @@ target_compile_options(savanxp-physical-memory-test PRIVATE -O1 -Wall -Wextra -W
 set_target_properties(savanxp-physical-memory-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
 add_test(NAME physical-memory-test COMMAND savanxp-physical-memory-test)
 
+# The kernel heap over physical_memory on a host buffer: alignment, splits,
+# bidirectional coalescing, multi-arena zero-leak release, overflow/OOM and
+# invalid-free panics.
+add_executable(savanxp-heap-test
+    kernel/heap.cpp
+    kernel/physical_memory.cpp
+    tests/host/kernel_string_stubs.cpp
+    tests/host/heap_test.cpp)
+target_include_directories(savanxp-heap-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
+target_compile_definitions(savanxp-heap-test PRIVATE SAVANXP_HOST_HEAP_TEST)
+target_compile_options(savanxp-heap-test PRIVATE -O1 -Wall -Wextra -Werror)
+set_target_properties(savanxp-heap-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
+add_test(NAME heap-test COMMAND savanxp-heap-test)
+
+# Byte-range file locks (docs/kernel/FILE_LOCKS.md): POSIX/SUN policies,
+# split/trim/merge, FIFO waiter grants, EDEADLK cycles, table exhaustion and
+# zero-leak cleanup.
+add_executable(savanxp-file-lock-test
+    kernel/file_lock.cpp
+    tests/host/file_lock_test.cpp)
+target_include_directories(savanxp-file-lock-test PRIVATE "${CMAKE_SOURCE_DIR}/include")
+target_compile_options(savanxp-file-lock-test PRIVATE -O1 -Wall -Wextra -Werror)
+set_target_properties(savanxp-file-lock-test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
+add_test(NAME file-lock-test COMMAND savanxp-file-lock-test)
+
 # Multi-threaded host concurrency stress for sync::SpinLock, lock_rank,
 # physical_memory and klog, built with ThreadSanitizer when supported.
 add_executable(savanxp-spinlock-concurrency-test
@@ -1830,6 +1855,8 @@ set(SAVANXP_HOST_CXX_ASAN_UBSAN_TARGETS
     savanxp-amd-vi-tables-test
     savanxp-vt-d-tables-test
     savanxp-physical-memory-test
+    savanxp-heap-test
+    savanxp-file-lock-test
     savanxp-device-inventory-test
     savanxp-lifecycle-test
     savanxp-dma-test
@@ -1952,7 +1979,7 @@ if(SAVANXP_HOST_LINKS_ASAN_UBSAN_C)
 endif()
 
 add_custom_target(savanxp_tests
-    DEPENDS savanxp-screen-capture-test savanxp-rndis-network-test savanxp-file-copy-error-test savanxp-file-paste-test savanxp-sxgui-menu-test savanxp-sxgui-textedit-test savanxp-sxgui-completion-test savanxp-sxgui-propgrid-test savanxp-sxgui-iconview-test savanxp-sxgui-design-test savanxp-imgview-test savanxp-console-complete-test savanxp-webview-favorites-test savanxp-sxndns-message-test savanxp-sxnhttp-message-test savanxp-rtc-test savanxp-tzrule-test savanxp-webengine-test savanxp-webengine-layout-test savanxp-webengine-script-test savanxp-webview-content-ipc-test savanxp-sxbasic-test savanxp-sxbide-complete-test savanxp-sxjpeg-test savanxp-compositor-effects-test savanxp-cursor-cur-test savanxp-audio-preference-io-test savanxp-kernel-memory-compare-test savanxp-physical-memory-test savanxp-spinlock-concurrency-test savanxp-random-crypto-test savanxp-pointer-motion-test savanxp-keyboard-layout-test savanxp-region-list-test savanxp-framebuffer-layout-test savanxp-memory-type-test savanxp-fb-present-test savanxp-device-inventory-test savanxp-lifecycle-test savanxp-dma-test savanxp-io-request-test savanxp-sdf-rtl8139-test savanxp-sdf-f4-test savanxp-sdf-qualification-test savanxp-pnp-test savanxp-pci-rules-test savanxp-usb-client-rules-test savanxp-driver-policy-test savanxp-audio-preferences-test savanxp-audio-peak-meter-test savanxp-audio-devices-test savanxp-azalia-capture-test savanxp-jack-policy-test savanxp-sxmidi-fm-test savanxp-azalia-test savanxp-gfx2d-test savanxp-sxgl-test savanxp-sxgl-conformance-test savanxp-audio-test savanxp-partition-test savanxp-acpi-tables-test savanxp-iommu-tables-test savanxp-lock-rank-test savanxp-amd-vi-tables-test savanxp-vt-d-tables-test savanxp-sxdisk-test savanxp-block-writeback-test savanxp-sxfs-volume-test savanxp-sxfs-namespace-test savanxp-sxfs-vfs-test savanxp-sxfs-recovery-test savanxp-sxfs3-fixture-test savanxp-sxfs3-writer-test savanxp-sxfs3-scale-test savanxp-sxfs3-vfs-test savanxp-fs-registry-test savanxp-fat-volume-test savanxp-fat-vfs-test savanxp-kernel-audio-gain-test savanxp-ccleste-wav-test savanxp-sxmidi-test savanxp-doom-mus-test savanxp-sximg-test savanxp-sxfont-test savanxp-pixels-text-test savanxp-ui-face-files-test savanxp-sxfont-ui-test
+    DEPENDS savanxp-screen-capture-test savanxp-rndis-network-test savanxp-file-copy-error-test savanxp-file-paste-test savanxp-sxgui-menu-test savanxp-sxgui-textedit-test savanxp-sxgui-completion-test savanxp-sxgui-propgrid-test savanxp-sxgui-iconview-test savanxp-sxgui-design-test savanxp-imgview-test savanxp-console-complete-test savanxp-webview-favorites-test savanxp-sxndns-message-test savanxp-sxnhttp-message-test savanxp-rtc-test savanxp-tzrule-test savanxp-webengine-test savanxp-webengine-layout-test savanxp-webengine-script-test savanxp-webview-content-ipc-test savanxp-sxbasic-test savanxp-sxbide-complete-test savanxp-sxjpeg-test savanxp-compositor-effects-test savanxp-cursor-cur-test savanxp-audio-preference-io-test savanxp-kernel-memory-compare-test savanxp-physical-memory-test savanxp-heap-test savanxp-file-lock-test savanxp-spinlock-concurrency-test savanxp-random-crypto-test savanxp-pointer-motion-test savanxp-keyboard-layout-test savanxp-region-list-test savanxp-framebuffer-layout-test savanxp-memory-type-test savanxp-fb-present-test savanxp-device-inventory-test savanxp-lifecycle-test savanxp-dma-test savanxp-io-request-test savanxp-sdf-rtl8139-test savanxp-sdf-f4-test savanxp-sdf-qualification-test savanxp-pnp-test savanxp-pci-rules-test savanxp-usb-client-rules-test savanxp-driver-policy-test savanxp-audio-preferences-test savanxp-audio-peak-meter-test savanxp-audio-devices-test savanxp-azalia-capture-test savanxp-jack-policy-test savanxp-sxmidi-fm-test savanxp-azalia-test savanxp-gfx2d-test savanxp-sxgl-test savanxp-sxgl-conformance-test savanxp-audio-test savanxp-partition-test savanxp-acpi-tables-test savanxp-iommu-tables-test savanxp-lock-rank-test savanxp-amd-vi-tables-test savanxp-vt-d-tables-test savanxp-sxdisk-test savanxp-block-writeback-test savanxp-sxfs-volume-test savanxp-sxfs-namespace-test savanxp-sxfs-vfs-test savanxp-sxfs-recovery-test savanxp-sxfs3-fixture-test savanxp-sxfs3-writer-test savanxp-sxfs3-scale-test savanxp-sxfs3-vfs-test savanxp-fs-registry-test savanxp-fat-volume-test savanxp-fat-vfs-test savanxp-kernel-audio-gain-test savanxp-ccleste-wav-test savanxp-sxmidi-test savanxp-doom-mus-test savanxp-sximg-test savanxp-sxfont-test savanxp-pixels-text-test savanxp-ui-face-files-test savanxp-sxfont-ui-test
     COMMENT "Building SavanXP host tests")
 add_test(NAME gfx2d-test COMMAND savanxp-gfx2d-test)
 add_test(NAME sxgl-test COMMAND savanxp-sxgl-test)

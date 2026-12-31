@@ -55,6 +55,23 @@ uint64_t align_up(uint64_t value, uint64_t alignment) {
     return (value + mask) & ~mask;
 }
 
+bool align_up_checked(uint64_t value, uint64_t alignment, uint64_t& out) {
+    const uint64_t mask = alignment - 1;
+    if (value > ~uint64_t(0) - mask) {
+        return false;
+    }
+    out = (value + mask) & ~mask;
+    return true;
+}
+
+bool add_checked(uint64_t left, uint64_t right, uint64_t& out) {
+    if (left > ~uint64_t(0) - right) {
+        return false;
+    }
+    out = left + right;
+    return true;
+}
+
 bool is_power_of_two(uint64_t value) {
     return value != 0 && (value & (value - 1)) == 0;
 }
@@ -132,7 +149,10 @@ bool block_is_valid(const BlockHeader* block) {
     const uint8_t* block_start = nullptr;
     const uint8_t* block_end = nullptr;
 
-    if (block == nullptr || block->magic != kBlockMagic || block->arena == nullptr) {
+    if (block == nullptr ||
+        (reinterpret_cast<uintptr_t>(block) & (kMinimumAlignment - 1)) != 0 ||
+        block->magic != kBlockMagic ||
+        block->arena == nullptr) {
         return false;
     }
 
@@ -146,28 +166,43 @@ bool block_is_valid(const BlockHeader* block) {
 
 bool compute_layout(const BlockHeader* block, uint64_t size, uint64_t alignment, AllocationLayout& layout) {
     const uint8_t* block_start = reinterpret_cast<const uint8_t*>(block);
-    const uint8_t* block_end = block_start + sizeof(BlockHeader) + block->size;
-    uint64_t payload_address = align_up(reinterpret_cast<uint64_t>(block_start) + sizeof(BlockHeader), alignment);
+    const uint64_t block_start_addr = reinterpret_cast<uint64_t>(block_start);
+    const uint64_t block_end_addr = block_start_addr + sizeof(BlockHeader) + block->size;
+    uint64_t payload_start = 0;
+    uint64_t payload_address = 0;
 
     if (block->free == 0u) {
         return false;
     }
+    if (!add_checked(block_start_addr, sizeof(BlockHeader), payload_start) ||
+        !align_up_checked(payload_start, alignment, payload_address)) {
+        return false;
+    }
 
     for (;;) {
-        uint8_t* header_address = reinterpret_cast<uint8_t*>(payload_address - sizeof(BlockHeader));
-        if (header_address < block_start || header_address + sizeof(BlockHeader) + size > block_end) {
+        const uint64_t header_addr = payload_address - sizeof(BlockHeader);
+        uint64_t header_plus = 0;
+        uint64_t alloc_end_addr = 0;
+        if (header_addr < block_start_addr ||
+            !add_checked(header_addr, sizeof(BlockHeader), header_plus) ||
+            !add_checked(header_plus, size, alloc_end_addr) ||
+            alloc_end_addr > block_end_addr) {
             return false;
         }
 
-        const uint64_t leading_span = static_cast<uint64_t>(header_address - block_start);
+        const uint64_t leading_span = header_addr - block_start_addr;
         if (leading_span == 0 || leading_span >= minimum_block_span()) {
-            layout.header_address = header_address;
+            layout.header_address = reinterpret_cast<uint8_t*>(header_addr);
             layout.leading_span = leading_span;
-            layout.trailing_span = static_cast<uint64_t>(block_end - (header_address + sizeof(BlockHeader) + size));
+            layout.trailing_span = block_end_addr - alloc_end_addr;
             return true;
         }
 
-        payload_address = align_up(payload_address + alignment, alignment);
+        uint64_t next_candidate = 0;
+        if (!add_checked(payload_address, alignment, next_candidate) ||
+            !align_up_checked(next_candidate, alignment, payload_address)) {
+            return false;
+        }
     }
 }
 
@@ -223,14 +258,20 @@ BlockHeader* commit_allocation(BlockHeader* block, const AllocationLayout& layou
 
 bool acquire_arena(uint64_t minimum_payload_bytes, uint64_t alignment) {
     sync::assert_held(g_lock, "heap::acquire_arena");
-    const uint64_t minimum_bytes = align_up(sizeof(Arena), kMinimumAlignment)
-        + sizeof(BlockHeader)
-        + minimum_payload_bytes
-        + alignment;
+    uint64_t minimum_bytes = align_up(sizeof(Arena), kMinimumAlignment);
+    if (!add_checked(minimum_bytes, sizeof(BlockHeader), minimum_bytes) ||
+        !add_checked(minimum_bytes, minimum_payload_bytes, minimum_bytes) ||
+        !add_checked(minimum_bytes, alignment, minimum_bytes)) {
+        return false;
+    }
     const uint64_t wanted_bytes = minimum_bytes > (kDefaultArenaPages * memory::kPageSize)
         ? minimum_bytes
         : (kDefaultArenaPages * memory::kPageSize);
-    const uint64_t page_count = (wanted_bytes + memory::kPageSize - 1) / memory::kPageSize;
+    uint64_t rounded_bytes = 0;
+    if (!align_up_checked(wanted_bytes, memory::kPageSize, rounded_bytes)) {
+        return false;
+    }
+    const uint64_t page_count = rounded_bytes / memory::kPageSize;
 
     memory::PageAllocation allocation = {};
     if (!memory::allocate_contiguous_pages(page_count, allocation)) {
@@ -335,7 +376,11 @@ void* allocate(size_t size, size_t alignment) {
     }
 
     const uint64_t normalized_alignment = normalize_alignment(alignment);
-    const uint64_t normalized_size = align_up(size, kMinimumAlignment);
+    uint64_t normalized_size = 0;
+    if (normalized_alignment > (uint64_t(1) << 30) ||
+        !align_up_checked(size, kMinimumAlignment, normalized_size)) {
+        return nullptr;
+    }
 
     sync::ScopedInterruptsOffLock guard(g_lock);
     for (;;) {
@@ -356,6 +401,11 @@ void* allocate(size_t size, size_t alignment) {
 void free(void* address) {
     if (address == nullptr) {
         return;
+    }
+
+    const uintptr_t raw_address = reinterpret_cast<uintptr_t>(address);
+    if (raw_address < sizeof(BlockHeader) || (raw_address & (kMinimumAlignment - 1)) != 0) {
+        panic("heap: invalid free");
     }
 
     sync::ScopedInterruptsOffLock guard(g_lock);
@@ -397,6 +447,7 @@ uint64_t free_bytes() {
 
 } // namespace heap
 
+#ifndef SAVANXP_HOST_HEAP_TEST
 void* operator new(size_t size) {
     if (void* address = heap::allocate(size)) {
         return address;
@@ -424,3 +475,4 @@ void operator delete(void* address, size_t) noexcept {
 void operator delete[](void* address, size_t) noexcept {
     heap::free(address);
 }
+#endif
