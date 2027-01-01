@@ -38,6 +38,7 @@ EXPORTS
     GetCurrentThread
     GetCurrentThreadId
     GetDateFormatW
+    GetEnvironmentVariableW
     GetExitCodeThread
     GetFileAttributesW
     GetFileSize
@@ -51,6 +52,8 @@ EXPORTS
     GetModuleFileNameW
     GetModuleHandleA
     GetModuleHandleW
+    GetPrivateProfileIntW
+    GetPrivateProfileStringW
     GetProcAddress
     GetProcessHeap
     GetProcessVersion
@@ -74,6 +77,7 @@ EXPORTS
     GetUserDefaultLCID
     GetVersion
     GetVersionExA
+    GetVersionExW
     GetVolumeInformationW
     GlobalAddAtomW
     GlobalAlloc
@@ -94,11 +98,13 @@ EXPORTS
     HeapReAlloc
     HeapSize
     InitializeCriticalSection
+    InitializeSListHead
     InterlockedCompareExchange
     InterlockedDecrement
     InterlockedExchange
     InterlockedExchangeAdd
     InterlockedIncrement
+    IsProcessorFeaturePresent
     LeaveCriticalSection
     LoadLibraryA
     LoadLibraryExA
@@ -143,6 +149,7 @@ EXPORTS
     SetFilePointer
     SetLastError
     SetThreadPriority
+    SetUnhandledExceptionFilter
     SizeofResource
     Sleep
     SuspendThread

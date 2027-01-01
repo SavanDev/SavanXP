@@ -1656,6 +1656,75 @@ HBITMAP WINAPI CreateCompatibleBitmap(HDC hdc, int cx, int cy) {
     return new_bitmap(cx, cy, is_mono(d));
 }
 
+HBITMAP WINAPI CreateDIBitmap(HDC hdc, const BITMAPINFOHEADER *pbmih, DWORD flInit, const void *pjBits,
+                              const BITMAPINFO *pbmi, UINT iUsage) {
+    dc *d = dc_of(hdc);
+    if (d == 0 || pbmih == NULL) {
+        return NULL;
+    }
+    int width = 0;
+    int height = 0;
+    if (pbmih->biSize == 12u) {
+        const unsigned char *p = (const unsigned char *)pbmih;
+        width = (int)((unsigned int)p[4] | ((unsigned int)p[5] << 8));
+        height = (int)(short)((unsigned int)p[6] | ((unsigned int)p[7] << 8));
+    } else if (pbmih->biSize >= 40u) {
+        width = pbmih->biWidth;
+        height = pbmih->biHeight;
+    } else {
+        return NULL;
+    }
+    if (height < 0) {
+        height = -height;
+    }
+    if (width <= 0 || height <= 0 || width > 0x4000 || height > 0x4000) {
+        return NULL;
+    }
+    HBITMAP h = new_bitmap(width, height, is_mono(d));
+    bitmap *b = bitmap_of(h);
+    if (b == 0) {
+        return NULL;
+    }
+    if ((flInit & CBM_INIT) != 0u && pjBits != NULL && pbmi != NULL) {
+        sxw_dib dib;
+        if (iUsage != DIB_RGB_COLORS || sxw_dib_parse(pbmi, 0x7fffffffu, &dib) != 0) {
+            DeleteObject(h);
+            return NULL;
+        }
+        dib.bits = pjBits;
+        const int rows = dib.height < height ? dib.height : height;
+        const int cols = dib.width < width ? dib.width : width;
+        unsigned int *scratch = 0;
+        if (dib.width > width) {
+            scratch = SxwHeapAllocate((u32)dib.width * 4u, 0);
+            if (scratch == 0) {
+                DeleteObject(h);
+                return NULL;
+            }
+        }
+        for (int y = 0; y < rows; ++y) {
+            unsigned int *dst = b->surface.pixels + y * b->surface.stride;
+            if (scratch != 0) {
+                sxw_dib_row(&dib, y, scratch);
+                for (int x = 0; x < cols; ++x) {
+                    dst[x] = b->mono ? device_color(d, scratch[x]) : scratch[x];
+                }
+            } else {
+                sxw_dib_row(&dib, y, dst);
+                if (b->mono) {
+                    for (int x = 0; x < cols; ++x) {
+                        dst[x] = device_color(d, dst[x]);
+                    }
+                }
+            }
+        }
+        if (scratch != 0) {
+            SxwHeapFree(scratch);
+        }
+    }
+    return h;
+}
+
 /* What LoadBitmap makes of a DIB resource: a monochrome bitmap for a black
  * and white one, else one in the screen's format. */
 __declspec(dllexport) HBITMAP WINAPI SxwCreateBitmapFromDIB(const void *data, u32 size) {

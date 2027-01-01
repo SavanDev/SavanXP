@@ -1,5 +1,10 @@
 # shell32.dll: entry points exported so that imports resolve, with no behaviour
 # yet (docs/userland/WIN32.md, "Declared entry points"). Name, argument
-# bytes popped (or cdecl, or data), and the value returned. A function moves
-# out of this table when it is written.
+# bytes popped (or cdecl, or data), the value returned, and optional @ORDINAL.
+# A function moves out of this table when it is written.
 
+ExtractIconExW     20  0
+IsLFNDriveW         4  0 @42
+IsNetDrive          4  0 @66
+SHFormatDrive      16 -2
+ShellExecuteW      24  0

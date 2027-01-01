@@ -74,6 +74,31 @@ BOOL WINAPI GetVersionExA(LPOSVERSIONINFOA lpVersionInformation) {
     return TRUE;
 }
 
+BOOL WINAPI GetVersionExW(LPOSVERSIONINFOW lpVersionInformation) {
+    DWORD size = lpVersionInformation->dwOSVersionInfoSize;
+    if (size != sizeof(OSVERSIONINFOW) && size != sizeof(OSVERSIONINFOEXW)) {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+    lpVersionInformation->dwMajorVersion = VERSION_MAJOR;
+    lpVersionInformation->dwMinorVersion = VERSION_MINOR;
+    lpVersionInformation->dwBuildNumber = VERSION_BUILD;
+    lpVersionInformation->dwPlatformId = VER_PLATFORM_WIN32_NT;
+    static const WCHAR service_pack[] = L"Service Pack 3";
+    for (u32 i = 0; i < 128u; ++i) {
+        lpVersionInformation->szCSDVersion[i] = i < (sizeof service_pack / sizeof service_pack[0]) ? service_pack[i] : 0;
+    }
+    if (size == sizeof(OSVERSIONINFOEXW)) {
+        OSVERSIONINFOEXW *ex = (OSVERSIONINFOEXW *)lpVersionInformation;
+        ex->wServicePackMajor = 3;
+        ex->wServicePackMinor = 0;
+        ex->wSuiteMask = 0x0100; /* VER_SUITE_SINGLEUSERTS, as XP reports */
+        ex->wProductType = 1;    /* VER_NT_WORKSTATION */
+        ex->wReserved = 0;
+    }
+    return TRUE;
+}
+
 /* The subsystem version from the executable's header (process 0: this one),
  * major in the high word. Only the calling process is known. */
 DWORD WINAPI GetProcessVersion(DWORD ProcessId) {
@@ -255,4 +280,53 @@ LONG WINAPI InterlockedCompareExchange(LPLONG Destination, LONG Exchange, LONG C
 LONG WINAPI InterlockedExchangeAdd(LPLONG Addend, LONG Value) {
     __asm__ volatile("lock xaddl %0, %1" : "+r"(Value), "+m"(*Addend) : : "memory");
     return Value;
+}
+
+/* ---- Processor features, SList, unhandled filter, environment ------------------ */
+
+#define PF_COMPARE_EXCHANGE_DOUBLE 2u
+#define PF_MMX_INSTRUCTIONS_AVAILABLE 3u
+#define PF_XMMI_INSTRUCTIONS_AVAILABLE 6u
+#define PF_RDTSC_INSTRUCTION_AVAILABLE 8u
+#define PF_XMMI64_INSTRUCTIONS_AVAILABLE 10u
+
+/* Report baseline x86 features; PF_FASTFAIL_AVAILABLE (23) stays FALSE so
+ * the UCRT never executes int 0x29. */
+BOOL WINAPI IsProcessorFeaturePresent(DWORD ProcessorFeature) {
+    switch (ProcessorFeature) {
+    case PF_COMPARE_EXCHANGE_DOUBLE:
+    case PF_MMX_INSTRUCTIONS_AVAILABLE:
+    case PF_XMMI_INSTRUCTIONS_AVAILABLE:
+    case PF_RDTSC_INSTRUCTION_AVAILABLE:
+    case PF_XMMI64_INSTRUCTIONS_AVAILABLE:
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+void WINAPI InitializeSListHead(PSLIST_HEADER ListHead) {
+    if (ListHead != NULL) {
+        u32 *words = (u32 *)ListHead;
+        words[0] = 0;
+        words[1] = 0;
+    }
+}
+
+static LPTOP_LEVEL_EXCEPTION_FILTER g_unhandled_filter;
+
+LPTOP_LEVEL_EXCEPTION_FILTER WINAPI SetUnhandledExceptionFilter(
+    LPTOP_LEVEL_EXCEPTION_FILTER lpTopLevelExceptionFilter) {
+    LPTOP_LEVEL_EXCEPTION_FILTER previous = g_unhandled_filter;
+    g_unhandled_filter = lpTopLevelExceptionFilter;
+    return previous;
+}
+
+/* There is no environment table yet. */
+DWORD WINAPI GetEnvironmentVariableW(LPCWSTR lpName, LPWSTR lpBuffer, DWORD nSize) {
+    (void)lpName;
+    (void)lpBuffer;
+    (void)nSize;
+    SetLastError(ERROR_ENVVAR_NOT_FOUND);
+    return 0;
 }

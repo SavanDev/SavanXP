@@ -179,6 +179,38 @@ ATOM register_system_class(UINT style, WNDPROC proc, LPCWSTR name, ATOM atom, HB
     return made != 0 ? atom : 0;
 }
 
+ATOM WINAPI RegisterClassA(const WNDCLASSA *lpWndClass) {
+    if (lpWndClass == NULL) {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    WCHAR class_buf[64];
+    LPCWSTR class_name = (LPCWSTR)lpWndClass->lpszClassName;
+    if ((u32)lpWndClass->lpszClassName >= 0x10000u) {
+        int i = 0;
+        while (lpWndClass->lpszClassName[i] != 0 && i < 63) {
+            class_buf[i] = sxw_ansi_to_wide((unsigned char)lpWndClass->lpszClassName[i]);
+            ++i;
+        }
+        class_buf[i] = 0;
+        class_name = class_buf;
+    }
+    WCHAR menu_buf[64];
+    LPCWSTR menu_name = (LPCWSTR)lpWndClass->lpszMenuName;
+    if ((u32)lpWndClass->lpszMenuName >= 0x10000u) {
+        int i = 0;
+        while (lpWndClass->lpszMenuName[i] != 0 && i < 63) {
+            menu_buf[i] = sxw_ansi_to_wide((unsigned char)lpWndClass->lpszMenuName[i]);
+            ++i;
+        }
+        menu_buf[i] = 0;
+        menu_name = menu_buf;
+    }
+    return register_class(lpWndClass->style, lpWndClass->lpfnWndProc, lpWndClass->cbWndExtra,
+                          lpWndClass->hInstance, lpWndClass->hIcon, NULL, lpWndClass->hCursor,
+                          lpWndClass->hbrBackground, class_name, menu_name);
+}
+
 ATOM WINAPI RegisterClassW(const WNDCLASSW *lpWndClass) {
     return register_class(lpWndClass->style, lpWndClass->lpfnWndProc, lpWndClass->cbWndExtra,
                           lpWndClass->hInstance, lpWndClass->hIcon, NULL, lpWndClass->hCursor,

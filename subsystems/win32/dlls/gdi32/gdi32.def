@@ -5,6 +5,7 @@ EXPORTS
     CreateBitmap
     CreateCompatibleBitmap
     CreateCompatibleDC
+    CreateDIBitmap
     CreateFontIndirectW
     CreateFontW
     CreatePen

@@ -1,0 +1,2 @@
+LIBRARY oleaut32.dll
+EXPORTS

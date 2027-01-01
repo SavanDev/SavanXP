@@ -816,7 +816,7 @@ int pe_allows_seh_handler(const pe_image *image, const pe_mapped *mapped, uint32
     if (config_size < 72u) {
         return 1;
     }
-    if (d->size < 72u) {
+    if (!fits(d->rva, config_size, mapped->size)) {
         return 0;
     }
     const uint32_t table_va = rd32(config + 64);

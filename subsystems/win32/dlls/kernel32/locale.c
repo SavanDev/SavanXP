@@ -16,6 +16,7 @@
 #include <windows.h>
 
 #include "sxw_abi.h"
+#include "codepage.h"
 
 typedef unsigned int u32;
 typedef unsigned char u8;
@@ -798,4 +799,350 @@ DWORD WINAPI GetProfileSectionW(LPCWSTR lpAppName, LPWSTR lpReturnedString, DWOR
         lpReturnedString[0] = 0;
     }
     return 0;
+}
+
+/* ---- Private profile (.ini) files ------------------------------------------------- */
+
+__declspec(dllimport) void *WINAPI SxwHeapAllocate(u32 size, u32 zero);
+__declspec(dllimport) int WINAPI SxwHeapFree(void *pointer);
+
+static int ini_has_slash(LPCWSTR s) {
+    for (; s != NULL && *s != 0; ++s) {
+        if (*s == '\\' || *s == '/') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static WCHAR ini_lower(WCHAR c) {
+    return c >= 'A' && c <= 'Z' ? (WCHAR)(c + ('a' - 'A')) : c;
+}
+
+static int ini_equal(const WCHAR *a, u32 alen, const WCHAR *b) {
+    u32 i = 0;
+    while (i < alen && b[i] != 0) {
+        if (ini_lower(a[i]) != ini_lower(b[i])) {
+            return 0;
+        }
+        ++i;
+    }
+    return i == alen && b[i] == 0;
+}
+
+static int ini_is_space(WCHAR c) {
+    return c == ' ' || c == '\t';
+}
+
+/* Copies a default value with trailing spaces trimmed, truncating at nSize - 1. */
+static DWORD ini_copy_default(LPCWSTR lpDefault, LPWSTR out, DWORD nSize) {
+    const WCHAR *value = lpDefault != NULL ? lpDefault : (const WCHAR *)L"";
+    DWORD length = wide_length(value);
+    while (length > 0u && value[length - 1u] == ' ') {
+        --length;
+    }
+    DWORD limit = nSize - 1u;
+    DWORD copied = length < limit ? length : limit;
+    for (DWORD i = 0; i < copied; ++i) {
+        out[i] = value[i];
+    }
+    out[copied] = 0;
+    return copied;
+}
+
+static DWORD ini_copy_value(const WCHAR *value, u32 length, LPWSTR out, DWORD nSize) {
+    DWORD limit = nSize - 1u;
+    DWORD copied = length < limit ? length : limit;
+    for (DWORD i = 0; i < copied; ++i) {
+        out[i] = value[i];
+    }
+    out[copied] = 0;
+    return copied;
+}
+
+/* Appends a NUL-terminated name into a double-NUL list bounded by nSize.
+ * Returns 1 if it fit, 0 if truncated. */
+static int ini_append_name(const WCHAR *name, u32 length, LPWSTR out, DWORD nSize, DWORD *pos) {
+    if (nSize < 2u) {
+        if (nSize == 1u) {
+            out[0] = 0;
+        }
+        return 0;
+    }
+    DWORD max_chars = nSize - 2u;
+    if (*pos + length > max_chars) {
+        while (*pos < max_chars && length > 0u) {
+            out[(*pos)++] = *name++;
+            --length;
+        }
+        out[*pos] = 0;
+        out[*pos + 1u] = 0;
+        return 0;
+    }
+    for (u32 i = 0; i < length; ++i) {
+        out[(*pos)++] = name[i];
+    }
+    out[*pos] = 0;
+    ++*pos;
+    return 1;
+}
+
+/* Loads an .ini file into a newly allocated UTF-16 buffer (length in units). */
+static WCHAR *ini_load_file(LPCWSTR lpFileName, u32 *out_len) {
+    *out_len = 0;
+    if (lpFileName == NULL || lpFileName[0] == 0) {
+        return 0;
+    }
+    WCHAR path_buf[520];
+    LPCWSTR path = lpFileName;
+    if (!ini_has_slash(lpFileName)) {
+        static const WCHAR prefix[] = L"C:\\WINDOWS\\";
+        u32 plen = 11u;
+        u32 flen = wide_length(lpFileName);
+        if (plen + flen >= sizeof(path_buf) / sizeof(path_buf[0])) {
+            return 0;
+        }
+        for (u32 i = 0; i < plen; ++i) {
+            path_buf[i] = prefix[i];
+        }
+        for (u32 i = 0; i <= flen; ++i) {
+            path_buf[plen + i] = lpFileName[i];
+        }
+        path = path_buf;
+    }
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    DWORD size_high = 0;
+    DWORD size = GetFileSize(h, &size_high);
+    if (size == INVALID_FILE_SIZE || size_high != 0u || size > 0x01000000u) {
+        CloseHandle(h);
+        return 0;
+    }
+    if (size == 0u) {
+        CloseHandle(h);
+        return 0;
+    }
+    u8 *raw = SxwHeapAllocate(size, 0);
+    if (raw == 0) {
+        CloseHandle(h);
+        return 0;
+    }
+    DWORD got = 0;
+    DWORD total = 0;
+    while (total < size) {
+        if (!ReadFile(h, raw + total, size - total, &got, NULL) || got == 0u) {
+            break;
+        }
+        total += got;
+    }
+    CloseHandle(h);
+    if (total == 0u) {
+        SxwHeapFree(raw);
+        return 0;
+    }
+    if (total >= 2u && raw[0] == 0xffu && raw[1] == 0xfeu) {
+        u32 units = (total - 2u) / 2u;
+        WCHAR *wbuf = SxwHeapAllocate((units + 1u) * 2u, 0);
+        if (wbuf == 0) {
+            SxwHeapFree(raw);
+            return 0;
+        }
+        for (u32 i = 0; i < units; ++i) {
+            wbuf[i] = (WCHAR)((u32)raw[2u + 2u * i] | ((u32)raw[3u + 2u * i] << 8));
+        }
+        wbuf[units] = 0;
+        SxwHeapFree(raw);
+        *out_len = units;
+        return wbuf;
+    }
+    WCHAR *wbuf = SxwHeapAllocate((total + 1u) * 2u, 0);
+    if (wbuf == 0) {
+        SxwHeapFree(raw);
+        return 0;
+    }
+    for (u32 i = 0; i < total; ++i) {
+        wbuf[i] = sxw_ansi_to_wide(raw[i]);
+    }
+    wbuf[total] = 0;
+    SxwHeapFree(raw);
+    *out_len = total;
+    return wbuf;
+}
+
+DWORD WINAPI GetPrivateProfileStringW(LPCWSTR lpAppName, LPCWSTR lpKeyName, LPCWSTR lpDefault,
+                                      LPWSTR lpReturnedString, DWORD nSize, LPCWSTR lpFileName) {
+    if (lpReturnedString == NULL || nSize == 0u) {
+        return 0;
+    }
+    u32 text_len = 0;
+    WCHAR *text = ini_load_file(lpFileName, &text_len);
+    if (text == 0) {
+        if (lpAppName == NULL || lpKeyName == NULL) {
+            lpReturnedString[0] = 0;
+            if (nSize > 1u) {
+                lpReturnedString[1] = 0;
+            }
+            return 0;
+        }
+        return ini_copy_default(lpDefault, lpReturnedString, nSize);
+    }
+
+    int in_section = 0;
+    DWORD list_pos = 0;
+    int found = 0;
+    DWORD result = 0;
+    u32 i = 0;
+    while (i < text_len) {
+        u32 line_start = i;
+        while (i < text_len && text[i] != '\r' && text[i] != '\n') {
+            ++i;
+        }
+        u32 line_end = i;
+        if (i < text_len && text[i] == '\r') {
+            ++i;
+        }
+        if (i < text_len && text[i] == '\n') {
+            ++i;
+        }
+        while (line_start < line_end && ini_is_space(text[line_start])) {
+            ++line_start;
+        }
+        while (line_end > line_start && ini_is_space(text[line_end - 1u])) {
+            --line_end;
+        }
+        if (line_start == line_end || text[line_start] == ';') {
+            continue;
+        }
+        if (text[line_start] == '[') {
+            u32 name_start = line_start + 1u;
+            u32 name_end = name_start;
+            while (name_end < line_end && text[name_end] != ']') {
+                ++name_end;
+            }
+            if (name_end < line_end) {
+                while (name_start < name_end && ini_is_space(text[name_start])) {
+                    ++name_start;
+                }
+                while (name_end > name_start && ini_is_space(text[name_end - 1u])) {
+                    --name_end;
+                }
+                if (lpAppName == NULL) {
+                    if (!ini_append_name(text + name_start, name_end - name_start, lpReturnedString, nSize,
+                                         &list_pos)) {
+                        SxwHeapFree(text);
+                        return nSize >= 2u ? nSize - 2u : 0u;
+                    }
+                    continue;
+                }
+                if (in_section && lpKeyName == NULL) {
+                    break;
+                }
+                in_section = ini_equal(text + name_start, name_end - name_start, lpAppName);
+                continue;
+            }
+        }
+        if (!in_section || lpAppName == NULL) {
+            continue;
+        }
+        u32 eq = line_start;
+        while (eq < line_end && text[eq] != '=') {
+            ++eq;
+        }
+        if (eq == line_end) {
+            continue;
+        }
+        u32 key_end = eq;
+        while (key_end > line_start && ini_is_space(text[key_end - 1u])) {
+            --key_end;
+        }
+        if (lpKeyName == NULL) {
+            if (!ini_append_name(text + line_start, key_end - line_start, lpReturnedString, nSize, &list_pos)) {
+                SxwHeapFree(text);
+                return nSize >= 2u ? nSize - 2u : 0u;
+            }
+            continue;
+        }
+        if (ini_equal(text + line_start, key_end - line_start, lpKeyName)) {
+            u32 val_start = eq + 1u;
+            u32 val_end = line_end;
+            while (val_start < val_end && ini_is_space(text[val_start])) {
+                ++val_start;
+            }
+            while (val_end > val_start && ini_is_space(text[val_end - 1u])) {
+                --val_end;
+            }
+            if (val_end - val_start >= 2u && text[val_start] == '"' && text[val_end - 1u] == '"') {
+                ++val_start;
+                --val_end;
+            }
+            result = ini_copy_value(text + val_start, val_end - val_start, lpReturnedString, nSize);
+            found = 1;
+            break;
+        }
+    }
+    SxwHeapFree(text);
+    if (lpAppName == NULL || lpKeyName == NULL) {
+        if (list_pos == 0u) {
+            lpReturnedString[0] = 0;
+            if (nSize > 1u) {
+                lpReturnedString[1] = 0;
+            }
+            return 0;
+        }
+        lpReturnedString[list_pos] = 0;
+        return list_pos - 1u;
+    }
+    if (found) {
+        return result;
+    }
+    return ini_copy_default(lpDefault, lpReturnedString, nSize);
+}
+
+UINT WINAPI GetPrivateProfileIntW(LPCWSTR lpAppName, LPCWSTR lpKeyName, INT nDefault, LPCWSTR lpFileName) {
+    WCHAR buf[64];
+    DWORD len = GetPrivateProfileStringW(lpAppName, lpKeyName, L"", buf, sizeof(buf) / sizeof(buf[0]), lpFileName);
+    if (len == 0u) {
+        return (UINT)nDefault;
+    }
+    u32 i = 0;
+    while (i < len && ini_is_space(buf[i])) {
+        ++i;
+    }
+    int negative = 0;
+    if (i < len && buf[i] == '-') {
+        negative = 1;
+        ++i;
+    } else if (i < len && buf[i] == '+') {
+        ++i;
+    }
+    u32 base = 10u;
+    if (i + 1u < len && buf[i] == '0' && (buf[i + 1u] == 'x' || buf[i + 1u] == 'X')) {
+        base = 16u;
+        i += 2u;
+    }
+    u32 digits = 0;
+    u32 value = 0;
+    while (i < len) {
+        WCHAR c = buf[i];
+        u32 d = 99u;
+        if (c >= '0' && c <= '9') {
+            d = (u32)(c - '0');
+        } else if (base == 16u && c >= 'a' && c <= 'f') {
+            d = (u32)(c - 'a' + 10);
+        } else if (base == 16u && c >= 'A' && c <= 'F') {
+            d = (u32)(c - 'A' + 10);
+        }
+        if (d >= base) {
+            break;
+        }
+        value = value * base + d;
+        ++digits;
+        ++i;
+    }
+    if (digits == 0u) {
+        return (UINT)nDefault;
+    }
+    return negative ? (UINT)(-(int)value) : value;
 }

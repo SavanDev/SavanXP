@@ -109,6 +109,7 @@ static int g_open_files;
 static char g_tz[SXW_TZ_CAPACITY] = "UTC0";
 static int g_rtc_is_utc = 1;
 static int g_tz_explicit;
+static int g_relocate;
 
 /* ---- Platform ----------------------------------------------------------- */
 
@@ -1357,6 +1358,8 @@ int main(int argc, char **argv) {
             g_registry_path = argv[++i];
         } else if (strcmp(argv[i], "--clipboard") == 0 && i + 1 < argc) {
             g_clip_path = argv[++i];
+        } else if (strcmp(argv[i], "--relocate") == 0) {
+            g_relocate = 1;
         } else if (strcmp(argv[i], "--time") == 0 && i + 1 < argc) {
             g_services.fixed_time = (uint32_t)strtoul(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--input") == 0 && i + 1 < argc) {
@@ -1416,7 +1419,7 @@ int main(int argc, char **argv) {
 
     sxw_platform platform = {
         .context = NULL,
-        .guest_low = 0x10000,
+        .guest_low = g_relocate ? 0x500000u : 0x10000u,
         .map = platform_map,
         .protect = platform_protect,
         .unmap = platform_unmap,

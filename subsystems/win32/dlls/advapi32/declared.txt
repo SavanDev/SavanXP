@@ -4,3 +4,9 @@
 # out of this table when it is written.
 
 RegDeleteKeyW      8  120
+RegEnumKeyExW      32  120
+RegEnumKeyW        16  120
+RegFlushKey         4  120
+RegOpenKeyW        12  120
+RegQueryValueW     16  120
+RegSetValueW       20  120

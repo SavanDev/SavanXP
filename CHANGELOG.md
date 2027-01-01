@@ -61,6 +61,9 @@ changes not released yet; each released version has its own file in
 - **Common bus-DMA and asynchronous I/O request contracts (`dma::`, `io::`, D4):** drivers allocate and map DMA buffers
   with address/alignment/boundary constraints, optional per-device IOMMU IOVA domains, and failed-quiesce retention (RTL8139
   and AC'97 migrated); `io::Queue` tracks `Holder::request`/`callback` references with strictly-once completion and draining stops (`lifecycle::request_stop_wait`). Scenarios `dma-io-smoke`, `dma-io-iommu`, `dma-io-iommu-intel`, `lifecycle-ac97`.
+- **Win32 x86 `Winfile.exe` v10.4.0.0 loads all 367 imports and reaches its first window call (WF2):** adds
+  `@ORDINAL` exports to `declared.py`, `version.dll` and `oleaut32.dll`, the 10 pre-window Win32 functions,
+  `win32-harness --relocate`, and `win32-winfile-test` (via `SAVANXP_WIN32_WINFILE`, fetched by SHA-256 in CI).
 - **Win32 programs built with Visual Studio 2015 or later find their C runtime:** SSW's own `ucrtbase.dll`,
   `vcruntime140.dll` and `msvcp140.dll`, the `api-ms-win-crt-*` names resolved by the loader, and SEH4
   (`_except_handler4_common`). No redistributable needed; the `ucrt.exe` fixture. See [`WIN32.md`](docs/userland/WIN32.md#the-c-runtimes).
@@ -227,6 +230,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **Win32 SafeSEH validation accepts MSVC 14+ images with a `0x40`-byte `LOAD_CONFIG` data directory:**
+  `pe_allows_seh_handler()` checks the struct's own `Size` field against the mapped image instead of rejecting
+  `DataDirectory[PE_DIR_LOAD_CONFIG].Size < 72` (`win32-pe-test`).
 - **POSIX `setvbuf` honors `_IONBF` and `_IOLBF` and `fflush(NULL)` flushes all writable streams (audit M7, M13):**
   unbuffered streams write directly, line-buffered streams flush on `'\n'`, and `fflush(NULL)` flushes every open
   writable stream while attempting the rest on error (`posix-runtime-test`).

@@ -1,0 +1,9 @@
+# comctl32.dll: entry points exported so that imports resolve, with no behaviour
+# yet (docs/userland/WIN32.md, "Declared entry points"). Name, argument
+# bytes popped (or cdecl, or data), the value returned, and optional @ORDINAL.
+# A function moves out of this table when it is written.
+
+CreateStatusWindowW        16  0
+CreateToolbarEx            52  0
+GetEffectiveClientRect     12  0 @4
+MenuHelp                   28  0 @2

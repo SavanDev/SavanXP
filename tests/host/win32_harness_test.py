@@ -106,12 +106,14 @@ without them it exits 77.
 
 import argparse
 import gzip
+import os
 import pathlib
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 import hashlib
 
@@ -460,9 +462,81 @@ def run_wordpad_session(args, folder):
     return 0
 
 
+WINFILE_X86_SHA256 = "996a1d1adee3497ac3dc29f2582029f2784fd4eeda39d90ad7c133038cd80205"
+WINFILE_ZIP_MEMBER = "Winfile_v10.4.0.0/x86/Winfile.exe"
+
+
+def run_winfile(args):
+    """WF2: load the official x86 Winfile.exe v10.4.0.0 with every import
+    resolved, run PE/SafeSEH/relocation checks, and run it in win32-harness
+    both at its preferred base and relocated (0x00400000 occupied)."""
+    raw = args.winfile if args.winfile else os.environ.get("SAVANXP_WIN32_WINFILE", "")
+    folder = pathlib.Path(raw) if raw else None
+    if folder is None or not folder.is_dir():
+        print("skipped: needs Winfile_v10.4.0.0.zip or x86/Winfile.exe in SAVANXP_WIN32_WINFILE")
+        return 77
+    with tempfile.TemporaryDirectory() as scratch:
+        scratch = pathlib.Path(scratch)
+        exe = None
+        for candidate in (folder / "x86" / "Winfile.exe", folder / "Winfile.exe"):
+            if candidate.is_file():
+                exe = scratch / "Winfile.exe"
+                shutil.copyfile(candidate, exe)
+                break
+        if exe is None:
+            archive = folder / "Winfile_v10.4.0.0.zip"
+            if not archive.is_file():
+                print("skipped: needs Winfile_v10.4.0.0.zip or x86/Winfile.exe in SAVANXP_WIN32_WINFILE")
+                return 77
+            with zipfile.ZipFile(archive) as zf:
+                exe = scratch / "Winfile.exe"
+                exe.write_bytes(zf.read(WINFILE_ZIP_MEMBER))
+        digest = hashlib.sha256(exe.read_bytes()).hexdigest()
+        if digest != WINFILE_X86_SHA256:
+            print(f"FAIL winfile.exe: SHA-256 {digest}, expected {WINFILE_X86_SHA256}")
+            return 1
+        if args.pe_test:
+            pe = subprocess.run([args.pe_test, "--winfile", str(exe)], capture_output=True, text=True, timeout=60)
+            if pe.returncode != 0:
+                print(f"FAIL winfile.exe PE check (status {pe.returncode}): {pe.stdout}{pe.stderr}")
+                return 1
+        problems = []
+        for label, extra in (("preferred base", []), ("relocated", ["--relocate"])):
+            cmd = [args.harness, "--dlls", args.system32] + extra + [str(exe)]
+            result = subprocess.run(cmd, capture_output=True, timeout=60, cwd=scratch)
+            errors = result.stderr.decode(errors="replace").splitlines()
+            for line in errors:
+                if ("missing DLL" in line or "is not exported" in line or "guest fault" in line or
+                        ("ordinal " in line and "is only declared" not in line)):
+                    problems.append(f"{label}: {line}")
+            status_lines = [line for line in errors if line.startswith("win32: exit status 0x")]
+            if not status_lines:
+                problems.append(f"{label}: no exit status line ({errors[-5:]!r})")
+            elif status_lines[-1] in ("win32: exit status 0xc0000135", "win32: exit status 0xc0000139",
+                                      "win32: exit status 0xc0000138", "win32: exit status 0xc000007b",
+                                      "win32: exit status 0xc0000005"):
+                problems.append(f"{label}: load/fault failure {status_lines[-1]}")
+            declared = []
+            prefix = "win32: debug: "
+            suffix = " is only declared"
+            for line in errors:
+                if line.startswith(prefix) and line.endswith(suffix):
+                    declared.append(line[len(prefix):-len(suffix)])
+            if "user32.dll!DefFrameProcW" not in declared:
+                problems.append(f"{label}: did not reach user32.dll!DefFrameProcW (declared: {declared!r})")
+            elif declared[0] != "user32.dll!DefFrameProcW":
+                problems.append(f"{label}: declared call before DefFrameProcW: {declared[0]} (all: {declared!r})")
+        if problems:
+            print("FAIL winfile.exe: " + "; ".join(problems))
+            return 1
+        print("ok   winfile.exe (x86): PE/SafeSEH, preferred base and relocated reach DefFrameProcW first")
+        return 0
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--harness", required=True)
+    parser.add_argument("--pe-test", help="path to savanxp-win32-pe-test for --winfile")
     parser.add_argument("--system32", required=True)
     parser.add_argument("--fixtures", required=True)
     parser.add_argument("--expected", required=True)
@@ -470,6 +544,7 @@ def main():
     parser.add_argument("--solitaire", help="the folder holding the user's sol.exe and cards.dll")
     parser.add_argument("--wordpad", help="the folder holding the user's wordpad.exe and system32/mfc42u.dll")
     parser.add_argument("--text", help="the folder holding XP's x.out and the user's XP fonts in fonts/")
+    parser.add_argument("--winfile", help="the folder holding Winfile_v10.4.0.0.zip or x86/Winfile.exe")
     args = parser.parse_args()
     expected_dir = pathlib.Path(args.expected)
     if args.cards is not None:
@@ -480,6 +555,8 @@ def main():
         return run_wordpad(args)
     if args.text is not None:
         return run_text_xp(args)
+    if args.winfile is not None:
+        return run_winfile(args)
 
     failures = 0
     with tempfile.TemporaryDirectory() as scratch:

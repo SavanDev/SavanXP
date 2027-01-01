@@ -1,6 +1,6 @@
 # Windows File Manager on SSW — the third Win32 profile
 
-> **Status: WF1 done (2026-12-17); WF2 is next.** This is the plan of
+> **Status: WF2 done (2027-01-01); WF3, WF4 or WF5 is next.** This is the plan of
 > the File Manager profile, the third named profile after Solitaire and
 > WordPad ([WIN32.md](../../userland/WIN32.md#profiles)) and the first
 > consumer of PE32+. Its inventory, the W0 record taken before any code, is
@@ -85,6 +85,17 @@ export returns NULL with `ERROR_PROC_NOT_FOUND`, as on Windows. That is a
 run-time lookup the program expects to fail, not an import: the rule that
 an unimplemented import fails the load by name is unchanged.
 
+### Where the tests find the binaries (2027-01-01)
+
+`SAVANXP_WIN32_WINFILE` names the folder holding `Winfile_v10.4.0.0.zip` or
+`x86/Winfile.exe`, checked against the inventory's SHA-256. Locally, CTest
+never downloads anything and skips `win32-winfile-test` when the variable
+is unset. In CI (`.github/workflows/ci.yml`), a step before `Host tests`
+fetches the pinned MIT release archive into `/tmp/winfile`, verifies its
+SHA-256, and exports `SAVANXP_WIN32_WINFILE=/tmp/winfile`. The rule that
+Microsoft binaries never enter the repository, the image or the ISO holds
+either way.
+
 ## Decisions to take
 
 ### Change notification
@@ -119,6 +130,16 @@ recommended answer is a General page drawn by SSW's `shell32` (name, type,
 folder, size, dates, attributes), the one page whose data SSW has. The
 alternative, failing the verb, leaves winfile showing an error. Decided
 before WF6.
+
+### Where the tests find the binaries
+
+The release is MIT-licensed and fetched from a pinned URL, so a test could
+download it into the build directory, check the SHA-256 against the
+inventory, and run in CI, which no earlier profile could. The rule that
+Microsoft binaries never enter the repository, the image or the ISO
+holds either way; the question is whether CI fetches them or a test finds
+them only through `SAVANXP_WIN32_FIXTURES`, like `sol.exe`. Decided before
+WF2, the first phase that loads the program.
 
 ### Where the tests find the binaries
 
@@ -211,6 +232,26 @@ bytes with the same status on Windows 10, in `win32-harness-test` and in
 name, and one through an unknown name refused by name.
 
 ### WF2 — loading winfile (x86)
+
+**Done (2027-01-01).** Every load-time import (367 functions, 6 by ordinal,
+from 18 DLLs) resolves: `declared.py` now supports optional `@ORDINAL`
+exports (and keeps C++ `@` names intact); `comctl32` (#2 `MenuHelp`, #4
+`GetEffectiveClientRect`), `shell32` (#42 `IsLFNDriveW`, #66 `IsNetDrive`)
+and the new declared-only `version.dll` and `oleaut32.dll` (#94, #185) are
+installed in `system32`. `pe_allows_seh_handler` now accepts MSVC 14+
+`LOAD_CONFIG` directories whose data-directory size is `0x40` while the
+struct's own size (`0xC0`) fits in the image, allowing all 8 SafeSEH
+handlers. To keep the declared-call report empty before the first window
+call (`CreateWindowExW`), the 10 pre-window functions reached in the W0
+trace were written (`IsProcessorFeaturePresent`, `InitializeSListHead`,
+`SetUnhandledExceptionFilter`, `GetEnvironmentVariableW`,
+`GetPrivateProfileStringW`, `GetPrivateProfileIntW`, `GetVersionExW`,
+`CreateDIBitmap`, `SetWindowsHookW`, `RegisterClassA`).
+`win32-winfile-test` (via `SAVANXP_WIN32_WINFILE`, fetched by SHA-256 in
+CI and skipped locally when unset) checks parsing, relocation, SafeSEH,
+and execution under `win32-harness` both at `0x00400000` and with
+`--relocate`, reaching `user32.dll!DefFrameProcW` as the first declared
+call.
 
 Size M.
 

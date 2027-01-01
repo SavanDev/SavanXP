@@ -3,4 +3,11 @@
 # bytes popped (or cdecl, or data), and the value returned. A function moves
 # out of this table when it is written.
 
+PathAppendW            8  0
+PathFileExistsW        4  0
+PathFindExtensionW     4  0
+PathIsDirectoryW       4  0
 SHRegGetValueW        28  120
+StrChrW                8  0
+StrCpyNW              12  0
+StrRChrW              12  0

@@ -3,11 +3,24 @@
 # bytes popped (or cdecl, or data), and the value returned. A function moves
 # out of this table when it is written.
 
+CompareFileTime                  8  0
+CopyFileExW                     24  0
 CopyFileW                       12  0
+CreateDirectoryExW              12  0
+CreateHardLinkW                 12  0
+DeviceIoControl                 32  0
+ExpandEnvironmentStringsW       12  0
+FindCloseChangeNotification      4  0
+FindFirstChangeNotificationW    12 -1
+FindFirstFileExW                24 -1
+FindNextChangeNotification       4  0
 FormatMessageW                  28  0
+GetCompressedFileSizeW           8 -1
+GetDiskFreeSpaceExW             16  0
 GetDiskFreeSpaceW               20  0
-GetPrivateProfileIntW           16  0
-GetPrivateProfileStringW        24  0
+GetDriveTypeW                    4  0
+GetFileInformationByHandle       8  0
+GetNumberFormatW                24  0
 GetShortPathNameW               12  0
 GetStringTypeExW                20  0
 GetTempFileNameW                16  0
@@ -17,15 +30,21 @@ IsBadStringPtrA                  8  0
 IsBadStringPtrW                  8  0
 IsBadWritePtr                    8  0
 IsDBCSLeadByte                   4  0
+IsDebuggerPresent                0  0
+LocalSize                        4  0
 LockFile                        20  0
 OutputDebugStringA               4  0
 OutputDebugStringW               4  0
 SearchPathW                     24  0
 SetFileAttributesW               8  0
 SetFileTime                     16  0
-SetUnhandledExceptionFilter      4  0
+SetThreadLocale                  4  0
+SetThreadUILanguage              4  0
+SwitchToThread                   0  0
 TerminateProcess                 8  0
 UnhandledExceptionFilter         4  0
 UnlockFile                      20  0
+VerLanguageNameW                12  0
 VirtualProtect                  16  0
 WritePrivateProfileStringW      16  0
+WriteProfileStringW             12  0

@@ -17,6 +17,8 @@ set(SAVANXP_WIN32_WORDPAD "$ENV{SAVANXP_WIN32_WORDPAD}" CACHE PATH
     "Folder holding the user's Windows XP wordpad.exe, with mfc42u.dll and mfc42loc.dll in system32/ (optional)")
 set(SAVANXP_WIN32_TEXT "$ENV{SAVANXP_WIN32_TEXT}" CACHE PATH
     "Folder holding Windows XP's x.out for text.exe and the user's XP fonts in fonts/ (optional)")
+set(SAVANXP_WIN32_WINFILE "$ENV{SAVANXP_WIN32_WINFILE}" CACHE PATH
+    "Folder holding Winfile_v10.4.0.0.zip or x86/Winfile.exe (optional)")
 
 set(SAVANXP_WIN32_ROOT "${CMAKE_SOURCE_DIR}/subsystems/win32")
 
@@ -202,7 +204,7 @@ function(sxw_declared stem)
     set(SXW_${stem}_DECLARED "${gen}/${stem}_declared.c" "${SXW_DLLS}/common/declared.c" PARENT_SCOPE)
     set(SXW_${stem}_DEF "${gen}/${stem}.def" PARENT_SCOPE)
 endfunction()
-foreach(stem kernel32 msvcrt advapi32 gdi32 user32 shell32 ole32 comdlg32 shlwapi msftedit)
+foreach(stem kernel32 msvcrt advapi32 gdi32 user32 shell32 comctl32 ole32 comdlg32 shlwapi msftedit version oleaut32)
     sxw_declared(${stem})
 endforeach()
 
@@ -268,8 +270,8 @@ sxw_image(NAME comctl32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x5d090000 ENTRY
             "${SXW_DLLS}/comctl32/imagelist.c" "${SXW_DLLS}/comctl32/toolbar.c"
             "${SXW_DLLS}/comctl32/tooltip.c" "${SXW_DLLS}/comctl32/tab.c"
             "${SXW_DLLS}/comctl32/listview.c" "${SXW_DLLS}/comctl32/updown.c"
-            "${SXW_DLLS}/comctl32/propsheet.c"
-    DEF "${SXW_DLLS}/comctl32/comctl32.def" LIBS user32 gdi32 kernel32 ntdll
+            "${SXW_DLLS}/comctl32/propsheet.c" ${SXW_comctl32_DECLARED}
+    DEF "${SXW_comctl32_DEF}" LIBS user32 gdi32 kernel32 ntdll
     RC "${SXW_DLLS}/comctl32/comctl32.rc")
 # What WordPad's start-up needs from them, and the rest of its load-time
 # imports declared (docs/roadmaps/open/WIN32_WORDPAD_ROADMAP.md, WP1).
@@ -298,6 +300,10 @@ sxw_image(NAME comdlg32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x763b0000
     RC_DEPENDS ${SXW_COMDLG32_IMAGE_FILES})
 sxw_image(NAME shlwapi.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x77f60000
     SOURCES "${SXW_DLLS}/shlwapi/shlwapi.c" ${SXW_shlwapi_DECLARED} DEF "${SXW_shlwapi_DEF}" LIBS ntdll)
+sxw_image(NAME version.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x77c00000
+    SOURCES ${SXW_version_DECLARED} DEF "${SXW_version_DEF}" LIBS ntdll)
+sxw_image(NAME oleaut32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x77120000
+    SOURCES ${SXW_oleaut32_DECLARED} DEF "${SXW_oleaut32_DEF}" LIBS ntdll)
 # WP7: the RichEdit control WordPad's document is (WIN32_WORDPAD_ROADMAP.md,
 # "RichEdit is written here"), at Windows XP's base for msftedit.dll.
 sxw_image(NAME msftedit.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x4b460000 ENTRY DllMain
@@ -475,6 +481,7 @@ set(SAVANXP_WIN32_COPY_COMMANDS
             "${SXW_SYSTEM32}/ole32.dll" "${SXW_SYSTEM32}/comdlg32.dll" "${SXW_SYSTEM32}/shlwapi.dll"
             "${SXW_SYSTEM32}/msftedit.dll" "${SXW_SYSTEM32}/oledlg.dll"
             "${SXW_SYSTEM32}/ucrtbase.dll" "${SXW_SYSTEM32}/vcruntime140.dll" "${SXW_SYSTEM32}/msvcp140.dll"
+            "${SXW_SYSTEM32}/version.dll" "${SXW_SYSTEM32}/oleaut32.dll"
             "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/windows/system32/"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${SAVANXP_DISKFS_ROOT}/system/start"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -574,6 +581,16 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_HOST_SYSTEM_PROCESSOR MATCH
                 --system32 "${SXW_SYSTEM32}" --fixtures "${SXW_FIXTURES}"
                 --expected "${SXW_FX}/expected" --text "${SAVANXP_WIN32_TEXT}")
     set_tests_properties(win32-text-xp-test PROPERTIES SKIP_RETURN_CODE 77)
+    # WF2: official x86 Winfile.exe v10.4.0.0, verified by PE test and loaded
+    # through win32-harness at its preferred base and relocated; skipped
+    # without SAVANXP_WIN32_WINFILE.
+    add_test(NAME win32-winfile-test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/host/win32_harness_test.py"
+                --harness "$<TARGET_FILE:savanxp-win32-harness>"
+                --pe-test "$<TARGET_FILE:savanxp-win32-pe-test>"
+                --system32 "${SXW_SYSTEM32}" --fixtures "${SXW_FIXTURES}"
+                --expected "${SXW_FX}/expected" --winfile "${SAVANXP_WIN32_WINFILE}")
+    set_tests_properties(win32-winfile-test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # The shell's readers of a .exe's icon and version strings

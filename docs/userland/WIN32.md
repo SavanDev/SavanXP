@@ -270,7 +270,8 @@ Windows XP's own bases (`ntdll.dll` at `0x7C900000`, `kernel32.dll` at
 `gdi32.dll` at `0x77F10000`, `user32.dll` at `0x7E410000`, `shell32.dll` at
 `0x7C9C0000`, `comctl32.dll` at `0x5D090000`, `ole32.dll` at `0x774E0000`,
 `comdlg32.dll` at `0x763B0000`, `shlwapi.dll` at `0x77F60000`,
-`msftedit.dll` at `0x4B460000`, `oledlg.dll` at `0x5EF50000`), so none of them relocates.
+`msftedit.dll` at `0x4B460000`, `oledlg.dll` at `0x5EF50000`,
+`version.dll` at `0x77C00000`, `oleaut32.dll` at `0x77120000`), so none of them relocates.
 The [C runtimes](#the-c-runtimes) of Visual Studio 2015 and later, which
 Windows XP never had, have bases of their own (`ucrtbase.dll` at
 `0x79000000`, `vcruntime140.dll` at `0x79100000`, `msvcp140.dll` at
@@ -292,12 +293,14 @@ in Western European languages.
 | `gdi32.dll` | The matrix's twenty-seven: `GetStockObject`, `SelectObject`, `DeleteObject`, `CreateSolidBrush`, `SetBrushOrgEx`, `PatBlt`, `SetROP2`, `MoveToEx`, `LineTo`, `LineDDA`, `SetPixel`, `GetPixel`, `PtVisible`, `GetDeviceCaps`, `CreateFontW`, `TextOutW`, `SetTextColor`, `SetBkColor`, `GetTextExtentPoint32W`, `GetTextMetricsW`, `CreateCompatibleDC`, `DeleteDC`, `CreateCompatibleBitmap`, `BitBlt`, `StretchBlt`, `GetObjectA`, `GetDCOrgEx`; for WordPad, `GetObjectW` and `CreateFontIndirectW`; private: `SxwCreateSurfaceDC`, `SxwSurfaceOfDC`, `SxwCreateBitmapFromDIB`, `SxwSetBkMode` |
 | `user32.dll` | The matrix's sixty-two: windows and messages (classes, creation and destruction, showing, moving, enabling, focus, the message calls, painting, capture, keys, timers, the rectangle helpers, `DrawTextW`, `FrameRect`, `InvertRect`, `GetSysColor`, `SetCursorPos`, `ShowCursor`), resources (`LoadBitmapA` and `W`, `LoadStringW`, `LoadStringA`, `LoadIconW`, `LoadCursorW`, `LoadImageW`, `LoadAcceleratorsW`, `TranslateAcceleratorW`), menus (`GetMenu`, `EnableMenuItem`), dialogs (`DialogBoxParamW`, `EndDialog`, `GetDlgItem`, `CheckDlgButton`, `IsDlgButtonChecked`, `CheckRadioButton`, `MessageBoxW`) and `WinHelpW`; for WordPad, `GetSystemMetrics`, `GetSysColorBrush`, `RegisterClipboardFormatW`, `FindWindowW`, `GetActiveWindow`, `GetCursorPos`, `wsprintfW` and the rest of the rectangle helpers; the full list is `dlls/user32/user32.def`. Private: `SxwDialogBoxIndirectParamW` |
 | `shell32.dll` | `ShellAboutW`; dropped files (`DragAcceptFiles`, `DragQueryFileW`, `DragQueryPoint`, `DragFinish`); since WP9 `SHGetSpecialFolderPathW`, `SHGetSettings`, `SHGetFileInfoW`, `ShellExecuteExW` and `ExtractIconW` ([OLE and the shell](#ole-and-the-shell)) |
-| `comctl32.dll` | `InitCommonControlsEx`; the classes are registered when it loads, the status bar since WP8a, the toolbar and the tooltip since WP8b, with image lists (`ImageList_*`), the tab control and `PropertySheetW` since WP8c, the list view and the up-down control (`CreateUpDownControl`) since WP8e ([Common controls](#common-controls)). Solitaire uses no common control |
+| `comctl32.dll` | `InitCommonControlsEx`; the classes are registered when it loads, the status bar since WP8a, the toolbar and the tooltip since WP8b, with image lists (`ImageList_*`), the tab control and `PropertySheetW` since WP8c, the list view and the up-down control (`CreateUpDownControl`) since WP8e ([Common controls](#common-controls)). Solitaire uses no common control; WF2 adds `declared.txt` with ordinal exports `#2` and `#4` |
 | `ole32.dll` | Every function `wordpad.exe` and `mfc42u.dll` import. Working: COM and OLE initialization, `CoRegisterMessageFilter`, task memory, `CoLockObjectExternal`, `CoDisconnectObject`, the CLSID strings, `OleRegGetUserType`, drop targets, `ReleaseStgMedium`, file monikers, bind contexts and the running object table; the rest fails or is [declared](#declared-entry-points): the minimum WordPad and MFC need ([OLE and the shell](#ole-and-the-shell)) |
 | `oledlg.dll` | The eight `OleUI*W` dialogs, which end as cancelled, `OleUIUpdateLinksW` and `OleUIAddVerbMenuW` ([OLE and the shell](#ole-and-the-shell)) |
 | `shlwapi.dll` | `PathFindFileNameW` |
 | `comdlg32.dll` | `FindTextW`, `ReplaceTextW` and `ChooseFontW` since WP8d; `GetOpenFileNameW`, `GetSaveFileNameW`, `GetFileTitleW`, and `PrintDlgW`, `PrintDlgExW` and `PageSetupDlgW` with no printer since WP8e ([Common dialogs](#common-dialogs)); `CommDlgExtendedError` ([WordPad](#wordpad)) |
 | `msftedit.dll` | The `RICHEDIT50W` class, registered when it attaches, and `RichEditWndProc` ([RichEdit](#richedit)); the `IID_IRichEditOle`, `IID_IRichEditOleCallback`, `IID_ITextServices`, `IID_ITextHost` and `IID_ITextHost2` GUIDs |
+| `version.dll` | Declared only (WF2): `GetFileVersionInfoSizeW`, `GetFileVersionInfoW`, `VerQueryValueW` |
+| `oleaut32.dll` | Declared only (WF2): `VarDateFromStr` (#94), `VariantTimeToSystemTime` (#185) |
 
 The table lists what is written. Each DLL also exports the entry points of
 its `declared.txt`, below.
@@ -309,7 +312,8 @@ never calls in a given session: of the 599 functions `wordpad.exe` and
 `mfc42u.dll` import at load time, a recorded session reached 385. A function
 that is imported but not yet written is **declared**: it is a line in its
 DLL's `declared.txt` (name, the argument bytes a `stdcall` function pops or
-`cdecl`, and the value it returns), and `dlls/declared.py` generates an
+`cdecl`, the value it returns, and an optional `@ORDINAL` for ordinal
+exports), and `dlls/declared.py` generates an
 entry point for it and appends it to the DLL's exports. Called, a declared
 entry point:
 
@@ -2804,3 +2808,12 @@ records: bases, sizes, entry points, `sol.exe`'s 122 imports from eight DLLs,
 its refused move, `cards.dll`'s six exports by name and ordinal, its zero-filled
 `.data` and a relocation moved by the right delta. Without the folder it is
 reported as skipped. The files never enter the tree or the build.
+
+`win32-winfile-test` reads the official x86 `Winfile.exe` v10.4.0.0 from
+`SAVANXP_WIN32_WINFILE` (`Winfile_v10.4.0.0.zip` or `x86/Winfile.exe`),
+verifies its SHA-256, runs `win32-pe-test --winfile` (367 imports, 6 by
+ordinal, relocation, 8 SafeSEH handlers, CFG ignored), and runs it under
+`win32-harness` both at `0x00400000` and with `--relocate`, asserting that
+`user32.dll!DefFrameProcW` is the first declared entry point reached. Locally
+it is skipped when the variable is unset; CI fetches the pinned MIT release
+zip into `/tmp/winfile` and verifies its SHA-256.

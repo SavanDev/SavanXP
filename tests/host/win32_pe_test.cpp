@@ -236,13 +236,13 @@ struct Loaded {
 };
 
 // Parses and maps; status is the first failure.
-Loaded load(const std::vector<uint8_t> &file) {
+Loaded load(const std::vector<uint8_t> &file, uint32_t max_map = 0x100000u) {
     Loaded l{};
     l.status = pe_parse(&l.image, file.data(), file.size(), &l.error);
     if (l.status != PE_OK) return l;
     // A mutated size of image can legally reach 2 GiB; the test maps at most
-    // 1 MiB, and pe_map() must refuse a buffer that is too small.
-    l.memory.assign(l.image.size_of_image < 0x100000u ? l.image.size_of_image : 0x100000u, 0xcc);
+    // max_map bytes, and pe_map() must refuse a buffer that is too small.
+    l.memory.assign(l.image.size_of_image < max_map ? l.image.size_of_image : max_map, 0xcc);
     l.mapped = {l.memory.data(), (uint32_t)l.memory.size()};
     l.status = pe_map(&l.image, &l.mapped, &l.error);
     return l;
@@ -423,6 +423,30 @@ void test_safe_seh() {
     check(allows(0x1000), "legacy image without a table can handle exceptions");
     l.image.dll_characteristics |= PE_DLL_NO_SEH;
     check(!allows(0x1000), "NO_SEH forbids handlers");
+
+    // MSVC 14+ writes DataDirectory[LOAD_CONFIG].Size = 0x40 (64 bytes) for
+    // XP compatibility while the struct's own Size field is 0xC0 (192 bytes)
+    // and still holds the SafeSEH table at offsets 64 and 68.
+    Image m14 = make_dll();
+    m14.directory(PE_DIR_LOAD_CONFIG, config, 0x40);
+    m14.r32(config, 0xc0);
+    m14.r32(config + 64, kBase + table);
+    m14.r32(config + 68, 2);
+    m14.r32(table, 0x1000);
+    m14.r32(table + 4, 0x1020);
+    m14.r16(0x4014, 0x3180);  // relocate the table VA at 0x2180
+    Loaded l14 = load(m14.file);
+    if (check(l14.status == PE_OK, "MSVC 14+ SafeSEH image maps") &&
+        check(pe_relocate(&l14.image, &l14.mapped, relocated_base, &l14.error) == PE_OK,
+              "MSVC 14+ SafeSEH image relocates")) {
+        const auto allows14 = [&](uint32_t rva) {
+            return pe_allows_seh_handler(&l14.image, &l14.mapped, relocated_base, rva);
+        };
+        check(allows14(0x1000) && allows14(0x1020), "MSVC 14+ listed handlers allowed with 0x40 directory size");
+        check(!allows14(0x1010), "MSVC 14+ unlisted code refused");
+        pe_write_u32(&l14.mapped, config, 0x100000u);
+        check(!allows14(0x1000), "MSVC 14+ out-of-image config size refused");
+    }
 }
 
 void test_stripped_relocations() {
@@ -836,6 +860,45 @@ void test_api_sets() {
 
 }  // namespace
 
+int test_winfile(const std::string &path) {
+    printf("Winfile x86 image %s\n", path.c_str());
+    std::vector<uint8_t> data;
+    if (!read_file(path, data)) {
+        printf("  cannot read %s: skipped\n", path.c_str());
+        return 77;
+    }
+    if (!check(Sha256::hex(data) == "996a1d1adee3497ac3dc29f2582029f2784fd4eeda39d90ad7c133038cd80205",
+               "Winfile.exe matches the W0 x86 hash")) {
+        return 1;
+    }
+    Loaded w = load(data, 0x200000u);
+    if (!check(w.status == PE_OK, "Winfile.exe parses and maps: " + describe(w.error))) {
+        return 1;
+    }
+    check(w.image.image_base == 0x00400000u && w.image.entry_rva == 0x38f50u &&
+              w.image.subsystem == 2 && w.image.section_count == 5,
+          "Winfile.exe base, entry point, GUI subsystem and section count");
+    check((w.image.dll_characteristics & 0x4000u) != 0 && (w.image.dll_characteristics & 0x0040u) != 0,
+          "Winfile.exe carries CFG and dynamic base flags");
+    constexpr uint32_t relocated_base = 0x10000000u;
+    check(pe_relocate(&w.image, &w.mapped, relocated_base, &w.error) == PE_OK,
+          "Winfile.exe relocates from 0x00400000 to 0x10000000");
+    ImportCount count = count_imports(w);
+    check(w.error.status == PE_OK && count.symbols == 367 && count.dlls.size() == 18 && count.by_ordinal == 6,
+          "Winfile.exe imports 367 functions (6 by ordinal) from 18 DLLs (got " +
+              std::to_string(count.symbols) + ", " + std::to_string(count.by_ordinal) + " by ordinal, " +
+              std::to_string(count.dlls.size()) + " DLLs)");
+    const uint32_t handlers[] = {0x395b0u, 0x39c9du, 0x39d02u, 0x39d4bu,
+                                 0x39deau, 0x39e30u, 0x39e8eu, 0x39eddu};
+    for (uint32_t rva : handlers) {
+        check(pe_allows_seh_handler(&w.image, &w.mapped, relocated_base, rva) != 0,
+              "Winfile.exe SafeSEH allows handler " + std::to_string(rva));
+    }
+    check(pe_allows_seh_handler(&w.image, &w.mapped, relocated_base, 0x1000u) == 0,
+          "Winfile.exe SafeSEH rejects unlisted executable RVA");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "--fixtures") == 0) {
         std::string dir = argv[2];
@@ -848,6 +911,9 @@ int main(int argc, char **argv) {
             return 77;
         }
         int r = test_fixtures(dir);
+        if (r == 77) return 77;
+    } else if (argc == 3 && strcmp(argv[1], "--winfile") == 0) {
+        int r = test_winfile(argv[2]);
         if (r == 77) return 77;
     } else {
         test_valid_image();

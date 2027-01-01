@@ -200,6 +200,36 @@ typedef struct _OSVERSIONINFOEXA {
     BYTE wReserved;
 } OSVERSIONINFOEXA;
 
+typedef struct _OSVERSIONINFOW {
+    DWORD dwOSVersionInfoSize;
+    DWORD dwMajorVersion;
+    DWORD dwMinorVersion;
+    DWORD dwBuildNumber;
+    DWORD dwPlatformId;
+    WCHAR szCSDVersion[128];
+} OSVERSIONINFOW, *LPOSVERSIONINFOW;
+
+typedef struct _OSVERSIONINFOEXW {
+    DWORD dwOSVersionInfoSize;
+    DWORD dwMajorVersion;
+    DWORD dwMinorVersion;
+    DWORD dwBuildNumber;
+    DWORD dwPlatformId;
+    WCHAR szCSDVersion[128];
+    WORD wServicePackMajor;
+    WORD wServicePackMinor;
+    WORD wSuiteMask;
+    BYTE wProductType;
+    BYTE wReserved;
+} OSVERSIONINFOEXW;
+
+typedef union _SLIST_HEADER {
+    unsigned long long Alignment;
+} SLIST_HEADER, *PSLIST_HEADER;
+
+typedef LONG(WINAPI *PTOP_LEVEL_EXCEPTION_FILTER)(EXCEPTION_POINTERS *ExceptionInfo);
+typedef PTOP_LEVEL_EXCEPTION_FILTER LPTOP_LEVEL_EXCEPTION_FILTER;
+
 typedef struct _FILETIME {
     DWORD dwLowDateTime;
     DWORD dwHighDateTime;
@@ -307,6 +337,19 @@ typedef struct tagMSG {
     DWORD time;
     POINT pt;
 } MSG, *LPMSG;
+
+typedef struct tagWNDCLASSA {
+    UINT style;
+    WNDPROC lpfnWndProc;
+    int cbClsExtra;
+    int cbWndExtra;
+    HINSTANCE hInstance;
+    HICON hIcon;
+    HCURSOR hCursor;
+    HBRUSH hbrBackground;
+    LPCSTR lpszMenuName;
+    LPCSTR lpszClassName;
+} WNDCLASSA;
 
 typedef struct tagWNDCLASSW {
     UINT style;
@@ -652,8 +695,10 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 #define FS_UNICODE_STORED_ON_DISK 0x4u
 #define ERROR_MOD_NOT_FOUND 126u
 #define ERROR_PROC_NOT_FOUND 127u
+#define ERROR_ENVVAR_NOT_FOUND 203u
 #define ERROR_MORE_DATA 234L
 #define ERROR_NO_MORE_ITEMS 259u
+#define CBM_INIT 0x04u
 
 #define LMEM_FIXED 0x0000u
 #define LMEM_MOVEABLE 0x0002u
@@ -1793,6 +1838,16 @@ SXW_KERNEL32_API int WINAPI CompareStringW(LCID Locale, DWORD dwCmpFlags, LPCWST
 SXW_KERNEL32_API int WINAPI WideCharToMultiByte(UINT CodePage, DWORD dwFlags, LPCWSTR lpWideCharStr,
                                                 int cchWideChar, LPSTR lpMultiByteStr, int cbMultiByte,
                                                 LPCSTR lpDefaultChar, BOOL *lpUsedDefaultChar);
+SXW_KERNEL32_API BOOL WINAPI IsProcessorFeaturePresent(DWORD ProcessorFeature);
+SXW_KERNEL32_API void WINAPI InitializeSListHead(PSLIST_HEADER ListHead);
+SXW_KERNEL32_API LPTOP_LEVEL_EXCEPTION_FILTER WINAPI SetUnhandledExceptionFilter(
+    LPTOP_LEVEL_EXCEPTION_FILTER lpTopLevelExceptionFilter);
+SXW_KERNEL32_API DWORD WINAPI GetEnvironmentVariableW(LPCWSTR lpName, LPWSTR lpBuffer, DWORD nSize);
+SXW_KERNEL32_API BOOL WINAPI GetVersionExW(LPOSVERSIONINFOW lpVersionInformation);
+SXW_KERNEL32_API DWORD WINAPI GetPrivateProfileStringW(LPCWSTR lpAppName, LPCWSTR lpKeyName, LPCWSTR lpDefault,
+                                                       LPWSTR lpReturnedString, DWORD nSize, LPCWSTR lpFileName);
+SXW_KERNEL32_API UINT WINAPI GetPrivateProfileIntW(LPCWSTR lpAppName, LPCWSTR lpKeyName, INT nDefault,
+                                                   LPCWSTR lpFileName);
 
 
 #ifndef SXW_BUILDING_ADVAPI32
@@ -1824,6 +1879,7 @@ SXW_ADVAPI32_API LONG WINAPI RegCloseKey(HKEY hKey);
 #define SXW_USER32_API
 #endif
 
+SXW_USER32_API ATOM WINAPI RegisterClassA(const WNDCLASSA *lpWndClass);
 SXW_USER32_API ATOM WINAPI RegisterClassW(const WNDCLASSW *lpWndClass);
 SXW_USER32_API ATOM WINAPI RegisterClassExW(const WNDCLASSEXW *lpWndClass);
 SXW_USER32_API HWND WINAPI CreateWindowExW(DWORD dwExStyle, LPCWSTR lpClassName, LPCWSTR lpWindowName,
@@ -1900,6 +1956,7 @@ SXW_USER32_API BOOL WINAPI WinHelpW(HWND hWndMain, LPCWSTR lpszHelp, UINT uComma
 /* WP5: hooks, subclassing, the window tree, positions, carets, scrolling,
  * menus made at run time, modeless dialogs, the standard controls' helpers
  * and the clipboard. */
+SXW_USER32_API HHOOK WINAPI SetWindowsHookW(int nFilterType, HOOKPROC pfnFilterProc);
 SXW_USER32_API HHOOK WINAPI SetWindowsHookExW(int idHook, HOOKPROC lpfn, HINSTANCE hmod, DWORD dwThreadId);
 SXW_USER32_API BOOL WINAPI UnhookWindowsHookEx(HHOOK hhk);
 SXW_USER32_API LRESULT WINAPI CallNextHookEx(HHOOK hhk, int nCode, WPARAM wParam, LPARAM lParam);
@@ -2147,5 +2204,7 @@ SXW_GDI32_API HBITMAP WINAPI CreateBitmap(int nWidth, int nHeight, UINT nPlanes,
 SXW_GDI32_API int WINAPI StretchDIBits(HDC hdc, int xDest, int yDest, int DestWidth, int DestHeight, int xSrc,
                                       int ySrc, int SrcWidth, int SrcHeight, const void *lpBits,
                                       const BITMAPINFO *lpbmi, UINT iUsage, DWORD rop);
+SXW_GDI32_API HBITMAP WINAPI CreateDIBitmap(HDC hdc, const BITMAPINFOHEADER *pbmih, DWORD flInit,
+                                            const void *pjBits, const BITMAPINFO *pbmi, UINT iUsage);
 
 #endif

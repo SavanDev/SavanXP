@@ -47,6 +47,10 @@ static hook *hook_of(HHOOK h) {
     return k->used ? k : 0;
 }
 
+HHOOK WINAPI SetWindowsHookW(int nFilterType, HOOKPROC pfnFilterProc) {
+    return SetWindowsHookExW(nFilterType, pfnFilterProc, NULL, GetCurrentThreadId());
+}
+
 HHOOK WINAPI SetWindowsHookExW(int idHook, HOOKPROC lpfn, HINSTANCE hmod, DWORD dwThreadId) {
     if (idHook < WH_MIN || idHook > WH_MAX || idHook == 0) {
         set_last_error(ERROR_INVALID_HOOK_FILTER);

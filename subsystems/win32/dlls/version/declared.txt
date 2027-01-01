@@ -1,0 +1,8 @@
+# version.dll: entry points exported so that imports resolve, with no behaviour
+# yet (docs/userland/WIN32.md, "Declared entry points"). Name, argument
+# bytes popped (or cdecl, or data), and the value returned. A function moves
+# out of this table when it is written.
+
+GetFileVersionInfoSizeW     8  0
+GetFileVersionInfoW        16  0
+VerQueryValueW             16  0

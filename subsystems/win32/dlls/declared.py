@@ -7,17 +7,18 @@ A declared entry point is exported so that a program's imports resolve, and
 has no behaviour yet (dlls/common/declared.h, docs/userland/WIN32.md). Each
 line of TABLE is
 
-    Name  ARGS  RESULT
+    Name  ARGS  RESULT  [@ORDINAL]
 
 ARGS is the number of argument bytes a stdcall function pops, `cdecl` for a
 function whose caller pops them (the C runtime, varargs), or `data` for a
 variable: four zero bytes, exported as DATA, with no RESULT. RESULT is the
-value returned in EAX, decimal or hex, possibly negative. `#` starts a
+value returned in EAX, decimal or hex, possibly negative. An optional
+`@ORDINAL` (1 to 65535) assigns an explicit export ordinal. `#` starts a
 comment.
 
 OUT_DEF is BASE_DEF with the declared names appended to its EXPORTS. A name
-both in BASE_DEF and in TABLE is an error: a function is either real or
-declared, never both.
+both in BASE_DEF and in TABLE, or a colliding ordinal, is an error: a
+function is either real or declared, never both.
 """
 import re
 import sys
@@ -29,8 +30,9 @@ def fail(message):
     sys.exit(f"declared.py: {message}")
 
 
-def def_names(path):
+def def_exports(path):
     names = set()
+    ordinals = set()
     exports = False
     for line in open(path, encoding="utf-8"):
         line = line.split(";", 1)[0].strip()
@@ -42,12 +44,19 @@ def def_names(path):
             exports = True
             continue
         if exports:
-            names.add(re.split(r"[\s=@]", line, maxsplit=1)[0])
-    return names
+            parts = line.split()
+            token = parts[0].split("=", 1)[0]
+            names.add(token)
+            for part in parts[1:]:
+                if re.fullmatch(r"@\d+", part):
+                    ordinals.add(int(part[1:]))
+    return names, ordinals
 
 
 entries = []
 seen = set()
+real, used_ordinals = def_exports(base_def)
+seen_ordinals = set()
 for number, line in enumerate(open(table, encoding="utf-8"), 1):
     line = line.split("#", 1)[0].split()
     if not line:
@@ -57,11 +66,23 @@ for number, line in enumerate(open(table, encoding="utf-8"), 1):
     if name in seen:
         fail(f"{where}: {name} is declared twice")
     seen.add(name)
+    ordinal = None
+    if len(line) >= 2 and line[-1].startswith("@"):
+        ord_text = line[-1][1:]
+        if not ord_text.isdigit() or not (1 <= int(ord_text) <= 65535):
+            fail(f"{where}: ordinal must be @1 to @65535")
+        ordinal = int(ord_text)
+        if ordinal in seen_ordinals:
+            fail(f"{where}: ordinal @{ordinal} is declared twice")
+        if ordinal in used_ordinals:
+            fail(f"{where}: ordinal @{ordinal} is already used in {base_def}")
+        seen_ordinals.add(ordinal)
+        line = line[:-1]
     if line[1:] == ["data"]:
-        entries.append((name, "data", 0))
+        entries.append((name, "data", 0, ordinal))
         continue
     if len(line) != 3:
-        fail(f"{where}: expected Name ARGS RESULT")
+        fail(f"{where}: expected Name ARGS RESULT [@ORDINAL]")
     args = line[1]
     if args != "cdecl" and (not args.isdigit() or int(args) % 4 != 0 or int(args) > 256):
         fail(f"{where}: ARGS must be a multiple of 4 up to 256, or cdecl")
@@ -69,9 +90,8 @@ for number, line in enumerate(open(table, encoding="utf-8"), 1):
         result = int(line[2], 0) & 0xFFFFFFFF
     except ValueError:
         fail(f"{where}: RESULT {line[2]} is not a number")
-    entries.append((name, args, result))
+    entries.append((name, args, result, ordinal))
 
-real = def_names(base_def)
 both = sorted(real & seen)
 if both:
     fail(f"{dll}: real and declared at once: {', '.join(both)}")
@@ -88,7 +108,7 @@ out = [
     '#include "declared.h"',
     "",
 ]
-for index, (name, args, result) in enumerate(entries):
+for index, (name, args, result, _ordinal) in enumerate(entries):
     if args == "data":
         out.append(f'unsigned sxw_data_{index} __asm__("{symbol(name).strip(chr(34))}") = 0;')
         continue
@@ -111,5 +131,6 @@ with open(out_c, "w", encoding="utf-8") as f:
 with open(out_def, "w", encoding="utf-8") as f:
     f.write(open(base_def, encoding="utf-8").read().rstrip("\n") + "\n")
     f.write(f"    ; declared entry points (dlls/{dll.split('.')[0]}/declared.txt)\n")
-    for name, args, _ in entries:
-        f.write(f"    {name}{' DATA' if args == 'data' else ''}\n")
+    for name, args, _, ordinal in entries:
+        ord_suffix = f" @{ordinal}" if ordinal is not None else ""
+        f.write(f"    {name}{ord_suffix}{' DATA' if args == 'data' else ''}\n")

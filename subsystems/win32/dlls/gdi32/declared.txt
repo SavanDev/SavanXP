@@ -27,6 +27,7 @@ Escape                      20  0
 ExtCreatePen                20  0
 ExtSelectClipRgn            12  0
 GetClipRgn                   8  0
+GetLayout                    4  -1
 GetMapMode                   4  0
 GetNearestColor              8  -1
 GetObjectType                4  0
@@ -56,6 +57,7 @@ SetAbortProc                 8  0
 SetArcDirection              8  0
 SetColorAdjustment           8  0
 SetDCBrushColor              8  0
+SetLayout                    8  -1
 SetMapMode                   8  0
 SetMapperFlags               8  0
 SetPolyFillMode              8  0

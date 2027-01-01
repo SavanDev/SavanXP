@@ -153,6 +153,7 @@ EXPORTS
     PostThreadMessageW
     PtInRect
     RedrawWindow
+    RegisterClassA
     RegisterClassExW
     RegisterClassW
     RegisterClipboardFormatW
@@ -192,6 +193,7 @@ EXPORTS
     SetWindowPos
     SetWindowTextW
     SetWindowsHookExW
+    SetWindowsHookW
     ShowCaret
     ShowCursor
     ShowOwnedPopups

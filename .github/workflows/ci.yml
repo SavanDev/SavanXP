@@ -42,6 +42,15 @@ jobs:
       - name: Build
         run: ./build.sh build
 
+      - name: Fetch Winfile v10.4.0.0 (MIT)
+        run: |
+          mkdir -p /tmp/winfile
+          curl -fsSL --retry 3 \
+            -o /tmp/winfile/Winfile_v10.4.0.0.zip \
+            https://github.com/microsoft/winfile/releases/download/v10.4.0.0/Winfile_v10.4.0.0.zip
+          echo "5c7f9504fce89ceb2d127529e4157869bea7a5a0114fb400f49905e0203dd3ba  /tmp/winfile/Winfile_v10.4.0.0.zip" | sha256sum -c -
+          echo "SAVANXP_WIN32_WINFILE=/tmp/winfile" >> "$GITHUB_ENV"
+
       - name: Host tests
         run: ./build.sh test
 
