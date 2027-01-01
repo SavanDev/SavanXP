@@ -3383,18 +3383,25 @@ static void filesapp_copy_engine_selftest(void)
     filesapp_copy_check(file_copy_begin(&op, FILESAPP_TEST_ROOT "/src", FILESAPP_TEST_ROOT "/dst/src", 0) == -EEXIST,
                         "an existing target is EEXIST");
 
-    /* A cancel in the middle of a file leaves no half file. */
-    result = file_copy_begin(&op, FILESAPP_TEST_ROOT "/src/sub/b.bin", FILESAPP_TEST_ROOT "/dst/half.bin",
-                             FILE_COPY_NO_COUNT);
-    while (result >= 0 && file_copy_running(&op) && op.done_bytes == 0)
+    /* A cancel in the middle of a file leaves no half file. The source must
+     * exceed FILE_COPY_BUFFER_SIZE so the first copy chunk stops halfway. */
     {
-        result = file_copy_step(&op);
+        const unsigned int big_size = FILE_COPY_BUFFER_SIZE + 4096u;
+        filesapp_copy_check(filesapp_test_write(FILESAPP_TEST_ROOT "/src/big.bin", big_size, 3) == 0,
+                            "write a multi-chunk file for cancel test");
+        result = file_copy_begin(&op, FILESAPP_TEST_ROOT "/src/big.bin", FILESAPP_TEST_ROOT "/dst/half.bin",
+                                 FILE_COPY_NO_COUNT);
+        while (result >= 0 && file_copy_running(&op) && op.done_bytes == 0)
+        {
+            result = file_copy_step(&op);
+        }
+        filesapp_copy_check(file_copy_running(&op) && op.done_bytes > 0 && op.done_bytes < (unsigned long long)big_size,
+                            "a copy stopped halfway through a file");
+        file_copy_cancel(&op);
+        filesapp_copy_check(op.state == FILE_COPY_CANCELLED && !filesapp_test_exists(FILESAPP_TEST_ROOT "/dst/half.bin"),
+                            "cancel removes the half-written file");
+        (void)unlink(FILESAPP_TEST_ROOT "/src/big.bin");
     }
-    filesapp_copy_check(file_copy_running(&op) && op.done_bytes > 0 && op.done_bytes < 40000ull,
-                        "a copy stopped halfway through a file");
-    file_copy_cancel(&op);
-    filesapp_copy_check(op.state == FILE_COPY_CANCELLED && !filesapp_test_exists(FILESAPP_TEST_ROOT "/dst/half.bin"),
-                        "cancel removes the half-written file");
 
     /* From FAT, which reports every file as 0644, a program's copy can run
      * and a document's cannot: the boot volume holds both (its own /boot

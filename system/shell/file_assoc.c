@@ -596,19 +596,19 @@ static void selftest_scan(void)
 
 static void selftest_actions(void)
 {
-    static const char *const extensions[] = {"/image.BMP", "/image.PNG", "/image.JPG", "/image.JpEg"};
+    static const char *const extensions[] = {"/image.BMP", "/image.PNG", "/image.JPG", "/image.JpEg", "/image.GiF"};
     static const char choices[] = ".png=/bin/notepad\nedit:.bmp=/bin/notepad\n";
     unsigned i;
 
     (void)file_assoc_parse_policy("", 0);
-    expect(load_policy_file(FILE_ASSOC_DEFAULTS_PATH, 0) == 9, "shipped defaults define nine actions");
-    expect(file_assoc_count() == 5, "Open and Edit share one extension slot");
+    expect(load_policy_file(FILE_ASSOC_DEFAULTS_PATH, 0) == 11, "shipped defaults define eleven actions");
+    expect(file_assoc_count() == 6, "Open and Edit share one extension slot");
     for (i = 0; i < sizeof(extensions) / sizeof(extensions[0]); ++i)
     {
         const char *open = file_assoc_program_for_file(extensions[i]);
         const char *edit = file_assoc_editor_for_file(extensions[i]);
         expect(open && !strcmp(open, "/system/imgview.sxe"), "images default to Image Viewer");
-        expect(edit && !strcmp(edit, "/bin/paint"), "image Edit defaults to Paint, including JPEG");
+        expect(edit && !strcmp(edit, "/bin/paint"), "image Edit defaults to Paint, including JPEG and GIF");
     }
     (void)file_assoc_scan_programs(0);
     expect(!strcmp(file_assoc_program_for_file("/image.png"), "/system/imgview.sxe"), "Paint capability cannot replace viewer default");

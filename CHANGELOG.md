@@ -247,6 +247,9 @@ changes not released yet; each released version has its own file in
 
 - **`win32-harness` now checks mode write bits (`0222`) alongside `access(W_OK)`** so read-only (`0444`) files are
   still reported as `FILE_ATTRIBUTE_READONLY` when running as `root` in CI containers (`wf4.exe`).
+- **`filesapp-smoke` selftests now match `/system/assoc.ini` and the 256 KiB copy chunk:** the association selftest
+  expects 11 actions across 6 slots (including `.gif` and `edit:.gif`), and `filesapp_copy_engine_selftest` cancels a
+  temporary `FILE_COPY_BUFFER_SIZE + 4096` file so the first step stops halfway.
 - **`windowd`, `compositord` and storage-free native syscalls no longer park behind disk or USB I/O:**
   `SXN_SYS_PROCESS_QUERY`, `SXN_SYS_PIPE_SEND_HANDLE`/`RECEIVE_HANDLE`, port/section/view/thread/info/log/random
   calls and `SXN_SYS_DUPLICATE` on non-file handles now join `native_call_avoids_storage()`.
