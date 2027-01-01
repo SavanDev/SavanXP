@@ -236,6 +236,9 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **`console::printf` now formats `%lld`, `%lli`, `%ld` and `%li` signed integers** instead of leaving them unconsumed
+  and shifting later arguments, fixing `azalia: late writer` output (`queued=` and `fifo=`).
+
 - **Win32 SafeSEH validation accepts MSVC 14+ images with a `0x40`-byte `LOAD_CONFIG` data directory:**
   `pe_allows_seh_handler()` checks the struct's own `Size` field against the mapped image instead of rejecting
   `DataDirectory[PE_DIR_LOAD_CONFIG].Size < 72` (`win32-pe-test`).

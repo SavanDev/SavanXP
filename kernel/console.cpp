@@ -908,11 +908,15 @@ void vprintf(const char* format, va_list args) {
                         write_unsigned(va_arg(args, uint64_t), 10);
                     } else if (*cursor == 'x') {
                         write_unsigned(va_arg(args, uint64_t), 16);
+                    } else if (*cursor == 'd' || *cursor == 'i') {
+                        write_signed(va_arg(args, int64_t));
                     }
                 } else if (*cursor == 'u') {
                     write_unsigned(va_arg(args, unsigned long), 10);
                 } else if (*cursor == 'x') {
                     write_unsigned(va_arg(args, unsigned long), 16);
+                } else if (*cursor == 'd' || *cursor == 'i') {
+                    write_signed(va_arg(args, long));
                 }
                 break;
             case 'p':
