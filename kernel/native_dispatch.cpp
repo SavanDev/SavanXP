@@ -449,6 +449,13 @@ int native_make_link(Process& proc, uint64_t user_target, uint64_t user_path) {
     return process::symlink_path(proc, target, path);
 }
 
+static_assert(SXN_DIR_WATCH_FILE_NAME == vfs::kChangeFileName &&
+              SXN_DIR_WATCH_DIR_NAME == vfs::kChangeDirName &&
+              SXN_DIR_WATCH_WRITE == vfs::kChangeWrite &&
+              SXN_DIR_WATCH_SIZE == vfs::kChangeSize &&
+              SXN_DIR_WATCH_ATTRIB == vfs::kChangeAttrib,
+              "SXN_DIR_WATCH_* must match vfs::kChange*");
+
 int native_open_directory(Process& proc, uint64_t user_path) {
     vfs::PathBuffer path;
     const sx_status status = native_absolute_path(proc, user_path, path);
@@ -1807,7 +1814,8 @@ int native_pipe_send_handle(Process& proc, uint64_t pipe_handle, uint64_t handle
         object::release(pipe_header);
         return sx::negative_error(SX_EBADF);
     }
-    if (target->type == object::Type::io || target->type == object::Type::port) {
+    if (target->type == object::Type::io || target->type == object::Type::port ||
+        target->type == object::Type::dir_watch) {
         object::release(target);
         object::release(pipe_header);
         return sx::negative_error(SX_EINVAL);
@@ -1846,6 +1854,54 @@ int native_pipe_receive_handle(Process& proc, uint64_t pipe_handle) {
 
 int native_write_handle(Thread& self, uint64_t handle, uint64_t user_buffer, size_t count, bool may_block) {
     return native_write(self, handle, user_buffer, count, may_block);
+}
+
+int open_dir_watch(Process& proc, const char* path, uint32_t mask, uint32_t flags) {
+    if (path == nullptr || path[0] == '\0' || mask == 0 ||
+        (mask & ~SXN_DIR_WATCH_ALL) != 0 || (flags & ~SXN_DIR_WATCH_SUBTREE) != 0) {
+        return sx::negative_error(SX_EINVAL);
+    }
+    vfs::Vnode* node = nullptr;
+    const int found = vfs::open(proc.credentials, path, SAVANXP_OPEN_READ, 0, node);
+    if (found != 0) {
+        return sx::negative_error(static_cast<sx_status>(found));
+    }
+    if (node == nullptr) {
+        return sx::negative_error(SX_ENOENT);
+    }
+    if (node->type != vfs::NodeType::directory) {
+        return sx::negative_error(SX_ENOTDIR);
+    }
+    object::DirWatchObject* watch = object::create_dir_watch(
+        *node, mask, (flags & SXN_DIR_WATCH_SUBTREE) != 0);
+    if (watch == nullptr) {
+        return sx::negative_error(SX_ENOMEM);
+    }
+    const int handle = detail::allocate_fd(
+        proc, &watch->header,
+        object::access_query | object::access_modify | object::access_synchronize,
+        object::handle_none);
+    if (handle < 0) {
+        object::Header* header = &watch->header;
+        object::retain(header);
+        object::release(header);
+    }
+    return handle;
+}
+
+int reset_dir_watch(Process& proc, uint64_t handle) {
+    object::Header* header = detail::lookup_handle_retained(proc, handle, object::access_modify);
+    if (header == nullptr) {
+        return sx::negative_error(SX_EBADF);
+    }
+    object::DirWatchObject* watch = object::as_dir_watch(header);
+    if (watch == nullptr) {
+        detail::release_object_with_bkl_if_last(header);
+        return sx::negative_error(SX_EBADF);
+    }
+    const uint32_t observed = object::reset_dir_watch(watch);
+    detail::release_object_with_bkl_if_last(header);
+    return static_cast<int>(observed);
 }
 
 bool handle_is_open(const Process& proc, uint64_t handle) {
@@ -1901,6 +1957,7 @@ bool native_call_avoids_storage(Process& proc, const SavedContext& context) {
         case SXN_SYS_EVENT_CREATE:
         case SXN_SYS_EVENT_SET:
         case SXN_SYS_EVENT_RESET:
+        case SXN_SYS_DIR_WATCH_RESET:
         case SXN_SYS_WAIT_ONE:
         case SXN_SYS_WAIT_MANY:
         case SXN_SYS_WAIT_IO:
@@ -1971,6 +2028,8 @@ bool native_call_open_to_all_subsystems(uint64_t number) {
         case SXN_SYS_EVENT_CREATE:
         case SXN_SYS_EVENT_SET:
         case SXN_SYS_EVENT_RESET:
+        case SXN_SYS_DIR_WATCH_OPEN:
+        case SXN_SYS_DIR_WATCH_RESET:
         case SXN_SYS_WAIT_ONE:
         case SXN_SYS_WAIT_MANY:
         case SXN_SYS_SET_NONBLOCKING:
@@ -2822,6 +2881,22 @@ SavedContext* dispatch_native_syscall(SavedContext* context) {
         case SXN_SYS_DEVICE_MANAGE:
             context->rax = static_cast<uint64_t>(
                 native_device_manage(*caller, context->rdi, context->rsi, context->rdx));
+            return context;
+        case SXN_SYS_DIR_WATCH_OPEN: {
+            vfs::PathBuffer path;
+            const sx_status status = native_absolute_path(*caller, context->rdi, path);
+            if (status != sx::kStatusOk) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(status));
+                return context;
+            }
+            context->rax = static_cast<uint64_t>(
+                process::open_dir_watch(*caller, path,
+                                        static_cast<uint32_t>(context->rsi),
+                                        static_cast<uint32_t>(context->rdx)));
+            return context;
+        }
+        case SXN_SYS_DIR_WATCH_RESET:
+            context->rax = static_cast<uint64_t>(process::reset_dir_watch(*caller, context->rdi));
             return context;
         default:
             break;

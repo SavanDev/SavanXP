@@ -239,6 +239,16 @@ enum savanxp_event_flags {
     SAVANXP_EVENT_INITIAL_SET = 1u << 1,
 };
 
+enum savanxp_dir_watch_flags {
+    SAVANXP_DIR_WATCH_FILE_NAME = 1u << 0,
+    SAVANXP_DIR_WATCH_DIR_NAME = 1u << 1,
+    SAVANXP_DIR_WATCH_WRITE = 1u << 2,
+    SAVANXP_DIR_WATCH_SIZE = 1u << 3,
+    SAVANXP_DIR_WATCH_ATTRIB = 1u << 4,
+    SAVANXP_DIR_WATCH_ALL = 0x1fu,
+    SAVANXP_DIR_WATCH_SUBTREE = 1u << 0,
+};
+
 enum savanxp_wait_flags {
     SAVANXP_WAIT_FLAG_ANY = 0,
     SAVANXP_WAIT_FLAG_ALL = 1u << 0,

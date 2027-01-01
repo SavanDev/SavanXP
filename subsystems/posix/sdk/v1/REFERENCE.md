@@ -90,7 +90,9 @@ What changed from 1.2 to 2.0 is listed in [`README.md`](README.md#breaking-chang
   an offset and leave the descriptor's own (`-ESPIPE` on a pipe or socket)
 - filesystem: `unlink`, `mkdir`, `rmdir`, `truncate`, `rename`
   and `savanxp_rename_noreplace` (raw `-EEXIST` if the destination is occupied);
-  `savanxp_symlink`, `savanxp_readlink` and `savanxp_lstat64` (SDK 2.1)
+  `savanxp_symlink`, `savanxp_readlink` and `savanxp_lstat64` (SDK 2.1);
+  `dir_watch_open` and `dir_watch_reset` with `SAVANXP_DIR_WATCH_*` (SDK 2.1)
+  return a waitable manual-reset handle signaled on directory changes
 - utilities: `yield`, `sleep_ms`, `uptime_ms`, `clear_screen`, `proc_info`,
   `system_info`, `poll`, `select`, `raise`
 - real time: `realtime`, `set_realtime` (sets the RTC in UTC, years

@@ -1182,7 +1182,8 @@ int pipe_send_handle(process::Process& proc, uint64_t pipe_fd, uint64_t handle_f
         object::release(pipe_header);
         return sx::negative_error(SAVANXP_EBADF);
     }
-    if (handle_object->type == object::Type::io || handle_object->type == object::Type::port) {
+    if (handle_object->type == object::Type::io || handle_object->type == object::Type::port ||
+        handle_object->type == object::Type::dir_watch) {
         object::release(handle_object);
         object::release(pipe_header);
         return sx::negative_error(SAVANXP_EINVAL);

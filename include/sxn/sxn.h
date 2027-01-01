@@ -83,6 +83,14 @@ static inline long sxn_event_reset(long handle) {
     return sxn_trap(SXN_SYS_EVENT_RESET, (unsigned long)handle, 0, 0);
 }
 
+static inline long sxn_dir_watch_open(const char* path, uint32_t mask, uint32_t flags) {
+    return sxn_trap(SXN_SYS_DIR_WATCH_OPEN, (unsigned long)path, (unsigned long)mask, (unsigned long)flags);
+}
+
+static inline long sxn_dir_watch_reset(long handle) {
+    return sxn_trap(SXN_SYS_DIR_WATCH_RESET, (unsigned long)handle, 0, 0);
+}
+
 static inline long sxn_wait_one(long handle, long timeout_ms) {
     return sxn_trap(SXN_SYS_WAIT_ONE, (unsigned long)handle, (unsigned long)timeout_ms, 0);
 }

@@ -21,6 +21,7 @@ SectionObject g_section_objects[kMaxSectionObjects] = {};
 SemaphoreObject g_semaphore_objects[kMaxSemaphoreObjects] = {};
 PortObject g_port_objects[kMaxPortObjects] = {};
 ThreadObject g_thread_objects[kMaxThreadObjects] = {};
+DirWatchObject g_dir_watch_objects[kMaxDirWatchObjects] = {};
 constexpr uint64_t kMaxSectionBytes = 64ULL << 20;
 
 // Per-pool table locks and per-port locks (Rank::object, slice 5.5). Parallel
@@ -32,6 +33,7 @@ constinit sync::SpinLock g_section_table_lock{lock_rank::Rank::object};
 constinit sync::SpinLock g_semaphore_table_lock{lock_rank::Rank::object};
 constinit sync::SpinLock g_port_table_lock{lock_rank::Rank::object};
 constinit sync::SpinLock g_thread_object_table_lock{lock_rank::Rank::object};
+constinit sync::SpinLock g_dir_watch_lock{lock_rank::Rank::object};
 constinit sync::SpinLock g_port_locks[kMaxPortObjects] = {
     sync::SpinLock{lock_rank::Rank::object}, sync::SpinLock{lock_rank::Rank::object},
     sync::SpinLock{lock_rank::Rank::object}, sync::SpinLock{lock_rank::Rank::object},
@@ -206,6 +208,23 @@ void destroy_semaphore(Header* header) {
     memset(semaphore_object, 0, sizeof(*semaphore_object));
 }
 
+void destroy_dir_watch(Header* header) {
+    DirWatchObject* watch = as_dir_watch(header);
+    if (watch == nullptr) {
+        return;
+    }
+    vfs::Vnode* dir = nullptr;
+    {
+        ScopedObjectLock guard(g_dir_watch_lock);
+        dir = watch->directory;
+        memset(watch, 0, sizeof(*watch));
+    }
+    // Release the VFS node outside g_dir_watch_lock (Rank::object).
+    if (dir != nullptr) {
+        vfs::release(*dir);
+    }
+}
+
 } // namespace
 
 void retain(Header* object) {
@@ -292,6 +311,20 @@ const EventObject* as_event(const Header* object) {
         return nullptr;
     }
     return reinterpret_cast<const EventObject*>(object);
+}
+
+DirWatchObject* as_dir_watch(Header* object) {
+    if (object == nullptr || object->type != Type::dir_watch) {
+        return nullptr;
+    }
+    return reinterpret_cast<DirWatchObject*>(object);
+}
+
+const DirWatchObject* as_dir_watch(const Header* object) {
+    if (object == nullptr || object->type != Type::dir_watch) {
+        return nullptr;
+    }
+    return reinterpret_cast<const DirWatchObject*>(object);
 }
 
 TimerObject* as_timer(Header* object) {
@@ -998,6 +1031,90 @@ void end_thread_object(ThreadObject* thread_object, int32_t exit_code) {
 
 bool can_satisfy_wait(const Header* object) {
     return object != nullptr && object->waitable && object->signal_count > 0;
+}
+
+DirWatchObject* create_dir_watch(vfs::Vnode& directory, uint32_t mask, bool subtree) {
+    if (directory.type != vfs::NodeType::directory || mask == 0) {
+        return nullptr;
+    }
+    vfs::retain(directory);
+    {
+        ScopedObjectLock guard(g_dir_watch_lock);
+        for (DirWatchObject& watch : g_dir_watch_objects) {
+            if (watch.in_use) {
+                continue;
+            }
+            memset(&watch, 0, sizeof(watch));
+            watch.header.type = Type::dir_watch;
+            watch.header.destroy = destroy_dir_watch;
+            watch.header.waitable = true;
+            watch.header.manual_reset = true;
+            watch.header.signal_count = 0;
+            watch.in_use = true;
+            watch.subtree = subtree;
+            watch.mask = mask;
+            watch.pending_mask = 0;
+            watch.directory = &directory;
+            return &watch;
+        }
+    }
+    vfs::release(directory);
+    return nullptr;
+}
+
+uint32_t reset_dir_watch(DirWatchObject* watch) {
+    if (watch == nullptr) {
+        return 0;
+    }
+    ScopedObjectLock guard(g_dir_watch_lock);
+    if (!watch->in_use) {
+        return 0;
+    }
+    process::detail::ScopedSchedulerLock sched_guard;
+    const uint32_t observed = watch->pending_mask;
+    watch->pending_mask = 0;
+    watch->header.signal_count = 0;
+    return observed;
+}
+
+void notify_directory_change(const vfs::Vnode& directory, uint32_t mask, void (*on_signal)(Header* object)) {
+    if (mask == 0) {
+        return;
+    }
+    Header* woken[kMaxDirWatchObjects] = {};
+    size_t woken_count = 0;
+    {
+        ScopedObjectLock guard(g_dir_watch_lock);
+        for (DirWatchObject& watch : g_dir_watch_objects) {
+            if (!watch.in_use || (watch.mask & mask) == 0) {
+                continue;
+            }
+            bool matched = (watch.directory == &directory);
+            if (!matched && watch.subtree) {
+                for (const vfs::Vnode* cur = vfs::parent_of(directory); cur != nullptr; cur = vfs::parent_of(*cur)) {
+                    if (cur == watch.directory) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (!matched || !try_retain(&watch.header)) {
+                continue;
+            }
+            {
+                process::detail::ScopedSchedulerLock sched_guard;
+                watch.pending_mask |= (watch.mask & mask);
+                watch.header.signal_count = 1;
+            }
+            woken[woken_count++] = &watch.header;
+        }
+    }
+    for (size_t i = 0; i < woken_count; ++i) {
+        if (on_signal != nullptr) {
+            on_signal(woken[i]);
+        }
+        release(woken[i]);
+    }
 }
 
 bool try_acquire_wait(Header* object) {

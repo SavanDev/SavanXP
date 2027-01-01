@@ -364,6 +364,9 @@ namespace
     }
     boot_screen::show("Loading userland");
     vfs::initialize(boot_info.initramfs_address, static_cast<size_t>(boot_info.initramfs_size));
+    vfs::set_change_observer([](const vfs::Vnode& directory, uint32_t mask) {
+        object::notify_directory_change(directory, mask, &process::notify_object_signal);
+    });
     device::initialize();
     pty::initialize();
     boot_screen::show("Preparing display");

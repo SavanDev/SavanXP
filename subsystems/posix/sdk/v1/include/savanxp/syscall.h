@@ -176,6 +176,10 @@ enum savanxp_syscall_number {
      * forks. Only callable from assembly that keeps nothing on the stack
      * across it: the child shares that stack (sx_vfork in posix.c). */
     SAVANXP_SYS_VFORK = 91,
+    /* DIR_WATCH_OPEN(path, mask, flags): waitable directory-change handle
+     * (SAVANXP_DIR_WATCH_*), manual-reset until DIR_WATCH_RESET(handle). */
+    SAVANXP_SYS_DIR_WATCH_OPEN = 92,
+    SAVANXP_SYS_DIR_WATCH_RESET = 93,
 };
 enum savanxp_identity_field {
     SAVANXP_IDENTITY_UID = 0,

@@ -183,6 +183,21 @@ bool may_execute(const cred::Credentials& who, const char* path);
 // may_execute with its result: 0, ENOENT, EACCES...
 int check_execute(const cred::Credentials& who, const char* path);
 
+// What changed in a directory (vfs::set_change_observer). Matches SXN_DIR_WATCH_*
+// and SAVANXP_DIR_WATCH_*.
+constexpr uint32_t kChangeFileName = 1u << 0;
+constexpr uint32_t kChangeDirName = 1u << 1;
+constexpr uint32_t kChangeWrite = 1u << 2;
+constexpr uint32_t kChangeSize = 1u << 3;
+constexpr uint32_t kChangeAttrib = 1u << 4;
+
+using ChangeObserver = void (*)(const Vnode& directory, uint32_t mask);
+
+// Registers the kernel observer called after a successful VFS mutation.
+void set_change_observer(ChangeObserver observer);
+// Parent directory of a named, non-root node, or nullptr.
+const Vnode* parent_of(const Vnode& node);
+
 void initialize(const void* archive, size_t size);
 bool ready();
 int last_error();

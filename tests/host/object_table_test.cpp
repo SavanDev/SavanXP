@@ -27,6 +27,7 @@ uint64_t g_hhdm = 0;
 int g_vfs_retains = 0;
 int g_vfs_releases = 0;
 std::map<vfs::Vnode*, std::vector<uint8_t>> g_vnode_data;
+std::map<const vfs::Vnode*, const vfs::Vnode*> g_vnode_parent;
 
 void check(bool ok, const char* why) {
     ++g_checks;
@@ -77,6 +78,10 @@ void unlock_scheduler(uint64_t) {}
 namespace vfs {
 void retain(Vnode&) { ++g_vfs_retains; }
 void release(Vnode&) { ++g_vfs_releases; }
+const Vnode* parent_of(const Vnode& node) {
+    auto it = g_vnode_parent.find(&node);
+    return it == g_vnode_parent.end() ? nullptr : it->second;
+}
 Transfer read(Vnode& node, uint64_t offset, void* destination, size_t size) {
     auto it = g_vnode_data.find(&node);
     if (it == g_vnode_data.end()) {
@@ -323,6 +328,95 @@ void test_ports() {
     }
 }
 
+void test_dir_watches() {
+    vfs::Vnode root = {};
+    root.type = vfs::NodeType::directory;
+    vfs::Vnode child = {};
+    child.type = vfs::NodeType::directory;
+    vfs::Vnode other = {};
+    other.type = vfs::NodeType::directory;
+    vfs::Vnode file = {};
+    file.type = vfs::NodeType::file;
+    g_vnode_parent.clear();
+    g_vnode_parent[&child] = &root;
+    g_vnode_parent[&other] = &root;
+
+    const int retains_before = g_vfs_retains;
+    const int releases_before = g_vfs_releases;
+
+    check(object::create_dir_watch(file, vfs::kChangeFileName, false) == nullptr,
+          "dir watch rejects non-directory");
+    check(object::create_dir_watch(root, 0, false) == nullptr,
+          "dir watch rejects empty mask");
+    check(g_vfs_retains == retains_before && g_vfs_releases == releases_before,
+          "rejected dir watches leave vfs refcounts balanced");
+
+    std::vector<object::DirWatchObject*> watches;
+    for (size_t i = 0; i < object::kMaxDirWatchObjects; ++i) {
+        auto* w = object::create_dir_watch(root, vfs::kChangeFileName, false);
+        check(w != nullptr, "create dir watch within pool");
+        watches.push_back(w);
+    }
+    check(object::create_dir_watch(root, vfs::kChangeFileName, false) == nullptr,
+          "dir watch pool refuses overflow");
+    check(g_vfs_retains - retains_before == static_cast<int>(object::kMaxDirWatchObjects) + 1 &&
+              g_vfs_releases - releases_before == 1,
+          "overflowed dir watch releases its retained vnode");
+    for (auto* w : watches) {
+        object::Header* h = &w->header;
+        object::retain(h);
+        object::release(h);
+    }
+    check(g_vfs_retains == g_vfs_releases + (retains_before - releases_before),
+          "closing all dir watches releases every retained vnode");
+
+    auto* exact = object::create_dir_watch(root, vfs::kChangeFileName | vfs::kChangeDirName, false);
+    auto* sub = object::create_dir_watch(root, vfs::kChangeWrite, true);
+    check(exact != nullptr && sub != nullptr, "reclaim dir watch slots");
+    object::Header* eh = &exact->header;
+    object::Header* sh = &sub->header;
+    object::retain(eh);
+    object::retain(sh);
+
+    static int signaled_count = 0;
+    static object::Header* last_signaled = nullptr;
+    signaled_count = 0;
+    last_signaled = nullptr;
+    auto on_signal = [](object::Header* h) {
+        ++signaled_count;
+        last_signaled = h;
+    };
+
+    // Child write wakes subtree watch only.
+    object::notify_directory_change(child, vfs::kChangeWrite, on_signal);
+    check(signaled_count == 1 && last_signaled == sh, "subtree watch catches child write");
+    check(!object::can_satisfy_wait(eh) && object::can_satisfy_wait(sh),
+          "only matching dir watch signaled");
+    // Manual-reset: try_acquire_wait leaves it signaled.
+    check(object::try_acquire_wait(sh) && object::can_satisfy_wait(sh),
+          "dir watch is manual-reset until reset");
+    check(object::reset_dir_watch(sub) == vfs::kChangeWrite && !object::can_satisfy_wait(sh),
+          "reset_dir_watch returns observed mask and clears signal");
+
+    // Child file-name change does not wake non-subtree root watch.
+    signaled_count = 0;
+    object::notify_directory_change(child, vfs::kChangeFileName, on_signal);
+    check(signaled_count == 0 && !object::can_satisfy_wait(eh),
+          "non-subtree watch ignores child directory");
+
+    // Direct root file-name change wakes exact watch.
+    object::notify_directory_change(root, vfs::kChangeFileName, on_signal);
+    check(signaled_count == 1 && last_signaled == eh && object::can_satisfy_wait(eh),
+          "exact watch catches direct directory change");
+    check(object::reset_dir_watch(exact) == vfs::kChangeFileName && !object::can_satisfy_wait(eh),
+          "reset_dir_watch clears exact watch");
+
+    object::release(eh);
+    object::release(sh);
+    check(g_vfs_retains == g_vfs_releases + (retains_before - releases_before),
+          "dir watch teardown leaves vfs refcounts balanced");
+}
+
 } // namespace
 
 int main() {
@@ -343,6 +437,7 @@ int main() {
     test_refcounting_primitives();
     test_sections_and_cache();
     test_ports();
+    test_dir_watches();
 
     std::free(ram);
     std::printf("object-table-test: PASS (%d checks)\n", g_checks);

@@ -62,6 +62,7 @@ uint32_t g_namespace_generation = 0;
 // lookups do not ask a driver about the names on the way, which are
 // published already, nor about the one being published.
 int g_publishing = 0;
+vfs::ChangeObserver g_change_observer = nullptr;
 bool g_ready = false;
 int g_last_error = SX_ENOENT;
 bool node_is_held(const vfs::Vnode& node) {
@@ -76,6 +77,38 @@ bool node_is_pinned(const vfs::Vnode& node) {
 // held.
 bool node_is_named(const vfs::Vnode& node) {
     return node.type != vfs::NodeType::invalid && !node.unlinked;
+}
+
+void notify_dir(int dir_index, uint32_t mask) {
+    if (g_change_observer == nullptr || mask == 0 || dir_index < 0 ||
+        static_cast<size_t>(dir_index) >= g_node_count) {
+        return;
+    }
+    const vfs::Vnode& dir = g_nodes[dir_index].vnode;
+    if (dir.type == vfs::NodeType::directory && !dir.unlinked) {
+        g_change_observer(dir, mask);
+    }
+}
+
+void notify_parents(const vfs::Vnode& node, uint32_t mask) {
+    if (g_change_observer == nullptr || mask == 0) {
+        return;
+    }
+    const NodeSlot* slot = reinterpret_cast<const NodeSlot*>(&node);
+    if (slot < g_nodes || slot >= g_nodes + g_node_count || node.type == vfs::NodeType::invalid) {
+        return;
+    }
+    const int slot_index = static_cast<int>(slot - g_nodes);
+    if (!node.unlinked && node.parent >= 0) {
+        notify_dir(node.parent, mask);
+    }
+    if (slot->aliases > 0) {
+        for (size_t i = 0; i < g_node_count; ++i) {
+            if (g_nodes[i].target == slot_index && node_is_named(g_nodes[i].vnode)) {
+                notify_dir(g_nodes[i].vnode.parent, mask);
+            }
+        }
+    }
 }
 
 bool parse_hex_u32(const char* text, size_t count, uint32_t& value_out) {
@@ -1342,6 +1375,9 @@ static Vnode* do_open(const cred::Credentials& who, const char* path, uint32_t f
                 }
             }
         }
+        if (wants_truncate && (node.backend == Backend::memory || node.backend == Backend::volume)) {
+            notify_parents(node, kChangeWrite | kChangeSize);
+        }
         return &node;
     }
 
@@ -1410,6 +1446,7 @@ static Vnode* do_open(const cred::Credentials& who, const char* path, uint32_t f
             g_last_error = fs::ok(created) ? SX_ENOSPC : fs::error_of(created);
             return nullptr;
         }
+        notify_dir(index, kChangeFileName);
         return node;
     }
 
@@ -1430,6 +1467,7 @@ static Vnode* do_open(const cred::Credentials& who, const char* path, uint32_t f
         return nullptr;
     }
     set_ownership(node, owner.uid, owner.gid, owner.mode);
+    notify_dir(index, kChangeFileName);
 
     return &node;
 }
@@ -1656,6 +1694,7 @@ static Vnode* do_mkdir(const cred::Credentials& who, const char* path, uint16_t 
             g_last_error = fs::ok(created) ? SX_ENOSPC : fs::error_of(created);
             return nullptr;
         }
+        notify_dir(parent, kChangeDirName);
         return directory;
     }
 
@@ -1666,6 +1705,7 @@ static Vnode* do_mkdir(const cred::Credentials& who, const char* path, uint16_t 
     Vnode* directory = ensure_directory(normalized);
     if (directory != nullptr) {
         set_ownership(*directory, owner.uid, owner.gid, owner.mode);
+        notify_dir(parent, kChangeDirName);
     }
     return directory;
 }
@@ -1981,6 +2021,7 @@ static bool do_unlink(const cred::Credentials& who, const char* path) {
             return false;
         }
         drop_link_entry(entry);
+        notify_dir(entry_parent, kChangeFileName);
         return true;
     }
 
@@ -2016,6 +2057,7 @@ static bool do_unlink(const cred::Credentials& who, const char* path) {
     } else {
         retire_node(node);
     }
+    notify_dir(entry_parent, kChangeFileName);
     return true;
 }
 
@@ -2183,7 +2225,9 @@ static bool do_rmdir(const cred::Credentials& who, const char* path) {
         }
     }
 
+    const int parent = node.parent;
     retire_node(node);
+    notify_dir(parent, kChangeDirName);
     return true;
 }
 
@@ -2247,6 +2291,7 @@ static bool do_truncate(const cred::Credentials& who, const char* path, size_t s
             }
             node.size = size;
             ++node.content_generation;
+            notify_parents(node, kChangeWrite | kChangeSize);
             return true;
         }
         case Backend::volume: {
@@ -2260,6 +2305,7 @@ static bool do_truncate(const cred::Credentials& who, const char* path, size_t s
                 g_last_error = fs::error_of(truncated);
                 return false;
             }
+            notify_parents(node, kChangeWrite | kChangeSize);
             return true;
         }
         default:
@@ -2460,9 +2506,16 @@ static bool do_rename(const cred::Credentials& who, const char* old_path, const 
             retire_node(*replaced);
         }
     }
+    const int old_parent = node.parent;
+    const bool is_dir = (node.type == NodeType::directory);
     detach_node(node_index);
     adopt_name(node_index, name_storage_reserved, leaf_name);
     attach_node(node_index, new_parent);
+    const uint32_t change_mask = is_dir ? kChangeDirName : kChangeFileName;
+    notify_dir(old_parent, change_mask);
+    if (new_parent != old_parent) {
+        notify_dir(new_parent, change_mask);
+    }
     return true;
 }
 
@@ -2511,6 +2564,7 @@ Transfer write(Vnode& node, size_t offset, const void* buffer, size_t count, boo
         return {0, SX_EBADF};
     }
 
+    const size_t old_size = node.size;
     switch (node.backend) {
         case Backend::memory: {
             if (node.data == nullptr || buffer == nullptr) {
@@ -2534,6 +2588,9 @@ Transfer write(Vnode& node, size_t offset, const void* buffer, size_t count, boo
                 node.size = new_size;
             }
             ++node.content_generation;
+            if (to_copy > 0 || truncate) {
+                notify_parents(node, kChangeWrite | ((node.size != old_size || truncate) ? kChangeSize : 0u));
+            }
             return {to_copy, 0};
         }
         case Backend::volume: {
@@ -2554,6 +2611,9 @@ Transfer write(Vnode& node, size_t offset, const void* buffer, size_t count, boo
             const fs::Status status = node.volume_driver->write(node, offset, buffer, count, truncate, written);
             // A truncating write may have emptied the file before it failed.
             ++node.content_generation;
+            if (fs::ok(status) && (written > 0 || truncate)) {
+                notify_parents(node, kChangeWrite | ((node.size != old_size || truncate) ? kChangeSize : 0u));
+            }
             return {written, fs::ok(status) ? 0 : fs::error_of(status)};
         }
         default:
@@ -2631,6 +2691,7 @@ bool store_ownership(Vnode& node, const Ownership& owner) {
         }
     }
     set_ownership(node, owner.uid, owner.gid, owner.mode);
+    notify_parents(node, kChangeAttrib);
     return true;
 }
 
@@ -2709,6 +2770,7 @@ static bool do_set_mtime(const cred::Credentials& who, Vnode& node, uint64_t mti
         }
     }
     node.mtime = mtime;
+    notify_parents(node, kChangeWrite | kChangeAttrib);
     return true;
 }
 
@@ -3505,7 +3567,11 @@ int symlink(const cred::Credentials& who, const char* target, const char* path, 
             return SX_EPERM; // a format with no symbolic links, as Linux answers
         }
         const fs::Status made = volume.driver->create_symlink(volume.volume, normalized, target, owner, created);
-        return fs::ok(made) ? 0 : fs::error_of(made);
+        if (fs::ok(made)) {
+            notify_dir(parent, kChangeFileName);
+            return 0;
+        }
+        return fs::error_of(made);
     }
     // The in-memory tree keeps the target on the node. It is /dev and
     // /rescue: the system's in every case, as do_open says.
@@ -3527,6 +3593,7 @@ int symlink(const cred::Credentials& who, const char* target, const char* path, 
     node.size = target_length;
     set_ownership(node, owner.uid, owner.gid, owner.mode);
     created = &node;
+    notify_dir(parent, kChangeFileName);
     return 0;
 }
 
@@ -3561,6 +3628,19 @@ int next_entry(DirCursor& cursor, const Vnode*& entry, const char*& name) {
     g_last_error = 0;
     entry = next_named(cursor, name);
     return entry != nullptr ? 0 : g_last_error;
+}
+
+void set_change_observer(ChangeObserver observer) {
+    g_change_observer = observer;
+}
+
+const Vnode* parent_of(const Vnode& node) {
+    const NodeSlot* slot = reinterpret_cast<const NodeSlot*>(&node);
+    if (slot <= g_nodes || slot >= g_nodes + g_node_count || node.unlinked ||
+        node.type == NodeType::invalid || node.parent < 0) {
+        return nullptr;
+    }
+    return &g_nodes[node.parent].vnode;
 }
 
 } // namespace vfs

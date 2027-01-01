@@ -616,7 +616,25 @@ enum sxn_syscall_number {
     SXN_SYS_DEVICE_USB_OP = 0x1072,
     SXN_SYS_DEVICE_EVENTS = 0x1073,
     SXN_SYS_DEVICE_MANAGE = 0x1074,
+    /* rdi = path (user string), rsi = mask (SXN_DIR_WATCH_*), rdx = flags
+     * (SXN_DIR_WATCH_SUBTREE). Returns a waitable directory-watch handle
+     * (manual-reset, signaled on matching VFS changes until
+     * SXN_SYS_DIR_WATCH_RESET), or -errno. Open to every subsystem. */
+    SXN_SYS_DIR_WATCH_OPEN = 0x1075,
+    /* rdi = directory-watch handle. Clears the signaled state and returns the
+     * observed SXN_DIR_WATCH_* bitmask, or -errno. Open to every subsystem. */
+    SXN_SYS_DIR_WATCH_RESET = 0x1076,
 };
+
+/* SXN_SYS_DIR_WATCH_OPEN mask bits and flags. Match vfs::kChange* and
+ * SAVANXP_DIR_WATCH_*. */
+#define SXN_DIR_WATCH_FILE_NAME (1u << 0)
+#define SXN_DIR_WATCH_DIR_NAME  (1u << 1)
+#define SXN_DIR_WATCH_WRITE     (1u << 2)
+#define SXN_DIR_WATCH_SIZE      (1u << 3)
+#define SXN_DIR_WATCH_ATTRIB    (1u << 4)
+#define SXN_DIR_WATCH_ALL       0x1fu
+#define SXN_DIR_WATCH_SUBTREE   (1u << 0)
 
 /* SXN_SYS_SET_OWNER: leave this id as it is. */
 #define SXN_KEEP_ID 0xFFFFFFFFu

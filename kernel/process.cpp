@@ -4791,6 +4791,10 @@ bool handle_avoids_storage(Process& proc, uint64_t handle) {
     if (header == nullptr) {
         return false;
     }
+    // Closing a dir watch calls vfs::release(), which must not bypass storage.
+    if (header->type == object::Type::dir_watch) {
+        return false;
+    }
     const object::IoObject* const file = object::as_io(header);
     if (file == nullptr) {
         return true;

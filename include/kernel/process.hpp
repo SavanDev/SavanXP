@@ -623,6 +623,9 @@ SavedContext* handle_syscall(SavedContext* context);
 // device that never reaches a disk. A file or a free slot cannot. For the
 // subsystems' subsystem::register_storage_free predicates.
 bool handle_avoids_storage(Process& proc, uint64_t handle);
+// Directory change notification handles (shared by SUN and POSIX).
+int open_dir_watch(Process& proc, const char* path, uint32_t mask, uint32_t flags);
+int reset_dir_watch(Process& proc, uint64_t handle);
 // An invalid opcode from ring 3: a `syscall` instruction for a subsystem with
 // a trap dispatcher, dispatched like handle_syscall; anything else ends the
 // process with status 128 + 6.

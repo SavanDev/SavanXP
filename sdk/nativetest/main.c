@@ -3708,6 +3708,119 @@ static void test_clipboard_changes(void) {
     check(sxn_log("nativetest: clipboard changes done") == 0);
 }
 
+struct dir_watch_worker_state {
+    long go_event;
+    long done_event;
+};
+
+static void dir_watch_worker(void* argument) {
+    struct dir_watch_worker_state* state = (struct dir_watch_worker_state*)argument;
+    (void)sxn_wait_one(state->go_event, -1);
+    (void)sxn_write_file("/users/native-watch-test/sub/child.txt", "sub", 3);
+    (void)sxn_event_set(state->done_event);
+    sxn_thread_exit(0);
+}
+
+static void test_dir_watch(void) {
+    static const char* k_root = "/users/native-watch-test";
+    static const char* k_sub = "/users/native-watch-test/sub";
+    static const char* k_file = "/users/native-watch-test/a.txt";
+    static const char* k_renamed = "/users/native-watch-test/b.txt";
+    static const char* k_child = "/users/native-watch-test/sub/child.txt";
+    static unsigned char worker_stack[32768];
+    struct dir_watch_worker_state worker_state;
+    int32_t handles[2];
+    long watch;
+    long sub_watch;
+    long thread;
+    long result;
+
+    check(sxn_log("nativetest: dir_watch start") == 0);
+    (void)sxn_delete_path(k_child);
+    (void)sxn_delete_path(k_renamed);
+    (void)sxn_delete_path(k_file);
+    (void)sxn_delete_directory(k_sub);
+    (void)sxn_delete_directory(k_root);
+
+    check(sxn_make_directory(k_root) == 0);
+    check(sxn_make_directory(k_sub) == 0);
+
+    /* Validation errors. */
+    check(sxn_dir_watch_open(k_root, 0, 0) == -SAVANXP_EINVAL);
+    check(sxn_dir_watch_open(k_root, 0x100u, 0) == -SAVANXP_EINVAL);
+    check(sxn_dir_watch_open(k_root, SXN_DIR_WATCH_FILE_NAME, 0x2u) == -SAVANXP_EINVAL);
+    check(sxn_dir_watch_open("/users/native-watch-missing", SXN_DIR_WATCH_ALL, 0) == -SAVANXP_ENOENT);
+    check(sxn_write_file(k_file, "init", 4) == 0);
+    check(sxn_dir_watch_open(k_file, SXN_DIR_WATCH_ALL, 0) == -SAVANXP_ENOTDIR);
+    check(sxn_delete_path(k_file) == 0);
+
+    /* Exact directory watch: create, manual-reset persistence, reset mask,
+     * write, rename, and delete. */
+    watch = sxn_dir_watch_open(k_root, SXN_DIR_WATCH_ALL, 0);
+    check(watch >= 0);
+    check(sxn_wait_one(watch, 0) == -SAVANXP_ETIMEDOUT);
+    check(sxn_dir_watch_reset(watch) == 0);
+
+    check(sxn_write_file(k_file, "hello", 5) == 0);
+    check(sxn_wait_one(watch, 0) == 0);
+    check(sxn_wait_one(watch, 0) == 0); /* manual-reset until reset */
+    result = sxn_dir_watch_reset(watch);
+    check(result > 0 && (result & SXN_DIR_WATCH_FILE_NAME) != 0);
+    check(sxn_wait_one(watch, 0) == -SAVANXP_ETIMEDOUT);
+
+    check(sxn_write_file(k_file, "updated", 7) == 0);
+    check(sxn_wait_one(watch, 0) == 0);
+    result = sxn_dir_watch_reset(watch);
+    check(result > 0 && (result & SXN_DIR_WATCH_WRITE) != 0);
+
+    check(sxn_rename_path(k_file, k_renamed) == 0);
+    check(sxn_wait_one(watch, 0) == 0);
+    result = sxn_dir_watch_reset(watch);
+    check(result > 0 && (result & SXN_DIR_WATCH_FILE_NAME) != 0);
+
+    /* A change inside a subdirectory must not signal a non-subtree watch. */
+    check(sxn_write_file(k_child, "no", 2) == 0);
+    check(sxn_wait_one(watch, 0) == -SAVANXP_ETIMEDOUT);
+    check(sxn_delete_path(k_child) == 0);
+    check(sxn_wait_one(watch, 0) == -SAVANXP_ETIMEDOUT);
+
+    check(sxn_delete_path(k_renamed) == 0);
+    check(sxn_wait_one(watch, 0) == 0);
+    result = sxn_dir_watch_reset(watch);
+    check(result > 0 && (result & SXN_DIR_WATCH_FILE_NAME) != 0);
+    check(sxn_close(watch) == 0);
+
+    /* Subtree watch waking a blocked sxn_wait_many from a second SUN thread. */
+    sub_watch = sxn_dir_watch_open(k_root, SXN_DIR_WATCH_FILE_NAME, SXN_DIR_WATCH_SUBTREE);
+    check(sub_watch >= 0);
+    worker_state.go_event = sxn_event_create(0);
+    worker_state.done_event = sxn_event_create(0);
+    check(worker_state.go_event >= 0 && worker_state.done_event >= 0);
+    thread = sxn_thread_create(dir_watch_worker, &worker_state, worker_stack + sizeof(worker_stack), 0);
+    check(thread >= 0);
+    check(sxn_event_set(worker_state.go_event) == 0);
+    handles[0] = (int32_t)sub_watch;
+    handles[1] = (int32_t)sxn_event_create(0);
+    check(handles[1] >= 0);
+    check(sxn_wait_many(handles, 2, 5000) == 0);
+    check(sxn_wait_one(worker_state.done_event, 5000) == 0);
+    check(sxn_wait_one(thread, 5000) == 0);
+    result = sxn_dir_watch_reset(sub_watch);
+    check(result == (long)SXN_DIR_WATCH_FILE_NAME);
+    check(sxn_wait_one(sub_watch, 0) == -SAVANXP_ETIMEDOUT);
+
+    check(sxn_close(handles[1]) == 0);
+    check(sxn_close(thread) == 0);
+    check(sxn_close(worker_state.done_event) == 0);
+    check(sxn_close(worker_state.go_event) == 0);
+    check(sxn_close(sub_watch) == 0);
+
+    check(sxn_delete_path(k_child) == 0);
+    check(sxn_delete_directory(k_sub) == 0);
+    check(sxn_delete_directory(k_root) == 0);
+    check(sxn_log("nativetest: dir_watch ok") == 0);
+}
+
 static void test_files(void) {
     char bytes[64];
     long handle = sxn_open_file("/system/native-file-test.txt", SXN_FILE_READ);
@@ -7564,6 +7677,7 @@ int main(int argc, char** argv) {
 
     test_files();
     test_file_locks();
+    test_dir_watch();
     test_pty_allocation();
     test_random();
     test_clock_status();

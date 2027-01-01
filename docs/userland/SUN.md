@@ -195,6 +195,7 @@ the Win32 API belongs to the planned Win32 subsystem, not to this table.
 | `NtCurrentTeb` (the TEB at `%gs`), the TLS a `TlsAlloc` slot lives in | `sxn_set_thread_base` (`SXN_THREAD_BASE_GS`, or `_FS` for POSIX-style TLS) | done (slice 24) |
 | `WaitOnAddress`, `WakeByAddressSingle`/`All` (and what `CRITICAL_SECTION` and `SRWLOCK` sleep on) | `sxn_wait_address`, `sxn_wake_address` | done (slice 25); same-process only |
 | `CreateEvent`, `SetEvent`, `ResetEvent` | `sxn_event_*` | done |
+| `FindFirstChangeNotificationW`, `FindNextChangeNotification` | `sxn_dir_watch_open`, `sxn_dir_watch_reset` (`SXN_DIR_WATCH_*`) | done (WF5; consumers: `winhost`, `Files`) |
 | `CreateFileMapping`, `MapViewOfFile` | `sxn_section_create`, `sxn_map_view` | done |
 | `MapViewOfFileEx` (a chosen base) | `sxn_map_view_at` | done (K2 of the Win32 roadmap; consumer: the Win32 loader) |
 | `VirtualProtect` on a mapped view | `sxn_protect_view` (the whole view, within its grant; slice 33) | done; consumer: `winhost`, which closes each region's handle after the map |

@@ -8,6 +8,10 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Directory change notifications (`SXN_SYS_DIR_WATCH_OPEN`/`RESET`, POSIX SDK 2.1 `dir_watch_open`/`dir_watch_reset`):**
+  VFS mutations notify waitable manual-reset `DirWatchObject` handles (with `*_DIR_WATCH_SUBTREE` support and
+  `vfs::set_change_observer`), consumed by `Files` for automatic folder refresh and covered by `nativetest`,
+  `sxfs3-vfs-test`, and `object-table-test`.
 - **Guest resource-reclamation checks in `smoke` and `nativetest`:** repeat anonymous/file sections, events, pipes,
   ports, and exited/killed child processes, asserting live sections, file sections, process counts, open handles, and
   free RAM return cleanly within a 256 KiB slack.

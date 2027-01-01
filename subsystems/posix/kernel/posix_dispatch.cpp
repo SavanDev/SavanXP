@@ -42,6 +42,7 @@ static bool posix_call_avoids_storage(process::Process& proc, const process::Sav
         case SAVANXP_SYS_POLL:
         case SAVANXP_SYS_EVENT_SET:
         case SAVANXP_SYS_EVENT_RESET:
+        case SAVANXP_SYS_DIR_WATCH_RESET:
         case SAVANXP_SYS_WAIT_ONE:
         case SAVANXP_SYS_WAIT_MANY:
         case SAVANXP_SYS_TIMER_SET:
@@ -1629,6 +1630,25 @@ SavedContext* dispatch_posix_syscall(SavedContext* context) {
             return context;
         case SAVANXP_SYS_EVENT_RESET:
             context->rax = static_cast<uint64_t>(reset_event_handle(caller, context->rdi));
+            return context;
+        case SAVANXP_SYS_DIR_WATCH_OPEN: {
+            vfs::PathBuffer path;
+            vfs::PathBuffer resolved;
+            if (path == nullptr || resolved == nullptr) {
+                context->rax = static_cast<uint64_t>(sx::negative_error(SAVANXP_ENOMEM));
+                return context;
+            }
+            const int failed = path_argument(caller, context->rdi, path, resolved);
+            if (failed != 0) {
+                context->rax = static_cast<uint64_t>(failed);
+                return context;
+            }
+            context->rax = static_cast<uint64_t>(process::open_dir_watch(
+                caller, resolved, static_cast<uint32_t>(context->rsi), static_cast<uint32_t>(context->rdx)));
+            return context;
+        }
+        case SAVANXP_SYS_DIR_WATCH_RESET:
+            context->rax = static_cast<uint64_t>(process::reset_dir_watch(caller, context->rdi));
             return context;
         case SAVANXP_SYS_WAIT_ONE: {
             const int result = wait_on_handle(self, context->rdi, static_cast<int64_t>(context->rsi));

@@ -52,6 +52,7 @@ constexpr size_t kMaxUserPortObjects = 8;
 /* One per thread slot (process::kMaxThreads): every thread has its object
  * from the moment it exists, and a handle can keep it after the thread ends. */
 constexpr size_t kMaxThreadObjects = 256;
+constexpr size_t kMaxDirWatchObjects = 64;
 constexpr size_t kPortNameCapacity = 32;
 constexpr size_t kPortPendingCapacity = 8;
 
@@ -66,6 +67,7 @@ enum class Type : uint8_t {
     section = 7,
     port = 8,
     device_claim = 9,
+    dir_watch = 10,
 };
 
 enum Access : uint32_t {
@@ -122,6 +124,15 @@ struct IoObject {
 struct EventObject {
     Header header;
     bool in_use;
+};
+
+struct DirWatchObject {
+    Header header;
+    bool in_use;
+    bool subtree;
+    uint32_t mask;
+    uint32_t pending_mask;
+    vfs::Vnode* directory;
 };
 
 struct TimerObject {
@@ -233,6 +244,8 @@ IoObject* as_io(Header* object);
 const IoObject* as_io(const Header* object);
 EventObject* as_event(Header* object);
 const EventObject* as_event(const Header* object);
+DirWatchObject* as_dir_watch(Header* object);
+const DirWatchObject* as_dir_watch(const Header* object);
 TimerObject* as_timer(Header* object);
 const TimerObject* as_timer(const Header* object);
 SectionObject* as_section(Header* object);
@@ -240,6 +253,13 @@ const SectionObject* as_section(const Header* object);
 SemaphoreObject* as_semaphore(Header* object);
 const SemaphoreObject* as_semaphore(const Header* object);
 EventObject* create_event(bool manual_reset, bool initial_state);
+DirWatchObject* create_dir_watch(vfs::Vnode& directory, uint32_t mask, bool subtree);
+// Clears pending changes and returns the bitmask observed since creation or
+// the previous reset.
+uint32_t reset_dir_watch(DirWatchObject* watch);
+// Signals matching directory watches after a VFS mutation. Invokes on_signal
+// after releasing g_dir_watch_lock and g_scheduler_lock.
+void notify_directory_change(const vfs::Vnode& directory, uint32_t mask, void (*on_signal)(Header* object));
 TimerObject* create_timer(bool manual_reset);
 SectionObject* create_section(uint64_t size_bytes, uint32_t access_mask);
 // Section backed by contiguous physical pages (DMA buffer, shared ring, or

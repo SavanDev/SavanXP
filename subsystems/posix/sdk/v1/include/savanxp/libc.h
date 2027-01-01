@@ -86,6 +86,8 @@ long savanxp_kill(int pid, int signal_number);
 long event_create(unsigned long flags);
 long event_set(int handle);
 long event_reset(int handle);
+long dir_watch_open(const char* path, unsigned long mask, unsigned long flags);
+long dir_watch_reset(int handle);
 long wait_one(int handle, long timeout_ms);
 long wait_many(const int* handles, unsigned long count, unsigned long flags, long timeout_ms);
 long timer_create(unsigned long flags);

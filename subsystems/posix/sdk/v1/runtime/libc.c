@@ -279,6 +279,14 @@ long event_reset(int handle) {
     return syscall1(SAVANXP_SYS_EVENT_RESET, (unsigned long)handle);
 }
 
+long dir_watch_open(const char* path, unsigned long mask, unsigned long flags) {
+    return syscall3(SAVANXP_SYS_DIR_WATCH_OPEN, (unsigned long)path, mask, flags);
+}
+
+long dir_watch_reset(int handle) {
+    return syscall1(SAVANXP_SYS_DIR_WATCH_RESET, (unsigned long)handle);
+}
+
 long wait_one(int handle, long timeout_ms) {
     return syscall2(SAVANXP_SYS_WAIT_ONE, (unsigned long)handle, (unsigned long)timeout_ms);
 }

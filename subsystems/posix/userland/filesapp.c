@@ -753,6 +753,42 @@ static void filesapp_add_documents(void)
     g_entry_count += 1;
 }
 
+static int g_dir_watch = -1;
+static char g_dir_watch_path[FILESAPP_PATH_CAPACITY];
+
+static void filesapp_close_watch(void)
+{
+    if (g_dir_watch >= 0)
+    {
+        (void)savanxp_close(g_dir_watch);
+        g_dir_watch = -1;
+    }
+    g_dir_watch_path[0] = '\0';
+}
+
+static void filesapp_watch_directory(const char *path)
+{
+    if (path == 0 || path[0] == '\0')
+    {
+        filesapp_close_watch();
+        return;
+    }
+    if (g_dir_watch >= 0 && strcmp(g_dir_watch_path, path) == 0)
+    {
+        (void)dir_watch_reset(g_dir_watch);
+        return;
+    }
+    filesapp_close_watch();
+    {
+        long watch = dir_watch_open(path, SAVANXP_DIR_WATCH_ALL, 0);
+        if (watch >= 0)
+        {
+            g_dir_watch = (int)watch;
+            snprintf(g_dir_watch_path, sizeof(g_dir_watch_path), "%s", path);
+        }
+    }
+}
+
 static int filesapp_load_computer(void)
 {
     char size_cell[32];
@@ -763,6 +799,7 @@ static int filesapp_load_computer(void)
         (void)mime_icon_load();
         g_mime_icons_loaded = 1;
     }
+    filesapp_close_watch();
     filesapp_collect_volumes();
     filesapp_add_documents();
     snprintf(g_current_path, sizeof(g_current_path), "%s", FILESAPP_COMPUTER);
@@ -853,6 +890,7 @@ static int filesapp_load_directory(const char *path)
     FILESAPP_ADDRESS->sel_anchor = -1;
     FILESAPP_ADDRESS->scroll = 0;
     filesapp_update_commands();
+    filesapp_watch_directory(g_current_path);
     return 0;
 }
 
@@ -2514,6 +2552,11 @@ static void on_tick(struct sxgui_app *app)
         if (!sxgui_dialog_active(&g_app.ui))
         {
             filesapp_check_clipboard();
+            if (g_dir_watch >= 0 && wait_one(g_dir_watch, 0) == 0)
+            {
+                (void)dir_watch_reset(g_dir_watch);
+                (void)filesapp_load_directory(g_current_path);
+            }
         }
         return;
     }
@@ -3845,6 +3888,7 @@ int main(int argc, char **argv)
 
         /* Closed in the middle of a paste: no half file is left behind. */
         file_copy_cancel(&g_op);
+        filesapp_close_watch();
         return status;
     }
 }

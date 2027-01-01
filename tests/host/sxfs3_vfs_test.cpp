@@ -652,6 +652,86 @@ void run() {
     run_big_directories();
     run_short_write();
 
+    // Directory change observer notifications (WF5 / SUN dir-watch slice).
+    {
+        struct Event {
+            const vfs::Vnode* dir;
+            uint32_t mask;
+        };
+        static Event events[32];
+        static size_t event_count = 0;
+        event_count = 0;
+        auto observer = [](const vfs::Vnode& dir, uint32_t mask) {
+            if (event_count < 32) {
+                events[event_count++] = {&dir, mask};
+            }
+        };
+        const cred::Credentials sys = {};
+        vfs::set_change_observer(observer);
+
+        vfs::Vnode* watch_a = nullptr;
+        vfs::Vnode* watch_b = nullptr;
+        check(vfs::mkdir(sys, "/watch_a", 0755, watch_a) == 0 && watch_a != nullptr, "mkdir watch_a");
+        check(event_count == 1 && events[0].dir == vfs::root() && events[0].mask == vfs::kChangeDirName,
+              "mkdir notifies root with kChangeDirName");
+        check(vfs::mkdir(sys, "/watch_b", 0755, watch_b) == 0 && watch_b != nullptr, "mkdir watch_b");
+        check(vfs::parent_of(*watch_a) == vfs::root() && vfs::parent_of(*vfs::root()) == nullptr,
+              "parent_of returns parent directory or nullptr at root");
+
+        event_count = 0;
+        vfs::Vnode* f = nullptr;
+        check(vfs::open(sys, "/watch_a/item.txt", SAVANXP_OPEN_CREATE | SAVANXP_OPEN_WRITE, 0644, f) == 0 && f != nullptr,
+              "create watch_a/item.txt");
+        check(event_count == 1 && events[0].dir == watch_a && events[0].mask == vfs::kChangeFileName,
+              "create notifies parent with kChangeFileName");
+
+        event_count = 0;
+        check(vfs::write(*f, 0, "hello", 5, false).error == 0, "write watch_a/item.txt");
+        check(event_count == 1 && events[0].dir == watch_a &&
+                  events[0].mask == (vfs::kChangeWrite | vfs::kChangeSize),
+              "growing write notifies kChangeWrite | kChangeSize");
+
+        event_count = 0;
+        check(vfs::write(*f, 0, "HELLO", 5, false).error == 0, "overwrite watch_a/item.txt");
+        check(event_count == 1 && events[0].dir == watch_a && events[0].mask == vfs::kChangeWrite,
+              "same-size overwrite notifies kChangeWrite");
+
+        event_count = 0;
+        check(vfs::truncate(sys, "/watch_a/item.txt", 2) == 0, "truncate watch_a/item.txt");
+        check(event_count == 1 && events[0].dir == watch_a &&
+                  events[0].mask == (vfs::kChangeWrite | vfs::kChangeSize),
+              "truncate notifies kChangeWrite | kChangeSize");
+
+        event_count = 0;
+        check(vfs::chmod(sys, "/watch_a/item.txt", 0600) == 0, "chmod watch_a/item.txt");
+        check(event_count == 1 && events[0].dir == watch_a && events[0].mask == vfs::kChangeAttrib,
+              "chmod notifies kChangeAttrib");
+
+        event_count = 0;
+        check(vfs::rename(sys, "/watch_a/item.txt", "/watch_a/renamed.txt") == 0, "rename same dir");
+        check(event_count == 1 && events[0].dir == watch_a && events[0].mask == vfs::kChangeFileName,
+              "same-dir rename notifies parent once");
+
+        event_count = 0;
+        check(vfs::rename(sys, "/watch_a/renamed.txt", "/watch_b/moved.txt") == 0, "rename cross dir");
+        check(event_count == 2 && events[0].dir == watch_a && events[0].mask == vfs::kChangeFileName &&
+                  events[1].dir == watch_b && events[1].mask == vfs::kChangeFileName,
+              "cross-dir rename notifies old and new parents");
+
+        event_count = 0;
+        check(vfs::unlink(sys, "/watch_b/moved.txt") == 0, "unlink watch_b/moved.txt");
+        check(event_count == 1 && events[0].dir == watch_b && events[0].mask == vfs::kChangeFileName,
+              "unlink notifies parent with kChangeFileName");
+
+        event_count = 0;
+        check(vfs::rmdir(sys, "/watch_a") == 0 && vfs::rmdir(sys, "/watch_b") == 0, "rmdir watch dirs");
+        check(event_count == 2 && events[0].dir == vfs::root() && events[0].mask == vfs::kChangeDirName &&
+                  events[1].dir == vfs::root() && events[1].mask == vfs::kChangeDirName,
+              "rmdir notifies parent with kChangeDirName");
+
+        vfs::set_change_observer(nullptr);
+    }
+
     // Phase 5.1: a truncating rewrite of an existing extent file through the
     // VFS commits once (2 flushes) instead of truncating and writing in two
     // separate commits (4 flushes).
