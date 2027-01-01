@@ -1890,12 +1890,15 @@ void initialize_native_subsystem() {
 
 /* What the desktop, its services and audio call in steady state, none of
  * which reaches the VFS, a filesystem or the block layer: waits, events,
- * the clock, the display, sockets, and reads, writes and requests on a
- * handle that is no file (handle_avoids_storage). Closing a file parks too:
- * a sibling's read may be using the object the handle names. */
+ * pipes, ports, anonymous sections and views, threads, process/system/log/
+ * identity/time/random queries, the display, sockets, and handle operations
+ * on a handle that is no file (handle_avoids_storage). Closing a file parks
+ * too: a sibling's read may be using the object the handle names. */
 bool native_call_avoids_storage(Process& proc, const SavedContext& context) {
     switch (context.rax) {
+        case SXN_SYS_INFO:
         case SXN_SYS_LOG:
+        case SXN_SYS_EVENT_CREATE:
         case SXN_SYS_EVENT_SET:
         case SXN_SYS_EVENT_RESET:
         case SXN_SYS_WAIT_ONE:
@@ -1903,10 +1906,34 @@ bool native_call_avoids_storage(Process& proc, const SavedContext& context) {
         case SXN_SYS_WAIT_IO:
         case SXN_SYS_WAIT_ADDRESS:
         case SXN_SYS_WAKE_ADDRESS:
+        case SXN_SYS_PIPE_CREATE:
+        case SXN_SYS_PIPE_SEND_HANDLE:
+        case SXN_SYS_PIPE_RECEIVE_HANDLE:
+        case SXN_SYS_PORT_CREATE:
+        case SXN_SYS_PORT_CONNECT:
+        case SXN_SYS_PORT_CONNECT_EX:
+        case SXN_SYS_PORT_ACCEPT:
+        case SXN_SYS_PORT_ACCEPT_EX:
+        case SXN_SYS_SECTION_CREATE:
+        case SXN_SYS_MAP_VIEW:
+        case SXN_SYS_MAP_VIEW_AT:
+        case SXN_SYS_UNMAP_VIEW:
+        case SXN_SYS_PROTECT_VIEW:
+        case SXN_SYS_THREAD_CREATE:
+        case SXN_SYS_THREAD_EXIT_CODE:
         case SXN_SYS_THREAD_ID:
+        case SXN_SYS_PROCESS_QUERY:
+        case SXN_SYS_PROCESS_SNAPSHOT:
+        case SXN_SYS_SYSTEM_INFO:
+        case SXN_SYS_LOG_READ:
+        case SXN_SYS_QUERY_IDENTITY:
         case SXN_SYS_CLOCK:
+        case SXN_SYS_CLOCK_STATUS:
+        case SXN_SYS_TIMEZONE_GET:
         case SXN_SYS_SYSTEM_TIME:
         case SXN_SYS_SYSTEM_TIME_NS:
+        case SXN_SYS_RANDOM_BYTES:
+        case SXN_SYS_RANDOM_STATUS:
         case SXN_SYS_GFX_INFO:
         case SXN_SYS_GFX_ACQUIRE:
         case SXN_SYS_GFX_RELEASE:
@@ -1917,9 +1944,6 @@ bool native_call_avoids_storage(Process& proc, const SavedContext& context) {
         case SXN_SYS_SOCKET_STATUS:
         case SXN_SYS_SOCKET_SENDTO:
         case SXN_SYS_SOCKET_RECVFROM:
-        // Pipe ends into the caller's table, each slot found and filled at once.
-        case SXN_SYS_PORT_ACCEPT:
-        case SXN_SYS_PORT_ACCEPT_EX:
         // A register of the thread, and a flag of a pipe or device handle.
         case SXN_SYS_SET_THREAD_BASE:
         case SXN_SYS_SET_NONBLOCKING:
@@ -1927,6 +1951,7 @@ bool native_call_avoids_storage(Process& proc, const SavedContext& context) {
         case SXN_SYS_READ:
         case SXN_SYS_WRITE:
         case SXN_SYS_DEVICE_CONTROL:
+        case SXN_SYS_DUPLICATE:
         case SXN_SYS_CLOSE:
             return handle_avoids_storage(proc, context.rdi);
         default:
