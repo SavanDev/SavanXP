@@ -2,7 +2,7 @@ wf5
 msgwait timeout: timeout
 msgwait invalid count 64: failed err 87
 msgwait received: 5 10 20 30 40 50
-msgwait priority: object 0
+msgwait priority: object 1
 msgwait waitall both ready: object 0
 msgwait waitall msg only: timeout
 watch missing: yes err 2

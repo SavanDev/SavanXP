@@ -2,7 +2,7 @@
  * wf5.exe -- The WF5 fixture (WIN32_WINFILE_ROADMAP.md, WF5):
  *   - Background reader thread posting messages with SwitchToThread() while
  *     the main thread waits in MsgWaitForMultipleObjects(nCount > 0, ...).
- *   - MsgWaitForMultipleObjects timeout, signaled-handle priority, fWaitAll,
+ *   - MsgWaitForMultipleObjects timeout, queued-message priority, fWaitAll,
  *     and invalid count (64).
  *   - FindFirstChangeNotificationW, FindNextChangeNotification, and
  *     FindCloseChangeNotification error cases, manual-reset behavior,
@@ -180,7 +180,7 @@ static void test_msg_wait(void) {
         say_int(g_received[i]);
     }
 
-    /* Priority: already-signaled handle beats queued message. */
+    /* Priority: queued message matching dwWakeMask beats already-signaled handle. */
     PostMessageW(g_hwnd, WF5_MSG, 99, 0);
     line("msgwait priority");
     say_wait(MsgWaitForMultipleObjects(1, &g_done, FALSE, 0, QS_ALLINPUT));

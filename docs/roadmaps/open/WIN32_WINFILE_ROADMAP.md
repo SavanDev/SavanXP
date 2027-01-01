@@ -355,8 +355,9 @@ then SSW WF5 (`SXW_ABI_VERSION` `14u`, `SXW_OBJECT_CHANGE`,
 `inotify` with recursive subtree watches in `win32-harness`, `SwitchToThread`,
 and full `MsgWaitForMultipleObjects` with `0..63` handles, `fWaitAll`, and
 `dwWakeMask`). `wf5.exe` passes in `win32-harness-test` and in `win32-hello`
-at both `--smp 1` and `--smp 4`; `expected/wf5.out` has not yet been
-verified inside the Windows 10 22H2 VM. `win32-winfile-test` now runs
+at both `--smp 1` and `--smp 4`, and matches byte-for-byte (exit 0) on
+Windows 10 22H2 build `19045.6466` (which confirmed queued-message priority
+in `MsgWaitForMultipleObjects` when `fWaitAll == FALSE`). `win32-winfile-test` now runs
 `x86/Winfile.exe` through WF5 with exit status `0x00000000` and zero declared
 calls on both preferred base and `--relocate`.
 

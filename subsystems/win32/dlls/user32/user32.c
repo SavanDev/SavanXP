@@ -2692,18 +2692,6 @@ DWORD WINAPI MsgWaitForMultipleObjects(DWORD nCount, const HANDLE *pHandles, BOO
     }
     const u32 start = ticks();
     for (;;) {
-        if (nCount > 0u && !fWaitAll) {
-            u32 wait_res = 0;
-            u32 wait_args[5] = {(u32)pHandles, nCount, 0u, 0u, (u32)&wait_res};
-            const u32 err = SxwService(SXW_SVC_WAIT, wait_args);
-            if (err != 0u) {
-                set_last_error(err);
-                return WAIT_FAILED;
-            }
-            if (wait_res != WAIT_TIMEOUT) {
-                return wait_res;
-            }
-        }
         poll_events();
         timer *t = next_timer(NULL);
         const u32 now = ticks();
@@ -2713,12 +2701,9 @@ DWORD WINAPI MsgWaitForMultipleObjects(DWORD nCount, const HANDLE *pHandles, BOO
         if (!fWaitAll && msg_ready) {
             return WAIT_OBJECT_0 + nCount;
         }
-        if (fWaitAll && msg_ready) {
-            if (nCount == 0u) {
-                return WAIT_OBJECT_0;
-            }
+        if (nCount > 0u && (!fWaitAll || msg_ready)) {
             u32 wait_res = 0;
-            u32 wait_args[5] = {(u32)pHandles, nCount, 1u, 0u, (u32)&wait_res};
+            u32 wait_args[5] = {(u32)pHandles, nCount, fWaitAll != 0, 0u, (u32)&wait_res};
             const u32 err = SxwService(SXW_SVC_WAIT, wait_args);
             if (err != 0u) {
                 set_last_error(err);
@@ -2727,6 +2712,8 @@ DWORD WINAPI MsgWaitForMultipleObjects(DWORD nCount, const HANDLE *pHandles, BOO
             if (wait_res != WAIT_TIMEOUT) {
                 return wait_res;
             }
+        } else if (fWaitAll && msg_ready) {
+            return WAIT_OBJECT_0;
         }
         const u32 waited = now - start;
         if (dwMilliseconds != SXW_INFINITE && waited >= dwMilliseconds) {
