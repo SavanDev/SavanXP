@@ -120,6 +120,11 @@ typedef struct sxw_file_platform {
     /* WF4: optional writable bit (files) and volume space queries. */
     int (*set_writable)(void *context, const char *path, int writable);
     int (*space)(void *context, const char *path, uint64_t *avail, uint64_t *total, uint64_t *free_bytes);
+    /* WF5: optional directory change notifications. */
+    int (*watch_open)(void *context, const char *path, int subtree, uint32_t filter, long *watch);
+    int (*watch_poll)(void *context, long watch);
+    int (*watch_rearm)(void *context, long watch);
+    void (*watch_close)(void *context, long watch);
 } sxw_file_platform;
 
 /* ---- The clipboard (WP5) -------------------------------------------------- */
@@ -193,6 +198,9 @@ typedef struct sxw_object {
         struct {
             uint32_t index;
         } thread;
+        struct {
+            long id;
+        } change;
     } u;
     char name[SXW_OBJECT_NAME]; /* a named event, mutex or semaphore; "" */
 } sxw_object;
@@ -210,6 +218,10 @@ typedef struct sxw_thread_platform {
     void (*wait_word)(void *context, volatile uint32_t *word, uint32_t expected, uint32_t timeout);
     /* Releases every host thread parked on word. */
     void (*wake_word)(void *context, volatile uint32_t *word);
+    /* WF5: optional wait on park word + directory-watch ids, and wake hook. */
+    void (*wait_watches)(void *context, uint32_t thread, const long *watches, uint32_t count,
+                         volatile uint32_t *word, uint32_t expected, uint32_t timeout);
+    void (*wake_thread)(void *context, uint32_t thread);
     /* A monotonic clock in milliseconds, for the waits' timeouts. */
     uint32_t (*milliseconds)(void *context);
 } sxw_thread_platform;
@@ -345,6 +357,9 @@ uint32_t sxw_wait_event(sxw_services *services, uint32_t thread, uint32_t timeou
 void sxw_threads_start(sxw_services *services);
 /* A host window the thread made: its input goes to that thread. */
 void sxw_window_created(sxw_services *services, uint32_t thread, uint32_t window);
+/* Wakes every thread currently parked in a wait (after an in-process file
+ * mutation that may have signaled a directory watch). */
+void sxw_wake_waiters(sxw_services *services);
 /* At each call to the host: give the turn to a waiting thread, stop while
  * suspended or ended. */
 void sxw_thread_checkpoint(sxw_services *services, uint32_t thread);

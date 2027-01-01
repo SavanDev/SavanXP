@@ -206,6 +206,9 @@ CASES = [
     ("mdi.exe", [], "mdi.out", 0x0, None, False, None),
     # WF4: drives, files, numbers, ini, reg enum and shlwapi; Windows 10 22H2's.
     ("wf4.exe", [], "wf4.out", 0x0, None, True, None),
+    # WF5: background threads, MsgWaitForMultipleObjects, SwitchToThread and
+    # directory change notifications.
+    ("wf5.exe", [], "wf5.out", 0x0, None, False, None),
 ]
 
 # The RTF corpus richstream.exe reads, in this order, from its own folder.
@@ -531,14 +534,12 @@ def run_winfile(args):
             for line in errors:
                 if line.startswith(prefix) and line.endswith(suffix):
                     declared.append(line[len(prefix):-len(suffix)])
-            if "kernel32.dll!FindFirstChangeNotificationW" not in declared:
-                problems.append(f"{label}: did not reach kernel32.dll!FindFirstChangeNotificationW (declared: {declared!r})")
-            elif declared[0] != "kernel32.dll!FindFirstChangeNotificationW":
-                problems.append(f"{label}: declared call before FindFirstChangeNotificationW: {declared[0]} (all: {declared!r})")
+            if declared:
+                problems.append(f"{label}: unexpected declared call(s): {declared!r}")
         if problems:
             print("FAIL winfile.exe: " + "; ".join(problems))
             return 1
-        print("ok   winfile.exe (x86): PE/SafeSEH, preferred base and relocated run through WF4, exit 0, first declared FindFirstChangeNotificationW")
+        print("ok   winfile.exe (x86): PE/SafeSEH, preferred base and relocated run through WF5, exit 0, no declared calls")
         return 0
 
 

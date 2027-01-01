@@ -1626,6 +1626,32 @@ byte for byte (`expected/wf4.out`), in `win32-harness-test`, and in
   `IsNetDrive` (ordinal `#66`, returning `0`), `RegOpenKeyW`, `RegEnumKeyW`,
   `StrCpyNW`, and `StrRChrW`.
 
+### Background threads and change notifications (WF5)
+
+WF5 bumps `SXW_ABI_VERSION` to `14u` with `SXW_OBJECT_CHANGE` (`7`) and four
+host services: `SXW_SVC_CHANGE_OPEN` (`70`), `SXW_SVC_CHANGE_NEXT` (`71`,
+re-arm or validate and close), `SXW_SVC_MSG_WAIT` (`72`, returning
+`SXW_MSG_WAIT_TIMEOUT`/`_OBJECT`/`_EVENT`/`_WOKEN`), and
+`SXW_SVC_SWITCH_THREAD` (`73`, yielding the turn when another guest thread
+is queued):
+
+- **Change notifications:** `FindFirstChangeNotificationW`,
+  `FindNextChangeNotification` and `FindCloseChangeNotification` expose
+  manual-reset waitable handles over SUN's `sxn_dir_watch_open`/
+  `sxn_dir_watch_reset` in `winhost` and Linux `inotify` (with recursive
+  subdirectory watches for `bWatchSubtree`) in `win32-harness`. Successful
+  in-process file mutations call `sxw_wake_waiters()`, and both hosts use a
+  race-free per-thread wake event/`eventfd` before parking on watches.
+- **`MsgWaitForMultipleObjects` and `SwitchToThread`:** `user32` supports
+  `nCount` in `0..63`, `fWaitAll`, `dwWakeMask` filtering, `receive_sent()`
+  dispatch, timers, and `present_all()`. When a thread owns a host window,
+  `SXW_SVC_MSG_WAIT` polls `wait_event` a `SLICE_MS` (20 ms) slice at a time
+  so background threads and input scripts stay responsive while `try_wait`
+  still prioritizes ready handles. `wf5.exe` covers the full WF5 surface in
+  `win32-harness-test` and `win32-hello`; `x86/Winfile.exe` exits with status
+  `0x00000000` and zero declared calls on both preferred base and
+  `--relocate`.
+
 ## Common dialogs
 
 `dlls/comdlg32/` is SSW's `comdlg32.dll` (WP8d, WP8e). Its templates are Windows

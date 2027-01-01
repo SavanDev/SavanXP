@@ -813,3 +813,34 @@ BOOL WINAPI CopyFileW(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName, BOOL bF
     return CopyFileExW(lpExistingFileName, lpNewFileName, NULL, NULL, NULL,
                        bFailIfExists ? COPY_FILE_FAIL_IF_EXISTS : 0u);
 }
+
+HANDLE WINAPI FindFirstChangeNotificationW(LPCWSTR lpPathName, BOOL bWatchSubtree, DWORD dwNotifyFilter) {
+    if (lpPathName == NULL || lpPathName[0] == 0) {
+        set_last_error(ERROR_PATH_NOT_FOUND);
+        return INVALID_HANDLE_VALUE;
+    }
+    if (dwNotifyFilter == 0u) {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+    WCHAR path[MAX_PATH];
+    if (host_path(lpPathName, path) == 0u) {
+        return INVALID_HANDLE_VALUE;
+    }
+    u32 handle = 0;
+    u32 arguments[4] = {(u32)path, bWatchSubtree != 0, dwNotifyFilter, (u32)&handle};
+    if (!done(SxwService(SXW_SVC_CHANGE_OPEN, arguments))) {
+        return INVALID_HANDLE_VALUE;
+    }
+    return (HANDLE)handle;
+}
+
+BOOL WINAPI FindNextChangeNotification(HANDLE hChangeHandle) {
+    u32 arguments[2] = {(u32)hChangeHandle, 0u};
+    return done(SxwService(SXW_SVC_CHANGE_NEXT, arguments));
+}
+
+BOOL WINAPI FindCloseChangeNotification(HANDLE hChangeHandle) {
+    u32 arguments[2] = {(u32)hChangeHandle, 1u};
+    return done(SxwService(SXW_SVC_CHANGE_NEXT, arguments));
+}

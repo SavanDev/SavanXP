@@ -10,7 +10,7 @@
 #ifndef SAVANXP_WIN32_SXW_ABI_H
 #define SAVANXP_WIN32_SXW_ABI_H
 
-#define SXW_ABI_VERSION 13u
+#define SXW_ABI_VERSION 14u
 
 /* ---- Thread environment block (32-bit layout, the fields we fill) ------- */
 
@@ -217,6 +217,7 @@
 #define SXW_OBJECT_MUTEX 4u
 #define SXW_OBJECT_SEMAPHORE 5u
 #define SXW_OBJECT_THREAD 6u
+#define SXW_OBJECT_CHANGE 7u
 /* (handle, operation, count, out previous): SXW_SIGNAL_*. */
 #define SXW_SVC_OBJECT_SIGNAL 44u
 #define SXW_SIGNAL_SET 1u     /* SetEvent */
@@ -307,7 +308,20 @@
 #define SXW_SVC_VOLUME_SPACE 68u
 /* (hkey, index, out name UTF-16, in/out chars including NUL) -> Win32 error */
 #define SXW_SVC_REG_ENUM_KEY 69u
-#define SXW_SVC_COUNT 70u
+/* WF5: directory change notifications, MsgWaitForMultipleObjects, SwitchToThread. */
+/* (path, watch_subtree, filter, out handle) -> Win32 error */
+#define SXW_SVC_CHANGE_OPEN 70u
+/* (handle, close_flag) -> Win32 error (0: re-arm, 1: close) */
+#define SXW_SVC_CHANGE_NEXT 71u
+/* (handles, count, wait_all, timeout, out result, out event) -> SXW_MSG_WAIT_* or SXW_FAILED */
+#define SXW_SVC_MSG_WAIT 72u
+#define SXW_MSG_WAIT_TIMEOUT 0u
+#define SXW_MSG_WAIT_OBJECT 1u
+#define SXW_MSG_WAIT_EVENT 2u
+#define SXW_MSG_WAIT_WOKEN 3u
+/* () -> 1 if another thread ran, 0 otherwise */
+#define SXW_SVC_SWITCH_THREAD 73u
+#define SXW_SVC_COUNT 74u
 
 #define SXW_TZ_CAPACITY 64u
 #define SXW_TZ_ABBR_CAPACITY 16u

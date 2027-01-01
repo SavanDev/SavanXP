@@ -8,6 +8,11 @@ changes not released yet; each released version has its own file in
 
 ### Added
 
+- **Win32 WF5 background threads and change notifications (`SXW_ABI_VERSION` 14):**
+  Implemented `FindFirstChangeNotificationW`, `FindNextChangeNotification`, `FindCloseChangeNotification` (over SUN
+  dir watch in `winhost` and Linux `inotify` in `win32-harness`), `SwitchToThread`, and full
+  `MsgWaitForMultipleObjects` (`0..63` handles, `fWaitAll`, `dwWakeMask`). `x86/Winfile.exe` now runs through WF5 and
+  exits with status `0` and no declared calls in `win32-winfile-test`.
 - **Directory change notifications (`SXN_SYS_DIR_WATCH_OPEN`/`RESET`, POSIX SDK 2.1 `dir_watch_open`/`dir_watch_reset`):**
   VFS mutations notify waitable manual-reset `DirWatchObject` handles (with `*_DIR_WATCH_SUBTREE` support and
   `vfs::set_change_observer`), consumed by `Files` for automatic folder refresh and covered by `nativetest`,

@@ -53,6 +53,9 @@ static int turn_wanted(const sxw_services *s) {
 static void unpark(sxw_services *s, sxw_thread *t) {
     __atomic_fetch_add(&t->park, 1u, __ATOMIC_ACQ_REL);
     s->thread_platform->wake_word(s->context, &t->park);
+    if (s->thread_platform->wake_thread != 0) {
+        s->thread_platform->wake_thread(s->context, (uint32_t)(t - s->threads));
+    }
 }
 
 static void stop_for_good(sxw_services *s, sxw_thread *t);
@@ -109,11 +112,41 @@ static uint32_t live_threads(const sxw_services *s) {
     return n;
 }
 
+static void park_for(sxw_services *s, sxw_thread *t, sxw_object **objects, uint32_t count, uint32_t timeout) {
+    long watches[MAXIMUM_WAIT_OBJECTS];
+    uint32_t watch_count = 0;
+    if (s->thread_platform->wait_watches != 0) {
+        for (uint32_t i = 0; i < count && watch_count < MAXIMUM_WAIT_OBJECTS; ++i) {
+            if (objects[i] != 0 && objects[i]->kind == SXW_OBJECT_CHANGE) {
+                watches[watch_count++] = objects[i]->u.change.id;
+            }
+        }
+    }
+    if (watch_count == 0u) {
+        park(s, t, timeout);
+        return;
+    }
+    const uint32_t word = __atomic_load_n(&t->park, __ATOMIC_ACQUIRE);
+    sxw_turn_give(s);
+    s->thread_platform->wait_watches(s->context, (uint32_t)(t - s->threads), watches, watch_count, &t->park, word,
+                                     timeout);
+    sxw_turn_take(s);
+    if (s->ending != 0u && s->ending != (uint32_t)(t - s->threads) + 1u) {
+        stop_for_good(s, t);
+    }
+}
+
 static void wake_waiters(sxw_services *s) {
     for (uint32_t i = 0; i < SXW_MAX_THREADS; ++i) {
         if (s->threads[i].waiting) {
             unpark(s, &s->threads[i]);
         }
+    }
+}
+
+void sxw_wake_waiters(sxw_services *s) {
+    if (s->thread_platform != 0) {
+        wake_waiters(s);
     }
 }
 
@@ -271,6 +304,8 @@ static int signaled(const sxw_services *s, const sxw_object *o, uint32_t self) {
     case SXW_OBJECT_MUTEX: return o->u.mutex.owner == 0u || o->u.mutex.owner == self + 1u;
     case SXW_OBJECT_SEMAPHORE: return o->u.semaphore.count > 0;
     case SXW_OBJECT_THREAD: return s->threads[o->u.thread.index].state == SXW_THREAD_ENDED;
+    case SXW_OBJECT_CHANGE:
+        return s->files != 0 && s->files->watch_poll != 0 && s->files->watch_poll(s->context, o->u.change.id) != 0;
     default: return 0;
     }
 }
@@ -300,7 +335,7 @@ static int acquire(sxw_object *o, uint32_t self) {
 
 static int waitable(uint32_t kind) {
     return kind == SXW_OBJECT_EVENT || kind == SXW_OBJECT_MUTEX || kind == SXW_OBJECT_SEMAPHORE ||
-           kind == SXW_OBJECT_THREAD;
+           kind == SXW_OBJECT_THREAD || kind == SXW_OBJECT_CHANGE;
 }
 
 /* An object by name, of any kind; 0 for none. */
@@ -506,7 +541,7 @@ static uint32_t wait_for(sxw_services *s, uint32_t self, const uint32_t *a) {
             return SXW_ERROR_SUCCESS;
         }
         t->waiting = 1;
-        park(s, t, left);
+        park_for(s, t, objects, a[1], left);
         t->waiting = 0;
         honour_suspend(s, t);
     }
@@ -711,6 +746,106 @@ uint32_t sxw_thread_service(sxw_services *s, uint32_t self, uint32_t service, co
     case SXW_SVC_END_OTHER_THREADS:
         s->ending = self + 1u;
         return SXW_ERROR_SUCCESS;
+    case SXW_SVC_SWITCH_THREAD:
+        if (s->thread_platform != 0 && turn_wanted(s)) {
+            sxw_turn_give(s);
+            sxw_turn_take(s);
+            return 1u;
+        }
+        return 0u;
+    case SXW_SVC_MSG_WAIT: {
+        const uint32_t count = a[1];
+        const int wait_all = a[2] != 0u;
+        const uint32_t timeout = a[3];
+        if (!sxw_guest_range(s->process, a[4], 4u) ||
+            !sxw_guest_range(s->process, a[5], (uint32_t)sizeof(sxw_event))) {
+            return SXW_FAILED;
+        }
+        if (count >= MAXIMUM_WAIT_OBJECTS) {
+            sxw_write_word(s->process, a[4], SXW_ERROR_INVALID_PARAMETER);
+            return SXW_FAILED;
+        }
+        sxw_object *objects[MAXIMUM_WAIT_OBJECTS];
+        if (count > 0u) {
+            const uint32_t error = wait_objects(s, self, a[0], count, objects);
+            if (error != SXW_ERROR_SUCCESS) {
+                sxw_write_word(s->process, a[4], error);
+                return SXW_FAILED;
+            }
+        }
+        const sxw_window_platform *w = s->windows;
+        sxw_thread *t = &s->threads[self];
+        const uint32_t started = s->thread_platform != 0 ? now(s) : (w != 0 ? w->ticks(s->context) : 0u);
+        sxw_event ev;
+        for (;;) {
+            if (count > 0u) {
+                const uint32_t error = wait_objects(s, self, a[0], count, objects);
+                if (error != SXW_ERROR_SUCCESS) {
+                    sxw_write_word(s->process, a[4], error);
+                    return SXW_FAILED;
+                }
+                if (!wait_all) {
+                    const uint32_t res = try_wait(s, self, objects, count, 0);
+                    if (res != SXW_FAILED) {
+                        sxw_write_word(s->process, a[4], res);
+                        return SXW_MSG_WAIT_OBJECT;
+                    }
+                }
+            }
+            if (t->pending_count != 0u) {
+                ev = t->pending[t->pending_head];
+                t->pending_head = (t->pending_head + 1u) % SXW_MAX_PENDING;
+                --t->pending_count;
+                uint8_t *dst = (uint8_t *)(uintptr_t)a[5];
+                for (uint32_t i = 0; i < sizeof(ev); ++i) {
+                    dst[i] = ((const uint8_t *)&ev)[i];
+                }
+                return SXW_MSG_WAIT_EVENT;
+            }
+            if (t->woken) {
+                t->woken = 0;
+                return SXW_MSG_WAIT_WOKEN;
+            }
+            uint32_t left = SXW_INFINITE;
+            if (timeout != SXW_INFINITE) {
+                const uint32_t current = s->thread_platform != 0 ? now(s) : (w != 0 ? w->ticks(s->context) : timeout);
+                const uint32_t spent = current - started;
+                if (timeout == 0u || spent >= timeout) {
+                    sxw_write_word(s->process, a[4], SXW_WAIT_TIMEOUT);
+                    return SXW_MSG_WAIT_TIMEOUT;
+                }
+                left = timeout - spent;
+            }
+            const uint32_t slice = (w != 0 && t->host_windows != 0u && left > SLICE_MS) ? SLICE_MS : left;
+            if (w != 0 && t->host_windows != 0u) {
+                /* Input comes through the platform, polled a slice at a time
+                 * so background threads and wait handles are rechecked. */
+                if (w->wait_event(s->context, slice, &ev) && route(s, self, &ev)) {
+                    uint8_t *dst = (uint8_t *)(uintptr_t)a[5];
+                    for (uint32_t i = 0; i < sizeof(ev); ++i) {
+                        dst[i] = ((const uint8_t *)&ev)[i];
+                    }
+                    return SXW_MSG_WAIT_EVENT;
+                }
+                if (s->thread_platform != 0) {
+                    if (turn_wanted(s)) {
+                        sxw_turn_give(s);
+                        sxw_turn_take(s);
+                    }
+                    honour_suspend(s, t);
+                }
+                continue;
+            }
+            if (s->thread_platform == 0) {
+                sxw_write_word(s->process, a[4], SXW_WAIT_TIMEOUT);
+                return SXW_MSG_WAIT_TIMEOUT;
+            }
+            t->waiting = 1;
+            park_for(s, t, objects, count, left);
+            t->waiting = 0;
+            honour_suspend(s, t);
+        }
+    }
     default:
         return SXW_ERROR_INVALID_PARAMETER;
     }

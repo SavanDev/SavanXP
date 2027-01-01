@@ -26,8 +26,11 @@ EXPORTS
     FileTimeToSystemTime
     FindAtomW
     FindClose
+    FindCloseChangeNotification
+    FindFirstChangeNotificationW
     FindFirstFileExW
     FindFirstFileW
+    FindNextChangeNotification
     FindNextFileW
     FindResourceExW
     FindResourceW
@@ -161,6 +164,7 @@ EXPORTS
     SizeofResource
     Sleep
     SuspendThread
+    SwitchToThread
     SystemTimeToFileTime
     TlsAlloc
     TlsFree

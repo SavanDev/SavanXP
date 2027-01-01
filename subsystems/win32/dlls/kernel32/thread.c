@@ -155,6 +155,10 @@ void WINAPI Sleep(DWORD dwMilliseconds) {
     SxwService(SXW_SVC_SLEEP, arguments);
 }
 
+BOOL WINAPI SwitchToThread(void) {
+    return SxwService(SXW_SVC_SWITCH_THREAD, NULL) != 0u;
+}
+
 /* Within this process only: both process handles must be its own. */
 BOOL WINAPI DuplicateHandle(HANDLE hSourceProcessHandle, HANDLE hSourceHandle, HANDLE hTargetProcessHandle,
                             LPHANDLE lpTargetHandle, DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwOptions) {

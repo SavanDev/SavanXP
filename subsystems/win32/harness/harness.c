@@ -50,6 +50,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <linux/futex.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -57,6 +58,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/eventfd.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -480,6 +483,198 @@ static int fs_space(void *context, const char *path, uint64_t *avail, uint64_t *
     return SXW_FS_OK;
 }
 
+#define HARNESS_MAX_WATCHES 64
+#define HARNESS_MAX_WDS 64
+#define HARNESS_INOTIFY_MASK (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF)
+
+typedef struct harness_watch_wd {
+    int wd;
+    char path[PATH_MAX];
+} harness_watch_wd;
+
+typedef struct harness_watch {
+    int in_use;
+    int fd;
+    int subtree;
+    int signaled;
+    uint32_t filter;
+    uint32_t wd_count;
+    harness_watch_wd wds[HARNESS_MAX_WDS];
+} harness_watch;
+
+static harness_watch g_watches[HARNESS_MAX_WATCHES];
+
+static void watch_add_wd(harness_watch *w, const char *dir) {
+    if (w->wd_count >= HARNESS_MAX_WDS) {
+        return;
+    }
+    for (uint32_t i = 0; i < w->wd_count; ++i) {
+        if (strcmp(w->wds[i].path, dir) == 0) {
+            return;
+        }
+    }
+    const int wd = inotify_add_watch(w->fd, dir, HARNESS_INOTIFY_MASK);
+    if (wd < 0) {
+        return;
+    }
+    w->wds[w->wd_count].wd = wd;
+    snprintf(w->wds[w->wd_count].path, sizeof(w->wds[w->wd_count].path), "%s", dir);
+    ++w->wd_count;
+}
+
+static void watch_add_tree(harness_watch *w, const char *dir) {
+    watch_add_wd(w, dir);
+    if (!w->subtree || w->wd_count >= HARNESS_MAX_WDS) {
+        return;
+    }
+    DIR *dp = opendir(dir);
+    if (dp == NULL) {
+        return;
+    }
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL && w->wd_count < HARNESS_MAX_WDS) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) {
+            continue;
+        }
+        char child[PATH_MAX];
+        const int n = snprintf(child, sizeof(child), "%s/%s", dir, de->d_name);
+        if (n <= 0 || (size_t)n >= sizeof(child)) {
+            continue;
+        }
+        struct stat st;
+        if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
+            watch_add_tree(w, child);
+        }
+    }
+    closedir(dp);
+}
+
+static const char *watch_dir_for_wd(const harness_watch *w, int wd) {
+    for (uint32_t i = 0; i < w->wd_count; ++i) {
+        if (w->wds[i].wd == wd) {
+            return w->wds[i].path;
+        }
+    }
+    return NULL;
+}
+
+static int watch_event_matches(const harness_watch *w, uint32_t mask) {
+    const uint32_t f = w->filter;
+    const int is_dir = (mask & IN_ISDIR) != 0u;
+    if ((mask & (IN_DELETE_SELF | IN_MOVE_SELF)) != 0u && (f & 0x00000003u) != 0u) {
+        return 1;
+    }
+    if ((mask & (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO)) != 0u) {
+        if (!is_dir && (f & 0x00000001u) != 0u) {
+            return 1;
+        }
+        if (is_dir && (f & 0x00000002u) != 0u) {
+            return 1;
+        }
+    }
+    if ((mask & IN_ATTRIB) != 0u && (f & (0x00000004u | 0x00000100u)) != 0u) {
+        return 1;
+    }
+    if ((mask & (IN_MODIFY | IN_CLOSE_WRITE)) != 0u && (f & 0x00000008u) != 0u) {
+        return 1;
+    }
+    if ((mask & (IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB)) != 0u && (f & 0x00000010u) != 0u) {
+        return 1;
+    }
+    return 0;
+}
+
+static int fs_watch_open(void *context, const char *path, int subtree, uint32_t filter, long *watch) {
+    (void)context;
+    int slot = -1;
+    for (int i = 0; i < HARNESS_MAX_WATCHES; ++i) {
+        if (!g_watches[i].in_use) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        return SXW_FS_FULL;
+    }
+    const int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd < 0) {
+        return fs_status(errno);
+    }
+    harness_watch *w = &g_watches[slot];
+    memset(w, 0, sizeof(*w));
+    w->in_use = 1;
+    w->fd = fd;
+    w->subtree = subtree != 0;
+    w->filter = filter;
+    watch_add_tree(w, path);
+    if (w->wd_count == 0u) {
+        close(fd);
+        memset(w, 0, sizeof(*w));
+        return SXW_FS_IO;
+    }
+    *watch = slot;
+    return SXW_FS_OK;
+}
+
+static void watch_drain(harness_watch *w, int record) {
+    _Alignas(struct inotify_event) char buf[4096];
+    for (;;) {
+        const ssize_t n = read(w->fd, buf, sizeof(buf));
+        if (n <= 0) {
+            break;
+        }
+        if (!record) {
+            continue;
+        }
+        ssize_t offset = 0;
+        while (offset < n) {
+            const struct inotify_event *ev = (const struct inotify_event *)(buf + offset);
+            if (w->subtree && (ev->mask & (IN_CREATE | IN_ISDIR)) == (IN_CREATE | IN_ISDIR) && ev->len > 0) {
+                const char *parent = watch_dir_for_wd(w, ev->wd);
+                if (parent != NULL) {
+                    char child[PATH_MAX];
+                    const int len = snprintf(child, sizeof(child), "%s/%s", parent, ev->name);
+                    if (len > 0 && (size_t)len < sizeof(child)) {
+                        watch_add_tree(w, child);
+                    }
+                }
+            }
+            if (watch_event_matches(w, ev->mask)) {
+                w->signaled = 1;
+            }
+            offset += (ssize_t)sizeof(*ev) + (ssize_t)ev->len;
+        }
+    }
+}
+
+static int fs_watch_poll(void *context, long watch) {
+    (void)context;
+    if (watch < 0 || watch >= HARNESS_MAX_WATCHES || !g_watches[watch].in_use) {
+        return 0;
+    }
+    watch_drain(&g_watches[watch], 1);
+    return g_watches[watch].signaled;
+}
+
+static int fs_watch_rearm(void *context, long watch) {
+    (void)context;
+    if (watch < 0 || watch >= HARNESS_MAX_WATCHES || !g_watches[watch].in_use) {
+        return SXW_FS_INVALID;
+    }
+    watch_drain(&g_watches[watch], 0);
+    g_watches[watch].signaled = 0;
+    return SXW_FS_OK;
+}
+
+static void fs_watch_close(void *context, long watch) {
+    (void)context;
+    if (watch < 0 || watch >= HARNESS_MAX_WATCHES || !g_watches[watch].in_use) {
+        return;
+    }
+    close(g_watches[watch].fd);
+    memset(&g_watches[watch], 0, sizeof(g_watches[watch]));
+}
+
 static const sxw_file_platform g_file_platform = {
     .stat = fs_stat,
     .open = fs_open,
@@ -498,6 +693,10 @@ static const sxw_file_platform g_file_platform = {
     .list_close = fs_list_close,
     .set_writable = fs_set_writable,
     .space = fs_space,
+    .watch_open = fs_watch_open,
+    .watch_poll = fs_watch_poll,
+    .watch_rearm = fs_watch_rearm,
+    .watch_close = fs_watch_close,
 };
 
 /* ---- The clipboard --------------------------------------------------------- */
@@ -1252,9 +1451,79 @@ static void wait_word(void *context, volatile uint32_t *word, uint32_t expected,
     syscall(SYS_futex, word, FUTEX_WAIT_PRIVATE, expected, timeout == SXW_INFINITE ? NULL : &limit, NULL, 0);
 }
 
+/* Per-thread wake eventfd, stored as fd + 1 (0 = uncreated). */
+static int g_thread_wake_fd[SXW_MAX_THREADS];
+
 static void wake_word(void *context, volatile uint32_t *word) {
     (void)context;
     syscall(SYS_futex, word, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
+}
+
+static int ensure_wake_fd(uint32_t index) {
+    if (index >= SXW_MAX_THREADS) {
+        return -1;
+    }
+    const int slot = __atomic_load_n(&g_thread_wake_fd[index], __ATOMIC_ACQUIRE);
+    if (slot > 0) {
+        return slot - 1;
+    }
+    const int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (fd < 0) {
+        return -1;
+    }
+    int expected = 0;
+    if (!__atomic_compare_exchange_n(&g_thread_wake_fd[index], &expected, fd + 1, 0, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE)) {
+        close(fd);
+        return expected > 0 ? expected - 1 : -1;
+    }
+    return fd;
+}
+
+static void wake_thread(void *context, uint32_t index) {
+    (void)context;
+    if (index >= SXW_MAX_THREADS) {
+        return;
+    }
+    const int slot = __atomic_load_n(&g_thread_wake_fd[index], __ATOMIC_ACQUIRE);
+    if (slot > 0) {
+        const uint64_t one = 1;
+        const ssize_t ignored = write(slot - 1, &one, sizeof(one));
+        (void)ignored;
+    }
+}
+
+static void wait_watches(void *context, uint32_t index, const long *watches, uint32_t count,
+                         volatile uint32_t *word, uint32_t expected, uint32_t timeout) {
+    (void)context;
+    const int efd = ensure_wake_fd(index);
+    if (efd < 0) {
+        wait_word(context, word, expected, timeout < 50u ? timeout : 50u);
+        return;
+    }
+    uint64_t drain = 0;
+    while (read(efd, &drain, sizeof(drain)) > 0) {
+    }
+    if (__atomic_load_n(word, __ATOMIC_ACQUIRE) != expected) {
+        return;
+    }
+    struct pollfd pfds[1 + HARNESS_MAX_WATCHES];
+    nfds_t n = 0;
+    pfds[n].fd = efd;
+    pfds[n].events = POLLIN;
+    pfds[n].revents = 0;
+    ++n;
+    for (uint32_t i = 0; i < count && n < 1 + HARNESS_MAX_WATCHES; ++i) {
+        const long w = watches[i];
+        if (w >= 0 && w < HARNESS_MAX_WATCHES && g_watches[w].in_use) {
+            pfds[n].fd = g_watches[w].fd;
+            pfds[n].events = POLLIN;
+            pfds[n].revents = 0;
+            ++n;
+        }
+    }
+    const int wait_ms = timeout == SXW_INFINITE ? -1 : (timeout > (uint32_t)INT_MAX ? INT_MAX : (int)timeout);
+    (void)poll(pfds, n, wait_ms);
 }
 
 static uint32_t milliseconds(void *context) {
@@ -1316,6 +1585,8 @@ static const sxw_thread_platform g_thread_platform = {
     .start = start_thread,
     .wait_word = wait_word,
     .wake_word = wake_word,
+    .wait_watches = wait_watches,
+    .wake_thread = wake_thread,
     .milliseconds = milliseconds,
 };
 

@@ -684,6 +684,50 @@ static int fs_space(void *context, const char *path, uint64_t *avail, uint64_t *
     return SXW_FS_OK;
 }
 
+static int fs_watch_open(void *context, const char *path, int subtree, uint32_t filter, long *watch) {
+    (void)context;
+    uint32_t mask = 0u;
+    if ((filter & 0x00000001u) != 0u) {
+        mask |= SXN_DIR_WATCH_FILE_NAME;
+    }
+    if ((filter & 0x00000002u) != 0u) {
+        mask |= SXN_DIR_WATCH_DIR_NAME;
+    }
+    if ((filter & 0x00000004u) != 0u || (filter & 0x00000100u) != 0u) {
+        mask |= SXN_DIR_WATCH_ATTRIB;
+    }
+    if ((filter & 0x00000008u) != 0u) {
+        mask |= SXN_DIR_WATCH_SIZE;
+    }
+    if ((filter & 0x00000010u) != 0u) {
+        mask |= SXN_DIR_WATCH_WRITE;
+    }
+    if (mask == 0u) {
+        mask = SXN_DIR_WATCH_ALL;
+    }
+    const long id = sxn_dir_watch_open(path, mask, subtree ? SXN_DIR_WATCH_SUBTREE : 0u);
+    if (id < 0) {
+        return fs_status(id);
+    }
+    *watch = id;
+    return SXW_FS_OK;
+}
+
+static int fs_watch_poll(void *context, long watch) {
+    (void)context;
+    return sxn_wait_one(watch, 0) == 0 ? 1 : 0;
+}
+
+static int fs_watch_rearm(void *context, long watch) {
+    (void)context;
+    return sxn_dir_watch_reset(watch) >= 0 ? SXW_FS_OK : SXW_FS_INVALID;
+}
+
+static void fs_watch_close(void *context, long watch) {
+    (void)context;
+    (void)sxn_close(watch);
+}
+
 static const sxw_file_platform g_file_platform = {
     .stat = fs_stat,
     .open = fs_open,
@@ -702,6 +746,10 @@ static const sxw_file_platform g_file_platform = {
     .list_close = fs_list_close,
     .set_writable = fs_set_writable,
     .space = fs_space,
+    .watch_open = fs_watch_open,
+    .watch_poll = fs_watch_poll,
+    .watch_rearm = fs_watch_rearm,
+    .watch_close = fs_watch_close,
 };
 
 /* ---- Windows and input ---------------------------------------------------- */
@@ -1515,8 +1563,17 @@ static int use_teb(uint32_t teb) {
     return sxn_set_thread_base(SXN_THREAD_BASE_FS, (void *)(uintptr_t)teb) == 0;
 }
 
+/* Per-thread auto-reset wake events, stored as handle + 1 (0 = uncreated). */
+static long g_thread_wake[SXW_MAX_THREADS];
+
 static __attribute__((noreturn)) void finish(uint32_t status) {
     (void)sxw_services_flush_registry(&g_services);
+    for (uint32_t i = 0; i < SXW_MAX_THREADS; ++i) {
+        const long slot = __atomic_exchange_n(&g_thread_wake[i], 0, __ATOMIC_ACQ_REL);
+        if (slot > 0) {
+            (void)sxn_close(slot - 1);
+        }
+    }
     say_hex("win32: exit status ", status);
     sxn_exit((int)status);
 }
@@ -1541,6 +1598,67 @@ static void wait_word(void *context, volatile uint32_t *word, uint32_t expected,
 static void wake_word(void *context, volatile uint32_t *word) {
     (void)context;
     (void)sxn_wake_address(word, SXN_WAKE_ALL);
+}
+
+static long ensure_wake_event(uint32_t index) {
+    if (index >= SXW_MAX_THREADS) {
+        return -1;
+    }
+    long slot = __atomic_load_n(&g_thread_wake[index], __ATOMIC_ACQUIRE);
+    if (slot > 0) {
+        return slot - 1;
+    }
+    const long ev = sxn_event_create(0);
+    if (ev < 0) {
+        return -1;
+    }
+    long expected = 0;
+    if (!__atomic_compare_exchange_n(&g_thread_wake[index], &expected, ev + 1, 0, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE)) {
+        (void)sxn_close(ev);
+        return expected > 0 ? expected - 1 : -1;
+    }
+    return ev;
+}
+
+static void wake_thread(void *context, uint32_t index) {
+    (void)context;
+    if (index >= SXW_MAX_THREADS) {
+        return;
+    }
+    const long slot = __atomic_load_n(&g_thread_wake[index], __ATOMIC_ACQUIRE);
+    if (slot > 0) {
+        (void)sxn_event_set(slot - 1);
+    }
+}
+
+static void wait_watches(void *context, uint32_t index, const long *watches, uint32_t count,
+                         volatile uint32_t *word, uint32_t expected, uint32_t timeout) {
+    (void)context;
+    const long ev = ensure_wake_event(index);
+    if (ev < 0) {
+        (void)sxn_wait_address(word, expected, 4, timeout == SXW_INFINITE ? -1 : (long)(timeout < 50u ? timeout : 50u));
+        return;
+    }
+    (void)sxn_event_reset(ev);
+    if (__atomic_load_n(word, __ATOMIC_ACQUIRE) != expected) {
+        return;
+    }
+    int32_t handles[16];
+    uint32_t n = 0;
+    handles[n++] = (int32_t)ev;
+    uint32_t capped = count;
+    long wait_ms = timeout == SXW_INFINITE ? -1 : (long)timeout;
+    if (capped > 15u) {
+        capped = 15u;
+        if (wait_ms < 0 || wait_ms > 50) {
+            wait_ms = 50;
+        }
+    }
+    for (uint32_t i = 0; i < capped; ++i) {
+        handles[n++] = (int32_t)watches[i];
+    }
+    (void)sxn_wait_many(handles, n, wait_ms);
 }
 
 static uint32_t milliseconds(void *context) {
@@ -1597,6 +1715,8 @@ static const sxw_thread_platform g_thread_platform = {
     .start = start_thread,
     .wait_word = wait_word,
     .wake_word = wake_word,
+    .wait_watches = wait_watches,
+    .wake_thread = wake_thread,
     .milliseconds = milliseconds,
 };
 

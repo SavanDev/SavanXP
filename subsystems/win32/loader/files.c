@@ -363,6 +363,8 @@ static void release_object(sxw_services *s, sxw_object *o) {
     }
     if (o->kind == SXW_OBJECT_FILE) {
         s->files->close(s->context, o->u.file.id);
+    } else if (o->kind == SXW_OBJECT_CHANGE && s->files != 0 && s->files->watch_close != 0) {
+        s->files->watch_close(s->context, o->u.change.id);
     }
     o->kind = SXW_OBJECT_NONE;
 }
@@ -507,6 +509,9 @@ static uint32_t file_open(sxw_services *s, const uint32_t *a) {
     }
     sxw_write_word(s->process, a[4], handle);
     sxw_write_word(s->process, a[4] + 4u, missing ? 0u : 1u);
+    if (missing || empties) {
+        sxw_wake_waiters(s);
+    }
     return SXW_ERROR_SUCCESS;
 }
 
@@ -536,6 +541,9 @@ static uint32_t file_transfer(sxw_services *s, const uint32_t *a, int writing) {
         return status == SXW_FS_FULL ? SXW_ERROR_HANDLE_DISK_FULL
                : writing             ? SXW_ERROR_WRITE_FAULT
                                      : SXW_ERROR_READ_FAULT;
+    }
+    if (writing && done > 0u) {
+        sxw_wake_waiters(s);
     }
     return SXW_ERROR_SUCCESS;
 }
@@ -723,12 +731,24 @@ static uint32_t path_action(sxw_services *s, const uint32_t *a) {
         if (!share_allows(s, path, 0, 0, 0, 1)) {
             return SXW_ERROR_SHARING_VIOLATION;
         }
-        return win32_error(f->remove_file(s->context, path));
+        {
+            const uint32_t res = win32_error(f->remove_file(s->context, path));
+            if (res == SXW_ERROR_SUCCESS) {
+                sxw_wake_waiters(s);
+            }
+            return res;
+        }
     case SXW_PATH_MAKE_DIRECTORY:
         if (!missing || root) {
             return SXW_ERROR_ALREADY_EXISTS;
         }
-        return win32_error(f->make_directory(s->context, path));
+        {
+            const uint32_t res = win32_error(f->make_directory(s->context, path));
+            if (res == SXW_ERROR_SUCCESS) {
+                sxw_wake_waiters(s);
+            }
+            return res;
+        }
     case SXW_PATH_REMOVE_DIRECTORY: {
         if (missing) {
             return SXW_ERROR_FILE_NOT_FOUND;
@@ -740,6 +760,9 @@ static uint32_t path_action(sxw_services *s, const uint32_t *a) {
             return SXW_ERROR_ACCESS_DENIED;
         }
         const int status = f->remove_directory(s->context, path);
+        if (status == SXW_FS_OK) {
+            sxw_wake_waiters(s);
+        }
         return status == SXW_FS_BUSY ? SXW_ERROR_SHARING_VIOLATION : win32_error(status);
     }
     case SXW_PATH_MOVE: {
@@ -759,7 +782,13 @@ static uint32_t path_action(sxw_services *s, const uint32_t *a) {
         if (info.type == SXW_HOST_FILE && !share_allows(s, path, 0, 0, 0, 1)) {
             return SXW_ERROR_SHARING_VIOLATION;
         }
-        return win32_error(f->rename(s->context, path, target));
+        {
+            const uint32_t res = win32_error(f->rename(s->context, path, target));
+            if (res == SXW_ERROR_SUCCESS) {
+                sxw_wake_waiters(s);
+            }
+            return res;
+        }
     }
     default:
         return SXW_ERROR_INVALID_PARAMETER;
@@ -827,7 +856,13 @@ uint32_t sxw_file_service(sxw_services *s, uint32_t service, const uint32_t *a) 
         if (!o->u.file.write) {
             return SXW_ERROR_ACCESS_DENIED;
         }
-        return win32_error(s->files->set_size(s->context, o->u.file.id, o->u.file.position));
+        {
+            const uint32_t res = win32_error(s->files->set_size(s->context, o->u.file.id, o->u.file.position));
+            if (res == SXW_ERROR_SUCCESS) {
+                sxw_wake_waiters(s);
+            }
+            return res;
+        }
     }
     case SXW_SVC_FILE_INFO: {
         sxw_object *o = sxw_object_of(s, a[0], SXW_OBJECT_FILE);
@@ -882,7 +917,13 @@ uint32_t sxw_file_service(sxw_services *s, uint32_t service, const uint32_t *a) 
         if (s->files->set_writable == NULL) {
             return SXW_ERROR_ACCESS_DENIED;
         }
-        return win32_error(s->files->set_writable(s->context, path, a[1] != 0u));
+        {
+            const uint32_t res = win32_error(s->files->set_writable(s->context, path, a[1] != 0u));
+            if (res == SXW_ERROR_SUCCESS) {
+                sxw_wake_waiters(s);
+            }
+            return res;
+        }
     }
     case SXW_SVC_VOLUME_SPACE: {
         char path[SXW_HOST_PATH];
@@ -911,6 +952,66 @@ uint32_t sxw_file_service(sxw_services *s, uint32_t service, const uint32_t *a) 
         dst[1] = out[1];
         dst[2] = out[2];
         return SXW_ERROR_SUCCESS;
+    }
+    case SXW_SVC_CHANGE_OPEN: {
+        if (!sxw_guest_range(s->process, a[3], 4u) || a[2] == 0u) {
+            return SXW_ERROR_INVALID_PARAMETER;
+        }
+        if (s->files->watch_open == 0) {
+            return SXW_ERROR_ACCESS_DENIED;
+        }
+        char path[SXW_HOST_PATH];
+        int missing;
+        int root;
+        const uint32_t error = guest_path(s, a[0], path, &missing, &root);
+        if (error != SXW_ERROR_SUCCESS) {
+            return error;
+        }
+        if (missing) {
+            return SXW_ERROR_FILE_NOT_FOUND;
+        }
+        sxw_host_info info;
+        const int stat_status = s->files->stat(s->context, path, &info);
+        if (stat_status != SXW_FS_OK) {
+            return win32_error(stat_status);
+        }
+        if (info.type != SXW_HOST_DIRECTORY) {
+            return SXW_ERROR_DIRECTORY;
+        }
+        sxw_object *o = sxw_new_object(s, SXW_OBJECT_CHANGE);
+        if (o == 0) {
+            return SXW_ERROR_TOO_MANY_OPEN_FILES;
+        }
+        long id = -1;
+        const int status = s->files->watch_open(s->context, path, a[1] != 0u, a[2], &id);
+        if (status != SXW_FS_OK) {
+            o->kind = SXW_OBJECT_NONE;
+            return win32_error(status);
+        }
+        o->u.change.id = id;
+        const uint32_t handle = sxw_new_handle(s, o);
+        if (handle == 0u) {
+            if (s->files->watch_close != 0) {
+                s->files->watch_close(s->context, id);
+            }
+            o->kind = SXW_OBJECT_NONE;
+            return SXW_ERROR_TOO_MANY_OPEN_FILES;
+        }
+        sxw_write_word(s->process, a[3], handle);
+        return SXW_ERROR_SUCCESS;
+    }
+    case SXW_SVC_CHANGE_NEXT: {
+        sxw_object *o = sxw_object_of(s, a[0], SXW_OBJECT_CHANGE);
+        if (o == 0) {
+            return SXW_ERROR_INVALID_HANDLE;
+        }
+        if (a[1] != 0u) {
+            return sxw_close_handle(s, a[0]);
+        }
+        if (s->files->watch_rearm == 0) {
+            return SXW_ERROR_INVALID_HANDLE;
+        }
+        return win32_error(s->files->watch_rearm(s->context, o->u.change.id));
     }
     default:
         return SXW_ERROR_INVALID_PARAMETER;

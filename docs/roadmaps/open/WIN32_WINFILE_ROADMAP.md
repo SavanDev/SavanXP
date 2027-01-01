@@ -1,6 +1,6 @@
 # Windows File Manager on SSW — the third Win32 profile
 
-> **Status: WF4 done (2027-01-01); WF5 is next.** This is the plan of
+> **Status: WF5 done (2027-01-01); WF6 is next.** This is the plan of
 > the File Manager profile, the third named profile after Solitaire and
 > WordPad ([WIN32.md](../../userland/WIN32.md#profiles)) and the first
 > consumer of PE32+. Its inventory, the W0 record taken before any code, is
@@ -96,30 +96,16 @@ SHA-256, and exports `SAVANXP_WIN32_WINFILE=/tmp/winfile`. The rule that
 Microsoft binaries never enter the repository, the image or the ISO holds
 either way.
 
+### Change notification (2027-01-01)
+
+Taken the recommended SUN slice: VFS mutations notify waitable manual-reset
+`DirWatchObject` handles via `vfs::set_change_observer`, exposed through
+`SXN_SYS_DIR_WATCH_OPEN`/`RESET` (`sxn_dir_watch_open`/`sxn_dir_watch_reset`)
+and POSIX SDK 2.1 `dir_watch_open`/`dir_watch_reset` for parity, with
+`winhost` and `Files` as the two consumers and assertions in `nativetest`,
+`sxfs3-vfs-test`, and `object-table-test`.
+
 ## Decisions to take
-
-### Change notification
-
-winfile's directory windows refresh when a folder changes, with
-`FindFirstChangeNotificationW`, `FindNextChangeNotification` and
-`FindCloseChangeNotification` waited on by its update thread (WF5). SUN
-has no way to watch a folder, and [`AGENTS.md`](../../../AGENTS.md)'s
-rule is that no call enters SUN because Windows has one: it enters when a
-SavanXP program needs it. `winhost` is that program here, and Files would
-be the second. The choices:
-
-- **A SUN slice that watches a folder** (a handle that becomes ready when
-  a name in the folder is created, removed, renamed or written), with its
-  `nativetest` assertion, the POSIX runtime's counterpart for parity, and
-  Files as a second consumer. The [drivers
-  roadmap](DRIVERS_ROADMAP.md) already names generation-based change
-  notification as SUN work.
-- **`winhost` checks the folder when the program waits**: the handle is
-  signalled when a listing taken at `FindFirstChangeNotificationW` differs
-  from a new one. No SUN call, but a wait that reads a folder each time,
-  which the kernel-lock rule makes a measured cost, not a free one.
-
-Recommended: the SUN slice, decided before WF5 starts.
 
 ### The Properties verb
 
@@ -130,26 +116,6 @@ recommended answer is a General page drawn by SSW's `shell32` (name, type,
 folder, size, dates, attributes), the one page whose data SSW has. The
 alternative, failing the verb, leaves winfile showing an error. Decided
 before WF6.
-
-### Where the tests find the binaries
-
-The release is MIT-licensed and fetched from a pinned URL, so a test could
-download it into the build directory, check the SHA-256 against the
-inventory, and run in CI, which no earlier profile could. The rule that
-Microsoft binaries never enter the repository, the image or the ISO
-holds either way; the question is whether CI fetches them or a test finds
-them only through `SAVANXP_WIN32_FIXTURES`, like `sol.exe`. Decided before
-WF2, the first phase that loads the program.
-
-### Where the tests find the binaries
-
-The release is MIT-licensed and fetched from a pinned URL, so a test could
-download it into the build directory, check the SHA-256 against the
-inventory, and run in CI, which no earlier profile could. The rule that
-Microsoft binaries never enter the repository, the image or the ISO
-holds either way; the question is whether CI fetches them or a test finds
-them only through `SAVANXP_WIN32_FIXTURES`, like `sol.exe`. Decided before
-WF2, the first phase that loads the program.
 
 ## What the rest of the system gets
 
@@ -377,6 +343,28 @@ Windows 10, in the harness and on SavanXP, run from a folder on C: so no
 drive letter or serial is printed; and the measurement above is recorded.
 
 ### WF5 — the background threads
+
+**Done (2027-01-01).** Landed in two commits: first the kernel/SUN/POSIX
+directory-watch slice (`DirWatchObject`, `vfs::set_change_observer`,
+`SXN_SYS_DIR_WATCH_OPEN`/`RESET`, POSIX SDK 2.1 `dir_watch_open`/`reset`,
+`Files` auto-refresh, `nativetest`, `sxfs3-vfs-test`, `object-table-test`),
+then SSW WF5 (`SXW_ABI_VERSION` `14u`, `SXW_OBJECT_CHANGE`,
+`SXW_SVC_CHANGE_OPEN`/`NEXT`, `SXW_SVC_MSG_WAIT`, `SXW_SVC_SWITCH_THREAD`,
+`FindFirstChangeNotificationW`, `FindNextChangeNotification`,
+`FindCloseChangeNotification` over SUN dir watch in `winhost` and Linux
+`inotify` with recursive subtree watches in `win32-harness`, `SwitchToThread`,
+and full `MsgWaitForMultipleObjects` with `0..63` handles, `fWaitAll`, and
+`dwWakeMask`). `wf5.exe` passes in `win32-harness-test` and in `win32-hello`
+at both `--smp 1` and `--smp 4`; `expected/wf5.out` has not yet been
+verified inside the Windows 10 22H2 VM. `win32-winfile-test` now runs
+`x86/Winfile.exe` through WF5 with exit status `0x00000000` and zero declared
+calls on both preferred base and `--relocate`.
+
+KVM `smp-stats:` / `timer-stats:` (`win32-hello --smp 4`,
+`win32-hello.105903.serial.log`, window covering `wf5.out`): lost `172 ms`
+(`7%`), peak hold `29312 us` (`syscall #4130 native`), `obj-pool-lock`
+`contended=0%` (`max 474 us`); following window lost `125 ms` (`5%`), peak
+hold `17019 us`. No regression against WF4's peak `44763 us` / `55981 us`.
 
 Size M to L. Needs the [change notification](#change-notification)
 decision.

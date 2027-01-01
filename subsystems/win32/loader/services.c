@@ -435,7 +435,7 @@ uint32_t sxw_service(sxw_services *s, uint32_t thread, uint32_t guest_esp) {
                                                            5, 4, 4, 5, 1, 2, 1, 2, 3, 4, 2, 1, 5,
                                                            1, 3, 2, 2, 5, 4, 5, 1, 1, 0, 2, 1, 3,
                                                            4, 3, 3, 2, 3, 4, 2, 1, 4, 5, 2, 1, 1, 2, 1,
-                                                           2, 2, 4};
+                                                           2, 2, 4, 4, 2, 6, 0};
     if (service >= sizeof(argument_count)) {
         write_text(s, "win32: unknown service\n");
         end_process(s, SXW_STATUS_INVALID_SYSTEM_SERVICE);
@@ -630,6 +630,8 @@ uint32_t sxw_service(sxw_services *s, uint32_t thread, uint32_t guest_esp) {
     case SXW_SVC_FIND_NEXT:
     case SXW_SVC_PATH_SET_WRITABLE:
     case SXW_SVC_VOLUME_SPACE:
+    case SXW_SVC_CHANGE_OPEN:
+    case SXW_SVC_CHANGE_NEXT:
         return sxw_file_service(s, service, a);
     case SXW_SVC_THREAD_CREATE:
     case SXW_SVC_THREAD_EXIT:
@@ -642,6 +644,8 @@ uint32_t sxw_service(sxw_services *s, uint32_t thread, uint32_t guest_esp) {
     case SXW_SVC_SLEEP:
     case SXW_SVC_WAKE_THREAD:
     case SXW_SVC_END_OTHER_THREADS:
+    case SXW_SVC_MSG_WAIT:
+    case SXW_SVC_SWITCH_THREAD:
         return sxw_thread_service(s, thread, service, a);
     case SXW_SVC_CLIPBOARD_SET:
     case SXW_SVC_CLIPBOARD_INFO:

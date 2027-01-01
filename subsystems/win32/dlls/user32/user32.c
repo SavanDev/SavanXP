@@ -2664,37 +2664,93 @@ BOOL WINAPI PeekMessageW(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFi
     return next_message(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, (wRemoveMsg & PM_REMOVE) != 0, 0);
 }
 
-/* Waiting on no handle: returns when a message arrives or the time is up. */
+static int queue_ready_for_mask(DWORD mask, const timer *t, u32 now) {
+    const thread_queue *q = my_queue();
+    if (q == 0) {
+        return 0;
+    }
+    if ((mask & (QS_POSTMESSAGE | QS_ALLPOSTMESSAGE)) != 0u && (q->posted_count != 0 || q->quit)) {
+        return 1;
+    }
+    if ((mask & QS_INPUT) != 0u && q->input_count != 0) {
+        return 1;
+    }
+    if ((mask & QS_PAINT) != 0u && any_paint(NULL) != 0) {
+        return 1;
+    }
+    if ((mask & QS_TIMER) != 0u && t != 0 && expired(t->due, now)) {
+        return 1;
+    }
+    return 0;
+}
+
 DWORD WINAPI MsgWaitForMultipleObjects(DWORD nCount, const HANDLE *pHandles, BOOL fWaitAll, DWORD dwMilliseconds,
                                        DWORD dwWakeMask) {
-    (void)pHandles;
-    (void)fWaitAll;
-    (void)dwWakeMask;
-    if (nCount != 0) {
+    if (nCount >= 64u || (nCount > 0u && pHandles == NULL)) {
         set_last_error(ERROR_INVALID_PARAMETER);
         return WAIT_FAILED;
     }
     const u32 start = ticks();
     for (;;) {
+        if (nCount > 0u && !fWaitAll) {
+            u32 wait_res = 0;
+            u32 wait_args[5] = {(u32)pHandles, nCount, 0u, 0u, (u32)&wait_res};
+            const u32 err = SxwService(SXW_SVC_WAIT, wait_args);
+            if (err != 0u) {
+                set_last_error(err);
+                return WAIT_FAILED;
+            }
+            if (wait_res != WAIT_TIMEOUT) {
+                return wait_res;
+            }
+        }
         poll_events();
         timer *t = next_timer(NULL);
         const u32 now = ticks();
-        receive_sent();
-        const thread_queue *q = my_queue();
-        if (q->posted_count != 0 || q->input_count != 0 || q->quit || any_paint(NULL) != 0 ||
-            (t != 0 && expired(t->due, now))) {
-            return WAIT_OBJECT_0;
+        const int dispatched_sent = receive_sent();
+        const int msg_ready = queue_ready_for_mask(dwWakeMask, t, now) ||
+                              (dispatched_sent && (dwWakeMask & QS_SENDMESSAGE) != 0u);
+        if (!fWaitAll && msg_ready) {
+            return WAIT_OBJECT_0 + nCount;
+        }
+        if (fWaitAll && msg_ready) {
+            if (nCount == 0u) {
+                return WAIT_OBJECT_0;
+            }
+            u32 wait_res = 0;
+            u32 wait_args[5] = {(u32)pHandles, nCount, 1u, 0u, (u32)&wait_res};
+            const u32 err = SxwService(SXW_SVC_WAIT, wait_args);
+            if (err != 0u) {
+                set_last_error(err);
+                return WAIT_FAILED;
+            }
+            if (wait_res != WAIT_TIMEOUT) {
+                return wait_res;
+            }
         }
         const u32 waited = now - start;
         if (dwMilliseconds != SXW_INFINITE && waited >= dwMilliseconds) {
             return WAIT_TIMEOUT;
         }
         u32 timeout = dwMilliseconds == SXW_INFINITE ? SXW_INFINITE : dwMilliseconds - waited;
-        if (t != 0 && t->due - now < timeout) {
+        if ((dwWakeMask & QS_TIMER) != 0u && t != 0 && t->due - now < timeout) {
             timeout = t->due - now;
         }
         present_all();
-        wait_event(timeout);
+        u32 result = 0;
+        sxw_event ev;
+        u32 msg_args[6] = {(u32)pHandles, nCount, fWaitAll != 0, timeout, (u32)&result, (u32)&ev};
+        const u32 status = SxwService(SXW_SVC_MSG_WAIT, msg_args);
+        if (status == SXW_FAILED) {
+            set_last_error(result);
+            return WAIT_FAILED;
+        }
+        if (status == SXW_MSG_WAIT_OBJECT) {
+            return result;
+        }
+        if (status == SXW_MSG_WAIT_EVENT) {
+            handle_event(&ev);
+        }
     }
 }
 

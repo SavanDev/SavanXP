@@ -135,6 +135,7 @@ static const fixture k_fixtures[] = {
     {"threads.exe", "threads.out", 5u, 0, 0, 0},
     {"shell.exe", "shell.out", 0u, 0, 0, 0},
     {"wf4.exe", "wf4.out", 0u, 1, 0, 0},
+    {"wf5.exe", "wf5.out", 0u, 0, 0, 0},
 };
 
 static const fixture k_windowed[] = {

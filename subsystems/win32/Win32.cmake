@@ -440,6 +440,8 @@ sxw_image(NAME mdi.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY st
     RC "${SXW_FX}/mdi/mdi.rc" RC_INCLUDE "${SXW_FX}/mdi")
 sxw_image(NAME wf4.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
     SOURCES "${SXW_FX}/wf4/wf4.c" LIBS kernel32 advapi32 shell32 shlwapi)
+sxw_image(NAME wf5.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
+    SOURCES "${SXW_FX}/wf5/wf5.c" LIBS kernel32 user32)
 # WF1: a program built with Visual Studio 2015 or later, importing the
 # Universal CRT through its API set names. Their import libraries come from
 # stub DLLs that forward each name to ucrtbase, never installed: the loader
@@ -511,7 +513,7 @@ if(SAVANXP_INCLUDE_TEST_APPS)
                 "${SXW_FIXTURES}/richformat.exe" "${SXW_FIXTURES}/richstream.exe"
                 "${SXW_FIXTURES}/richfind.exe" "${SXW_FIXTURES}/statusbar.exe" "${SXW_FIXTURES}/ole.exe" "${SXW_FIXTURES}/shell.exe"
                 "${SXW_FIXTURES}/dcstate.exe" "${SXW_FIXTURES}/toolbar.exe" "${SXW_FIXTURES}/toolbar6.exe"
-                "${SXW_FIXTURES}/mdi.exe" "${SXW_FIXTURES}/wf4.exe"
+                "${SXW_FIXTURES}/mdi.exe" "${SXW_FIXTURES}/wf4.exe" "${SXW_FIXTURES}/wf5.exe"
                 "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/tests/"
         COMMAND "${CMAKE_COMMAND}" -E copy_directory
                 "${SXW_FX}/expected" "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/tests/expected")

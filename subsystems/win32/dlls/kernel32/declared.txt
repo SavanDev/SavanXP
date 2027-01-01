@@ -7,9 +7,6 @@ CreateDirectoryExW              12  0
 CreateHardLinkW                 12  0
 DeviceIoControl                 32  0
 ExpandEnvironmentStringsW       12  0
-FindCloseChangeNotification      4  0
-FindFirstChangeNotificationW    12 -1
-FindNextChangeNotification       4  0
 FormatMessageW                  28  0
 GetCompressedFileSizeW           8 -1
 GetDiskFreeSpaceW               20  0
@@ -32,7 +29,6 @@ SearchPathW                     24  0
 SetFileTime                     16  0
 SetThreadLocale                  4  0
 SetThreadUILanguage              4  0
-SwitchToThread                   0  0
 TerminateProcess                 8  0
 UnhandledExceptionFilter         4  0
 UnlockFile                      20  0

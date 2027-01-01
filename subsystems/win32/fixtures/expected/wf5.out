@@ -1,0 +1,20 @@
+wf5
+msgwait timeout: timeout
+msgwait invalid count 64: failed err 87
+msgwait received: 5 10 20 30 40 50
+msgwait priority: object 0
+msgwait waitall both ready: object 0
+msgwait waitall msg only: timeout
+watch missing: yes err 2
+watch file: yes err 267
+watch zero filter: yes err 87
+watch opened: yes
+watch initial: timeout
+watch create: object 0
+watch manual-reset: object 0
+watch rearm: ok timeout
+watch delete waitmany: object 1
+watch close: ok
+watch next after close: failed error 6
+watch close after close: failed error 6
+watch subtree create: object 0

@@ -1127,9 +1127,28 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 
 #define PM_NOREMOVE 0x0000
 #define PM_REMOVE 0x0001
+#define QS_KEY 0x0001
+#define QS_MOUSEMOVE 0x0002
+#define QS_MOUSEBUTTON 0x0004
+#define QS_POSTMESSAGE 0x0008
+#define QS_TIMER 0x0010
+#define QS_PAINT 0x0020
+#define QS_SENDMESSAGE 0x0040
+#define QS_HOTKEY 0x0080
+#define QS_ALLPOSTMESSAGE 0x0100
+#define QS_MOUSE (QS_MOUSEMOVE | QS_MOUSEBUTTON)
+#define QS_INPUT (QS_MOUSE | QS_KEY)
+#define QS_ALLEVENTS (QS_INPUT | QS_POSTMESSAGE | QS_TIMER | QS_PAINT | QS_HOTKEY)
 #define QS_ALLINPUT 0x04ff
 #define WAIT_TIMEOUT 258L
 #define WAIT_FAILED ((DWORD)0xffffffff)
+
+#define FILE_NOTIFY_CHANGE_FILE_NAME 0x00000001u
+#define FILE_NOTIFY_CHANGE_DIR_NAME 0x00000002u
+#define FILE_NOTIFY_CHANGE_ATTRIBUTES 0x00000004u
+#define FILE_NOTIFY_CHANGE_SIZE 0x00000008u
+#define FILE_NOTIFY_CHANGE_LAST_WRITE 0x00000010u
+#define FILE_NOTIFY_CHANGE_SECURITY 0x00000100u
 
 #define VK_LBUTTON 0x01
 #define VK_RBUTTON 0x02
@@ -2068,6 +2087,11 @@ SXW_USER32_API BOOL WINAPI PostMessageW(HWND hWnd, UINT Msg, WPARAM wParam, LPAR
 SXW_USER32_API void WINAPI PostQuitMessage(int nExitCode);
 SXW_USER32_API DWORD WINAPI MsgWaitForMultipleObjects(DWORD nCount, const HANDLE *pHandles, BOOL fWaitAll,
                                                       DWORD dwMilliseconds, DWORD dwWakeMask);
+SXW_KERNEL32_API HANDLE WINAPI FindFirstChangeNotificationW(LPCWSTR lpPathName, BOOL bWatchSubtree,
+                                                            DWORD dwNotifyFilter);
+SXW_KERNEL32_API BOOL WINAPI FindNextChangeNotification(HANDLE hChangeHandle);
+SXW_KERNEL32_API BOOL WINAPI FindCloseChangeNotification(HANDLE hChangeHandle);
+SXW_KERNEL32_API BOOL WINAPI SwitchToThread(void);
 SXW_USER32_API UINT WINAPI RegisterWindowMessageW(LPCWSTR lpString);
 SXW_USER32_API HDC WINAPI BeginPaint(HWND hWnd, LPPAINTSTRUCT lpPaint);
 SXW_USER32_API BOOL WINAPI EndPaint(HWND hWnd, const PAINTSTRUCT *lpPaint);
