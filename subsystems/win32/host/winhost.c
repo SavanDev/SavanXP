@@ -384,6 +384,7 @@ static long write_stream(void *context, int stream, const void *buffer, uint32_t
 
 static const char *g_registry_path = DEFAULT_REGISTRY;
 static sxw_registry g_registry;
+static sxw_services g_services;
 
 static int host_timezone(void *context, char *tz_out, size_t capacity, int *rtc_is_utc_out) {
     (void)context;
@@ -1162,6 +1163,7 @@ static int wait_event(void *context, uint32_t timeout, sxw_event *event) {
         if (wm->ring->tail < wm->ring->head) {
             continue;
         }
+        sxw_services_maybe_flush_registry(&g_services, 2000u);
         int32_t handles[2] = {(int32_t)wm->wake_fd, (int32_t)wm->events_fd};
         (void)sxn_wait_many(handles, any_owned() ? 2u : 1u, slice);
     }
@@ -1514,6 +1516,7 @@ static int use_teb(uint32_t teb) {
 }
 
 static __attribute__((noreturn)) void finish(uint32_t status) {
+    (void)sxw_services_flush_registry(&g_services);
     say_hex("win32: exit status ", status);
     sxn_exit((int)status);
 }

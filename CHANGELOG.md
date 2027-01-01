@@ -239,6 +239,9 @@ changes not released yet; each released version has its own file in
 - **`windowd`, `compositord` and storage-free native syscalls no longer park behind disk or USB I/O:**
   `SXN_SYS_PROCESS_QUERY`, `SXN_SYS_PIPE_SEND_HANDLE`/`RECEIVE_HANDLE`, port/section/view/thread/info/log/random
   calls and `SXN_SYS_DUPLICATE` on non-file handles now join `native_call_avoids_storage()`.
+- **Win32 registry edits are now flushed once on idle (2 s) and on process exit** instead of rewriting and syncing
+  `win32.reg` on every `RegCreateKeyEx`/`RegSetValueEx` call, eliminating hundreds of synchronous USB flushes when
+  closing apps like WordPad.
 - **`console::printf` now formats `%lld`, `%lli`, `%ld` and `%li` signed integers** instead of leaving them unconsumed
   and shifting later arguments, fixing `azalia: late writer` output (`queued=` and `fifo=`).
 

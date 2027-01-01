@@ -299,12 +299,22 @@ typedef struct sxw_services {
     struct sxw_fonts *fonts;
     /* Host window id -> the thread that made it, index + 1. */
     uint8_t window_owner[64];
+    /* Monotonic ms of the latest registry change while registry->dirty is set. */
+    uint32_t registry_dirty_ms;
     char registry_text[SXW_REGISTRY_TEXT];
 } sxw_services;
 
 /* Call once before the guest starts, on the host thread that will run the
  * guest's first thread: it takes the turn for it. */
 void sxw_services_start(sxw_services *services);
+
+/* Writes the registry file if dirty. Idempotent; returns SXW_ERROR_SUCCESS
+ * when clean or saved, or SXW_ERROR_REGISTRY_IO_FAILED on failure. */
+uint32_t sxw_services_flush_registry(sxw_services *services);
+
+/* Flushes a dirty registry once at least idle_ms have elapsed since the most
+ * recent change (requires thread_platform->milliseconds). */
+void sxw_services_maybe_flush_registry(sxw_services *services, uint32_t idle_ms);
 
 /* Performs the service the guest's stack names, for the guest thread at
  * index (SXW_TEB_HOST_THREAD). guest_esp points at

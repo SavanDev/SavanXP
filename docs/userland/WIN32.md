@@ -1902,9 +1902,11 @@ in the two places below.
 ## The registry
 
 `HKEY_CURRENT_USER` is one text file per user, kept by the host
-(`loader/registry.c`) and written whole after every change:
-`/users/user/Settings/win32.reg` under `winhost`, the file `--registry` names
-under either host. `HKEY_CLASSES_ROOT` and `HKEY_LOCAL_MACHINE` exist and are
+(`loader/registry.c`): changes stay dirty in memory and are written whole once
+after 2 s of idle in `winhost` and on process exit (avoiding per-key
+synchronous flushes when a program saves many values on shutdown). It lives at
+`/users/user/Settings/win32.reg` under `winhost`, or the file `--registry`
+names under either host. `HKEY_CLASSES_ROOT` and `HKEY_LOCAL_MACHINE` exist and are
 empty: opening a subkey of either finds nothing, creating one is refused with
 `ERROR_ACCESS_DENIED`. That is what Solitaire's Help path meets: the HTML Help
 control is not registered, so it shows its own error; and what

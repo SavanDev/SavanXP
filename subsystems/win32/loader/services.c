@@ -137,6 +137,7 @@ static int read_utf16(const sxw_process *process, uint32_t address, char *out) {
 }
 
 static void end_process(sxw_services *s, uint32_t status) {
+    (void)sxw_services_flush_registry(s);
     s->exit_status = status;
     s->exit_requested = 1;
 }
@@ -185,8 +186,8 @@ static uint32_t report_added(const sxw_process *p, uint32_t buffer, uint32_t cap
     return write_word(p, error_out, count);
 }
 
-static uint32_t save_registry(sxw_services *s) {
-    if (!s->registry->dirty || s->save_registry == 0) {
+uint32_t sxw_services_flush_registry(sxw_services *s) {
+    if (s->registry == 0 || !s->registry->dirty || s->save_registry == 0) {
         return SXW_ERROR_SUCCESS;
     }
     size_t length = 0;
@@ -197,6 +198,24 @@ static uint32_t save_registry(sxw_services *s) {
     }
     s->registry->dirty = 0;
     return SXW_ERROR_SUCCESS;
+}
+
+static void mark_registry_dirty_time(sxw_services *s) {
+    if (s->registry != 0 && s->registry->dirty &&
+        s->thread_platform != 0 && s->thread_platform->milliseconds != 0) {
+        s->registry_dirty_ms = s->thread_platform->milliseconds(s->context);
+    }
+}
+
+void sxw_services_maybe_flush_registry(sxw_services *s, uint32_t idle_ms) {
+    if (s->registry == 0 || !s->registry->dirty || s->save_registry == 0 ||
+        s->thread_platform == 0 || s->thread_platform->milliseconds == 0) {
+        return;
+    }
+    const uint32_t now = s->thread_platform->milliseconds(s->context);
+    if ((uint32_t)(now - s->registry_dirty_ms) >= idle_ms) {
+        (void)sxw_services_flush_registry(s);
+    }
 }
 
 static uint32_t registry_service(sxw_services *s, uint32_t service, const uint32_t *a) {
@@ -216,7 +235,7 @@ static uint32_t registry_service(sxw_services *s, uint32_t service, const uint32
             if (a[4] != 0u) {
                 write_word(p, a[4], disposition);
             }
-            error = save_registry(s);
+            mark_registry_dirty_time(s);
         }
         return error;
     }
@@ -288,7 +307,10 @@ static uint32_t registry_service(sxw_services *s, uint32_t service, const uint32
         }
         uint32_t error = sxw_reg_set(s->registry, a[0], name, a[2],
                                      a[4] != 0u ? (const uint8_t *)(uintptr_t)a[3] : 0, a[4]);
-        return error == SXW_ERROR_SUCCESS ? save_registry(s) : error;
+        if (error == SXW_ERROR_SUCCESS) {
+            mark_registry_dirty_time(s);
+        }
+        return error;
     }
     default:
         return SXW_ERROR_INVALID_PARAMETER;

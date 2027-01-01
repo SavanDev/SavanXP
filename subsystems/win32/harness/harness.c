@@ -1266,6 +1266,7 @@ static uint32_t milliseconds(void *context) {
 
 /* The process ends here, from whichever thread ended it. */
 static __attribute__((noreturn)) void finish_process(void) {
+    (void)sxw_services_flush_registry(&g_services);
     fprintf(stderr, "win32: exit status 0x%08x\n", g_services.exit_status);
     fflush(stderr);
     _exit((int)(g_services.exit_status & 0xffu));
@@ -1500,6 +1501,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "win32: SxwProcessStart returned 0x%08x without exiting\n", returned);
         return 125;
     }
+    (void)sxw_services_flush_registry(&g_services);
     fprintf(stderr, "win32: exit status 0x%08x\n", g_services.exit_status);
     fflush(stderr);
     _exit((int)(g_services.exit_status & 0xffu));
