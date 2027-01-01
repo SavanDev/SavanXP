@@ -31,6 +31,7 @@ uint8_t g_peer_mac[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x99};
 constexpr uint32_t kLocalIp = 0x0a00020f; // 10.0.2.15
 constexpr uint32_t kPeerIp = 0x0a000263;  // 10.0.2.99
 bool g_driver_dhcp = false;
+device::Device* g_net_device = nullptr;
 
 void check(bool ok, const char* why) {
     ++g_checks;
@@ -161,7 +162,10 @@ void vprintf(const char*, va_list) {}
 } // namespace console
 
 namespace device {
-bool register_node(const char*, Device*, bool, uint16_t) { return true; }
+bool register_node(const char*, Device* dev, bool, uint16_t) {
+    g_net_device = dev;
+    return true;
+}
 } // namespace device
 
 namespace object {
@@ -414,6 +418,115 @@ void test_socket_exhaustion_and_dhcp() {
           "valid DHCP OFFER decoded cleanly");
 }
 
+std::vector<uint8_t> make_udp_frame(uint32_t sip, uint16_t sport, uint32_t dip, uint16_t dport,
+                                    const uint8_t* payload, size_t len) {
+    std::vector<uint8_t> udp(8 + len, 0);
+    put16(udp.data(), sport);
+    put16(udp.data() + 2, dport);
+    put16(udp.data() + 4, uint16_t(8 + len));
+    if (len != 0) std::memcpy(udp.data() + 8, payload, len);
+    uint16_t cs = l4_checksum(sip, dip, 17, udp.data(), udp.size());
+    put16(udp.data() + 6, cs);
+    return make_ipv4_frame(17, sip, dip, udp);
+}
+
+void test_dhcp_handshake_fallbacks() {
+    g_driver_dhcp = true;
+    net::interface_lost();
+    g_tx_frames.clear();
+
+    net::poll();
+    check(g_tx_frames.size() == 1, "DHCPDISCOVER transmitted");
+    const auto& disc = g_tx_frames[0];
+    check(disc.size() >= 14 + 20 + 8 + 271, "DHCPDISCOVER frame length covers options");
+    check(get16(disc.data() + 12) == 0x0800, "DHCPDISCOVER ethertype IPv4");
+    check(get16(disc.data() + 20) == 0, "DHCPDISCOVER broadcast clears DF flag");
+    check(ip_checksum(disc.data() + 14, 20) == 0, "DHCPDISCOVER IPv4 checksum valid");
+    const uint32_t disc_src = get32(disc.data() + 26);
+    const uint32_t disc_dst = get32(disc.data() + 30);
+    const size_t udp_len = get16(disc.data() + 38);
+    check(disc_src == 0 && disc_dst == 0xffffffffu && udp_len == 8 + dhcp::kRequestSize,
+          "DHCPDISCOVER broadcast UDP envelope valid");
+    check(l4_checksum(disc_src, disc_dst, 17, disc.data() + 34, udp_len) == 0xffffu,
+          "DHCPDISCOVER UDP checksum valid");
+    const uint8_t* opt = disc.data() + 42 + 240;
+    const size_t opt_len = disc.size() - (42 + 240);
+    bool found_opt61 = false;
+    for (size_t i = 0; i < opt_len && opt[i] != 255;) {
+        if (opt[i] == 0) { ++i; continue; }
+        if (i + 1 >= opt_len) break;
+        const uint8_t code = opt[i];
+        const size_t sz = opt[i + 1];
+        if (i + 2 + sz > opt_len) break;
+        if (code == 61 && sz == 7 && opt[i + 2] == 1 &&
+            std::memcmp(opt + i + 3, g_local_mac, 6) == 0) {
+            found_opt61 = true;
+            break;
+        }
+        i += 2 + sz;
+    }
+    check(found_opt61, "DHCPDISCOVER includes Option 61 client identifier");
+    const uint32_t xid = get32(disc.data() + 42 + 4);
+
+    // Inject DHCPOFFER carrying mask, gateway, dns, lease time and server id.
+    constexpr uint32_t kOfferedIp = 0xc0a80142u;
+    constexpr uint32_t kServerIp = 0xc0a80101u;
+    constexpr uint32_t kMask = 0xffffff00u;
+    constexpr uint32_t kDns = 0x01010101u;
+    std::vector<uint8_t> offer(300, 0);
+    offer[0] = 2; offer[1] = 1; offer[2] = 6;
+    put32(offer.data() + 4, xid);
+    put32(offer.data() + 16, kOfferedIp);
+    std::memcpy(offer.data() + 28, g_local_mac, 6);
+    put32(offer.data() + 236, 0x63825363u);
+    const uint8_t offer_opts[] = {
+        53, 1, 2,
+        54, 4, 192, 168, 1, 1,
+        1, 4, 255, 255, 255, 0,
+        3, 4, 192, 168, 1, 1,
+        6, 4, 1, 1, 1, 1,
+        51, 4, 0, 0, 14, 16,
+        255
+    };
+    std::memcpy(offer.data() + 240, offer_opts, sizeof(offer_opts));
+    inject(make_udp_frame(kServerIp, 67, 0xffffffffu, 68, offer.data(), offer.size()));
+
+    // Trigger DHCPREQUEST.
+    g_tx_frames.clear();
+    net::poll();
+    check(g_tx_frames.size() == 1, "DHCPREQUEST transmitted after offer");
+    check(get16(g_tx_frames[0].data() + 20) == 0, "DHCPREQUEST broadcast clears DF flag");
+
+    // Inject DHCPACK omitting mask, gateway, seconds and dns (relying on OFFER fallback).
+    std::vector<uint8_t> ack(300, 0);
+    ack[0] = 2; ack[1] = 1; ack[2] = 6;
+    put32(ack.data() + 4, xid);
+    put32(ack.data() + 16, kOfferedIp);
+    std::memcpy(ack.data() + 28, g_local_mac, 6);
+    put32(ack.data() + 236, 0x63825363u);
+    const uint8_t ack_opts[] = {
+        53, 1, 5,
+        54, 4, 192, 168, 1, 1,
+        255
+    };
+    std::memcpy(ack.data() + 240, ack_opts, sizeof(ack_opts));
+    inject(make_udp_frame(kServerIp, 67, 0xffffffffu, 68, ack.data(), ack.size()));
+
+    check(net::ready(), "DHCP handshake reaches ready state with OFFER option fallback");
+    check(g_net_device != nullptr && g_net_device->ioctl != nullptr, "net device ioctl registered");
+    savanxp_net_info info = {};
+    check(g_net_device->ioctl(NET_IOC_GET_INFO, reinterpret_cast<uint64_t>(&info), 0) == 0,
+          "NET_IOC_GET_INFO succeeds after DHCP bound");
+    check(info.up == 1 && info.ipv4 == kOfferedIp && info.netmask == kMask && info.gateway == kServerIp,
+          "DHCP bound info reflects OFFER fallback mask and gateway");
+    uint32_t dns = 0;
+    check(g_net_device->ioctl(NET_IOC_GET_DNS, reinterpret_cast<uint64_t>(&dns), 0) == 0 && dns == kDns,
+          "NET_IOC_GET_DNS reflects OFFER fallback DNS");
+
+    g_driver_dhcp = false;
+    net::interface_lost();
+}
+
 } // namespace
 
 int main() {
@@ -421,6 +534,7 @@ int main() {
     test_adversarial_parsing();
     test_tcp_wraparound_and_rst();
     test_socket_exhaustion_and_dhcp();
+    test_dhcp_handshake_fallbacks();
     std::printf("net-parser-test: PASS (%d checks)\n", g_checks);
     return 0;
 }

@@ -18,6 +18,11 @@ void write_be32(uint8_t* data, uint32_t value) {
     }
 }
 
+bool valid_reply(const Reply& reply) {
+    return reply.lease.server != 0 &&
+        (reply.type == Type::offer || reply.type == Type::ack || reply.type == Type::nak);
+}
+
 } // namespace
 
 void encode(uint8_t (&data)[kRequestSize], uint32_t transaction, const uint8_t* mac, const Lease& lease,
@@ -47,8 +52,15 @@ void encode(uint8_t (&data)[kRequestSize], uint32_t transaction, const uint8_t* 
         write_be32(options, lease.server);
         options += 4;
     }
-    constexpr uint8_t kParameters[] = {55, 4, 1, 3, 6, 51, 255};
+    constexpr uint8_t kParameters[] = {55, 4, 1, 3, 6, 51};
     memcpy(options, kParameters, sizeof(kParameters));
+    options += sizeof(kParameters);
+    *options++ = 61; // Client Identifier (hardware type 1 = Ethernet)
+    *options++ = 7;
+    *options++ = 1;
+    memcpy(options, mac, 6);
+    options += 6;
+    *options++ = 255;
 }
 
 bool decode(const uint8_t* data, size_t length, uint32_t transaction, const uint8_t* mac, Reply& reply) {
@@ -59,14 +71,17 @@ bool decode(const uint8_t* data, size_t length, uint32_t transaction, const uint
     }
     reply = {};
     reply.lease.address = read_be32(data + 16);
+    const uint32_t siaddr = read_be32(data + 20);
     for (size_t offset = kOptions; offset < length;) {
         const uint8_t option = data[offset++];
         if (option == 0) {
             continue;
         }
         if (option == 255) {
-            return reply.lease.server != 0 &&
-                (reply.type == Type::offer || reply.type == Type::ack || reply.type == Type::nak);
+            if (reply.lease.server == 0 && siaddr != 0) {
+                reply.lease.server = siaddr;
+            }
+            return valid_reply(reply);
         }
         if (offset == length) {
             return false;
@@ -89,7 +104,10 @@ bool decode(const uint8_t* data, size_t length, uint32_t transaction, const uint
         }
         offset += size;
     }
-    return false;
+    if (reply.lease.server == 0 && siaddr != 0) {
+        reply.lease.server = siaddr;
+    }
+    return valid_reply(reply);
 }
 
 } // namespace dhcp

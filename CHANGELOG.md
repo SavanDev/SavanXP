@@ -198,9 +198,9 @@ changes not released yet; each released version has its own file in
 - **FAT writes queue through the block writeback cache instead of draining the whole queue per sector (K-6):**
   `fat_diskio.cpp` now calls `block::write_cached()` and `block::flush()` for normal I/O and `CTRL_SYNC`, leaving
   `block::sync()` for explicit `fat::sync()` and unmount ([`FAT_ROADMAP.md`](docs/roadmaps/open/FAT_ROADMAP.md)).
-- **`rtl8168` now acquires its IPv4 address, gateway and DNS server through DHCP** instead of QEMU's static `10.0.2.15`/`10.0.2.3`
-  setup, outgoing UDP datagrams carry computed checksums, `net: DHCP ready` logs the gateway and DNS server, and `rtl8168: link up`
-  is logged once per link transition. See [`docs/net/NETWORKING.md`](docs/net/NETWORKING.md#usb-tethering).
+- **`rtl8168` now acquires its IPv4 address, gateway and DNS server through DHCP** with RFC 768 UDP checksums, Option 61,
+  broadcast DF=0, `siaddr`/OFFER-option fallbacks, a 6 s autoneg wait, bounded `net: DHCP pending` diagnostics, single
+  `rtl8168: link up` logging and `netinfo` stats on `NET_IOC_UP` failure. See [`docs/net/NETWORKING.md`](docs/net/NETWORKING.md#usb-tethering).
 - **The Linux Python profile pins Python 3.14.11-r0**, with `sqlite-libs` 3.54.1-r1 and `libffi` 3.8.3-r0:
   Alpine's mirror dropped 3.14.10-r2, so `profile.sh setup` and `setup-python` failed with a 404.
 - **A clang or lld update rebuilds the Linux fixtures** and no longer fails `linux-fixture-hash-test` by

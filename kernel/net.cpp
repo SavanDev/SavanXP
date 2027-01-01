@@ -428,6 +428,21 @@ struct DhcpClient {
     uint64_t offer_deadline_ms;
     uint64_t rebind_ms;
     uint64_t expires_ms;
+    uint64_t started_ms;
+    uint64_t next_diag_ms;
+    uint32_t discovers_sent;
+    uint32_t requests_sent;
+    uint32_t udp68_seen;
+    uint32_t udp68_bad_csum;
+    uint32_t decode_failed;
+    uint32_t offers_seen;
+    uint32_t acks_rejected;
+    uint32_t naks_seen;
+    uint8_t diag_reports;
+    bool offer_logged;
+    bool decode_fail_logged;
+    bool ack_reject_logged;
+    bool nak_logged;
 };
 DhcpClient g_dhcp = {};
 uint32_t g_last_transaction = 0;
@@ -649,7 +664,7 @@ bool send_icmp_echo(uint32_t destination_ip, const uint8_t* destination_mac, uin
     ipv4->dscp_ecn = 0;
     ipv4->total_length = host_to_be16(static_cast<uint16_t>(sizeof(Ipv4Header) + sizeof(IcmpEchoHeader) + payload_size));
     ipv4->identification = host_to_be16(sequence);
-    ipv4->flags_fragment = host_to_be16(0x4000);
+    ipv4->flags_fragment = destination_ip == kIpv4Broadcast ? 0 : host_to_be16(0x4000);
     ipv4->ttl = 64;
     ipv4->protocol = kIpProtocolIcmp;
     ipv4->checksum = 0;
@@ -1075,7 +1090,7 @@ bool send_tcp_segment(
     ipv4->dscp_ecn = 0;
     ipv4->total_length = host_to_be16(static_cast<uint16_t>(sizeof(Ipv4Header) + sizeof(TcpHeader) + payload_length));
     ipv4->identification = 0;
-    ipv4->flags_fragment = host_to_be16(0x4000);
+    ipv4->flags_fragment = destination_ip == kIpv4Broadcast ? 0 : host_to_be16(0x4000);
     ipv4->ttl = 64;
     ipv4->protocol = kIpProtocolTcp;
     ipv4->checksum = 0;
@@ -1325,7 +1340,7 @@ bool send_udp_datagram(
     ipv4->dscp_ecn = 0;
     ipv4->total_length = host_to_be16(static_cast<uint16_t>(sizeof(Ipv4Header) + sizeof(UdpHeader) + payload_length));
     ipv4->identification = 0;
-    ipv4->flags_fragment = host_to_be16(0x4000);
+    ipv4->flags_fragment = destination_ip == kIpv4Broadcast ? 0 : host_to_be16(0x4000);
     ipv4->ttl = 64;
     ipv4->protocol = kIpProtocolUdp;
     ipv4->checksum = 0;
@@ -1360,13 +1375,36 @@ void dhcp_tick() {
     }
     if (g_dhcp.phase == DhcpPhase::idle ||
         (g_dhcp.phase == DhcpPhase::requesting && now >= g_dhcp.offer_deadline_ms)) {
+        const bool was_idle = g_dhcp.phase == DhcpPhase::idle;
         g_ipv4 = g_mask = g_gateway = g_dns = 0;
+        if (was_idle) {
+            g_dhcp.started_ms = now;
+            g_dhcp.next_diag_ms = now + 5000;
+            g_dhcp.diag_reports = 0;
+        }
         start_dhcp_transaction(DhcpPhase::selecting, now);
     } else if (g_dhcp.phase == DhcpPhase::bound) {
         if (now < g_dhcp.rebind_ms) {
             return;
         }
         start_dhcp_transaction(DhcpPhase::rebinding, now);
+    }
+    if (!g_up && g_dhcp.diag_reports < 3 && g_dhcp.next_diag_ms != 0 && now >= g_dhcp.next_diag_ms) {
+        nic::Stats stats = {};
+        nic::get_stats(stats);
+        const char* phase_name = g_dhcp.phase == DhcpPhase::selecting ? "selecting"
+            : g_dhcp.phase == DhcpPhase::requesting ? "requesting"
+            : g_dhcp.phase == DhcpPhase::rebinding ? "rebinding"
+            : g_dhcp.phase == DhcpPhase::bound ? "bound"
+            : "idle";
+        console::printf(
+            "net: DHCP pending phase=%s sent=%u/%u tx=%u rx=%u txerr=%u rxerr=%u udp68=%u csum_err=%u dec_err=%u offers=%u ack_rej=%u\n",
+            phase_name, g_dhcp.discovers_sent, g_dhcp.requests_sent,
+            stats.tx_frames, stats.rx_frames, stats.tx_errors, stats.rx_errors,
+            g_dhcp.udp68_seen, g_dhcp.udp68_bad_csum, g_dhcp.decode_failed,
+            g_dhcp.offers_seen, g_dhcp.acks_rejected);
+        ++g_dhcp.diag_reports;
+        g_dhcp.next_diag_ms = now + 30000;
     }
     if (now < g_dhcp.retry_ms) {
         return;
@@ -1377,20 +1415,55 @@ void dhcp_tick() {
     dhcp::encode(request, g_dhcp.transaction, nic::mac_address(), g_dhcp.lease, type, rebinding);
     const bool sent = send_udp_datagram(kIpv4Broadcast, kEthernetBroadcast, dhcp::kClientPort, dhcp::kServerPort,
         request, sizeof(request), rebinding ? g_ipv4 : 0);
+    if (sent) {
+        if (type == dhcp::Type::discover) {
+            ++g_dhcp.discovers_sent;
+        } else {
+            ++g_dhcp.requests_sent;
+        }
+    }
     g_dhcp.retry_ms = now + (sent ? 1000 : 50);
 }
 
-void handle_dhcp(const uint8_t* data, size_t length) {
+void handle_dhcp(const uint8_t* data, size_t length, uint32_t source_ip) {
     dhcp::Reply reply;
     const auto phase = g_dhcp.phase;
-    if (phase == DhcpPhase::idle || phase == DhcpPhase::bound ||
-        !dhcp::decode(data, length, g_dhcp.transaction, nic::mac_address(), reply)) {
+    if (phase == DhcpPhase::idle || phase == DhcpPhase::bound) {
+        return;
+    }
+    if (!dhcp::decode(data, length, g_dhcp.transaction, nic::mac_address(), reply)) {
+        ++g_dhcp.decode_failed;
+        if (!g_dhcp.decode_fail_logged) {
+            g_dhcp.decode_fail_logged = true;
+            auto read_be32_bytes = [](const uint8_t* p) -> uint32_t {
+                return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+            };
+            const unsigned op = length > 0 ? data[0] : 0;
+            const bool xid_ok = length >= 8 && read_be32_bytes(data + 4) == g_dhcp.transaction;
+            const bool mac_ok = length >= 34 && memcmp(data + 28, nic::mac_address(), 6) == 0;
+            const bool cookie_ok = length >= 240 && read_be32_bytes(data + 236) == 0x63825363u;
+            console::printf("net: DHCP decode failed len=%u op=%u xid_ok=%u mac_ok=%u cookie_ok=%u src=%u.%u.%u.%u\n",
+                static_cast<unsigned>(length), op, xid_ok ? 1u : 0u, mac_ok ? 1u : 0u, cookie_ok ? 1u : 0u,
+                source_ip >> 24, (source_ip >> 16) & 255, (source_ip >> 8) & 255, source_ip & 255);
+        }
         return;
     }
     const uint64_t now = monotonic_ms();
     const auto& lease = reply.lease;
     if (phase == DhcpPhase::selecting) {
         if (reply.type == dhcp::Type::offer && lease.address != 0) {
+            ++g_dhcp.offers_seen;
+            if (!g_dhcp.offer_logged) {
+                g_dhcp.offer_logged = true;
+                console::printf(
+                    "net: DHCP offer %u.%u.%u.%u from %u.%u.%u.%u (mask %u.%u.%u.%u gw %u.%u.%u.%u dns %u.%u.%u.%u lease %us)\n",
+                    lease.address >> 24, (lease.address >> 16) & 255, (lease.address >> 8) & 255, lease.address & 255,
+                    lease.server >> 24, (lease.server >> 16) & 255, (lease.server >> 8) & 255, lease.server & 255,
+                    lease.mask >> 24, (lease.mask >> 16) & 255, (lease.mask >> 8) & 255, lease.mask & 255,
+                    lease.gateway >> 24, (lease.gateway >> 16) & 255, (lease.gateway >> 8) & 255, lease.gateway & 255,
+                    lease.dns >> 24, (lease.dns >> 16) & 255, (lease.dns >> 8) & 255, lease.dns & 255,
+                    lease.seconds);
+            }
             g_dhcp.lease = lease;
             g_dhcp.phase = DhcpPhase::requesting;
             g_dhcp.offer_deadline_ms = now + 3500;
@@ -1399,31 +1472,65 @@ void handle_dhcp(const uint8_t* data, size_t length) {
         return;
     }
     if (phase == DhcpPhase::requesting && lease.server != g_dhcp.lease.server) {
+        ++g_dhcp.acks_rejected;
+        if (!g_dhcp.ack_reject_logged) {
+            g_dhcp.ack_reject_logged = true;
+            console::printf("net: DHCP reject type=%u addr=%u.%u.%u.%u srv=%u.%u.%u.%u (want %u.%u.%u.%u)\n",
+                static_cast<unsigned>(reply.type),
+                lease.address >> 24, (lease.address >> 16) & 255, (lease.address >> 8) & 255, lease.address & 255,
+                lease.server >> 24, (lease.server >> 16) & 255, (lease.server >> 8) & 255, lease.server & 255,
+                g_dhcp.lease.server >> 24, (g_dhcp.lease.server >> 16) & 255, (g_dhcp.lease.server >> 8) & 255,
+                g_dhcp.lease.server & 255);
+        }
         return;
     }
     if (reply.type == dhcp::Type::nak) {
+        ++g_dhcp.naks_seen;
+        if (!g_dhcp.nak_logged) {
+            g_dhcp.nak_logged = true;
+            console::printf("net: DHCP NAK from %u.%u.%u.%u\n",
+                lease.server >> 24, (lease.server >> 16) & 255, (lease.server >> 8) & 255, lease.server & 255);
+        }
         interface_lost_locked();
         return;
     }
+    const uint32_t mask = lease.mask != 0 ? lease.mask : g_dhcp.lease.mask;
+    const uint32_t gateway = lease.gateway != 0 ? lease.gateway : g_dhcp.lease.gateway;
+    const uint32_t seconds = lease.seconds != 0 ? lease.seconds : g_dhcp.lease.seconds;
+    const uint32_t dns = lease.dns != 0 ? lease.dns : g_dhcp.lease.dns;
     if (reply.type != dhcp::Type::ack || lease.address != g_dhcp.lease.address ||
-        lease.mask == 0 || lease.gateway == 0 || lease.seconds == 0) {
+        mask == 0 || gateway == 0 || seconds == 0) {
+        ++g_dhcp.acks_rejected;
+        if (!g_dhcp.ack_reject_logged) {
+            g_dhcp.ack_reject_logged = true;
+            console::printf(
+                "net: DHCP reject type=%u addr=%u.%u.%u.%u srv=%u.%u.%u.%u mask=%u.%u.%u.%u gw=%u.%u.%u.%u sec=%u\n",
+                static_cast<unsigned>(reply.type),
+                lease.address >> 24, (lease.address >> 16) & 255, (lease.address >> 8) & 255, lease.address & 255,
+                lease.server >> 24, (lease.server >> 16) & 255, (lease.server >> 8) & 255, lease.server & 255,
+                mask >> 24, (mask >> 16) & 255, (mask >> 8) & 255, mask & 255,
+                gateway >> 24, (gateway >> 16) & 255, (gateway >> 8) & 255, gateway & 255,
+                seconds);
+        }
         return;
     }
-    const uint32_t dns = lease.dns != 0 ? lease.dns : g_dhcp.lease.dns;
-    const bool changed = !g_up || g_ipv4 != lease.address || g_mask != lease.mask ||
-        g_gateway != lease.gateway || g_dns != dns;
+    const bool changed = !g_up || g_ipv4 != lease.address || g_mask != mask ||
+        g_gateway != gateway || g_dns != dns;
     if (changed) {
         flush_arp_cache();
     }
     g_ipv4 = lease.address;
-    g_mask = lease.mask;
-    g_gateway = lease.gateway;
+    g_mask = mask;
+    g_gateway = gateway;
     g_dns = dns;
     g_dhcp.lease = lease;
+    g_dhcp.lease.mask = mask;
+    g_dhcp.lease.gateway = gateway;
+    g_dhcp.lease.seconds = seconds;
     g_dhcp.lease.dns = dns;
     g_dhcp.phase = DhcpPhase::bound;
-    g_dhcp.rebind_ms = now + uint64_t(lease.seconds) * 875;
-    g_dhcp.expires_ms = now + uint64_t(lease.seconds) * 1000;
+    g_dhcp.rebind_ms = now + uint64_t(seconds) * 875;
+    g_dhcp.expires_ms = now + uint64_t(seconds) * 1000;
     g_up = true;
     if (changed) {
         set_status(SAVANXP_NET_STATUS_READY);
@@ -1522,13 +1629,21 @@ void handle_udp(const Ipv4Header& ipv4, const uint8_t* payload, size_t length) {
 
     // Over IPv4 a sender may leave the UDP checksum out, and says so with zero.
     const uint32_t destination_ip = be32_to_host(ipv4.destination_ip);
+    const bool is_dhcp_reply =
+        uses_dhcp() && source_port == dhcp::kServerPort && destination_port == dhcp::kClientPort;
+    if (is_dhcp_reply) {
+        ++g_dhcp.udp68_seen;
+    }
     if (udp->checksum != 0 &&
         !transport_checksum_valid(source_ip, destination_ip, kIpProtocolUdp, payload, udp_length)) {
+        if (is_dhcp_reply) {
+            ++g_dhcp.udp68_bad_csum;
+        }
         return;
     }
 
-    if (uses_dhcp() && source_port == dhcp::kServerPort && destination_port == dhcp::kClientPort) {
-        handle_dhcp(udp_payload, udp_payload_length);
+    if (is_dhcp_reply) {
+        handle_dhcp(udp_payload, udp_payload_length, source_ip);
     } else if (destination_ip == g_ipv4 && (!uses_dhcp() || g_up)) {
         (void)deliver_udp_payload(source_ip, source_port, destination_ip, destination_port, udp_payload, udp_payload_length);
     }

@@ -34,12 +34,12 @@ int main(void) {
         return 0;
     }
 
+    int exit_code = 0;
     if (!info.up) {
         long status = savanxp_ioctl((int)fd, NET_IOC_UP, 0);
         if (status < 0) {
             eprintf("netinfo: NET_IOC_UP failed (%s)\n", result_error_string(status));
-            savanxp_close((int)fd);
-            return 1;
+            exit_code = 1;
         }
 
         status = savanxp_ioctl((int)fd, NET_IOC_GET_INFO, (unsigned long)&info);
@@ -85,5 +85,5 @@ int main(void) {
     );
 
     savanxp_close((int)fd);
-    return 0;
+    return exit_code;
 }

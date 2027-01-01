@@ -51,6 +51,9 @@ void leases() {
     dhcp::encode(wire, kXid, mac, tether, dhcp::Type::request, false);
     check(wire[0] == 1 && wire[10] == 0x80 && wire[243] == 50 && wire[245] == 192 &&
         wire[248] == 4 && wire[249] == 54 && wire[254] == 1, "encode selected lease and server");
+    // Option 61 (Client Identifier) sits immediately after Option 55 (6 bytes at offset 255) and before End (255).
+    check(wire[261] == 61 && wire[262] == 7 && wire[263] == 1 &&
+        std::memcmp(wire + 264, mac, 6) == 0 && wire[270] == 255, "encode client identifier option 61");
 
     // BOOTREPLY header and options for a tethered network.
     wire[0] = 2;
@@ -74,6 +77,24 @@ void leases() {
     check(!dhcp::decode(wire, length, kXid + 1, mac, reply), "reject another transaction");
     wire[28] ^= 1;
     check(!dhcp::decode(wire, length, kXid, mac, reply), "reject another MAC");
+    wire[28] ^= 1;
+
+    // Fallback to siaddr when Option 54 is omitted.
+    const uint8_t options_no_srv[] = {
+        53, 1, 5, 1, 4, 255, 255, 255, 0, 255,
+    };
+    std::memset(wire + 240, 0, 60);
+    std::memcpy(wire + 240, options_no_srv, sizeof(options_no_srv));
+    std::memset(wire + 20, 0, 4);
+    check(!dhcp::decode(wire, 240 + sizeof(options_no_srv), kXid, mac, reply),
+        "reject reply with neither option 54 nor siaddr");
+    wire[20] = 192;
+    wire[21] = 168;
+    wire[22] = 42;
+    wire[23] = 1;
+    check(dhcp::decode(wire, 240 + sizeof(options_no_srv), kXid, mac, reply) &&
+        reply.type == dhcp::Type::ack && reply.lease.server == tether.server,
+        "accept siaddr fallback when option 54 is absent");
 }
 
 } // namespace

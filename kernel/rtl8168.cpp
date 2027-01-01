@@ -640,7 +640,7 @@ int prepare() {
             write16(kRegInterruptMask, kInterruptMask);
         }
 
-        deadline = timer::monotonic_ns() + 4000000000ull;
+        deadline = timer::monotonic_ns() + 6000000000ull;
         phase = 3;
         return -SX_EAGAIN;
     }
