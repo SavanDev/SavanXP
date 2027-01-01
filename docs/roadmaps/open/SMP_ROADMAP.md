@@ -625,10 +625,10 @@ write uses.
 
 ## Phase 5 — taking the lock apart — **DONE**
 
-*(Slices 5.0–5.8 completed on 2026-12-30. Under 5.1, only the real-hardware
-tick measurement in [POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52)
-(K-5) remains pending hardware access; SxFS commits per operation landed on
-2026-12-30.)*
+*(Slices 5.0–5.8 completed on 2026-12-30; K-5 and K-9 verified on the Ryzen 5
+1600 in Build 1302 on 2027-01-01. SxFS commits per operation landed on
+2026-12-30. A new follow-up, K-10 in [POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52),
+tracks BSP tick loss when unlocked USB/storage polling runs with `IF=0` on CPU 0.)*
 
 **Goal:** kernel work on one core stops excluding kernel work on another, one
 subsystem at a time, and no device wait freezes the machine. Every slice
@@ -1474,11 +1474,18 @@ stop early, and the tick on hardware) moved to section 2 of
 [POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52). The
 future work under TCG stays here.
 
-**Follow-up on 5.2's loose ends (2026-12-30).** Every software-actionable item
+**Follow-up on 5.2's loose ends (2026-12-30; metal run 2027-01-01).** Every item
 in [POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52) (K-2,
-K-3, K-4, K-6, K-7, K-8, and the software half of K-9) is now closed; only the
-two physical Ryzen 5 1600 metal runs (K-5 and K-9's stick-root re-measurement)
-remain pending hardware access:
+K-3, K-4, K-5, K-6, K-7, K-8, and K-9) is now closed. On 2027-01-01, Build 1302
+on the Ryzen 5 1600 (`usb0p2`, 12 cores, ~5 min 13 s) measured calm-window BSP
+tick cost at `lost=0 ms (0%)`, `handler avg=27–31 µs, max=42–105 µs` (K-5), and
+cut BKL max hold from 3.6 s (Build 1228) to **2.57 ms** (`SXN_SYS_WAITPID`),
+storage syscalls ≤ 0.43 ms, and `wait` from 35–59% to **1–5%** (2–3% typical),
+with all 11 subsystem locks (`sched`..`net`) at `contended=0% wait=0%` (K-9).
+During `usb0p2` I/O bursts only the BSP lost `16–317 ms` (1–13%) while the 11
+APs kept ticking (`doors timer=27095` in `2287 ms` ≈ `2000 + 11×2281`), because
+unlocked `umass`/`block` polling runs with `IF=0` on the caller's core; that is
+tracked as **K-10**.
 
 - **K-3 (BSP tick device poll audit under KVM):** measured with a temporary
   per-part `monotonic_ns()` probe across 2- and 4-core KVM runs of
@@ -1609,15 +1616,19 @@ disk that writes through, and `umass` sets it
   | After | 16-17% | 4-5% | 11.3-14.5 ms, `SECTION_CREATE`, `SYNC` or `UNLINK` | 69-95 ms | 8-10% |
 
   `SXN_SYS_SECTION_OPEN_RANGE` (36-48 ms a window, up to 11 ms a call) and
-  `SAVANXP_SYS_SPAWN` (up to 26 ms) left the `top held` line. QEMU's stick
-  answers in microseconds; the metal run above is where the difference is
-  hundreds of milliseconds, and it is owed
-  ([POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52), K-9).
-- *Left: writes to a stick still wait under the lock.* A write-through goes
-  to the driver from `write_cached` with the lock held, and so do flushes.
-  The piece to build is the same wait for a write that comes from a system
-  call (the write owning storage as a read does), or deferred writes with a
-  removal that reports the records it drops; either is K-9.
+  `SAVANXP_SYS_SPAWN` (up to 26 ms) left the `top held` line. On 2027-01-01,
+  Ryzen Build 1302 (`usb0p2`, 12 cores, ~5 min 13 s, with slices 5.3–5.8 and
+  `unlocked_writes`) verified the metal win: BKL max hold fell from 3.6 s
+  (Build 1228) to **2.57 ms** (`SXN_SYS_WAITPID`), storage syscalls stayed
+  ≤ 0.43 ms (`SXN_SYS_CREATE_FILE` 431 µs, `SXN_SYS_SPAWN_EX` 295 µs,
+  `SXN_SYS_STORAGE_MOUNT` 287 µs), `wait` dropped from 35–59% to **1–5%**
+  (2–3% typical), and all 11 subsystem locks reported `contended=0% wait=0%`.
+  ([POLISH_ROADMAP.md](POLISH_ROADMAP.md#2-the-kernel-lock-slice-52), K-9.)
+- *Closed on metal (2027-01-01):* stick writes and flushes now also wait
+  outside the kernel lock (`DeviceOps::unlocked_writes`). One new follow-up
+  remains (**K-10**): because unlocked `umass`/`block` polling runs with `IF=0`
+  on the caller's core, when it runs on CPU 0 the BSP alone loses `16–317 ms`
+  (1–13%) of ticks during `usb0p2` I/O bursts.
 
 **5.3 — leaf locks. Done (2026-12-12); started by decision ([the verdict](#verdict-not-yet-for-the-split-now-for-storage)).** `physical_memory`, `heap`, and the console with the
 system log each get a lock of their own, still taken under the kernel lock,

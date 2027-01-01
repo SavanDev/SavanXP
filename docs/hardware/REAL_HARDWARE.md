@@ -189,7 +189,13 @@ used QEMU's static `10.0.2.3`. `rtl8168` now enables DHCP (same client as USB
 RNDIS) so real LANs acquire their IPv4 address, gateway and DNS server
 automatically; verifying that lease and DNS resolution on metal, plus moving the
 driver onto the start/stop lifecycle contracts (`lifecycle-selftest=rtl8168`),
-remains owed.
+remains owed. On 2027-01-01 (Ryzen Build 1302), link came up at `1000 Mbit/s,
+full duplex` (`6.703 s`, 82 ms past the old 4 s autoneg deadline) but DHCP never
+bound (`net0` disconnected, `ping 8.8.8.8` failed with `io error`); DHCP now
+sends Option 61, clears DF on broadcasts, accepts `siaddr` and OFFER-option
+fallbacks on ACK, waits up to 6 s for autoneg, and logs bounded `net: DHCP`
+diagnostics (with `netinfo` printing stats after a failed `NET_IOC_UP`) for the
+next metal run.
 
 What the driver leaves out: offloads, VLAN, jumbo frames, interrupt
 moderation, Wake-on-LAN, and the old 8169S PHY DSP fixups. Devices behind a
