@@ -111,18 +111,18 @@ def _expect_clock(image: Image.Image, state: str) -> None:
 
 
 def _expect_clock_popup(image: Image.Image, state: str) -> None:
-    # Popup de 178x180 anclado como el de volumen: x=1280-4-178, y=772-180.
-    if _pixel(image, 1098, 592) != LIGHT:
+    # 178x208 popup anchored like the volume popup: x=1280-4-178, y=772-208.
+    if _pixel(image, 1098, 564) != LIGHT:
         raise TaskbarSmokeError(f"{state}: clock popup frame expected {LIGHT}")
-    if _pixel(image, 1100, 594) != FACE:
+    if _pixel(image, 1100, 566) != FACE:
         raise TaskbarSmokeError(f"{state}: clock popup face expected {FACE}")
-    # Cabecera con el mes: basta presencia (antialiaseado, no pixel exacto).
-    header = [_pixel(image, x, y) for x in range(1104, 1270, 3) for y in range(598, 614, 3)]
+    # Month header (y=568..590): only check presence (antialiased text).
+    header = [_pixel(image, x, y) for x in range(1104, 1270, 3) for y in range(570, 588, 3)]
     if all(pixel == FACE for pixel in header):
         raise TaskbarSmokeError(f"{state}: clock popup header text missing")
-    # El dia de hoy va sobre azul (SELECT): el RTC del invitado es la hora del
-    # host, asi que siempre hay exactamente un dia resaltado en la grilla.
-    grid = [_pixel(image, x, y) for x in range(1103, 1271, 4) for y in range(640, 744, 4)]
+    # Today is highlighted in SELECT blue across the 6x18-px day grid starting
+    # at y=564+4+22+2+16=608 (y=608..716); the guest RTC uses host time.
+    grid = [_pixel(image, x, y) for x in range(1103, 1271, 4) for y in range(608, 716, 4)]
     if (0, 0, 128) not in grid:
         raise TaskbarSmokeError(f"{state}: clock popup today highlight missing")
 
