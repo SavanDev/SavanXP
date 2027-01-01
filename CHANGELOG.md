@@ -245,6 +245,8 @@ changes not released yet; each released version has its own file in
 
 ### Fixed
 
+- **`win32-harness` now checks mode write bits (`0222`) alongside `access(W_OK)`** so read-only (`0444`) files are
+  still reported as `FILE_ATTRIBUTE_READONLY` when running as `root` in CI containers (`wf4.exe`).
 - **`windowd`, `compositord` and storage-free native syscalls no longer park behind disk or USB I/O:**
   `SXN_SYS_PROCESS_QUERY`, `SXN_SYS_PIPE_SEND_HANDLE`/`RECEIVE_HANDLE`, port/section/view/thread/info/log/random
   calls and `SXN_SYS_DUPLICATE` on non-file handles now join `native_call_avoids_storage()`.

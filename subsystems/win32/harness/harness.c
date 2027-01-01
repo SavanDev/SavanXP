@@ -295,7 +295,9 @@ static int fs_status(int error) {
 
 static void host_info(const struct stat *st, const char *path, sxw_host_info *info) {
     info->type = S_ISDIR(st->st_mode) ? SXW_HOST_DIRECTORY : S_ISREG(st->st_mode) ? SXW_HOST_FILE : SXW_HOST_OTHER;
-    info->writable = path != NULL ? access(path, W_OK) == 0 : (st->st_mode & S_IWUSR) != 0;
+    /* Check mode write bits before access(W_OK) so running as root (CI containers)
+     * still reports 0444 files as read-only, matching winhost.c. */
+    info->writable = (st->st_mode & 0222) != 0 && (path == NULL || access(path, W_OK) == 0);
     info->size = S_ISREG(st->st_mode) ? (uint64_t)st->st_size : 0u;
     info->mtime = st->st_mtime < 0 ? 0u : (uint64_t)st->st_mtime;
 }
