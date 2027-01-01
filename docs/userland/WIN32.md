@@ -1569,6 +1569,36 @@ Down keys (`UDS_ARROWKEYS`) send none. Not written: acceleration over time
 (`UDM_SETACCEL` keeps the table; only its first step is used), hot
 tracking, and a list box buddy.
 
+### MDI and frame bars (WF3)
+
+WF3 adds Multiple Document Interface support (`subsystems/win32/dlls/user32/mdi.c`)
+and the frame bars and helpers used by `Winfile.exe`, matched byte for byte
+against Windows 10 22H2 via `fixtures/mdi/mdi.exe` (`expected/mdi.out`):
+
+- **MDI (`user32`):** `MDICLIENT` window class, `DefFrameProcW`,
+  `DefMDIChildProcW`, `TranslateMDISysAccel`, child caption drawing and
+  hit-testing, Z-order `WM_MDINEXT` (moving the current child to
+  `HWND_BOTTOM` on next) and `WM_MDIDESTROY` activation, Window menu child
+  list with checkmarks, uniform floor-divided `WM_MDITILE` and
+  `WM_MDICASCADE` (`cw - 3 * step`, `ch - 3 * step`), and maximized child
+  title (`Frame - [Child]`) plus 4 `MF_BITMAP` items merged into the frame's
+  menu bar (`mdi_menu_set_merged`).
+- **Bars (`comctl32`):** `CreateToolbarEx` (sizing non-`CCS_NORESIZE` bars
+  to the parent client width), `CreateStatusWindowW`, `MenuHelp` (ordinal
+  `#2`, sending `SB_SETTEXTW` before `SB_SIMPLE(TRUE)`), and
+  `GetEffectiveClientRect` (ordinal `#4`, checking the `WS_VISIBLE` style
+  bit rather than `IsWindowVisible`).
+- **Helpers and list boxes:** `gdi32!GetLayout` (LTR = 0);
+  `user32!DrawFrameControl`, `CharLowerW`, `CharUpperBuffW`,
+  `GetDoubleClickTime`, `InternalGetWindowText`, `DestroyIcon`, `SetCursor`,
+  and `wvsprintfW`; and `LBS_MULTIPLESEL`/`LBS_EXTENDEDSEL`/`LBS_MULTICOLUMN`
+  support in `listbox.c` (`LB_GETSEL`, `LB_SETSEL`, `LB_GETSELCOUNT`,
+  `LB_GETSELITEMS`, `LB_SELITEMRANGE`, `LB_SELITEMRANGEEX`,
+  `LB_SETANCHORINDEX`, `LB_GETANCHORINDEX`, `LB_SETCOLUMNWIDTH`).
+- **`advapi32` declared return:** `RegEnumKeyW` and `RegEnumKeyExW` remain
+  declared-only until WF4, returning `259` (`ERROR_NO_MORE_ITEMS`) instead
+  of `120` so enumeration loops terminate.
+
 ## Common dialogs
 
 `dlls/comdlg32/` is SSW's `comdlg32.dll` (WP8d, WP8e). Its templates are Windows

@@ -256,7 +256,7 @@ sxw_image(NAME user32.dll KIND dll DIR "${SXW_SYSTEM32}" BASE 0x7e410000
             "${SXW_DLLS}/user32/controls.c" "${SXW_DLLS}/user32/system.c" "${SXW_DLLS}/user32/hook.c"
             "${SXW_DLLS}/user32/winpos.c" "${SXW_DLLS}/user32/caret.c" "${SXW_DLLS}/user32/scroll.c"
             "${SXW_DLLS}/user32/edit.c" "${SXW_DLLS}/user32/listbox.c" "${SXW_DLLS}/user32/combo.c"
-            "${SXW_DLLS}/user32/clipboard.c"
+            "${SXW_DLLS}/user32/clipboard.c" "${SXW_DLLS}/user32/mdi.c"
             "${SXW_DLLS}/common/region.c" "${SXW_DLLS}/common/memory.c"
             "${SXW_DLLS}/common/codepage.c" "${SXW_DLLS}/common/resource.c" "${SXW_DLLS}/common/wformat.c"
             ${SXW_user32_DECLARED}
@@ -435,6 +435,9 @@ sxw_image(NAME ole.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY st
     SOURCES "${SXW_FX}/ole/ole.c" LIBS user32 kernel32 ole32 oledlg)
 sxw_image(NAME shell.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
     SOURCES "${SXW_FX}/shell/shell.c" LIBS user32 kernel32 shell32 msvcrt)
+sxw_image(NAME mdi.exe KIND exe DIR "${SXW_FIXTURES}" SUBSYSTEM console ENTRY start
+    SOURCES "${SXW_FX}/mdi/mdi.c" LIBS user32 gdi32 kernel32 comctl32
+    RC "${SXW_FX}/mdi/mdi.rc" RC_INCLUDE "${SXW_FX}/mdi")
 # WF1: a program built with Visual Studio 2015 or later, importing the
 # Universal CRT through its API set names. Their import libraries come from
 # stub DLLs that forward each name to ucrtbase, never installed: the loader
@@ -506,6 +509,7 @@ if(SAVANXP_INCLUDE_TEST_APPS)
                 "${SXW_FIXTURES}/richformat.exe" "${SXW_FIXTURES}/richstream.exe"
                 "${SXW_FIXTURES}/richfind.exe" "${SXW_FIXTURES}/statusbar.exe" "${SXW_FIXTURES}/ole.exe" "${SXW_FIXTURES}/shell.exe"
                 "${SXW_FIXTURES}/dcstate.exe" "${SXW_FIXTURES}/toolbar.exe" "${SXW_FIXTURES}/toolbar6.exe"
+                "${SXW_FIXTURES}/mdi.exe"
                 "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/tests/"
         COMMAND "${CMAKE_COMMAND}" -E copy_directory
                 "${SXW_FX}/expected" "${SAVANXP_DISKFS_ROOT}/${SXW_DRIVE_C}/tests/expected")

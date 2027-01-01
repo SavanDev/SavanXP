@@ -149,6 +149,7 @@ static const fixture k_windowed[] = {
     /* comctl32 5.82, and 6 for a manifest that asks for it (WordPad's). */
     {"toolbar.exe", "toolbar.out", 0u, 0, 0, 0},
     {"toolbar6.exe", "toolbar6.out", 0u, 0, 0, 0},
+    {"mdi.exe", "mdi.out", 0u, 0, 0, 0},
 };
 static const fixture k_clip_put = {"clip.exe", "clip-put.out", 0u, 0, 0, 0};
 /* The status bar, and with "ink" where its texts land in Liberation Sans. */

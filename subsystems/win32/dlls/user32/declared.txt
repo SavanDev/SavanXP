@@ -3,39 +3,28 @@
 # bytes popped (or cdecl, or data), and the value returned. A function moves
 # out of this table when it is written.
 
-CharLowerW                      4  0
 CharNextW                       4  0
 CharToOemA                      8  0
 CharToOemBuffA                 12  0
-CharUpperBuffW                  8  0
 CharUpperW                      4  0
 ClipCursor                      4  0
 CopyAcceleratorTableW          12  0
-DefFrameProcW                  20  0
-DefMDIChildProcW               16  0
 DestroyCursor                   4  0
-DestroyIcon                     4  0
 DragObject                     20  0
-DrawFrameControl               16  0
 DrawIcon                       16  0
 DrawIconEx                     36  0
 GetClassNameA                  12  0
-GetDoubleClickTime              0  0
 GetMonitorInfoW                 8  0
 GetTabbedTextExtentA           20  0
 GetTabbedTextExtentW           20  0
 GrayStringW                    36  0
 InsertMenuA                    20  0
-InternalGetWindowText          12  0
 IsWindowUnicode                 4  0
 MessageBoxA                    16  0
 MonitorFromWindow               8  0
 OemToCharBuffA                 12  0
 ReuseDDElParam                 20  0
 SendDlgItemMessageA            20  0
-SetCursor                       4  0
 SetWindowContextHelpId          8  0
 TabbedTextOutW                 32  0
-TranslateMDISysAccel            8  0
 UnpackDDElParam                16  0
-wvsprintfW                     12  0

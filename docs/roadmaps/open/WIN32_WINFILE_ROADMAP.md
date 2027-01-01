@@ -1,6 +1,6 @@
 # Windows File Manager on SSW — the third Win32 profile
 
-> **Status: WF2 done (2027-01-01); WF3, WF4 or WF5 is next.** This is the plan of
+> **Status: WF3 done (2027-01-01); WF4 or WF5 is next.** This is the plan of
 > the File Manager profile, the third named profile after Solitaire and
 > WordPad ([WIN32.md](../../userland/WIN32.md#profiles)) and the first
 > consumer of PE32+. Its inventory, the W0 record taken before any code, is
@@ -278,6 +278,24 @@ program's own up to its first window call, and its declared-call report
 names nothing reached before it; skipped without the binaries.
 
 ### WF3 — the frame
+
+**Done (2027-01-01).** Implemented MDI (`MDICLIENT`, `DefFrameProcW`,
+`DefMDIChildProcW`, `TranslateMDISysAccel`, Z-order `WM_MDINEXT` and
+`WM_MDIDESTROY`, Window menu child list and checkmarks, floor-divided tile
+and cascade, maximized child title and 4-item merged frame menu bar),
+`comctl32` bars and ordinals (`CreateToolbarEx`, `CreateStatusWindowW`,
+`MenuHelp` @2 sending `SB_SETTEXTW` before `SB_SIMPLE(TRUE)`,
+`GetEffectiveClientRect` @4 checking `WS_VISIBLE` style), `gdi32!GetLayout`,
+`user32` helpers (`DrawFrameControl`, `CharLowerW`, `CharUpperBuffW`,
+`GetDoubleClickTime`, `InternalGetWindowText`, `DestroyIcon`, `SetCursor`,
+`wvsprintfW`), and multi-select/multi-column owner-drawn `ListBox`
+(`LBS_EXTENDEDSEL`, `LBS_MULTICOLUMN`). `mdi.exe` matches Windows 10 22H2
+byte for byte (`expected/mdi.out`), in `win32-harness-test`, and in
+`win32-hello`. `advapi32/declared.txt` now returns `ERROR_NO_MORE_ITEMS`
+(259) for `RegEnumKeyW`/`RegEnumKeyExW`, so `x86/Winfile.exe` runs past
+WF3 through `GetDriveTypeW` (first declared call) to
+`FindFirstChangeNotificationW`, opens its MDI frame, and exits with status
+0 on both preferred base and `--relocate` in `win32-winfile-test`.
 
 Size L.
 

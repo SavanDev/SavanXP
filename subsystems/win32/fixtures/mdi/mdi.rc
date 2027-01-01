@@ -1,0 +1,23 @@
+1 MENU
+BEGIN
+    POPUP "&File"
+    BEGIN
+        MENUITEM "&New", 100
+        MENUITEM SEPARATOR
+        MENUITEM "E&xit", 101
+    END
+    POPUP "&Window"
+    BEGIN
+        MENUITEM "&Cascade", 200
+        MENUITEM "Tile &Horizontal", 201
+        MENUITEM "&Tile Vertical", 202
+    END
+END
+
+STRINGTABLE
+BEGIN
+    1000 "File menu"
+    1001 "Window menu"
+    2100 "Create a new child"
+    2101 "Exit program"
+END

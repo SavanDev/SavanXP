@@ -136,6 +136,145 @@ int WINAPI FillRect(HDC hDC, const RECT *lprc, HBRUSH hbr) {
     return 1;
 }
 
+BOOL WINAPI DrawFrameControl(HDC hdc, LPRECT lprc, UINT uType, UINT uState) {
+    if (hdc == NULL || lprc == NULL || lprc->right <= lprc->left || lprc->bottom <= lprc->top) {
+        return FALSE;
+    }
+    RECT r = *lprc;
+    const int pushed = (uState & DFCS_PUSHED) != 0;
+    const int inactive = (uState & DFCS_INACTIVE) != 0;
+    const int checked = (uState & DFCS_CHECKED) != 0;
+    const int flat = (uState & DFCS_FLAT) != 0;
+    const UINT sub = uState & 0x00ffu;
+    const COLORREF fg = GetSysColor(inactive ? COLOR_GRAYTEXT : COLOR_BTNTEXT);
+
+    if (uType == DFC_MENU) {
+        fill_rect(hdc, &r, GetSysColor(COLOR_MENU));
+        const int cx = (r.left + r.right) / 2;
+        const int cy = (r.top + r.bottom) / 2;
+        if (sub == DFCS_MENUCHECK) {
+            for (int i = -3; i <= -1; ++i) {
+                line(hdc, cx + i, cy + i + 3, 1, 2, fg);
+            }
+            for (int i = 0; i <= 3; ++i) {
+                line(hdc, cx + i, cy + 2 - i, 1, 2, fg);
+            }
+        } else if (sub == DFCS_MENUBULLET) {
+            RECT dot = {cx - 2, cy - 2, cx + 2, cy + 2};
+            fill_rect(hdc, &dot, fg);
+        } else {
+            draw_arrow(hdc, &r, 3, inactive, 0);
+        }
+        return TRUE;
+    }
+
+    if (uType == DFC_BUTTON && (sub & DFCS_BUTTONPUSH) == 0 &&
+        (sub == DFCS_BUTTONCHECK || (sub & 0x0007u) == DFCS_BUTTONRADIO)) {
+        const int size = (r.bottom - r.top < r.right - r.left ? r.bottom - r.top : r.right - r.left);
+        const int side = size < 13 ? size : 13;
+        RECT box = {r.left + (r.right - r.left - side) / 2, r.top + (r.bottom - r.top - side) / 2,
+                    r.left + (r.right - r.left + side) / 2, r.top + (r.bottom - r.top + side) / 2};
+        fill_rect(hdc, &box, GetSysColor(inactive || pushed ? COLOR_BTNFACE : COLOR_WINDOW));
+        if (flat) {
+            RECT edge = box;
+            draw_edge(hdc, &edge, GetSysColor(COLOR_WINDOWFRAME), GetSysColor(COLOR_WINDOWFRAME), CLR_INVALID,
+                      CLR_INVALID);
+        } else {
+            DrawEdge(hdc, &box, EDGE_SUNKEN, BF_RECT);
+        }
+        if (checked) {
+            const int cx = (box.left + box.right) / 2;
+            const int cy = (box.top + box.bottom) / 2;
+            if ((sub & 0x0007u) == DFCS_BUTTONRADIO) {
+                RECT dot = {cx - 2, cy - 2, cx + 2, cy + 2};
+                fill_rect(hdc, &dot, fg);
+            } else {
+                for (int i = -3; i <= -1; ++i) {
+                    line(hdc, cx + i, cy + i + 3, 1, 2, fg);
+                }
+                for (int i = 0; i <= 3; ++i) {
+                    line(hdc, cx + i, cy + 2 - i, 1, 2, fg);
+                }
+            }
+        }
+        return TRUE;
+    }
+
+    if (uType == DFC_SCROLL && (sub & DFCS_SCROLLSIZEGRIP) != 0) {
+        fill_rect(hdc, &r, GetSysColor(COLOR_BTNFACE));
+        for (int off = 3; off < 13; off += 4) {
+            const int x0 = r.right - 1 - off;
+            const int y0 = r.bottom - 1;
+            for (int k = 0; k <= off; ++k) {
+                SetPixel(hdc, x0 + k, y0 - k, GetSysColor(COLOR_BTNSHADOW));
+                if (x0 + k - 1 >= r.left && y0 - k - 1 >= r.top) {
+                    SetPixel(hdc, x0 + k - 1, y0 - k - 1, GetSysColor(COLOR_BTNHIGHLIGHT));
+                }
+            }
+        }
+        return TRUE;
+    }
+
+    fill_rect(hdc, &r, GetSysColor(COLOR_BTNFACE));
+    RECT inner = r;
+    if (flat) {
+        draw_edge(hdc, &inner, GetSysColor(pushed ? COLOR_BTNSHADOW : COLOR_WINDOWFRAME),
+                  GetSysColor(pushed ? COLOR_BTNHIGHLIGHT : COLOR_WINDOWFRAME), CLR_INVALID, CLR_INVALID);
+    } else if (pushed) {
+        DrawEdge(hdc, &inner, EDGE_SUNKEN, BF_RECT | BF_ADJUST);
+    } else {
+        DrawEdge(hdc, &inner, EDGE_RAISED, BF_RECT | BF_ADJUST);
+    }
+    if ((uState & DFCS_ADJUSTRECT) != 0) {
+        *lprc = inner;
+    }
+
+    const int shift = pushed ? 1 : 0;
+    const int cx = (inner.left + inner.right) / 2 + shift;
+    const int cy = (inner.top + inner.bottom) / 2 + shift;
+    if (uType == DFC_SCROLL) {
+        int dir = sub & 0x0003u;
+        RECT ar = inner;
+        if (pushed) {
+            OffsetRect(&ar, 1, 1);
+        }
+        draw_arrow(hdc, &ar, dir, inactive, pushed);
+        return TRUE;
+    }
+    if (uType == DFC_CAPTION) {
+        switch (sub) {
+        case DFCS_CAPTIONCLOSE:
+            for (int i = -3; i <= 3; ++i) {
+                line(hdc, cx + i, cy + i, 2, 1, fg);
+                line(hdc, cx + i, cy - i, 2, 1, fg);
+            }
+            break;
+        case DFCS_CAPTIONMIN:
+            line(hdc, cx - 3, cy + 2, 6, 2, fg);
+            break;
+        case DFCS_CAPTIONMAX:
+            line(hdc, cx - 4, cy - 3, 9, 2, fg);
+            line(hdc, cx - 4, cy - 1, 1, 5, fg);
+            line(hdc, cx + 4, cy - 1, 1, 5, fg);
+            line(hdc, cx - 4, cy + 4, 9, 1, fg);
+            break;
+        case DFCS_CAPTIONRESTORE:
+            line(hdc, cx - 1, cy - 4, 6, 2, fg);
+            line(hdc, cx + 4, cy - 2, 1, 4, fg);
+            line(hdc, cx + 2, cy + 1, 3, 1, fg);
+            line(hdc, cx - 4, cy - 1, 6, 2, fg);
+            line(hdc, cx - 4, cy + 1, 1, 4, fg);
+            line(hdc, cx + 1, cy + 1, 1, 4, fg);
+            line(hdc, cx - 4, cy + 4, 6, 1, fg);
+            break;
+        default:
+            break;
+        }
+        return TRUE;
+    }
+    return TRUE;
+}
+
 BOOL WINAPI DrawFocusRect(HDC hDC, const RECT *lprc) {
     if (lprc == NULL) {
         return FALSE;
@@ -765,4 +904,5 @@ void register_controls(void) {
     register_edit();
     register_list_box();
     register_combo_box();
+    register_mdi_client();
 }

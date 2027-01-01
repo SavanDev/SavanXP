@@ -156,6 +156,43 @@ BOOL WINAPI GetCursorPos(LPPOINT lpPoint) {
     return TRUE;
 }
 
+static WCHAR wide_lower(WCHAR c) {
+    if ((c >= 'A' && c <= 'Z') || (c >= 0x00c0u && c <= 0x00deu && c != 0x00d7u)) {
+        return (WCHAR)(c + 0x20u);
+    }
+    return c;
+}
+
+static WCHAR wide_upper(WCHAR c) {
+    if ((c >= 'a' && c <= 'z') || (c >= 0x00e0u && c <= 0x00feu && c != 0x00f7u)) {
+        return (WCHAR)(c - 0x20u);
+    }
+    return c;
+}
+
+LPWSTR WINAPI CharLowerW(LPWSTR lpsz) {
+    if (lpsz == NULL) {
+        return NULL;
+    }
+    if (((ULONG_PTR)lpsz & ~0xfffful) == 0u) {
+        return (LPWSTR)(ULONG_PTR)wide_lower((WCHAR)(ULONG_PTR)lpsz);
+    }
+    for (LPWSTR p = lpsz; *p != 0; ++p) {
+        *p = wide_lower(*p);
+    }
+    return lpsz;
+}
+
+DWORD WINAPI CharUpperBuffW(LPWSTR lpsz, DWORD cchLength) {
+    if (lpsz == NULL) {
+        return 0;
+    }
+    for (DWORD i = 0; i < cchLength; ++i) {
+        lpsz[i] = wide_upper(lpsz[i]);
+    }
+    return cchLength;
+}
+
 /* ---- System parameters ------------------------------------------------------------- */
 
 /* What gdi32 draws text with: edges smoothed in grey, XP's standard

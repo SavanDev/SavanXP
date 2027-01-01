@@ -1,5 +1,9 @@
 LIBRARY comctl32.dll
 EXPORTS
+    MenuHelp @2
+    GetEffectiveClientRect @4
+    CreateStatusWindowW
+    CreateToolbarEx
     DllGetVersion
     InitCommonControls
     InitCommonControlsEx

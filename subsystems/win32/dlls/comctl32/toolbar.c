@@ -1421,3 +1421,38 @@ BOOL cc_register_toolbar(HINSTANCE instance) {
     wc.hIconSm = NULL;
     return RegisterClassExW(&wc) != 0;
 }
+
+HWND WINAPI CreateToolbarEx(HWND hwnd, DWORD ws, UINT wID, int nBitmaps, HINSTANCE hBMInst, UINT_PTR wBMID,
+                            const TBBUTTON *lpButtons, int iNumButtons, int dxButton, int dyButton,
+                            int dxBitmap, int dyBitmap, UINT uStructSize) {
+    HWND bar = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL, ws | WS_CHILD, 0, 0, 100, 30, hwnd,
+                               (HMENU)(UINT_PTR)wID, cc_instance, NULL);
+    if (bar == NULL) {
+        return NULL;
+    }
+    SendMessageW(bar, TB_BUTTONSTRUCTSIZE, (WPARAM)uStructSize, 0);
+    if (dxBitmap > 0 || dyBitmap > 0) {
+        SendMessageW(bar, TB_SETBITMAPSIZE, 0, MAKELPARAM(dxBitmap, dyBitmap));
+    }
+    if (dxButton > 0 || dyButton > 0) {
+        SendMessageW(bar, TB_SETBUTTONSIZE, 0, MAKELPARAM(dxButton, dyButton));
+    }
+    if (hBMInst != NULL || wBMID != 0) {
+        TBADDBITMAP tbab;
+        tbab.hInst = hBMInst;
+        tbab.nID = wBMID;
+        SendMessageW(bar, TB_ADDBITMAP, (WPARAM)nBitmaps, (LPARAM)&tbab);
+    }
+    if (lpButtons != NULL && iNumButtons > 0) {
+        SendMessageW(bar, TB_ADDBUTTONSW, (WPARAM)iNumButtons, (LPARAM)lpButtons);
+    }
+    SendMessageW(bar, TB_AUTOSIZE, 0, 0);
+    if ((ws & CCS_NORESIZE) == 0 && hwnd != NULL) {
+        RECT pr, br;
+        if (GetClientRect(hwnd, &pr) && GetWindowRect(bar, &br)) {
+            SetWindowPos(bar, NULL, 0, 0, pr.right - pr.left, br.bottom - br.top,
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    return bar;
+}

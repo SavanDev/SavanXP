@@ -24,6 +24,7 @@ EXPORTS
     GetCurrentPositionEx
     GetDCOrgEx
     GetDeviceCaps
+    GetLayout
     GetObjectA
     GetObjectW
     GetOutlineTextMetricsW

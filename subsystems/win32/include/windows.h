@@ -916,6 +916,7 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 #define SW_SHOWNORMAL 1
 #define SW_SHOWMINIMIZED 2
 #define SW_SHOWMAXIMIZED 3
+#define SW_MAXIMIZE 3
 #define SW_SHOWNOACTIVATE 4
 #define SW_SHOW 5
 #define SW_MINIMIZE 6
@@ -923,8 +924,15 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 #define SW_SHOWNA 8
 #define SW_RESTORE 9
 
+#define SC_SIZE 0xf000
+#define SC_MOVE 0xf010
+#define SC_MINIMIZE 0xf020
+#define SC_MAXIMIZE 0xf030
+#define SC_NEXTWINDOW 0xf040
+#define SC_PREVWINDOW 0xf050
 #define SC_CLOSE 0xf060
 #define SC_KEYMENU 0xf100
+#define SC_RESTORE 0xf120
 
 #define BS_PUSHBUTTON 0x0000L
 #define BS_DEFPUSHBUTTON 0x0001L
@@ -1093,6 +1101,10 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 #define COLOR_SCROLLBAR 0
 #define COLOR_BACKGROUND 1
 #define COLOR_ACTIVECAPTION 2
+#define COLOR_INACTIVECAPTION 3
+#define COLOR_CAPTIONTEXT 9
+#define COLOR_APPWORKSPACE 12
+#define COLOR_INACTIVECAPTIONTEXT 19
 #define COLOR_MENU 4
 #define COLOR_WINDOW 5
 #define COLOR_WINDOWFRAME 6
@@ -1210,6 +1222,7 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 #define TA_BOTTOM 8
 #define TA_BASELINE 24
 #define GDI_ERROR 0xffffffffu
+#define LAYOUT_LTR 0u
 #define PS_SOLID 0
 #define PS_NULL 5
 #define BI_RGB 0
@@ -1501,7 +1514,73 @@ typedef struct {
 #define HTMENU 5
 #define HTHSCROLL 6
 #define HTVSCROLL 7
+#define HTMINBUTTON 8
+#define HTMAXBUTTON 9
 #define HTBORDER 18
+#define HTCLOSE 20
+
+#define DFC_CAPTION 1u
+#define DFC_MENU 2u
+#define DFC_SCROLL 3u
+#define DFC_BUTTON 4u
+#define DFCS_CAPTIONCLOSE 0x0000u
+#define DFCS_CAPTIONMIN 0x0001u
+#define DFCS_CAPTIONMAX 0x0002u
+#define DFCS_CAPTIONRESTORE 0x0003u
+#define DFCS_CAPTIONHELP 0x0004u
+#define DFCS_MENUARROW 0x0000u
+#define DFCS_MENUCHECK 0x0001u
+#define DFCS_MENUBULLET 0x0002u
+#define DFCS_SCROLLUP 0x0000u
+#define DFCS_SCROLLDOWN 0x0001u
+#define DFCS_SCROLLLEFT 0x0002u
+#define DFCS_SCROLLRIGHT 0x0003u
+#define DFCS_SCROLLSIZEGRIP 0x0008u
+#define DFCS_BUTTONCHECK 0x0000u
+#define DFCS_BUTTONRADIO 0x0004u
+#define DFCS_BUTTONPUSH 0x0010u
+#define DFCS_INACTIVE 0x0100u
+#define DFCS_PUSHED 0x0200u
+#define DFCS_CHECKED 0x0400u
+#define DFCS_ADJUSTRECT 0x2000u
+#define DFCS_FLAT 0x4000u
+
+#define WS_EX_MDICHILD 0x00000040L
+#define MDIS_ALLCHILDSTYLES 0x0001u
+#define MDITILE_VERTICAL 0x0000u
+#define MDITILE_HORIZONTAL 0x0001u
+#define MDITILE_SKIPDISABLED 0x0002u
+#define WM_MDICREATE 0x0220u
+#define WM_NEXTMENU 0x0213u
+#define VK_F6 0x75
+#define WM_MDIDESTROY 0x0221u
+#define WM_MDIACTIVATE 0x0222u
+#define WM_MDIRESTORE 0x0223u
+#define WM_MDINEXT 0x0224u
+#define WM_MDIMAXIMIZE 0x0225u
+#define WM_MDITILE 0x0226u
+#define WM_MDICASCADE 0x0227u
+#define WM_MDIICONARRANGE 0x0228u
+#define WM_MDIGETACTIVE 0x0229u
+#define WM_MDISETMENU 0x0230u
+#define WM_MDIREFRESHMENU 0x0234u
+
+typedef struct tagCLIENTCREATESTRUCT {
+    HANDLE hWindowMenu;
+    UINT idFirstChild;
+} CLIENTCREATESTRUCT, *LPCLIENTCREATESTRUCT;
+
+typedef struct tagMDICREATESTRUCTW {
+    LPCWSTR szClass;
+    LPCWSTR szTitle;
+    HANDLE hOwner;
+    int x;
+    int y;
+    int cx;
+    int cy;
+    DWORD style;
+    LPARAM lParam;
+} MDICREATESTRUCTW, *LPMDICREATESTRUCTW;
 #define MF_STRING 0x0000L
 #define MF_UNCHECKED 0x0000L
 #define MF_BITMAP 0x0004L
@@ -1595,6 +1674,7 @@ typedef struct {
 #define LB_ADDSTRING 0x0180
 #define LB_INSERTSTRING 0x0181
 #define LB_DELETESTRING 0x0182
+#define LB_SELITEMRANGEEX 0x0183
 #define LB_RESETCONTENT 0x0184
 #define LB_SETSEL 0x0185
 #define LB_SETCURSEL 0x0186
@@ -1608,10 +1688,14 @@ typedef struct {
 #define LB_FINDSTRING 0x018f
 #define LB_GETSELCOUNT 0x0190
 #define LB_GETSELITEMS 0x0191
+#define LB_SETCOLUMNWIDTH 0x0195
 #define LB_SETTOPINDEX 0x0197
 #define LB_GETITEMRECT 0x0198
 #define LB_GETITEMDATA 0x0199
 #define LB_SETITEMDATA 0x019a
+#define LB_SELITEMRANGE 0x019b
+#define LB_SETANCHORINDEX 0x019c
+#define LB_GETANCHORINDEX 0x019d
 #define LB_SETCARETINDEX 0x019e
 #define LB_GETCARETINDEX 0x019f
 #define LB_SETITEMHEIGHT 0x01a0
@@ -1928,12 +2012,25 @@ SXW_USER32_API int WINAPI ShowCursor(BOOL bShow);
 SXW_USER32_API UINT_PTR WINAPI SetTimer(HWND hWnd, UINT_PTR nIDEvent, UINT uElapse, TIMERPROC lpTimerFunc);
 SXW_USER32_API BOOL WINAPI KillTimer(HWND hWnd, UINT_PTR uIDEvent);
 SXW_USER32_API BOOL WINAPI CopyRect(LPRECT lprcDst, const RECT *lprcSrc);
+SXW_USER32_API BOOL WINAPI SetRectEmpty(LPRECT lprc);
+SXW_USER32_API BOOL WINAPI IsRectEmpty(const RECT *lprc);
 SXW_USER32_API BOOL WINAPI InflateRect(LPRECT lprc, int dx, int dy);
 SXW_USER32_API BOOL WINAPI OffsetRect(LPRECT lprc, int dx, int dy);
 SXW_USER32_API BOOL WINAPI IntersectRect(LPRECT lprcDst, const RECT *lprcSrc1, const RECT *lprcSrc2);
 SXW_USER32_API BOOL WINAPI PtInRect(const RECT *lprc, POINT pt);
 SXW_USER32_API HCURSOR WINAPI LoadCursorW(HINSTANCE hInstance, LPCWSTR lpCursorName);
 SXW_USER32_API HCURSOR WINAPI SetCursor(HCURSOR hCursor);
+SXW_USER32_API BOOL WINAPI DestroyIcon(HICON hIcon);
+SXW_USER32_API UINT WINAPI GetDoubleClickTime(void);
+SXW_USER32_API int WINAPI InternalGetWindowText(HWND hWnd, LPWSTR pString, int cchMaxCount);
+SXW_USER32_API LPWSTR WINAPI CharLowerW(LPWSTR lpsz);
+SXW_USER32_API DWORD WINAPI CharUpperBuffW(LPWSTR lpsz, DWORD cchLength);
+SXW_USER32_API BOOL WINAPI DrawFrameControl(HDC hdc, LPRECT lprc, UINT uType, UINT uState);
+SXW_USER32_API int WINAPI wvsprintfW(LPWSTR lpOut, LPCWSTR lpFmt, __builtin_va_list arglist);
+SXW_USER32_API LRESULT WINAPI DefFrameProcW(HWND hWnd, HWND hWndMDIClient, UINT uMsg, WPARAM wParam,
+                                            LPARAM lParam);
+SXW_USER32_API LRESULT WINAPI DefMDIChildProcW(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
+SXW_USER32_API BOOL WINAPI TranslateMDISysAccel(HWND hWndClient, LPMSG lpMsg);
 SXW_USER32_API HBITMAP WINAPI LoadBitmapA(HINSTANCE hInstance, LPCSTR lpBitmapName);
 SXW_USER32_API HBITMAP WINAPI LoadBitmapW(HINSTANCE hInstance, LPCWSTR lpBitmapName);
 SXW_USER32_API int WINAPI LoadStringW(HINSTANCE hInstance, UINT uID, LPWSTR lpBuffer, int cchBufferMax);
@@ -2206,5 +2303,6 @@ SXW_GDI32_API int WINAPI StretchDIBits(HDC hdc, int xDest, int yDest, int DestWi
                                       const BITMAPINFO *lpbmi, UINT iUsage, DWORD rop);
 SXW_GDI32_API HBITMAP WINAPI CreateDIBitmap(HDC hdc, const BITMAPINFOHEADER *pbmih, DWORD flInit,
                                             const void *pjBits, const BITMAPINFO *pbmi, UINT iUsage);
+SXW_GDI32_API DWORD WINAPI GetLayout(HDC hdc);
 
 #endif

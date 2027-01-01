@@ -9,6 +9,8 @@ EXPORTS
     CallMsgFilterW
     CallNextHookEx
     CallWindowProcW
+    CharLowerW
+    CharUpperBuffW
     CheckDlgButton
     CheckMenuItem
     CheckRadioButton
@@ -24,10 +26,13 @@ EXPORTS
     CreatePopupMenu
     CreateWindowExW
     DefDlgProcW
+    DefFrameProcW
+    DefMDIChildProcW
     DefWindowProcW
     DeferWindowPos
     DeleteMenu
     DestroyCaret
+    DestroyIcon
     DestroyMenu
     DestroyWindow
     DialogBoxIndirectParamW
@@ -35,6 +40,7 @@ EXPORTS
     DispatchMessageW
     DrawEdge
     DrawFocusRect
+    DrawFrameControl
     DrawMenuBar
     DrawTextW
     EmptyClipboard
@@ -72,6 +78,7 @@ EXPORTS
     GetDlgItem
     GetDlgItemInt
     GetDlgItemTextW
+    GetDoubleClickTime
     GetFocus
     GetForegroundWindow
     GetKeyState
@@ -112,6 +119,7 @@ EXPORTS
     InSendMessage
     InflateRect
     InsertMenuW
+    InternalGetWindowText
     IntersectRect
     InvalidateRect
     InvalidateRgn
@@ -173,6 +181,7 @@ EXPORTS
     SetCaretBlinkTime
     SetCaretPos
     SetClipboardData
+    SetCursor
     SetCursorPos
     SetDlgItemInt
     SetDlgItemTextW
@@ -204,6 +213,7 @@ EXPORTS
     SystemParametersInfoW
     TrackPopupMenu
     TranslateAcceleratorW
+    TranslateMDISysAccel
     TranslateMessage
     UnhookWindowsHookEx
     UnionRect
@@ -215,3 +225,4 @@ EXPORTS
     WindowFromDC
     WindowFromPoint
     wsprintfW
+    wvsprintfW

@@ -1083,5 +1083,12 @@ typedef struct _PSHNOTIFY {
 INT_PTR WINAPI PropertySheetW(LPCPROPSHEETHEADERW header);
 HPROPSHEETPAGE WINAPI CreatePropertySheetPageW(LPCPROPSHEETPAGEW page);
 BOOL WINAPI DestroyPropertySheetPage(HPROPSHEETPAGE page);
+HWND WINAPI CreateToolbarEx(HWND hwnd, DWORD ws, UINT wID, int nBitmaps, HINSTANCE hBMInst, UINT_PTR wBMID,
+                            const TBBUTTON *lpButtons, int iNumButtons, int dxButton, int dyButton,
+                            int dxBitmap, int dyBitmap, UINT uStructSize);
+HWND WINAPI CreateStatusWindowW(LONG style, LPCWSTR lpszText, HWND hwndParent, UINT wID);
+void WINAPI MenuHelp(UINT uMsg, WPARAM wParam, LPARAM lParam, HMENU hMainMenu, HINSTANCE hInst,
+                     HWND hwndStatus, UINT *lpwIDs);
+void WINAPI GetEffectiveClientRect(HWND hWnd, LPRECT lprc, const INT *lpInfo);
 
 #endif

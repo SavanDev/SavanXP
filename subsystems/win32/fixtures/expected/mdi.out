@@ -1,0 +1,99 @@
+GetLayout=0 bad=-1
+CharLowerW=q [abcéz] 1 CharUpperBuffW=5 [ABCÉZ] 1
+GetDoubleClickTime=1
+wsprintfW=9 [wf3=42:0a]
+wvsprintfW=7 [va:7:2B]
+SetCursor=1
+DestroyIcon=1 bad=0
+DrawFrameControl=1111
+listbox count=5 sel=2 got=2 [1,3] r0=0,0 80x16 r3=80,0 80x16
+toolbar=1 buttons=4 status=1
+bars_hidden cli=600x400 eff_dx=0 eff_top_eq_tbh=1 eff_bot_eq_cli_m_sbh=1
+bars_shown cli=600x400 eff_dx=0 eff_top_eq_tbh=1 eff_bot_eq_cli_m_sbh=1
+menuhelp popup
+  sb SB_SETTEXTW w=0x000001ff [File menu]
+  sb SB_SIMPLE w=1
+  simple=1
+menuhelp item
+  sb SB_SETTEXTW w=0x000001ff [Create a new child]
+  sb SB_SIMPLE w=1
+  simple=1
+menuhelp sep
+  sb SB_SETTEXTW w=0x000001ff []
+  sb SB_SIMPLE w=1
+  simple=1
+menuhelp close
+  sb SB_SIMPLE w=0
+  simple=0
+mdiclient=1 orig_menu_count=2
+create children
+  WM_SIZE Alpha kind=0
+  WM_MDIACTIVATE self=Alpha deact=none act=Alpha
+  WM_SIZE Beta kind=0
+  WM_MDIACTIVATE self=Alpha deact=Alpha act=Beta
+  WM_MDIACTIVATE self=Beta deact=Alpha act=Beta
+  WM_SIZE Gamma kind=0
+  WM_MDIACTIVATE self=Beta deact=Beta act=Gamma
+  WM_MDIACTIVATE self=Gamma deact=Beta act=Gamma
+after create active=Gamma max=0
+  winmenu count=7 [0 id=200 [&Cascade]] [1 id=201 [Tile &Horizontal]] [2 id=202 [&Tile Vertical]] [3 id=0 SEP] [4 id=500 [&1 Alpha]] [5 id=501 [&2 Beta]] [6 id=502 [&3 Gamma]*]
+command switch to Alpha
+  WM_MDIACTIVATE self=Gamma deact=Gamma act=Alpha
+  WM_MDIACTIVATE self=Alpha deact=Gamma act=Alpha
+after cmd active=Alpha max=0
+  winmenu count=7 [0 id=200 [&Cascade]] [1 id=201 [Tile &Horizontal]] [2 id=202 [&Tile Vertical]] [3 id=0 SEP] [4 id=500 [&1 Alpha]*] [5 id=501 [&2 Beta]] [6 id=502 [&3 Gamma]]
+mdinext
+  WM_MDIACTIVATE self=Alpha deact=Alpha act=Gamma
+  WM_MDIACTIVATE self=Gamma deact=Alpha act=Gamma
+after next active=Gamma max=0
+TranslateMDISysAccel tab=0 a=0 char=0
+maximize Beta
+  WM_MDIACTIVATE self=Gamma deact=Gamma act=Beta
+  WM_MDIACTIVATE self=Beta deact=Gamma act=Beta
+  WM_SIZE Beta kind=2 eq_client=1
+after max active=Beta max=1
+frame title=[MDI Frame - [Beta]]
+  bar_diff=4  client_eq=1
+rename maximized Beta
+frame title=[MDI Frame - [Beta 2]]
+switch to Gamma while maximized
+  WM_MDIACTIVATE self=Beta deact=Beta act=Gamma
+  WM_SIZE Gamma kind=2 eq_client=1
+  WM_SIZE Beta kind=0
+  WM_MDIACTIVATE self=Gamma deact=Beta act=Gamma
+after max switch active=Gamma max=1
+frame title=[MDI Frame - [Gamma]]
+restore Gamma
+  WM_SIZE Gamma kind=0
+after restore active=Gamma max=0
+frame title=[MDI Frame]
+  bar_count_after_restore=2
+tile horizontal
+  WM_SIZE Gamma kind=0
+  WM_SIZE Beta kind=0
+  WM_SIZE Alpha kind=0
+  Alpha win=0,196 476x98
+  Beta win=0,98 476x98
+  Gamma win=0,0 476x98
+tile vertical
+  WM_SIZE Gamma kind=0
+  WM_SIZE Beta kind=0
+  WM_SIZE Alpha kind=0
+  Alpha win=316,0 158x296
+  Beta win=158,0 158x296
+  Gamma win=0,0 158x296
+cascade
+  WM_SIZE Alpha kind=0
+  WM_SIZE Beta kind=0
+  WM_SIZE Gamma kind=0
+  origin0=1 pos_step=1 step_eq=1 size_eq=1 fits=1
+destroy children
+  WM_MDIACTIVATE self=Gamma deact=Gamma act=Beta
+  WM_MDIACTIVATE self=Beta deact=Gamma act=Beta
+after destroy Gamma active=Beta max=0
+  winmenu count=6 [0 id=200 [&Cascade]] [1 id=201 [Tile &Horizontal]] [2 id=202 [&Tile Vertical]] [3 id=0 SEP] [4 id=500 [&1 Alpha]] [5 id=501 [&2 Beta 2]*]
+  WM_MDIACTIVATE self=Beta deact=Beta act=Alpha
+  WM_MDIACTIVATE self=Alpha deact=Beta act=Alpha
+  WM_MDIACTIVATE self=Alpha deact=Alpha act=none
+after destroy all active=none max=0
+  winmenu count=3 [0 id=200 [&Cascade]] [1 id=201 [Tile &Horizontal]] [2 id=202 [&Tile Vertical]]

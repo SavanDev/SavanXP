@@ -131,7 +131,10 @@ struct window {
     u32 z;               /* a top-level window's place among the others: higher is above */
     scroll_bar bars[2];  /* SB_HORZ, SB_VERT; bars[0] is a scroll bar control's own */
     int modeless;        /* a top-level window shown as SXW_WINDOW_MODELESS (CreateDialog's) */
-    void *control;       /* an Edit, ListBox or ComboBox control's own state */
+    void *control;       /* an Edit, ListBox, ComboBox or MDICLIENT control's own state */
+    int mdi_child;       /* created with WS_EX_MDICHILD / WM_MDICREATE */
+    sxw_rect mdi_restore;/* normal rect saved while maximized/minimized */
+    window *mdi_client;  /* frame window's MDICLIENT child, if any */
 };
 
 #define MAX_WINDOWS 256
@@ -270,6 +273,18 @@ void list_box_text(window *list, int index, WCHAR *out, int capacity);
 
 /* controls.c */
 void register_controls(void);
+
+/* mdi.c */
+void register_mdi_client(void);
+HWND mdi_frame_maximized(const window *frame);
+void mdi_child_title_changed(window *child);
+void mdi_child_nc_paint(window *w, HDC dc, RECT *r);
+LRESULT mdi_child_nc_hit(window *w, int px, int py);
+int mdi_handle_menu_button(window *top, int x, int y);
+int mdi_child_show(window *w, int nCmdShow);
+
+/* menu.c */
+void mdi_menu_set_merged(HMENU bar, int merged);
 void draw_arrow(HDC dc, const RECT *button, int direction, int disabled, int pressed);
 /* Group boxes and plain static text: the pointer goes through them
  * (HTTRANSPARENT). */

@@ -61,6 +61,10 @@ dcstate.exe checks a device context's origins, clipping, SaveDC and
 DEFAULT_GUI_FONT on a memory bitmap. toolbar.exe and toolbar6.exe, the
 second with a manifest asking for comctl32 6 as WordPad's does, write where
 toolbar buttons and their images land. Their outputs are Windows XP RTM's.
+mdi.exe exercises WF3 (MDI frame, MDICLIENT, three children, maximize/restore,
+cascade/tile, Window menu, toolbar/status bar with MenuHelp and
+GetEffectiveClientRect, multi-select/multi-column ListBox, and user32/gdi32
+helpers); its output is Windows 10 22H2's.
 
 With --cards FOLDER it runs only cards.exe, with the user's own cards.dll
 from FOLDER copied next to it in a temporary folder; without the file it
@@ -195,6 +199,8 @@ CASES = [
     ("ole.exe", [], "ole.out", 0x0, None, False, None),
     ("shell.exe", [], "shell.out", 0x0, None, False, None),
     ("statusbar.exe", ["ink"], "statusbar-ink.out", 0x0, None, False, None),
+    # WF3: MDI frame, bars and helpers; Windows 10 22H2's.
+    ("mdi.exe", [], "mdi.out", 0x0, None, False, None),
 ]
 
 # The RTF corpus richstream.exe reads, in this order, from its own folder.
@@ -501,8 +507,10 @@ def run_winfile(args):
                 print(f"FAIL winfile.exe PE check (status {pe.returncode}): {pe.stdout}{pe.stderr}")
                 return 1
         problems = []
+        script = scratch / "winfile-close.txt"
+        script.write_text("wait 300\nclose\nwait 200\nkeydown 0x0d\nkeyup 0x0d\nwait 200\n", encoding="ascii")
         for label, extra in (("preferred base", []), ("relocated", ["--relocate"])):
-            cmd = [args.harness, "--dlls", args.system32] + extra + [str(exe)]
+            cmd = [args.harness, "--dlls", args.system32, "--input", str(script)] + extra + [str(exe)]
             result = subprocess.run(cmd, capture_output=True, timeout=60, cwd=scratch)
             errors = result.stderr.decode(errors="replace").splitlines()
             for line in errors:
@@ -510,26 +518,22 @@ def run_winfile(args):
                         ("ordinal " in line and "is only declared" not in line)):
                     problems.append(f"{label}: {line}")
             status_lines = [line for line in errors if line.startswith("win32: exit status 0x")]
-            if not status_lines:
-                problems.append(f"{label}: no exit status line ({errors[-5:]!r})")
-            elif status_lines[-1] in ("win32: exit status 0xc0000135", "win32: exit status 0xc0000139",
-                                      "win32: exit status 0xc0000138", "win32: exit status 0xc000007b",
-                                      "win32: exit status 0xc0000005"):
-                problems.append(f"{label}: load/fault failure {status_lines[-1]}")
+            if result.returncode != 0 or not status_lines or status_lines[-1] != "win32: exit status 0x00000000":
+                problems.append(f"{label}: expected clean exit 0 (got rc={result.returncode}, {errors[-5:]!r})")
             declared = []
             prefix = "win32: debug: "
             suffix = " is only declared"
             for line in errors:
                 if line.startswith(prefix) and line.endswith(suffix):
                     declared.append(line[len(prefix):-len(suffix)])
-            if "user32.dll!DefFrameProcW" not in declared:
-                problems.append(f"{label}: did not reach user32.dll!DefFrameProcW (declared: {declared!r})")
-            elif declared[0] != "user32.dll!DefFrameProcW":
-                problems.append(f"{label}: declared call before DefFrameProcW: {declared[0]} (all: {declared!r})")
+            if "kernel32.dll!GetDriveTypeW" not in declared:
+                problems.append(f"{label}: did not reach kernel32.dll!GetDriveTypeW (declared: {declared!r})")
+            elif declared[0] != "kernel32.dll!GetDriveTypeW":
+                problems.append(f"{label}: declared call before GetDriveTypeW: {declared[0]} (all: {declared!r})")
         if problems:
             print("FAIL winfile.exe: " + "; ".join(problems))
             return 1
-        print("ok   winfile.exe (x86): PE/SafeSEH, preferred base and relocated reach DefFrameProcW first")
+        print("ok   winfile.exe (x86): PE/SafeSEH, preferred base and relocated run through WF3, exit 0, first declared GetDriveTypeW")
         return 0
 
 

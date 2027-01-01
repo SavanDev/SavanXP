@@ -1152,6 +1152,14 @@ int WINAPI GetWindowTextW(HWND hWnd, LPWSTR lpString, int nMaxCount) {
     return (int)send(w, WM_GETTEXT, (WPARAM)nMaxCount, (LPARAM)lpString);
 }
 
+int WINAPI InternalGetWindowText(HWND hWnd, LPWSTR pString, int cchMaxCount) {
+    window *w = window_of(hWnd);
+    if (w == 0 || pString == NULL || cchMaxCount <= 0) {
+        return 0;
+    }
+    return copy_text(pString, w->text, cchMaxCount);
+}
+
 int WINAPI GetWindowTextLengthW(HWND hWnd) {
     window *w = checked(hWnd);
     return w != 0 ? (int)send(w, WM_GETTEXTLENGTH, 0, 0) : 0;

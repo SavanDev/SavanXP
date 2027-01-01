@@ -61,6 +61,9 @@ changes not released yet; each released version has its own file in
 - **Common bus-DMA and asynchronous I/O request contracts (`dma::`, `io::`, D4):** drivers allocate and map DMA buffers
   with address/alignment/boundary constraints, optional per-device IOMMU IOVA domains, and failed-quiesce retention (RTL8139
   and AC'97 migrated); `io::Queue` tracks `Holder::request`/`callback` references with strictly-once completion and draining stops (`lifecycle::request_stop_wait`). Scenarios `dma-io-smoke`, `dma-io-iommu`, `dma-io-iommu-intel`, `lifecycle-ac97`.
+- **Win32 MDI frame, bar helpers, and WF3 controls (`mdi.exe`):** adds `MDICLIENT`, `DefFrameProcW`, `DefMDIChildProcW`,
+  `TranslateMDISysAccel`, `CreateToolbarEx`, `CreateStatusWindowW`, `MenuHelp` (`#2`), `GetEffectiveClientRect` (`#4`),
+  `GetLayout`, `DrawFrameControl`, `wvsprintfW`, multi-select/multi-column `ListBox`, and `RegEnumKey*` returning `ERROR_NO_MORE_ITEMS` until WF4.
 - **Win32 x86 `Winfile.exe` v10.4.0.0 loads all 367 imports and reaches its first window call (WF2):** adds
   `@ORDINAL` exports to `declared.py`, `version.dll` and `oleaut32.dll`, the 10 pre-window Win32 functions,
   `win32-harness --relocate`, and `win32-winfile-test` (via `SAVANXP_WIN32_WINFILE`, fetched by SHA-256 in CI).

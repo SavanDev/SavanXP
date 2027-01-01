@@ -27,7 +27,6 @@ Escape                      20  0
 ExtCreatePen                20  0
 ExtSelectClipRgn            12  0
 GetClipRgn                   8  0
-GetLayout                    4  -1
 GetMapMode                   4  0
 GetNearestColor              8  -1
 GetObjectType                4  0

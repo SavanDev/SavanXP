@@ -628,3 +628,89 @@ BOOL cc_register_status(HINSTANCE instance) {
     wc.hIconSm = NULL;
     return RegisterClassExW(&wc) != 0;
 }
+
+HWND WINAPI CreateStatusWindowW(LONG style, LPCWSTR lpszText, HWND hwndParent, UINT wID) {
+    return CreateWindowExW(0, STATUSCLASSNAMEW, lpszText, (DWORD)style | WS_CHILD, 0, 0, 0, 0, hwndParent,
+                           (HMENU)(UINT_PTR)wID, cc_instance, NULL);
+}
+
+void WINAPI MenuHelp(UINT uMsg, WPARAM wParam, LPARAM lParam, HMENU hMainMenu, HINSTANCE hInst,
+                     HWND hwndStatus, UINT *lpwIDs) {
+    if (uMsg != WM_MENUSELECT || hwndStatus == NULL || lpwIDs == NULL) {
+        return;
+    }
+    const UINT flags = HIWORD(wParam);
+    const UINT item = LOWORD(wParam);
+    const HMENU menu = (HMENU)lParam;
+    if (flags == 0xffffu && menu == NULL) {
+        SendMessageW(hwndStatus, SB_SIMPLE, FALSE, 0);
+        return;
+    }
+    WCHAR text[256];
+    text[0] = 0;
+    UINT str_id = 0;
+    if ((flags & MF_SEPARATOR) == 0) {
+        if ((flags & MF_POPUP) != 0) {
+            if (menu == hMainMenu) {
+                str_id = lpwIDs[1] + item;
+            } else {
+                HMENU sub = GetSubMenu(menu, (int)item);
+                for (UINT i = 2; lpwIDs[i] != 0 || lpwIDs[i + 1] != 0; i += 2) {
+                    if ((HMENU)(UINT_PTR)lpwIDs[i + 1] == sub && sub != NULL) {
+                        str_id = lpwIDs[i];
+                        break;
+                    }
+                }
+            }
+        } else if ((flags & MF_SYSMENU) == 0) {
+            str_id = lpwIDs[0] + item;
+        }
+        if (str_id != 0) {
+            LoadStringW(hInst, str_id, text, (int)(sizeof(text) / sizeof(text[0])));
+        }
+    }
+    SendMessageW(hwndStatus, SB_SETTEXTW, SB_SIMPLEID | SBT_NOBORDERS, (LPARAM)text);
+    SendMessageW(hwndStatus, SB_SIMPLE, TRUE, 0);
+}
+
+/* Subtracts visible child bars listed in lpInfo from hWnd's client rect.
+ * lpInfo holds (present, controlId) pairs terminated by (0, 0); the first
+ * pair describes the menu/unused slot and is skipped. */
+void WINAPI GetEffectiveClientRect(HWND hWnd, LPRECT lprc, const INT *lpInfo) {
+    if (lprc == NULL) {
+        return;
+    }
+    GetClientRect(hWnd, lprc);
+    if (lpInfo == NULL) {
+        return;
+    }
+    const INT *p = lpInfo + 2;
+    while (p[0] != 0 || p[1] != 0) {
+        if (p[0] != 0) {
+            HWND child = GetDlgItem(hWnd, p[1]);
+            if (child != NULL && (GetWindowLongW(child, GWL_STYLE) & WS_VISIBLE) != 0) {
+                RECT r;
+                GetWindowRect(child, &r);
+                MapWindowPoints(NULL, hWnd, (POINT *)&r, 2);
+                const int cw = lprc->right - lprc->left;
+                const int ch = lprc->bottom - lprc->top;
+                const int rw = r.right - r.left;
+                const int rh = r.bottom - r.top;
+                if (rh < ch && rw >= cw / 2) {
+                    if (r.top <= lprc->top && r.bottom > lprc->top) {
+                        lprc->top = r.bottom;
+                    } else if (r.bottom >= lprc->bottom && r.top < lprc->bottom) {
+                        lprc->bottom = r.top;
+                    }
+                } else if (rw < cw && rh >= ch / 2) {
+                    if (r.left <= lprc->left && r.right > lprc->left) {
+                        lprc->left = r.right;
+                    } else if (r.right >= lprc->right && r.left < lprc->right) {
+                        lprc->right = r.left;
+                    }
+                }
+            }
+        }
+        p += 2;
+    }
+}

@@ -53,6 +53,7 @@ typedef struct menu {
     int width;
     int height;
     int tab_column; /* the accelerators' x */
+    int mdi_merged; /* 1 while maximized MDI child shares the bar */
 } menu;
 
 static menu g_menus[MAX_MENUS];
@@ -637,9 +638,13 @@ static void layout_bar(window *top, HDC dc) {
     if (m == 0) {
         return;
     }
-    int x = 0;
+    int x = mdi_frame_maximized(top) != NULL ? 18 : 0;
     for (int i = 0; i < m->count; ++i) {
         menu_item *item = &m->items[i];
+        if (m->mdi_merged && (item->type & MF_BITMAP) != 0) {
+            zero(&item->rect, sizeof(item->rect));
+            continue;
+        }
         int label;
         int accelerator;
         text_widths(dc, item, &label, &accelerator);
@@ -743,6 +748,37 @@ int menu_tracking(void) {
     return g_track.active;
 }
 
+void mdi_menu_set_merged(HMENU bar, int merged) {
+    menu *m = menu_of(bar);
+    if (m == 0) {
+        return;
+    }
+    merged = merged != 0;
+    if (merged == m->mdi_merged) {
+        return;
+    }
+    if (merged) {
+        if (m->count + 4 > MAX_ITEMS) {
+            return;
+        }
+        insert_item(bar, 0, MF_BITMAP | MF_SYSMENU, 0, NULL);
+        insert_item(bar, -1, MF_BITMAP, SC_MINIMIZE, NULL);
+        insert_item(bar, -1, MF_BITMAP, SC_RESTORE, NULL);
+        insert_item(bar, -1, MF_BITMAP, SC_CLOSE, NULL);
+        m->mdi_merged = 1;
+    } else {
+        m->mdi_merged = 0;
+        if (m->count > 0 && (m->items[0].type & MF_BITMAP) != 0) {
+            take_item(bar, 0, MF_BYPOSITION, 0);
+        }
+        for (int i = 0; i < 3 && m->count > 0; ++i) {
+            if ((m->items[m->count - 1].type & MF_BITMAP) != 0) {
+                take_item(bar, (UINT)(m->count - 1), MF_BYPOSITION, 0);
+            }
+        }
+    }
+}
+
 void menu_draw_bar(window *top) {
     menu *m = menu_of(top->menu);
     if (m == 0 || top->menu_height == 0 || top->surface.pixels == 0) {
@@ -758,6 +794,9 @@ void menu_draw_bar(window *top) {
     const int disabled = (top->style & WS_DISABLED) != 0;
     for (int i = 0; i < m->count; ++i) {
         menu_item *item = &m->items[i];
+        if (m->mdi_merged && (item->type & MF_BITMAP) != 0) {
+            continue;
+        }
         RECT r = item->rect;
         const int selected = tracked && g_track.bar_item == i;
         if (selected && g_track.popup_open) {
@@ -773,6 +812,18 @@ void menu_draw_bar(window *top) {
         item_text(dc, item->text, item->length, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                   GetSysColor(disabled ? COLOR_GRAYTEXT : COLOR_MENUTEXT), !disabled && (item->state & MF_GRAYED) != 0, 0,
                   !(tracked && g_track.show_accel));
+    }
+    if (mdi_frame_maximized(top) != NULL) {
+        const int btn_top = (top->menu_height - 14) / 2;
+        const int w = top->surface.width;
+        RECT sys = {2, btn_top, 16, btn_top + 14};
+        fill_rect(dc, &sys, GetSysColor(COLOR_ACTIVECAPTION));
+        RECT rclose = {w - 2 - 16, btn_top, w - 2, btn_top + 14};
+        RECT rrest = {rclose.left - 2 - 16, btn_top, rclose.left - 2, btn_top + 14};
+        RECT rmin = {rrest.left - 16, btn_top, rrest.left, btn_top + 14};
+        DrawFrameControl(dc, &rmin, DFC_CAPTION, DFCS_CAPTIONMIN);
+        DrawFrameControl(dc, &rrest, DFC_CAPTION, DFCS_CAPTIONRESTORE);
+        DrawFrameControl(dc, &rclose, DFC_CAPTION, DFCS_CAPTIONCLOSE);
     }
     DeleteObject(dc);
     sxw_rect dirty = {0, 0, top->surface.width, top->menu_height};
@@ -808,6 +859,9 @@ static void draw_popup(void) {
               GetSysColor(COLOR_BTNSHADOW));
     for (int i = 0; i < m->count; ++i) {
         menu_item *item = &m->items[i];
+        if (m->mdi_merged && (item->type & MF_BITMAP) != 0) {
+            continue;
+        }
         RECT r = item->rect;
         if ((item->type & MF_SEPARATOR) != 0) {
             const int mid = r.top + POPUP_SEPARATOR_HEIGHT / 2;
@@ -1151,6 +1205,9 @@ static int item_at(int x, int y, int *index) {
     menu *bar = menu_of(g_track.bar);
     if (bar != 0 && y >= 0 && y < g_track.top->menu_height) {
         for (int i = 0; i < bar->count; ++i) {
+            if (bar->mdi_merged && (bar->items[i].type & MF_BITMAP) != 0) {
+                continue;
+            }
             if (x >= bar->items[i].rect.left && x < bar->items[i].rect.right) {
                 *index = i;
                 return 1;
@@ -1226,6 +1283,11 @@ void menu_track(window *top, int by_mouse, WCHAR key) {
         int index = NO_ITEM;
         const int x = g_last_point.x - top->client.left;
         const int y = g_last_point.y - top->client.top + top->menu_height;
+        if (mdi_handle_menu_button(top, x, y)) {
+            g_track.active = 0;
+            g_capture = old_capture;
+            return;
+        }
         if (item_at(x, y, &index) == 1) {
             select_bar(index, 1);
             open_popup(0);

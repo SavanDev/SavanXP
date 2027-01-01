@@ -19,16 +19,19 @@
 typedef struct item {
     WCHAR *text; /* 0 without LBS_HASSTRINGS in an owner-drawn list */
     ULONG_PTR data;
+    int selected; /* LBS_MULTIPLESEL / LBS_EXTENDEDSEL */
 } item;
 
 typedef struct list {
     item *items;
     int count;
     int capacity;
-    int selected; /* -1: none */
+    int selected; /* -1: none (single-select) */
     int caret;    /* the focus rectangle's item */
+    int anchor;   /* LBS_EXTENDEDSEL anchor */
     int top;
     int item_height;
+    int column_width; /* LBS_MULTICOLUMN */
     int focused;
     int tracking; /* a button is down on it */
     window *combo; /* LBS_COMBOBOX: the combo box it belongs to */
@@ -50,6 +53,52 @@ static int owner_drawn(const window *w) {
 
 static int has_strings(const window *w) {
     return !owner_drawn(w) || (w->style & LBS_HASSTRINGS) != 0;
+}
+
+static int multi_sel(const window *w) {
+    return (w->style & (LBS_MULTIPLESEL | LBS_EXTENDEDSEL)) != 0;
+}
+
+static int multi_col(const window *w) {
+    return (w->style & LBS_MULTICOLUMN) != 0;
+}
+
+static int visible_rows(window *w, list *l);
+
+static int is_selected(const window *w, const list *l, int index) {
+    if (index < 0 || index >= l->count) {
+        return 0;
+    }
+    return multi_sel(w) ? l->items[index].selected : (index == l->selected);
+}
+
+static RECT item_rect_of(window *w, const list *l, int index) {
+    const int h = l->item_height > 0 ? l->item_height : 1;
+    RECT r;
+    if (multi_col(w)) {
+        const int rows = visible_rows(w, (list *)l);
+        const int cw = l->column_width > 0 ? l->column_width : 120;
+        const int col = (index - l->top) / rows;
+        const int row = (index - l->top) % rows;
+        if (index < l->top) {
+            const int diff = l->top - index;
+            const int bcol = (diff + rows - 1) / rows;
+            const int brow = (bcol * rows) - diff;
+            r.left = -bcol * cw;
+            r.top = brow * h;
+        } else {
+            r.left = col * cw;
+            r.top = row * h;
+        }
+        r.right = r.left + cw;
+        r.bottom = r.top + h;
+        return r;
+    }
+    r.left = 0;
+    r.top = (index - l->top) * h;
+    r.right = client_width(w);
+    r.bottom = r.top + h;
+    return r;
 }
 
 static void notify(window *w, WORD code) {
@@ -113,6 +162,24 @@ static int height_of_font(window *w) {
 }
 
 static void update_scroll(window *w, list *l) {
+    if (multi_col(w)) {
+        if ((w->style & WS_HSCROLL) == 0 && (w->control_state & 0x10000u) == 0) {
+            return;
+        }
+        const int rows = visible_rows(w, l);
+        const int cw = l->column_width > 0 ? l->column_width : 120;
+        const int cols = l->count > 0 ? (l->count + rows - 1) / rows : 1;
+        const int vis_cols = client_width(w) / cw > 0 ? client_width(w) / cw : 1;
+        SCROLLINFO si;
+        si.cbSize = sizeof(si);
+        si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS | ((w->style & LBS_DISABLENOSCROLL) != 0 ? SIF_DISABLENOSCROLL : 0);
+        si.nMin = 0;
+        si.nMax = cols > 0 ? cols - 1 : 0;
+        si.nPage = (UINT)vis_cols;
+        si.nPos = l->top / rows;
+        SetScrollInfo(handle_of(w), SB_HORZ, &si, TRUE);
+        return;
+    }
     if ((w->style & WS_VSCROLL) == 0 && (w->control_state & 0x10000u) == 0) {
         return;
     }
@@ -183,8 +250,8 @@ static void integral_height(window *w, list *l) {
 /* ---- Drawing ---------------------------------------------------------------------------------- */
 
 static void draw_item(window *w, list *l, HDC dc, int index, UINT action) {
-    RECT r = {0, (index - l->top) * l->item_height, client_width(w), (index - l->top + 1) * l->item_height};
-    const int selected = index == l->selected;
+    RECT r = item_rect_of(w, l, index);
+    const int selected = is_selected(w, l, index);
     const int focus = l->focused && index == l->caret && (top_of(w)->ui_state & UISF_HIDEFOCUS) == 0;
     if (owner_drawn(w)) {
         UINT type;
@@ -277,7 +344,15 @@ static void paint(window *w, list *l, HDC dc) {
     if (combo_focus) {
         focus_item(w, l, dc, 0);
     }
-    for (int i = l->top; i < l->count && (i - l->top) * l->item_height < client_height(w); ++i) {
+    for (int i = l->top; i < l->count; ++i) {
+        RECT ir = item_rect_of(w, l, i);
+        if (multi_col(w)) {
+            if (ir.left >= client_width(w)) {
+                break;
+            }
+        } else if (ir.top >= client_height(w)) {
+            break;
+        }
         draw_item(w, l, dc, i, ODA_DRAWENTIRE);
     }
     if (combo_focus) {
@@ -288,10 +363,17 @@ static void paint(window *w, list *l, HDC dc) {
 }
 
 static void redraw_item(window *w, list *l, int index) {
-    if (index < l->top || index >= l->top + visible_rows(w, l) + 1 || !visible_chain(w)) {
+    if (index < l->top || !visible_chain(w)) {
         return;
     }
-    RECT r = {0, (index - l->top) * l->item_height, client_width(w), (index - l->top + 1) * l->item_height};
+    RECT r = item_rect_of(w, l, index);
+    if (multi_col(w)) {
+        if (r.left >= client_width(w)) {
+            return;
+        }
+    } else if (index >= l->top + visible_rows(w, l) + 1) {
+        return;
+    }
     InvalidateRect(handle_of(w), &r, TRUE);
 }
 
@@ -374,6 +456,7 @@ static int insert(window *w, list *l, int at, LPARAM value, int sorted) {
     item it;
     it.text = has_strings(w) ? copy_of((const WCHAR *)value) : 0;
     it.data = has_strings(w) ? 0 : (ULONG_PTR)value;
+    it.selected = 0;
     if (has_strings(w) && it.text == 0) {
         return LB_ERRSPACE;
     }
@@ -627,6 +710,8 @@ static LRESULT WINAPI list_proc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         }
         w->control = l;
         l->selected = -1;
+        l->anchor = -1;
+        l->column_width = 120;
         const CREATESTRUCTW *cs = (const CREATESTRUCTW *)lParam;
         if ((w->style & LBS_COMBOBOX) != 0 && cs != NULL && cs->lpCreateParams != NULL) {
             l->combo = window_of((HWND)cs->lpCreateParams);
@@ -797,6 +882,28 @@ static LRESULT WINAPI list_proc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
     case WM_VSCROLL:
         vscroll(w, l, wParam);
         return 0;
+    case WM_HSCROLL:
+        if (multi_col(w)) {
+            const int rows = visible_rows(w, l);
+            const int cw = l->column_width > 0 ? l->column_width : 120;
+            const int vis_cols = client_width(w) / cw > 0 ? client_width(w) / cw : 1;
+            const int col = l->top / rows;
+            int next = col;
+            switch (LOWORD(wParam)) {
+            case SB_LINELEFT: next = col - 1; break;
+            case SB_LINERIGHT: next = col + 1; break;
+            case SB_PAGELEFT: next = col - vis_cols; break;
+            case SB_PAGERIGHT: next = col + vis_cols; break;
+            case SB_THUMBTRACK:
+            case SB_THUMBPOSITION: next = HIWORD(wParam); break;
+            default: break;
+            }
+            if (next < 0) {
+                next = 0;
+            }
+            set_top(w, l, next * rows);
+        }
+        return 0;
     case WM_CLOSE:
         /* A dropped list closed by a press outside the program. */
         if (l->combo != 0) {
@@ -886,14 +993,117 @@ static LRESULT WINAPI list_proc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
     }
     case LB_GETSEL: {
         const int i = (int)wParam;
-        return i >= 0 && i < l->count ? i == l->selected : LB_ERR;
+        return i >= 0 && i < l->count ? is_selected(w, l, i) : LB_ERR;
     }
     case LB_SETSEL:
+        if (multi_sel(w)) {
+            const int i = (int)lParam;
+            if (i == -1) {
+                for (int k = 0; k < l->count; ++k) {
+                    l->items[k].selected = wParam != 0;
+                }
+                InvalidateRect(hwnd, NULL, TRUE);
+                return 0;
+            }
+            if (i < 0 || i >= l->count) {
+                return LB_ERR;
+            }
+            l->items[i].selected = wParam != 0;
+            if (wParam != 0) {
+                l->caret = i;
+            }
+            redraw_item(w, l, i);
+            return 0;
+        }
         select_item(w, l, wParam ? (int)lParam : -1, 1);
         return 0;
     case LB_GETSELCOUNT:
+        if (!multi_sel(w)) {
+            return LB_ERR;
+        }
+        {
+            int count = 0;
+            for (int k = 0; k < l->count; ++k) {
+                count += l->items[k].selected != 0;
+            }
+            return count;
+        }
     case LB_GETSELITEMS:
-        return LB_ERR;
+        if (!multi_sel(w)) {
+            return LB_ERR;
+        }
+        {
+            int *out = (int *)lParam;
+            const int limit = (int)wParam;
+            int count = 0;
+            for (int k = 0; k < l->count && count < limit; ++k) {
+                if (l->items[k].selected) {
+                    if (out != NULL) {
+                        out[count] = k;
+                    }
+                    ++count;
+                }
+            }
+            return count;
+        }
+    case LB_SELITEMRANGE:
+        if (!multi_sel(w)) {
+            return LB_ERR;
+        }
+        {
+            int first = (int)LOWORD(lParam);
+            int last = (int)HIWORD(lParam);
+            if (first > last) {
+                int tmp = first;
+                first = last;
+                last = tmp;
+            }
+            if (first < 0) {
+                first = 0;
+            }
+            if (last >= l->count) {
+                last = l->count - 1;
+            }
+            for (int k = first; k <= last; ++k) {
+                l->items[k].selected = wParam != 0;
+            }
+            InvalidateRect(hwnd, NULL, TRUE);
+            return 0;
+        }
+    case LB_SELITEMRANGEEX:
+        if (!multi_sel(w)) {
+            return LB_ERR;
+        }
+        {
+            const int first = (int)wParam;
+            const int last = (int)lParam;
+            const int sel = last >= first;
+            const int lo = sel ? first : last;
+            const int hi = sel ? last : first;
+            if (lo < 0 || hi >= l->count) {
+                return LB_ERR;
+            }
+            for (int k = lo; k <= hi; ++k) {
+                l->items[k].selected = sel;
+            }
+            InvalidateRect(hwnd, NULL, TRUE);
+            return 0;
+        }
+    case LB_SETANCHORINDEX:
+        if ((int)wParam < -1 || (int)wParam >= l->count) {
+            return LB_ERR;
+        }
+        l->anchor = (int)wParam;
+        return 0;
+    case LB_GETANCHORINDEX:
+        return l->anchor;
+    case LB_SETCOLUMNWIDTH:
+        if ((int)wParam > 0) {
+            l->column_width = (int)wParam;
+            update_scroll(w, l);
+            InvalidateRect(hwnd, NULL, TRUE);
+        }
+        return 0;
     case LB_FINDSTRING:
         return find(w, l, (int)wParam, (const WCHAR *)lParam, 0);
     case LB_FINDSTRINGEXACT:
@@ -939,15 +1149,25 @@ static LRESULT WINAPI list_proc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         if (r == NULL || i < 0 || (i >= l->count && !(i == 0 && l->count == 0))) {
             return LB_ERR;
         }
-        r->left = 0;
-        r->right = client_width(w);
-        r->top = (i - l->top) * l->item_height;
-        r->bottom = r->top + l->item_height;
+        *r = item_rect_of(w, l, i);
         return 1;
     }
     case LB_ITEMFROMPOINT: {
         const int y = GET_Y_LPARAM(lParam);
         const int x = GET_X_LPARAM(lParam);
+        if (multi_col(w)) {
+            const int rows = visible_rows(w, l);
+            const int h = l->item_height > 0 ? l->item_height : 1;
+            const int cw = l->column_width > 0 ? l->column_width : 120;
+            if (x < 0 || y < 0 || x >= client_width(w) || y >= client_height(w)) {
+                return MAKELPARAM(0, 1);
+            }
+            const int idx = l->top + (x / cw) * rows + (y / h);
+            if (idx >= l->count) {
+                return MAKELPARAM(l->count > 0 ? l->count - 1 : 0, 1);
+            }
+            return MAKELPARAM(idx, 0);
+        }
         const int i = l->count == 0 ? 0 : item_at(w, l, y);
         const int outside = x < 0 || y < 0 || x >= client_width(w) || y >= client_height(w) ||
                             l->top + y / (l->item_height > 0 ? l->item_height : 1) >= l->count;

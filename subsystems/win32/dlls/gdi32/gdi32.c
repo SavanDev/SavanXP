@@ -1645,6 +1645,10 @@ BOOL WINAPI DeleteDC(HDC hdc) {
 /* Monochrome when made for a memory device context holding a monochrome
  * bitmap (its first one, a fresh one's), else the screen's format; an empty
  * size gives a 1x1 monochrome bitmap. */
+DWORD WINAPI GetLayout(HDC hdc) {
+    return dc_of(hdc) != 0 ? LAYOUT_LTR : GDI_ERROR;
+}
+
 HBITMAP WINAPI CreateCompatibleBitmap(HDC hdc, int cx, int cy) {
     dc *d = dc_of(hdc);
     if (d == 0) {

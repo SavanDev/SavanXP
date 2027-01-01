@@ -562,6 +562,9 @@ void frame_of_child(const window *w, int window_width, int window_height, int ou
         edge += 1;
     }
     out[0] = out[1] = out[2] = out[3] = edge;
+    if ((w->style & WS_CAPTION) == WS_CAPTION) {
+        out[1] += 18;
+    }
     const int width = window_width - 2 * edge;
     const int height = window_height - 2 * edge;
     if ((w->style & WS_VSCROLL) != 0 && width >= SCROLL_EXTENT) {
@@ -635,6 +638,9 @@ void nc_paint(window *w) {
     }
     if ((w->ex_style & WS_EX_STATICEDGE) != 0) {
         DrawEdge(dc, &r, BDR_SUNKENOUTER, BF_RECT | BF_ADJUST);
+    }
+    if (w->parent != 0 && (w->style & WS_CAPTION) == WS_CAPTION) {
+        mdi_child_nc_paint(w, dc, &r);
     }
     nc_paint_scroll_bars(w, dc, w->client.left - w->rect.left, w->client.top - w->rect.top);
     DeleteObject(dc);
@@ -1521,6 +1527,9 @@ BOOL WINAPI ShowWindow(HWND hWnd, int nCmdShow) {
     window *w = checked(hWnd);
     if (w == 0) {
         return FALSE;
+    }
+    if (w->mdi_child && mdi_child_show(w, nCmdShow)) {
+        return TRUE;
     }
     const int was_visible = (w->style & WS_VISIBLE) != 0;
     const int show = nCmdShow != SW_HIDE;
@@ -2847,16 +2856,21 @@ int _fltused = 0x9875;
 /* msvcrt's conversions without floating point. At most 1024 units and then
  * the terminator, as wsprintfW of Windows XP writes them: the length
  * stored. */
-int __cdecl wsprintfW(LPWSTR buffer, LPCWSTR format, ...) {
-    va_list args;
-    va_start(args, format);
+int WINAPI wvsprintfW(LPWSTR buffer, LPCWSTR format, va_list args) {
     u32 length = sxw_wformat(buffer, 1024u, format, args, 0u);
-    va_end(args);
     if (length > 1024u) {
         length = 1024u;
     }
     buffer[length] = 0;
     return (int)length;
+}
+
+int __cdecl wsprintfW(LPWSTR buffer, LPCWSTR format, ...) {
+    va_list args;
+    va_start(args, format);
+    int length = wvsprintfW(buffer, format, args);
+    va_end(args);
+    return length;
 }
 
 /* The string, its length in UTF-16 units; with no buffer room, a pointer to
@@ -3081,6 +3095,35 @@ static HANDLE system_image(LPCWSTR name, int cursor) {
     return cursor ? (HANDLE)SYSTEM_CURSOR(id) : (HANDLE)SYSTEM_ICON(id);
 }
 
+#define ERROR_INVALID_CURSOR_HANDLE 1402u
+
+static HCURSOR g_cursor;
+
+HCURSOR WINAPI SetCursor(HCURSOR hCursor) {
+    HCURSOR old = g_cursor;
+    g_cursor = hCursor;
+    return old;
+}
+
+UINT WINAPI GetDoubleClickTime(void) {
+    return DOUBLE_CLICK_MS;
+}
+
+BOOL WINAPI DestroyIcon(HICON hIcon) {
+    const u32 h = (u32)hIcon;
+    if ((h & 0xffff0000u) == 0x00030000u) {
+        return TRUE; /* system icons are never freed */
+    }
+    const int slot = (int)((h & 0xffffu) / 4u) - 1;
+    if ((h & 0xffff0000u) != 0x00020000u || (h & 3u) != 0u || slot < 0 || slot >= MAX_ICONS || !g_icons[slot].used ||
+        g_icons[slot].cursor) {
+        set_last_error(ERROR_INVALID_CURSOR_HANDLE);
+        return FALSE;
+    }
+    g_icons[slot].used = 0;
+    return TRUE;
+}
+
 HCURSOR WINAPI LoadCursorW(HINSTANCE hInstance, LPCWSTR lpCursorName) {
     return hInstance == NULL ? (HCURSOR)system_image(lpCursorName, 1)
                              : (HCURSOR)load_group((u32)hInstance, lpCursorName, 1, 32, 32);
@@ -3295,6 +3338,12 @@ LRESULT WINAPI DefWindowProcW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
             const int py = GET_Y_LPARAM(lParam) - sy;
             if (px >= 0 && py >= 0 && px < client_width(w) && py < client_height(w)) {
                 return HTCLIENT;
+            }
+            if (w->parent != 0 && (w->style & WS_CAPTION) == WS_CAPTION) {
+                const LRESULT cap = mdi_child_nc_hit(w, px, py);
+                if (cap != HTNOWHERE) {
+                    return cap;
+                }
             }
             const LRESULT bar = scroll_nc_hit(w, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             return bar != HTNOWHERE ? bar : HTBORDER;
