@@ -43,24 +43,20 @@ int desktop_realtime(struct savanxp_realtime *out);
 const struct savanxp_wm_window_list *desktop_window_list(void);
 
 /* Window ids of the desktop process (savanxp_wm_window_request.window_id).
- * 0 is the main window, which windowd gives the background role. The Start
- * menu and the tray popups have an id each because they can be open at the
- * same time; the three tray popups share a corner and an id, so at most one of
- * them is open. The context menu shares the Start menu's id the same way, and
- * the Start menu's cascade takes the tray popups' id: it is only open with
- * the Start menu, and a tray popup opened then replaces it. A pinned
- * shortcut's context menu takes that id too, so the Start menu stays open
- * behind it. */
+ * 0 is the main window, which windowd gives the background role. Higher ids
+ * stack above lower ones: the tray/level-1 cascade sits above the Start menu,
+ * the level-2 cascade above level 1, a context menu over a cascade above both
+ * levels, and End Program above everything else. */
 enum desktop_window_id
 {
     DESKTOP_WINDOW_BACKGROUND = 0,
     DESKTOP_WINDOW_TASKBAR = 1,
     DESKTOP_WINDOW_START_MENU = 2,
     DESKTOP_WINDOW_TRAY_POPUP = 3,
-    /* "Not responding": centred, a question rather than a menu. While no
-     * program is hung, a program's context menu over the cascade borrows
-     * it, so the Start menu and the cascade both stay open behind it. */
-    DESKTOP_WINDOW_HUNG_DIALOG = 4,
+    DESKTOP_WINDOW_SUBMENU_2 = 4,
+    DESKTOP_WINDOW_CONTEXT_OVER = 5,
+    /* "Not responding": centred, a question rather than a menu. */
+    DESKTOP_WINDOW_HUNG_DIALOG = 6,
 };
 
 enum desktop_popup
@@ -72,20 +68,22 @@ enum desktop_popup
     DESKTOP_POPUP_HUNG = 4,
     /* The background's and a task button's right-click menu, in the Start
      * menu's window; a pinned shortcut's, in the tray's window over the open
-     * Start menu; a program's in the cascade, in End Program's window over
-     * both. */
+     * Start menu; a program's in a cascade, in DESKTOP_WINDOW_CONTEXT_OVER
+     * above both cascade levels. */
     DESKTOP_POPUP_CONTEXT_MENU = 5,
     /* A question about an icon (delete it?), in the Start menu's window too. */
     DESKTOP_POPUP_CONFIRM = 6,
     /* Shut Down or Restart, in the Start menu's window as well. */
     DESKTOP_POPUP_SHUTDOWN = 7,
-    /* The Start menu's cascade (Programs, Settings), in the tray's window. */
+    /* The Start menu's level-1 cascade (Programs, Settings), in the tray's window. */
     DESKTOP_POPUP_SUBMENU = 8,
     /* A copy or a move under way (desktop_transfer.c), in the Start menu's
      * window like the questions. */
     DESKTOP_POPUP_PROGRESS = 9,
     DESKTOP_POPUP_NETWORK = 10,
-    DESKTOP_POPUP_COUNT = 11,
+    /* The level-2 cascade (a Programs group such as Accessories). */
+    DESKTOP_POPUP_SUBMENU_GROUP = 11,
+    DESKTOP_POPUP_COUNT = 12,
 };
 
 /* Bits a module's pointer or tick handler returns. */
@@ -143,6 +141,7 @@ extern const struct desktop_popup_ops desktop_contextmenu_ops;
 extern const struct desktop_popup_ops desktop_confirm_ops;
 extern const struct desktop_popup_ops desktop_shutdown_ops;
 extern const struct desktop_popup_ops desktop_submenu_ops;
+extern const struct desktop_popup_ops desktop_submenu_group_ops;
 extern const struct desktop_popup_ops desktop_progress_ops;
 
 /* desktop_contextmenu.c: shows `menu` at the screen point (x, y); the id of
@@ -178,6 +177,11 @@ void desktop_submenu_refresh_catalog(void);
 int desktop_submenu_is_empty(int source);
 /* What the next cascade opened lists. */
 void desktop_submenu_select(int source);
+/* Which progman group index the level-2 cascade lists. */
+void desktop_submenu_select_group(int group_index);
+/* Called when the pointer moves back onto the Start menu, clearing stale
+ * hover and arrow-scroll state on any open cascade. */
+void desktop_submenu_parent_entered(void);
 
 /* desktop_startmenu.c: whether the banner shows the edition after the system
  * name (on by default). Even on, it shows only when the menu is tall enough
@@ -249,9 +253,8 @@ void desktop_open_popup_at(enum desktop_popup popup, int x, int y);
 /* Opens this popup at the point as desktop_open_popup_at does, but in the
  * cascade's window, leaving the Start menu open under it. */
 void desktop_open_popup_over_start_menu(enum desktop_popup popup, int x, int y);
-/* Opens this popup at the point, over the Start menu and its cascade, both
- * left open: in End Program's window, or in the cascade's when a program is
- * hung and its dialog has that window. */
+/* Opens this popup at the point, over the Start menu and both cascade
+ * levels, in DESKTOP_WINDOW_CONTEXT_OVER. */
 void desktop_open_popup_over_submenu(enum desktop_popup popup, int x, int y);
 /* The screen point of the open popup's top-left corner: 0, or -1 when it is
  * not open. */
@@ -266,6 +269,11 @@ void desktop_reopen_start_menu(void);
  * The Start menu stays open. */
 void desktop_open_submenu(int x, int y);
 void desktop_close_submenu(void);
+/* Opens the level-2 cascade beside the level-1 cascade spanning
+ * [parent_x, parent_x + parent_width), flipped to the left when it does not
+ * fit to the right. */
+void desktop_open_submenu_group(int parent_x, int parent_width, int y);
+void desktop_close_submenu_group(void);
 /* The open popup of this kind must be painted again; for a module that
  * changes another one's state (the cascade lighting its Start menu entry). */
 void desktop_repaint_popup(enum desktop_popup popup);

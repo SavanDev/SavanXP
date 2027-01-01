@@ -300,8 +300,8 @@ class Session(object):
 
         Only what tests the Start menu or Program Manager themselves goes this
         way; every other program is opened by name through the console (run).
-        The menu is mouse only: Programs is clicked open, and the row is found
-        by its text in the cascade.
+        The menu is mouse only: Programs opens the group list, System opens its
+        level-2 cascade, and Program Manager is found by its text there.
         """
         if self.progman_open:
             return
@@ -313,15 +313,22 @@ class Session(object):
         self.qmp.click()
         time.sleep(STARTMENU_CASCADE_WAIT)
         image = self.shot("menu-for-progman-programs")
-        origin = find_in_submenu(image, "Program Manager")
+        system_group = find_in_submenu(image, "System")
+        if system_group is None:
+            raise Failure("the Programs cascade does not list System")
+        self.qmp.move_to(system_group[0] + 20, system_group[1] + 6)
+        self.qmp.click()
+        time.sleep(STARTMENU_CASCADE_WAIT)
+        image = self.shot("menu-for-progman-system")
+        origin = find_in_submenu2(image, "Program Manager")
         if origin is None:
             # A cascade taller than the screen scrolls: the wheel takes it to
-            # its end (System, where Program Manager lives, is the last group).
-            self.qmp.move_to(SUBMENU_X + 60, (image.size[1] - TASKBAR_HEIGHT) // 2)
+            # its end.
+            self.qmp.move_to(SUBMENU_X + 200, (image.size[1] - TASKBAR_HEIGHT) // 2)
             self.qmp.wheel(-30)
             time.sleep(1.5)
             image = self.shot("menu-progman-scrolled")
-            origin = find_in_submenu(image, "Program Manager")
+            origin = find_in_submenu2(image, "Program Manager")
         if origin is None:
             raise Failure("the Start menu does not list Program Manager")
         self.qmp.move_to(origin[0] + 20, origin[1] + 6)
@@ -630,14 +637,25 @@ def startmenu_footer_point(image, action):
 
 
 def submenu_box(image):
-    """Where the cascade can be: right of the menu, anywhere above the taskbar."""
+    """Where the level-1 cascade can be: right of the menu, above the taskbar."""
     width, height = image.size
     return (SUBMENU_X, 0, min(width, SUBMENU_X + SUBMENU_MAX_WIDTH), height - TASKBAR_HEIGHT)
 
 
+def submenu_level2_box(image):
+    """Where the level-2 cascade can be: right of level 1, above the taskbar."""
+    width, height = image.size
+    return (SUBMENU_X + 120, 0, min(width, SUBMENU_X + SUBMENU_MAX_WIDTH * 2), height - TASKBAR_HEIGHT)
+
+
 def find_in_submenu(image, text):
-    """The origin of `text` drawn in the cascade, black on the menu's face, or None."""
+    """The origin of `text` drawn in the level-1 cascade, black on face, or None."""
     return find_text(image, submenu_box(image), text, TEXT, FACE, solid_only=True)[0]
+
+
+def find_in_submenu2(image, text):
+    """The origin of `text` drawn in the level-2 cascade, black on face, or None."""
+    return find_text(image, submenu_level2_box(image), text, TEXT, FACE, solid_only=True)[0]
 
 
 def expect_pixel(image, x, y, colour, label):
@@ -3783,50 +3801,73 @@ def scenario_startmenu(s):
     image = wait_menu_open(s)
     mx, my, mw, mh = startmenu_rect(image)
     expect_pixel(image, mx + 2 + STARTMENU_STRIP_WIDTH + 2, my + 4, FACE, "menu abierto: contenido en cara")
-    # A click on Programs opens its cascade at once; Calculator is found there
-    # by its text and launched.
+    # A click on Programs opens its level-1 group cascade at once.
     s.qmp.move_to(*startmenu_entry_point(image, STARTMENU_PROGRAMS))
     s.qmp.click()
     time.sleep(STARTMENU_CASCADE_WAIT)
     programs = s.shot("menu-programs")
-    calc = find_in_submenu(programs, "Calculator")
-    if calc is None:
-        raise Failure("the Programs cascade does not list Calculator")
+    acc = find_in_submenu(programs, "Accessories")
+    if acc is None:
+        raise Failure("the Programs cascade does not list Accessories")
+    if find_in_submenu(programs, "Display Properties") is not None:
+        raise Failure("the Programs cascade lists Settings items")
     check_submenu_arrows(s, programs)
-    s.qmp.move_to(SUBMENU_X + 8, calc[1] + 6)
-    time.sleep(0.5)
-    calc = find_in_submenu(s.shot("menu-programs-hover"), "Calculator") or calc
+    # Resting on Accessories opens its level-2 cascade after the hover delay.
+    s.qmp.move_to(acc[0] + 12, acc[1] + 6)
+    time.sleep(STARTMENU_CASCADE_WAIT)
+    acc_open = s.shot("menu-programs-accessories")
+    calc = find_in_submenu2(acc_open, "Calculator")
+    if calc is None:
+        raise Failure("resting on Accessories did not open its level-2 cascade with Calculator")
+    # Resting on System swaps the level-2 cascade after the hover delay.
+    system_group = find_in_submenu(acc_open, "System")
+    if system_group is None:
+        raise Failure("the Programs cascade does not list System")
+    s.qmp.move_to(system_group[0] + 12, system_group[1] + 6)
+    time.sleep(STARTMENU_CASCADE_WAIT)
+    sys_open = s.shot("menu-programs-system")
+    if find_in_submenu2(sys_open, "Task Manager") is None and find_in_submenu2(sys_open, "Program Manager") is None:
+        raise Failure("resting on System did not open its level-2 cascade")
+    if find_in_submenu2(sys_open, "Calculator") is not None:
+        raise Failure("resting on System left Calculator in the level-2 cascade")
+    # Click Accessories to switch back immediately, then launch Calculator.
+    s.qmp.move_to(acc[0] + 12, acc[1] + 6)
+    s.qmp.click()
+    time.sleep(STARTMENU_CASCADE_WAIT)
+    acc_again = s.shot("menu-programs-accessories-click")
+    calc = find_in_submenu2(acc_again, "Calculator")
+    if calc is None:
+        raise Failure("clicking Accessories did not reopen its level-2 cascade with Calculator")
     s.qmp.move_to(calc[0] + 20, calc[1] + 6)
     s.qmp.click()
     time.sleep(3.0)
     launched = s.shot("menu-lanzo")
     mlx, mly, mlw, mlh = startmenu_rect(launched)
     if launched.getpixel((mlx + 2 + STARTMENU_STRIP_WIDTH + 2, mly + 4)) == FACE:
-        raise Failure("el menu sigue abierto tras clickear Calculator: el launch no salio")
-    # La app tarda en presentar bajo TCG; la captura es para mirar, no afirma.
+        raise Failure("the menu stayed open after clicking Calculator: the launch failed")
+    # The app takes a while to present under TCG; this shot is for looking.
     time.sleep(9.0)
     s.shot("calc-desde-menu")
-    # Reabrir tras un launch prueba que el menu relanza limpio despues de
-    # haber salido (el toggle con el menu vivo lo cierra, como arriba).
+    # Reopening after a launch verifies the menu restarts cleanly.
     x, y = start_button_center(launched)
     s.qmp.move_to(x, y)
     s.qmp.click()
     reopened = wait_menu_open(s, "menu-reabierto")
     rx, ry, rw, rh = startmenu_rect(reopened)
-    expect_pixel(reopened, rx + 2 + STARTMENU_STRIP_WIDTH + 2, ry + 4, FACE, "menu reabierto: contenido en cara")
+    expect_pixel(reopened, rx + 2 + STARTMENU_STRIP_WIDTH + 2, ry + 4, FACE, "menu reopened: content in face")
     # Resting on Settings opens its cascade after the delay, with no click;
-    # resting on Programs then swaps it.
+    # resting on Programs then swaps it back to the group list.
     s.qmp.move_to(*startmenu_entry_point(reopened, STARTMENU_SETTINGS))
     time.sleep(STARTMENU_CASCADE_WAIT)
     settings = s.shot("menu-settings")
     if find_in_submenu(settings, "Display Properties") is None:
         raise Failure("resting on Settings did not open its cascade with Display Properties")
-    if find_in_submenu(settings, "Calculator") is not None:
-        raise Failure("the Settings cascade lists programs")
+    if find_in_submenu(settings, "Accessories") is not None:
+        raise Failure("the Settings cascade lists Programs groups")
     s.qmp.move_to(*startmenu_entry_point(reopened, STARTMENU_PROGRAMS))
     time.sleep(STARTMENU_CASCADE_WAIT)
     swapped = s.shot("menu-settings-to-programs")
-    if find_in_submenu(swapped, "Calculator") is None or find_in_submenu(swapped, "Display Properties") is not None:
+    if find_in_submenu(swapped, "Accessories") is None or find_in_submenu(swapped, "Display Properties") is not None:
         raise Failure("resting on Programs did not replace the Settings cascade")
     # Shut Down... and Restart... close the menu and open the Shut Down dialog,
     # centred, with that option chosen. S/R switch it, Esc and No dismiss it.
@@ -3895,8 +3936,8 @@ def scenario_startmenu(s):
 
 
 def open_programs_cascade(s, stem):
-    """Opens the Start menu and its Programs cascade; the shot and where
-    Calculator is drawn in it."""
+    """Opens the Start menu, Programs (level 1), and Accessories (level 2);
+    returns the shot, where Accessories is drawn, and where Calculator is."""
     x, y = start_button_center(s.shot(stem + "-probe"))
     s.qmp.move_to(x, y)
     s.qmp.click()
@@ -3905,16 +3946,24 @@ def open_programs_cascade(s, stem):
     s.qmp.click()
     time.sleep(STARTMENU_CASCADE_WAIT)
     programs = s.shot(stem + "-programs")
-    calc = find_in_submenu(programs, "Calculator")
+    acc = find_in_submenu(programs, "Accessories")
+    if acc is None:
+        raise Failure("%s: the Programs cascade does not list Accessories" % stem)
+    s.qmp.move_to(acc[0] + 12, acc[1] + 6)
+    s.qmp.click()
+    time.sleep(STARTMENU_CASCADE_WAIT)
+    acc_open = s.shot(stem + "-accessories")
+    calc = find_in_submenu2(acc_open, "Calculator")
     if calc is None:
-        raise Failure("%s: the Programs cascade does not list Calculator" % stem)
-    return programs, calc
+        raise Failure("%s: the Accessories cascade does not list Calculator" % stem)
+    return acc_open, acc, calc
 
 
 def program_context_menu(s, stem):
-    """Right-clicks Calculator in the Programs cascade: its context menu opens
-    at the pointer, over the cascade, which stays open with the row lit."""
-    programs, calc = open_programs_cascade(s, stem)
+    """Right-clicks Calculator in Programs -> Accessories: its context menu
+    opens at the pointer, over both cascades, which stay open with both rows
+    lit."""
+    _, acc, calc = open_programs_cascade(s, stem)
     point = (calc[0] + 20, calc[1] + 6)
     s.qmp.move_to(*point)
     time.sleep(0.5)
@@ -3925,16 +3974,17 @@ def program_context_menu(s, stem):
     box = (max(0, point[0] - 220), 0, min(width, point[0] + 220), height - TASKBAR_HEIGHT)
     for name in ("Open", "Pin to Start Menu", "Send To Desktop"):
         expect_text(image, box, name, TEXT, FACE, "%s: the program's menu offers %s" % (stem, name))
-    # The menu covers the row's text from the pointer on; left of its icon
-    # the row is still in sight, in the selection colour.
-    expect_pixel(image, SUBMENU_X + 3, calc[1] + 6, SELECT,
-                 "%s: the cascade stays open with Calculator lit under its menu" % stem)
+    # Both parent and item rows stay in sight in the selection colour.
+    expect_pixel(image, SUBMENU_X + 3, acc[1] + 6, SELECT,
+                 "%s: level 1 stays open with Accessories lit under the menu" % stem)
+    expect_pixel(image, calc[0] - 26, calc[1] + 6, SELECT,
+                 "%s: level 2 stays open with Calculator lit under its menu" % stem)
     return image, box
 
 
 def scenario_programsmenu(s):
     """The context menu of a program in the Start menu's Programs cascade
-    (docs/desktop/START_MENU.md, "The cascade's context menu").
+    (docs/desktop/START_MENU.md, "A program's context menu").
 
     Send To Desktop makes a shortcut the desktop shows; Pin to Start Menu a
     shortcut the Start menu lists above Programs. Both close the menu.
@@ -3947,8 +3997,8 @@ def scenario_programsmenu(s):
     s.qmp.click()
     time.sleep(2.0)
     desktop = s.shot("send-closed")
-    if find_in_submenu(desktop, "Calculator") is not None:
-        raise Failure("Send To Desktop left the cascade open")
+    if find_in_submenu(desktop, "Accessories") is not None or find_in_submenu2(desktop, "Calculator") is not None:
+        raise Failure("Send To Desktop left the cascades open")
     # The desktop re-reads its folder now and then, which under TCG can take
     # a while: wait for the icon instead of sleeping a fixed time.
     width, height = desktop.size

@@ -21,8 +21,8 @@ lowest one decides. From the top down:
 
 | Limit | Value | Where | What it counts |
 |---|---|---|---|
-| `SAVANXP_WM_MAX_OWNED_WINDOWS` | 4 | `include/abi/savanxp_abi.h` | Owned windows (dialogs, popups) per process, besides its main window |
-| `WINDOWD_DESKTOP_WINDOW_COUNT` | 1 + 4 | `system/windowd/windowd_session.h` | The desktop's windows: background, taskbar, three popups |
+| `SAVANXP_WM_MAX_OWNED_WINDOWS` | 8 | `include/abi/savanxp_abi.h` | Owned windows (dialogs, popups) per process, besides its main window |
+| `WINDOWD_DESKTOP_WINDOW_COUNT` | 1 + 8 | `system/windowd/windowd_session.h` | The desktop's windows: background, taskbar, and up to 8 popups/dialogs |
 | `WINDOWD_MAX_OVERLAY_CLIENTS` | 12 | `system/windowd/windowd_session.h` | **Every** application window, including the applications' owned windows |
 | `SAVANXP_WM_MAX_WINDOWS` | 12 | `include/wm/wm_shell_protocol.h` | Entries in the window list the taskbar and Task Manager read |
 | `SAVANXP_COMPOSITOR_MAX_SURFACES` | 32 | `system/include/compositor_protocol.h` | Surface ids; 0 and 1 are taken, so 30 client surfaces |
@@ -222,9 +222,9 @@ and 6 to 9 are the kernel's.
    may skip the raise and go straight to step 6.
 2. **Compositor**: `SAVANXP_COMPOSITOR_MAX_SURFACES` 64 and
    `SAVANXP_COMPOSITOR_MAX_LAYERS` 96.
-3. **Owned windows**: `SAVANXP_WM_MAX_OWNED_WINDOWS` 8. This is enough for
-   the second cascade level, and it fits even before steps 1 and 2, using the
-   six windows of headroom.
+3. **Owned windows (done)**: `SAVANXP_WM_MAX_OWNED_WINDOWS` raised from 4 to 8,
+   unlocking the Start menu's level-2 cascade and dedicated context-menu window
+   using the existing headroom.
 4. **Application windows**: `WINDOWD_MAX_OVERLAY_CLIENTS` and
    `SAVANXP_WM_MAX_WINDOWS` 24, with shell protocol v6. Raise the selftest's
    expectations with it.

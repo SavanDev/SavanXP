@@ -28,11 +28,11 @@ _Static_assert(
  *                     menu at the pointer, or an icon's question, centred
  *                     (one at a time: they share the id)
  *   id 3  tray popup  network, volume, clock or keyboard layout, bottom right; or
- *                     the Start menu's cascade, or a pinned shortcut's
+ *                     the Start menu's level-1 cascade, or a pinned shortcut's
  *                     context menu over the Start menu
- *   id 4  End Program a program asked to close is not responding (centred);
- *                     or, while no program is, the context menu of a
- *                     program in the cascade, over the cascade
+ *   id 4  submenu 2   the level-2 cascade (a Programs group such as Accessories)
+ *   id 5  context     a program's context menu over the open cascades
+ *   id 6  End Program a program asked to close is not responding (centred)
  *
  * One loop serves all of them. Popups open and close as windows of this
  * process -- no process per click -- and the taskbar knows what is open
@@ -82,6 +82,7 @@ static const struct desktop_popup_ops *const k_popup_ops[DESKTOP_POPUP_COUNT] = 
     &desktop_submenu_ops,
     &desktop_progress_ops,
     &desktop_network_ops,
+    &desktop_submenu_group_ops,
 };
 
 /* The connection: the background is its main window. */
@@ -105,9 +106,11 @@ static unsigned long g_taskbar_retry_ms = 0;
 
 static struct desktop_popup_slot g_start_menu = {DESKTOP_WINDOW_START_MENU, 0, DESKTOP_POPUP_START_MENU, 0, {0}, {{0}, 0}, 0, 0, 0};
 static struct desktop_popup_slot g_tray = {DESKTOP_WINDOW_TRAY_POPUP, 0, DESKTOP_POPUP_VOLUME, 0, {0}, {{0}, 0}, 0, 0, 0};
+static struct desktop_popup_slot g_submenu_group = {DESKTOP_WINDOW_SUBMENU_2, 0, DESKTOP_POPUP_SUBMENU_GROUP, 0, {0}, {{0}, 0}, 0, 0, 0};
+static struct desktop_popup_slot g_context_over = {DESKTOP_WINDOW_CONTEXT_OVER, 0, DESKTOP_POPUP_CONTEXT_MENU, 0, {0}, {{0}, 0}, 0, 0, 0};
 static struct desktop_popup_slot g_hung = {DESKTOP_WINDOW_HUNG_DIALOG, 0, DESKTOP_POPUP_HUNG, 0, {0}, {{0}, 0}, 0, 0, 0};
 /* Every popup slot, for what is done to all of them. */
-static struct desktop_popup_slot *const k_slots[] = {&g_start_menu, &g_tray, &g_hung};
+static struct desktop_popup_slot *const k_slots[] = {&g_start_menu, &g_tray, &g_submenu_group, &g_context_over, &g_hung};
 #define DESKTOP_SLOT_COUNT ((int)(sizeof(k_slots) / sizeof(k_slots[0])))
 /* The window whose "not responding" the user already answered. */
 static uint32_t g_hung_answered = 0;
@@ -171,9 +174,12 @@ static struct desktop_popup_slot *slot_for(enum desktop_popup popup)
     {
         return &g_hung;
     }
-    /* A process has four owned windows (SAVANXP_WM_MAX_OWNED_WINDOWS) and
-     * the desktop uses them all, so the context menu takes the Start menu's
-     * slot: as on Windows, opening either closes the other. */
+    if (popup == DESKTOP_POPUP_SUBMENU_GROUP)
+    {
+        return &g_submenu_group;
+    }
+    /* The Start menu, standalone context menu and shell dialogs share slot 2;
+     * opening one replaces another. */
     if (popup == DESKTOP_POPUP_START_MENU || popup == DESKTOP_POPUP_CONTEXT_MENU || popup == DESKTOP_POPUP_CONFIRM ||
         popup == DESKTOP_POPUP_SHUTDOWN || popup == DESKTOP_POPUP_PROGRESS)
     {
@@ -222,8 +228,10 @@ static void close_slot(struct desktop_popup_slot *slot)
 #define DESKTOP_PLACE_ANCHORED 0
 #define DESKTOP_PLACE_AT_POINT 1
 #define DESKTOP_PLACE_FIT 2
+#define DESKTOP_PLACE_CASCADE 3
 
-static void open_slot_at(struct desktop_popup_slot *slot, enum desktop_popup popup, int at_point, int x, int y)
+static void open_slot_placed(struct desktop_popup_slot *slot, enum desktop_popup popup, int at_point, int x, int y,
+                             int parent_width)
 {
     const struct desktop_popup_ops *ops = k_popup_ops[popup];
     int display_width = (int)g_background.info.width;
@@ -235,7 +243,22 @@ static void open_slot_at(struct desktop_popup_slot *slot, enum desktop_popup pop
     {
         ops->measure(&width, &height);
     }
-    if (at_point == DESKTOP_PLACE_FIT)
+    if (at_point == DESKTOP_PLACE_CASCADE)
+    {
+        int parent_x = x;
+
+        x = parent_x + parent_width - 3;
+        if (x + width > display_width)
+        {
+            int flipped = parent_x - width + 3;
+
+            x = flipped >= 0 ? flipped : display_width - width;
+        }
+        y = y + height > work_height ? work_height - height : y;
+        x = x < 0 ? 0 : x;
+        y = y < 0 ? 0 : y;
+    }
+    else if (at_point == DESKTOP_PLACE_FIT)
     {
         x = x + width > display_width ? display_width - width : x;
         y = y + height > work_height ? work_height - height : y;
@@ -305,6 +328,11 @@ static void open_slot_at(struct desktop_popup_slot *slot, enum desktop_popup pop
     g_taskbar_repaint = 1;
 }
 
+static void open_slot_at(struct desktop_popup_slot *slot, enum desktop_popup popup, int at_point, int x, int y)
+{
+    open_slot_placed(slot, popup, at_point, x, y, 0);
+}
+
 static void close_context_menu(void)
 {
     struct desktop_popup_slot *slot = find_slot(DESKTOP_POPUP_CONTEXT_MENU);
@@ -333,6 +361,8 @@ void desktop_toggle_popup(enum desktop_popup popup)
     int was_this = slot->open && slot->kind == popup;
 
     close_context_menu();
+    close_slot(&g_context_over);
+    close_slot(&g_submenu_group);
     close_slot(slot);
     if (!was_this)
     {
@@ -344,13 +374,15 @@ void desktop_toggle_popup(enum desktop_popup popup)
  * while it runs. */
 void desktop_close_popups(void)
 {
+    close_slot(&g_context_over);
+    close_slot(&g_submenu_group);
+    close_slot(&g_tray);
     if (!(g_start_menu.open &&
           (g_start_menu.kind == DESKTOP_POPUP_CONFIRM || g_start_menu.kind == DESKTOP_POPUP_SHUTDOWN ||
            g_start_menu.kind == DESKTOP_POPUP_PROGRESS)))
     {
         close_slot(&g_start_menu);
     }
-    close_slot(&g_tray);
 }
 
 void desktop_open_popup_at(enum desktop_popup popup, int x, int y)
@@ -366,20 +398,16 @@ void desktop_open_popup_at(enum desktop_popup popup, int x, int y)
 void desktop_open_popup_over_start_menu(enum desktop_popup popup, int x, int y)
 {
     /* The cascade's window: the Start menu keeps its own. */
+    close_slot(&g_context_over);
+    close_slot(&g_submenu_group);
     close_slot(&g_tray);
     open_slot_at(&g_tray, popup, DESKTOP_PLACE_AT_POINT, x, y);
 }
 
 void desktop_open_popup_over_submenu(enum desktop_popup popup, int x, int y)
 {
-    /* End Program's window, which is free while no program is hung; when
-     * one is, the dialog keeps it and the menu takes the cascade's. */
-    if (g_hung.open)
-    {
-        desktop_open_popup_over_start_menu(popup, x, y);
-        return;
-    }
-    open_slot_at(&g_hung, popup, DESKTOP_PLACE_AT_POINT, x, y);
+    close_slot(&g_context_over);
+    open_slot_at(&g_context_over, popup, DESKTOP_PLACE_AT_POINT, x, y);
 }
 
 int desktop_popup_origin(enum desktop_popup popup, int *x, int *y)
@@ -406,15 +434,33 @@ void desktop_reopen_start_menu(void)
 
 void desktop_open_submenu(int x, int y)
 {
+    close_slot(&g_context_over);
+    close_slot(&g_submenu_group);
     close_slot(&g_tray);
     open_slot_at(&g_tray, DESKTOP_POPUP_SUBMENU, DESKTOP_PLACE_FIT, x, y);
 }
 
 void desktop_close_submenu(void)
 {
+    desktop_close_submenu_group();
     if (g_tray.open && g_tray.kind == DESKTOP_POPUP_SUBMENU)
     {
         close_slot(&g_tray);
+    }
+}
+
+void desktop_open_submenu_group(int parent_x, int parent_width, int y)
+{
+    close_slot(&g_context_over);
+    close_slot(&g_submenu_group);
+    open_slot_placed(&g_submenu_group, DESKTOP_POPUP_SUBMENU_GROUP, DESKTOP_PLACE_CASCADE, parent_x, y, parent_width);
+}
+
+void desktop_close_submenu_group(void)
+{
+    if (g_submenu_group.open)
+    {
+        close_slot(&g_submenu_group);
     }
 }
 
@@ -474,11 +520,6 @@ static void service_hung(void)
             close_slot(&g_hung);
         }
         return;
-    }
-    /* A context menu borrowing the window gives it up to the question. */
-    if (g_hung.open && g_hung.kind != DESKTOP_POPUP_HUNG && window_id != g_hung_answered)
-    {
-        close_slot(&g_hung);
     }
     if (g_hung.open && g_hung.kind == DESKTOP_POPUP_HUNG && desktop_hung_target() != window_id)
     {
@@ -1014,6 +1055,8 @@ int main(void)
         service_taskbar();
         service_popup(&g_start_menu);
         service_popup(&g_tray);
+        service_popup(&g_submenu_group);
+        service_popup(&g_context_over);
         service_hung();
         service_popup(&g_hung);
         if (desktop_view_tick())

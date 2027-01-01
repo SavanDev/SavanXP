@@ -9,11 +9,11 @@ mouse only.
 +--+------------------+
 |  | [] Solitaire     |
 |  |------------------|
-|  | [] Programs    > |--+------------------+
-|  | [] Settings    > |  | Accessories      |
-|  |------------------|  | [] Calculator    |
-|  | [] Shut Down...  |  | ...              |
-|  | [] Restart...    |  +------------------+
+|  | [] Programs    > |--+------------------+--+------------------+
+|  | [] Settings    > |  | [] Accessories > |  | [] Calculator    |
+|  |------------------|  | [] Games       > |  | [] Notepad       |
+|  | [] Shut Down...  |  | ...              |  | ...              |
+|  | [] Restart...    |  +------------------+  +------------------+
 +--+------------------+
 ```
 
@@ -21,11 +21,12 @@ mouse only.
 
 - **Shortcuts**, at the top above an etched separator, when there are any
   (see [Shortcuts](#shortcuts)).
-- **Programs ▸**: a cascade with every group of progman's catalog except
-  Settings. Each group appears under a grey header, followed by its items.
+- **Programs ▸**: a level-1 cascade listing every group of progman's catalog
+  except Settings as a folder row with a right arrow. Resting on or clicking a
+  group opens a level-2 cascade beside it with that group's items.
 - **Settings ▸** lists **Screen Capture** alongside the applets in the
-  `Settings` group. Selecting Screen Capture closes both menus and starts a
-  [rectangular capture](SCREEN_CAPTURE.md).
+  `Settings` group directly in level 1. Selecting Screen Capture closes both
+  menus and starts a [rectangular capture](SCREEN_CAPTURE.md).
 - **Shut Down...** and **Restart...**: these open the Shut Down dialog
   (`desktop_shutdown.c`) with that option chosen.
 
@@ -106,57 +107,60 @@ row lit, as Windows XP's All Programs does:
   Files' Send To Desktop names one (`shortcut_send_to_desktop`); the desktop
   shows it at its next look at the folder.
 
-Each choice closes the whole menu. While the context menu is open the cascade
-does not follow the pointer and the Start menu opens no other cascade; a press
-on either only closes the context menu, and Esc closes it as well.
+Each choice closes the whole menu stack. While the context menu is open
+neither cascade follows the pointer and the Start menu opens no other cascade;
+a press on any of them only closes the context menu, and Esc closes it as well.
 
-The cascade keeps its window, so the context menu takes End Program's (id 4)
-while no program is hung. When one is, the dialog keeps that window and the
-context menu takes the cascade's, which the right click then closes; a
-program that becomes hung while the menu is open takes the window back.
+The context menu opens in its own dedicated window (`DESKTOP_WINDOW_CONTEXT_OVER`,
+id 5), stacked above both cascade levels without borrowing End Program's window.
 
-## One level of cascade
+## Two levels of cascade
 
-Programs keeps the groups as headers inside one cascade instead of opening
-Programs ▸ Accessories ▸ Calculator. That is a deliberate limit, not an
-omission. Each cascade level is one more popup window. A process has
-`SAVANXP_WM_MAX_OWNED_WINDOWS` (4) owned windows, and the desktop already
-uses all of them:
+Programs opens a folder list at level 1 (`Programs ▸ Accessories ▸ Calculator`),
+which requires one more popup window on top of the Start menu and the level-1
+cascade. `SAVANXP_WM_MAX_OWNED_WINDOWS` is raised to 8
+([SYSTEM_LIMITS_ROADMAP.md](../roadmaps/open/SYSTEM_LIMITS_ROADMAP.md)), giving
+the desktop its own window id for each layer (higher ids stack above lower ones):
 
 | Id | Window |
 |---|---|
 | 1 | Taskbar |
-| 2 | Start menu, context menu, or a shell dialog |
-| 3 | Tray popups, the Start menu's cascade, or a pinned shortcut's context menu |
-| 4 | End Program (not responding), or a program's context menu over the cascade |
+| 2 | Start menu, standalone context menu, or a shell dialog |
+| 3 | Tray popups, the level-1 cascade (`Programs`/`Settings`), or a pinned shortcut's context menu |
+| 4 | The level-2 cascade (a `Programs` group such as `Accessories`) |
+| 5 | A program's context menu over an open cascade |
+| 6 | End Program (not responding) |
 
-The cascade borrows id 3 because a tray popup is never needed while the Start
-menu is open. If one is opened anyway, it replaces the cascade. A second
-level needs a fifth window. The limits under that number, and the order in
-which to raise them, are in
-[SYSTEM_LIMITS_ROADMAP.md](../roadmaps/open/SYSTEM_LIMITS_ROADMAP.md).
+The level-1 cascade still borrows id 3 because a tray popup is never needed
+while the Start menu is open; if one is opened anyway, it closes both cascade
+levels and the context menu over them.
 
 ## How the cascade behaves
 
-These rules follow Windows 95:
+These rules follow Windows 95 and Windows XP:
 
-- Resting the pointer on an entry for 400 ms (`STARTMENU_CASCADE_DELAY_MS`,
+- Resting the pointer on an entry (`Programs`, `Settings`, or a group row in
+  level 1) for 400 ms (`STARTMENU_CASCADE_DELAY_MS` / `SUBMENU_CASCADE_DELAY_MS`,
   Windows' default menu show delay) opens its cascade. A click opens it at
   once.
-- Resting on the other entry switches the cascade after the same delay, and
-  resting on the footer closes it. The delay is what lets a pointer cross a
-  row on its way into the open cascade without swapping it.
-- While the pointer is in the cascade, its entry stays lit. Moving onto the
-  cascade cancels any pending switch.
-- Leaving for the background or the taskbar keeps the cascade open.
-- The cascade opens at the menu's right edge, overlapping it by 3 px, with its
-  first row level with the entry. It is sized to its content, as wide as the
-  longest name. When it does not fit, it moves up only until it does, so a
-  long Programs cascade ends on the taskbar.
+- Resting on another entry switches the cascade after the same delay, and
+  resting on the footer closes level 1 (and level 2 with it). The delay lets a
+  pointer cross a row on its way into an open cascade without swapping it.
+- While the pointer is in a cascade, its parent row stays lit in every open
+  level behind it. Moving onto a child cancels any pending switch on its
+  parent, and returning to a parent clears stale hover and arrow-scroll state
+  on its children.
+- Leaving for the background or the taskbar keeps the open cascades up.
+- Each cascade opens at its parent's right edge, overlapping it by 3 px, with
+  its first row level with the entry. If a level-2 cascade would run past the
+  right edge of the display, it flips to open at its parent's left edge
+  (overlapping by 3 px). Each cascade is sized to its content, as wide as the
+  longest name. When it does not fit vertically, it moves up only until it
+  does, ending on the taskbar.
 - A cascade taller than the work area fills it and scrolls, by the wheel or by
   resting on its arrow strips.
-- Launching a program closes the menu and its cascade. So do a press outside
-  them, the Start button, and Ctrl+Esc.
+- Launching a program closes the menu and all open cascades. So do a press
+  outside them, the Start button, and Ctrl+Esc.
 
 A press on the cascade is a press on the desktop's own process, so `windowd`
 dismisses neither popup for it (`dismiss_popups_for_press` skips the
@@ -176,18 +180,22 @@ grows. A future visual setting can turn the switch off.
 
 `tools/shoot.sh --scenario startmenu` checks the following:
 
-- Clicking Programs opens the cascade with Calculator in it, and Calculator
-  launches from it.
+- Clicking Programs opens its level-1 group cascade (`Accessories`, `System`,
+  and so on, with no Settings items).
+- Resting on Accessories opens its level-2 cascade with Calculator; resting on
+  System swaps level 2; clicking Accessories reopens it immediately and
+  Calculator launches from it.
 - Resting on Settings opens its cascade, which lists Display Properties and
-  no programs.
+  no Programs groups.
 - Resting on Programs replaces the Settings cascade.
-- The arrow strips are checked when the Programs cascade overflows.
+- The arrow strips are checked when the level-1 cascade overflows.
 - Both footer rows open the Shut Down dialog.
 
 `tools/shoot.sh --scenario programsmenu` right-clicks Calculator in
-Programs, checks the context menu's three items and the row still lit behind
-it, sends it to the desktop and looks for its icon there, then pins it and
-looks for it above Programs.
+`Programs ▸ Accessories`, checks the context menu's three items and that both
+`Accessories` (level 1) and `Calculator` (level 2) stay lit behind it, sends
+it to the desktop and looks for its icon there, then pins it and looks for it
+above Programs.
 
 The shortcuts' section has no shot of its own: the build's only default
 needs the user's `sol.exe`. `pe-icon-test` checks the icon and version

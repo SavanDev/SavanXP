@@ -707,6 +707,7 @@ static uint32_t startmenu_pointer(struct desktop_surface *gfx, const struct sava
         }
         return DESKTOP_ACTION_NONE;
     }
+    desktop_submenu_parent_entered();
     if (entry != g_hot_entry || footer != g_hot_footer || shortcut != g_hot_shortcut)
     {
         g_hot_entry = entry;

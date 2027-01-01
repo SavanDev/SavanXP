@@ -275,9 +275,9 @@ changelog entry. See the rules in [`AGENTS.md`](../AGENTS.md).
   metrics as Windows reports them, the glyph cache, face matching and
   substitutes, where font files live, and the Win32 path through `winhost`.
 - [`SCREEN_CAPTURE.md`](desktop/SCREEN_CAPTURE.md) — capture the whole desktop or a rectangle and save it as BMP.
-- [`START_MENU.md`](desktop/START_MENU.md) — the Start menu: Programs and Settings
-  cascades from progman's catalog, the cascade's timing and placement, why it is one
-  level deep, the banner and its edition switch.
+- [`START_MENU.md`](desktop/START_MENU.md) — the Start menu: the two-level
+  Programs cascade and Settings cascade from progman's catalog, timing and
+  placement, popup window ids, the banner and its edition switch.
 - [`DESKTOP_ICONS.md`](desktop/DESKTOP_ICONS.md) — desktop icons, shortcuts and
   context menus: the Desktop folder, the `.sxlnk` format and what "open"
   means, the icon grid and its keyboard, the desktop's focus in `windowd`,

@@ -171,6 +171,11 @@ changes not released yet; each released version has its own file in
 
 ### Changed
 
+- **The Start menu's `Programs` entry now cascades two levels (`Programs ▸ <Group> ▸ <Program>`):**
+  groups appear as folder rows with arrows that open a level-2 cascade on hover (400 ms) or click, flipping left when
+  near the screen edge, and `SAVANXP_WM_MAX_OWNED_WINDOWS` rises from 4 to 8 so each layer and cascade context menu has
+  its own window id. See [`START_MENU.md`](docs/desktop/START_MENU.md) and [`SYSTEM_LIMITS_ROADMAP.md`](docs/roadmaps/open/SYSTEM_LIMITS_ROADMAP.md).
+
 - **Stage 1 CI (`.github/workflows/ci.yml`) adds `net-smoke`, `udp-smoke`, `power-smoke`, `sxfs3-smoke`,
   `win32-hello`, and `linux-hello`:** covers networking, power-off/writeback, SxFS v3, Win32, and Linux on every push
   (~8m 35s added under TCG).

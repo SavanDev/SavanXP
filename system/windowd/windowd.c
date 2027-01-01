@@ -5316,11 +5316,22 @@ static int windowd_desktop_selftest(struct windowd_session *session, int app_slo
         deadline = uptime_ms() + WINDOWD_SELFTEST_START_DEADLINE_MS;
         while (uptime_ms() < deadline)
         {
-            const struct windowd_client *candidate = &session->desktop_windows[4];
+            const struct windowd_client *candidate = 0;
 
             selftest_service_overlays(session, &dirty);
             (void)reap_dead_clients(session, &dirty);
-            dialog = (candidate->pid > 0 && candidate->started) ? candidate : 0;
+            for (int i = 1; i < WINDOWD_DESKTOP_WINDOW_COUNT; ++i)
+            {
+                const struct windowd_client *window = &session->desktop_windows[i];
+
+                if (window->pid > 0 && window->started && window->role == WINDOWD_ROLE_POPUP &&
+                    (window->role_flags & SAVANXP_WM_POPUP_DISMISS_ON_OUTSIDE) == 0u)
+                {
+                    candidate = window;
+                    break;
+                }
+            }
+            dialog = candidate;
             if (hung->pid != hung_pid || (hung->not_responding && dialog != 0))
             {
                 break;
@@ -5358,7 +5369,7 @@ static int windowd_desktop_selftest(struct windowd_session *session, int app_slo
             (void)route_pointer(dialog, click_x, click_y, 0, 0);
         }
         deadline = uptime_ms() + WINDOWD_SELFTEST_START_DEADLINE_MS;
-        while ((hung->pid == hung_pid || session->desktop_windows[4].pid > 0) && uptime_ms() < deadline)
+        while ((hung->pid == hung_pid || dialog->pid > 0) && uptime_ms() < deadline)
         {
             selftest_service_overlays(session, &dirty);
             (void)reap_dead_clients(session, &dirty);
@@ -5366,7 +5377,7 @@ static int windowd_desktop_selftest(struct windowd_session *session, int app_slo
         }
         session->hung_close_ms = saved_hung_ms;
         windowd_dirty_rect_reset(&dirty);
-        if (hung->pid == hung_pid || session->desktop_windows[4].pid > 0)
+        if (hung->pid == hung_pid || dialog->pid > 0)
         {
             puts_fd(2, "DESKTOP SMOKE FAIL hung: End Now did not end the program and close the dialog\n");
             return 1;
@@ -5624,6 +5635,33 @@ static int windowd_owned_window_selftest(struct windowd_session *session, struct
     if (owned_window_slot(session, owner_slot, 3u) >= 0 || session->active_overlay_slot != owner_slot)
     {
         puts_fd(2, "DESKTOP SMOKE FAIL owned: closing the modeless window did not give the owner back the focus\n");
+        return 1;
+    }
+
+    /* Verify the raised owned-window id limit (SAVANXP_WM_MAX_OWNED_WINDOWS):
+     * the highest id opens and closes cleanly, and one past it is refused. */
+    memset(&request, 0, sizeof(request));
+    request.action = SAVANXP_WM_WINDOW_ACTION_OPEN;
+    request.window_id = SAVANXP_WM_MAX_OWNED_WINDOWS;
+    request.width = 120u;
+    request.height = 60u;
+    memcpy(request.title, "MaxId", sizeof("MaxId"));
+    if (open_owned_window(session, dirty, owner_slot, &request) != 0 ||
+        owned_window_slot(session, owner_slot, SAVANXP_WM_MAX_OWNED_WINDOWS) < 0)
+    {
+        printf("DESKTOP SMOKE FAIL owned: window_id=%u did not open\n", (unsigned)SAVANXP_WM_MAX_OWNED_WINDOWS);
+        return 1;
+    }
+    close_owned_window(session, dirty, owner_slot, SAVANXP_WM_MAX_OWNED_WINDOWS);
+    if (owned_window_slot(session, owner_slot, SAVANXP_WM_MAX_OWNED_WINDOWS) >= 0)
+    {
+        printf("DESKTOP SMOKE FAIL owned: window_id=%u did not close\n", (unsigned)SAVANXP_WM_MAX_OWNED_WINDOWS);
+        return 1;
+    }
+    request.window_id = SAVANXP_WM_MAX_OWNED_WINDOWS + 1u;
+    if (open_owned_window(session, dirty, owner_slot, &request) == 0)
+    {
+        printf("DESKTOP SMOKE FAIL owned: window_id=%u was accepted\n", (unsigned)(SAVANXP_WM_MAX_OWNED_WINDOWS + 1u));
         return 1;
     }
 

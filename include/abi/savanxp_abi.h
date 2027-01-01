@@ -1483,15 +1483,15 @@ enum savanxp_input_event_type {
  * itself and they connect on their own.
  */
 /*
- * Ventanas con dueno (docs/desktop/OWNED_WINDOWS.md). Un proceso tiene UNA conexion con
- * el WM -- estos canales -- y puede tener varias ventanas: la principal (id 0) y
- * hasta SAVANXP_WM_MAX_OWNED_WINDOWS con dueno, cuyo id elige el cliente. Crear
- * una es un pedido por el header de la PRINCIPAL; su superficie llega como
- * handle de seccion por la cola de handles del pipe de eventos
- * (SAVANXP_SYS_PIPE_SEND_HANDLE), y sus eventos por el mismo pipe con su id en
- * savanxp_wm_event.window_id.
+ * Owned windows (docs/desktop/OWNED_WINDOWS.md). A process has ONE connection
+ * with the WM -- these channels -- and may own several windows: the main one
+ * (id 0) and up to SAVANXP_WM_MAX_OWNED_WINDOWS owned windows, whose id is
+ * chosen by the client. Creating one is a request through the MAIN window's
+ * header; its surface arrives as a section handle on the event pipe's handle
+ * queue (SAVANXP_SYS_PIPE_SEND_HANDLE), and its events arrive on the same pipe
+ * with its id in savanxp_wm_event.window_id.
  */
-#define SAVANXP_WM_MAX_OWNED_WINDOWS 4u
+#define SAVANXP_WM_MAX_OWNED_WINDOWS 8u
 #define SAVANXP_WM_WINDOW_TITLE_CAPACITY 64u
 
 enum savanxp_wm_window_action {
