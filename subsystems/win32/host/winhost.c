@@ -614,6 +614,75 @@ static void fs_list_close(void *context, long list) {
     (void)sxn_close(list);
 }
 
+static int fs_set_writable(void *context, const char *path, int writable) {
+    (void)context;
+    struct sxn_file_info raw;
+    const long result = sxn_query_path(path, &raw);
+    if (result != 0) {
+        return fs_status(result);
+    }
+    if (raw.type == SXN_FILE_TYPE_DIRECTORY) {
+        return SXW_FS_OK;
+    }
+    const long handle = sxn_open_file(path, SXN_FILE_READ);
+    if (handle < 0) {
+        return fs_status(handle);
+    }
+    const unsigned mode = writable ? (raw.mode | 0200u) : (raw.mode & ~0222u);
+    const long set_res = sxn_set_file_mode(handle, mode & 07777u);
+    (void)sxn_close(handle);
+    return set_res == 0 ? SXW_FS_OK : fs_status(set_res);
+}
+
+static size_t mount_prefix_len(const char *mount, const char *path) {
+    size_t n = 0;
+    while (mount[n] != 0) {
+        if (path[n] != mount[n]) {
+            return 0;
+        }
+        ++n;
+    }
+    if (n == 0) {
+        return 0;
+    }
+    if (mount[n - 1] == '/') {
+        return n;
+    }
+    if (path[n] == 0 || path[n] == '/') {
+        return n;
+    }
+    return 0;
+}
+
+static int fs_space(void *context, const char *path, uint64_t *avail, uint64_t *total, uint64_t *free_bytes) {
+    (void)context;
+    struct sxn_storage_device dev;
+    size_t best_len = 0;
+    uint64_t best_total = 0;
+    uint64_t best_free = 0;
+    for (unsigned long i = 0; i < 64ul; ++i) {
+        if (sxn_storage_snapshot(i, &dev) <= 0) {
+            break;
+        }
+        if (dev.mount_point[0] == 0 || dev.total_bytes == 0u) {
+            continue;
+        }
+        const size_t plen = mount_prefix_len(dev.mount_point, path);
+        if (plen > best_len) {
+            best_len = plen;
+            best_total = dev.total_bytes;
+            best_free = dev.free_bytes;
+        }
+    }
+    if (best_len == 0) {
+        return SXW_FS_NOT_FOUND;
+    }
+    *avail = best_free;
+    *total = best_total;
+    *free_bytes = best_free;
+    return SXW_FS_OK;
+}
+
 static const sxw_file_platform g_file_platform = {
     .stat = fs_stat,
     .open = fs_open,
@@ -630,6 +699,8 @@ static const sxw_file_platform g_file_platform = {
     .list_open = fs_list_open,
     .list_next = fs_list_next,
     .list_close = fs_list_close,
+    .set_writable = fs_set_writable,
+    .space = fs_space,
 };
 
 /* ---- Windows and input ---------------------------------------------------- */

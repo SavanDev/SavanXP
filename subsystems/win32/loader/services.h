@@ -117,6 +117,9 @@ typedef struct sxw_file_platform {
     int (*list_open)(void *context, const char *path, long *list);
     int (*list_next)(void *context, long list, char *name, sxw_host_info *info);
     void (*list_close)(void *context, long list);
+    /* WF4: optional writable bit (files) and volume space queries. */
+    int (*set_writable)(void *context, const char *path, int writable);
+    int (*space)(void *context, const char *path, uint64_t *avail, uint64_t *total, uint64_t *free_bytes);
 } sxw_file_platform;
 
 /* ---- The clipboard (WP5) -------------------------------------------------- */

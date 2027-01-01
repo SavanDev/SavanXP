@@ -89,6 +89,10 @@ uint32_t sxw_reg_query(const sxw_registry *reg, uint32_t hkey, const char *name,
                        uint8_t *data, uint32_t capacity, uint32_t *size_out);
 uint32_t sxw_reg_set(sxw_registry *reg, uint32_t hkey, const char *name, uint32_t type,
                      const uint8_t *data, uint32_t size);
+/* Enumerates immediate child subkey names (UTF-8, NUL-terminated). Returns
+ * SXW_ERROR_NO_MORE_ITEMS past the last, or SXW_ERROR_MORE_DATA if capacity
+ * is too small. */
+uint32_t sxw_reg_enum_key(const sxw_registry *reg, uint32_t hkey, uint32_t index, char *name, uint32_t capacity);
 
 #ifdef __cplusplus
 }

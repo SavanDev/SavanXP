@@ -887,28 +887,40 @@ static int ini_append_name(const WCHAR *name, u32 length, LPWSTR out, DWORD nSiz
     return 1;
 }
 
-/* Loads an .ini file into a newly allocated UTF-16 buffer (length in units). */
-static WCHAR *ini_load_file(LPCWSTR lpFileName, u32 *out_len) {
-    *out_len = 0;
+static int ini_resolve_path(LPCWSTR lpFileName, WCHAR *path_buf, u32 room, LPCWSTR *out_path) {
     if (lpFileName == NULL || lpFileName[0] == 0) {
         return 0;
     }
+    if (ini_has_slash(lpFileName)) {
+        *out_path = lpFileName;
+        return 1;
+    }
+    static const WCHAR prefix[] = L"C:\\WINDOWS\\";
+    u32 plen = 11u;
+    u32 flen = wide_length(lpFileName);
+    if (plen + flen >= room) {
+        return 0;
+    }
+    for (u32 i = 0; i < plen; ++i) {
+        path_buf[i] = prefix[i];
+    }
+    for (u32 i = 0; i <= flen; ++i) {
+        path_buf[plen + i] = lpFileName[i];
+    }
+    *out_path = path_buf;
+    return 1;
+}
+
+/* Loads an .ini file into a newly allocated UTF-16 buffer (length in units). */
+static WCHAR *ini_load_file_ex(LPCWSTR lpFileName, u32 *out_len, int *out_utf16) {
+    *out_len = 0;
+    if (out_utf16 != 0) {
+        *out_utf16 = 0;
+    }
     WCHAR path_buf[520];
-    LPCWSTR path = lpFileName;
-    if (!ini_has_slash(lpFileName)) {
-        static const WCHAR prefix[] = L"C:\\WINDOWS\\";
-        u32 plen = 11u;
-        u32 flen = wide_length(lpFileName);
-        if (plen + flen >= sizeof(path_buf) / sizeof(path_buf[0])) {
-            return 0;
-        }
-        for (u32 i = 0; i < plen; ++i) {
-            path_buf[i] = prefix[i];
-        }
-        for (u32 i = 0; i <= flen; ++i) {
-            path_buf[plen + i] = lpFileName[i];
-        }
-        path = path_buf;
+    LPCWSTR path = NULL;
+    if (!ini_resolve_path(lpFileName, path_buf, sizeof(path_buf) / sizeof(path_buf[0]), &path)) {
+        return 0;
     }
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
@@ -955,6 +967,9 @@ static WCHAR *ini_load_file(LPCWSTR lpFileName, u32 *out_len) {
         wbuf[units] = 0;
         SxwHeapFree(raw);
         *out_len = units;
+        if (out_utf16 != 0) {
+            *out_utf16 = 1;
+        }
         return wbuf;
     }
     WCHAR *wbuf = SxwHeapAllocate((total + 1u) * 2u, 0);
@@ -969,6 +984,10 @@ static WCHAR *ini_load_file(LPCWSTR lpFileName, u32 *out_len) {
     SxwHeapFree(raw);
     *out_len = total;
     return wbuf;
+}
+
+static WCHAR *ini_load_file(LPCWSTR lpFileName, u32 *out_len) {
+    return ini_load_file_ex(lpFileName, out_len, 0);
 }
 
 DWORD WINAPI GetPrivateProfileStringW(LPCWSTR lpAppName, LPCWSTR lpKeyName, LPCWSTR lpDefault,
@@ -1145,4 +1164,412 @@ UINT WINAPI GetPrivateProfileIntW(LPCWSTR lpAppName, LPCWSTR lpKeyName, INT nDef
         return (UINT)nDefault;
     }
     return negative ? (UINT)(-(int)value) : value;
+}
+
+static int ini_write_all(LPCWSTR lpFileName, const WCHAR *text, u32 len, int utf16) {
+    WCHAR path_buf[520];
+    LPCWSTR path = NULL;
+    if (!ini_resolve_path(lpFileName, path_buf, sizeof(path_buf) / sizeof(path_buf[0]), &path)) {
+        return 0;
+    }
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    int ok = 1;
+    DWORD written = 0;
+    if (utf16) {
+        const u8 bom[2] = {0xffu, 0xfeu};
+        if (!WriteFile(h, bom, 2u, &written, NULL) || written != 2u) {
+            ok = 0;
+        }
+        if (ok && len > 0u) {
+            const DWORD bytes = len * 2u;
+            if (!WriteFile(h, text, bytes, &written, NULL) || written != bytes) {
+                ok = 0;
+            }
+        }
+    } else if (len > 0u) {
+        u8 *raw = SxwHeapAllocate(len, 0);
+        if (raw == 0) {
+            ok = 0;
+        } else {
+            for (u32 i = 0; i < len; ++i) {
+                raw[i] = sxw_wide_to_ansi(text[i]);
+            }
+            if (!WriteFile(h, raw, len, &written, NULL) || written != len) {
+                ok = 0;
+            }
+            SxwHeapFree(raw);
+        }
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+static void wbuf_append(WCHAR *dst, u32 *pos, const WCHAR *src, u32 len) {
+    for (u32 i = 0; i < len; ++i) {
+        dst[(*pos)++] = src[i];
+    }
+}
+
+BOOL WINAPI WritePrivateProfileStringW(LPCWSTR lpAppName, LPCWSTR lpKeyName, LPCWSTR lpString,
+                                      LPCWSTR lpFileName) {
+    if (lpAppName == NULL && lpKeyName == NULL && lpString == NULL) {
+        return TRUE;
+    }
+    if (lpFileName == NULL || lpFileName[0] == 0) {
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return FALSE;
+    }
+    u32 text_len = 0;
+    int utf16 = 0;
+    WCHAR *text = ini_load_file_ex(lpFileName, &text_len, &utf16);
+    if (lpAppName == NULL) {
+        if (text != 0) {
+            SxwHeapFree(text);
+        }
+        return TRUE;
+    }
+    const u32 app_len = wide_length(lpAppName);
+    const u32 key_len = lpKeyName != NULL ? wide_length(lpKeyName) : 0u;
+    const u32 val_len = lpString != NULL ? wide_length(lpString) : 0u;
+    const u32 extra = app_len + key_len + val_len + 16u;
+    WCHAR *out = SxwHeapAllocate((text_len + extra) * 2u, 0);
+    if (out == 0) {
+        if (text != 0) {
+            SxwHeapFree(text);
+        }
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    u32 pos = 0;
+    int in_section = 0;
+    int section_found = 0;
+    int key_handled = 0;
+    u32 i = 0;
+    while (i < text_len) {
+        const u32 raw_start = i;
+        while (i < text_len && text[i] != '\r' && text[i] != '\n') {
+            ++i;
+        }
+        const u32 content_end = i;
+        if (i < text_len && text[i] == '\r') {
+            ++i;
+        }
+        if (i < text_len && text[i] == '\n') {
+            ++i;
+        }
+        const u32 raw_end = i;
+        u32 ls = raw_start;
+        u32 le = content_end;
+        while (ls < le && ini_is_space(text[ls])) {
+            ++ls;
+        }
+        while (le > ls && ini_is_space(text[le - 1u])) {
+            --le;
+        }
+        int is_header = 0;
+        if (ls < le && text[ls] == '[') {
+            u32 ns = ls + 1u;
+            u32 ne = ns;
+            while (ne < le && text[ne] != ']') {
+                ++ne;
+            }
+            if (ne < le) {
+                is_header = 1;
+                while (ns < ne && ini_is_space(text[ns])) {
+                    ++ns;
+                }
+                while (ne > ns && ini_is_space(text[ne - 1u])) {
+                    --ne;
+                }
+                if (in_section && lpKeyName != NULL && lpString != NULL && !key_handled) {
+                    wbuf_append(out, &pos, lpKeyName, key_len);
+                    out[pos++] = '=';
+                    wbuf_append(out, &pos, lpString, val_len);
+                    out[pos++] = '\r';
+                    out[pos++] = '\n';
+                    key_handled = 1;
+                }
+                in_section = ini_equal(text + ns, ne - ns, lpAppName);
+                if (in_section) {
+                    section_found = 1;
+                    if (lpKeyName == NULL) {
+                        continue; /* delete entire section */
+                    }
+                }
+            }
+        }
+        if (in_section) {
+            if (lpKeyName == NULL) {
+                continue;
+            }
+            if (!is_header && ls < le && text[ls] != ';') {
+                u32 eq = ls;
+                while (eq < le && text[eq] != '=') {
+                    ++eq;
+                }
+                if (eq < le) {
+                    u32 ke = eq;
+                    while (ke > ls && ini_is_space(text[ke - 1u])) {
+                        --ke;
+                    }
+                    if (ini_equal(text + ls, ke - ls, lpKeyName)) {
+                        key_handled = 1;
+                        if (lpString == NULL) {
+                            continue; /* delete key */
+                        }
+                        wbuf_append(out, &pos, lpKeyName, key_len);
+                        out[pos++] = '=';
+                        wbuf_append(out, &pos, lpString, val_len);
+                        out[pos++] = '\r';
+                        out[pos++] = '\n';
+                        continue;
+                    }
+                }
+            }
+        }
+        wbuf_append(out, &pos, text + raw_start, raw_end - raw_start);
+    }
+    if (text != 0) {
+        SxwHeapFree(text);
+    }
+    if (lpKeyName != NULL && lpString != NULL) {
+        if (!section_found) {
+            if (pos > 0u && out[pos - 1u] != '\n') {
+                out[pos++] = '\r';
+                out[pos++] = '\n';
+            }
+            out[pos++] = '[';
+            wbuf_append(out, &pos, lpAppName, app_len);
+            out[pos++] = ']';
+            out[pos++] = '\r';
+            out[pos++] = '\n';
+            wbuf_append(out, &pos, lpKeyName, key_len);
+            out[pos++] = '=';
+            wbuf_append(out, &pos, lpString, val_len);
+            out[pos++] = '\r';
+            out[pos++] = '\n';
+        } else if (!key_handled) {
+            if (pos > 0u && out[pos - 1u] != '\n') {
+                out[pos++] = '\r';
+                out[pos++] = '\n';
+            }
+            wbuf_append(out, &pos, lpKeyName, key_len);
+            out[pos++] = '=';
+            wbuf_append(out, &pos, lpString, val_len);
+            out[pos++] = '\r';
+            out[pos++] = '\n';
+        }
+    }
+    const int ok = ini_write_all(lpFileName, out, pos, utf16);
+    SxwHeapFree(out);
+    return ok ? TRUE : FALSE;
+}
+
+/* ---- GetNumberFormatW ----------------------------------------------------------- */
+
+int WINAPI GetNumberFormatW(LCID Locale, DWORD dwFlags, LPCWSTR lpValue, const NUMBERFMTW *lpFormat,
+                            LPWSTR lpNumberStr, int cchNumber) {
+    if (!known_locale(Locale) || lpValue == NULL || cchNumber < 0) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    if (lpFormat != NULL && dwFlags != 0u) {
+        SetLastError(ERROR_INVALID_FLAGS);
+        return 0;
+    }
+    UINT num_digits = 2u;
+    UINT leading_zero = 1u;
+    UINT grouping = 3u;
+    const WCHAR *dec_sep = L".";
+    const WCHAR *thou_sep = L",";
+    UINT neg_order = 1u;
+    if (lpFormat != NULL) {
+        if (lpFormat->NumDigits > 9u || lpFormat->LeadingZero > 1u || lpFormat->NegativeOrder > 4u ||
+            lpFormat->lpDecimalSep == NULL || lpFormat->lpThousandSep == NULL) {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+        num_digits = lpFormat->NumDigits;
+        leading_zero = lpFormat->LeadingZero;
+        grouping = lpFormat->Grouping;
+        dec_sep = lpFormat->lpDecimalSep;
+        thou_sep = lpFormat->lpThousandSep;
+        neg_order = lpFormat->NegativeOrder;
+    }
+    const WCHAR *p = lpValue;
+    int neg = 0;
+    if (*p == '-') {
+        neg = 1;
+        ++p;
+    }
+    const WCHAR *int_start = p;
+    while (*p >= '0' && *p <= '9') {
+        ++p;
+    }
+    const u32 raw_int_len = (u32)(p - int_start);
+    const WCHAR *frac_start = p;
+    u32 raw_frac_len = 0u;
+    if (*p == '.') {
+        ++p;
+        frac_start = p;
+        while (*p >= '0' && *p <= '9') {
+            ++p;
+        }
+        raw_frac_len = (u32)(p - frac_start);
+    }
+    if (*p != 0 || (raw_int_len == 0u && raw_frac_len == 0u)) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    /* Strip leading zeros from integer part. */
+    while (raw_int_len > 0u && *int_start == '0' && (u32)(p - int_start) > 0u &&
+           int_start + 1 < frac_start - (raw_frac_len > 0u || *(frac_start - 1) == '.' ? 1 : 0)) {
+        ++int_start;
+    }
+    /* Recompute int digits into mutable buffer (room for rounding carry). */
+    WCHAR digits[160];
+    u32 int_len = 0u;
+    const WCHAR *int_end = (*frac_start != 0 || *(frac_start - 1) == '.') ? (frac_start - 1) : p;
+    if (*(frac_start - 1) != '.') {
+        int_end = p;
+    }
+    int_start = lpValue + (neg ? 1 : 0);
+    while (int_start < int_end && *int_start == '0') {
+        ++int_start;
+    }
+    if (int_start == int_end) {
+        digits[int_len++] = '0';
+    } else {
+        while (int_start < int_end && int_len + 1u < 128u) {
+            digits[int_len++] = *int_start++;
+        }
+    }
+    WCHAR frac[16];
+    for (u32 i = 0; i < num_digits; ++i) {
+        frac[i] = i < raw_frac_len ? frac_start[i] : '0';
+    }
+    int carry = (raw_frac_len > num_digits && frac_start[num_digits] >= '5') ? 1 : 0;
+    for (int i = (int)num_digits - 1; i >= 0 && carry; --i) {
+        if (frac[i] < '9') {
+            frac[i] = (WCHAR)(frac[i] + 1);
+            carry = 0;
+        } else {
+            frac[i] = '0';
+        }
+    }
+    if (carry) {
+        for (int i = (int)int_len - 1; i >= 0 && carry; --i) {
+            if (digits[i] < '9') {
+                digits[i] = (WCHAR)(digits[i] + 1);
+                carry = 0;
+            } else {
+                digits[i] = '0';
+            }
+        }
+        if (carry) {
+            for (int i = (int)int_len; i > 0; --i) {
+                digits[i] = digits[i - 1];
+            }
+            digits[0] = '1';
+            ++int_len;
+        }
+    }
+    /* Windows keeps the negative sign only if neg; check formatted digits. */
+    WCHAR grouped[256];
+    u32 gpos = 0u;
+    const int skip_zero_int = (int_len == 1u && digits[0] == '0' && leading_zero == 0u && num_digits > 0u);
+    if (!skip_zero_int) {
+        u32 g1 = 0u;
+        u32 g2 = 0u;
+        if (grouping >= 10u) {
+            g1 = grouping / 10u;
+            g2 = grouping % 10u;
+        } else {
+            g1 = grouping;
+            g2 = grouping;
+        }
+        u32 thou_len = wide_length(thou_sep);
+        u32 grp_left = g1;
+        int first_grp = 1;
+        WCHAR rev[256];
+        u32 rpos = 0u;
+        for (int i = (int)int_len - 1; i >= 0; --i) {
+            rev[rpos++] = digits[i];
+            if (i > 0 && g1 > 0u && thou_len > 0u) {
+                --grp_left;
+                if (grp_left == 0u) {
+                    for (int t = (int)thou_len - 1; t >= 0; --t) {
+                        rev[rpos++] = thou_sep[t];
+                    }
+                    if (first_grp) {
+                        first_grp = 0;
+                        grp_left = g2;
+                        if (grp_left == 0u) {
+                            g1 = 0u; /* repeat only once */
+                        }
+                    } else {
+                        grp_left = g2;
+                    }
+                }
+            }
+        }
+        while (rpos > 0u && gpos + 1u < 256u) {
+            grouped[gpos++] = rev[--rpos];
+        }
+    }
+    if (num_digits > 0u) {
+        u32 dlen = wide_length(dec_sep);
+        wbuf_append(grouped, &gpos, dec_sep, dlen);
+        wbuf_append(grouped, &gpos, frac, num_digits);
+    }
+    grouped[gpos] = 0;
+    WCHAR final_buf[300];
+    u32 fpos = 0u;
+    if (neg) {
+        switch (neg_order) {
+        case 0u:
+            final_buf[fpos++] = '(';
+            wbuf_append(final_buf, &fpos, grouped, gpos);
+            final_buf[fpos++] = ')';
+            break;
+        case 1u:
+            final_buf[fpos++] = '-';
+            wbuf_append(final_buf, &fpos, grouped, gpos);
+            break;
+        case 2u:
+            final_buf[fpos++] = '-';
+            final_buf[fpos++] = ' ';
+            wbuf_append(final_buf, &fpos, grouped, gpos);
+            break;
+        case 3u:
+            wbuf_append(final_buf, &fpos, grouped, gpos);
+            final_buf[fpos++] = '-';
+            break;
+        case 4u:
+            wbuf_append(final_buf, &fpos, grouped, gpos);
+            final_buf[fpos++] = ' ';
+            final_buf[fpos++] = '-';
+            break;
+        default:
+            break;
+        }
+    } else {
+        wbuf_append(final_buf, &fpos, grouped, gpos);
+    }
+    final_buf[fpos] = 0;
+    const int needed = (int)fpos + 1;
+    if (cchNumber == 0) {
+        return needed;
+    }
+    if (cchNumber < needed || lpNumberStr == NULL) {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return 0;
+    }
+    for (int i = 0; i < needed; ++i) {
+        lpNumberStr[i] = final_buf[i];
+    }
+    return needed;
 }

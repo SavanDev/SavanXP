@@ -10,7 +10,7 @@
 #ifndef SAVANXP_WIN32_SXW_ABI_H
 #define SAVANXP_WIN32_SXW_ABI_H
 
-#define SXW_ABI_VERSION 12u
+#define SXW_ABI_VERSION 13u
 
 /* ---- Thread environment block (32-bit layout, the fields we fill) ------- */
 
@@ -300,7 +300,14 @@
  * host withdraws that request, so the next close of the window comes as a
  * new SXW_EVENT_CLOSE; a session that was ending is not ended. */
 #define SXW_SVC_WINDOW_CLOSE_DECLINED 66u
-#define SXW_SVC_COUNT 67u
+/* WF4: attributes, volume space and registry key enumeration. */
+/* (path, writable) -> Win32 error */
+#define SXW_SVC_PATH_SET_WRITABLE 67u
+/* (path, out uint64[3]) -> Win32 error: avail, total, free */
+#define SXW_SVC_VOLUME_SPACE 68u
+/* (hkey, index, out name UTF-16, in/out chars including NUL) -> Win32 error */
+#define SXW_SVC_REG_ENUM_KEY 69u
+#define SXW_SVC_COUNT 70u
 
 #define SXW_TZ_CAPACITY 64u
 #define SXW_TZ_ABBR_CAPACITY 16u
@@ -496,6 +503,7 @@ typedef struct sxw_event {
 #define SXW_ERROR_INVALID_ORDINAL 182u
 #define SXW_ERROR_BAD_EXE_FORMAT 193u
 #define SXW_ERROR_MORE_DATA 234u
+#define SXW_ERROR_NO_MORE_ITEMS 259u
 #define SXW_ERROR_DLL_INIT_FAILED 1114u
 #define SXW_ERROR_REGISTRY_IO_FAILED 1016u
 

@@ -1,3 +1,5 @@
 LIBRARY shlwapi.dll
 EXPORTS
     PathFindFileNameW
+    StrCpyNW
+    StrRChrW

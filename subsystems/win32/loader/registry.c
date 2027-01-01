@@ -256,6 +256,73 @@ uint32_t sxw_reg_close(sxw_registry *reg, uint32_t hkey) {
     return SXW_ERROR_SUCCESS;
 }
 
+uint32_t sxw_reg_enum_key(const sxw_registry *reg, uint32_t hkey, uint32_t index, char *name, uint32_t capacity) {
+    int parent = key_of(reg, hkey);
+    if (parent < 0) {
+        return SXW_ERROR_INVALID_HANDLE;
+    }
+    if (parent >= (int)ROOT_HKCR) {
+        return SXW_ERROR_NO_MORE_ITEMS;
+    }
+    const char *base = reg->keys[parent].path;
+    const uint32_t base_len = length_of(base);
+    uint32_t seen = 0;
+    const char *seen_names[SXW_REG_MAX_KEYS];
+    uint32_t seen_lens[SXW_REG_MAX_KEYS];
+    for (uint32_t i = 1; i < SXW_REG_MAX_KEYS; ++i) {
+        if (!reg->keys[i].used) {
+            continue;
+        }
+        const char *p = reg->keys[i].path;
+        const char *child = p;
+        if (base_len != 0u) {
+            uint32_t k = 0;
+            while (k < base_len && fold(p[k]) == fold(base[k])) {
+                ++k;
+            }
+            if (k != base_len || p[k] != '\\') {
+                continue;
+            }
+            child = p + base_len + 1u;
+        }
+        uint32_t len = 0;
+        while (child[len] != 0 && child[len] != '\\') {
+            ++len;
+        }
+        if (len == 0u) {
+            continue;
+        }
+        int dup = 0;
+        for (uint32_t j = 0; j < seen; ++j) {
+            if (seen_lens[j] == len) {
+                uint32_t k = 0;
+                while (k < len && fold(seen_names[j][k]) == fold(child[k])) {
+                    ++k;
+                }
+                if (k == len) {
+                    dup = 1;
+                    break;
+                }
+            }
+        }
+        if (dup) {
+            continue;
+        }
+        if (seen == index) {
+            if (len + 1u > capacity) {
+                return SXW_ERROR_MORE_DATA;
+            }
+            copy_bytes((uint8_t *)name, (const uint8_t *)child, len);
+            name[len] = 0;
+            return SXW_ERROR_SUCCESS;
+        }
+        seen_names[seen] = child;
+        seen_lens[seen] = len;
+        ++seen;
+    }
+    return SXW_ERROR_NO_MORE_ITEMS;
+}
+
 /* ---- Values ----------------------------------------------------------------- */
 
 static int find_value(const sxw_registry *reg, int key, const char *name) {

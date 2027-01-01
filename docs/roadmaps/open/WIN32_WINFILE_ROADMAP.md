@@ -1,6 +1,6 @@
 # Windows File Manager on SSW — the third Win32 profile
 
-> **Status: WF3 done (2027-01-01); WF4 or WF5 is next.** This is the plan of
+> **Status: WF4 done (2027-01-01); WF5 is next.** This is the plan of
 > the File Manager profile, the third named profile after Solitaire and
 > WordPad ([WIN32.md](../../userland/WIN32.md#profiles)) and the first
 > consumer of PE32+. Its inventory, the W0 record taken before any code, is
@@ -321,6 +321,33 @@ menu help) writes the same message log and layout on Windows 10, in the
 harness and on SavanXP.
 
 ### WF4 — drives and files
+
+**Done (2027-01-01).** Bumped `SXW_ABI_VERSION` to `13u` with
+`SXW_SVC_PATH_SET_WRITABLE` (`67`), `SXW_SVC_VOLUME_SPACE` (`68`, over
+`statvfs` in the harness and `sxn_storage_snapshot` in `winhost`), and
+`SXW_SVC_REG_ENUM_KEY` (`69`, over `sxw_reg_enum_key` in `registry.c`).
+Implemented `kernel32` (`GetDriveTypeW`, `GetDiskFreeSpaceExW`,
+`FindFirstFileExW`, `CompareFileTime`, `CopyFileExW` with progress/cancel/quiet,
+`CopyFileW`, `SetFileAttributesW`, `GetNumberFormatW`,
+`WritePrivateProfileStringW`), `shell32` (`IsLFNDriveW` `#42` returning `TRUE`
+when `GetVolumeInformationW` fails as on Windows 10, `IsNetDrive` `#66`),
+`advapi32` (`RegOpenKeyW`, `RegEnumKeyW`), and `shlwapi` (`StrCpyNW`,
+`StrRChrW`). `wf4.exe` matches Windows 10 22H2 byte for byte
+(`expected/wf4.out`, 1,017 bytes), in `win32-harness-test`, and in
+`win32-hello`. `win32-winfile-test` now runs `x86/Winfile.exe` through WF4
+with exit status `0x00000000` on both preferred base and `--relocate`, with
+`kernel32.dll!FindFirstChangeNotificationW` (WF5) as the sole declared call.
+
+KVM `smp-stats:` / `timer-stats:` (`win32-hello`, 2 cores):
+
+- **Before WF4** (`win32-hello.788117.serial.log`): boot lost `17%`/`13%`
+  (max hold `33203 us`); steady lost `0%–8%`, peak hold `55981 us`
+  (`syscall #4130 native`).
+- **After WF4** (`win32-hello.819315.serial.log`, including `wf4.exe`'s
+  500-entry `FindFirstFileExW` walk of `C:`): boot lost `16%`/`11%` (max hold
+  `36983 us`); `wf4.exe` window lost `4%` (`87 ms`), max hold `16620 us`;
+  steady lost `0%–8%`, peak hold `44763 us` (`syscall #4130 native`). No
+  regression in longest hold or lost ticks.
 
 Size M.
 

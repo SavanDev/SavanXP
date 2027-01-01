@@ -2,7 +2,10 @@ LIBRARY kernel32.dll
 EXPORTS
     AddAtomW
     CloseHandle
+    CompareFileTime
     CompareStringW
+    CopyFileExW
+    CopyFileW
     CreateDirectoryW
     CreateEventW
     CreateFileW
@@ -23,6 +26,7 @@ EXPORTS
     FileTimeToSystemTime
     FindAtomW
     FindClose
+    FindFirstFileExW
     FindFirstFileW
     FindNextFileW
     FindResourceExW
@@ -38,6 +42,8 @@ EXPORTS
     GetCurrentThread
     GetCurrentThreadId
     GetDateFormatW
+    GetDiskFreeSpaceExW
+    GetDriveTypeW
     GetEnvironmentVariableW
     GetExitCodeThread
     GetFileAttributesW
@@ -52,6 +58,7 @@ EXPORTS
     GetModuleFileNameW
     GetModuleHandleA
     GetModuleHandleW
+    GetNumberFormatW
     GetPrivateProfileIntW
     GetPrivateProfileStringW
     GetProcAddress
@@ -146,6 +153,7 @@ EXPORTS
     SetEndOfFile
     SetErrorMode
     SetEvent
+    SetFileAttributesW
     SetFilePointer
     SetLastError
     SetThreadPriority
@@ -163,3 +171,4 @@ EXPORTS
     WaitForSingleObject
     WideCharToMultiByte
     WriteFile
+    WritePrivateProfileStringW

@@ -18,6 +18,8 @@ typedef unsigned int u32;
 typedef unsigned long long u64;
 
 __declspec(dllimport) u32 WINAPI SxwService(u32 service, const u32 *arguments);
+__declspec(dllimport) void *WINAPI SxwHeapAllocate(u32 size, u32 zero);
+__declspec(dllimport) int WINAPI SxwHeapFree(void *pointer);
 
 #define SXW_HANDLE_STDIN 3u
 #define SXW_HANDLE_STDOUT 7u
@@ -594,4 +596,220 @@ BOOL WINAPI GetVolumeInformationW(LPCWSTR lpRootPathName, LPWSTR lpVolumeNameBuf
         }
     }
     return TRUE;
+}
+
+UINT WINAPI GetDriveTypeW(LPCWSTR lpRootPathName) {
+    WCHAR drive = 0;
+    if (lpRootPathName == NULL) {
+        drive = upper(current_directory()[0]);
+    } else if (((lpRootPathName[0] >= 'a' && lpRootPathName[0] <= 'z') ||
+                (lpRootPathName[0] >= 'A' && lpRootPathName[0] <= 'Z')) &&
+               lpRootPathName[1] == ':' &&
+               (lpRootPathName[2] == 0 || (is_slash(lpRootPathName[2]) && lpRootPathName[3] == 0))) {
+        drive = upper(lpRootPathName[0]);
+    } else {
+        return DRIVE_NO_ROOT_DIR;
+    }
+    if (drive == 'C' || drive == 'Z') {
+        return DRIVE_FIXED;
+    }
+    return DRIVE_NO_ROOT_DIR;
+}
+
+BOOL WINAPI GetDiskFreeSpaceExW(LPCWSTR lpDirectoryName, PULARGE_INTEGER lpFreeBytesAvailableToCaller,
+                                PULARGE_INTEGER lpTotalNumberOfBytes, PULARGE_INTEGER lpTotalNumberOfFreeBytes) {
+    WCHAR path[MAX_PATH];
+    if (host_path(lpDirectoryName != NULL ? lpDirectoryName : current_directory(), path) == 0u) {
+        return FALSE;
+    }
+    u64 space[3] = {0, 0, 0};
+    u32 arguments[2] = {(u32)path, (u32)space};
+    const u32 error = SxwService(SXW_SVC_VOLUME_SPACE, arguments);
+    if (error != 0u) {
+        return done(error);
+    }
+    if (lpFreeBytesAvailableToCaller != NULL) {
+        lpFreeBytesAvailableToCaller->QuadPart = space[0];
+    }
+    if (lpTotalNumberOfBytes != NULL) {
+        lpTotalNumberOfBytes->QuadPart = space[1];
+    }
+    if (lpTotalNumberOfFreeBytes != NULL) {
+        lpTotalNumberOfFreeBytes->QuadPart = space[2];
+    }
+    return TRUE;
+}
+
+HANDLE WINAPI FindFirstFileExW(LPCWSTR lpFileName, FINDEX_INFO_LEVELS fInfoLevelId, LPVOID lpFindFileData,
+                               FINDEX_SEARCH_OPS fSearchOp, LPVOID lpSearchFilter, DWORD dwAdditionalFlags) {
+    (void)lpSearchFilter;
+    (void)dwAdditionalFlags;
+    if (lpFindFileData == NULL || (fInfoLevelId != FindExInfoStandard && fInfoLevelId != FindExInfoBasic) ||
+        (fSearchOp != FindExSearchNameMatch && fSearchOp != FindExSearchLimitToDirectories)) {
+        set_last_error(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+    HANDLE h = FindFirstFileW(lpFileName, (LPWIN32_FIND_DATAW)lpFindFileData);
+    if (h == INVALID_HANDLE_VALUE) {
+        return INVALID_HANDLE_VALUE;
+    }
+    if (fSearchOp == FindExSearchLimitToDirectories) {
+        LPWIN32_FIND_DATAW fd = (LPWIN32_FIND_DATAW)lpFindFileData;
+        while ((fd->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u) {
+            if (!FindNextFileW(h, fd)) {
+                DWORD err = 0;
+                __asm__ volatile("movl %%fs:%c1, %0" : "=r"(err) : "i"(SXW_TEB_LAST_ERROR));
+                FindClose(h);
+                set_last_error(err == ERROR_NO_MORE_FILES ? ERROR_FILE_NOT_FOUND : err);
+                return INVALID_HANDLE_VALUE;
+            }
+        }
+    }
+    return h;
+}
+
+LONG WINAPI CompareFileTime(const FILETIME *lpFileTime1, const FILETIME *lpFileTime2) {
+    if (lpFileTime1 == NULL || lpFileTime2 == NULL) {
+        return 0;
+    }
+    if (lpFileTime1->dwHighDateTime < lpFileTime2->dwHighDateTime) {
+        return -1;
+    }
+    if (lpFileTime1->dwHighDateTime > lpFileTime2->dwHighDateTime) {
+        return 1;
+    }
+    if (lpFileTime1->dwLowDateTime < lpFileTime2->dwLowDateTime) {
+        return -1;
+    }
+    if (lpFileTime1->dwLowDateTime > lpFileTime2->dwLowDateTime) {
+        return 1;
+    }
+    return 0;
+}
+
+BOOL WINAPI SetFileAttributesW(LPCWSTR lpFileName, DWORD dwFileAttributes) {
+    WCHAR path[MAX_PATH];
+    if (host_path(lpFileName, path) == 0u) {
+        return FALSE;
+    }
+    const u32 writable = (dwFileAttributes & FILE_ATTRIBUTE_READONLY) == 0u ? 1u : 0u;
+    u32 arguments[2] = {(u32)path, writable};
+    return done(SxwService(SXW_SVC_PATH_SET_WRITABLE, arguments));
+}
+
+BOOL WINAPI CopyFileExW(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName, LPPROGRESS_ROUTINE lpProgressRoutine,
+                        LPVOID lpData, LPBOOL pbCancel, DWORD dwCopyFlags) {
+    WCHAR src_path[MAX_PATH];
+    WCHAR dst_path[MAX_PATH];
+    if (host_path(lpExistingFileName, src_path) == 0u || host_path(lpNewFileName, dst_path) == 0u) {
+        return FALSE;
+    }
+    if (pbCancel != NULL && *pbCancel) {
+        return done(ERROR_REQUEST_ABORTED);
+    }
+    HANDLE src = CreateFileW(src_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                             NULL);
+    if (src == INVALID_HANDLE_VALUE) {
+        return FALSE;
+    }
+    sxw_file_entry info;
+    if (!file_info(src, &info)) {
+        CloseHandle(src);
+        return FALSE;
+    }
+    if ((info.attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
+        CloseHandle(src);
+        return done(ERROR_ACCESS_DENIED);
+    }
+    const DWORD disp = (dwCopyFlags & COPY_FILE_FAIL_IF_EXISTS) != 0u ? CREATE_NEW : CREATE_ALWAYS;
+    HANDLE dst = CreateFileW(dst_path, GENERIC_WRITE, 0, NULL, disp, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (dst == INVALID_HANDLE_VALUE) {
+        CloseHandle(src);
+        return FALSE;
+    }
+    const u32 buf_size = 65536u;
+    unsigned char *buf = (unsigned char *)SxwHeapAllocate(buf_size, 0);
+    if (buf == 0) {
+        CloseHandle(dst);
+        CloseHandle(src);
+        DeleteFileW(dst_path);
+        return done(ERROR_NOT_ENOUGH_MEMORY);
+    }
+    LARGE_INTEGER total_size;
+    total_size.u.LowPart = info.size_low;
+    total_size.u.HighPart = (LONG)info.size_high;
+    LARGE_INTEGER transferred;
+    transferred.QuadPart = 0;
+    int quiet = 0;
+    BOOL ok = TRUE;
+    int delete_dst = 0;
+    DWORD err = 0;
+    if (lpProgressRoutine != NULL) {
+        const DWORD action = lpProgressRoutine(total_size, transferred, total_size, transferred, 1u,
+                                               CALLBACK_STREAM_SWITCH, src, dst, lpData);
+        if (action == PROGRESS_CANCEL) {
+            ok = FALSE;
+            delete_dst = 1;
+            err = ERROR_REQUEST_ABORTED;
+        } else if (action == PROGRESS_STOP) {
+            ok = FALSE;
+            err = ERROR_REQUEST_ABORTED;
+        } else if (action == PROGRESS_QUIET) {
+            quiet = 1;
+        }
+    }
+    while (ok) {
+        if (pbCancel != NULL && *pbCancel) {
+            ok = FALSE;
+            delete_dst = 1;
+            err = ERROR_REQUEST_ABORTED;
+            break;
+        }
+        DWORD read_n = 0;
+        if (!ReadFile(src, buf, buf_size, &read_n, NULL)) {
+            ok = FALSE;
+            __asm__ volatile("movl %%fs:%c1, %0" : "=r"(err) : "i"(SXW_TEB_LAST_ERROR));
+            break;
+        }
+        if (read_n == 0u) {
+            break;
+        }
+        DWORD written_n = 0;
+        if (!sxw_write_file(dst, buf, read_n, &written_n) || written_n != read_n) {
+            ok = FALSE;
+            __asm__ volatile("movl %%fs:%c1, %0" : "=r"(err) : "i"(SXW_TEB_LAST_ERROR));
+            break;
+        }
+        transferred.QuadPart += (long long)written_n;
+        if (lpProgressRoutine != NULL && !quiet) {
+            const DWORD action = lpProgressRoutine(total_size, transferred, total_size, transferred, 1u,
+                                                   CALLBACK_CHUNK_FINISHED, src, dst, lpData);
+            if (action == PROGRESS_CANCEL) {
+                ok = FALSE;
+                delete_dst = 1;
+                err = ERROR_REQUEST_ABORTED;
+            } else if (action == PROGRESS_STOP) {
+                ok = FALSE;
+                err = ERROR_REQUEST_ABORTED;
+            } else if (action == PROGRESS_QUIET) {
+                quiet = 1;
+            }
+        }
+    }
+    SxwHeapFree(buf);
+    CloseHandle(dst);
+    CloseHandle(src);
+    if (!ok) {
+        if (delete_dst) {
+            DeleteFileW(dst_path);
+        }
+        set_last_error(err);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+BOOL WINAPI CopyFileW(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName, BOOL bFailIfExists) {
+    return CopyFileExW(lpExistingFileName, lpNewFileName, NULL, NULL, NULL,
+                       bFailIfExists ? COPY_FILE_FAIL_IF_EXISTS : 0u);
 }

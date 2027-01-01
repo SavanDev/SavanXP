@@ -59,6 +59,7 @@
 #include <time.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -453,6 +454,32 @@ static void fs_list_close(void *context, long list) {
     free(l);
 }
 
+static int fs_set_writable(void *context, const char *path, int writable) {
+    (void)context;
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        return fs_status(errno);
+    }
+    if (S_ISDIR(st.st_mode)) {
+        return SXW_FS_OK;
+    }
+    const mode_t mode = writable ? (st.st_mode | 0200) : (st.st_mode & ~(mode_t)0222);
+    return chmod(path, mode) == 0 ? SXW_FS_OK : fs_status(errno);
+}
+
+static int fs_space(void *context, const char *path, uint64_t *avail, uint64_t *total, uint64_t *free_bytes) {
+    (void)context;
+    struct statvfs sv;
+    if (statvfs(path, &sv) != 0) {
+        return fs_status(errno);
+    }
+    const uint64_t unit = sv.f_frsize != 0 ? (uint64_t)sv.f_frsize : (uint64_t)sv.f_bsize;
+    *avail = (uint64_t)sv.f_bavail * unit;
+    *total = (uint64_t)sv.f_blocks * unit;
+    *free_bytes = (uint64_t)sv.f_bfree * unit;
+    return SXW_FS_OK;
+}
+
 static const sxw_file_platform g_file_platform = {
     .stat = fs_stat,
     .open = fs_open,
@@ -469,6 +496,8 @@ static const sxw_file_platform g_file_platform = {
     .list_open = fs_list_open,
     .list_next = fs_list_next,
     .list_close = fs_list_close,
+    .set_writable = fs_set_writable,
+    .space = fs_space,
 };
 
 /* ---- The clipboard --------------------------------------------------------- */

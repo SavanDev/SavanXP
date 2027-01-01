@@ -868,6 +868,50 @@ uint32_t sxw_file_service(sxw_services *s, uint32_t service, const uint32_t *a) 
         return find_first(s, a);
     case SXW_SVC_FIND_NEXT:
         return find_next(s, a);
+    case SXW_SVC_PATH_SET_WRITABLE: {
+        char path[SXW_HOST_PATH];
+        int missing;
+        int root;
+        const uint32_t error = guest_path(s, a[0], path, &missing, &root);
+        if (error != SXW_ERROR_SUCCESS) {
+            return error;
+        }
+        if (missing) {
+            return SXW_ERROR_FILE_NOT_FOUND;
+        }
+        if (s->files->set_writable == NULL) {
+            return SXW_ERROR_ACCESS_DENIED;
+        }
+        return win32_error(s->files->set_writable(s->context, path, a[1] != 0u));
+    }
+    case SXW_SVC_VOLUME_SPACE: {
+        char path[SXW_HOST_PATH];
+        int missing;
+        int root;
+        const uint32_t error = guest_path(s, a[0], path, &missing, &root);
+        if (error != SXW_ERROR_SUCCESS) {
+            return error;
+        }
+        if (!sxw_guest_range(s->process, a[1], 24u)) {
+            return SXW_ERROR_INVALID_PARAMETER;
+        }
+        if (missing) {
+            return SXW_ERROR_PATH_NOT_FOUND;
+        }
+        if (s->files->space == NULL) {
+            return SXW_ERROR_ACCESS_DENIED;
+        }
+        uint64_t out[3] = {0, 0, 0};
+        const int status = s->files->space(s->context, path, &out[0], &out[1], &out[2]);
+        if (status != SXW_FS_OK) {
+            return win32_error(status);
+        }
+        uint64_t *dst = (uint64_t *)(uintptr_t)a[1];
+        dst[0] = out[0];
+        dst[1] = out[1];
+        dst[2] = out[2];
+        return SXW_ERROR_SUCCESS;
+    }
     default:
         return SXW_ERROR_INVALID_PARAMETER;
     }

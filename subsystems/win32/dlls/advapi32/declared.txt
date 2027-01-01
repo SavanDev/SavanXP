@@ -5,8 +5,6 @@
 
 RegDeleteKeyW      8  120
 RegEnumKeyExW      32  259
-RegEnumKeyW        16  259
 RegFlushKey         4  120
-RegOpenKeyW        12  120
 RegQueryValueW     16  120
 RegSetValueW       20  120

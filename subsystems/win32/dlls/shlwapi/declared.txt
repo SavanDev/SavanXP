@@ -9,5 +9,3 @@ PathFindExtensionW     4  0
 PathIsDirectoryW       4  0
 SHRegGetValueW        28  120
 StrChrW                8  0
-StrCpyNW              12  0
-StrRChrW              12  0

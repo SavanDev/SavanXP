@@ -66,6 +66,19 @@ LONG WINAPI RegOpenKeyExW(HKEY hKey, LPCWSTR lpSubKey, DWORD ulOptions, REGSAM s
     return (LONG)SxwService(SXW_SVC_REG_OPEN, arguments);
 }
 
+LONG WINAPI RegOpenKeyW(HKEY hKey, LPCWSTR lpSubKey, PHKEY phkResult) {
+    return RegOpenKeyExW(hKey, lpSubKey, 0, 0, phkResult);
+}
+
+LONG WINAPI RegEnumKeyW(HKEY hKey, DWORD dwIndex, LPWSTR lpName, DWORD cchName) {
+    if (lpName == NULL || cchName == 0u) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    u32 chars = cchName;
+    u32 arguments[4] = {(u32)hKey, dwIndex, (u32)lpName, (u32)&chars};
+    return (LONG)SxwService(SXW_SVC_REG_ENUM_KEY, arguments);
+}
+
 LONG WINAPI RegQueryValueExW(HKEY hKey, LPCWSTR lpValueName, LPDWORD lpReserved, LPDWORD lpType,
                              LPBYTE lpData, LPDWORD lpcbData) {
     if (lpReserved != NULL) {

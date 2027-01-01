@@ -117,3 +117,28 @@ int WINAPI ShellAboutW(HWND hWnd, LPCWSTR szApp, LPCWSTR szOtherStuff, HICON hIc
     put_item(BS_DEFPUSHBUTTON | WS_TABSTOP | WS_GROUP, 160, 72, 50, 14, IDOK, 0x80, k_ok, -1);
     return SxwDialogBoxIndirectParamW(NULL, g_template, g_size, hWnd, about_proc, 0) > 0;
 }
+
+BOOL WINAPI IsLFNDriveW(LPCWSTR pszPath) {
+    WCHAR root[4] = {0, ':', '\\', 0};
+    if (pszPath == NULL || pszPath[0] == 0) {
+        DWORD max_comp = 0;
+        if (!GetVolumeInformationW(NULL, NULL, 0, NULL, &max_comp, NULL, NULL, 0)) {
+            return TRUE;
+        }
+        return max_comp > 12u ? TRUE : FALSE;
+    }
+    if (pszPath[1] != ':') {
+        return TRUE;
+    }
+    root[0] = pszPath[0];
+    DWORD max_comp = 0;
+    if (!GetVolumeInformationW(root, NULL, 0, NULL, &max_comp, NULL, NULL, 0)) {
+        return TRUE;
+    }
+    return max_comp > 12u ? TRUE : FALSE;
+}
+
+int WINAPI IsNetDrive(int iDrive) {
+    (void)iDrive;
+    return 0;
+}

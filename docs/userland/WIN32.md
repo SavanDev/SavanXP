@@ -1595,9 +1595,36 @@ against Windows 10 22H2 via `fixtures/mdi/mdi.exe` (`expected/mdi.out`):
   support in `listbox.c` (`LB_GETSEL`, `LB_SETSEL`, `LB_GETSELCOUNT`,
   `LB_GETSELITEMS`, `LB_SELITEMRANGE`, `LB_SELITEMRANGEEX`,
   `LB_SETANCHORINDEX`, `LB_GETANCHORINDEX`, `LB_SETCOLUMNWIDTH`).
-- **`advapi32` declared return:** `RegEnumKeyW` and `RegEnumKeyExW` remain
-  declared-only until WF4, returning `259` (`ERROR_NO_MORE_ITEMS`) instead
-  of `120` so enumeration loops terminate.
+- **`advapi32` declared return:** `RegEnumKeyExW` remains declared-only
+  until WF4, returning `259` (`ERROR_NO_MORE_ITEMS`) instead of `120` so
+  enumeration loops terminate (`RegOpenKeyW` and `RegEnumKeyW` moved into
+  `advapi32.c` in WF4).
+
+### Drives, files and WF4 helpers
+
+WF4 bumps `SXW_ABI_VERSION` to `13u` with three host services:
+`SXW_SVC_PATH_SET_WRITABLE` (`67`, toggling writable mode bits on files via
+`chmod` or `sxn_set_file_mode`), `SXW_SVC_VOLUME_SPACE` (`68`, querying
+available/total/free bytes via `statvfs` or `sxn_storage_snapshot`), and
+`SXW_SVC_REG_ENUM_KEY` (`69`, enumerating unique immediate child subkeys of
+`HKEY_CURRENT_USER` via `sxw_reg_enum_key` and returning `ERROR_NO_MORE_ITEMS`
+for `HKCR`/`HKLM`). The fixture `fixtures/wf4/wf4.exe` matches Windows 10 22H2
+byte for byte (`expected/wf4.out`), in `win32-harness-test`, and in
+`win32-hello`:
+
+- **`kernel32`:** `GetDriveTypeW` (`DRIVE_FIXED` for `C:`/`Z:`,
+  `DRIVE_NO_ROOT_DIR` otherwise), `GetDiskFreeSpaceExW`, `FindFirstFileExW`
+  (`FindExInfoStandard`/`FindExInfoBasic`; `FindExSearchLimitToDirectories`
+  is advisory as on NTFS), `CompareFileTime`, `CopyFileExW` (64 KiB chunks,
+  `CALLBACK_STREAM_SWITCH`, `CALLBACK_CHUNK_FINISHED`, `PROGRESS_CANCEL`/
+  `STOP`/`QUIET`, `pbCancel`, `COPY_FILE_FAIL_IF_EXISTS`), `CopyFileW`,
+  `SetFileAttributesW`, `GetNumberFormatW` (en-US defaults and custom
+  `NUMBERFMTW` with half-up rounding, `Grouping`, `LeadingZero`, and
+  `NegativeOrder` 0–4), and `WritePrivateProfileStringW` (ANSI/UTF-16LE).
+- **`shell32`, `advapi32`, `shlwapi`:** `IsLFNDriveW` (ordinal `#42`,
+  returning `TRUE` when `GetVolumeInformationW` fails as on Windows 10),
+  `IsNetDrive` (ordinal `#66`, returning `0`), `RegOpenKeyW`, `RegEnumKeyW`,
+  `StrCpyNW`, and `StrRChrW`.
 
 ## Common dialogs
 

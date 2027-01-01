@@ -4,7 +4,5 @@
 # A function moves out of this table when it is written.
 
 ExtractIconExW     20  0
-IsLFNDriveW         4  0 @42
-IsNetDrive          4  0 @66
 SHFormatDrive      16 -2
 ShellExecuteW      24  0

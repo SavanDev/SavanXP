@@ -1,0 +1,34 @@
+drive_type null=3 c_slash=3 c_bare=3 q_slash=1
+lfn null=1 c=1 q=1 net_c=0
+space null=1 valid=1 cwd=1 valid=1 q=0
+find_basic n=3 [alpha.txt]/f:12 [big.bin]/f:100000 [sub]/d
+find_std n=3 [alpha.txt]/f:12 [big.bin]/f:100000 [sub]/d
+find_dirs n=3 [alpha.txt]/f:12 [big.bin]/f:100000 [sub]/d
+find_bad=1 err=87
+cmp_ft -1 0 1 -1 1
+copy_ex ok=1 eq=1 sw=1 ch=1 final=1
+copy_exists ok=0 err=80
+copy_cancel ok=0 err=1235 gone=1
+copy_precancel ok=0 err=1235
+copy_quiet ok=1 calls=1 eq=1
+copyw ok=1 eq=1
+attr ro=1 norm=1 miss=1 err=2
+move ok=1 old_gone=1 new_ok=1
+walk_ok=1
+num_def1 n=13 [1,234,567.89]
+num_def2 n=6 [-0.50]
+num_def3 n=5 [0.00]
+num_round n=6 [10.00]
+num_int n=10 [1,234,567]
+num_g32 n=13 [12,34,56,789]
+num_g0 n=8 [1234567]
+num_lz0 n=4 [.25]
+neg0 n=8 [(42.50)]
+neg1 n=7 [-42.50]
+neg2 n=8 [- 42.50]
+neg3 n=7 [42.50-]
+neg4 n=8 [42.50 -]
+num_edge need=9 small=0 err=122 bad=0 err=87
+ini name=[Winfile] count=77 after_del=[gone] sec_del=[gone]
+reg open=0 n=2 [Alpha] [Beta] end=259
+strcpyn eq=1 [Hello] strrchr=5,2,-1

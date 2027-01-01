@@ -12,6 +12,7 @@
 #define DECLSPEC_EXPORT __declspec(dllexport)
 
 typedef int BOOL;
+typedef BOOL *LPBOOL;
 typedef long LONG;
 typedef unsigned int UINT;
 typedef int INT;
@@ -281,6 +282,62 @@ typedef union _LARGE_INTEGER {
     } u;
     long long QuadPart;
 } LARGE_INTEGER;
+typedef union _ULARGE_INTEGER {
+    struct {
+        DWORD LowPart;
+        DWORD HighPart;
+    } u;
+    unsigned long long QuadPart;
+} ULARGE_INTEGER, *PULARGE_INTEGER;
+
+#define DRIVE_UNKNOWN 0u
+#define DRIVE_NO_ROOT_DIR 1u
+#define DRIVE_REMOVABLE 2u
+#define DRIVE_FIXED 3u
+#define DRIVE_REMOTE 4u
+#define DRIVE_CDROM 5u
+#define DRIVE_RAMDISK 6u
+
+typedef enum _FINDEX_INFO_LEVELS {
+    FindExInfoStandard = 0,
+    FindExInfoBasic = 1,
+    FindExInfoMaxInfoLevel = 2
+} FINDEX_INFO_LEVELS;
+
+typedef enum _FINDEX_SEARCH_OPS {
+    FindExSearchNameMatch = 0,
+    FindExSearchLimitToDirectories = 1,
+    FindExSearchLimitToDevices = 2,
+    FindExSearchMaxSearchOp = 3
+} FINDEX_SEARCH_OPS;
+
+#define FIND_FIRST_EX_CASE_SENSITIVE 1u
+#define FIND_FIRST_EX_LARGE_FETCH 2u
+
+#define COPY_FILE_FAIL_IF_EXISTS 0x00000001u
+#define COPY_FILE_RESTARTABLE 0x00000002u
+
+#define PROGRESS_CONTINUE 0u
+#define PROGRESS_CANCEL 1u
+#define PROGRESS_STOP 2u
+#define PROGRESS_QUIET 3u
+
+#define CALLBACK_CHUNK_FINISHED 0u
+#define CALLBACK_STREAM_SWITCH 1u
+
+typedef DWORD(WINAPI *LPPROGRESS_ROUTINE)(LARGE_INTEGER TotalFileSize, LARGE_INTEGER TotalBytesTransferred,
+                                          LARGE_INTEGER StreamSize, LARGE_INTEGER StreamBytesTransferred,
+                                          DWORD dwStreamNumber, DWORD dwCallbackReason, HANDLE hSourceFile,
+                                          HANDLE hDestinationFile, LPVOID lpData);
+
+typedef struct _numberfmtW {
+    UINT NumDigits;
+    UINT LeadingZero;
+    UINT Grouping;
+    LPWSTR lpDecimalSep;
+    LPWSTR lpThousandSep;
+    UINT NegativeOrder;
+} NUMBERFMTW, *LPNUMBERFMTW;
 typedef DWORD COLORREF;
 typedef struct HWND__ *HWND;
 typedef struct HDC__ *HDC;
@@ -698,6 +755,7 @@ typedef struct _IMAGE_TLS_DIRECTORY32 {
 #define ERROR_ENVVAR_NOT_FOUND 203u
 #define ERROR_MORE_DATA 234L
 #define ERROR_NO_MORE_ITEMS 259u
+#define ERROR_REQUEST_ABORTED 1235u
 #define CBM_INIT 0x04u
 
 #define LMEM_FIXED 0x0000u
@@ -1932,6 +1990,23 @@ SXW_KERNEL32_API DWORD WINAPI GetPrivateProfileStringW(LPCWSTR lpAppName, LPCWST
                                                        LPWSTR lpReturnedString, DWORD nSize, LPCWSTR lpFileName);
 SXW_KERNEL32_API UINT WINAPI GetPrivateProfileIntW(LPCWSTR lpAppName, LPCWSTR lpKeyName, INT nDefault,
                                                    LPCWSTR lpFileName);
+SXW_KERNEL32_API BOOL WINAPI WritePrivateProfileStringW(LPCWSTR lpAppName, LPCWSTR lpKeyName, LPCWSTR lpString,
+                                                        LPCWSTR lpFileName);
+SXW_KERNEL32_API UINT WINAPI GetDriveTypeW(LPCWSTR lpRootPathName);
+SXW_KERNEL32_API BOOL WINAPI GetDiskFreeSpaceExW(LPCWSTR lpDirectoryName, PULARGE_INTEGER lpFreeBytesAvailableToCaller,
+                                                 PULARGE_INTEGER lpTotalNumberOfBytes,
+                                                 PULARGE_INTEGER lpTotalNumberOfFreeBytes);
+SXW_KERNEL32_API HANDLE WINAPI FindFirstFileExW(LPCWSTR lpFileName, FINDEX_INFO_LEVELS fInfoLevelId,
+                                                LPVOID lpFindFileData, FINDEX_SEARCH_OPS fSearchOp,
+                                                LPVOID lpSearchFilter, DWORD dwAdditionalFlags);
+SXW_KERNEL32_API LONG WINAPI CompareFileTime(const FILETIME *lpFileTime1, const FILETIME *lpFileTime2);
+SXW_KERNEL32_API BOOL WINAPI CopyFileExW(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName,
+                                         LPPROGRESS_ROUTINE lpProgressRoutine, LPVOID lpData, LPBOOL pbCancel,
+                                         DWORD dwCopyFlags);
+SXW_KERNEL32_API BOOL WINAPI CopyFileW(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName, BOOL bFailIfExists);
+SXW_KERNEL32_API BOOL WINAPI SetFileAttributesW(LPCWSTR lpFileName, DWORD dwFileAttributes);
+SXW_KERNEL32_API int WINAPI GetNumberFormatW(LCID Locale, DWORD dwFlags, LPCWSTR lpValue,
+                                             const NUMBERFMTW *lpFormat, LPWSTR lpNumberStr, int cchNumber);
 
 
 #ifndef SXW_BUILDING_ADVAPI32
@@ -1948,6 +2023,8 @@ SXW_ADVAPI32_API LONG WINAPI RegOpenKeyExA(HKEY hKey, LPCSTR lpSubKey, DWORD ulO
                                            PHKEY phkResult);
 SXW_ADVAPI32_API LONG WINAPI RegOpenKeyExW(HKEY hKey, LPCWSTR lpSubKey, DWORD ulOptions, REGSAM samDesired,
                                            PHKEY phkResult);
+SXW_ADVAPI32_API LONG WINAPI RegOpenKeyW(HKEY hKey, LPCWSTR lpSubKey, PHKEY phkResult);
+SXW_ADVAPI32_API LONG WINAPI RegEnumKeyW(HKEY hKey, DWORD dwIndex, LPWSTR lpName, DWORD cchName);
 SXW_ADVAPI32_API LONG WINAPI RegQueryValueExW(HKEY hKey, LPCWSTR lpValueName, LPDWORD lpReserved,
                                               LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData);
 SXW_ADVAPI32_API LONG WINAPI RegQueryValueExA(HKEY hKey, LPCSTR lpValueName, LPDWORD lpReserved,
@@ -2216,6 +2293,17 @@ SXW_SHELL32_API void WINAPI DragAcceptFiles(HWND hWnd, BOOL fAccept);
 SXW_SHELL32_API UINT WINAPI DragQueryFileW(HDROP hDrop, UINT iFile, LPWSTR lpszFile, UINT cch);
 SXW_SHELL32_API BOOL WINAPI DragQueryPoint(HDROP hDrop, LPPOINT ppt);
 SXW_SHELL32_API void WINAPI DragFinish(HDROP hDrop);
+SXW_SHELL32_API BOOL WINAPI IsLFNDriveW(LPCWSTR pszPath);
+SXW_SHELL32_API int WINAPI IsNetDrive(int iDrive);
+
+#ifndef SXW_BUILDING_SHLWAPI
+#define SXW_SHLWAPI_API DECLSPEC_IMPORT
+#else
+#define SXW_SHLWAPI_API
+#endif
+
+SXW_SHLWAPI_API LPWSTR WINAPI StrCpyNW(LPWSTR pszDst, LPCWSTR pszSrc, int cchMax);
+SXW_SHLWAPI_API LPWSTR WINAPI StrRChrW(LPCWSTR pszStart, LPCWSTR pszEnd, WCHAR wMatch);
 
 #ifndef SXW_BUILDING_COMCTL32
 #define SXW_COMCTL32_API DECLSPEC_IMPORT

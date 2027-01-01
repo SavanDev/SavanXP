@@ -222,6 +222,30 @@ static uint32_t registry_service(sxw_services *s, uint32_t service, const uint32
     }
     case SXW_SVC_REG_CLOSE:
         return sxw_reg_close(s->registry, a[0]);
+    case SXW_SVC_REG_ENUM_KEY: {
+        uint32_t chars = 0;
+        if (!read_words(p, a[3], 1, &chars) || chars == 0u ||
+            !sxw_guest_range(p, a[2], chars * 2u)) {
+            return SXW_ERROR_INVALID_PARAMETER;
+        }
+        char utf8[SXW_REG_MAX_PATH];
+        uint32_t error = sxw_reg_enum_key(s->registry, a[0], a[1], utf8, sizeof(utf8));
+        if (error != SXW_ERROR_SUCCESS) {
+            return error;
+        }
+        uint16_t *out = (uint16_t *)(uintptr_t)a[2];
+        uint32_t n = 0;
+        while (utf8[n] != 0) {
+            if (n + 1u >= chars) {
+                return SXW_ERROR_MORE_DATA;
+            }
+            out[n] = (unsigned char)utf8[n];
+            ++n;
+        }
+        out[n] = 0;
+        write_word(p, a[3], n + 1u);
+        return SXW_ERROR_SUCCESS;
+    }
     case SXW_SVC_REG_QUERY: {
         uint32_t type = 0;
         uint32_t size = 0;
@@ -388,7 +412,8 @@ uint32_t sxw_service(sxw_services *s, uint32_t thread, uint32_t guest_esp) {
                                                            5, 0, 1, 8, 1, 6, 2, 2, 2, 3, 1, 1, 2,
                                                            5, 4, 4, 5, 1, 2, 1, 2, 3, 4, 2, 1, 5,
                                                            1, 3, 2, 2, 5, 4, 5, 1, 1, 0, 2, 1, 3,
-                                                           4, 3, 3, 2, 3, 4, 2, 1, 4, 5, 2, 1, 1, 2, 1};
+                                                           4, 3, 3, 2, 3, 4, 2, 1, 4, 5, 2, 1, 1, 2, 1,
+                                                           2, 2, 4};
     if (service >= sizeof(argument_count)) {
         write_text(s, "win32: unknown service\n");
         end_process(s, SXW_STATUS_INVALID_SYSTEM_SERVICE);
@@ -553,6 +578,7 @@ uint32_t sxw_service(sxw_services *s, uint32_t thread, uint32_t guest_esp) {
     case SXW_SVC_REG_CLOSE:
     case SXW_SVC_REG_QUERY:
     case SXW_SVC_REG_SET:
+    case SXW_SVC_REG_ENUM_KEY:
         return registry_service(s, service, a);
     case SXW_SVC_DUPLICATE:
         if (a[0] == SXW_CURRENT_THREAD && s->threads[thread].object != 0u) {
@@ -580,6 +606,8 @@ uint32_t sxw_service(sxw_services *s, uint32_t thread, uint32_t guest_esp) {
     case SXW_SVC_PATH_ACTION:
     case SXW_SVC_FIND_FIRST:
     case SXW_SVC_FIND_NEXT:
+    case SXW_SVC_PATH_SET_WRITABLE:
+    case SXW_SVC_VOLUME_SPACE:
         return sxw_file_service(s, service, a);
     case SXW_SVC_THREAD_CREATE:
     case SXW_SVC_THREAD_EXIT:

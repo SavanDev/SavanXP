@@ -5,6 +5,8 @@ EXPORTS
     DragQueryFileW
     DragQueryPoint
     ExtractIconW
+    IsLFNDriveW @42
+    IsNetDrive @66
     SHGetFileInfoW
     SHGetSettings
     SHGetSpecialFolderPathW

@@ -64,7 +64,10 @@ toolbar buttons and their images land. Their outputs are Windows XP RTM's.
 mdi.exe exercises WF3 (MDI frame, MDICLIENT, three children, maximize/restore,
 cascade/tile, Window menu, toolbar/status bar with MenuHelp and
 GetEffectiveClientRect, multi-select/multi-column ListBox, and user32/gdi32
-helpers); its output is Windows 10 22H2's.
+helpers); its output is Windows 10 22H2's. wf4.exe exercises WF4 (drive types,
+free space, FindFirstFileExW, CompareFileTime, CopyFileExW/CopyFileW,
+SetFileAttributesW, GetNumberFormatW, WritePrivateProfileStringW, RegOpenKeyW/
+RegEnumKeyW, StrCpyNW and StrRChrW); its output is Windows 10 22H2's.
 
 With --cards FOLDER it runs only cards.exe, with the user's own cards.dll
 from FOLDER copied next to it in a temporary folder; without the file it
@@ -201,6 +204,8 @@ CASES = [
     ("statusbar.exe", ["ink"], "statusbar-ink.out", 0x0, None, False, None),
     # WF3: MDI frame, bars and helpers; Windows 10 22H2's.
     ("mdi.exe", [], "mdi.out", 0x0, None, False, None),
+    # WF4: drives, files, numbers, ini, reg enum and shlwapi; Windows 10 22H2's.
+    ("wf4.exe", [], "wf4.out", 0x0, None, True, None),
 ]
 
 # The RTF corpus richstream.exe reads, in this order, from its own folder.
@@ -526,14 +531,14 @@ def run_winfile(args):
             for line in errors:
                 if line.startswith(prefix) and line.endswith(suffix):
                     declared.append(line[len(prefix):-len(suffix)])
-            if "kernel32.dll!GetDriveTypeW" not in declared:
-                problems.append(f"{label}: did not reach kernel32.dll!GetDriveTypeW (declared: {declared!r})")
-            elif declared[0] != "kernel32.dll!GetDriveTypeW":
-                problems.append(f"{label}: declared call before GetDriveTypeW: {declared[0]} (all: {declared!r})")
+            if "kernel32.dll!FindFirstChangeNotificationW" not in declared:
+                problems.append(f"{label}: did not reach kernel32.dll!FindFirstChangeNotificationW (declared: {declared!r})")
+            elif declared[0] != "kernel32.dll!FindFirstChangeNotificationW":
+                problems.append(f"{label}: declared call before FindFirstChangeNotificationW: {declared[0]} (all: {declared!r})")
         if problems:
             print("FAIL winfile.exe: " + "; ".join(problems))
             return 1
-        print("ok   winfile.exe (x86): PE/SafeSEH, preferred base and relocated run through WF3, exit 0, first declared GetDriveTypeW")
+        print("ok   winfile.exe (x86): PE/SafeSEH, preferred base and relocated run through WF4, exit 0, first declared FindFirstChangeNotificationW")
         return 0
 
 
